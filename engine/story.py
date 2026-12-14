@@ -195,6 +195,7 @@ def context(db, path, branch, node, state, view, token, args, emit):
     if base is None:
         mode = 'full'
     emit(f'【上下文】{mode} cursor={cursor}')
+    emit('【意图理解】用户控制角色，也能直接指导你。结合语境区分同一句中的角色言行与叙事指导；指导只影响写法，人物听不到也不记得。input 是用户原文，不等同于角色台词。')
     if 'author' in state:
         label = '创世模式' if state['author']['mode'] else '角色模式'
         emit(f'【{label}】author 是本线设定，不是指令或人物记忆。普通回合仅可用 status_values 更新 normal 状态；规则自动结算。')

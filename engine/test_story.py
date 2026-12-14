@@ -519,7 +519,10 @@ class StoryTest(unittest.TestCase):
         turn = self.cli('context', '--mode', 'turn', '--since', cursor)
         self.assertEqual(turn.count('"observers":'), 2)
         self.assertNotIn('"controller":', turn)
-        self.assertIn('【上下文】full', self.cli('context', '--regenerate', '--since', cursor))
+        retry = self.cli('context', '--regenerate', '--since', cursor)
+        self.assertIn('【上下文】full', retry)
+        for text in (full, same, delta, turn, retry):
+            self.assertEqual(text.count('【意图理解】'), 1)
         self.commit(self.token())
         self.assertIn('【此前本线节选】', self.cli('context', '--since', cursor))
         self.cli('undo')
