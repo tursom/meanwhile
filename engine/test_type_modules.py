@@ -34,6 +34,38 @@ class TestModules(unittest.TestCase):
         self.addCleanup(self.db.close)
         tree.schema(self.db)
 
+    def test_registered_extension_is_a_timed_property(self):
+        def edit(change, **kwargs):
+            return turn(changes={'characters': {'tursom': {'extensions': {'cell': change}}}}, **kwargs)
+
+        tree.start(self.db, initial())
+        draft = edit({'property': 'local.power', 'value': 7, 'remaining_minutes': 5}, definitions=local())
+        first = tree.play(self.db, draft)
+        after = tree.play(self.db, edit({'increase': 2}, minutes=2))
+        state = tree.load(self.db, after)
+        entry = state['characters']['tursom']['extensions']['cell']
+        self.assertNotIn('label', entry)
+        self.assertEqual(entry['value'], 9)
+        self.assertEqual(entry['remaining_minutes'], 3)
+        self.assertIn('9/20（剩余 3 分钟）', [r['value'] for r in panel(state, brief=True)])
+        self.assertNotIn('电量', [r['label'] for r in panel(state, observer='anna')])
+        for change in ({'value': 21}, {'increase': 12}, {'importance': 'critical'}):
+            with self.assertRaises(ValueError):
+                advance(state, edit(change))
+        last = tree.play(self.db, turn(minutes=3))
+        self.assertNotIn('cell', tree.load(self.db, last)['characters']['tursom']['extensions'])
+        self.assertEqual(tree.load(self.db, first)['characters']['tursom']['extensions']['cell']['value'], 7)
+
+    def test_registered_extension_rejects_unsafe_binding(self):
+        def draft(field):
+            return turn(definitions=local(), changes={'world': {'extensions': {'cell': field}}})
+        for entry in ({'property': 'local.power', 'value': 1},
+                      {'property': 'local.missing', 'value': 3},
+                      {'property': 'local.power', 'audience': 'public', 'value': 4},
+                      {'type': 'Integer', 'label': '电量', 'value': 4}):
+            with self.assertRaises(ValueError):
+                advance(initial(), draft(entry))
+
     def test_story_graph_and_resource(self):
         config = setting.story('herbalist').model_copy(deep=True)
         config.type_packages = ['magic']

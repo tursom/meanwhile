@@ -69,7 +69,7 @@ HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。�
 
 `graph preview [--file 本地路径] [--brief] [--director] [--regenerate]` 与 `commit` 共用回合读取逻辑。省略文件或写 `-` 均读标准输入。`--file` 和路径不发往服务端，文件内容作为 `draft`；其余参数按原顺序转发，`--brief` 可与 `--director`、`--regenerate` 组合。输入必须是单个 UTF-8 JSON 对象（最多 16 MiB），只传[回合本身](../engine/README.md#每回合)，客户端组装请求外层。成功响应最多 64 MiB。
 
-## v6 类型反射
+## 类型反射
 
 ```sh
 ./story types list

@@ -1,23 +1,24 @@
-"""Story Rules v1: portable JSON contract. No engine, SDK or third-party imports."""
+"""Story Rules v2: portable JSON contract. No engine, SDK or third-party imports."""
 import json
 import re
 from graphlib import TopologicalSorter
 
 
-IR = 'story.rules/1'
+IR = 'story.rules/2'
+CHARACTER = 'core.Character'
 ID = r'^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$'
 VERSION = r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 LIMIT = 2**53 - 1
 MAX_PACKS, MAX_RULES, MAX_EFFECTS = 16, 32, 8
 MAX_BYTES, MAX_DEPTH, MAX_NODES = 131072, 16, 2048
 MAX_GRAPH_WORK, MAX_GRAPH_CHANGES = 65536, 4096
-# Mirror worldgraph.Kind, lifecycle.Key and both native namespaces without importing the engine.
+# Mirror registry.Qualified, lifecycle.Key and native graph types without importing the engine.
 QUALIFIED = r'^[a-z][a-z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*$'
-GRAPH_TYPE = r'^([A-Z][A-Za-z0-9]{0,47}|' + QUALIFIED[1:-1] + r')$'
 PROPERTY = r'^[a-z][a-z0-9_-]{0,47}$'
 ALIAS = r'^[a-z][a-z0-9_]{0,47}$'
-NATIVE_TYPES = {'Character', 'Item', 'Scene', 'Facility', 'Event', 'LocatedIn', 'PartOf', 'Passage',
-                'Carries', 'Placed', 'Feelings', 'Gaze', 'Participated', 'Witnessed'}
+NATIVE_TYPES = {CHARACTER, 'core.Item', 'core.Scene', 'core.Facility', 'core.Event', 'core.LocatedIn',
+                'core.PartOf', 'core.Passage', 'core.Carries', 'core.Placed', 'core.Feelings', 'core.Gaze',
+                'core.Participated', 'core.Witnessed'}
 TARGETS = ('body.stamina.current', 'body.satiety', 'body.hydration', 'body.sleepiness', 'body.thermal_comfort')
 READS = {'person.' + field: 'int' for field in TARGETS}
 READS.update({'event.minutes': 'int', 'person.body.stamina.capacity': 'int', 'person.posture': 'str',
@@ -48,12 +49,10 @@ def _version(value):
 
 
 def graph_selector(kind, name):
-    _check(type(name) is str and len(name) <= 81, '无效的规则选择器类型')
-    if kind == 'component':
-        _check(re.fullmatch(QUALIFIED, name), '组件选择器需要带命名空间的组件类型')
-        return {'kind': kind, 'type': name}
-    _check(kind in ('node', 'edge') and re.fullmatch(GRAPH_TYPE, name)
-           and name not in NATIVE_TYPES, '规则只能选择明确的自定义节点或边类型')
+    _check(type(name) is str and len(name) <= 81 and re.fullmatch(QUALIFIED, name),
+           '规则选择器需要带命名空间的类型')
+    _check(kind == 'component' or (kind in ('node', 'edge') and name not in NATIVE_TYPES),
+           '规则只能选择明确的组件、自定义节点或边类型')
     return {'kind': kind, 'type': name}
 
 
@@ -94,13 +93,13 @@ def _expr(expr, depth, budget, properties):
 
 
 def validate_rule(rule):
-    """Return local property keys (None for Character) and worst-case expression cost."""
+    """Return local property keys (None for core.Character) and worst-case expression cost."""
     _keys(rule, 'id', 'on', 'select', 'effects')
     identifier(rule['id'])
     _check(rule['on'] == 'time_elapsed', '未知触发器')
     select = rule['select']
     properties = None
-    if select != 'Character':
+    if select != CHARACTER:
         _keys(select, 'kind', 'type')
         graph_selector(select['kind'], select['type'])
         properties = set()
@@ -196,10 +195,10 @@ def schema():
         reads = {'type': 'string', 'anyOf': [{'const': 'event.minutes'}, {'pattern': r'^properties\.' + pattern[1:]}]}
         return rule(key, select, {'type': 'string', 'pattern': pattern}, reads)
 
-    graph = record(kind={'enum': ['node', 'edge']}, type={'type': 'string', 'pattern': GRAPH_TYPE,
+    graph = record(kind={'enum': ['node', 'edge']}, type={'type': 'string', 'pattern': QUALIFIED,
                    'maxLength': 81, 'not': {'enum': sorted(NATIVE_TYPES)}})
     component = record(kind={'const': 'component'}, type={'type': 'string', 'pattern': QUALIFIED, 'maxLength': 81})
-    rules = {'oneOf': [rule('expr', {'const': 'Character'}, {'enum': list(TARGETS)}, {'enum': sorted(READS)}),
+    rules = {'oneOf': [rule('expr', {'const': CHARACTER}, {'enum': list(TARGETS)}, {'enum': sorted(READS)}),
                        property_rule('graphExpr', graph, PROPERTY), property_rule('componentExpr', component, ALIAS)]}
     deps = {'type': 'object', 'propertyNames': name, 'additionalProperties': version, 'maxProperties': MAX_PACKS - 1}
     return {'$schema': 'https://json-schema.org/draft/2020-12/schema', '$defs': defs,

@@ -205,7 +205,7 @@ def protected(state, candidates):
                 links[parent].add(child)
     for owner, entries in extensions(state):
         for entry in entries.values():
-            if entry['type'] == 'ItemRef':
+            if entry.get('type') == 'core.ItemRef':
                 links[owner].add('item:' + entry['value'])
     for edge in graph['edges'].values():
         if edge['enabled'] and edge['strength'] == 'strong':

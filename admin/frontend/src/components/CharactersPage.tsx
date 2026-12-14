@@ -1004,7 +1004,7 @@ export function CharactersPage({
                         <input
                           className="input"
                           style={{ width: 200 }}
-                          placeholder="起点键 (如 春节 或 故事ID:起点)"
+                          placeholder="故事ID:起点"
                           value={newOriginKey}
                           onChange={(e) => setNewOriginKey(e.target.value)}
                         />
@@ -1013,7 +1013,14 @@ export function CharactersPage({
                           className="btn btn-sm"
                           onClick={() => {
                             const k = newOriginKey.trim();
-                            if (!k) return;
+                            if (!/^[a-z][a-z0-9_-]{0,47}:\S/.test(k)) {
+                              onNotify('起点键格式应为 故事ID:起点', 'error');
+                              return;
+                            }
+                            if (Object.hasOwn(formData.by_origin || {}, k)) {
+                              onNotify('该起点已有记忆', 'error');
+                              return;
+                            }
                             patch((d) => {
                               d.by_origin = { ...(d.by_origin || {}), [k]: [] };
                             });

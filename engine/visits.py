@@ -44,7 +44,7 @@ def arrive(previous, source, node, args):
         require(imported not in state['items'], '物品 ID 冲突')
         item = deepcopy(source['items'][key])
         item['extensions'] = {k: e for k, e in item['extensions'].items()
-                              if e['type'] not in ('CharacterRef', 'ItemRef')}
+                              if 'property' not in e and e['type'] not in ('core.CharacterRef', 'core.ItemRef')}
         state['items'][imported] = item
         guest['inventory'].append(imported)
     state['characters'][alias] = guest

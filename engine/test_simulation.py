@@ -147,12 +147,12 @@ class SimulationTest(unittest.TestCase):
         self.assertTrue(self.store().get('director/hi')['resolved'])
 
     def test_watch_dirty_node_and_no_repeated_activation(self):
-        risk = {'type': 'Percentage', 'label': '风险', 'audience': 'hidden', 'importance': 'normal'}
-        self.play(graph={'node_types': {'Shop': {'fields': {'risk': risk}}},
-                         'nodes': {'shop': {'type': 'Shop', 'properties': {'risk': 0}}}})
+        risk = {'type': 'std.Percentage', 'label': '风险', 'audience': 'hidden', 'importance': 'normal'}
+        self.play(graph={'node_types': {'graph.Shop': {'fields': {'risk': risk}}},
+                         'nodes': {'shop': {'type': 'graph.Shop', 'properties': {'risk': 0}}}})
         self.play(simulation={'events': [event('watch', candidate('shop', 200, watch_field='risk',
                                                 subgraph_root_id='node:shop'))]})
-        self.play(2, graph={'nodes': {'shop': {'type': 'Shop', 'properties': {'risk': 95}}}})
+        self.play(2, graph={'nodes': {'shop': {'type': 'graph.Shop', 'properties': {'risk': 95}}}})
         gen = Generator()
         self.run_to(3, gen)
         self.run_to(201, gen)

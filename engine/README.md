@@ -69,7 +69,7 @@
 
 ## 世界图
 
-**可选规则包**：故事顶层用 `rulesets: [demo.rest]` 为新档启用。规则包是固定在存档里的 JSON IR，运行时不加载创作脚本。用 `python3 engine/story.py rulesets demo.rest` 校验；完整回合先看 `graph preview` 的 `rule_effects`，不要在 `changes` 里重复结算。参见 [Python SDK 与 Rules IR v1](RULESETS.md)。
+**可选规则包**：故事顶层用 `rulesets: [demo.rest]` 为新档启用。规则包是固定在存档里的 JSON IR，运行时不加载创作脚本。用 `python3 engine/story.py rulesets demo.rest` 校验；完整回合先看 `graph preview` 的 `rule_effects`，不要在 `changes` 里重复结算。参见 [Python SDK 与 Rules IR v2](RULESETS.md)。
 
 **场外模拟**使用回合顶层 `simulation`。宏观场、因果事件、客观约束、人物信念和导演候选均随分支隔离。跨时段推进先用 `graph preview` 核对中断点；若返回 `interrupted`，只到 `actual_end_time`，不要沿用原目标时间的叙述或替玩家回应。示例与接口见 [场外模拟](SIMULATION.md)。
 
@@ -100,7 +100,7 @@
   "name": "小林", "age": 21, "height": "175.5", "major": "音乐",
   "russian": "basic", "traits": ["安静", "好奇"], "cash": 35000,
   "other": "从小有绝对音感。",
-  "_extensions": {"absolute_pitch": {"type": "Boolean", "label": "绝对音感", "value": true}}
+  "_extensions": {"absolute_pitch": {"type": "core.Boolean", "label": "绝对音感", "value": true}}
 }
 ```
 
@@ -122,7 +122,7 @@
 ## 世界、故事与串门
 
 - `characters/` 是共享卡库，`presets/` 存放创角预设。`worlds/<世界>/world.yaml` 定义名称、货币和按模板 ID 的 `overrides`。嵌套对象合并，列表和语言表整体替换；不改人物 ID 和版本。世界书在同目录 `lorebook.json`，只激活当前世界的条目。
-- `stories/<故事>.yaml` 选择世界、出场表 `cast: {实例ID: 模板ID}`、创角及默认受控实例 `initial_control` 和开局。各起点可写 `relationships: {甲->乙: {identity: 朋友, affection: 10}}`，用实际实例 ID，支持多条或省略。创角实例查预设，其他实例查共享卡。参考 [旧城区](../stories/old-town.yaml) 和 [林间药铺](../stories/herbalist.yaml)。`by_origin` 的旧城键用 `春节`、`初遇`，其他故事使用 `故事ID:起点`。不要按相同的起点名共享回忆。
+- `stories/<故事>.yaml` 选择世界、出场表 `cast: {实例ID: 模板ID}`、创角及默认受控实例 `initial_control` 和开局。各起点可写 `relationships: {甲->乙: {identity: 朋友, affection: 10}}`，用实际实例 ID，支持多条或省略。创角实例查预设，其他实例查共享卡。参考 [旧城区](../stories/old-town.yaml) 和 [林间药铺](../stories/herbalist.yaml)。所有 `by_origin` 键统一使用 `故事ID:起点`，如 `old-town:春节`。不要按相同的起点名共享回忆。
 - `saves/` 按存档隔离。人物动态数据、关系键和交易一律用**实例 ID**。例如 `keeper` 和 `guest_anna` 可以都来自 `anna` 卡，彼此没有共享的动态状态。
 
 串门前确认当前档是目标，先 `show --json` 查目标版本，`show 主线 --node 0 --json` 查来源。不要切到来源档去执行邀请。以下为两个独立示例，`版本号` 替换为目标档当前版本。
@@ -254,14 +254,14 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 ```json
 {
   "items": {"suitcase": {"extensions": {
-    "zipper_iced": {"type": "Boolean", "label": "拉链结冰", "value": true,
+    "zipper_iced": {"type": "core.Boolean", "label": "拉链结冰", "value": true,
                     "note": "未化开前拉不开", "remaining_minutes": 8, "audience": "observable"}
   }}}
 }
 ```
 
 - 键为小写字母开头的英文标识符（数字、下划线可用，最多 48 字符），不与核心字段重名，每个对象最多 32 项。首次声明 `type`、`label`、`value`；可用 `note` 记录成因或解除条件。
-- 类型：`Text`、`Boolean`、`Integer`、`Percentage`（0–100）、`Resource`（`value` 在 0 至 `capacity` 之间）、`Bounded`（必填 `min`、`max`）、`Enum`（必填 `values`）、`ItemRef` 和 `CharacterRef`（引用已有 ID）。整数类可带 `unit`。选项和范围由创建者确定，不得重新声明覆盖。
+- 复用已注册的属性时写 `{"property":"local.power","value":7}`，不重复声明类型、标签、可见性和重要性。独立临时属性用 `core.Text`、`core.Boolean`、`core.Integer`、`std.Percentage`（0–100）、`std.Resource`（`value` 在 0 至 `capacity` 之间）、`std.Bounded`（必填 `min`、`max`）、`core.Enum`（必填 `values`）、`core.ItemRef` 或 `core.CharacterRef`（引用已有 ID）。整数类可带 `unit`。选项和范围由创建者确定，不得重新声明覆盖。
 - 后续沿相同路径只写 `{"value": 新值}` 或整数增减量；省略即保留。解除时写 `"zipper_iced": null`。未设置 `remaining_minutes` 时由 AI 在条件解除时清理；设置正整数时，先按本轮经过的游戏分钟扣减旧状态，到期移除，再应用本轮变更。新状态从本轮结束时开始计时，已过期则需重新声明。
 - `audience` 默认 `hidden`。`self` 仅本人或物品持有人；`public`、`observable` 限当前世界、所在房间、同场人物、可见或自持物品和同场关系。关系还可用 `source`、`target`、`endpoints` 限定方向。引用目标不可见时不显示该属性。自定义节点和边的范围见 [GRAPH.md](GRAPH.md)。
 - `importance` 默认 `normal`，可单独更新。`critical` 和 `high` 优先，摘要再按稳定顺序取普通属性补至 12 条。`low` 只进详细面板，`none` 不展示。重要性不扩大可见范围。
@@ -272,6 +272,6 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 
 可复用玩法优先查 `types list`，再用[类型包、组件和分支声明](TYPES.md)。临时单体状态仍可使用带生命周期的 `extensions`。普通回合用顶层 `definitions` 声明 `local.*`，顶层 `components` 挂载或更新，不写入 `changes`。先做完整预演。人物 `body`、`mind` 可以为 `null`，不要假设所有实体都具备这些属性。
 
-运行时只读 v6 快照，`schema_version` 与数据库 `user_version` 独立。升级 v5 热档：停服，在仓库根目录运行 `python3 engine/upgrade_v6.py 档名` 演练，再加 `--apply` 逐档备份、迁移和回读。冷档须先解档。重启服务并重新读取上下文。
+运行时只读 v7 分块快照（SQLite `user_version=3`）。升级 v6 热档：停服，在仓库根目录运行 `python3 tools/upgrade_v7.py 档名` 演练，再加 `--apply` 逐档备份、迁移和回读。冷档须先用原引擎解档。自建卡、故事、类型包和规则包的源文件按 [v7 说明](TYPES.md) 更新后重启服务，重新读取上下文。
 
 本工作区已安装 `.venv`，命令 `python3 story.py` 自动使用它。重建环境使用支持 `compression.zstd` 的 Python 3.14，在本目录运行 `python3 -m venv --copies .venv`，再运行 `.venv/bin/python -m pip install -r requirements-test.txt`（仅游玩可改用 `requirements.txt`）。测试：`.venv/bin/python -B -m unittest discover -v`。

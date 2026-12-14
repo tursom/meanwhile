@@ -46,24 +46,79 @@ class TimelineTest(unittest.TestCase):
                 states.append(after)
         return states
 
-    def test_mixed_legacy_frames_preserve_original_text(self):
-        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone(), (2,))
-        self.assertEqual([r[1] for r in self.db.execute('PRAGMA table_info(nodes)')],
-                         ['id', 'parent_id', 'step', 'snapshot'])
-        old = deepcopy(self.root)
-        del old['turn']['start_clock']
-        raw = json.dumps(old, ensure_ascii=False, indent=2)
-        first = state.advance(self.root, turn(1))
-        with self.db:
-            self.db.execute('UPDATE nodes SET snapshot=? WHERE id=0', (raw,))
-            tree.mark(self.db, '零', 0, branch=True)
-            self.db.execute('INSERT INTO nodes VALUES (5,0,1,?)', (json.dumps(first),))
-            tree.move(self.db, 5)
-            second = state.advance(first, turn(2))
-            tree.append(self.db, second)
-        self.assertEqual(self.raw(0), raw)
-        self.assertEqual(list(tree.history(self.db, 6, -1)), [(6, second), (5, first), (0, self.root)])
-        self.assertEqual(tree.load(self.db, 6), second)
+    def test_schema_and_explicit_branch_revisions(self):
+        self.assertEqual(tree.DB_VERSION, 3)
+        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone(), (tree.DB_VERSION,))
+        self.assertEqual({r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
+                         {'nodes', 'branches', 'tags', 'active', 'save_identity', 'cas_objects', 'summaries',
+                          'branch_revisions', 'turn_receipts'})
+        identity, = self.db.execute('SELECT id FROM save_identity').fetchone()
+        sql = []
+        self.db.set_trace_callback(sql.append)
+        self.assertEqual(tree.position(self.db, 'main'), ('main', 0, (identity, 0)))
+        tree.play(self.db, turn(1), branch='main')
+        self.assertEqual(tree.position(self.db, 'main'), ('main', 1, (identity, 1)))
+        self.assertEqual(tree.summary(self.db, 1)['step'], 1)
+        self.assertEqual(len(list(tree.summaries(self.db))), 2)
+        self.assertNotRegex('\n'.join(sql).lower(), r'sqlite_(master|schema)|create table|pragma table_info')
+
+    def test_migration_helper_creates_only_auxiliary_tables(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('PRAGMA user_version=2')
+        tree.create_auxiliary_tables(db)
+        db.execute("INSERT INTO turn_receipts VALUES ('r','digest','result')")
+        tree.create_auxiliary_tables(db)
+        self.assertEqual({r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
+                         {'branch_revisions', 'turn_receipts'})
+        self.assertEqual(db.execute('SELECT * FROM turn_receipts').fetchall(), [('r', 'digest', 'result')])
+        self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
+
+    def test_missing_tables_and_summaries_are_not_reconstructed(self):
+        self.db.execute('DELETE FROM summaries')
+        with self.assertRaisesRegex(ValueError, '摘要'):
+            tree.summary(self.db, 0)
+        with self.assertRaisesRegex(ValueError, '摘要'):
+            list(tree.summaries(self.db))
+        self.db.execute('DROP TABLE summaries')
+        with self.assertRaises(sqlite3.OperationalError):
+            tree.summary(self.db, 0)
+        self.db.execute('DROP TABLE save_identity')
+        with self.assertRaises(sqlite3.OperationalError):
+            tree.position(self.db, 'main')
+        self.db.execute('DROP TABLE branch_revisions')
+        with self.assertRaises(sqlite3.OperationalError), self.db:
+            tree.move(self.db, 0)
+
+    def test_reject_invalid_hot_frames(self):
+        hot = json.loads(self.raw(0))
+        self.assertEqual(hot['schema_version'], 7)
+        for key, value in [('schema_version', 6), ('schema_version', 7.0), ('$blocks', '0' * 64),
+                           ('$types', 'bad'), ('$custom', 0), ('$serial', -1), ('$pulse', True),
+                           ('step', False), ('characters', {})]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError), self.db:
+                self.db.execute('UPDATE nodes SET snapshot=?', (tree._json({**hot, key: value}),))
+                tree.reader(self.db, 0)
+        for key in ('$blocks', '$types', 'components', 'tracking'):
+            with self.subTest(missing=key), self.assertRaises(ValueError), self.db:
+                bad = {k: v for k, v in hot.items() if k != key}
+                self.db.execute('UPDATE nodes SET snapshot=?', (tree._json(bad),))
+                tree.reader(self.db, 0)
+
+    def test_offline_delta_replay_does_not_require_v7_base(self):
+        old = {'step': 0, 'schema_version': 6}
+        result = tree._digest({**old, 'step': 1})
+        patch = {'step': [1]}
+        delta = {tree.MARKER: tree.DELTA, 'parent': 0, 'patch': patch, 'result': result,
+                 'sha256': tree._digest([0, patch, result])}
+        self.db.execute('UPDATE nodes SET snapshot=?', (tree._json(old),))
+        self.db.execute('INSERT INTO nodes VALUES (1,0,1,?)', (tree._json(delta),))
+        latest, base = tree._chain(self.db, 1)
+        restored = tree._restore(base[3], latest[2], latest[3])
+        tree._verify(latest[3], restored)
+        self.assertEqual(restored, {**old, 'step': 1})
+        with self.assertRaisesRegex(ValueError, '快照版本'):
+            tree.reader(self.db, 1)
 
     def test_interval_and_bounded_reads(self):
         states = self.play(41)
@@ -110,7 +165,7 @@ class TimelineTest(unittest.TestCase):
 
     def test_settled_values_only(self):
         first = state.advance(self.root, {**turn(1), 'changes': {'world': {'extensions': {
-            'ticket': {'type': 'Boolean', 'label': '票', 'value': True, 'remaining_minutes': 1}}}},
+            'ticket': {'type': 'core.Boolean', 'label': '票', 'value': True, 'remaining_minutes': 1}}}},
             'payments': [{'from': 'external', 'to': 'anna', 'amount': 10, 'reason': '找零'}]})
         second = state.advance(first, turn(2))
         third = state.switch_control(second, 'anna')

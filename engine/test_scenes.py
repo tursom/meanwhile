@@ -16,6 +16,12 @@ class SceneTest(unittest.TestCase):
         self.home = initial('春节')
         self.route = {'tursom': ['living_room', 'kitchen']}
 
+    def test_new_entity_defaults(self):
+        state = play(self.home, changes={'scenes': {'attic': {'name': '阁楼'}}, 'items': {'box': {'name': '小盒'}}})
+        self.assertEqual(state['scenes']['attic']['details'], {})
+        self.assertEqual(state['scenes']['attic']['extensions'], {})
+        self.assertEqual(state['items']['box']['extensions'], {})
+
     def test_senses(self):
         cooking = play(self.home, routes=self.route, changes={
             'characters': {'tursom': {'pose': '在炉灶前做饭', 'spatial': {'anchor': 'stove'}},

@@ -7,15 +7,14 @@ import re
 
 from contracts import RULES
 from type_system.registry import GROUPS, Component, Edge, Node, PropertyDefinition, TypeRegistry, digest
-from type_system.values import PRIMITIVES, SHORT, adjust_value, capabilities, resolve_value, validate_value
+from type_system.values import PRIMITIVES, adjust_value, capabilities, resolve_value, validate_value
 
 
 def builtin_definitions():
     data = {group: {} for group in GROUPS}
     data.update(modules={}, structs={})
     data['types'].update(deepcopy(PRIMITIVES))
-    for name, spec in RULES.types.items():
-        key = RULES.namespaces[name] + '.' + name
+    for key, spec in RULES.types.items():
         record = spec.model_dump(mode='json', exclude_none=True, exclude_defaults=True)
         if spec.type == 'Struct':
             data['structs'][key] = record
@@ -49,6 +48,29 @@ def remove_orphans(state):
             del state['components'][ref]
 
 
+def extension_field(definitions, entry):
+    if 'property' not in entry:
+        return entry
+    key = entry['property']
+    field = definitions['properties'].get(key)
+    if field is None:
+        raise ValueError(f'未注册属性：{key}')
+    return field
+
+
+def validate_property(definitions, owner, field, value):
+    audience = field['audience']
+    if audience in ('source', 'target', 'endpoints') and not owner.startswith(('edge:', 'relationship:')):
+        raise ValueError('只有边支持端点可见性')
+    if audience == 'self' and not owner.startswith(('character:', 'intimacy:', 'item:')):
+        raise ValueError('self 需要人物或持有物')
+    if owner.startswith('intimacy:') and audience not in ('hidden', 'self'):
+        raise ValueError('私密扩展不能公开')
+    # Inline declarations have a typed Pydantic value contract of their own.
+    if 'value' not in field:
+        validate_value(resolve_value(definitions, field['type']), value)
+
+
 @lru_cache(maxsize=32)
 def _check_registry(encoded):
     # Cache only immutable input and a successful check, never a mutable snapshot.
@@ -80,7 +102,7 @@ def validate(state):
     for group in ('node_types', 'edge_types'):
         records = schema.get(group, {})
         for key in state['graph'][group]:
-            if '.' in key and key not in records:
+            if not key.startswith('graph.') and key not in records:
                 raise ValueError(f'未注册的限定类型：{key}')
         for name, record in records.items():
             if state['graph'][group].get(name) != record:
@@ -96,15 +118,11 @@ def validate(state):
                 raise ValueError(f'未定义组件或属性不匹配：{key}')
             for alias, prop in component['properties'].items():
                 field = definitions['properties'][prop]
-                audience = field['audience']
-                if audience in ('source', 'target', 'endpoints') and not owner.startswith(('edge:', 'relationship:')):
-                    raise ValueError('只有边支持端点可见性')
-                if audience == 'self' and not owner.startswith(('character:', 'item:')):
-                    raise ValueError('self 需要人物或持有物')
-                validate_value(resolve_value(definitions, field['type']), values[alias])
+                validate_property(definitions, owner, field, values[alias])
 
 
-def _edit(spec, value, edit):
+def edit_property(definitions, field, value, edit):
+    spec = resolve_value(definitions, field['type'])
     if isinstance(edit, dict) and len(edit) == 1 and edit.keys() <= {'increase', 'decrease'}:
         op, amount = next(iter(edit.items()))
         if type(amount) is not int or amount <= 0:
@@ -142,8 +160,7 @@ def apply_components(state, edits, effects):
                 if (owner, key + '.' + alias) in computed:
                     raise ValueError(f'{key}.{alias} 已由规则包结算')
                 field = definitions['properties'][fields[alias]]
-                spec = resolve_value(definitions, field['type'])
-                attached[key][alias] = _edit(spec, attached[key][alias], value)
+                attached[key][alias] = edit_property(definitions, field, attached[key][alias], value)
         if not attached:
             del state['components'][owner]
 
@@ -151,7 +168,7 @@ def apply_components(state, edits, effects):
 def reflect(state):
     data = state['definitions']
     entries = {}
-    native = {**SHORT, **{key: RULES.namespaces[key] + '.' + key for key in RULES.types}}
+    native = data['structs'].keys() | data['types'].keys()
 
     def add(name, kind, definition, refs=(), caps=()):
         entries[name] = {'kind': kind, 'definition': deepcopy(definition), 'capabilities': sorted(caps),
@@ -160,7 +177,7 @@ def reflect(state):
     for name, spec in data['types'].items():
         add(name, 'type', spec, [spec['base']] if 'base' in spec else [], capabilities(spec))
     for name, spec in data['structs'].items():
-        refs = [native[key] for decl in spec['fields'].values() for key in re.findall(r'\w+', decl) if key in native]
+        refs = [key for decl in spec['fields'].values() for key in re.findall(r'\w+\.\w+', decl) if key in native]
         add(name, 'struct', spec, refs)
     for name, prop in data['properties'].items():
         add(name, 'property', prop, [prop['type']])
@@ -168,13 +185,15 @@ def reflect(state):
         for name, definition in data[group].items():
             refs = list(definition['properties'].values())
             if group == 'edges':
-                refs.extend(native.get(definition[side], definition[side]) for side in ('source', 'target'))
+                refs.extend(definition[side] for side in ('source', 'target'))
             add(name, group[:-1], definition, refs)
     for group in ('node_types', 'edge_types'):
         for key, definition in state['graph'][group].items():
             if key not in entries:
-                refs = [SHORT.get(f['type'], f['type']) for f in definition['fields'].values()]
-                add('graph.' + key, group.split('_')[0], definition, refs)
+                refs = [f['type'] for f in definition['fields'].values()]
+                if group == 'edge_types':
+                    refs.extend(definition[side] for side in ('source', 'target'))
+                add(key, group.split('_')[0], definition, refs)
     for name, entry in sorted(entries.items()):
         for dependency in entry['dependencies']:
             if dependency in entries:

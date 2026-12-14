@@ -14,7 +14,7 @@ class ProjectionTest(unittest.TestCase):
     def test_endpoints_and_disabled_links(self):
         data = charged()
         data['edges']['slow']['enabled'] = False
-        fields = data['edge_types']['Resonance']['fields']
+        fields = data['edge_types']['graph.Resonance']['fields']
         fields['name']['audience'] = 'target'
         state = advance(initial(story_id='herbalist'), turn(data))
         view = keys(state)
@@ -34,7 +34,7 @@ class ProjectionTest(unittest.TestCase):
 
     def test_resource_lifecycle_and_visibility(self):
         state = initial()
-        mana = {'label': '魔力', 'type': 'Resource', 'value': 15, 'capacity': 20, 'audience': 'self',
+        mana = {'label': '魔力', 'type': 'std.Resource', 'value': 15, 'capacity': 20, 'audience': 'self',
                 'importance': 'low', 'lifecycle': {'policy': 'temporary', 'minutes': 5}}
         def edit(value, minutes=0):
             return {**turn(minutes=minutes), 'changes': {'characters': {'anna': {'extensions': {'mana': value}}}}}
@@ -56,10 +56,10 @@ class ProjectionTest(unittest.TestCase):
 
     def test_reference_and_relationship_privacy(self):
         draft = {**turn(), 'changes': {'world': {'extensions': {
-            'token': {'type': 'ItemRef', 'value': 'suitcase', 'label': '凭证', 'audience': 'public'}}},
+            'token': {'type': 'core.ItemRef', 'value': 'suitcase', 'label': '凭证', 'audience': 'public'}}},
             'relationships': {'anna->tursom': {'extensions': {
-                'secret': {'type': 'Text', 'label': '秘密', 'value': 'x', 'audience': 'source'},
-                'message': {'type': 'Text', 'label': '消息', 'value': 'y', 'audience': 'target'}}}}}}
+                'secret': {'type': 'core.Text', 'label': '秘密', 'value': 'x', 'audience': 'source'},
+                'message': {'type': 'core.Text', 'label': '消息', 'value': 'y', 'audience': 'target'}}}}}}
         state = advance(initial(), draft)
         me, other = keys(state), keys(state, observer='anna')
         self.assertIn(('world', 'token'), me)

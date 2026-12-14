@@ -56,8 +56,8 @@ def _candidates(state, who, graph):
                 continue
             if audience == 'observable' and owner not in local and not (source in local and target in local):
                 continue
-            if prop.type in ('ItemRef', 'CharacterRef'):
-                ref = prop.type.removesuffix('Ref').lower() + ':' + prop.value
+            if prop.type in ('core.ItemRef', 'core.CharacterRef'):
+                ref = prop.type.removeprefix('core.').removesuffix('Ref').lower() + ':' + prop.value
                 if ref not in local:
                     continue
                 display = names[ref]
@@ -68,11 +68,11 @@ def _candidates(state, who, graph):
 
 def _format(prop, value, currency, brief):
     style = 'text'
-    if prop.type == 'Money':
+    if prop.type == 'std.Money':
         style, text = 'amount', f'{value:,} {currency}'
     elif type(value) is bool:
         text = '是' if value else '否'
-    elif prop.type == 'Willingness':
+    elif prop.type == 'social.Willingness':
         text = {'willing': '愿意', 'unsure': '迟疑', 'unwilling': '不愿意', 'pause': '暂停'}[value]
     elif type(value) is int and prop.maximum is not None and prop.minimum is not None and prop.maximum > prop.minimum:
         style = 'bar'

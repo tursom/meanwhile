@@ -20,14 +20,14 @@ class StorySDKTest(unittest.TestCase):
         @self.rules.on(Event.TimeElapsed)
         def recover(ctx):
             p = ctx.select(Character)
-            room = p.follow('LocatedIn', Scene)
+            room = p.follow('core.LocatedIn', Scene)
             with ctx.when(p.posture == 'lying'):
                 p.body.stamina.current.increase(ctx.minutes * 2)
 
         self.assertEqual(self.rules.compile(), {
-            'ir': 'story.rules/1', 'id': 'demo.rest', 'version': '1.0.0', 'requires': {},
+            'ir': 'story.rules/2', 'id': 'demo.rest', 'version': '1.0.0', 'requires': {},
             'rules': [{
-                'id': 'recover', 'on': 'time_elapsed', 'select': 'Character',
+                'id': 'recover', 'on': 'time_elapsed', 'select': 'core.Character',
                 'effects': [{
                     'op': 'adjust', 'field': 'body.stamina.current',
                     'when': {'op': 'eq', 'args': [{'get': 'person.posture'}, 'lying']},
@@ -39,23 +39,23 @@ class StorySDKTest(unittest.TestCase):
     def test_graph_properties(self):
         @self.rules.on(Event.TimeElapsed)
         def charge(ctx):
-            gem = ctx.select(Node('Crystal'))
+            gem = ctx.select(Node('graph.Crystal'))
             energy = gem.prop('energy')
             with ctx.when(energy < 100):
                 energy.increase(gem.prop('rate-1') * ctx.minutes)
 
         @self.rules.on(Event.TimeElapsed)
         def decay(ctx):
-            link = ctx.select(Edge('Charge'))
+            link = ctx.select(Edge('graph.Charge'))
             link.prop('power').decrease(ctx.min(link.prop('power'), ctx.minutes))
 
         node, edge = self.rules.compile()['rules']
         minutes = {'get': 'event.minutes'}
-        self.assertEqual(node['select'], {'kind': 'node', 'type': 'Crystal'})
+        self.assertEqual(node['select'], {'kind': 'node', 'type': 'graph.Crystal'})
         self.assertEqual(node['effects'], [{'op': 'adjust', 'field': 'energy',
             'when': op('lt', {'get': 'properties.energy'}, 100),
             'value': op('mul', {'get': 'properties.rate-1'}, minutes)}])
-        self.assertEqual(edge['select'], {'kind': 'edge', 'type': 'Charge'})
+        self.assertEqual(edge['select'], {'kind': 'edge', 'type': 'graph.Charge'})
         self.assertEqual(edge['effects'], [{'op': 'adjust', 'field': 'power', 'when': True,
             'value': op('sub', 0, op('min', {'get': 'properties.power'}, minutes))}])
 
@@ -69,7 +69,7 @@ class StorySDKTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 caster.prop('magic.mana')
             with self.assertRaises(ValueError):
-                ctx.select(Node('Caster'))
+                ctx.select(Node('magic.Caster'))
             caster.prop('mana').increase(caster.prop('rate') * ctx.minutes)
 
         rule, = self.rules.compile()['rules']
@@ -82,26 +82,27 @@ class StorySDKTest(unittest.TestCase):
 
         @self.rules.on(Event.TimeElapsed)
         def first(ctx):
-            for bad in (Node('*'), Edge(''), Node('Crystal.X'), Edge('LocatedIn'), Node('Character'),
-                        Node('A' * 49), Node(None), Edge('node:link'), Node, Edge):
+            for bad in (Node('*'), Edge(''), Node('Crystal.X'), Edge('core.LocatedIn'), Node('core.Character'),
+                        Node('Crystal'), Edge('Charge'), Node('magic.' + 'A' * 76), Node(None), Edge('node:link'),
+                        Node, Edge):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     ctx.select(bad)
-            gem = ctx.select(Node('Crystal'))
-            for bad in (Character, Edge('Crystal'), Node('Other')):
+            gem = ctx.select(Node('graph.Crystal'))
+            for bad in (Character, Edge('graph.Crystal'), Node('graph.Other')):
                 with self.assertRaises(ValueError):
                     ctx.select(bad)
             for bad in ('body.satiety', 'properties.energy', '*', 'e' * 49, 0, '__class__', 'a\n'):
                 with self.assertRaises(ValueError):
                     gem.prop(bad)
             with self.assertRaises(AttributeError):
-                gem.follow('LocatedIn', Scene)
+                gem.follow('core.LocatedIn', Scene)
             saved['gem'] = gem
             saved['value'] = gem.prop('energy')
             saved['value'].adjust(1)
 
         @self.rules.on(Event.TimeElapsed)
         def second(ctx):
-            field = ctx.select(Edge('Charge')).prop('power')
+            field = ctx.select(Edge('graph.Charge')).prop('power')
             with self.assertRaises(ValueError):
                 field.adjust(saved['value'])
             with self.assertRaises(ValueError):
@@ -114,7 +115,7 @@ class StorySDKTest(unittest.TestCase):
         @self.rules.on(Event.TimeElapsed, id='weather.cold')
         def weather(ctx):
             p = ctx.select(Character)
-            room = p.follow('LocatedIn', Scene)
+            room = p.follow('core.LocatedIn', Scene)
             cold = (room.temperature < 10) | (room.humidity >= 90)
             awake = ~(p.posture != 'standing') & (ctx.minutes > 0)
             with ctx.when(cold):
@@ -167,7 +168,7 @@ class StorySDKTest(unittest.TestCase):
         rules = RuleSet('demo.test', '1.0.0', requires=deps)
         deps.clear()
         for key, amount in [('z', 2), ('a', 1)]:
-            @rules.on(Event.TimeElapsed, rule_id=key)
+            @rules.on(Event.TimeElapsed, id=key)
             def change(ctx, delta=amount):
                 ctx.select(Character).body.sleepiness.increase(delta)
 
@@ -231,13 +232,15 @@ class StorySDKTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ctx.select(Scene)
             with self.assertRaises(ValueError):
-                p.follow('Owns', Scene)
+                p.follow('LocatedIn', Scene)
             with self.assertRaises(ValueError):
-                p.follow('LocatedIn', Character)
+                p.follow('graph.Owns', Scene)
+            with self.assertRaises(ValueError):
+                p.follow('core.LocatedIn', Character)
             with self.assertRaises(AttributeError):
                 p.body.stamina.capacity.increase(1)
             with self.assertRaises(AttributeError):
-                p.follow('LocatedIn', Scene).temperature.adjust(1)
+                p.follow('core.LocatedIn', Scene).temperature.adjust(1)
             with self.assertRaises(AttributeError):
                 p.body.unknown.increase(1)
             for raw in (None, 1.5, {'get': 'event.minutes'}, p):
@@ -269,7 +272,7 @@ class StorySDKTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 saved['field'].increase(1)
             with self.assertRaises(ValueError):
-                saved['p'].follow('LocatedIn', Scene)
+                saved['p'].follow('core.LocatedIn', Scene)
             field.decrease(2)
 
         pack = self.rules.compile()
@@ -278,6 +281,8 @@ class StorySDKTest(unittest.TestCase):
         self.assertEqual([len(r['effects']) for r in pack['rules']], [1, 1])
 
     def test_identifier_limits_and_uniqueness(self):
+        with self.assertRaises(TypeError):
+            self.rules.on(Event.TimeElapsed, rule_id='old')
         for bad in ('', '.a', 'a.', 'a..b', 'a.2b', 'A', 'a-b', 'a' * 65):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):

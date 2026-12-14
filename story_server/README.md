@@ -1,6 +1,6 @@
 # Story Engine Server v1
 
-在项目根目录启动 `./admin/start.sh`，或 `admin/.venv/bin/python -B -m story_server`。服务前台运行，Ctrl+C 停止；原 `admin/server.py` 入口保留。管理台 http://127.0.0.1:8765/ ，交互文档 `/docs`，机器可读契约 `/openapi.json`。默认只允许本机访问。无需启动第二个 Admin 后端。
+在项目根目录启动 `./admin/start.sh`，或 `admin/.venv/bin/python -B -m story_server`。服务前台运行，Ctrl+C 停止。管理台 http://127.0.0.1:8765/ ，交互文档 `/docs`，机器可读契约 `/openapi.json`。默认只允许本机访问。无需启动第二个 Admin 后端。
 
 ## 安装与验证
 
@@ -26,10 +26,11 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 ## 接口和权限
 
-- `STORY_HOST`、`STORY_PORT` 设置 TCP 监听地址和端口，兼容 `ADMIN_HOST`、`ADMIN_PORT`。无令牌时限制本机 Host、来源和对端。默认模式信任本机用户；共享主机也应配置令牌。
+- `STORY_HOST`、`STORY_PORT` 设置 TCP 监听地址和端口，默认 `127.0.0.1:8765`。无令牌时限制本机 Host、来源和对端。默认模式信任本机用户；共享主机也应配置令牌。
+- 管理台、事件流和游戏接口只使用 `/api/v1/` 前缀。`/api` 和旧版 `/api/...` 地址返回 JSON 404，不要求登录，也不回退到管理台首页。
 - `STORY_ADMIN_TOKEN` 提供全部权限。另设不同的 `STORY_TOKEN` 作为游戏令牌，仅能列档和使用下述三条游戏接口。**只设置 `STORY_TOKEN` 时它也拥有管理权限**。客户端将需要使用的令牌放到其进程的 `STORY_TOKEN`；管理页面按提示输入，不写本地存储。令牌通过 `Authorization: Bearer …` 发送。游戏令牌可查看所有档的叙述者私密信息，不是玩家级或按档隔离的授权。
 - 远程访问必须配置令牌，使用 HTTPS 反向代理，阻止公网直连 HTTP 后端；在代理限制请求体、连接数并关闭日志中的查询参数、凭据和 SSE 缓冲。不要把本机免认证服务经代理公开。配置变化后重启服务。
-- 管理：`/api/v1/{overview,cards,worlds,stories,saves}`，兼容旧 `/api/...`。`GET /api/v1/system/status` 返回进程运行时间、最近 1024 个 API 响应头耗时的 P95 及缓存计数。`GET /api/v1/events` 是 SSE，连接时发送 `ready`，本进程写成功后发送可合并的 `changed`，客户端重新拉取数据。不是持久消息队列，离线写入或别的进程不会直接广播。
+- 管理：`/api/v1/{overview,cards,worlds,stories,saves}`。`GET /api/v1/system/status` 返回进程运行时间、最近 1024 个 API 响应头耗时的 P95 及缓存计数。`GET /api/v1/events` 是 SSE，连接时发送 `ready`，本进程写成功后发送可合并的 `changed`，客户端重新拉取数据。不是持久消息队列，离线写入或别的进程不会直接广播。
 - 游戏：前缀 `/api/v1/saves/{档名}/branches/{分支名}`。`GET /context?keywords=...` 取得 `version`、`node`、`step`、`branch`、`save` 和与 CLI 同格式的 `text`。`POST /query` 只允许查询白名单，不执行 shell、不读客户端指定的服务端文件。`POST /turns` 传 JSON，`turn` 为原引擎[单步契约](../engine/README.md#单步格式虚构示例不属于任何存档)：
 
 ```json
@@ -46,7 +47,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 导演推演由用户的 Agent 执行。`POST /query` 传 `{"command":"graph","args":["preview","--director"],"draft":{"input":"等一会儿","minutes":10}}`，解析 `text` 中的版本及任务。答复随 `POST /turns` 的 `turn.simulation.director_replies` 提交；工作流程与约束见[导演交互协议](../engine/SIMULATION.md#用户-agent-推演)。不需要服务器模型凭据或长连接。
 
-## v6 类型反射
+## 类型反射
 
 用游戏令牌向 `POST /api/v1/saves/{档名}/branches/{分支名}/query` 发送只读查询，例如：
 
@@ -54,12 +55,18 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 {"command":"types","args":["--step","0","describe","std.Percentage"]}
 ```
 
-与 `graph` 一样，档名、分支只从路径读取。`args` 可先传 `--step`、`--node`、`--tag` 之一及其值，再传 `list` 或 `describe|dependencies|usages` 和限定 ID。不接受 `--slot`、`draft`；未知 ID 返回 400。响应的 `text` 是 [JSON 查询结果](../client/README.md#v6-类型反射)，`kind` 为 `type`、`property`、`component`、`node`、`edge` 或 `struct`。`digest` 来自所选节点的类型注册表，不替代 `version`。
+与 `graph` 一样，档名、分支只从路径读取。`args` 可先传 `--step`、`--node`、`--tag` 之一及其值，再传 `list` 或 `describe|dependencies|usages` 和限定 ID。不接受 `--slot`、`draft`；未知 ID 返回 400。响应的 `text` 是 [JSON 查询结果](../client/README.md#类型反射)，`kind` 为 `type`、`property`、`component`、`node`、`edge` 或 `struct`。`digest` 来自所选节点的类型注册表，不替代 `version`。
 
 `GET /context` 的完整、复用和增量模式均省略 `definitions` 和图类型声明，保留按主体引用组织的局部组件值。反射查询不改变分支头、版本或游标。
 
+## v7 数据契约
+
+- SQLite `user_version` 必须等于 `timeline.DB_VERSION`（3）。管理台列表对版本不符的档标明错误，不读取分支头或摘要。服务不自动迁移或补表；旧库须先备份并离线迁移，不能只修改版本号。
+- 建档时统一创建存档 UUID、分支修订表和回合回执表 `turn_receipts`。复制存档会分配新 UUID，不复制原档回执。
+- 快照 `schema_version` 为 `7`，规则包使用 `story.rules/2`。人物卡和创角预设仍为 `schema_version: 1`，所有故事的 `by_origin` 键统一为 `故事ID:起点`，例如 `old-town:春节`。
+
 ## 运行边界
 
-当前为单机单进程。`Gameplay` 依赖 `GameRepository`，本地实现 `SQLiteRepository` 复用 `story.execute`、时间线和原有目录锁，显式分支不切换 `CURRENT` 或活动分支。新库有内部 UUID，旧 v2 库沿用起点摘要作为兼容标识；分支修订号和回合回执在写入时按需创建，复制存档不复制回执。读旧档无需迁移。对外仍按档名寻址，不能把档名用作跨租户唯一 ID。
+当前为单机单进程。`Gameplay` 依赖 `GameRepository`，本地实现 `SQLiteRepository` 复用 `story.execute`、时间线和原有目录锁，显式分支不切换 `CURRENT` 或活动分支。对外仍按档名寻址，不能把档名用作跨租户唯一 ID。
 
 服务复用类型模型、故事、世界书和模板缓存。请求时按资源类别检查变更；原生类型模块变化需重启。现阶段不持有跨请求的活动快照或长连接，SQLite 事务是权威状态。管理端仍用 `admin/engine_bridge.py` 的文件及 SQLite 实现。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。

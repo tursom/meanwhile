@@ -39,7 +39,16 @@ class ArchiveTest(unittest.TestCase):
     def show(self, *args):
         return json.loads(self.cli('show', *args, '--json'))
 
+    def test_version_uses_only_metadata_available_in_hot_frame_and_summary(self):
+        with story.database(self.hot) as db:
+            view = story.tree.reader(db, 0)
+            token = story.version(self.hot, db, 0, view.full())
+            for metadata in (view.hot, story.tree.summary(db, 0)):
+                self.assertEqual(story.version(self.hot, db, 0, metadata), token)
+
     def test_round_trip_current_and_transparent_reads(self):
+        with closing(sqlite3.connect(self.hot)) as db, db:
+            db.execute("INSERT INTO turn_receipts VALUES ('request', 'digest', 'result')")
         self.cli('fork', '另一线')
         self.cli('tag', '起点')
         before = self.show()
@@ -61,6 +70,24 @@ class ArchiveTest(unittest.TestCase):
         self.cli('restore', '甲')
         self.assertFalse(self.cold.exists())
         self.assertEqual(self.hot.read_bytes(), raw)
+
+    def test_reject_old_database_hot_and_cold(self):
+        with closing(sqlite3.connect(self.hot)) as db, db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (story.tree.DB_VERSION,))
+            db.execute('PRAGMA user_version=2')
+        raw = self.hot.read_bytes()
+        with self.assertRaisesRegex(ValueError, '不支持的数据库格式'):
+            self.show()
+        with self.assertRaisesRegex(ValueError, '不支持的数据库格式'):
+            self.cli('archive', '甲')
+        self.assertEqual(self.hot.read_bytes(), raw)
+        blob = zstd.compress(raw, options={zstd.CompressionParameter.checksum_flag: 1})
+        self.cold.write_bytes(blob)
+        self.hot.unlink()
+        with self.assertRaisesRegex(ValueError, '不支持的数据库格式'):
+            self.cli('restore', '甲')
+        self.assertEqual(self.cold.read_bytes(), blob)
+        self.assertFalse(self.hot.exists())
 
     def test_inactive_switch_and_visit(self):
         self.cli('copy', '乙')

@@ -19,8 +19,11 @@ _CACHE_BYTES = 8 << 20
 
 
 def _root(root):
-    if root == '':
-        return _EMPTY
+    return _EMPTY if root == '' else root_digest(root)
+
+
+def root_digest(root):
+    """Decode a nonempty manifest root; only the store accepts an empty tree."""
     if not isinstance(root, str) or len(root) != 64:
         raise ValueError('Invalid CAS root')
     digest = bytes.fromhex(root)

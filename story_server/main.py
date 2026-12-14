@@ -59,6 +59,18 @@ DEV = ['http://127.0.0.1:5173', 'http://localhost:5173']
 GAME = re.compile(r'/api/v1/saves/[^/]+/branches/[^/]+/(context|turns|query)')
 
 
+def api_namespace(app):
+    """Reject unversioned paths before CORS preflight, authentication and SPA fallback."""
+    async def dispatch(scope, receive, send):
+        if scope['type'] == 'http':
+            path = scope['path']
+            if (path == '/api' or path.startswith('/api/')) and not path.startswith('/api/v1/'):
+                return await JSONResponse({'detail': 'API endpoint not found'}, 404)(scope, receive, send)
+        await app(scope, receive, send)
+
+    return dispatch
+
+
 def create_app(repository=None):
     api = FastAPI(title='Story Engine Server', version='1.0.0')
     game = Gameplay(repository or SQLiteRepository())
@@ -72,8 +84,8 @@ def create_app(repository=None):
 
     @api.middleware('http')
     async def protect(request: Request, call_next):
-        path = request.url.path
-        if not path.startswith('/api/'):
+        path = request.scope['path']
+        if not path.startswith('/api/v1/'):
             return await call_next(request)
         if admin_token:
             auth = request.headers.get('authorization', '').encode()
@@ -99,6 +111,7 @@ def create_app(repository=None):
         return response
 
     api.add_middleware(CORSMiddleware, allow_origins=DEV, allow_methods=['*'], allow_headers=['*'])
+    api.add_middleware(api_namespace)
 
     @api.exception_handler(story.VersionConflict)
     async def conflict(request, exc):
@@ -156,13 +169,12 @@ def create_app(repository=None):
         return StreamingResponse(stream(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
     api.include_router(management, prefix='/api/v1', tags=['admin'])
-    api.include_router(management, prefix='/api', include_in_schema=False)
     if (DIST / 'assets').is_dir():
         api.mount('/assets', StaticFiles(directory=DIST / 'assets'), name='assets')
     if (DIST / 'index.html').is_file():
         @api.get('/{path:path}', include_in_schema=False)
         def spa(path: str):
-            if path.startswith('api/'):
+            if path == 'api' or path.startswith('api/'):
                 raise HTTPException(404, 'API endpoint not found')
             return FileResponse(DIST / 'index.html')
     return api
@@ -173,8 +185,8 @@ app = create_app()
 
 def start():
     import uvicorn
-    host = os.getenv('STORY_HOST', os.getenv('ADMIN_HOST', '127.0.0.1'))
-    port = int(os.getenv('STORY_PORT', os.getenv('ADMIN_PORT', '8765')))
+    host = os.getenv('STORY_HOST', '127.0.0.1')
+    port = int(os.getenv('STORY_PORT', '8765'))
     if host not in LOCAL and not (os.getenv('STORY_ADMIN_TOKEN') or os.getenv('STORY_TOKEN')):
         raise SystemExit('非本机监听必须配置令牌，请在 HTTPS 反向代理后部署')
     uvicorn.run(app, host=host, port=port, access_log=False, workers=1, timeout_graceful_shutdown=3)

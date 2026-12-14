@@ -7,13 +7,16 @@ import re
 
 from pydantic import TypeAdapter
 
-from contracts import Extensions, RULES
+from contracts import Extensions, RegisteredExtension, RULES
 from profiles import Card, TEMPLATES
 import setting
+from type_modules import extension_field
 
 
 EDITABLE = {'optional', 'required', 'default'}
 LANGUAGES = {'none': '不会', 'basic': '基础', 'intermediate': '中等', 'fluent': '流利', 'native': '母语'}
+CONTROL_TYPES = {'Text': 'core.Text', 'Enum': 'core.Enum', 'Boolean': 'core.Boolean', 'Integer': 'core.Integer',
+                 'Height': 'biology.Height', 'Weight': 'biology.Weight', 'List': 'List<core.Text>'}
 
 
 def fields(config, origin):
@@ -64,20 +67,14 @@ def questionnaire(config, origin, template=None):
 
 
 def checked(rule, value):
-    if rule.type in ('Text', 'Enum'):
-        valid = isinstance(value, str) and value.strip()
-    elif rule.type == 'List':
-        valid = isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
-    elif rule.type == 'Boolean':
-        valid = type(value) is bool
-    elif rule.type == 'Integer':
-        valid = type(value) is int
-    else:
-        value = TypeAdapter(RULES.resolve(rule.type)).validate_python(value, strict=True)
-        valid = True
-    if not valid or (rule.mode == 'required' and value == []):
+    try:
+        value = TypeAdapter(RULES.resolve(CONTROL_TYPES[rule.type])).validate_python(value, strict=True)
+    except ValueError as exc:
+        raise ValueError(f'{rule.label} 需要 {rule.type}') from exc
+    choices = value if isinstance(value, list) else [value]
+    if any(isinstance(v, str) and not v.strip() for v in choices) or (rule.mode == 'required' and value == []):
         raise ValueError(f'{rule.label} 需要 {rule.type}')
-    if rule.options and any(v not in rule.options for v in (value if isinstance(value, list) else [value])):
+    if rule.options and any(v not in rule.options for v in choices):
         raise ValueError(f'{rule.label} 超出可选范围')
     if rule.min is not None or rule.max is not None:
         if rule.type not in ('Integer', 'Height', 'Weight'):
@@ -146,7 +143,7 @@ def build(config, origin, template, answers, seed):
         if path[:2] == ['state', 'extensions']:
             if rule.type not in ('Text', 'Integer', 'Boolean', 'Enum'):
                 raise ValueError('扩展属性类型不受支持')
-            extension = {'type': rule.type, 'label': rule.label, 'value': value}
+            extension = {'type': CONTROL_TYPES[rule.type], 'label': rule.label, 'value': value}
             if rule.type == 'Enum':
                 extension['values'] = rule.options
             state['extensions'][path[-1]] = extension
@@ -162,10 +159,14 @@ def build(config, origin, template, answers, seed):
             raise ValueError('自由扩展必须有玩家补充设定作为依据')
         extra = TypeAdapter(Extensions).validate_python(answers['_extensions'], strict=True)
         reserved = {r.field.split('.')[-1] for r in rules.values()} | RULES.reserved
+        definitions = None
         for key, entry in extra.items():
-            if key in reserved or entry.audience != 'hidden':
+            if isinstance(entry, RegisteredExtension) and definitions is None:
+                definitions = setting.type_definitions(config)
+            record = entry.model_dump()
+            if key in reserved or extension_field(definitions, record)['audience'] != 'hidden':
                 raise ValueError(f'扩展冲突或公开：{key}')
-            state['extensions'][key] = entry.model_dump()
+            state['extensions'][key] = record
     return Card.model_validate(data), state
 
 

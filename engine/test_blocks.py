@@ -83,7 +83,7 @@ class BlocksTest(unittest.TestCase):
 
     def test_clock_deadlines_and_branch_isolation(self):
         data = large_world(1)
-        data['items']['letter_0']['extensions'] = {'wet': {'type': 'Boolean', 'value': True, 'label': '潮湿',
+        data['items']['letter_0']['extensions'] = {'wet': {'type': 'core.Boolean', 'value': True, 'label': '潮湿',
                                                          'remaining_minutes': 8}}
         self.start(state.normalize(data))
         self.play(turn(0, schedule=[
@@ -127,17 +127,26 @@ class BlocksTest(unittest.TestCase):
             tree.export(self.db, other, 2)
             self.assertEqual(tree.load(other, 2), self.expected)
 
-    def test_legacy_entry_and_rejected_turn(self):
+    def test_reject_unpartitioned_entry_without_writes(self):
         data = state.initial()
         self.start(data)
-        self.db.execute('DROP TABLE summaries')
-        self.db.execute('DROP TABLE cas_objects')
         self.db.execute('UPDATE nodes SET snapshot=? WHERE id=0', (json.dumps(data),))
         self.db.commit()
-        self.assertIsNone(tree.reader(self.db, 0))
-        self.play(turn(), local=False)
+        before = self.db.total_changes
+        for read in (tree.reader, tree.load, tree.window):
+            with self.subTest(read=read), self.assertRaises(ValueError):
+                read(self.db, 0)
+        with self.assertRaises(ValueError):
+            tree.play(self.db, turn())
+        with self.assertRaises(ValueError):
+            tree.append(self.db, state.advance(data, turn()))
+        self.assertEqual(self.db.total_changes, before)
         self.assertEqual(self.db.execute('SELECT snapshot FROM nodes WHERE id=0').fetchone()[0], json.dumps(data))
-        self.assertTrue(tree.reader(self.db, 1))
+
+    def test_rejected_turn(self):
+        self.start(state.initial())
+        self.play(turn())
+        self.assertIsInstance(tree.reader(self.db, 1), blocks.View)
         with self.assertRaises(ValueError), self.db:
             tree.play(self.db, turn(changes={'characters': {'anna': {'inventory': ['suitcase']}}}))
         self.assertEqual(tree.active(self.db)[1], 1)

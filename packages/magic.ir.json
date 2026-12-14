@@ -13,7 +13,7 @@
         "properties": {
           "rate": "magic.rate"
         },
-        "source": "Character",
+        "source": "core.Character",
         "target": "magic.Crystal",
         "unique": true
       }

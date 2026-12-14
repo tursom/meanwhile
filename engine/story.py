@@ -28,7 +28,7 @@ import rules_runtime
 from worldgraph import WorldGraph
 from contracts import RULES
 from profiles import Card, ROLES, TEMPLATES, load_card
-from state import advance, initial, require, switch_control
+from state import initial, require, switch_control
 from projection import panel
 from properties import properties
 
@@ -68,7 +68,7 @@ def database(path, mode='ro', *, check_version=True):
     with archive.materialize(path, mode) as physical:
         with closing(sqlite3.connect(f'{physical.as_uri()}?mode={mode}', uri=True)) as db:
             db.execute('PRAGMA foreign_keys=ON')
-            if mode != 'rwc' and check_version and db.execute('PRAGMA user_version').fetchone()[0] != 2:
+            if mode != 'rwc' and check_version and db.execute('PRAGMA user_version').fetchone()[0] != tree.DB_VERSION:
                 raise ValueError(f'不支持的数据库格式：{path.stem}')
             yield db
 
@@ -90,6 +90,7 @@ class VersionConflict(ValueError):
 
 
 def version(path, db, node, state, regenerate=False, *, branch=None):
+    # Callers may supply just the hot frame or a node summary.
     world_id = state['world_id']
     text = json.dumps([path.name, tree.position(db, branch), node, regenerate, RULES.digest,
                        setting.story(state['story_id']).model_dump(), setting.world(world_id).model_dump(),
@@ -140,17 +141,15 @@ def context_facts(state, view):
     graph = WorldGraph._from_validated(state)
     summary = {k: v for k, v in state.items() if k not in (
         'scenes', 'passages', 'characters', 'tracking', 'rulesets', 'turn', 'graph', 'definitions', 'components')}
-    if 'components' in state:
-        summary['components'] = context_components(state)
-    if state.get('rulesets'):
-        summary['rulesets'] = rules_runtime.manifest(state['rulesets'])
+    summary['components'] = context_components(state)
+    summary['rulesets'] = rules_runtime.manifest(state['rulesets'])
     # Registered graph types also contain expanded copies of property definitions.
     summary['graph'] = {k: v for k, v in state['graph'].items() if k not in ('events', 'node_types', 'edge_types')}
     summary['characters'] = {who: {k: v for k, v in person.items() if k != 'profile'}
                              for who, person in state['characters'].items()}
     who = state['controlled_id']
-    memories = view.memories(who, 5) if view else graph.memories(who, 5)
-    if view and view.hot.get('$simulation'):
+    memories = view.memories(who, 5)
+    if view.hot.get('$simulation'):
         from overlay import Overlay
         from simulation import entity_context
         from beliefs import BeliefEngine
@@ -179,7 +178,7 @@ def context(db, path, branch, node, state, view, token, args, emit):
               (e['constant'] or any(k.casefold() in query for k in e['key']))]
     facts, graph = context_facts(state, view)
     scope = [path.name, tree.context_scope(db, branch, state['step']), bool(args.regenerate), RULES.digest,
-             config.model_dump(), world.model_dump(), lore, profiles, facts['state'].get('rulesets')]
+             config.model_dump(), world.model_dump(), lore, profiles, facts['state']['rulesets']]
     scope_digest = hashlib.sha256(compact(scope).encode()).digest()
     lore_id = hashlib.sha256(compact(active).encode()).hexdigest()[:12]
 
@@ -212,15 +211,15 @@ def context(db, path, branch, node, state, view, token, args, emit):
         emit('【当前世界书】以下为本轮全部激活条目。')
         for entry in active:
             emit(entry)
-    if view and view.hot.get('$simulation'):
+    if view.hot.get('$simulation'):
         emit('【导演】先用 graph preview --director --brief 传 input 和 minutes，按任务 ID 随 simulation.director_replies 交回。local_simulation 的约束与信念非共通知识。')
-    if state.get('rulesets'):
+    if state['rulesets']:
         emit('【规则包】按实际分钟自动结算，先用 graph preview --brief 核对 rule_effects，不重复修改同一字段。')
     if mode == 'delta':
         previous = facts
         if base != node:
             old_view = tree.reader(db, base)
-            old = old_view.window(context=True) if old_view else tree.load(db, base)
+            old = old_view.window(context=True)
             previous, _ = context_facts(old, old_view)
             if not receipt:
                 emit('【最近一轮】', compact({k: state['turn'][k] for k in ('input', 'narration', 'minutes')}))
@@ -234,8 +233,7 @@ def context(db, path, branch, node, state, view, token, args, emit):
         for observers in groups.values():
             emit(compact({'observers': observers, **facts['perceptions'][observers[0]]}))
         emit('【叙述者资料】以下不是人物共通知识。完整地图另用 map 查询。')
-        if 'definitions' in state:
-            emit('类型目录用 types list，按需用 types describe 限定ID 查询定义。')
+        emit('类型目录用 types list，按需用 types describe 限定ID 查询定义。')
         emit('临场细节按需建模：修辞留正文，轻量事实用场景 details，互动时再实例化。临时对象设 lifecycle；实际关注可用 touch。')
         if facts['memories']:
             emit('【当前受控者近期回忆】人物认知未必属实。其他人物按需用 graph memories 实例ID 查询。')
@@ -262,14 +260,13 @@ def inspect_simulation(db, node, args, emit):
     from simulation import entity_context
     from beliefs import BeliefEngine
     view = tree.reader(db, node)
-    store = Overlay(None, view.store, view.root) if view else Overlay()
+    store = Overlay(None, view.store, view.root)
     if args.event:
         result = thaw(store.get('causal/events/' + args.event))
     elif args.subject:
         result = BeliefEngine().for_subject(store, args.subject)
     else:
-        now = view.now if view else tree.load(db, node)['world']['elapsed_minutes']
-        result = entity_context(store, args.target or 'world', now)
+        result = entity_context(store, args.target or 'world', view.now)
     emit(json.dumps(result, ensure_ascii=False, indent=2))
 
 
@@ -303,7 +300,7 @@ def inspect_graph(state, args, *, db, node, agent_version, emit=print):
         draft = args.draft if args.query == 'preview' else {
             'input': '[预演]', 'narration': '回收预演', 'minutes': args.after}
         report = None
-        if view and (view.hot.get('$simulation') or isinstance(draft, dict) and 'simulation' in draft):
+        if view.hot.get('$simulation') or isinstance(draft, dict) and 'simulation' in draft:
             from simulation import SimulationPipeline
             _, draft, report = SimulationPipeline().plan(
                 view, draft, db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0], agent_version=agent_version)
@@ -313,7 +310,7 @@ def inspect_graph(state, args, *, db, node, agent_version, emit=print):
             brief = {'valid': True, 'version': agent_version}
             if report:
                 brief['simulation'] = brief_simulation(report)
-            if state.get('rulesets'):
+            if state['rulesets']:
                 brief['rule_effects'] = graph.rule_effects
             if effects := list(graph.effects()):
                 brief['effects'] = effects
@@ -327,13 +324,11 @@ def inspect_graph(state, args, *, db, node, agent_version, emit=print):
             result['simulation'] = report
             result['version'] = agent_version
         if args.query == 'preview':
-            if state.get('rulesets'):
+            if state['rulesets']:
                 result['rule_effects'] = graph.rule_effects
             result.update(graph=graph.snapshot['graph'], effects=list(graph.effects()), dirty=sorted(graph.dirty))
     elif args.query == 'properties':
         result = [prop.record() for prop in properties(state, args.source)]
-    elif args.query == 'memories':
-        result = graph.memories(args.who or state['controlled_id'], args.limit)
     elif args.query == 'neighbors':
         result = graph.neighbors(args.projection, args.source)
     elif args.query == 'path':
@@ -486,7 +481,6 @@ def execute(db, path, args, *, branch=None, emit=print):
         from simulation import SimulationPipeline
         require(isinstance(args.draft, dict), '导演预演需要输入对象')
         view = tree.reader(db, node)
-        require(view is not None, '导演预演需要 CAS 存档')
         token = version(path, db, node, view.hot, bool(retry), branch=branch)
         draft = {'narration': '[导演预演]', **args.draft}
         if retry:
@@ -497,27 +491,23 @@ def execute(db, path, args, *, branch=None, emit=print):
         return
     if cmd == 'graph' and args.query == 'memories':
         view = tree.reader(db, node)
-        if view:
-            records = view.memories(args.who or view.hot['controlled_id'], args.limit)
-            emit(json.dumps(records, ensure_ascii=False, indent=2))
-            return
+        records = view.memories(args.who or view.hot['controlled_id'], args.limit)
+        emit(json.dumps(records, ensure_ascii=False, indent=2))
+        return
     if cmd == 'commit':
         state = tree.summary(db, node)
     elif cmd == 'context':
         view = tree.reader(db, node)
-        if view:
-            state = view.window(context=True)
-        else:
-            state = tree.load(db, node)
+        state = view.window(context=True)
     elif cmd == 'scene' and args.after is not None:
         preview = {'input': '[预览]', 'narration': '场景预览', 'minutes': args.after}
         view = tree.reader(db, node)
-        if view and view.hot.get('$simulation'):
+        if view.hot.get('$simulation'):
             from simulation import SimulationPipeline
             _, preview, simulation_report = SimulationPipeline().plan(
                 view, preview, db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0],
                 agent_version=version(path, db, node, view.hot, branch=branch))
-        state = view.preview(preview, args.observer) if view else advance(tree.load(db, node), preview, count_turn=False)
+        state = view.preview(preview, args.observer)
     elif cmd in ('cast', 'map', 'visit', 'depart', 'control', 'graph') or (cmd == 'show' and args.json):
         state = tree.load(db, node)
     else:

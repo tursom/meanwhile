@@ -16,8 +16,8 @@ ROLES = tuple(sorted(p.stem for p in CARDS.glob('*.yaml') if p.is_file() and not
 TEMPLATES = tuple(sorted(p.stem for p in PRESETS.glob('*.yaml') if p.is_file() and not p.is_symlink()))
 Positive = Annotated[int, Field(gt=0)]
 Language = Annotated[str, Field(pattern=r'^[a-z]{2,3}$')]
-Height = RULES.resolve('Height')
-Weight = RULES.resolve('Weight')
+Height = RULES.resolve('biology.Height')
+Weight = RULES.resolve('biology.Weight')
 
 
 class CardLoader(yaml.SafeLoader):
@@ -137,7 +137,7 @@ class Card(Strict):
     languages: dict[Language, Literal['none', 'basic', 'intermediate', 'fluent', 'native']]
     speech: list[Speech]
     intimacy: Intimacy
-    by_origin: dict[Nonblank, list[Nonblank]]
+    by_origin: dict[Annotated[str, Field(pattern=r'^[a-z][a-z0-9_-]{0,47}:.*\S.*$')], list[Nonblank]]
     portrayal: Portrayal
 
     @model_validator(mode='after')

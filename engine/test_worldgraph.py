@@ -8,6 +8,7 @@ import timeline
 from contracts import RULES
 from scenes import view
 from state import advance, initial, normalize
+from type_system.values import PRIMITIVES, resolve_value
 from worldgraph import WorldGraph
 
 
@@ -17,36 +18,36 @@ def hidden(kind):
 
 def magic():
     return {
-        'node_types': {'Crystal': {'fields': {'energy': hidden('Percentage')}}},
-        'nodes': {'gem': {'type': 'Crystal', 'properties': {'energy': 15}}},
+        'node_types': {'graph.Crystal': {'fields': {'energy': hidden('std.Percentage')}}},
+        'nodes': {'gem': {'type': 'graph.Crystal', 'properties': {'energy': 15}}},
         'edge_types': {
-            'Charge': {'source': 'Character', 'target': 'Crystal', 'unique': False},
-            'Resonance': {'source': 'Crystal', 'target': 'Character', 'fields': {'name': hidden('Text')}}},
+            'graph.Charge': {'source': 'core.Character', 'target': 'graph.Crystal', 'unique': False},
+            'graph.Resonance': {'source': 'graph.Crystal', 'target': 'core.Character', 'fields': {'name': hidden('core.Text')}}},
         'edges': {
-            'slow': {'type': 'Charge', 'source': 'character:traveler', 'target': 'node:gem', 'cost': 4},
-            'fast': {'type': 'Charge', 'source': 'character:traveler', 'target': 'node:gem', 'cost': 1},
-            'sense': {'type': 'Resonance', 'source': 'node:gem', 'target': 'character:keeper',
+            'slow': {'type': 'graph.Charge', 'source': 'character:traveler', 'target': 'node:gem', 'cost': 4},
+            'fast': {'type': 'graph.Charge', 'source': 'character:traveler', 'target': 'node:gem', 'cost': 1},
+            'sense': {'type': 'graph.Resonance', 'source': 'node:gem', 'target': 'character:keeper',
                       'cost': 2, 'properties': {'name': '共鸣'}}},
-        'projections': {'mana': {'edges': ['Charge', 'Resonance']}},
+        'projections': {'mana': {'edges': ['graph.Charge', 'graph.Resonance']}},
         'rules': {
             'glow': {'kind': 'signal', 'message': '感到共鸣', 'projection': 'mana',
-                     'source': 'character:traveler', 'target': 'Character', 'reach': 4},
+                     'source': 'character:traveler', 'target': 'core.Character', 'reach': 4},
             'fill': {'kind': 'adjust', 'field': 'energy', 'per_minute': 2, 'projection': 'mana',
-                     'source': 'character:traveler', 'target': 'Crystal', 'reach': 5}}}
+                     'source': 'character:traveler', 'target': 'graph.Crystal', 'reach': 5}}}
 
 
 def charged():
     data = magic()
-    data['node_types']['Crystal']['fields'] = {
-        'energy': {'type': 'Percentage', 'label': '能量', 'audience': 'observable', 'importance': 'high'},
-        'balance': hidden('Integer'), 'active': hidden('Boolean')}
+    data['node_types']['graph.Crystal']['fields'] = {
+        'energy': {'type': 'std.Percentage', 'label': '能量', 'audience': 'observable', 'importance': 'high'},
+        'balance': hidden('core.Integer'), 'active': hidden('core.Boolean')}
     data['nodes']['gem']['properties'].update(balance=-5, active=True)
-    data['edge_types']['Charge']['fields'] = {
-        'rate': {'type': 'Integer', 'label': '速率', 'audience': 'endpoints', 'importance': 'normal', 'unit': '点/分'},
-        'load': hidden('Percentage')}
+    data['edge_types']['graph.Charge']['fields'] = {
+        'rate': {'type': 'core.Integer', 'label': '速率', 'audience': 'endpoints', 'importance': 'normal', 'unit': '点/分'},
+        'load': hidden('std.Percentage')}
     for key in ('slow', 'fast'):
         data['edges'][key]['properties'] = {'rate': 100, 'load': 98}
-    data['rules']['boost'] = {**data['rules']['fill'], 'target': 'Charge', 'field': 'rate'}
+    data['rules']['boost'] = {**data['rules']['fill'], 'target': 'graph.Charge', 'field': 'rate'}
     return data
 
 
@@ -65,10 +66,63 @@ class WorldGraphTest(unittest.TestCase):
         self.assertEqual(world.path('movement', a, b)['path'], [])
         self.assertEqual(world.path('sound', a, b)['cost'], 2)
         self.assertIsNone(world.path('smell', a, b)['cost'])
-        self.assertEqual(world.neighbors('all', 'item:suitcase')['incoming'][0]['source'], 'character:tursom')
+        suitcase = world.neighbors('all', 'item:suitcase')
+        self.assertEqual(suitcase['type'], 'core.Item')
+        self.assertEqual(suitcase['incoming'][0], {'source': 'character:tursom', 'type': 'core.Carries'})
+        street = world.neighbors('sound', a)
+        self.assertEqual(street['type'], 'core.Scene')
+        self.assertEqual({edge['type'] for edge in street['outgoing']}, {'core.Passage'})
         changed = advance(start, {**turn(), 'changes': {'passages': {'front': {'door': 'open'}}}})
         self.assertEqual(WorldGraph(changed).path('movement', a, b)['cost'], 1)
         self.assertIsNone(world.path('movement', a, b)['cost'])
+
+    def test_qualified_native_projection(self):
+        world = WorldGraph(self.start).commit(turn({'projections': {'bonds': {'edges': ['core.Feelings']}}}))
+        keeper = world.neighbors('bonds', 'character:keeper')
+        self.assertEqual(keeper['type'], 'core.Character')
+        edge, = keeper['outgoing']
+        self.assertEqual(edge['type'], 'core.Feelings')
+        self.assertEqual(edge['properties'], self.start['relationships']['keeper->traveler'])
+
+    def test_no_short_type_references(self):
+        schema = Draft202012Validator(RULES.schema('turn'))
+        graph = magic()
+        for edits in [
+            {'node_types': {'Crystal': {}}}, {'edge_types': {'Charge': None}},
+            {'node_types': {'magic.Crystal': None}}, {'edge_types': {'core.Passage': None}},
+            {'nodes': {'gem': {'type': 'Crystal'}}},
+            {'edges': {'fast': {**graph['edges']['fast'], 'type': 'Charge'}}},
+            {'edge_types': {'graph.Link': {'source': 'Character', 'target': 'graph.Crystal'}}},
+            {'edge_types': {'graph.Link': {'source': 'core.Character', 'target': 'Crystal'}}},
+            {'projections': {'doors': {'edges': ['Passage']}}},
+            {'rules': {'glow': {**graph['rules']['glow'], 'target': 'Character'}}},
+            {'rules': {'fill': {**graph['rules']['fill'], 'target': 'Crystal'}}},
+            *({'node_types': {'graph.Test': {'fields': {'x': hidden(name)}}}}
+              for name in ('Text', 'Integer', 'Boolean', 'Percentage')),
+        ]:
+            with self.subTest(edits=edits):
+                self.assertFalse(schema.is_valid(turn(edits)))
+                with self.assertRaises(ValueError):
+                    RULES.turn.model_validate(turn(edits))
+        for name, spec in PRIMITIVES.items():
+            short = name.split('.')[1]
+            definitions = {'types': {short: spec}}
+            with self.subTest(name=name):
+                self.assertEqual(resolve_value(definitions, name), spec)
+                with self.assertRaises(ValueError):
+                    resolve_value(definitions, short)
+
+    def test_no_short_snapshot_declarations(self):
+        schema = Draft202012Validator(RULES.schema('snapshot'))
+        data = advance(self.start, turn(magic()))
+        for group, name in [('node_types', 'Crystal'), ('edge_types', 'Charge')]:
+            snapshot = deepcopy(data)
+            table = snapshot['graph'][group]
+            table[name] = table.pop('graph.' + name)
+            with self.subTest(group=group):
+                self.assertFalse(schema.is_valid(snapshot))
+                with self.assertRaises(ValueError):
+                    normalize(snapshot)
 
     def test_commit_isolation_and_dirty(self):
         world = WorldGraph(self.start)
@@ -94,7 +148,7 @@ class WorldGraphTest(unittest.TestCase):
                'perspectives': {'keeper': '以为是药方'}}
         two = {'summary': '收起信', 'participants': ['traveler']}
         world = WorldGraph(self.start).commit(turn({'events': {'letter': one, 'hide': two}}))
-        self.assertEqual(world.memories('keeper'), [{'event': 'letter', 'role': 'Witnessed', 'summary': '以为是药方'}])
+        self.assertEqual(world.memories('keeper'), [{'event': 'letter', 'role': 'core.Witnessed', 'summary': '以为是药方'}])
         self.assertEqual([m['summary'] for m in world.memories('traveler')], ['一封信落在门口', '收起信'])
         self.assertEqual(len(world.memories('traveler', limit=1)), 1)
         self.assertEqual(world.snapshot['graph']['events']['hide']['perspectives'], {})
@@ -110,10 +164,10 @@ class WorldGraphTest(unittest.TestCase):
         state = advance(self.start, draft)
         Draft202012Validator(RULES.schema('snapshot')).validate(state)
         self.assertEqual(normalize(state), state)
-        self.assertEqual(state['graph']['edge_types']['Charge']['fields'], data['edge_types']['Charge']['fields'])
-        self.assertEqual(state['graph']['node_types']['Crystal']['fields']['balance']['type'], 'Integer')
-        for group, kind, invalid in [('node_types', 'Crystal', ['self', 'source', 'target', 'endpoints']),
-                                     ('edge_types', 'Charge', ['self'])]:
+        self.assertEqual(state['graph']['edge_types']['graph.Charge']['fields'], data['edge_types']['graph.Charge']['fields'])
+        self.assertEqual(state['graph']['node_types']['graph.Crystal']['fields']['balance']['type'], 'core.Integer')
+        for group, kind, invalid in [('node_types', 'graph.Crystal', ['self', 'source', 'target', 'endpoints']),
+                                     ('edge_types', 'graph.Charge', ['self'])]:
             spec = data[group][kind]
             field = next(iter(spec['fields'].values()))
             bad = [{**field, 'audience': value} for value in invalid + ['unknown']]
@@ -122,7 +176,7 @@ class WorldGraphTest(unittest.TestCase):
             bad.extend({**field, **patch} for patch in [
                 {'label': ' '}, {'label': '字' * 33}, {'unit': '\t'}, {'unit': '字' * 13},
                 {'type': 'Number'}, {'importance': 'urgent'}, {'extra': 1}])
-            for value in [*bad, 'Integer']:
+            for value in [*bad, 'core.Integer']:
                 with self.subTest(group=group, value=value), self.assertRaises(ValueError):
                     RULES.turn.model_validate(turn({group: {kind: {**spec, 'fields': {'x': value}}}}))
 
@@ -148,8 +202,8 @@ class WorldGraphTest(unittest.TestCase):
 
     def test_qualified_fields_and_permissions(self):
         data = charged()
-        data['node_types']['Crystal']['fields']['energy']['type'] = 'local.Charge'
-        data['edge_types']['Charge']['fields']['load']['type'] = 'local.Locked'
+        data['node_types']['graph.Crystal']['fields']['energy']['type'] = 'local.Charge'
+        data['edge_types']['graph.Charge']['fields']['load']['type'] = 'local.Locked'
         definitions = {'types': {
             'local.Charge': {'base': 'core.Integer', 'min': 5, 'max': 18, 'operations': ['increase', 'decrease']},
             'local.Locked': {'base': 'core.Integer', 'operations': []}}}
@@ -169,7 +223,7 @@ class WorldGraphTest(unittest.TestCase):
             world.commit(turn({'rules': {'bad': {**data['rules']['boost'], 'field': 'load'}}}))
         for kind in ('local.Missing', 'std.Resource', 'core.Enum'):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
-                world.commit(turn({'node_types': {'Unused': {'fields': {'x': hidden(kind)}}}}))
+                world.commit(turn({'node_types': {'graph.Unused': {'fields': {'x': hidden(kind)}}}}))
 
     def test_invalid_property_edits_are_atomic(self):
         data = charged()
@@ -268,18 +322,18 @@ class WorldGraphTest(unittest.TestCase):
 
     def test_edge_adjust_stronger_detour_and_rule_validation(self):
         data = charged()
-        data['edge_types']['Resonance']['fields']['power'] = hidden('Integer')
+        data['edge_types']['graph.Resonance']['fields']['power'] = hidden('core.Integer')
         data['edges']['sense'].update(properties={'name': '共鸣', 'power': 1}, transmittance=0.1)
         data['edges']['fast']['transmittance'] = 0.06
         data['edges']['slow']['transmittance'] = 0.5
-        rule = {**data['rules']['boost'], 'target': 'Resonance', 'field': 'power', 'reach': 6}
+        rule = {**data['rules']['boost'], 'target': 'graph.Resonance', 'field': 'power', 'reach': 6}
         data['rules']['boost'] = rule
         world = WorldGraph(self.start).commit(turn(data))
         hits = [(e['target'], e['cost'], e['intensity']) for e in world.effects() if e['rule'] == 'boost']
         self.assertEqual(hits, [('edge:sense', 6, 0.05)])
-        for invalid in [{'field': 'name'}, {'field': 'missing'}, {'target': 'Crystal', 'field': 'active'},
-                        {'target': 'Feelings', 'field': 'affection'}, {'per_minute': 0},
-                        {**data['rules']['glow'], 'target': 'Charge'}]:
+        for invalid in [{'field': 'name'}, {'field': 'missing'}, {'target': 'graph.Crystal', 'field': 'active'},
+                        {'target': 'core.Feelings', 'field': 'affection'}, {'per_minute': 0},
+                        {**data['rules']['glow'], 'target': 'graph.Charge'}]:
             bad = invalid if 'kind' in invalid else {**rule, **invalid}
             with self.subTest(rule=bad), self.assertRaises(ValueError):
                 world.commit(turn({'rules': {'bad': bad}}))
@@ -348,16 +402,16 @@ class WorldGraphTest(unittest.TestCase):
         data = magic()
         for edits in [
             {'nodes': {'gem': None}},
-            {'nodes': {'gem': {'type': 'Crystal', 'properties': {'energy': True}}}},
-            {'nodes': {'gem': {'type': 'Crystal', 'properties': {'energy': 101}}}},
-            {'edge_types': {'LocatedIn': data['edge_types']['Charge']}},
-            {'edge_types': {'Charge': {**data['edge_types']['Charge'], 'unique': True}}},
+            {'nodes': {'gem': {'type': 'graph.Crystal', 'properties': {'energy': True}}}},
+            {'nodes': {'gem': {'type': 'graph.Crystal', 'properties': {'energy': 101}}}},
+            {'edge_types': {'core.LocatedIn': data['edge_types']['graph.Charge']}},
+            {'edge_types': {'graph.Charge': {**data['edge_types']['graph.Charge'], 'unique': True}}},
             {'edges': {'dup': data['edges']['sense']}},
             {'edges': {'sense': {**data['edges']['sense'], 'target': 'scene:porch'}}},
             {'edges': {'sense': {**data['edges']['sense'], 'cost': -1}}},
-            {'projections': {'sound': {'edges': ['Charge']}}},
-            {'projections': {'mana': {'edges': ['Unknown']}}},
-            {'rules': {'fill': {**data['rules']['fill'], 'target': 'Character', 'field': 'cash'}}},
+            {'projections': {'sound': {'edges': ['graph.Charge']}}},
+            {'projections': {'mana': {'edges': ['graph.Unknown']}}},
+            {'rules': {'fill': {**data['rules']['fill'], 'target': 'core.Character', 'field': 'cash'}}},
             {'rules': {'fill': {**data['rules']['fill'], 'code': 'unsupported'}}},
             {'rules': {'fill': {**data['rules']['fill'], 'kind': 'exec'}}},
         ]:

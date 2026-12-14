@@ -7,7 +7,7 @@ from jsonschema import Draft202012Validator
 import scenes
 import timeline as tree
 from contracts import RULES
-from state import advance, initial, normalize, switch_control
+from state import advance, initial, switch_control
 from test_worldgraph import magic
 from worldgraph import WorldGraph
 
@@ -63,7 +63,7 @@ class LifetimeTest(unittest.TestCase):
         self.assertFalse(promoted['tracking']['stamps'])
 
     def test_countdown_does_not_refresh_and_near_does_not_retain(self):
-        warm = {'type': 'Boolean', 'label': '温热', 'value': True, 'remaining_minutes': 30}
+        warm = {'type': 'core.Boolean', 'label': '温热', 'value': True, 'remaining_minutes': 30}
         first = advance(self.start, turn(changes={'items': {
             'tea': tea(IDLE, extensions={'warm': warm}),
             'book': {'name': '书', 'location': {'target': 'tea', 'relation': 'near'}}}}))
@@ -83,7 +83,7 @@ class LifetimeTest(unittest.TestCase):
         self.assertIn('box', stable['items'])
 
     def test_pending_and_extension_dependencies(self):
-        ref = {'type': 'ItemRef', 'label': '线索', 'value': 'tea', 'lifecycle': {'policy': 'temporary', 'turns': 2}}
+        ref = {'type': 'core.ItemRef', 'label': '线索', 'value': 'tea', 'lifecycle': {'policy': 'temporary', 'turns': 2}}
         first = advance(self.start, turn(changes={'items': {'tea': tea()}, 'world': {'extensions': {'clue': ref}}},
             schedule=[{'scene': 'street', 'kind': 'temperature', 'target': 'tea', 'after': 5, 'value': '19'}]))
         second = advance(first, turn())
@@ -96,14 +96,14 @@ class LifetimeTest(unittest.TestCase):
 
     def test_graph_cycle_and_weak_edges(self):
         a, b = 'node:a', 'node:b'
-        data = {'node_types': {'Prop': {}}, 'nodes': {
-            'a': {'type': 'Prop', 'lifecycle': TTL}, 'b': {'type': 'Prop', 'lifecycle': TTL},
-            'permanent': {'type': 'Prop'}},
-            'edge_types': {'Link': {'source': 'Prop', 'target': 'Prop'},
-                           'Own': {'source': 'Character', 'target': 'Prop'}},
-            'edges': {'forward': {'type': 'Link', 'source': a, 'target': b, 'strength': 'strong'},
-                      'backward': {'type': 'Link', 'source': b, 'target': a, 'strength': 'strong'},
-                      'root': {'type': 'Own', 'source': 'character:anna', 'target': a}}}
+        data = {'node_types': {'graph.Prop': {}}, 'nodes': {
+            'a': {'type': 'graph.Prop', 'lifecycle': TTL}, 'b': {'type': 'graph.Prop', 'lifecycle': TTL},
+            'permanent': {'type': 'graph.Prop'}},
+            'edge_types': {'graph.Link': {'source': 'graph.Prop', 'target': 'graph.Prop'},
+                           'graph.Own': {'source': 'core.Character', 'target': 'graph.Prop'}},
+            'edges': {'forward': {'type': 'graph.Link', 'source': a, 'target': b, 'strength': 'strong'},
+                      'backward': {'type': 'graph.Link', 'source': b, 'target': a, 'strength': 'strong'},
+                      'root': {'type': 'graph.Own', 'source': 'character:anna', 'target': a}}}
         first = WorldGraph(self.start).commit(turn(graph=data))
         weak = first.commit(turn())
         self.assertEqual(set(weak.snapshot['graph']['nodes']), {'permanent'})
@@ -161,7 +161,7 @@ class LifetimeTest(unittest.TestCase):
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, self.start)
-        ref = {'type': 'ItemRef', 'label': '茶', 'value': 'tea'}
+        ref = {'type': 'core.ItemRef', 'label': '茶', 'value': 'tea'}
         tree.play(db, turn(changes={'items': {'tea': tea()}, 'scenes': {
             'remote': {'name': '远方', 'extensions': {'clue': ref}}}}))
         kept = tree.play(db, turn())
@@ -186,17 +186,17 @@ class LifetimeTest(unittest.TestCase):
         self.assertEqual(tree.load(db, first)['tracking']['turn'], 1)
         self.assertNotIn('tea', tree.load(db, second)['items'])
 
-    def test_legacy_delta_digest(self):
+    def test_reject_delta_removing_tracking_even_with_valid_digest(self):
         db = sqlite3.connect(':memory:')
         self.addCleanup(db.close)
         tree.schema(db)
-        old = self.start
-        del old['tracking']
-        for room in old['scenes'].values():
-            del room['details']
-        for item in old['items'].values():
-            del item['lifecycle']
-        db.execute('INSERT INTO nodes VALUES(0,NULL,0,?)', (json.dumps(old),))
-        tree.initialize(db, 0)
-        tree._append(db, 0, old, {**old, 'step': 1}, False)
-        self.assertEqual(tree.load(db, 1), normalize({**old, 'step': 1}))
+        tree.start(db, self.start)
+        hot = tree.reader(db, 0).hot
+        del hot['tracking']
+        patch = {'tracking': [], 'step': [1]}
+        result = tree._digest({**hot, 'step': 1})
+        delta = {tree.MARKER: tree.DELTA, 'parent': 0, 'patch': patch, 'result': result,
+                 'sha256': tree._digest([0, patch, result])}
+        db.execute('INSERT INTO nodes VALUES(1,0,1,?)', (json.dumps(delta),))
+        with self.assertRaisesRegex(ValueError, '区块清单'):
+            tree.reader(db, 1)

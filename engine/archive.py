@@ -13,6 +13,8 @@ import sqlite3
 import stat
 from tempfile import TemporaryDirectory
 
+from timeline import DB_VERSION
+
 
 CHUNK = 1024 * 1024
 MAX_SIZE = 8 * 1024**3
@@ -64,7 +66,7 @@ def existing(path):
 
 
 def _check(db):
-    if db.execute('PRAGMA user_version').fetchone() != (2,):
+    if db.execute('PRAGMA user_version').fetchone() != (DB_VERSION,):
         raise ValueError('不支持的数据库格式')
     if (db.execute('PRAGMA integrity_check').fetchone() != ('ok',)
             or db.execute('PRAGMA foreign_key_check').fetchone() is not None):

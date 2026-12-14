@@ -1,4 +1,4 @@
-# v6 类型与组件
+# v7 类型与组件
 
 类型决定值是否合法、可以参与哪些计算；属性定义引用类型，声明标签、可见范围与重要性；组件和图类型把局部字段名绑定到属性 ID。组件实例只保存值。例如 `magic.Caster.mana` 是组件 `magic.Caster` 的 `mana`，引用属性 `magic.reserve`，值类型为 `magic.Mana`。
 
@@ -56,6 +56,14 @@ graph:
 字段声明仅新增，不能覆盖、删除或执行表达式。同一批次允许前向引用，循环依赖拒绝。`core.Integer`、`core.Decimal`、`core.Text`、`core.Boolean`、`core.Enum`、`std.Resource`、`std.Percentage` 及已注册值类型可作为基类。`min`、`max`、`places`、`values`、`operations` 按基类约束；派生类型不能扩大数值范围或操作权限。`operations` 可取 `set`、`increase`、`decrease` 的子集，空列表表示不可经普通字段赋值或增减。原生资金只能通过 `payments` 变更。
 
 图类型在 `definitions.nodes` 和 `definitions.edges` 下声明。`properties` 使用与组件相同的字段到属性映射，边另需 `source` 和 `target`，例见示例包。图字段只支持标量，带容量的资源用组件表示。图实例仍按 [GRAPH.md](GRAPH.md) 编辑。[规则包](RULESETS.md)通过 `Component`、`Node`、`Edge` 选择器操作具备数值和增减能力的字段，组件中的资源读写当前值，不修改容量。自动结算读步前值，新定义和新实例从下一步参与计算。
+
+## 复用属性与升级
+
+类型、属性、组件和图类型统一使用限定名，如 `core.Integer`、`std.Percentage`、`biology.Body`、`core.Character`、`graph.Crystal`。图的直接声明使用 `graph.*`，注册类型包使用包名，故事动态声明使用 `local.*`。实例 ID 如 `character:tursom` 不变。创角控件的 `Text` 等、类型 IR 底层种类和宏观模拟的合并类型不是注册表引用。
+
+带生命周期的临时状态也能直接绑定已注册属性：`{"property":"local.power","value":7,"remaining_minutes":10}`。放在相应 `extensions` 表里，直接复用类型、权限、标签和可见性。与组件一样，增减量必须符合类型的操作范围；不能通过实例修改元数据。跨档旅行的物品不转移来自来源档注册表的扩展。
+
+`tools/upgrade_v7.py` 转换存档内冻结的人物起点记忆键、图类型与字段、规则选择器、注册表和扩展。它不改共享源文件。自建卡的 `by_origin` 键须使用 `故事ID:起点`；更新包声明中的端点名，例如 `core.Character`，并用新版 SDK 重新编译 `story.rules/2`，装饰器只用 `id=` 指定规则 ID。
 
 ## 持久化
 

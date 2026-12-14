@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 import uvicorn
 
 from story_server import ROOT
-from story_server.main import create_app
+from story_server.main import create_app, start
 from story_server.service import bridge, story
 
 
@@ -28,11 +28,21 @@ MAIN = SAVE + '/branches/main'
 SIDE = SAVE + '/branches/side'
 
 
-class StoryHTTP(unittest.TestCase):
+class ListenerConfig(unittest.TestCase):
+    def test_only_story_host_and_port_configure_listener(self):
+        with patch.dict(os.environ, ADMIN_HOST='localhost', ADMIN_PORT='1234', clear=True), patch('uvicorn.run') as run:
+            start()
+            self.assertEqual((run.call_args.kwargs['host'], run.call_args.kwargs['port']), ('127.0.0.1', 8765))
+            os.environ.update(STORY_HOST='localhost', STORY_PORT='2345')
+            start()
+            self.assertEqual((run.call_args.kwargs['host'], run.call_args.kwargs['port']), ('localhost', 2345))
+
+
+class IsolatedHTTP(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.multiple(story, SLOTS=tmp, ACTIVE=tmp / 'CURRENT'))
-        bridge.create_new_save('测试档', 'herbalist', switch_to=False)
+        self.enterContext(patch('story_server.main.DIST', ROOT / 'admin' / 'frontend'))
         self.enterContext(patch.dict(os.environ, STORY_TOKEN='game', STORY_ADMIN_TOKEN='admin'))
         self.start()
 
@@ -58,7 +68,9 @@ class StoryHTTP(unittest.TestCase):
 
     def call(self, path, body=None, token='game', expected=200):
         data = json.dumps(body).encode() if body is not None else None
-        req = Request(self.url + path, data, {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
+        req = Request(self.url + path, data, {'Content-Type': 'application/json'})
+        if token is not None:
+            req.add_header('Authorization', 'Bearer ' + token)
         try:
             resp = urlopen(req, timeout=5)
         except HTTPError as exc:
@@ -70,17 +82,57 @@ class StoryHTTP(unittest.TestCase):
             self.assertEqual(resp.status, expected, raw[:200])
             return json.loads(raw)
 
+
+class AdminHTTP(IsolatedHTTP):
     def test_admin_paths_and_permissions(self):
+        self.call('/api/v1/saves', token=None, expected=401)
         self.call('/api/v1/saves', token='bad', expected=401)
         self.call('/api/v1/saves')
-        for path in ('/api/saves', '/api/v1/saves', '/api/v1/overview'):
-            self.call(path, token='admin')
-        for path in ('/api/cards', '/api/v1/cards', '/api/v1/system/status'):
+        self.assertIn('counts', self.call('/api/v1/overview', token='admin'))
+        for path in ('cards?kind=character', 'cards?kind=preset', 'worlds', 'stories', 'saves', 'system/status'):
+            self.call('/api/v1/' + path, token='admin')
+        for path in ('/api/v1/cards', '/api/v1/system/status', '/api/v1/events'):
             self.call(path, expected=403)
-        self.call(MAIN + '/context')
         paths = self.call('/openapi.json')['paths']
         self.assertIn('/api/v1/saves/{name}/branches/{branch}/turns', paths)
         self.assertIn('/api/v1/worlds', paths)
+        self.assertTrue(all(path.startswith('/api/v1/') for path in paths))
+
+    def test_spa_never_serves_old_api_paths(self):
+        for path in ('/', '/saves/example'):
+            with urlopen(self.url + path, timeout=5) as page:
+                self.assertIn('多世界故事档案管理台', page.read().decode())
+        for token in (None, 'bad', 'game', 'admin'):
+            for path in ('/api', '/api/', '/api/cards', '/api/saves', '/api/v2/saves'):
+                self.call(path, token=token, expected=404)
+            self.call('/api/saves/new', {}, token=token, expected=404)
+        self.call('/api/v1/missing', token='admin', expected=404)
+
+    def test_cors_preflight_only_for_versioned_api(self):
+        headers = {'Origin': 'http://localhost:5173', 'Access-Control-Request-Method': 'POST'}
+        with urlopen(Request(self.url + '/api/v1/cards', headers=headers, method='OPTIONS'), timeout=5) as response:
+            self.assertEqual(response.headers['Access-Control-Allow-Origin'], headers['Origin'])
+        with self.assertRaises(HTTPError) as err:
+            urlopen(Request(self.url + '/api/cards', headers=headers, method='OPTIONS'), timeout=5)
+        with err.exception as response:
+            self.assertEqual(response.code, 404)
+
+    def test_local_mode(self):
+        with patch.dict(os.environ, STORY_TOKEN='', STORY_ADMIN_TOKEN=''):
+            self.start()
+        self.call('/api/v1/overview', token=None)
+        self.call('/api/overview', token=None, expected=404)
+        foreign = Request(self.url + '/api/v1/overview', headers={'Origin': 'https://example.org'})
+        with self.assertRaises(HTTPError) as err:
+            urlopen(foreign, timeout=5)
+        with err.exception as response:
+            self.assertEqual(response.code, 403)
+
+
+class StoryHTTP(IsolatedHTTP):
+    def setUp(self):
+        super().setUp()
+        bridge.create_new_save('测试档', 'herbalist', switch_to=False)
 
     def test_context_cursor_and_preview(self):
         ctx = self.call(MAIN + '/context')
@@ -104,6 +156,8 @@ class StoryHTTP(unittest.TestCase):
         self.assertIn(TURN['narration'], self.call(MAIN + '/context')['text'])
 
     def test_concurrency_and_persistent_receipts(self):
+        with story.database(story.slot('测试档')) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM turn_receipts').fetchone()[0], 0)
         ctx = self.call(MAIN + '/context')
         data = {'version': ctx['version'], 'request_id': 'a', 'turn': TURN}
         with ThreadPoolExecutor(2) as pool:

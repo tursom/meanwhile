@@ -1,4 +1,4 @@
-"""Build story.rules/1 packs from trusted Python functions at compile time.
+"""Build story.rules/2 packs from trusted Python functions at compile time.
 
 Use ordinary loops for static data, ctx.when(...) for runtime conditions,
 and ctx.min/ctx.max instead of Python's ordering-based min/max.
@@ -25,18 +25,18 @@ class Character:
 
 
 class Scene:
-    """Destination type for person.follow('LocatedIn', Scene)."""
+    """Destination type for person.follow('core.LocatedIn', Scene)."""
 
 
 @dataclass(frozen=True)
 class Node:
-    """Custom graph node type for ctx.select(Node('Crystal'))."""
+    """Custom graph node type for ctx.select(Node('graph.Crystal'))."""
     type: str
 
 
 @dataclass(frozen=True)
 class Edge:
-    """Custom graph edge type for ctx.select(Edge('Charge'))."""
+    """Custom graph edge type for ctx.select(Edge('graph.Charge'))."""
     type: str
 
 
@@ -78,8 +78,8 @@ class _Ref(_Symbol):
 
     def follow(self, relation, target):
         self._ctx._check_active()
-        if self._path != 'person' or relation != 'LocatedIn' or target is not Scene:
-            raise ValueError("only Character.follow('LocatedIn', Scene) is supported")
+        if self._path != 'person' or relation != 'core.LocatedIn' or target is not Scene:
+            raise ValueError("only Character.follow('core.LocatedIn', Scene) is supported")
         return _Ref(self._ctx, 'room')
 
 
@@ -187,7 +187,7 @@ class _Context:
     def select(self, entity):
         self._check_active()
         if entity is Character:
-            selection = 'Character'
+            selection = rule_ir.CHARACTER
         elif type(entity) in _SELECTORS:
             selection = rule_ir.graph_selector(_SELECTORS[type(entity)], entity.type)
         else:
@@ -229,16 +229,13 @@ class RuleSet:
         self._requires = {} if requires is None else deepcopy(requires)
         self._rules = {}
 
-    def on(self, event, id=None, *, rule_id=None):
+    def on(self, event, id=None):
         """Use the function name as the rule id unless explicitly overridden."""
         if event is not Event.TimeElapsed:
             raise ValueError('expected Event.TimeElapsed')
-        if id is not None and rule_id is not None:
-            raise ValueError('specify only one rule id')
-        explicit = id if id is not None else rule_id
 
         def register(fn):
-            name = fn.__name__ if explicit is None else explicit
+            name = fn.__name__ if id is None else id
             rule_ir.identifier(name)
             if name in self._rules:
                 raise ValueError(f'duplicate rule id: {name}')

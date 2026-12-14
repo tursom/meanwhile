@@ -45,7 +45,7 @@ class StoryTest(unittest.TestCase):
         answers = {'name': '小林', 'age': 21, 'height': '175.5', 'weight': '65', 'major': '音乐',
                    'traits': ['谨慎'], 'russian': 'intermediate', 'cash': 25000,
                    'other': '有绝对音感', '_extensions': {
-                       'absolute_pitch': {'type': 'Boolean', 'label': '绝对音感', 'value': True}}}
+                       'absolute_pitch': {'type': 'core.Boolean', 'label': '绝对音感', 'value': True}}}
         self.cli('new', '小林线', '--answers', '-', turn=answers)
         snapshot = self.snapshot()
         card = snapshot['characters']['tursom']['profile']
@@ -119,7 +119,7 @@ class StoryTest(unittest.TestCase):
         original = self.token()
         for data in [{'age': True}, {'age': 0}, {'russian': 'fake'}, {'cash': -10},
                      {'name': ' '}, {'height': 170}, {'unknown': 'a'}, {'_generated': {'name': 'x'}},
-                     {'other': 'x', '_extensions': {'cash': {'type': 'Integer', 'label': 'x', 'value': 3}}}]:
+                     {'other': 'x', '_extensions': {'cash': {'type': 'core.Integer', 'label': 'x', 'value': 3}}}]:
             with self.subTest(data=data):
                 self.cli('new', '失败', '--answers', '-', turn=data, fail=True)
         self.cli('new', '失败', '--start', '春节', '--answers', '-', turn={'cash': 1}, fail=True)
@@ -269,8 +269,8 @@ class StoryTest(unittest.TestCase):
             'properties': {'local.percent': {'type': 'std.Percentage', 'label': '只在反射中出现'}},
             'components': {'local.Meter': {'properties': {'level': 'local.percent'}}},
         }
-        graph = {'edge_types': {'Link': {'source': 'Character', 'target': 'Character'}},
-                 'edges': {'link': {'type': 'Link', 'source': 'character:anna', 'target': 'character:tursom'}}}
+        graph = {'edge_types': {'graph.Link': {'source': 'core.Character', 'target': 'core.Character'}},
+                 'edges': {'link': {'type': 'graph.Link', 'source': 'character:anna', 'target': 'character:tursom'}}}
         values = {'character:anna': {'local.Meter': {'level': 42}}, 'edge:link': {'local.Meter': {'level': 5}}}
         self.commit(self.token(), definitions=definitions, components=values, graph=graph)
         full = self.cli('context')
@@ -293,7 +293,7 @@ class StoryTest(unittest.TestCase):
         self.cli('fork', '图规则')
         token = self.token()
         rule = {'kind': 'signal', 'message': '钟声', 'source': 'scene:entrance', 'reach': 2,
-                'target': 'Scene', 'projection': 'sound'}
+                'target': 'core.Scene', 'projection': 'sound'}
         draft = {'input': '倾听', 'narration': '一声钟响。', 'minutes': 1, 'graph': {'rules': {'bell': rule}}}
         preview = json.loads(self.cli('graph', 'preview', turn=draft))
         self.assertEqual(self.token(), token)
@@ -315,7 +315,7 @@ class StoryTest(unittest.TestCase):
     def test_starter_graph(self):
         path = self.root / 'stories/old-town.yaml'
         config = yaml.safe_load(path.read_bytes())
-        config['starts']['初遇']['graph'] = {'projections': {'bonds': {'edges': ['Feelings'], 'direction': 'both'}}}
+        config['starts']['初遇']['graph'] = {'projections': {'bonds': {'edges': ['core.Feelings'], 'direction': 'both'}}}
         path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding='utf-8')
         self.cli('new', '预设图')
         args = ('graph', 'path', 'character:tursom', 'character:anna', '--projection', 'bonds')
@@ -330,7 +330,10 @@ class StoryTest(unittest.TestCase):
         context = self.cli('context')
         self.assertEqual(context.count('收到了信封'), 1)
         self.assertNotIn('误认为是账单', context)
-        self.assertEqual(json.loads(self.cli('graph', 'memories', 'anna'))[0]['summary'], '误认为是账单')
+        memory = json.loads(self.cli('graph', 'memories', 'anna'))[0]
+        self.assertEqual(memory['summary'], '误认为是账单')
+        self.assertEqual(memory['role'], 'core.Witnessed')
+        self.assertIn('core.Participated', context)
         self.cli('control', 'anna', '--version', self.token())
         self.assertIn('误认为是账单', self.cli('context'))
 
@@ -344,7 +347,7 @@ class StoryTest(unittest.TestCase):
                                       'locals': {'owner': {'name': '小周', 'role': '店主'}},
                                       'menu': {'牛肉面': 450},
                                       'facilities': {'table': '窗边桌'},
-                                      'extensions': {'special': {'type': 'Text', 'label': '今日特餐',
+                                      'extensions': {'special': {'type': 'core.Text', 'label': '今日特餐',
                                                                  'value': '牛肉面', 'audience': 'observable'}}}},
             'passages': {'new_door': {'a': 'street', 'b': 'restaurant', 'door': 'open'}}},
             schedule=[{'scene': 'restaurant', 'kind': 'lighting', 'after': 60, 'value': '灯光变暗'}])
@@ -547,8 +550,8 @@ class StoryTest(unittest.TestCase):
             self.commit(token, fail=True, changes={'characters': {'anna': {'intimacy': invalid}}})
         self.commit(token, changes={'characters': {
             'anna': {'intimacy': {'tension': 37, 'willingness': 'pause', 'extensions': {
-                'organ_penis': {'type': 'Text', 'label': '性器', 'value': '常态，未受刺激', 'audience': 'self'},
-                'organ_note': {'type': 'Text', 'label': '暗记', 'value': '不展示'}}}},
+                'organ_penis': {'type': 'core.Text', 'label': '性器', 'value': '常态，未受刺激', 'audience': 'self'},
+                'organ_note': {'type': 'core.Text', 'label': '暗记', 'value': '不展示'}}}},
             'tursom': {'intimacy': {'physical_comfort': 82, 'willingness': 'willing'}}}})
         panel = self.cli('panel', '--as', 'anna')
         show = self.cli('show')
@@ -685,9 +688,9 @@ class StoryTest(unittest.TestCase):
         def change(edit, minutes, fail=False):
             self.commit(self.cli('show').split()[1], minutes=minutes, fail=fail,
                         changes={'items': {'suitcase': {'extensions': edit}}})
-        change({'wetness': {'type': 'Bounded', 'min': 0, 'max': 100, 'value': 50, 'unit': '%',
+        change({'wetness': {'type': 'std.Bounded', 'min': 0, 'max': 100, 'value': 50, 'unit': '%',
                             'label': '湿度', 'audience': 'observable', 'remaining_minutes': 10},
-                'mark': {'type': 'Text', 'label': '暗记', 'value': '三角形'}}, 30)
+                'mark': {'type': 'core.Text', 'label': '暗记', 'value': '三角形'}}, 30)
         self.assertIn('50%（剩余 10 分钟）', self.cli('panel'))
         self.assertNotIn('暗记', self.cli('panel'))
         self.assertIn('暗记', self.cli('context'))
@@ -710,14 +713,14 @@ class StoryTest(unittest.TestCase):
             module.write('\n# No change to the catalogue.\n')
         self.assertEqual(self.token(), first)
         with path.open('a', encoding='utf-8') as module:
-            module.write("\nTYPES['Stamina']['unit'] = '点'\n")
+            module.write("\nTYPES['biology.Stamina']['unit'] = '点'\n")
         self.assertNotEqual(self.token(), first)
         self.commit(first, fail=True)
         token = self.cli('show').split()[1]
         self.commit(token, changes={'characters': {'anna': {'body': {'stamina': {'current': {'increase': 1}}}}}})
         self.assertIn('61/100点', self.cli('panel', '--as', 'anna', '--brief'))
         self.assertIn('60/100点', self.cli('panel', '--as', 'anna', '--step', '0'))
-        self.assertEqual(self.snapshot()['schema_version'], 6)
+        self.assertEqual(self.snapshot()['schema_version'], 7)
 
 
 if __name__ == '__main__':

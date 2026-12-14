@@ -16,7 +16,7 @@ Namespace = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_]*$', max_length=32)]
 Version = Annotated[str, Field(pattern=r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$', max_length=32)]
 Qualified = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*$', max_length=81)]
 Alias = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_]{0,47}$')]
-Endpoint = Annotated[str, Field(pattern=r'^([a-z][a-z0-9_]*\.)?[A-Z][a-zA-Z0-9_]{0,47}$', max_length=81)]
+Endpoint = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_]*\.[A-Z][a-zA-Z0-9_]{0,47}$', max_length=81)]
 GROUPS = ('types', 'properties', 'components', 'nodes', 'edges')
 
 
@@ -185,7 +185,7 @@ class TypeRegistry:
                         raise ValueError(f'未声明属性：{ref}')
                 if group == 'edges':
                     for endpoint in (obj.source, obj.target):
-                        if '.' in endpoint:
+                        if endpoint not in ('core.Character', 'core.Scene', 'core.Item', 'core.Facility', 'core.Event'):
                             dependency(endpoint)
                             if endpoint not in data['nodes']:
                                 raise ValueError(f'未知节点类型：{endpoint}')

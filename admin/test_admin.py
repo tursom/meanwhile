@@ -1,4 +1,4 @@
-"""Tests for admin/engine_bridge.py and admin/server.py."""
+"""Isolated tests for the Admin engine bridge. HTTP coverage lives in story_server."""
 
 from __future__ import annotations
 
@@ -9,11 +9,8 @@ import shutil
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
-import threading
 import unittest
 from unittest.mock import patch
-import urllib.error
-import urllib.request
 
 import yaml
 
@@ -23,7 +20,6 @@ if str(ADMIN_DIR) not in sys.path:
     sys.path.insert(0, str(ADMIN_DIR))
 
 import engine_bridge as bridge  # noqa: E402
-import server  # noqa: E402
 
 
 class AdminIsolatedTest(unittest.TestCase):
@@ -80,6 +76,18 @@ class AdminIsolatedTest(unittest.TestCase):
         bridge.delete_card('preset', 'guest_player')
         self.assertFalse((self.base / 'presets' / 'guest_player.yaml').exists())
 
+    def test_card_and_preset_origin_keys(self):
+        for kind, card_id in (('character', 'anna'), ('preset', 'tursom')):
+            with self.subTest(kind=kind):
+                card = next(item['data'] for item in bridge.list_cards(kind) if item['id'] == card_id)
+                self.assertEqual(card['schema_version'], 1)
+                self.assertIn('old-town:春节', card['by_origin'])
+                self.assertTrue(bridge.validate_card(kind, card_id, data=card)['valid'])
+                card['by_origin'] = {'春节': ['未指定故事']}
+                self.assertFalse(bridge.validate_card(kind, card_id, data=card)['valid'])
+                raw = yaml.safe_dump(card, allow_unicode=True)
+                self.assertFalse(bridge.validate_card(kind, card_id, raw=raw)['valid'])
+
     def test_worlds_lorebook_and_scenes(self):
         worlds = bridge.list_worlds()
         self.assertTrue(any(w['id'] == 'fantasy' for w in worlds))
@@ -118,6 +126,7 @@ class AdminIsolatedTest(unittest.TestCase):
         valid_story = {
             'name': '测试故事',
             'world': 'fantasy',
+            'rulesets': ['demo.rest'],
             'initial_control': 'traveler',
             'cast': {'traveler': 'tursom', 'keeper': 'anna'},
             'default_start': '初遇',
@@ -143,6 +152,9 @@ class AdminIsolatedTest(unittest.TestCase):
         detail = bridge.create_new_save('测试档', 'test_story', answers={'name': '小旅人'})
         self.assertEqual(detail['name'], '测试档')
         self.assertEqual(detail['active_branch'], 'main')
+        snapshot = detail['head_detail']['snapshot']
+        self.assertEqual(snapshot['schema_version'], 7)
+        self.assertEqual(snapshot['rulesets'][0]['ir'], 'story.rules/2')
 
         switched_ctrl = bridge.control_save('测试档', 'keeper')
         self.assertEqual(switched_ctrl['head_detail']['snapshot']['controlled_id'], 'keeper')
@@ -241,7 +253,8 @@ class AdminIsolatedTest(unittest.TestCase):
         summaries.assert_not_called()
         iter_nodes.assert_not_called()
         load.assert_not_called()
-        self.assertEqual((item['user_version'], item['head_node'], item['step']), (2, 1, 1))
+        self.assertEqual(bridge.tree.DB_VERSION, 3)
+        self.assertEqual((item['user_version'], item['head_node'], item['step']), (bridge.tree.DB_VERSION, 1, 1))
         self.assertEqual((item['node_count'], item['branch_count']), (3, 2))
         self.assertEqual(item['time_label'], bridge.engine_story.time_label(head))
         self.assertEqual(item['location'], head['world']['location'])
@@ -271,52 +284,19 @@ class AdminIsolatedTest(unittest.TestCase):
         self.assertEqual(detail['head_detail']['snapshot'], head)
         self.assertEqual(bridge.get_save_node('摘要测试', 2)['snapshot']['controlled_id'], 'keeper')
 
-    def test_saves_list_handles_corrupted_or_legacy(self):
-        # Create an unsupported database version
-        legacy = self.base / 'saves' / 'legacy_test.sqlite'
-        with closing(sqlite3.connect(legacy)) as db, db:
-            db.execute('CREATE TABLE steps (step INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)')
-            db.execute('INSERT INTO steps VALUES (0, ?)', ('{"step": 0}',))
-            db.execute('PRAGMA user_version=1')
-        res = bridge.list_saves()
-        item = next(s for s in res['saves'] if s['name'] == 'legacy_test')
-        self.assertIsNotNone(item['error'])
-
-
-class AdminLiveHttpSmokeTest(unittest.TestCase):
-    def test_http_server_serves_dist_and_api(self):
-        import uvicorn
-
-        config = uvicorn.Config(server.app, host='127.0.0.1', port=18765, log_level='warning')
-        srv = uvicorn.Server(config)
-        thread = threading.Thread(target=srv.run, daemon=True)
-        thread.start()
-        try:
-            # Wait briefly for server startup
-            for _ in range(30):
-                try:
-                    with urllib.request.urlopen('http://127.0.0.1:18765/api/overview', timeout=1) as resp:
-                        self.assertEqual(resp.status, 200)
-                        overview = json.loads(resp.read().decode('utf-8'))
-                        self.assertIn('counts', overview)
-                        break
-                except Exception:
-                    import time
-                    time.sleep(0.1)
-            else:
-                self.fail('Uvicorn server did not respond in time')
-
-            with urllib.request.urlopen('http://127.0.0.1:18765/', timeout=2) as html_resp:
-                self.assertEqual(html_resp.status, 200)
-                html = html_resp.read().decode('utf-8')
-                self.assertIn('多世界故事档案管理台', html)
-
-            for path in ('/api/cards?kind=character', '/api/cards?kind=preset', '/api/worlds', '/api/stories', '/api/saves'):
-                with urllib.request.urlopen(f'http://127.0.0.1:18765{path}', timeout=2) as r:
-                    self.assertEqual(r.status, 200)
-        finally:
-            srv.should_exit = True
-            thread.join(timeout=3)
+    def test_list_rejects_other_versions_before_reading_heads(self):
+        versions = (1, 2, bridge.tree.DB_VERSION + 1)
+        for version in versions:
+            path = self.base / 'saves' / f'v{version}.sqlite'
+            with closing(sqlite3.connect(path)) as db:
+                db.execute(f'PRAGMA user_version={version}')
+        with patch.object(bridge.tree, 'active') as active:
+            items = bridge.list_saves()['saves']
+        active.assert_not_called()
+        self.assertCountEqual([item['user_version'] for item in items], versions)
+        for item in items:
+            self.assertIn('不支持的数据库格式', item['error'])
+            self.assertNotIn('head_node', item)
 
 
 if __name__ == '__main__':

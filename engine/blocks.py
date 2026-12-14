@@ -44,7 +44,7 @@ def _records(state, pulse, dirty=None):
     now = state['world']['elapsed_minutes']
     occupied = {person['spatial']['scene'] for person in state['characters'].values()}
     records = {'definitions': state['definitions']}
-    if state.get('rulesets'):
+    if state['rulesets']:
         records['rulesets'] = state['rulesets']
     for group in GROUPS:
         for key, raw in state[group].items():
@@ -94,7 +94,7 @@ def _put_event(edits, key, seq, event):
 
 def _hot(state, root, pulse, serial, custom):
     return {**{k: v for k, v in state.items() if k not in COLD}, ROOT: root,
-            **({'$rulesets': True} if state.get('rulesets') else {}),
+            **({'$rulesets': True} if state['rulesets'] else {}),
             '$pulse': pulse, '$serial': serial, '$custom': custom, '$types': digest(state['definitions'])}
 
 
@@ -176,7 +176,7 @@ class View:
         records = []
         for _, key in islice(self.items(f'@memory/{who}/', True), limit):
             event = self.get('events/' + key)[1]
-            records.append({'event': key, 'role': 'Participated' if who in event['participants'] else 'Witnessed',
+            records.append({'event': key, 'role': 'core.Participated' if who in event['participants'] else 'core.Witnessed',
                             'summary': event['perspectives'].get(who, event['summary'])})
         return records[::-1]
 
@@ -256,7 +256,7 @@ class View:
         if request:
             edits = request.changes
             if request.minutes and state['rulesets']:
-                # v1 selects all characters, but does not depend on the complete event history.
+                # Character rules select the cast without requiring the entire event history.
                 required.update(config.cast)
                 required.update(path.split('/', 1)[1] for path, _ in self.items('visitors/'))
             required.update(edits.get('characters', {}))
@@ -309,7 +309,7 @@ class View:
 
     def preview(self, turn, observer=None):
         request = RULES.turn.model_validate(turn)
-        if not self.hot.get('tracking', {}).get('stamps'):
+        if not self.hot['tracking']['stamps']:
             try:
                 before = self._slice(observer, request, preview=True)
                 return WorldGraph._from_validated(before).commit(turn, local=True, count_turn=False)._facts
@@ -320,7 +320,7 @@ class View:
     def commit(self, turn, *, simulation=None):
         """Return a validated hot manifest, or None if this turn needs global validation."""
         request = RULES.turn.model_validate(turn)
-        if self.hot.get('tracking', {}).get('stamps') or request.end_scopes:
+        if self.hot['tracking']['stamps'] or request.end_scopes:
             return None  # Off-screen roots and overdue objects require the complete world.
         if request.definitions or request.graph.model_fields_set - {'events'}:
             return None

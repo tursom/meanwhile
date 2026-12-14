@@ -281,8 +281,6 @@ class SimulationPipeline:
         position = tree.position(db, branch_name)
         head = position[1]
         view = tree.reader(db, head)
-        if not view:
-            raise ValueError('旧式快照需先正常提交一次以建立 CAS 根')
         if target_time is not None and (type(target_time) is not int or target_time < view.now):
             raise ValueError('目标时间无效')
         if turn is None:

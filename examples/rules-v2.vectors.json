@@ -1,7 +1,7 @@
 {
-  "ir": "story.rules/1",
+  "ir": "story.rules/2",
   "packages": ["demo.rest"],
-  "manifest": [{"id":"demo.rest","version":"1.0.0","sha256":"8a634527bfb601b11035e3e323e1e35c34e5904d90280a4e07c2904bc177e324"}],
+  "manifest": [{"id":"demo.rest","version":"1.0.0","sha256":"4387b6fcdc0c0b9e376cb5ca96fbdfb4f590ce899dcb023a534d5a1759ddb379"}],
   "bindings": {
     "person.body.stamina.capacity": 100,
     "person.body.stamina.current": 60,

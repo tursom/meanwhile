@@ -14,7 +14,7 @@ rules = RuleSet('demo.rest', version='1.0.0', requires={})
 @rules.on(Event.TimeElapsed)
 def recover(ctx):
     p = ctx.select(Character)
-    room = p.follow('LocatedIn', Scene)
+    room = p.follow('core.LocatedIn', Scene)
     with ctx.when(p.posture == 'lying'):
         p.body.stamina.current.increase(ctx.minutes * 2)
 

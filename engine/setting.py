@@ -216,7 +216,7 @@ def player_template(config, template=None):
 
 
 def origin_key(story_id, origin):
-    return origin if story_id == DEFAULT else f'{story_id}:{origin}'
+    return f'{story_id}:{origin}'
 
 
 def freeze_profile(card, story_id, origin):

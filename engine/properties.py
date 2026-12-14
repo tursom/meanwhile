@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 
 from contracts import RULES
 from property_types import Audience, Importance
+from type_modules import extension_field
 from type_system.values import resolve_value
 
 
@@ -25,8 +26,8 @@ class Property:
         return asdict(self)
 
 
-GROUPS = {'character': 'Character', 'relationship': 'Relationship', 'scene': 'Scene',
-          'item': 'Item', 'passage': 'Passage', 'world': 'World'}
+GROUPS = {'character': 'core.Character', 'relationship': 'social.Relationship', 'scene': 'spatial.Scene',
+          'item': 'core.Item', 'passage': 'spatial.Passage', 'world': 'core.World'}
 
 # Native vocabulary only. Selection, ordering and rendering never depend on these labels.
 LABELS = {'pose': '姿势', 'cash': '资金', 'satiety': '饱食度', 'stamina': '体力', 'mood': '心情',
@@ -37,7 +38,7 @@ LABELS = {'pose': '姿势', 'cash': '资金', 'satiety': '饱食度', 'stamina':
           'trust': '信任', 'familiarity': '熟悉度', 'dependence': '依赖', 'vigilance': '警惕'}
 
 
-def _native(owner, name, obj, prefix=''):
+def _native(owner, name, obj, definitions, prefix=''):
     for key, declaration in RULES.types[name].fields.items():
         path = prefix + key
         value = obj.get(key)
@@ -45,21 +46,23 @@ def _native(owner, name, obj, prefix=''):
             continue
         kind = declaration.removeprefix('Optional<').removesuffix('>') if declaration.startswith('Optional<') else declaration
         spec = RULES.types.get(kind)
-        if kind == 'Extensions':
+        if kind == 'core.Extensions':
             for field, entry in value.items():
-                yield _dynamic(owner, prefix + field, entry['value'], entry)
+                definition = extension_field(definitions, entry)
+                yield _dynamic(owner, prefix + field, entry['value'], definition, definitions,
+                               remaining=entry['remaining_minutes'])
         elif spec and spec.type == 'Struct':
-            yield from _native(owner, kind, value, path + '.')
+            yield from _native(owner, kind, value, definitions, path + '.')
         elif not isinstance(value, (list, dict)) or (spec and spec.type == 'Resource'):
             audience, importance = 'hidden', 'normal'
-            if name == 'Character' and key == 'pose':
+            if name == 'core.Character' and key == 'pose':
                 audience, importance = 'observable', 'high'
-            elif name == 'Intimacy' or kind == 'Money':
+            elif name == 'social.Intimacy' or kind == 'std.Money':
                 audience = 'self'
             elif spec and spec.type in ('Bounded', 'Resource'):
-                if name in ('Body', 'Mind'):
+                if name in ('biology.Body', 'psychology.Mind'):
                     audience = 'self'
-                elif name == 'Relationship':
+                elif name == 'social.Relationship':
                     audience = 'source'
             high = spec.max if spec else None
             if spec and spec.type == 'Resource':
@@ -69,18 +72,18 @@ def _native(owner, name, obj, prefix=''):
                                spec.unit if spec else '', spec.min if spec else None, high)
 
 
-def _dynamic(owner, key, value, field, definitions=None):
+def _dynamic(owner, key, value, field, definitions, *, remaining=None):
     kind = field['type']
-    spec = resolve_value(definitions, kind) if definitions is not None else field
+    spec = field if 'value' in field else resolve_value(definitions, kind)
     low, high = spec.get('min'), spec.get('max')
     if spec['type'] == 'Resource' and isinstance(value, dict):
         low, high, value = low or 0, value['capacity'], value['current']
-    elif kind == 'Resource':
+    elif kind == 'std.Resource':
         low, high = 0, field['capacity']
-    elif kind == 'Percentage':
+    elif kind == 'std.Percentage':
         low, high = 0, 100
     return Property(owner, key, kind, value, field['label'], field['audience'], field['importance'],
-                    field.get('unit') or spec.get('unit') or '', low, high, field.get('remaining_minutes'))
+                    field.get('unit') or spec.get('unit') or '', low, high, remaining)
 
 
 def properties(state, owner):
@@ -95,9 +98,9 @@ def properties(state, owner):
         for name, field in fields.items():
             yield _dynamic(owner, name, obj['properties'][name], field, state['definitions'])
     elif owner == 'world':
-        yield from _native(owner, 'World', state['world'])
+        yield from _native(owner, GROUPS[kind], state['world'], state['definitions'])
     elif kind in GROUPS and kind != 'world' and key in state[kind + 's']:
-        yield from _native(owner, GROUPS[kind], state[kind + 's'][key])
+        yield from _native(owner, GROUPS[kind], state[kind + 's'][key], state['definitions'])
     else:
         raise ValueError(f'无效属性主体：{owner}')
     definitions = state['definitions']

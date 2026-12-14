@@ -1,4 +1,4 @@
-"""Management endpoints shared by the v1 API and the legacy Admin UI."""
+"""Management endpoints for the v1 API."""
 
 from __future__ import annotations
 

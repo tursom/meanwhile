@@ -5,6 +5,7 @@ import re
 import yaml
 
 import setting
+from type_modules import extension_field
 from profiles import CardLoader
 from worldgraph import WorldGraph
 
@@ -277,5 +278,5 @@ def view(state, who, world=None):
         'heard': signals(state, here, world, 'noise'), 'smelled': signals(state, here, world, 'smell'),
         'signals': world.perceive(who, here),
         'extensions': {key: e['value'] for key, e in room['extensions'].items()
-                       if e['audience'] in ('public', 'observable')},
+                       if extension_field(state['definitions'], e)['audience'] in ('public', 'observable')},
     }

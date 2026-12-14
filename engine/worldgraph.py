@@ -20,13 +20,10 @@ class Strict(BaseModel):
     model_config = ConfigDict(strict=True, extra='forbid', hide_input_in_errors=True)
 
 
-LocalKind = Annotated[str, Field(pattern=r'^[A-Z][A-Za-z0-9]{0,47}$')]
-Kind = Annotated[str, Field(pattern=r'^([A-Z][A-Za-z0-9]{0,47}|[a-z][a-z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*)$',
-                            max_length=81)]
+LocalKind = Annotated[str, Field(pattern=r'^graph\.[A-Z][A-Za-z0-9]{0,47}$')]
 Text = Annotated[str, Field(pattern=r'\S', max_length=256)]
 Transmission = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Threshold = Annotated[float, Field(gt=0, le=1, allow_inf_nan=False)]
-Datatype = Literal['Text', 'Integer', 'Percentage', 'Boolean'] | Qualified
 Value = Text | int | bool
 Values = Annotated[dict[Key, Value], Field(max_length=24)]
 PropertyRef = Annotated[str, Field(pattern=r'^(node|edge):[a-z][a-z0-9_-]{0,47}$')]
@@ -36,7 +33,7 @@ PropertyEdits = Annotated[dict[Key, Value | Delta], Field(
 
 
 class EdgeField(Strict):
-    type: Datatype
+    type: Qualified
     label: Label
     audience: Audience = Field(json_schema_extra={'not': {'const': 'self'}})
     importance: Importance
@@ -59,14 +56,14 @@ class NodeType(Strict):
 
 class EdgeType(Strict):
     fields: dict[Key, EdgeField] = Field(default_factory=dict, max_length=24)
-    source: Kind
-    target: Kind
+    source: Qualified
+    target: Qualified
     unique: bool = True
     allow_self: bool = False
 
 
 class Fact(Strict):
-    type: Kind
+    type: Qualified
     properties: Values = {}
 
 
@@ -85,7 +82,7 @@ class Edge(Fact):
 
 
 class Projection(Strict):
-    edges: list[Kind] = Field(min_length=1, max_length=32)
+    edges: list[Qualified] = Field(min_length=1, max_length=32)
     direction: Literal['forward', 'reverse', 'both'] = 'forward'
     passage: Literal['movement', 'sound', 'smell'] = 'movement'
     min_intensity: Threshold = 0.05
@@ -94,7 +91,7 @@ class Projection(Strict):
 class Rule(Strict):
     projection: Key
     source: Text
-    target: Kind
+    target: Qualified
     reach: int = Field(ge=1, le=10000)
 
 
@@ -133,8 +130,10 @@ NODE_LIMIT, EDGE_LIMIT = 2048, 8192
 
 class GraphData(Strict):
     events: dict[Key, Event] = Field(default_factory=dict)
-    node_types: dict[Kind, NodeType] = Field(default_factory=dict, max_length=64)
-    edge_types: dict[Kind, EdgeType] = Field(default_factory=dict, max_length=64)
+    node_types: dict[Qualified, NodeType] = Field(default_factory=dict, max_length=64,
+                                                  json_schema_extra={'additionalProperties': False})
+    edge_types: dict[Qualified, EdgeType] = Field(default_factory=dict, max_length=64,
+                                                  json_schema_extra={'additionalProperties': False})
     nodes: dict[Key, Node] = Field(default_factory=dict, max_length=NODE_LIMIT)
     edges: dict[Key, Edge] = Field(default_factory=dict, max_length=EDGE_LIMIT)
     projections: dict[Key, Projection] = Field(default_factory=dict, max_length=32)
@@ -144,9 +143,11 @@ class GraphData(Strict):
 class GraphEdits(Strict):
     # Replace one declaration at a time. The merged graph must be valid as a whole.
     events: dict[Key, Event | None] = {}
-    # Qualified declarations belong to the registry; turns may only reference them.
-    node_types: dict[LocalKind, NodeType | None] = {}
-    edge_types: dict[LocalKind, EdgeType | None] = {}
+    # Only graph.* is editable here; the registry owns all other namespaces.
+    node_types: dict[LocalKind, NodeType | None] = Field(
+        default_factory=dict, json_schema_extra={'additionalProperties': False})
+    edge_types: dict[LocalKind, EdgeType | None] = Field(
+        default_factory=dict, json_schema_extra={'additionalProperties': False})
     nodes: dict[Key, Node | None] = {}
     edges: dict[Key, Edge | None] = {}
     projections: dict[Key, Projection | None] = {}
@@ -197,8 +198,9 @@ class GraphEdits(Strict):
                     entries[key] = value.model_dump()
 
 
-NODES = {'Character', 'Item', 'Scene', 'Facility', 'Event'}
-EDGES = {'LocatedIn', 'PartOf', 'Passage', 'Carries', 'Placed', 'Feelings', 'Gaze', 'Participated', 'Witnessed'}
+NODES = {'core.Character', 'core.Item', 'core.Scene', 'core.Facility', 'core.Event'}
+EDGES = {'core.LocatedIn', 'core.PartOf', 'core.Passage', 'core.Carries', 'core.Placed', 'core.Feelings',
+         'core.Gaze', 'core.Participated', 'core.Witnessed'}
 SPATIAL = {'movement', 'sound', 'smell'}
 
 
@@ -220,7 +222,7 @@ def _field_specs(definitions, types):
         fields = resolved[kind] = {}
         for field, meta in declaration['fields'].items():
             spec = resolve_value(definitions, meta['type'])
-            check(spec['type'] in ('Integer', 'Bounded', 'Percentage', 'Boolean', 'Text', 'Decimal', 'Enum'),
+            check(spec['type'] in ('Integer', 'Bounded', 'Boolean', 'Text', 'Decimal', 'Enum'),
                   f'{kind}.{field} 图属性只支持标量类型')
             check(spec['type'] != 'Enum' or spec.get('values'), f'{kind}.{field} 枚举必须声明选项')
             fields[field] = spec
@@ -241,7 +243,7 @@ def validate_fields(key, obj, types):
 
 def _changed(before, after):
     for group in ('characters', 'scenes', 'passages', 'relationships', 'items', 'visitors', 'components'):
-        left, right = before.get(group, {}), after.get(group, {})
+        left, right = before[group], after[group]
         for key in left.keys() | right.keys():
             if left.get(key) != right.get(key):
                 yield (group, key)
@@ -299,39 +301,40 @@ class WorldGraph:
         return nx.freeze(index)
 
     def _native(self, g, state):
-        for group, kind in [('characters', 'Character'), ('scenes', 'Scene'), ('items', 'Item')]:
+        for group, prefix, kind in [('characters', 'character', 'core.Character'), ('scenes', 'scene', 'core.Scene'),
+                                    ('items', 'item', 'core.Item')]:
             for key in state[group]:
-                g.add_node(f'{kind.lower()}:{key}', type=kind)
+                g.add_node(f'{prefix}:{key}', type=kind)
         for key, person in state['characters'].items():
             who = f'character:{key}'
-            g.add_edge(who, 'scene:' + person['spatial']['scene'], type='LocatedIn')
+            g.add_edge(who, 'scene:' + person['spatial']['scene'], type='core.LocatedIn')
             for item in person['inventory']:
-                g.add_edge(who, 'item:' + item, type='Carries')
+                g.add_edge(who, 'item:' + item, type='core.Carries')
             if person['gaze']:
-                g.add_edge(who, 'character:' + person['gaze'], type='Gaze')
+                g.add_edge(who, 'character:' + person['gaze'], type='core.Gaze')
         for key, obj in state['items'].items():
             loc = obj['location']
             if loc:
                 dest = 'item:' + loc['target'] if loc['target'] else 'scene:' + loc['scene']
-                g.add_edge('item:' + key, dest, type='Placed' if loc['target'] else 'LocatedIn',
+                g.add_edge('item:' + key, dest, type='core.Placed' if loc['target'] else 'core.LocatedIn',
                            relation=loc['relation'])
         for key, room in state['scenes'].items():
             if room['parent']:
-                g.add_edge('scene:' + key, 'scene:' + room['parent'], type='PartOf')
+                g.add_edge('scene:' + key, 'scene:' + room['parent'], type='core.PartOf')
             for fixture in room['facilities'] or {}:
                 ref = f'facility:{key}:{fixture}'
-                g.add_node(ref, type='Facility')
-                g.add_edge(ref, 'scene:' + key, type='LocatedIn')
+                g.add_node(ref, type='core.Facility')
+                g.add_edge(ref, 'scene:' + key, type='core.LocatedIn')
         for key, passage in state['passages'].items():
             a, b = 'scene:' + passage['a'], 'scene:' + passage['b']
             for left, right in ((a, b), (b, a)):
-                g.add_edge(left, right, type='Passage', id=key)
+                g.add_edge(left, right, type='core.Passage', id=key)
         for key in state['relationships']:
             a, b = key.split('->')
-            g.add_edge('character:' + a, 'character:' + b, type='Feelings', id=key)
+            g.add_edge('character:' + a, 'character:' + b, type='core.Feelings', id=key)
         for key, event in self._data['events'].items():
-            g.add_node('event:' + key, type='Event')
-            for group, kind in [('participants', 'Participated'), ('witnesses', 'Witnessed')]:
+            g.add_node('event:' + key, type='core.Event')
+            for group, kind in [('participants', 'core.Participated'), ('witnesses', 'core.Witnessed')]:
                 for who in event[group]:
                     check(who in state['characters'], f'事件 {key} 引用未知人物 {who}')
                     g.add_edge('character:' + who, 'event:' + key, type=kind)
@@ -344,7 +347,7 @@ class WorldGraph:
         kinds = NODES | nodes.keys()
         for key, spec in edges.items():
             check({spec['source'], spec['target']} <= kinds, f'{key} 的端点类型未声明')
-        definitions = self._facts.get('definitions', {})
+        definitions = self._facts['definitions']
         node_fields = _field_specs(definitions, nodes)
         edge_fields = _field_specs(definitions, edges)
         for key, node in data['nodes'].items():
@@ -380,7 +383,7 @@ class WorldGraph:
 
     def _projection(self, name):
         if name in SPATIAL:
-            return {'edges': ('Passage',), 'direction': 'forward', 'passage': name, 'min_intensity': 0.05}
+            return {'edges': ('core.Passage',), 'direction': 'forward', 'passage': name, 'min_intensity': 0.05}
         spec = self._data['projections'].get(name)
         check(spec, f'未知投影：{name}')
         return spec
@@ -398,7 +401,7 @@ class WorldGraph:
                     continue
                 if kind not in spec['edges']:
                     continue
-                if kind == 'Passage':
+                if kind == 'core.Passage':
                     if direction == 'both' and reverse:
                         continue  # Native passages already have two arcs.
                     door = self._facts['passages'][edge['id']]
@@ -468,9 +471,9 @@ class WorldGraph:
         spec = None if name == 'all' else self._projection(name)
         def describe(edge):
             kind, key = edge['type'], edge.get('id')
-            if kind == 'Feelings':
+            if kind == 'core.Feelings':
                 return {**edge, 'properties': deepcopy(self._facts['relationships'][key])}
-            if kind == 'Passage':
+            if kind == 'core.Passage':
                 return {**edge, 'door': self._facts['passages'][key]['door']}
             if kind not in EDGES:
                 obj = self._data['edges'][key]
@@ -501,7 +504,7 @@ class WorldGraph:
         check(who in self._facts['characters'] and 1 <= limit <= 100, '人物或回忆数量无效')
         records = []
         for _, ref, edge in self._index.out_edges('character:' + who, data=True):
-            if edge['type'] not in ('Witnessed', 'Participated'):
+            if edge['type'] not in ('core.Witnessed', 'core.Participated'):
                 continue
             key = ref.removeprefix('event:')
             event = self._data['events'][key]
@@ -540,7 +543,7 @@ def settle(graph, state, minutes):
             deltas[effect['target'], effect['field']] += duration * effect['per_minute']
     for (ref, field), delta in deltas.items():
         obj, types = _fact(state['graph'], ref)
-        spec = resolve_value(state.get('definitions', {}), types[obj['type']]['fields'][field]['type'])
+        spec = resolve_value(state['definitions'], types[obj['type']]['fields'][field]['type'])
         props = obj['properties']
         props[field] = adjust_value(spec, props[field], delta, clamp=True)
     return set(deltas)

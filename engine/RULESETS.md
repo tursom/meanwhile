@@ -1,6 +1,8 @@
-# Story Rules v1
+# Story Rules v2
 
-故事可以选用一组规则，缺省为空。`story.rules/1` 是创作工具和引擎之间的 JSON 契约。Python SDK 只是第一个生成器，运行时不导入 SDK，不执行包内脚本。规则包可按类型结算自定义图属性；需要沿投影传播时仍用 `graph.rules`。同一实例的同一属性不要交给两套规则重复结算。
+故事可以选用一组规则，缺省为空。`story.rules/2` 是创作工具和引擎之间的 JSON 契约。Python SDK 只是第一个生成器，运行时不导入 SDK，不执行包内脚本。规则包可按类型结算自定义图属性；需要沿投影传播时仍用 `graph.rules`。同一实例的同一属性不要交给两套规则重复结算。
+
+v7 只接受 `story.rules/2`。升级时需重新编译外部包，并迁移快照中固定的包及其摘要；仅改 `ir` 不够。`ctx.select(Character)` 编译为 `"select":"core.Character"`，不接受旧的 `"Character"`。SDK 的 `follow` 使用 `core.LocatedIn`，装饰器覆盖规则名只用 `id`，不再接受 `rule_id`。
 
 ## 从示例开始
 
@@ -30,7 +32,7 @@ rulesets: [demo.rest]
 
 ## 编写规则
 
-作者脚本可用 `PYTHONPATH=engine python3 my_rules.py` 运行；SDK 和 [IR 校验器](rule_ir.py) 仅依赖标准库。以下示例沿原生 `LocatedIn` 查询步前所在房间，读取环境温度：
+作者脚本可用 `PYTHONPATH=engine python3 my_rules.py` 运行；SDK 和 [IR 校验器](rule_ir.py) 仅依赖标准库。以下示例沿原生 `core.LocatedIn` 查询步前所在房间，读取环境温度：
 
 ```python
 from story_sdk import RuleSet, Character, Scene, Event
@@ -40,7 +42,7 @@ rules = RuleSet('demo.weather', version='1.0.0', requires={'demo.rest': '1.0.0'}
 @rules.on(Event.TimeElapsed)
 def cold(ctx):
     person = ctx.select(Character)
-    room = person.follow('LocatedIn', Scene)
+    room = person.follow('core.LocatedIn', Scene)
     with ctx.when(room.temperature < 0):
         person.body.thermal_comfort.decrease(ctx.minutes)
 
@@ -53,7 +55,7 @@ rules.compile('rulesets/demo.weather.ir.json')
 
 ## 自定义节点与边
 
-假设 `Crystal` 的 `fields` 包含百分比 `energy` 和整数 `rate`，`Charge` 边有整数 `power`。字段按[属性声明](GRAPH.md#属性声明与单属性编辑)定义，例如 `energy: {type: Percentage, label: 能量, audience: public, importance: normal}`。规则只读写实例的 `properties`，不改变字段定义或展示元数据。
+假设 `graph.Crystal` 的 `fields` 包含百分比 `energy` 和整数 `rate`，`graph.Charge` 边有整数 `power`。字段按[属性声明](GRAPH.md#属性声明与单属性编辑)定义，例如 `energy: {type: std.Percentage, label: 能量, audience: public, importance: normal}`。规则只读写实例的 `properties`，不改变字段定义或展示元数据。
 
 ```python
 from story_sdk import RuleSet, Node, Edge, Event
@@ -62,14 +64,14 @@ rules = RuleSet('demo.magic', '1.0.0')
 
 @rules.on(Event.TimeElapsed)
 def charge(ctx):
-    gem = ctx.select(Node('Crystal'))
+    gem = ctx.select(Node('graph.Crystal'))
     energy = gem.prop('energy')
     with ctx.when(energy < 100):
         energy.increase(gem.prop('rate') * ctx.minutes)
 
 @rules.on(Event.TimeElapsed)
 def decay(ctx):
-    link = ctx.select(Edge('Charge'))
+    link = ctx.select(Edge('graph.Charge'))
     link.prop('power').decrease(ctx.minutes)
 
 pack = rules.compile()
@@ -82,7 +84,7 @@ pack = rules.compile()
  {"actor":"edge:link","field":"power","before":2,"after":-3}]
 ```
 
-每条规则只有一个选择器。图选择器的 IR 为 `{"kind":"node","type":"Crystal"}` 或 `{"kind":"edge","type":"Charge"}`。类型可用图内短名或已注册的限定名，不可用原生类型、通配符或实例 ID。`adjust.field` 只填裸键（`^[a-z][a-z0-9_-]{0,47}$`）。禁用边也参与按类型结算，`enabled` 只影响传播。
+每条规则只有一个选择器。图选择器的 IR 为 `{"kind":"node","type":"graph.Crystal"}` 或 `{"kind":"edge","type":"graph.Charge"}`。图内声明用 `graph.*` 命名空间，注册表类型沿用原名，例如 `Node('magic.Crystal')`、`Edge('magic.Channel')`。按限定名精确匹配，不可用短名、原生类型、通配符或实例 ID。`adjust.field` 只填裸键（`^[a-z][a-z0-9_-]{0,47}$`）。禁用边也参与按类型结算，`enabled` 只影响传播。
 
 ## 按组件类型选择
 
@@ -105,7 +107,7 @@ pack = rules.compile()
 
 IR 使用 `select: {"kind":"component","type":"local.Caster"}`、`get: "properties.mana"`、`field: "mana"`。组件类型必须带命名空间，别名匹配 `^[a-z][a-z0-9_]{0,47}$`。若 `character:anna` 的 `mana` 为 18，5 分钟后的效果为 `{"actor":"character:anna","field":"local.Caster.mana","before":18,"after":20}`。同一主体的不同组件即使别名相同也各自结算。
 
-[示例类型包](../packages/magic.ir.json)的 `Component('magic.Caster')` 也可按类型选择。`mana` 是带 `current`、`capacity` 的 `Resource`，表达式、增减及回执均针对 `current`，上限取实例 `capacity`，规则不能改写容量。
+[示例类型包](../packages/magic.ir.json)的 `Component('magic.Caster')` 也可按类型选择。`mana` 是带 `current`、`capacity` 的 `std.Resource`，表达式、增减及回执均针对 `current`，上限取实例 `capacity`，规则不能改写容量。
 
 图和组件选择器共用以下约束：
 
@@ -116,12 +118,12 @@ IR 使用 `select: {"kind":"component","type":"local.Caster"}`、`get: "properti
 
 ## 其他 SDK 和后端的契约
 
-结构以 `schema ruleset` 为准；静态类型、引用、资源限制及下列语义也必须验证。用 [一致性向量](../examples/rules-v1.vectors.json) 读取示例包，按 `bindings` 覆盖各例的 `override`，比较单人的变更后值或溢出错误。参考执行器为 [rules_runtime.py](rules_runtime.py)。
+结构以 `schema ruleset` 为准；静态类型、引用、资源限制及下列语义也必须验证。使用 [v2 一致性向量](../examples/rules-v2.vectors.json)，按各例的 `override` 覆盖 `bindings`，比较单人的变更后值或溢出错误。[参考执行器](rules_runtime.py) 的 `evaluate(packs, bindings)` 只做单人纯计算，不需要快照；`settle(state, minutes, edits)` 操作已校验的快照或局部视图，必须具备规则、图、注册表和组件表。
 
 - UTF-8 JSON，无重复键，单文件不超过 131072 字节。包名和规则名为小写点分标识符，版本为 `x.y.z`。摘要为按对象键升序、无多余空白、保留数组顺序的紧凑 JSON 的 SHA-256，不包含末尾换行。字符串只允许 ASCII，转义遵循 Python `json.dumps(..., ensure_ascii=True, sort_keys=True, separators=(',', ':'))`。摘要用于识别内容，不是来源认证。
 - 每档最多 16 包，每包 1 至 32 条规则、共 2048 个表达式节点，每条规则 1 至 8 个效果。`when` 和 `value` 分别从深度 1 开始，最大 16 层。字面量、`get` 和运算各算一个节点。
-- 唯一触发器 `time_elapsed`，零分钟及管理操作不触发。按模拟实际终点计算 `event.minutes`，不按计划时长。`Character` 遍历全部人物实例（含访客，不含场景 `locals`）。没有 `body` 的人物跳过身体规则，不补建身体，不影响其组件结算。每个实例读同一份步前事实，先结算规则，再应用本轮显式变更和路线。
-- `Character` 的 `get` 允许 `event.minutes`、`person.posture`、`room.temperature`、`room.humidity`、`person.body.stamina.capacity` 和可写字段（读取时加 `person.`）。`person.posture` 为字符串，其余为整数。`adjust.field` 只允许 `body.stamina.current`、`body.satiety`、`body.hydration`、`body.sleepiness`、`body.thermal_comfort`。
+- 唯一触发器 `time_elapsed`，零分钟及管理操作不触发。按模拟实际终点计算 `event.minutes`，不按计划时长。`core.Character` 遍历全部人物实例（含访客，不含场景 `locals`）。没有 `body` 的人物跳过身体规则，不补建身体，不影响其组件结算。每个实例读同一份步前事实，先结算规则，再应用本轮显式变更和路线。
+- `core.Character` 的 `get` 允许 `event.minutes`、`person.posture`、`room.temperature`、`room.humidity`、`person.body.stamina.capacity` 和可写字段（读取时加 `person.`）。`person.posture` 为字符串，其余为整数。`adjust.field` 只允许 `body.stamina.current`、`body.satiety`、`body.hydration`、`body.sleepiness`、`body.thermal_comfort`。
 - 字面量限整数、布尔值和最多 64 个 ASCII 字符的字符串，不接受浮点数。`add/sub/mul/min/max` 和 `lt/le/gt/ge` 仅接受两整数；`eq/ne` 要求两端类型相同；`and/or` 取两布尔值，`not` 取一布尔值。无隐式类型转换。所有操作数均求值，任一未知则结果未知。目标未知时跳过；只在条件为真时计算 `value`，未知增量跳过。
 - 整数范围为 ±(2⁵³−1)。读取、运算和最终合计增量越界均拒绝整步。每个人物每个字段的增量精确求和，最后一次加到原值并截断至 `[0, capacity]` 或 `[0, 100]`。仅输出有变化的字段，按人物 ID、字段名排序。不得依赖包的声明顺序或把中间结果反馈给另一条规则。
 

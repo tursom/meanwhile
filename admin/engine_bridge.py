@@ -191,6 +191,10 @@ def _validate_card_payload(
         model = profiles.Card.model_validate(parsed)
         if model.id != card_id:
             errors.append(f'人物卡 id ({model.id}) 必须与文件名 ({card_id}) 一致')
+        for key in model.by_origin:
+            story_id, _, origin = key.partition(':')
+            if not ID_PATTERN.fullmatch(story_id) or not origin.strip():
+                errors.append(f'by_origin 键必须为 故事ID:起点：{key!r}')
         normalized = model.model_dump(mode='json')
         if raw is None:
             raw_text = _dump_yaml(normalized)
@@ -775,8 +779,8 @@ def list_saves() -> dict[str, Any]:
                 with engine_story.database(path, check_version=False) as db:
                     ver = db.execute('PRAGMA user_version').fetchone()[0]
                     item['user_version'] = ver
-                    if ver != 2:
-                        item['error'] = f'不支持的数据库格式（user_version={ver}）'
+                    if ver != tree.DB_VERSION:
+                        item['error'] = f'不支持的数据库格式（user_version={ver}，需要 {tree.DB_VERSION}）'
                         continue
                     branch, head, _ = tree.active(db)
                     summary = tree.summary(db, head)

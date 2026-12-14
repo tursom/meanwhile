@@ -65,8 +65,6 @@ class SQLiteRepository:
             path = self._path(save)
             with story.database(path, 'rw') as db, db:
                 db.execute('BEGIN IMMEDIATE')
-                db.execute('''CREATE TABLE IF NOT EXISTS turn_receipts (
-                    request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL)''')
                 previous = db.execute('SELECT digest,result FROM turn_receipts WHERE request_id=?',
                                       (request_id,)).fetchone()
                 if previous:
@@ -79,7 +77,7 @@ class SQLiteRepository:
                     if 'branches.name' in str(exc):
                         raise story.VersionConflict('分支已存在') from exc
                     raise
-                db.execute('INSERT INTO turn_receipts VALUES (?,?,?)',
+                db.execute('INSERT INTO turn_receipts (request_id,digest,result) VALUES (?,?,?)',
                            (request_id, digest, json.dumps(result, ensure_ascii=False)))
                 return result, False
 

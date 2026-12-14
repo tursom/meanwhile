@@ -13,12 +13,12 @@ PRIMITIVES = {
     'std.Resource': {'type': 'Resource', 'min': 0, 'capacity': 100, 'operations': list(MUTABLE)},
     'std.Percentage': {'type': 'Bounded', 'min': 0, 'max': 100, 'operations': list(MUTABLE)},
 }
-SHORT = {key.split('.')[-1]: key for key in PRIMITIVES}
 
 
 def resolve_value(definitions, name):
-    name = SHORT.get(name, name)
-    spec = definitions.get('types', {}).get(name, PRIMITIVES.get(name))
+    if type(name) is not str or len(name) > 81 or not re.fullmatch(r'[a-z][a-z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*', name):
+        raise ValueError(f'值类型需要限定名：{name}')
+    spec = PRIMITIVES.get(name) or definitions['types'].get(name)
     if not spec or spec['type'] in ('Struct', 'Reference', 'Flags'):
         raise ValueError(f'未知或非值类型：{name}')
     return spec

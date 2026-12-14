@@ -2,12 +2,12 @@ from .std import struct
 
 
 TYPES = {
-    'ItemRef': {'type': 'Reference', 'target': 'items'},
-    'Item': struct({
-        'name': 'Text',
-        'lifecycle': 'Optional<EntityLife>',
-        'location': 'Optional<Placement>',
-        'temperature': 'Optional<Integer>',
-        'extensions': 'Extensions',
+    'core.ItemRef': {'type': 'Reference', 'target': 'items'},
+    'core.Item': struct({
+        'name': 'core.Text',
+        'lifecycle': 'Optional<core.EntityLife>',
+        'location': 'Optional<spatial.Placement>',
+        'temperature': 'Optional<core.Integer>',
+        'extensions': 'core.Extensions',
     }),
 }

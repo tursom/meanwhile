@@ -64,7 +64,7 @@ It was supposed to be a tavern.
 - **类型注册表与按需增量**：[模块化类型与组件](engine/TYPES.md)随时间线固定，使用 Pydantic v2 校验回合提交与快照状态；支持 `full` / `turn` / `delta` 增量上下文读取及 `control` 受控人物切换。
 - **空间、物品与感官隔离**：支持场景连通图、门锁状态、声音与气味跨房间衰减传播、人物独立感知（`scene --as`）与按需定时结算（`schedule`）。
 - **世界图与生命周期**：以图结构管理跨实体关系、共享事件、主观记忆视角（`graph memories`）及临场扩展/临时实体的自动回收。
-- **Rules IR v1 与场外模拟**：支持编译为 JSON IR 的确定性规则包（附 Python SDK）以及分支隔离的宏观场、因果事件、人物信念与用户 Agent 导演推演。
+- **Rules IR v2 与场外模拟**：支持编译为 JSON IR 的确定性规则包（附 Python SDK）以及分支隔离的宏观场、因果事件、人物信念与用户 Agent 导演推演。
 - **多世界与跨档串门**：同一共享人物卡可通过世界覆盖（`overrides`）与故事开局规则在不同世界实例化，并支持从其他存档只读邀请访客（`visit` / `depart`）及导出 SillyTavern Character Card V2。
 - **常驻服务、Go 客户端与 Web 管理台**：FastAPI 统一服务托管游戏 v1 API、幂等回合提交、SSE 事件推送与 React 管理界面；纯标准库 Go 客户端（`client/story`）适合 Agent 低开销调用。
 
@@ -107,7 +107,7 @@ CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
 ├── presets/        # 玩家创角预设 YAML（如 tursom.yaml）
 ├── worlds/         # 世界配置、初始地图与世界书（saint-petersburg, fantasy）
 ├── stories/        # 故事剧本与创角规则（old-town.yaml, herbalist.yaml）
-├── rulesets/       # Rules IR v1 规则包（如 demo.rest.ir.json）
+├── rulesets/       # Rules IR v2 规则包（如 demo.rest.ir.json）
 ├── examples/       # Rules SDK 示例脚本与测试向量
 └── saves/          # 本地存档目录（运行后生成，不纳入版本控制）
 ```
@@ -135,7 +135,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 - [Story Engine Server v1 接口与部署](story_server/README.md)
 - [世界图与按需实体化](engine/GRAPH.md)
 - [场外模拟与导演交互](engine/SIMULATION.md)
-- [Story Rules v1 与 Python SDK](engine/RULESETS.md)
+- [Story Rules v2 与 Python SDK](engine/RULESETS.md)
 - [时间线与分块存储](engine/TIMELINE.md)
 - [SQLite 存档冷归档](engine/ARCHIVE.md)
 

@@ -15,9 +15,9 @@ def meter(low, high, **metadata):
 
 
 TYPES = {
-    'Count': {'type': 'Integer', 'min': 0},
-    'Positive': {'type': 'Integer', 'min': 1},
-    'Money': {'type': 'Integer', 'min': 0, 'operations': []},
-    'Percentage': meter(0, 100),
-    'Weekday': enum('一', '二', '三', '四', '五', '六', '日'),
+    'std.Count': {'type': 'Integer', 'min': 0},
+    'std.Positive': {'type': 'Integer', 'min': 1},
+    'std.Money': {'type': 'Integer', 'min': 0, 'operations': []},
+    'std.Percentage': meter(0, 100),
+    'std.Weekday': enum('一', '二', '三', '四', '五', '六', '日'),
 }

@@ -11,7 +11,7 @@ energy = magic.property('energy', charge, '能量', audience='observable')
 rate = magic.property('rate', 'core.Integer', '速率', audience='source', unit='点/分')
 magic.component('Caster', mana=reserve)
 crystal = magic.node('Crystal', energy=energy)
-magic.edge('Channel', 'Character', crystal, properties={'rate': rate})
+magic.edge('Channel', 'core.Character', crystal, properties={'rate': rate})
 
 if __name__ == '__main__':
     magic.compile('packages/magic.ir.json')

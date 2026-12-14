@@ -9,12 +9,22 @@ import uuid
 
 import blocks
 import cas
+from contracts import RULES
 from state import normalize, require
 
 
+DB_VERSION = 3
 INTERVAL = 20
 MARKER = '$timeline'
 DELTA = 'delta/1'
+
+
+def create_auxiliary_tables(db):
+    """For fresh slots and offline migration; never repair an open slot."""
+    db.execute('''CREATE TABLE IF NOT EXISTS branch_revisions (
+        branch TEXT PRIMARY KEY REFERENCES branches(name), revision INTEGER NOT NULL)''')
+    db.execute('''CREATE TABLE IF NOT EXISTS turn_receipts (
+        request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL)''')
 
 
 def schema(db):
@@ -27,16 +37,13 @@ def schema(db):
     db.execute('CREATE TABLE tags (name TEXT PRIMARY KEY, node INTEGER NOT NULL REFERENCES nodes(id))')
     db.execute('''CREATE TABLE active (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                 branch TEXT NOT NULL REFERENCES branches(name), revision INTEGER NOT NULL)''')
-    db.execute('PRAGMA user_version=2')
     db.execute('CREATE TABLE save_identity (id TEXT PRIMARY KEY)')
     db.execute('INSERT INTO save_identity VALUES (?)', (uuid.uuid4().hex,))
-    _indexes(db)
-
-
-def _indexes(db):
     cas.schema(db)
-    db.execute('CREATE TABLE IF NOT EXISTS summaries (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
-    db.execute('CREATE INDEX IF NOT EXISTS parent_nodes ON nodes(parent_id)')
+    db.execute('CREATE TABLE summaries (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+    db.execute('CREATE INDEX parent_nodes ON nodes(parent_id)')
+    create_auxiliary_tables(db)
+    db.execute(f'PRAGMA user_version={DB_VERSION}')
 
 
 def initialize(db, head):
@@ -47,8 +54,9 @@ def initialize(db, head):
 def start(db, state):
     state = normalize(state)
     require(state['step'] == 0, '起点步数必须为 0')
-    db.execute('INSERT INTO nodes VALUES (0,NULL,0,?)', (_json(blocks.pack(db, state)),))
-    _summarize(db, 0, state)
+    frame = _frame(blocks.pack(db, state), 0)
+    db.execute('INSERT INTO nodes VALUES (0,NULL,0,?)', (_json(frame),))
+    _summarize(db, 0, frame)
     initialize(db, 0)
 
 
@@ -60,20 +68,14 @@ def position(db, branch=None):
     """Explicit clients track only their branch, independent of local checkout."""
     if branch is None:
         return active(db)
-    row = db.execute('SELECT head FROM branches WHERE name=?', (branch,)).fetchone()
+    row = db.execute('''SELECT head, (SELECT id FROM save_identity), coalesce(revision, 0)
+                        FROM branches LEFT JOIN branch_revisions ON branch=name WHERE name=?''',
+                     (branch,)).fetchone()
     if not row:
         raise FileNotFoundError('分支不存在')
-    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    revision = 0
-    if 'branch_revisions' in tables:
-        rev = db.execute('SELECT revision FROM branch_revisions WHERE branch=?', (branch,)).fetchone()
-        revision = rev[0] if rev else 0
-    if 'save_identity' in tables:
-        identity = db.execute('SELECT id FROM save_identity').fetchone()[0]
-    else:
-        # Old v2 saves must remain readable without a migration or a write.
-        identity = _digest(db.execute('SELECT snapshot FROM nodes WHERE id=0').fetchone()[0])
-    return branch, row[0], (identity, revision)
+    head, identity, revision = row
+    require(identity, '缺少存档标识')
+    return branch, head, (identity, revision)
 
 
 def context_scope(db, branch, step):
@@ -186,17 +188,23 @@ def _decode(row):
     return data
 
 
+_HOT_KEYS = (RULES.snapshot.model_fields.keys() - blocks.COLD) | {
+    blocks.ROOT, '$pulse', '$serial', '$custom', '$types'}
+_FLAGS = {'$rulesets', '$simulation'}
+
+
 def _frame(data, step):
-    if blocks.ROOT in data:
-        require(isinstance(data[blocks.ROOT], str) and re.fullmatch('[0-9a-f]{64}', data[blocks.ROOT])
-                and {'$pulse', '$serial', '$custom', 'world', 'turn', 'step'} <= data.keys(), '区块清单无效')
-        state = data
-    else:
-        # Legacy delta digests cover the original JSON, not newly introduced defaults.
-        normalize(data)
-        state = data
-    require(state['step'] == step, '节点与快照步数不一致')
-    return state
+    require(type(data.get('schema_version')) is int and data['schema_version'] == RULES.version, '不支持的快照版本')
+    require(_HOT_KEYS <= data.keys() <= _HOT_KEYS | _FLAGS, '区块清单无效')
+    cas.root_digest(data[blocks.ROOT])
+    require(isinstance(data['$types'], str) and re.fullmatch('[0-9a-f]{64}', data['$types'])
+            and all(type(data[k]) is int and data[k] >= 0 for k in ('$pulse', '$serial'))
+            and type(data['$custom']) is bool and all(data.get(k, True) is True for k in _FLAGS)
+            and all(isinstance(data[k], dict) for k in ('world', 'turn', 'tracking', 'memory', 'components'))
+            and type(data['world'].get('elapsed_minutes')) is int and data['world']['elapsed_minutes'] >= 0,
+            '区块清单无效')
+    require(type(data['step']) is int and data['step'] == step, '节点与快照步数不一致')
+    return data
 
 
 def _verify(delta, state):
@@ -217,39 +225,39 @@ def _chain(db, node):
 
 
 def _restore(state, step, data):
-    if MARKER not in data:
-        return _frame(data, step)
+    """Apply one decoded delta, including during offline migration before frame conversion."""
     _apply(state, data['patch'])
     require(type(state.get('step')) is int and state['step'] == step, '增量步数不一致')
     return state
 
 
+def _replay(state, step, data):
+    return _frame(_restore(state, step, data) if MARKER in data else data, step)
+
+
 def _materialize(chain):
     state = None
     for _, _, step, data in reversed(chain):
-        state = _restore(state, step, data)
+        state = _replay(state, step, data)
     if len(chain) > 1:
         _verify(chain[0][3], state)
-        return _frame(state, step)
     return state
 
 
 def _expand(db, frame):
-    return blocks.View(db, frame).full() if blocks.ROOT in frame else normalize(frame)
+    return blocks.View(db, frame).full()
 
 
 def reader(db, node):
-    frame = _materialize(_chain(db, node))
-    return blocks.View(db, frame) if blocks.ROOT in frame else None
+    return blocks.View(db, _materialize(_chain(db, node)))
 
 
 def load(db, node):
-    return _expand(db, _materialize(_chain(db, node)))
+    return reader(db, node).full()
 
 
 def window(db, node, observer=None, *, context=False):
-    view = reader(db, node)
-    return view.window(observer, context=context) if view else load(db, node)
+    return reader(db, node).window(observer, context=context)
 
 
 def play(db, turn, *, branch=None, report=None, agent_version=None):
@@ -268,12 +276,12 @@ def play(db, turn, *, branch=None, report=None, agent_version=None):
 
 def _play(db, turn, branch, head, hot, is_delta, simulation=None):
     from state import advance
-    if blocks.ROOT in hot:
-        result = blocks.View(db, hot).commit(turn, simulation=simulation)
-        if result is not None:
-            return _append(db, head, hot, result, is_delta, branch, simulation)
-    before = _expand(db, hot)
-    return append(db, advance(before, turn), before, branch=branch, simulation=simulation)
+    view = blocks.View(db, hot)
+    result = view.commit(turn, simulation=simulation)
+    if result is None:
+        before = view.full()
+        result = view.update(before, advance(before, turn), simulation=simulation)
+    return _append(db, head, hot, result, is_delta, branch, simulation)
 
 
 def _summarize(db, node, frame):
@@ -284,23 +292,17 @@ def _summarize(db, node, frame):
     db.execute('INSERT INTO summaries VALUES (?,?)', (node, _json(meta)))
 
 
-def _has_meta(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='summaries'").fetchone()
-
-
 def summary(db, node):
-    if _has_meta(db):
-        row = db.execute('SELECT data FROM summaries WHERE id=?', (node,)).fetchone()
-        if row:
-            return json.loads(row[0])
-    return _materialize(_chain(db, node))
+    row = db.execute('SELECT data FROM summaries WHERE id=?', (node,)).fetchone()
+    require(row, '节点摘要缺失')
+    return json.loads(row[0])
 
 
 def summaries(db):
-    sql = ('SELECT n.id,n.parent_id,n.step,s.data FROM nodes n LEFT JOIN summaries s ON s.id=n.id ORDER BY n.id'
-           if _has_meta(db) else 'SELECT id,parent_id,step,NULL FROM nodes ORDER BY id')
+    sql = 'SELECT n.id,n.parent_id,n.step,s.data FROM nodes n LEFT JOIN summaries s ON s.id=n.id ORDER BY n.id'
     for node, parent_id, step, raw in db.execute(sql):
-        yield node, parent_id, step, json.loads(raw) if raw else summary(db, node)
+        require(raw is not None, '节点摘要缺失')
+        yield node, parent_id, step, json.loads(raw)
 
 
 def recent(db, node, limit):
@@ -315,7 +317,7 @@ def history(db, head, limit):
         state, segment = None, []
         for index in reversed(range(len(chain))):
             node, _, step, data = chain[index]
-            state = _restore(state, step, data)
+            state = _replay(state, step, data)
             if limit < 0 or index < limit:
                 if MARKER in data:
                     _verify(data, state)
@@ -363,7 +365,7 @@ def _forward(db, rows):
         data = _decode(row)
         if MARKER in data and base != last:
             state = _materialize(_chain(db, base))
-        state = _restore(state, step, data)
+        state = _replay(state, step, data)
         if MARKER in data:
             _verify(data, state)
         last = node
@@ -380,8 +382,7 @@ def export(source, dest, node):
     store = cas.Store(source)
     copied = 0
     for row, frame in _forward(source, rows):
-        if blocks.ROOT in frame:
-            store.copy_to(frame[blocks.ROOT], dest)
+        store.copy_to(frame[blocks.ROOT], dest)
         dest.execute('INSERT INTO nodes VALUES (?,?,?,?)', row[:4])
         _summarize(dest, row[0], frame)
         copied += 1
@@ -418,8 +419,6 @@ def move(db, node, *, branch=None):
     changed = db.execute('UPDATE branches SET head=? WHERE name=?', (node, target))
     require(changed.rowcount == 1, '分支不存在')
     db.execute('UPDATE active SET revision=revision+1 WHERE branch=?', (target,))
-    db.execute('''CREATE TABLE IF NOT EXISTS branch_revisions (
-        branch TEXT PRIMARY KEY REFERENCES branches(name), revision INTEGER NOT NULL)''')
     db.execute('''INSERT INTO branch_revisions VALUES (?,1)
                   ON CONFLICT(branch) DO UPDATE SET revision=revision+1''', (target,))
 
@@ -430,15 +429,11 @@ def append(db, state, previous=None, *, branch=None, simulation=None):
     state = normalize(state)
     chain = _chain(db, head)
     frame = _materialize(chain)
-    before = _expand(db, frame)
+    view = blocks.View(db, frame)
+    before = view.full()
     if previous is not None:
         require(_digest(previous) == _digest(before), '前态与分支头不符')
-    if blocks.ROOT not in frame:
-        if not _has_meta(db):
-            _indexes(db)
-        after = blocks.pack(db, state)
-    else:
-        after = blocks.View(db, frame).update(before, state, simulation=simulation)
+    after = view.update(before, state, simulation=simulation)
     return _append(db, head, frame, after, len(chain) > 1, branch, simulation)
 
 
@@ -447,8 +442,8 @@ def _append(db, head, previous, state, is_delta, branch=None, simulation=None):
     require(step == previous['step'] + 1, '追加步数不连续')
     if simulation is not None or previous.get('$simulation'):
         state['$simulation'] = True
-    payload = state
-    if step % INTERVAL and blocks.ROOT in previous:
+    payload = _frame(state, step)
+    if step % INTERVAL:
         patch = _changes(previous, state)
         result = _digest(state)
         payload = {MARKER: DELTA, 'parent': head, 'patch': patch, 'result': result,
