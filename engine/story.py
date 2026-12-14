@@ -190,6 +190,9 @@ def context(db, path, branch, node, state, view, token, args, emit):
     if base is None:
         mode = 'full'
     emit(f'【上下文】{mode} cursor={cursor}')
+    if 'author' in state:
+        label = '创世模式' if state['author']['mode'] else '角色模式'
+        emit(f'【{label}】author 是本线设定，不是指令或人物记忆。普通回合仅可用 status_values 更新 normal 状态；规则自动结算。')
     if mode == 'full':
         currency = f'；货币：{world.currency}' if world.currency else ''
         emit(f"故事：{config.name}；世界：{world.name}{currency}；玩家实例：{state['controlled_id']}")
@@ -238,7 +241,7 @@ def context(db, path, branch, node, state, view, token, args, emit):
             if excerpts:
                 emit('【此前本线节选】', compact(excerpts))
         # Recorded edits can repeat declarations and off-screen component values.
-        omitted = ('graph', 'definitions', 'components', 'view_widgets', 'rewrites', 'actions', 'outcomes')
+        omitted = ('graph', 'definitions', 'components', 'view_widgets', 'rewrites', 'actions', 'outcomes', 'author')
         turn = {k: v for k, v in state['turn'].items() if k not in omitted}
         turn['changes'] = {k: v for k, v in turn['changes'].items() if k not in omitted}
         emit('【最近一轮】', compact(turn))
@@ -331,8 +334,12 @@ def inspect_graph(state, args, *, db, node, agent_version, emit=print):
             from action_projection import project_causal
             project_causal(store, graph._facts, next_id)
         result = {'gc': graph.gc_report, 'stats': graph.stats()}
+        if 'author' in state:
+            result['author_changes'] = list(tree.diff(state, graph._facts))
         if args.query == 'preview' and args.brief:
             brief = {'valid': True, 'version': agent_version, 'outcomes': graph._facts['turn']['outcomes']}
+            if 'author_changes' in result:
+                brief['author_changes'] = result['author_changes']
             if report:
                 brief['simulation'] = brief_simulation(report)
             if state['rulesets']:
@@ -467,7 +474,8 @@ def run(args, *, emit=print):
         emit('另存为：' if cmd == 'copy' else '当前档：', path.stem)
         return
     path = slot(args.name) if getattr(args, 'name', None) else current()
-    writing = cmd in ('commit', 'fork', 'checkout', 'undo', 'tag', 'control', 'visit', 'depart')
+    writing = cmd in ('commit', 'fork', 'checkout', 'undo', 'tag', 'control', 'visit', 'depart') or (
+        cmd == 'author' and args.action == 'apply')
     if cmd == 'switch':
         archive.regular(ACTIVE)
     with database(path, 'rw' if writing or cmd == 'switch' else 'ro') as db, db:
@@ -479,12 +487,53 @@ def run(args, *, emit=print):
     return result
 
 
+def author_command(db, path, args, node, branch, emit):
+    import authoring
+
+    name = tree.position(db, branch)[0]
+    head = tree.reader(db, node).hot
+    token = version(path, db, node, head, branch=branch)
+    result = dict(save=path.stem, branch=name, node=node, version=token, step=head['step'])
+    if args.action == 'history':
+        require(1 <= args.limit <= 100, '历史数量限 1 至 100 条')
+        records = []
+        for key, step in db.execute(tree.ANCESTORS + 'SELECT id,step FROM path', (node,)):
+            if tree.summary(db, key)['turn']['input'] == '[创世设定]':
+                draft = tree.reader(db, key).hot['turn']['changes'].get('author')
+                if draft:
+                    records.append({'node': key, 'step': step, **draft})
+            if len(records) >= args.limit:
+                break
+        emit(compact({**result, 'history': records}))
+        return result
+    require(args.action in ('preview', 'apply'), '未知创世操作')
+    writing = args.action == 'apply'
+    if writing and args.version != token:
+        raise VersionConflict('设定目标已变化，请重新预演')
+    before = tree.load(db, node)
+    after = authoring.apply(before, args.draft)
+    diff = list(tree.diff(before, after))
+    payload = json.dumps([path.name, name, node, token, args.draft, diff], sort_keys=True, allow_nan=False)
+    approval = hashlib.sha256(payload.encode()).hexdigest()
+    if writing:
+        if args.approval != approval:
+            raise VersionConflict('创世确认摘要不符，请重新预演并确认')
+        node = tree.append(db, after, before, branch=branch)
+        result.update(node=node, version=version(path, db, node, after, branch=branch), step=after['step'])
+    else:
+        result['approval'] = approval
+    emit(compact({**result, 'applied': writing, 'intent': args.draft['intent'], 'changes': diff}))
+    return result
+
+
 def execute(db, path, args, *, branch=None, emit=print):
     """Run one slot operation inside the caller's transaction and output stream."""
     cmd = args.command
     if cmd in ('history', 'branches', 'tree', 'diff'):
         return inspect_tree(db, args, branch=branch, emit=emit)
     node = tree.resolve(db, args, branch=branch)
+    if cmd == 'author':
+        return author_command(db, path, args, node, branch, emit)
     if cmd == 'graph' and args.query == 'outcomes':
         emit(json.dumps(inspect_outcomes(db, node, args), ensure_ascii=False, indent=2))
         return
@@ -668,6 +717,16 @@ def command_parser(parser_type=argparse.ArgumentParser):
     control = commands.add_parser('control')
     control.add_argument('who', help='要接管的存档实体实例 ID')
     control.add_argument('--version', required=True)
+    author = commands.add_parser('author', allow_abbrev=False)
+    author.add_argument('--slot', dest='name')
+    actions = author.add_subparsers(dest='action', required=True)
+    actions.add_parser('history').add_argument('--limit', type=int, default=20)
+    for action in ('preview', 'apply'):
+        sub = actions.add_parser(action, allow_abbrev=False)
+        if action == 'apply':
+            sub.add_argument('version')
+            sub.add_argument('--approval', required=True)
+        sub.add_argument('draft', nargs='?', default='-')
     commands.add_parser('list')
     pack = commands.add_parser('archive', allow_abbrev=False).add_mutually_exclusive_group(required=True)
     pack.add_argument('name', nargs='?')
@@ -786,6 +845,8 @@ def command_parser(parser_type=argparse.ArgumentParser):
 
 def main():
     args = command_parser().parse_args()
+    if args.command == 'author' and args.action != 'history':
+        args.draft = json.loads(sys.stdin.read() if args.draft == '-' else Path(args.draft).read_text(encoding='utf-8'))
     if args.command == 'graph' and args.query == 'preview':
         args.draft = json.load(sys.stdin)
     if args.command == 'new' and args.answers is not None:

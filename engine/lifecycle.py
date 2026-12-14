@@ -227,6 +227,9 @@ def protected(state, candidates, positions=None, *, relations=None):
         from scenes import item_rooms
         positions = item_rooms(state)
     live = set()
+    if 'author' in state:
+        from authoring import pinned
+        live.update(pinned(state))
     links = defaultdict(set)
     waiting = defaultdict(list)
     if relations is not None:
@@ -302,6 +305,11 @@ def collect(state, *, previous=None, request=None, plan=None):
     removed, kept = {}, {}
     if not reasons:
         return {'removed': removed, 'protected': kept}
+    if 'author' in state:
+        from authoring import pinned
+        for ref in reasons.keys() & pinned(state):
+            kept[ref] = 'author'
+            del reasons[ref]
     entities = {}
     for ref, entries, key in list(records(state)):
         if ref not in reasons:

@@ -1,7 +1,7 @@
 """One observer's property boundary, independent of scene and UI rendering."""
 
 import composition
-from properties import properties
+from properties import properties, status_property
 from type_system.values import reference_target
 
 
@@ -118,6 +118,34 @@ class ObserverContext:
             ref = 'edge:' + key
             self.endpoints[ref] = edge['source'], edge['target']
             names[ref] = key
+        if 'author' in state:
+            self._status_targets(rooms)
+
+    def _status_targets(self, rooms):
+        rows = self.state['author']['statuses']
+        for row in rows.values():
+            ref = row['target']
+            kind, _, key = ref.partition(':')
+            if kind == 'passage':
+                door = self.state['passages'][key]
+                if door['a'] in rooms or door['b'] in rooms:
+                    self.names[ref] = key
+                    self.local.add(ref)
+            elif kind in ('facility', 'local', 'detail'):
+                room, _, name = key.partition(':')
+                if room in rooms:
+                    self.names[ref] = self.names['scene:' + room] + ' · ' + name
+                    self.local.add(ref)
+
+    def _children(self, root, parent):
+        # The parent must already be visible. Evaluate each child against the same
+        # physical owner, never turn a private status ID into a new public anchor.
+        for key, row in self.state['author']['statuses'].items():
+            if row['target'] == parent:
+                prop = status_property(self.state, root, key, row)
+                if self._allows(prop):
+                    yield prop, prop.value
+                    yield from self._children(root, prop.key)
 
     def _allows(self, prop):
         owner = prop.owner
@@ -150,6 +178,8 @@ class ObserverContext:
             target = reference_target(self.state['definitions'], prop.type)
             if target is None:
                 yield prop, prop.value
+                if prop.key.startswith('status:'):
+                    yield from self._children(owner, prop.key)
             elif prop.value in self.targets.get(target, ()):
                 yield prop, self.names[target.removesuffix('s') + ':' + prop.value]
 

@@ -110,9 +110,23 @@ class Gameplay:
         return self._read(save, branch, parsed)
 
     def commit(self, save, branch, version, turn, request_id, regenerate):
-        raw = json.dumps([save, branch, version, turn, regenerate], sort_keys=True, allow_nan=False)
-        digest = hashlib.sha256(raw.encode()).hexdigest()
         args = argparse.Namespace(command='commit', version=version, turn=turn, regenerate=regenerate)
+        return self._submit(save, branch, args, request_id, [save, branch, version, turn, regenerate])
+
+    def author_read(self, save, branch, *, draft=None, limit=20):
+        args = argparse.Namespace(command='author', action='history' if draft is None else 'preview',
+                                  draft=draft or {}, version=None, approval=None, limit=limit)
+        return self._read(save, branch, args)
+
+    def author_apply(self, save, branch, draft, version, approval, request_id):
+        args = argparse.Namespace(command='author', action='apply', draft=draft,
+                                  version=version, approval=approval, limit=20)
+        # Author and ordinary turns share the receipt table, never the digest domain.
+        return self._submit(save, branch, args, request_id, ['author.apply', save, branch, version, approval, draft])
+
+    def _submit(self, save, branch, args, request_id, identity):
+        raw = json.dumps(identity, sort_keys=True, allow_nan=False)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
         with engine_lock:
             bridge.refresh_engine_caches()
             return self.repository.submit(save, branch, args, request_id, digest)

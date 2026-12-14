@@ -28,6 +28,8 @@ func serve(t *testing.T, h http.HandlerFunc) string {
 	t.Cleanup(srv.Close)
 	t.Setenv("STORY_URL", srv.URL+"/")
 	t.Setenv("STORY_TOKEN", "")
+	t.Setenv("STORY_AUTHOR_TOKEN", "")
+	t.Setenv("STORY_ADMIN_TOKEN", "")
 	t.Setenv("STORY_SAVE", "")
 	t.Setenv("STORY_BRANCH", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

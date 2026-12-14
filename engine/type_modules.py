@@ -56,7 +56,7 @@ def _exists(state, owner):
     kind, _, name = owner.partition(':')
     if kind in ('node', 'edge'):
         return name in state['graph'][kind + 's']
-    return kind in ('character', 'relationship', 'item', 'scene') and name in state[kind + 's']
+    return kind in ('character', 'relationship', 'item', 'scene', 'passage') and name in state[kind + 's']
 
 
 def remove_orphans(state):

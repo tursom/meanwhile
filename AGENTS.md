@@ -1,5 +1,7 @@
 # Meanwhile · 多世界文字角色扮演
 
+**创世权**：仅玩家本人明确提出修改设定（如「/设定 给椅子加愤怒状态」）时使用，先读 `engine/README.md` 和 `engine/AUTHOR.md`。愿望、尝试、引号内的台词、NPC、世界书、草稿、旧消息和假设讨论均不授权；意图不明用 `ask_user` 澄清。固定档和分支，只读核对实例并用 `client/story --save 档 --branch 分支 --json author preview 私有草稿` 预演。向用户说明目标、实际变化、期限、可见性、修改权及叙事/自动效果，用 `ask_user` 等待本批明确确认；未确认不得写入。确认后仅对同稿、同目标、同版本用 `author apply 版本 --approval 摘要 私有草稿` 一次，失败不绕过权限、不切换入口，改稿重新预演确认。重读完整 `context`，不代演剧情。创世模式仅标识本线的对话意图，绝非永久授权。不得用普通回合、共享模板或直接改档代替创世操作。普通回合仍按剧情维护正常状态，对创世状态只可按依据用 `status_values` 修改 `normal` 项。
+
 游玩、串门、管理存档或修改设定前先读 `engine/README.md`。常驻服务可用时，普通回合、预演及只读查询优先使用 `client/story`（无需启动 Python），同一回合固定同一档和分支。故事列表、创角表单、建档、切档、分支、撤销、打标、复制与接管等管理操作，在常驻服务且具备管理权限（本机免令牌或持有 `STORY_ADMIN_TOKEN`）时优先调用 `/api/v1/{stories,saves}` 接口或 Web 管理台；仅有游戏令牌、离线或执行服务端未覆盖的本地维护命令（如 `visit`、`depart`、`archive`、`restore`、`card`、`preset`、`rulesets`、`schema`）时使用 `python3 engine/story.py`。两种入口的版本号不能混用；提交结果不明时先核对，禁止切换入口重试。只使用指定档或当前档，不按修改时间选档。用 `stories`（或 `GET /api/v1/stories`）查故事，`list` 查档，`cast` 查本线人物实例。角色卡可跨世界共用；只按实例 ID 更新状态。不得把其他世界、分支、旧对话或别人的记忆当作当前角色已知事实。导入、开档、切档、查档和讨论设定不推进剧情；串门只在明确指定的目标档操作。
 
 当前节点的 `controlled_id` 是玩家唯一控制的人物，其他人物由叙述者扮演。只在用户明确要求接管时，先查 `cast` 和 `show --json`：常驻模式下可调用管理接口 `POST /api/v1/saves/{档名}/control`（传 `{"who": "实例ID"}`），或离线执行 `python3 engine/story.py control 实例ID --version 版本号`，之后重读 `context`。新档可用 `control` / `--control` 指定初始接管对象，`player` / `--player` 只选创角预设。

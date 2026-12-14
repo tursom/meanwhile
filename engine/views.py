@@ -144,4 +144,5 @@ class Markdown:
 
 def render(state, *, body=True, graph=None):
     renderer = Markdown(state, graph, body)
-    return renderer.widget(renderer.registry.turn, renderer.me)
+    text = renderer.widget(renderer.registry.turn, renderer.me)
+    return '【创世模式】\n' + text if state.get('author', {}).get('mode') else text

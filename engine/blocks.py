@@ -266,6 +266,7 @@ class View:
                 raise ValueError('关系依赖场外实体')
 
     def _slice(self, observer=None, request=None, *, context=False, preview=False):
+        require('author' not in self.hot, '创世规则和绑定可能跨区，需完整校验')
         state = self._empty()
         library = state['rewrites']
         require(not library['constraints'] and not (request and library['projections']), '约束或结果投影需要完整拓扑')

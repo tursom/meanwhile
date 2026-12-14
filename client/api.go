@@ -34,7 +34,7 @@ func newAPI(base, token string) (*apiClient, error) {
 		}
 	}
 	if strings.IndexFunc(token, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
-		return nil, errors.New("STORY_TOKEN 含非法字符")
+		return nil, errors.New("访问令牌含非法字符")
 	}
 	// Direct, fresh connections: no environment proxy or replay on a stale connection.
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: (&net.Dialer{}).DialContext}

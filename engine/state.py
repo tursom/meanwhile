@@ -97,6 +97,9 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
 
 def management_step(state, action, message, *, previous):
     generations.advance(state, dict(generations.identities(previous)))
+    if previous.get('author', {}).get('avatars'):
+        import author_actors
+        author_actors.detach_missing(previous, state)
     type_modules.remove_orphans(state)
     timers.prune(state)
     state['step'] += 1
@@ -138,7 +141,7 @@ def _validated(state, *, local=False, writes=None):
     require(result['world_id'] == config.world and result['origin'] in config.starts, '世界或起点不匹配')
     narrative.validate(result)
     visitors = result['visitors']
-    expected = config.cast.keys() | visitors.keys()
+    expected = config.cast.keys() | visitors.keys() | result.get('author', {}).get('avatars', {}).keys()
     require(not config.cast.keys() & visitors.keys() and
             (people.keys() <= expected if local else people.keys() == expected), '存档与出场人物不匹配')
     for instance, visit in visitors.items():
@@ -171,6 +174,9 @@ def _validated(state, *, local=False, writes=None):
     timers.validate(result)
     lifecycle.sync(result)
     property_lifecycle.sync(result, writes)
+    if 'author' in result:
+        import authoring
+        authoring.validate(result)
     return result
 
 
@@ -308,6 +314,11 @@ def _advance(graph, turn, *, local=False, count_turn=True):
         for key in state['graph']['events'].keys() - old_events:
             ref = 'event:' + key
             state['generations'][ref] = state['generations'].get(ref, 0) + 1
+    if 'author' in state:
+        import authoring
+        computed.update(authoring.settle(previous, state, request.status_values))
+    else:
+        require(not request.status_values, '本线没有可编辑的创世状态')
     plan.guard()
     narrative.settle(state, views.blocks_for_turn(state, request))
     writes = {}

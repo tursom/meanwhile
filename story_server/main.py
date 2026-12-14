@@ -17,16 +17,30 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import ROOT
 from .service import Gameplay, SQLiteRepository, QUERIES
 from admin.routes import app as management
+from author_contract import Draft as AuthorDraft
 import setting
 import story
 
 
-class Turn(BaseModel):
+class Submission(BaseModel):
     model_config = ConfigDict(extra='forbid')
     version: str = Field(pattern='^[0-9a-f]{16}$')
     request_id: str = Field(pattern='^[A-Za-z0-9_.:-]{1,128}$')
+
+
+class Turn(Submission):
     turn: dict[str, Any]
     regenerate: str | None = Field(None, min_length=1, max_length=48)
+
+
+class AuthorPreview(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    draft: AuthorDraft
+
+
+class AuthorApply(Submission):
+    draft: AuthorDraft
+    approval: str = Field(pattern='^[0-9a-f]{64}$')
 
 
 class Result(BaseModel):
@@ -46,6 +60,14 @@ class TurnResult(Result):
     outcomes: list[dict[str, Any]]
 
 
+class AuthorResult(Result):
+    model_config = ConfigDict(extra='allow')
+
+
+class AuthorPreviewResult(AuthorResult):
+    approval: str = Field(pattern='^[0-9a-f]{64}$')
+
+
 class Inspection(BaseModel):
     model_config = ConfigDict(extra='forbid')
     command: Literal[*QUERIES]
@@ -62,6 +84,7 @@ DIST = ROOT / 'admin' / 'dist'
 LOCAL = ('127.0.0.1', 'localhost', '::1')
 DEV = ['http://127.0.0.1:5173', 'http://localhost:5173']
 GAME = re.compile(r'/api/v1/saves/[^/]+/branches/[^/]+/(context|turns|query)')
+AUTHOR = re.compile(r'/api/v1/saves/[^/]+/branches/[^/]+/author/(preview|apply|history)')
 
 
 def api_namespace(app):
@@ -84,6 +107,7 @@ def create_app(repository=None):
     durations = deque(maxlen=1024)
     token = os.getenv('STORY_TOKEN', '')
     admin_token = os.getenv('STORY_ADMIN_TOKEN', token)
+    author_token = os.getenv('STORY_AUTHOR_TOKEN', '')
     if token and not admin_token:
         raise ValueError('STORY_ADMIN_TOKEN 不能为空')
 
@@ -92,13 +116,22 @@ def create_app(repository=None):
         path = request.scope['path']
         if not path.startswith('/api/v1/'):
             return await call_next(request)
-        if admin_token:
+        if admin_token or author_token:
             auth = request.headers.get('authorization', '').encode()
-            if not hmac.compare_digest(auth, f'Bearer {admin_token}'.encode()):
-                if not token or not hmac.compare_digest(auth, f'Bearer {token}'.encode()):
-                    return JSONResponse({'detail': '需要有效的访问令牌'}, 401)
-                if not (GAME.fullmatch(path) or (path == '/api/v1/saves' and request.method == 'GET')):
-                    return JSONResponse({'detail': '需要管理员令牌'}, 403)
+
+            def matches(secret):
+                return bool(secret) and hmac.compare_digest(auth, f'Bearer {secret}'.encode())
+
+            gameplay, admin, author = matches(token), matches(admin_token), matches(author_token)
+            if not (gameplay or admin or author):
+                return JSONResponse({'detail': '需要有效的访问令牌'}, 401)
+            if route := AUTHOR.fullmatch(path):
+                # Legacy admin fallback and shared secrets never grant author writes.
+                if route[1] == 'apply' and gameplay:
+                    return JSONResponse({'detail': '需要独立的创世或管理员令牌'}, 403)
+            elif not admin and not (gameplay and (GAME.fullmatch(path) or
+                                                  (path == '/api/v1/saves' and request.method == 'GET'))):
+                return JSONResponse({'detail': '没有此接口的访问权限'}, 403)
         else:
             origin = request.headers.get('origin')
             if (request.url.hostname not in LOCAL or not request.client or request.client.host not in LOCAL
@@ -109,7 +142,7 @@ def create_app(repository=None):
         response.headers['Cache-Control'] = 'no-store'
         durations.append((time.monotonic() - begin) * 1000)
         if (request.method in ('POST', 'PUT', 'DELETE') and 200 <= response.status_code < 300
-                and not path.endswith(('/query', '/validate', '/simulate'))
+                and not path.endswith(('/query', '/validate', '/simulate', '/author/preview'))
                 and response.headers.get('Idempotency-Replayed') != 'true'):
             for signal in subscribers:
                 signal.set()
@@ -146,6 +179,23 @@ def create_app(repository=None):
     @api.post(BRANCH + '/query', response_model=Output, tags=['game'])
     def query(name: str, branch: str, body: Inspection):
         return game.query(name, branch, **body.model_dump())
+
+    @api.post(BRANCH + '/author/preview', response_model=AuthorPreviewResult,
+              response_model_exclude_unset=True, tags=['author'])
+    def author_preview(name: str, branch: str, body: AuthorPreview):
+        return game.author_read(name, branch, draft=body.draft.model_dump())
+
+    @api.get(BRANCH + '/author/history', response_model=AuthorResult,
+             response_model_exclude_unset=True, tags=['author'])
+    def author_history(name: str, branch: str, limit: int = Query(20, ge=1, le=100)):
+        return game.author_read(name, branch, limit=limit)
+
+    @api.post(BRANCH + '/author/apply', response_model=AuthorResult,
+              response_model_exclude_unset=True, tags=['author'], responses={409: {'description': 'Conflict'}})
+    def author_apply(name: str, branch: str, body: AuthorApply, response: Response):
+        result, replay = game.author_apply(name, branch, **body.model_dump())
+        response.headers['Idempotency-Replayed'] = str(replay).lower()
+        return result
 
     @api.get('/api/v1/system/status', tags=['system'])
     async def status():

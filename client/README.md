@@ -19,13 +19,14 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 | --- | --- | --- |
 | `--url URL` | `STORY_URL` | 默认 `http://127.0.0.1:8765`。填服务基址，不含 `/api/v1`、账号密码、查询或片段。 |
 | 无 | `STORY_TOKEN` | 可选，仅填令牌，由客户端加 `Authorization: Bearer …`。使用安全环境注入，勿放入 URL 或命令行。 |
+| 无 | `STORY_AUTHOR_TOKEN`、`STORY_ADMIN_TOKEN` | 仅 `author apply` 使用，按此顺序选择首个与游戏令牌不同的非空值。 |
 | `--save 档名` | `STORY_SAVE` | 显式指定时直接访问该档，默认分支 `main`。 |
 | `--branch 分支` | `STORY_BRANCH` | 覆盖默认分支或当前档的活动分支。 |
-| `--request-id ID` | 无 | `commit` 默认生成 128 位随机 ID。仅重发同一次提交时复用。 |
+| `--request-id ID` | 无 | `commit`、`author apply` 默认生成 128 位随机 ID。仅重发同一次提交时复用。 |
 | `--json` | 无 | 成功时原样输出完整 JSON 响应体，包括服务端额外字段，不补换行。 |
 | `--render` | 无 | 仅用于 `commit`，直接输出服务端的 `rendered`，不含版本行。不能与 `--json` 同用。 |
 
-不指定存档时，每次需要档名的命令先 `GET /api/v1/saves`，按 `active_slot` 精确匹配 `saves[].name`，默认使用该项的 `active_branch`。当前档缺失、损坏或活动分支无效时报错，不猜测其他档或分支。`list` 只请求列表一次，用 `*` 标出当前档，也显示归档和错误信息。
+除 `author apply` 要求指定档名和分支外，不指定存档时，每次需要档名的命令先 `GET /api/v1/saves`，按 `active_slot` 精确匹配 `saves[].name`，默认使用该项的 `active_branch`。当前档缺失、损坏或活动分支无效时报错，不猜测其他档或分支。`list` 只请求列表一次，用 `*` 标出当前档，也显示归档和错误信息。
 
 HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。远程服务必须使用 HTTPS，校验证书。客户端直连，不使用环境代理，不跟随重定向，不自动重试，不切换其他接口或本地引擎。单次 HTTP 请求超时 60 秒。
 
@@ -70,6 +71,29 @@ HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。�
 查询支持 `scene map cast show panel player graph types views history branches tree diff`。`./story show --json` 是向引擎查询完整快照；`./story --json show` 是查看普通 `show` 的 HTTP 响应对象。
 
 `graph preview [--file 本地路径] [--brief] [--director] [--regenerate]` 与 `commit` 共用回合读取逻辑。省略文件或写 `-` 均读标准输入。`--file` 和路径不发往服务端，文件内容作为 `draft`；其余参数按原顺序转发，`--brief` 可与 `--director`、`--regenerate` 组合。输入必须是单个 UTF-8 JSON 对象（最多 16 MiB），只传[回合本身](../engine/README.md#每回合)，客户端组装请求外层。成功响应最多 64 MiB。
+
+## 创世权
+
+`author preview [文件或 -]` 和 `author apply 版本号 --approval 确认摘要 [文件或 -]` 读取同一份草稿。省略文件或写 `-` 时读标准输入。文件为单个 UTF-8 JSON 对象（最多 16 MiB），不含 HTTP 外层字段，例如 `author.json`：
+
+```json
+{"intent":"让天气放晴","operations":[{"op":"status","id":"test","target":"world","label":"晴朗"}]}
+```
+
+```sh
+./story --save 主线 --branch 出门 --json author preview author.json
+```
+
+核对回执的 `save`、`branch`、`version` 和实际效果，向用户展示，等待明确确认。确认后才将本次预演返回的 `version`（16 位小写十六进制）和 `approval`（64 位小写十六进制）作为参数，单独执行一次：
+
+```sh
+./story --save 主线 --branch 出门 author apply "$VERSION" --approval "$APPROVAL" author.json
+./story --save 主线 --branch 出门 author history --limit 5
+```
+
+`apply` 要求通过全局选项或环境变量指定档名和分支，不查询当前档。预演和历史只使用游戏令牌；写入使用[独立创世或管理员令牌](../story_server/README.md#接口和权限)，只向可信的确认进程提供。本机无令牌仍要显式传摘要。客户端不会自动预演、确认或重试。默认输出服务端 `text`，全局 `--json` 返回完整回执。`history` 默认查 20 条，范围 1 至 100。
+
+改稿或版本变化后，必须重新预演并取得确认。`apply` 请求失败会显示 `request_id`；结果不明先查原分支 `author history`，确认需要重发时，在命令前加全局 `--request-id 原请求ID`，其他参数及草稿不变。不要跨分支、跨入口或与普通回合共用 ID。
 
 ## 变换结果与部件
 
@@ -136,6 +160,9 @@ python3 engine/story.py graph --slot 主线 --tag 出门前 outcomes --id rent
 | `GET /context` | `keywords`，可选 `mode`、`since`，重新生成时加 `regenerate=true` |
 | `POST /turns` | JSON：`version`、`turn` 对象、`request_id`，重新生成时加 `regenerate` 新分支名 |
 | `POST /query` | JSON：`command`、`args` 数组，`graph preview` 另加 `draft` 对象；响应含 `text` |
+| `POST /author/preview` | JSON：`draft` 对象；回执含 `version` 和 `approval` |
+| `POST /author/apply` | JSON：`draft`、`version`、`approval`、`request_id` |
+| `GET /author/history` | `limit`，不读草稿 |
 
 非 2xx、网络故障、响应损坏或缺少必要字段时退出非零，错误写入标准错误。`commit` 失败会显示 `request_id`。超时或断线不代表服务端一定没有提交，先核对原档和分支的 `show --json`、`history`。确认需要重发时，保持原目标、版本、回合和重新生成参数不变：
 

@@ -1,5 +1,7 @@
 # 多世界文字角色扮演
 
+**玩家创世权**：明确要求改变设定时才走[创世操作](AUTHOR.md)。`author preview` 只读预演，核对目标和差异并取得玩家确认后才 `author apply`，`author history` 查本线记录。操作只追加零分钟管理节点，不消耗剧情回合，不产生角色记忆。普通回合不能创建创世状态、规则、锁或化身；已有 `normal` 状态可用顶层 `status_values` 编辑。另见[动态规则](AUTHOR_RULES.md)和[化身与能力](AUTHOR_ACTORS.md)。
+
 **常驻模式**：从工作区根目录运行 `./admin/start.sh`，同时提供 [Admin](http://127.0.0.1:8765/) 和 [Story Engine Server](../story_server/README.md)。普通回合优先用 [Go 客户端](../client/README.md)，如 `client/story context '关键词'`、`client/story commit 版本号 < turn.json`，无需启动 Python。未指定档名时使用服务的当前档及活动分支；显式 `--save` 默认选 `main`，使用其他分支时还要传 `--branch`。以 `client/story --json list` 核对当前档和分支，回合内固定同一目标。下表未被客户端支持的本地管理操作仍用 Python CLI。
 
 在工作区直接说「读档主线并继续」或「新开林间药铺，叫雾松」。仅管理存档时不演戏。下表是工作区根目录下 `python3 engine/story.py` 的参数；在 `engine/` 内使用 `python3 story.py`。

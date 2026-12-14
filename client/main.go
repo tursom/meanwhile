@@ -23,6 +23,7 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   ` + lengthUsage + `
   ` + contextUsage + `
   commit 版本号 [文件或 -] [--regenerate 新分支名]
+  ` + authorUsage + `
   graph preview [--file 本地路径] [--brief] [--director] [--regenerate]
   graph [--step 步数|--node 编号|--tag 标签] outcomes [--limit 数量] [--ref 实例引用 [--generation 正整数]] [--role 角色名] [--type 变换名] [--id 请求ID]
   graph [--step 步数|--node 编号|--tag 标签] parts 父实体引用
@@ -30,7 +31,7 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   views [--slot 档名] [--step 步数|--node 编号|--tag 标签] [参数...]
   scene|map|cast|show|panel|player|graph|history|branches|tree|diff [参数...]
 commit 和 graph preview 默认从标准输入读取回合对象；--render 仅用于 commit，显示服务端渲染的回合，不含版本行。
-环境变量: STORY_URL, STORY_TOKEN, STORY_SAVE, STORY_BRANCH`
+环境变量: STORY_URL, STORY_TOKEN, STORY_SAVE, STORY_BRANCH；仅 author apply 使用 STORY_AUTHOR_TOKEN 或 STORY_ADMIN_TOKEN`
 
 type options struct {
 	base, save, branch, id string
@@ -113,7 +114,8 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 			return err
 		}
 	}
-	if cmd == "commit" && opt.id == "" {
+	apply := cmd == "author" && len(args) > 0 && args[0] == "apply"
+	if (cmd == "commit" || apply) && opt.id == "" {
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
 			return errors.New("无法生成 request_id")
@@ -124,9 +126,18 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 		return errors.New("request_id 无效")
 	}
 	token := os.Getenv("STORY_TOKEN")
+	if apply {
+		if !validName(opt.save) || !validName(opt.branch) {
+			return errors.New("author apply 需要指定 --save 和 --branch")
+		}
+		token, err = authorToken(token)
+		if err != nil {
+			return err
+		}
+	}
 	if err := opt.execute(cmd, args, token, in, out); err != nil {
 		msg := err.Error()
-		if cmd == "commit" {
+		if cmd == "commit" || apply {
 			msg += fmt.Sprintf(" (request_id=%q)", opt.id)
 		}
 		if token != "" {
@@ -205,6 +216,8 @@ type commitRequest struct {
 
 func (opt options) request(cmd string, args []string, in io.Reader) (string, any, error) {
 	switch cmd {
+	case "author":
+		return opt.authorRequest(args, in)
 	case "context":
 		path, err := contextPath(args)
 		return path, nil, err
@@ -292,6 +305,7 @@ func previewFile(args []string, start int) ([]string, string, error) {
 
 type result struct {
 	Text                  *string `json:"text"`
+	Approval              string  `json:"approval"`
 	Rendered              any     `json:"rendered"`
 	Version, Branch, Save string
 	Node, Step            *int64
@@ -344,6 +358,10 @@ func (opt options) execute(cmd string, args []string, token string, in io.Reader
 	if reply.Text == nil || (endpoint != "/query" && (reply.Version == "" || reply.Node == nil ||
 		reply.Step == nil || reply.Branch == "" || reply.Save == "")) {
 		return errors.New("API 响应缺少必需字段")
+	}
+	if cmd == "author" && (reply.Save != opt.save || reply.Branch != opt.branch || !validHex(reply.Version, 16) ||
+		(endpoint == "/author/preview" && !validHex(reply.Approval, 64))) {
+		return errors.New("创世响应的存档、分支、版本或 approval 无效，请核对存档")
 	}
 	text := *reply.Text
 	if cmd == "context" && opt.length != "" && opt.length != "自动" {

@@ -66,6 +66,10 @@ def _bindings(state, owner):
         fields = graph[kind + '_types'][obj['type']]['fields']
         for name, field in fields.items():
             yield name, field, obj['properties'][name], None
+    elif kind in ('facility', 'local', 'detail', 'event', 'status'):
+        from authoring import exists
+        if not exists(state, owner):
+            raise ValueError(f'无效属性主体：{owner}')
     elif owner == 'world':
         yield from _struct(definitions, GROUPS[kind], state['world'])
     elif kind in GROUPS and kind != 'world' and key in state[kind + 's']:
@@ -76,6 +80,14 @@ def _bindings(state, owner):
         fields = definitions['components'][component]['properties']
         for alias, value in values.items():
             yield f'{component}.{alias}', definitions['properties'][fields[alias]], value, None
+
+
+def status_property(state, owner, key, row):
+    kind = {str: 'core.Text', int: 'core.Integer', bool: 'core.Boolean'}[type(row['value'])]
+    remaining = row['until_minute'] - state['world']['elapsed_minutes'] if row['until_minute'] else None
+    label = row['label'] + (f" ×{row['stacks']}" if row['stacks'] > 1 else '')
+    return Property(owner, 'status:' + key, kind, row['value'], label, row['audience'], row['importance'],
+                    minimum=row['min'], maximum=row['max'], remaining_minutes=remaining)
 
 
 def properties(state, owner):
@@ -93,3 +105,6 @@ def properties(state, owner):
         if value is not None and value != '':
             yield Property(owner, key, kind, value, field['label'], field['audience'], field['importance'],
                            field.get('unit') or spec.get('unit') or '', low, high, remaining)
+    for key, row in state.get('author', {}).get('statuses', {}).items():
+        if row['target'] == owner:
+            yield status_property(state, owner, key, row)

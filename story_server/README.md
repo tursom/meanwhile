@@ -28,7 +28,8 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 - `STORY_HOST`、`STORY_PORT` 设置 TCP 监听地址和端口，默认 `127.0.0.1:8765`。无令牌时限制本机 Host、来源和对端。默认模式信任本机用户；共享主机也应配置令牌。
 - 管理台、事件流和游戏接口只使用 `/api/v1/` 前缀。`/api` 和旧版 `/api/...` 地址返回 JSON 404，不要求登录，也不回退到管理台首页。
-- `STORY_ADMIN_TOKEN` 提供全部权限。另设不同的 `STORY_TOKEN` 作为游戏令牌，仅能列档和使用下述三条游戏接口。**只设置 `STORY_TOKEN` 时它也拥有管理权限**。客户端将需要使用的令牌放到其进程的 `STORY_TOKEN`；管理页面按提示输入，不写本地存储。令牌通过 `Authorization: Bearer …` 发送。游戏令牌可查看所有档的叙述者私密信息，不是玩家级或按档隔离的授权。
+- `STORY_ADMIN_TOKEN` 提供管理权限。另设不同的 `STORY_TOKEN` 作为游戏令牌，可列档、使用下述三条游戏接口、预演创世和查创世历史。**只设置 `STORY_TOKEN` 时它仍兼任管理员，但不能写入创世操作**。管理页面按提示输入，不写本地存储。令牌通过 `Authorization: Bearer …` 发送。游戏令牌可查看所有档的叙述者私密信息，不是玩家级或按档隔离的授权。
+- 创世写入需独立的 `STORY_AUTHOR_TOKEN` 或 `STORY_ADMIN_TOKEN`，与 `STORY_TOKEN` 相同的值一律拒绝写入，即使是回执重放。独立的创世令牌只授权下述三条创世接口，不授予列档、提交普通回合或管理权限。单设创世令牌也会开启认证，其他接口将不可用。建议分设游戏、管理和创世令牌，只向负责确认的可信进程提供写令牌。
 - 远程访问必须配置令牌，使用 HTTPS 反向代理，阻止公网直连 HTTP 后端；在代理限制请求体、连接数并关闭日志中的查询参数、凭据和 SSE 缓冲。不要把本机免认证服务经代理公开。配置变化后重启服务。
 - 管理：`/api/v1/{overview,cards,worlds,stories,saves}`。`GET /api/v1/system/status` 返回进程运行时间、最近 1024 个 API 响应头耗时的 P95 及缓存计数。`GET /api/v1/events` 是 SSE，连接时发送 `ready`，本进程写成功后发送可合并的 `changed`，客户端重新拉取数据。不是持久消息队列，离线写入或别的进程不会直接广播。
 - 游戏：前缀 `/api/v1/saves/{档名}/branches/{分支名}`。`GET /context?keywords=...` 取得 `version`、`node`、`step`、`branch`、`save` 和与 CLI 同格式的 `text`。`POST /query` 只允许查询白名单，不执行 shell、不读客户端指定的服务端文件。`POST /turns` 传 JSON，`turn` 为原引擎[单步契约](../engine/README.md#单步格式虚构示例不属于任何存档)：
@@ -48,6 +49,20 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 每次正式提交使用新 ID。事务内先查该档的请求回执，再校验版本、结算、追加节点并写回执。相同 ID 和内容返回原结果和 `Idempotency-Replayed: true`，即使之后已经撤销也不会再追加。原结果不代表最新进度。复用 ID 提交不同内容、版本过时或再生成目标重名返回 409，需重新核对。管理写接口不具备回合幂等保证。重新生成用 `GET /context?regenerate=true` 获取专用版本，再按原输入提交 `regenerate` 新分支名，不自动切换全局分支。
 
 导演推演由用户的 Agent 执行。`POST /query` 传 `{"command":"graph","args":["preview","--director"],"draft":{"input":"等一会儿","minutes":10}}`，解析 `text` 中的版本及任务。答复随 `POST /turns` 的 `turn.simulation.director_replies` 提交；工作流程与约束见[导演交互协议](../engine/SIMULATION.md#用户-agent-推演)。不需要服务器模型凭据或长连接。
+
+## 创世权
+
+与游戏相同，以 `/api/v1/saves/{档名}/branches/{分支名}` 为前缀；只操作路径指定的分支，不能经通用 `/query` 调用。响应包含 `save`、`branch`、`node`、`step`、`version`、引擎输出 `text` 及其他操作结果。
+
+1. `POST /author/preview` 只读，传下方 JSON。返回当前分支 `version`（16 位小写十六进制）及绑定版本、操作的 `approval`（64 位小写十六进制）。
+2. 向用户展示目标和预演结果，**用户确认后**才可另发 `POST /author/apply`。请求体在原 `draft` 同级增加 `version`、`approval` 和新的 `request_id`（1–128 个字母、数字或 `_.:-`）。本机免令牌也必须显式传入确认摘要。摘要是内容校验值，不能代替写权限或用户同意。更改草稿或版本后须重新预演和确认。
+3. `GET /author/history?limit=20` 只查本线创世历史，不传草稿。`limit` 默认 20，范围 1 至 100。
+
+```json
+{"draft":{"intent":"让天气放晴","operations":[{"op":"status","id":"test","target":"world","label":"晴朗"}]}}
+```
+
+`apply` 与普通回合共用每档的事务回执表。同一 ID、同分支、同版本、同摘要和草稿返回原回执；跨接口、不同分支或修改参数复用 ID 返回 409。只有首次成功写入触发 SSE `changed`，预演、历史和幂等重放均不触发。结果不明先核对原分支历史，再决定是否用原 ID 原参数重发。见 [Go 客户端](../client/README.md#创世权)。
 
 ## 变换结果与部件
 

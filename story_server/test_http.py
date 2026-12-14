@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import tempfile
@@ -43,7 +44,7 @@ class IsolatedHTTP(unittest.TestCase):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.multiple(story, SLOTS=tmp, ACTIVE=tmp / 'CURRENT'))
         self.enterContext(patch('story_server.main.DIST', ROOT / 'admin' / 'frontend'))
-        self.enterContext(patch.dict(os.environ, STORY_TOKEN='game', STORY_ADMIN_TOKEN='admin'))
+        self.enterContext(patch.dict(os.environ, STORY_TOKEN='game', STORY_ADMIN_TOKEN='admin', STORY_AUTHOR_TOKEN=''))
         self.start()
 
     def start(self):
@@ -66,7 +67,7 @@ class IsolatedHTTP(unittest.TestCase):
             time.sleep(.01)
         self.fail('server did not start')
 
-    def call(self, path, body=None, token='game', expected=200):
+    def call(self, path, body=None, token='game', expected=200, *, replayed=None):
         data = json.dumps(body).encode() if body is not None else None
         req = Request(self.url + path, data, {'Content-Type': 'application/json'})
         if token is not None:
@@ -80,6 +81,8 @@ class IsolatedHTTP(unittest.TestCase):
             if expected is None:
                 return resp.status
             self.assertEqual(resp.status, expected, raw[:200])
+            if replayed is not None:
+                self.assertEqual(resp.headers.get('Idempotency-Replayed'), str(replayed).lower())
             return json.loads(raw)
 
 
@@ -153,6 +156,111 @@ class AdminHTTP(IsolatedHTTP):
             urlopen(foreign, timeout=5)
         with err.exception as response:
             self.assertEqual(response.code, 403)
+
+
+class AuthorHTTP(IsolatedHTTP):
+    draft = {'intent': '天放晴', 'operations': [{'op': 'status', 'id': 'test', 'target': 'world', 'label': '晴朗'}]}
+    submission = {'draft': draft, 'version': 'a' * 16, 'approval': 'b' * 64, 'request_id': 'weather'}
+
+    def setUp(self):
+        super().setUp()
+        bridge.create_new_save('测试档', 'herbalist', switch_to=False)
+        self.call(SAVE + '/fork', {'branch': 'side'}, 'admin')
+        self.execute = self.enterContext(patch.object(story, 'execute', side_effect=self.author))
+
+    @staticmethod
+    def author(db, path, args, *, branch, emit):
+        emit('创世', args.action)
+        result = dict(save=path.stem, branch=branch, node=0, step=0, version='a' * 16, extra=['保留'])
+        if args.action == 'preview':
+            result['approval'] = 'b' * 64
+        elif args.action == 'apply':
+            if args.version != result['version']:
+                raise story.VersionConflict('分支已更新')
+            if args.approval != 'b' * 64:
+                raise ValueError('未确认此草稿')
+            result.update(version='c' * 16, node=1, step=1)
+        return result
+
+    def test_read_and_submission_contract(self):
+        for action, body, limit in [('preview', {'draft': self.draft}, 20), ('history', None, 20),
+                                    ('history?limit=3', None, 3), ('apply', self.submission, 20)]:
+            write = action == 'apply'
+            result = self.call(MAIN + '/author/' + action, body, 'admin' if write else 'game')
+            action = action.split('?')[0]
+            self.assertEqual(result['branch'], 'main')
+            self.assertEqual(result['text'], f'创世 {action}\n')
+            self.assertEqual(result['extra'], ['保留'])
+            self.assertEqual(result.get('approval'), 'b' * 64 if action == 'preview' else None)
+            self.assertEqual(vars(self.execute.call_args.args[2]), {
+                'command': 'author', 'action': action, 'draft': self.draft if body else {}, 'limit': limit,
+                'version': 'a' * 16 if write else None, 'approval': 'b' * 64 if write else None})
+            with story.database(story.slot('测试档')) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM turn_receipts').fetchone()[0], int(write))
+        self.assertEqual(bridge.get_save_detail('测试档')['active_branch'], 'side')
+        self.assertIsNone(story.active_name())
+
+    def test_apply_authentication_and_query_isolation(self):
+        path = MAIN + '/author/apply'
+        self.call(path, self.submission, token=None, expected=401)
+        self.call(path, self.submission, expected=403)
+        self.call(MAIN + '/query', {'command': 'author', 'args': ['apply']}, expected=422)
+        with patch.dict(os.environ, STORY_TOKEN='game', clear=True):
+            self.start()  # Legacy admin fallback must not grant author writes.
+            self.call(path, self.submission, expected=403)
+            os.environ.update(STORY_ADMIN_TOKEN='game', STORY_AUTHOR_TOKEN='game')
+            self.start()
+            self.call(path, self.submission, expected=403)
+        self.execute.assert_not_called()
+        with patch.dict(os.environ, STORY_AUTHOR_TOKEN='creator'):
+            self.start()
+        self.call('/api/v1/overview', token='creator', expected=403)
+        self.call(MAIN + '/turns', self.submission, token='creator', expected=403)
+        self.call(path, self.submission, 'creator', replayed=False)
+        self.call(path, self.submission, 'game', expected=403)
+        self.call(path, self.submission, 'admin', replayed=True)
+        self.execute.assert_called_once()
+
+    def test_local_confirmation_and_validation(self):
+        with patch.dict(os.environ, STORY_TOKEN='', STORY_ADMIN_TOKEN='', STORY_AUTHOR_TOKEN=''):
+            self.start()
+        path = MAIN + '/author/apply'
+        for field in self.submission:
+            body = self.submission.copy()
+            del body[field]
+            self.call(path, body, None, 422)
+        for update in ({'version': 'a' * 15}, {'approval': 'g' * 64}, {'request_id': ''}, {'action': 'preview'},
+                       {'branch': 'side'}, {'draft': dict(self.draft, intent=' ')}, {'draft': dict(self.draft, operations=[])}):
+            self.call(path, dict(self.submission, **update), None, 422)
+        self.call(MAIN + '/author/preview', self.submission, None, 422)
+        for limit in ('0', '101'):
+            self.call(MAIN + '/author/history?limit=' + limit, token=None, expected=422)
+        self.execute.assert_not_called()
+        self.call(path, dict(self.submission, approval='c' * 64), None, 400)
+        self.call(path, dict(self.submission, version='d' * 16), None, 409)
+        self.call(path, self.submission, None, replayed=False)
+
+    def test_replay_and_sse(self):
+        path = MAIN + '/author/apply'
+        req = Request(self.url + '/api/v1/events', headers={'Authorization': 'Bearer admin'})
+        with urlopen(req, timeout=4) as stream:
+            self.assertIn(b'ready', stream.readline())
+            stream.readline()
+            self.call(MAIN + '/author/preview', {'draft': self.draft})
+            self.call(MAIN + '/author/history')
+            self.assertFalse(select.select([stream], [], [], .1)[0])
+            first = self.call(path, self.submission, 'admin', replayed=False)
+            self.assertIn(b'changed', stream.readline())
+            stream.readline()
+            self.assertEqual(self.call(path, self.submission, 'admin', replayed=True), first)
+            self.assertFalse(select.select([stream], [], [], .1)[0])
+        self.start()
+        self.assertEqual(self.call(path, self.submission, 'admin', replayed=True), first)
+        for update in ({'version': '1' * 16}, {'approval': '2' * 64}, {'draft': dict(self.draft, intent='下雨')}):
+            self.call(path, dict(self.submission, **update), 'admin', 409)
+        self.call(SIDE + '/author/apply', self.submission, 'admin', 409)
+        self.call(MAIN + '/turns', {'request_id': 'weather', 'version': 'a' * 16, 'turn': TURN}, expected=409)
+        self.assertEqual(self.execute.call_count, 3)
 
 
 class StoryHTTP(IsolatedHTTP):

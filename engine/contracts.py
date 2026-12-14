@@ -14,6 +14,7 @@ from worldgraph import GraphData, GraphEdits, Transmission
 from lifecycle import DetailEdits, Details, EntityLife, Key, Lifecycle, Tracking
 from timers import PendingTimers, TimerEdits
 from action_contract import Actions, Generation, Outcome, Rewrites
+from author_contract import AuthorState, Value as StatusValue
 from narrative import Narration, RecordedNarration
 from simulation import SimulationEdits
 from rule_ir import validate_bundle
@@ -35,6 +36,7 @@ def source_digest():
                                       'type_modules.py', 'observation.py', 'property_lifecycle.py', 'lifecycle.py', 'timers.py',
                                       'action_contract.py', 'generations.py', 'relation_constraints.py', 'rewrite_index.py',
                                       'rewriting.py', 'transforms.py', 'transform_ledger.py', 'transform_units.py')]
+    files.extend(root.glob('author*.py'))
     for folder in ('type_system', 'core', 'stdlib'):
         files.extend((root / folder).rglob('*.py'))
     digest = hashlib.sha256()
@@ -374,6 +376,7 @@ class Contracts:
         operations = {'routes': (dict[Nonblank, list[Nonblank]] if spatial else PRIMITIVES['core.EmptyMap'], {}),
                       'schedule': (list[self.resolve('spatial.Task')] if spatial else PRIMITIVES['core.EmptyList'], []),
                       'timers': (TimerEdits, {}), 'actions': (Actions, []),
+                      'status_values': (dict[Key, StatusValue | None], {}),
                       'view_widgets': (dict[Qualified, LocalWidget], {}),
                       'definitions': (dict[str, JsonValue], {}), 'components': (dict[str, JsonValue], {}),
                       'graph': (GraphEdits, Field(default_factory=GraphEdits)),
@@ -478,6 +481,10 @@ class Contracts:
                 fields[key] = annotation if patch else (annotation, default)
             if patch:
                 return partial(name, fields)
+            if name == 'core.Snapshot':
+                # Optional envelope outside the pinned v13 type catalogue. Old snapshots
+                # must round-trip byte-for-byte without injecting an empty extension.
+                fields['author'] = (AuthorState | MISSING, MISSING)
             return create_model(name, __base__=Actor if actor else Strict, **fields)
         if patch:
             options = {'set': int if spec.type == 'Resource' else self.resolve(name),

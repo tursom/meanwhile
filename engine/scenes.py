@@ -421,6 +421,9 @@ def view(state, who, world=None):
     links = graph(state)
     local = _room_view(state, observer, observer.scene, world, links)
     local['signals'] = world.perceive(who, observer.scene)
+    if state.get('author', {}).get('statuses'):
+        local['statuses'] = [{'owner': p.owner, 'label': p.label, 'value': value}
+                             for p, _, value in observer.candidates() if p.key.startswith('status:')]
     feeds = {}
     for here in dict.fromkeys(observer.sources.values()):
         if here == observer.scene:
