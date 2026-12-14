@@ -1,0 +1,143 @@
+# Meanwhile · 与此同时
+
+> **Every world has a life beyond your story.**
+>
+> 每个世界，都有你故事之外的生活。
+
+It was supposed to be a tavern.
+
+它本来应该只是个酒馆。
+
+---
+
+**Meanwhile** is a graph-based world simulation and interactive storytelling engine for AI agents, featuring persistent worlds, independent characters, branching timelines, and composable rulesets.
+
+你正在圣彼得堡的街道上买东西。
+
+与此同时，安娜正在家里准备晚饭。
+
+与此同时，咖啡馆的店主正在考虑更换菜单。
+
+与此同时，另一个时间线里的你们甚至还没有相遇。
+
+**世界不会因为叙事镜头的移开而停止存在。** 在 **Meanwhile** 里，你不需要手写复杂的提示词或手工维护状态栏——直接用你习惯的 AI Coding Agent 打开这个仓库，用自然语言就能开启并掌控整个世界。
+
+## 如何开始游玩
+
+### 1. 打开项目（推荐同时启动管理台）
+
+用支持终端与文件读写的 AI Agent 打开本仓库目录即可开始游玩（Agent 会自动读取 [AGENTS.md](AGENTS.md) 与 [engine/README.md](engine/README.md) 了解引擎规则）。
+
+如果已完成安装构建，建议先在终端启动常驻服务：
+
+```sh
+./admin/start.sh
+```
+
+- 启动后可访问 Web 管理台 `http://127.0.0.1:8765/`，直观浏览与编辑人物卡、世界书、故事剧本和分支故事线。
+- 未启动常驻服务时，Agent 也会自动走离线模式。
+
+### 2. 直接用自然语言指挥 Agent
+
+你不需要手敲引擎命令，直接告诉 Agent 你想做什么即可：
+
+| 你想做什么 | 直接这样对 Agent 说 |
+|---|---|
+| **看看能玩什么** | 「看看有哪些故事」「看看有哪些存档」 |
+| **开一局新故事** | 「新开林间药铺，叫雾松」「从春节开一局叫白夜」（Agent 会自动向你收集创角问卷；想省事可以说「默认开局」） |
+| **继续旧存档** | 「读档主线并继续」「看看主线第 3 步发生了什么」 |
+| **推进当前回合** | 直接输入你的动作和台词，例如「我拍掉大衣上的雪，走过去问她是不是房东」 |
+| **查看在场与感知** | 「看看谁在场」「我能看见什么？」「安娜在那边能听见什么？」 |
+| **切换控制人物** | 「接管安娜」（之后你改为扮演安娜，原人物交由叙述者扮演） |
+| **分支、标签与回退** | 「标记第一次约会」「从这里开分支叫留在家」「从第 3 步开分支叫重逢」「撤销上一步」 |
+| **切分支与另存** | 「切回 main 分支」「另存为出门前」「对比第 7 步和第 8 步」 |
+| **跨世界串门** | 「把主线里的安娜请到雾松来串门」「让访客离场」 |
+| **设定与存档维护** | 「看看人物卡」「把安娜导出成酒馆卡」「归档闲置存档」 |
+
+> [!TIP]
+> 在游玩过程中，你只负责决定**当前受控人物**的行动、台词与意愿；查档、开分支、讨论设定时，Agent 只会操作存档而不会擅自推进剧情。
+
+## 引擎能做什么
+
+- **时间线与分支（CAS 存储）**：每个存档对应一个 `saves/<档名>.sqlite` 文件，支持任意节点分叉（`fork`）、标签（`tag`）、撤销（`undo`）、差异对比（`diff`）、独立导出（`copy`）与 Zstd 冷归档（`archive` / `restore`）。
+- **严格状态契约与按需增量**：基于 `engine/types.yaml` 与 Pydantic v2 校验回合提交与快照状态；支持 `full` / `turn` / `delta` 增量上下文读取及 `control` 受控人物切换。
+- **空间、物品与感官隔离**：支持场景连通图、门锁状态、声音与气味跨房间衰减传播、人物独立感知（`scene --as`）与按需定时结算（`schedule`）。
+- **世界图与生命周期**：以图结构管理跨实体关系、共享事件、主观记忆视角（`graph memories`）及临场扩展/临时实体的自动回收。
+- **Rules IR v1 与场外模拟**：支持编译为 JSON IR 的确定性规则包（附 Python SDK）以及分支隔离的宏观场、因果事件、人物信念与用户 Agent 导演推演。
+- **多世界与跨档串门**：同一共享人物卡可通过世界覆盖（`overrides`）与故事开局规则在不同世界实例化，并支持从其他存档只读邀请访客（`visit` / `depart`）及导出 SillyTavern Character Card V2。
+- **常驻服务、Go 客户端与 Web 管理台**：FastAPI 统一服务托管游戏 v1 API、幂等回合提交、SSE 事件推送与 React 管理界面；纯标准库 Go 客户端（`client/story`）适合 Agent 低开销调用。
+
+## 安装与构建（首次使用）
+
+### 环境要求
+
+- **Python 3.14+**（需内置 `compression.zstd`，用于 Zstd 冷归档）
+- **Go 1.22+**（用于构建 `client/story`）
+- **Node.js & npm**（用于构建 `admin/frontend` 管理台前端）
+
+### 初始化命令
+
+在项目根目录执行：
+
+```sh
+# 1. 创建 Python 环境并安装常驻服务与引擎依赖
+python3 -m venv --copies admin/.venv
+admin/.venv/bin/python -m pip install -r admin/requirements.txt
+
+# 2. 构建 Web 管理台前端
+npm --prefix admin/frontend ci
+npm --prefix admin/frontend run build
+
+# 3. 构建 Go 客户端
+CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
+```
+
+需要单独的引擎测试环境时，可按 [engine/README.md](engine/README.md) 在 `engine/.venv` 安装 `engine/requirements-test.txt`。
+
+## 目录结构
+
+```text
+.
+├── engine/         # 核心引擎、Python CLI (story.py)、类型契约与详细文档
+├── story_server/   # 常驻 HTTP 服务 (FastAPI)，提供游戏与管理台 API
+├── client/         # 零第三方依赖 Go CLI 客户端 (client/story)
+├── admin/          # Web 管理台后端及 React + Vite 前端 (admin/frontend)
+├── characters/     # 共享人物卡 YAML（如 anna.yaml）
+├── presets/        # 玩家创角预设 YAML（如 tursom.yaml）
+├── worlds/         # 世界配置、初始地图与世界书（saint-petersburg, fantasy）
+├── stories/        # 故事剧本与创角规则（old-town.yaml, herbalist.yaml）
+├── rulesets/       # Rules IR v1 规则包（如 demo.rest.ir.json）
+├── examples/       # Rules SDK 示例脚本与测试向量
+└── saves/          # 本地存档目录（运行后生成，不纳入版本控制）
+```
+
+## 测试
+
+```sh
+# Go 客户端测试
+go -C client test ./...
+
+# HTTP 服务集成测试
+admin/.venv/bin/python -B -m unittest story_server.test_http
+
+# 管理台测试
+admin/.venv/bin/python -B -m unittest discover -s admin
+
+# 核心引擎单元测试
+engine/.venv/bin/python -B -m unittest discover -s engine
+```
+
+## 延伸文档
+
+- [引擎使用与回合协议](engine/README.md)
+- [Go 客户端说明](client/README.md)
+- [Story Engine Server v1 接口与部署](story_server/README.md)
+- [世界图与按需实体化](engine/GRAPH.md)
+- [场外模拟与导演交互](engine/SIMULATION.md)
+- [Story Rules v1 与 Python SDK](engine/RULESETS.md)
+- [时间线与分块存储](engine/TIMELINE.md)
+- [SQLite 存档冷归档](engine/ARCHIVE.md)
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。
