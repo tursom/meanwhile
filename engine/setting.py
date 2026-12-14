@@ -11,18 +11,23 @@ import rule_ir
 from contracts import Nonblank, Strict
 from profiles import Card, CardLoader, load_card
 from worldgraph import GraphData
+from type_system.registry import Package, TypeRegistry, Namespace
+from type_modules import builtin_definitions
 
 
 ROOT = Path(__file__).resolve().parents[1]
 STORIES = ROOT / 'stories'
 WORLDS = ROOT / 'worlds'
 RULESETS = ROOT / 'rulesets'
+TYPE_PACKAGES = ROOT / 'packages'
 DEFAULT = 'old-town'
 Identifier = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_-]{0,47}$')]
 
 
 class World(Strict):
     name: Nonblank
+    type_packages: list[Namespace] = Field(default_factory=list, max_length=16)
+    definitions: dict[str, Any] = {}
     currency: Nonblank
     overrides: dict[Identifier, dict[str, Any]]
 
@@ -57,6 +62,7 @@ class CreationField(Strict):
 
 class Start(Strict):
     scene: Identifier
+    components: dict[str, Any] = {}
     graph: GraphData = Field(default_factory=GraphData)
     day: int = 1
     weekday: str | None = None
@@ -65,7 +71,7 @@ class Start(Strict):
     clock: str | None = None
     items: dict[Identifier, dict[str, Any]] = {}
     characters: dict[Identifier, dict[str, Any]] = {}
-    relationship: dict[str, Any] = {}
+    relationships: dict[str, dict[str, Any]] = {}
     creation: dict[Identifier, CreationField] = {}
     accounts: str = ''
     long_term: str = ''
@@ -75,15 +81,57 @@ class Start(Strict):
 
 class Story(Strict):
     name: Nonblank
+    type_packages: list[Namespace] = Field(default_factory=list, max_length=16)
+    definitions: dict[str, Any] = {}
     world: Identifier
     rulesets: list[Annotated[str, Field(pattern=rule_ir.ID, max_length=64)]] = Field(
         default_factory=list, max_length=rule_ir.MAX_PACKS)
     initial_control: Identifier
-    lead: Identifier
     cast: dict[Identifier, Identifier]
     creation: dict[Identifier, CreationField] = {}
     default_start: Nonblank
     starts: dict[Nonblank, Start]
+
+    @model_validator(mode='after')
+    def check_cast(self):
+        if self.initial_control not in self.cast:
+            raise ValueError('创角实例 initial_control 必须在 cast 中')
+        for name, start in self.starts.items():
+            for pair in start.relationships:
+                parties = pair.split('->')
+                if len(parties) != 2 or not set(parties) <= self.cast.keys():
+                    raise ValueError(f'starts.{name}.relationships 端点无效：{pair}')
+        return self
+
+
+def load_type_packages(names):
+    packages = []
+    for name in names:
+        if not name.isidentifier() or not name.isascii():
+            raise ValueError('类型包名无效')
+        path = TYPE_PACKAGES / f'{name}.ir.json'
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'找不到类型包：{name}')
+        with path.open('rb') as stream:
+            raw = stream.read(rule_ir.MAX_BYTES + 1)
+        if len(raw) > rule_ir.MAX_BYTES:
+            raise ValueError(f'类型包过大：{name}')
+        try:
+            package = Package.model_validate(json.loads(raw.decode('utf-8'), object_pairs_hook=rule_ir._unique))
+        except RecursionError as exc:
+            raise ValueError('类型包嵌套过深') from exc
+        if package.id != name:
+            raise ValueError(f'类型包文件名与 ID 不符：{name}')
+        packages.append(package)
+    return TypeRegistry(builtin_definitions()).install(packages)
+
+
+def type_definitions(config):
+    base = world(config.world)
+    packages = list(dict.fromkeys([*base.type_packages, *config.type_packages]))
+    registry = TypeRegistry(load_type_packages(packages))
+    registry.declare(base.definitions, 'world')
+    return registry.declare(config.definitions, 'story')
 
 
 def load_rulesets(names):
@@ -155,8 +203,6 @@ def story(story_id):
     if story_id not in {path.stem for path in STORIES.glob('*.yaml')}:
         raise ValueError(f'未知故事：{story_id}')
     config = read_config(STORIES / f'{story_id}.yaml', Story)
-    if not {config.lead, config.initial_control} <= config.cast.keys() or config.initial_control == config.lead:
-        raise ValueError('需要不同的主角和创角实例')
     if 'external' in config.cast:
         raise ValueError('external 是保留的实例 ID')
     if config.default_start not in config.starts:

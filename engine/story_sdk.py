@@ -6,13 +6,14 @@ and ctx.min/ctx.max instead of Python's ordering-based min/max.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from dataclasses import dataclass
 from enum import Enum
 import json
 from pathlib import Path
 
 import rule_ir
 
-__all__ = ['RuleSet', 'Character', 'Scene', 'Event']
+__all__ = ['RuleSet', 'Character', 'Scene', 'Event', 'Node', 'Edge', 'Component']
 
 
 class Event(Enum):
@@ -27,6 +28,25 @@ class Scene:
     """Destination type for person.follow('LocatedIn', Scene)."""
 
 
+@dataclass(frozen=True)
+class Node:
+    """Custom graph node type for ctx.select(Node('Crystal'))."""
+    type: str
+
+
+@dataclass(frozen=True)
+class Edge:
+    """Custom graph edge type for ctx.select(Edge('Charge'))."""
+    type: str
+
+
+@dataclass(frozen=True)
+class Component:
+    """Component type for ctx.select(Component('magic.Caster')).prop('mana')."""
+    type: str
+
+
+_SELECTORS = {Node: 'node', Edge: 'edge', Component: 'component'}
 _ACTIVE = ContextVar('active_rule', default=None)
 _TARGETS = {'person.' + field for field in rule_ir.TARGETS}
 
@@ -61,6 +81,18 @@ class _Ref(_Symbol):
         if self._path != 'person' or relation != 'LocatedIn' or target is not Scene:
             raise ValueError("only Character.follow('LocatedIn', Scene) is supported")
         return _Ref(self._ctx, 'room')
+
+
+class _GraphRef(_Symbol):
+    __slots__ = ()
+
+    def __init__(self, ctx):
+        self._ctx = ctx
+
+    def prop(self, name):
+        self._ctx._check_active()
+        key = rule_ir.property_key(name, component=self._ctx._selected['kind'] == 'component')
+        return _Target(self._ctx, {'get': 'properties.' + key})
 
 
 def _binary(op, reverse=False):
@@ -109,7 +141,7 @@ class _Target(_Expr):
     def adjust(self, amount):
         ctx = self._ctx
         value = ctx._value(amount)
-        ctx._effects.append({'op': 'adjust', 'field': self._node['get'].removeprefix('person.'),
+        ctx._effects.append({'op': 'adjust', 'field': self._node['get'].split('.', 1)[1],
                              'when': ctx._condition, 'value': value})
 
     increase = adjust
@@ -122,7 +154,7 @@ class _Context:
     def __init__(self):
         self._effects = []
         self._condition = True
-        self._selected = False
+        self._selected = None
 
     def _check_active(self):
         if _ACTIVE.get() is not self:
@@ -154,10 +186,16 @@ class _Context:
 
     def select(self, entity):
         self._check_active()
-        if entity is not Character:
-            raise ValueError('only ctx.select(Character) is supported')
-        self._selected = True
-        return _Ref(self, 'person')
+        if entity is Character:
+            selection = 'Character'
+        elif type(entity) in _SELECTORS:
+            selection = rule_ir.graph_selector(_SELECTORS[type(entity)], entity.type)
+        else:
+            raise ValueError('expected Character, Node(type), Edge(type) or Component(type)')
+        if self._selected is not None and self._selected != selection:
+            raise ValueError('only one selection per rule is supported')
+        self._selected = selection
+        return _Ref(self, 'person') if entity is Character else _GraphRef(self)
 
     @contextmanager
     def when(self, condition):
@@ -178,8 +216,8 @@ class _Context:
         finally:
             _ACTIVE.reset(token)
         if not self._selected:
-            raise ValueError(f'{rule_id}: missing ctx.select(Character)')
-        return {'id': rule_id, 'on': event.value, 'select': 'Character', 'effects': self._effects}
+            raise ValueError(f'{rule_id}: missing ctx.select(...)')
+        return {'id': rule_id, 'on': event.value, 'select': self._selected, 'effects': self._effects}
 
 
 class RuleSet:

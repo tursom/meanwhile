@@ -28,9 +28,6 @@ class CacheTest(unittest.TestCase):
             dest = self.root / folder
             shutil.copytree(getattr(module, attr), dest)
             self.enterContext(patch.object(module, attr, dest))
-        self.types = self.root / 'types.yaml'
-        shutil.copyfile(bridge.ENGINE_DIR / 'types.yaml', self.types)
-        self.enterContext(patch.object(bridge, 'ENGINE_DIR', self.root))
         self.world = setting.WORLDS / 'fantasy'
         bridge.refresh_engine_caches()
 
@@ -50,9 +47,10 @@ class CacheTest(unittest.TestCase):
 
     def test_unchanged_requests_and_force(self):
         before = self.cached()
-        with patch.object(Path, 'read_bytes', side_effect=AssertionError('unnecessary digest')):
+        with patch.object(bridge.contracts, 'source_digest', return_value=bridge.contracts.RULES.source_digest) as digest:
             bridge.refresh_engine_caches()
             bridge.simulate_lorebook('fantasy', '')
+            self.assertEqual(digest.call_count, 2)
             self.assert_reloaded(before)
         bridge.refresh_engine_caches(force=True)
         after = self.assert_reloaded(before, *before)
@@ -160,18 +158,16 @@ class CacheTest(unittest.TestCase):
             setting.story('herbalist')
 
     def test_rules_mismatch_repeatedly_blocks_requests_and_writes(self):
-        raw = self.types.read_bytes()
-        self.types.write_bytes(raw + b'\n# no semantic change\n')
-        for force in (False, True, False):
-            with self.assertRaisesRegex(ValueError, r'types\.yaml.*重启'):
-                bridge.refresh_engine_caches(force=force)
-        with self.assertRaisesRegex(ValueError, '重启'):
-            bridge.delete_card('character', 'anna')
+        with patch.object(bridge.contracts, 'source_digest', return_value='changed'):
+            for force in (False, True, False):
+                with self.assertRaisesRegex(ValueError, '已变更.*重启'):
+                    bridge.refresh_engine_caches(force=force)
+            with self.assertRaisesRegex(ValueError, '重启'):
+                bridge.delete_card('character', 'anna')
         self.assertTrue((profiles.CARDS / 'anna.yaml').is_file())
-        self.types.unlink()
-        with self.assertRaisesRegex(ValueError, r'types\.yaml.*重启'):
-            bridge.refresh_engine_caches()
-        self.types.write_bytes(raw)
+        with patch.object(bridge.contracts, 'source_digest', side_effect=OSError('missing')):
+            with self.assertRaisesRegex(ValueError, '无法读取.*重启'):
+                bridge.refresh_engine_caches()
         bridge.refresh_engine_caches()
 
     def test_failed_replace_leaves_original_and_cache_intact(self):

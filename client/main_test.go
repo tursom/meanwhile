@@ -213,6 +213,8 @@ func TestQuery(t *testing.T) {
 		{"scene", "--as", "anna"}, {"map"}, {"cast"}, {"show", "--json"}, {"panel"}, {"player"},
 		{"graph", "memories", "preview"}, {"graph", "preview"}, {"graph", "--node", "0", "preview"},
 		{"graph", "preview", "--brief", "--director", "--regenerate"},
+		{"types", "list"}, {"types", "--step", "0", "describe", "std.Percentage"},
+		{"types", "--node=1", "dependencies", "std.Percentage"}, {"types", "usages", "std.Percentage"},
 		{"history", "--limit", "3"}, {"branches"}, {"tree"}, {"diff", "7", "8"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
@@ -242,6 +244,25 @@ func TestQuery(t *testing.T) {
 			invoke(t, input, "查询\n", argv...)
 		})
 	}
+}
+
+func TestTypesSlot(t *testing.T) {
+	serve(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		want := map[string]any{"command": "types", "args": []any{"--tag", "起点", "list"}}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, want) ||
+			r.Method != "POST" || r.URL.Path != root+"/雨 天/branches/出门/query" {
+			t.Errorf("bad types query: %s %+v", r.RequestURI, body)
+		}
+		io.WriteString(w, `{"text":"{\"digest\":\"abc\",\"entries\":{}}\n"}`)
+	})
+	t.Setenv("STORY_SAVE", "旧档")
+	t.Setenv("STORY_BRANCH", "出门")
+	for _, args := range [][]string{{"types", "--slot", "雨 天"}, {"types", "--slot=雨 天"}} {
+		invoke(t, "", "{\"digest\":\"abc\",\"entries\":{}}\n", append(args, "--tag", "起点", "list")...)
+	}
+	failure(t, "", "types", "--slot", "--step", "0", "list")
+	failure(t, "", "--save", "旧档", "types", "--slot", "雨 天", "list")
 }
 
 func TestPreviewFile(t *testing.T) {

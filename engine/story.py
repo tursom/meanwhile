@@ -28,7 +28,9 @@ import rules_runtime
 from worldgraph import WorldGraph
 from contracts import RULES
 from profiles import Card, ROLES, TEMPLATES, load_card
-from state import advance, extension_groups, initial, require, switch_control
+from state import advance, initial, require, switch_control
+from projection import panel
+from properties import properties
 
 
 SLOTS = ROOT.parent / 'saves'
@@ -103,79 +105,47 @@ def time_label(state):
     return ' '.join(filter(None, labels))
 
 
-def visible_extensions(state, graph=None):
-    player = state['controlled_id']
-    here = scenes.where(state, player)
-    local = {who: p for who, p in state['characters'].items() if scenes.where(state, who) == here}
-    held = scenes.owners(state)
-    visible = scenes.view(state, player, graph)['items']
-    scope = {**state, 'characters': local, 'scenes': {here: state['scenes'][here]},
-             'relationships': {k: r for k, r in state['relationships'].items() if set(k.split('->')) <= local.keys()},
-             'items': {k: obj for k, obj in state['items'].items() if k in visible or held.get(k) == player}}
-    for owner, entries in extension_groups(scope):
-        for entry in entries.values():
-            if not entry['visible']:
-                continue
-            value = entry['value']
-            if entry['type'] == 'Boolean':
-                value = '是' if value else '否'
-            elif entry['type'] == 'ItemRef':
-                value = state['items'][value]['name']
-            duration = entry['remaining_minutes']
-            suffix = f'（剩余 {duration} 分钟）' if duration is not None else ''
-            yield f"{owner}·{entry['label']}：{value}{entry.get('unit') or ''}{suffix}"
-
-
-def viewpoint(state):
-    config = setting.story(state['story_id'])
-    player = state['controlled_id']
-    other = config.initial_control if player == config.lead else config.lead
-    return player, other, scenes.where(state, player) == scenes.where(state, other)
-
-
-def panel(state, detailed=False):
-    player, other, together = viewpoint(state)
-    for field, value in RULES.panel(state, detailed, lead=other, player=player,
-                                    currency=setting.world(state['world_id']).currency):
-        if together or field.slot == 'player_cash':
-            yield field, value
-
-
 def status(state, graph=None, *, emit=print):
-    who, other, together = viewpoint(state)
-    lead, player = state['characters'][other], state['characters'][who]
-    rel = state['relationships'].get(f'{other}->{who}')
-    amounts, metrics = {}, []
-    for field, value in panel(state):
-        if field.slot in ('cash', 'player_cash'):
-            amounts[field.slot] = value
-        else:
-            suffix = f"（{rel['identity']}）" if field.slot == 'relationship' else ''
-            metrics.append(f'{field.label} {value}{suffix}')
     emit('---\n\n**当前状态**')
     emit('* **时间**：', time_label(state))
-    identity = lead['profile']['identity']
-    emit('* **姓名**：' + (identity.get('full_name') or identity['name']))
     emit('* **位置**：', state['world']['location'])
-    emit('* **姿势**：', lead['pose'] if together else '不在同一场景，无法观察')
-    emit(f"* **资金**：{amounts.get('cash', '未显示')}")
-    metrics.extend(visible_extensions(state, graph))
-    emit('* **数值**：' + ('｜'.join(metrics) or '未显示'))
-    player_name = player['profile']['identity']['name']
-    emit(f"* **你的状态（{player_name}）**：{player['pose']}｜资金 {amounts.get('player_cash', '未显示')}")
+    groups = {}
+    for row in panel(state, brief=True, graph=graph):
+        name = row['group']
+        if row['owner'] == 'character:' + state['controlled_id']:
+            name = f'你的状态（{name}）'
+        groups.setdefault((row['owner'], name), []).append(f"{row['label']}：{row['value']}")
+    for (_, name), values in groups.items():
+        emit(f'* **{name}**：' + '｜'.join(values))
 
 
 def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
 
+def context_components(state):
+    # The component map can include owners outside the current window.
+    values = state['components']
+    local = {'world': values['world']} if 'world' in values else {}
+    for kind in ('character', 'scene', 'item', 'relationship', 'passage', 'node', 'edge'):
+        source = state['graph'] if kind in ('node', 'edge') else state
+        for key in source[kind + 's']:
+            ref = f'{kind}:{key}'
+            if ref in values:
+                local[ref] = values[ref]
+    return local
+
+
 def context_facts(state, view):
     graph = WorldGraph._from_validated(state)
     summary = {k: v for k, v in state.items() if k not in (
-        'scenes', 'passages', 'characters', 'tracking', 'rulesets', 'turn', 'graph')}
+        'scenes', 'passages', 'characters', 'tracking', 'rulesets', 'turn', 'graph', 'definitions', 'components')}
+    if 'components' in state:
+        summary['components'] = context_components(state)
     if state.get('rulesets'):
         summary['rulesets'] = rules_runtime.manifest(state['rulesets'])
-    summary['graph'] = {k: v for k, v in state['graph'].items() if k != 'events'}
+    # Registered graph types also contain expanded copies of property definitions.
+    summary['graph'] = {k: v for k, v in state['graph'].items() if k not in ('events', 'node_types', 'edge_types')}
     summary['characters'] = {who: {k: v for k, v in person.items() if k != 'profile'}
                              for who, person in state['characters'].items()}
     who = state['controlled_id']
@@ -200,7 +170,9 @@ def context_facts(state, view):
 def context(db, path, branch, node, state, view, token, args, emit):
     config = setting.story(state['story_id'])
     world = setting.world(config.world)
-    profiles = list(setting.profiles(state))
+    # Component owners can load before their room mates without changing any card.
+    profiles = sorted(setting.profiles(state), key=lambda p: (p['instance_id'] != config.initial_control,
+                                                               p['instance_id']))
     lore = setting.lore(config.world)
     query = (time_label(state) + '\n' + state['world']['location'] + '\n' + args.keywords).casefold()
     active = [f"【{e['comment']}】{e['content']}" for e in lore if not e['disable'] and
@@ -262,6 +234,8 @@ def context(db, path, branch, node, state, view, token, args, emit):
         for observers in groups.values():
             emit(compact({'observers': observers, **facts['perceptions'][observers[0]]}))
         emit('【叙述者资料】以下不是人物共通知识。完整地图另用 map 查询。')
+        if 'definitions' in state:
+            emit('类型目录用 types list，按需用 types describe 限定ID 查询定义。')
         emit('临场细节按需建模：修辞留正文，轻量事实用场景 details，互动时再实例化。临时对象设 lifecycle；实际关注可用 touch。')
         if facts['memories']:
             emit('【当前受控者近期回忆】人物认知未必属实。其他人物按需用 graph memories 实例ID 查询。')
@@ -273,7 +247,11 @@ def context(db, path, branch, node, state, view, token, args, emit):
                         for _, s in reversed(recent) if s['step']]
             if excerpts:
                 emit('【此前本线节选】', compact(excerpts))
-        emit('【最近一轮】', compact({k: v for k, v in state['turn'].items() if k != 'graph'}))
+        # Recorded edits can repeat declarations and off-screen component values.
+        omitted = ('graph', 'definitions', 'components')
+        turn = {k: v for k, v in state['turn'].items() if k not in omitted}
+        turn['changes'] = {k: v for k, v in turn['changes'].items() if k not in omitted}
+        emit('【最近一轮】', compact(turn))
         if mode == 'full':
             status(state, graph, emit=emit)
     return {'mode': mode, 'cursor': cursor}
@@ -299,6 +277,23 @@ def brief_simulation(report):
     director = {key: value for key, value in report['director'].items() if value}
     return {key: report[key] for key in ('status', 'actual_end_time', 'target_time', 'reason', 'executed')
             if report[key] is not None and report[key] != []} | {'director': director}
+
+
+def inspect_types(state, args, emit):
+    from type_modules import reflect
+
+    reflection = reflect(state)
+    entries = reflection['entries']
+    result = {'digest': reflection['digest']}
+    if args.query == 'list':
+        result['entries'] = {key: {'kind': entry['kind'], 'capabilities': entry['capabilities']}
+                             for key, entry in sorted(entries.items())}
+    else:
+        require(args.id in entries, f'未知类型条目：{args.id}，请用 types list 核对限定 ID')
+        entry = entries[args.id]
+        result['id'] = args.id
+        result.update(entry if args.query == 'describe' else {args.query: entry[args.query]})
+    emit(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def inspect_graph(state, args, *, db, node, agent_version, emit=print):
@@ -335,6 +330,8 @@ def inspect_graph(state, args, *, db, node, agent_version, emit=print):
             if state.get('rulesets'):
                 result['rule_effects'] = graph.rule_effects
             result.update(graph=graph.snapshot['graph'], effects=list(graph.effects()), dirty=sorted(graph.dirty))
+    elif args.query == 'properties':
+        result = [prop.record() for prop in properties(state, args.source)]
     elif args.query == 'memories':
         result = graph.memories(args.who or state['controlled_id'], args.limit)
     elif args.query == 'neighbors':
@@ -382,6 +379,9 @@ def run(args, *, emit=print):
     if cmd == 'schema':
         if args.target == 'ruleset':
             schema = rule_ir.schema()
+        elif args.target in ('definitions', 'type-package'):
+            from type_system.registry import Definitions, Package
+            schema = (Definitions if args.target == 'definitions' else Package).model_json_schema()
         else:
             schema = Card.model_json_schema() if args.target == 'card' else RULES.schema(args.target)
         emit(json.dumps(schema, ensure_ascii=False, indent=2))
@@ -457,6 +457,8 @@ def execute(db, path, args, *, branch=None, emit=print):
     if cmd in ('history', 'branches', 'tree', 'diff'):
         return inspect_tree(db, args, branch=branch, emit=emit)
     node = tree.resolve(db, args, branch=branch)
+    if cmd == 'types':
+        return inspect_types(tree.load(db, node), args, emit)
     if cmd == 'fork':
         tree.mark(db, args.ref, node, branch=True)
     elif cmd == 'tag':
@@ -585,10 +587,12 @@ def execute(db, path, args, *, branch=None, emit=print):
                           'version': token, 'snapshot': state}, ensure_ascii=False, indent=2))
         return
     if cmd == 'panel':
-        for field, value in panel(state, detailed=True):
-            emit(f'{field.label}：{value}')
-        for entry in visible_extensions(state):
-            emit(entry)
+        rows = panel(state, observer=args.observer, brief=args.brief)
+        if args.json:
+            emit(compact(rows))
+        else:
+            for row in rows:
+                emit(f"{row['group']}·{row['label']}：{row['value']}")
         return
     emit(path.stem, token, branch, f'#{node}', '步', state['step'])
     if simulation_report.get('status') == 'interrupted':
@@ -614,7 +618,8 @@ def execute(db, path, args, *, branch=None, emit=print):
 def command_parser(parser_type=argparse.ArgumentParser):
     parser = parser_type(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('schema').add_argument('target', choices=['snapshot', 'turn', 'card', 'ruleset'])
+    commands.add_parser('schema').add_argument('target', choices=['snapshot', 'turn', 'card', 'ruleset',
+                                                                   'definitions', 'type-package'])
     commands.add_parser('rulesets', help='校验一组规则包及其依赖').add_argument('ids', nargs='+')
     card = commands.add_parser('card')
     card.add_argument('who', nargs='?')
@@ -630,14 +635,23 @@ def command_parser(parser_type=argparse.ArgumentParser):
     commands.add_parser('restore').add_argument('name')
     commands.add_parser('stories')
     commands.add_parser('cast')
-    graph = commands.add_parser('graph')
-    graph.add_argument('--slot', dest='name')
-    position = graph.add_mutually_exclusive_group()
-    position.add_argument('--node', type=int)
-    position.add_argument('--step', type=int)
-    position.add_argument('--tag')
-    queries = graph.add_subparsers(dest='query', required=True)
+
+    def inspections(command):
+        sub = commands.add_parser(command)
+        sub.add_argument('--slot', dest='name')
+        position = sub.add_mutually_exclusive_group()
+        position.add_argument('--node', type=int)
+        position.add_argument('--step', type=int)
+        position.add_argument('--tag')
+        return sub.add_subparsers(dest='query', required=True)
+
+    types = inspections('types')
+    types.add_parser('list', help='列出类型目录，不展开定义')
+    for query in ('describe', 'dependencies', 'usages'):
+        types.add_parser(query).add_argument('id', help='限定 ID，例如 std.Percentage')
+    queries = inspections('graph')
     queries.add_parser('effects')
+    queries.add_parser('properties', help='叙述者查询属性，包括隐藏值').add_argument('source')
     simulation = queries.add_parser('simulation', help='查询宏观摘要和约束、指定人物信念或单条因果事件')
     lookup = simulation.add_mutually_exclusive_group()
     lookup.add_argument('--target')
@@ -684,8 +698,12 @@ def command_parser(parser_type=argparse.ArgumentParser):
             sub.add_argument('--control', help='从第 0 步接管指定人物实例')
             sub.add_argument('--answers', help='创角 JSON 文件，- 表示标准输入')
             sub.add_argument('--seed', type=int, help='随机创角种子')
-        if cmd == 'scene':
+        if cmd in ('scene', 'panel'):
             sub.add_argument('--as', dest='observer')
+        if cmd == 'panel':
+            sub.add_argument('--json', action='store_true')
+            sub.add_argument('--brief', action='store_true')
+        if cmd == 'scene':
             sub.add_argument('--after', type=int, help='只读预览指定分钟后已安排的场景变化')
         if cmd in ('show', 'copy', 'fork', 'tag', 'panel', 'scene', 'map', 'player'):
             selector = sub.add_mutually_exclusive_group()

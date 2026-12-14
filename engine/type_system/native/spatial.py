@@ -1,0 +1,60 @@
+from .std import enum, struct
+
+
+TYPES = {
+    'SceneRef': {'type': 'Reference', 'target': 'scenes'},
+    'Door': enum('open', 'closed', 'locked'),
+    'Privacy': enum('public', 'shared', 'private'),
+    'Reach': {'type': 'Bounded', 'min': 0, 'max': 8},
+    'Environment': struct({
+        'temperature': 'Optional<Integer>',
+        'humidity': 'Optional<Percentage>',
+        'lighting': 'Optional<Text>',
+        'privacy': 'Optional<Privacy>',
+        'noise': 'Optional<Text>',
+        'noise_range': 'Optional<Reach>',
+        'smell': 'Optional<Text>',
+        'smell_range': 'Optional<Reach>',
+    }),
+    'LocalNPC': struct({'name': 'Text', 'role': 'Text', 'pose': 'Optional<Text>'}),
+    'Scene': struct({
+        'name': 'Text',
+        'parent': 'Optional<SceneRef>',
+        'environment': 'Optional<Environment>',
+        'facilities': 'Optional<Map<Text,Text>>',
+        'menu': 'Optional<Map<Text,Count>>',
+        'locals': 'Optional<Map<Text,LocalNPC>>',
+        'details': 'Details',
+        'extensions': 'Extensions',
+        'last_updated': 'Count',
+    }, readonly=['last_updated']),
+    'Passage': struct({
+        'a': 'SceneRef',
+        'b': 'SceneRef',
+        'door': 'Door',
+        'sound_transmission': 'Optional<Transmission>',
+        'smell_transmission': 'Optional<Transmission>',
+    }),
+    'Spatial': struct({
+        'scene': 'SceneRef',
+        'anchor': 'Optional<Text>',
+        'facing': 'Optional<Text>',
+        'covered_by': 'Optional<Text>',
+    }, readonly=['scene']),
+    'Relation': enum('at', 'on', 'inside', 'under', 'near'),
+    'Placement': struct({
+        'scene': 'Optional<SceneRef>',
+        'anchor': 'Optional<Text>',
+        'relation': 'Relation',
+        'target': 'Optional<ItemRef>',
+    }),
+    'EventKind': enum('facility', 'lighting', 'pose', 'temperature'),
+    'Task': struct({
+        'scene': 'SceneRef',
+        'kind': 'EventKind',
+        'target': 'Optional<Text>',
+        'value': 'Text',
+        'after': 'Positive',
+    }),
+    'Pending': struct({'due': 'Count', 'task': 'Task'}),
+}

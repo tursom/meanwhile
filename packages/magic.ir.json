@@ -1,0 +1,65 @@
+{
+  "definitions": {
+    "components": {
+      "magic.Caster": {
+        "properties": {
+          "mana": "magic.reserve"
+        }
+      }
+    },
+    "edges": {
+      "magic.Channel": {
+        "allow_self": false,
+        "properties": {
+          "rate": "magic.rate"
+        },
+        "source": "Character",
+        "target": "magic.Crystal",
+        "unique": true
+      }
+    },
+    "nodes": {
+      "magic.Crystal": {
+        "properties": {
+          "energy": "magic.energy"
+        }
+      }
+    },
+    "properties": {
+      "magic.energy": {
+        "audience": "observable",
+        "importance": "normal",
+        "label": "能量",
+        "type": "magic.Charge"
+      },
+      "magic.rate": {
+        "audience": "source",
+        "importance": "normal",
+        "label": "速率",
+        "type": "core.Integer",
+        "unit": "点/分"
+      },
+      "magic.reserve": {
+        "audience": "self",
+        "importance": "high",
+        "label": "魔力",
+        "type": "magic.Mana"
+      }
+    },
+    "types": {
+      "magic.Charge": {
+        "base": "core.Integer",
+        "max": 500,
+        "min": 0
+      },
+      "magic.Mana": {
+        "base": "std.Resource",
+        "capacity": 120
+      }
+    }
+  },
+  "id": "magic",
+  "ir": "story.types/1",
+  "requires": {},
+  "version": "1.0.0"
+}

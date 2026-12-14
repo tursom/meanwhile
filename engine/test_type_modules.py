@@ -1,0 +1,147 @@
+from copy import deepcopy
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from projection import panel
+import setting
+from state import initial, advance
+from story_sdk import RuleSet, Component, Event
+import timeline as tree
+from type_modules import reflect
+from type_system.sdk import Module
+
+
+def turn(**fields):
+    return {'input': '观察', 'narration': '观察', 'minutes': 0, **fields}
+
+
+def local(maximum=20):
+    return {'types': {'local.Energy': {'base': 'core.Integer', 'min': 0, 'max': maximum}},
+            'properties': {'local.power': {'type': 'local.Energy', 'label': '电量', 'audience': 'self'}},
+            'components': {'local.Battery': {'properties': {'charge': 'local.power'}}}}
+
+
+def battery(charge):
+    return {'character:tursom': {'local.Battery': {'charge': charge}}}
+
+
+class TestModules(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        tree.schema(self.db)
+
+    def test_story_graph_and_resource(self):
+        config = setting.story('herbalist').model_copy(deep=True)
+        config.type_packages = ['magic']
+        start = config.starts[config.default_start]
+        start.characters['traveler'].update(body=None, mind=None)
+        start.components = {'character:traveler': {'magic.Caster': {'mana': {'current': 30, 'capacity': 120}}}}
+        with patch.object(setting, 'story', return_value=config):
+            state = initial(story_id='herbalist')
+        self.assertIsNone(state['characters']['traveler']['body'])
+        draft = turn(graph={
+            'nodes': {'gem': {'type': 'magic.Crystal', 'properties': {'energy': 400}}},
+            'edges': {'feed': {'type': 'magic.Channel', 'source': 'character:traveler', 'target': 'node:gem',
+                               'properties': {'rate': 3}}}},
+            components={'character:traveler': {'magic.Caster': {'mana': {'decrease': 5}}}})
+        tree.start(self.db, state)
+        with patch.object(setting, 'load_type_packages', side_effect=AssertionError('must not reload packages')):
+            node = tree.play(self.db, draft)
+            result = tree.load(self.db, node)
+        view = {row['key']: row['value'] for row in panel(result, brief=True)}
+        self.assertEqual(view['magic.Caster.mana'], '25/120')
+        self.assertEqual(view['energy'], '400/500')
+        self.assertEqual(view['rate'], '3点/分')
+        self.assertNotIn('magic.Caster.mana', {r['key'] for r in panel(result, observer='keeper')})
+        meta = reflect(result)['entries']
+        self.assertEqual(meta['magic.reserve']['usages'], ['magic.Caster'])
+        self.assertIn('magic.Channel', meta['magic.Crystal']['usages'])
+        self.assertEqual(meta['magic.Mana']['dependencies'], ['std.Resource'])
+        rules = RuleSet('example', '1.0.0')
+
+        @rules.on(Event.TimeElapsed)
+        def recover(ctx):
+            mana = ctx.select(Component('magic.Caster')).prop('mana')
+            with ctx.when(mana < 100):
+                mana.increase(ctx.minutes)
+
+        result['rulesets'] = [rules.compile()]
+        recovered = advance(result, turn(minutes=200))
+        self.assertEqual(recovered['components']['character:traveler']['magic.Caster']['mana'],
+                         {'current': 120, 'capacity': 120})
+        with self.assertRaisesRegex(ValueError, '已由规则包结算'):
+            advance(result, turn(minutes=10, components=draft['components']))
+        with self.assertRaises(ValueError):
+            advance(result, turn(graph={'property_edits': {'node:gem': {'energy': 501}}}))
+
+    def test_pinned_registry_and_branches(self):
+        tree.start(self.db, initial())
+        old = tree.reader(self.db, 0).hot['$types']
+        one = tree.play(self.db, turn(definitions=local(), components=battery(5)))
+        digest = tree.reader(self.db, one).hot['$types']
+        self.assertNotEqual(digest, old)
+        second = tree.play(self.db, turn(components=battery({'increase': 2})))
+        self.assertEqual(tree.reader(self.db, second).hot['$types'], digest)
+        self.assertEqual(tree.load(self.db, second)['components'], battery(7))
+        tree.mark(self.db, 'other', 0, branch=True)
+        self.assertNotIn('local.Energy', reflect(tree.load(self.db, 0))['entries'])
+        fork = tree.play(self.db, turn(definitions=local(120), components=battery(70)))
+        self.assertNotEqual(tree.reader(self.db, fork).hot['$types'], digest)
+        self.assertEqual(tree.load(self.db, one)['components'], battery(5))
+        self.assertEqual(tree.load(self.db, fork)['components'], battery(70))
+        copy = sqlite3.connect(':memory:')
+        self.addCleanup(copy.close)
+        tree.schema(copy)
+        tree.export(self.db, copy, fork)
+        self.assertEqual(tree.load(copy, fork), tree.load(self.db, fork))
+
+    def test_type_package_dependencies(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(setting, 'TYPE_PACKAGES', folder))
+        base = Module('battery', '1.0.0')
+        energy = base.define('Energy', 'core.Integer', min=0, max=1000)
+        base.compile(folder / 'battery.ir.json')
+        ext = Module('phone', '1.0.0', requires={'battery': '1.0.0'})
+        ext.define('Energy', energy, max=500)
+        ext.compile(folder / 'phone.ir.json')
+        self.assertEqual(setting.load_type_packages(['phone', 'battery'])['types']['phone.Energy']['max'], 500)
+        with self.assertRaises(ValueError):
+            setting.load_type_packages(['phone'])
+        ext.requires = {}
+        ext.compile(folder / 'phone.ir.json')
+        with self.assertRaises(ValueError):
+            setting.load_type_packages(['phone', 'battery'])
+
+    def test_conflicts_and_atomicity(self):
+        start = initial()
+        original = deepcopy(start)
+        for block in ({'types': {'core.Integer': {'base': 'core.Text'}}},
+                      {'types': {'local.X': {'base': 'local.X'}}},
+                      {'types': {'local.X': {'base': 'std.Percentage', 'max': 200}}},
+                      {'types': {'local.X': {'base': 'std.Money', 'operations': ['set']}}},
+                      {'properties': {'local.x': {'label': 'x', 'type': 'local.Unknown'}}},
+                      {'components': {'local.X': {'properties': {'x': 'local.x'}}}}):
+            with self.subTest(block=block), self.assertRaises(ValueError):
+                advance(start, turn(definitions=block))
+        self.assertEqual(start, original)
+        rules = RuleSet('example', '1.0.0')
+
+        @rules.on(Event.TimeElapsed)
+        def charge(ctx):
+            ctx.select(Component('local.Battery')).prop('charge').increase(ctx.minutes)
+
+        start['rulesets'] = [rules.compile()]
+        data = advance(start, turn(definitions=local(), components=battery(5)))
+        self.assertEqual(advance(data, turn(minutes=50))['components'], battery(20))
+        for draft in (turn(definitions=local()), turn(minutes=2, components=battery(7)),
+                      turn(components=battery(-1)), turn(components=battery(True)),
+                      turn(components={'character:absent': {'local.Battery': {'charge': 1}}})):
+            with self.assertRaises(ValueError):
+                advance(data, draft)
+        self.assertEqual(data['components'], battery(5))
+        cleared = advance(data, turn(components={'character:tursom': {'local.Battery': None}}))
+        self.assertEqual(cleared['components'], {})

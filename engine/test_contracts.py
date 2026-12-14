@@ -4,19 +4,75 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-import yaml
 from jsonschema import Draft202012Validator
 
-from contracts import Contracts, RULES
+from contracts import Contracts, RULES, source_digest
 from state import advance, initial, normalize
-
-
-ROOT = Path(__file__).resolve().parent
 
 
 def turn(anna, **extra):
     return {'input': '测试', 'narration': '测试', 'minutes': 1,
             'changes': {'characters': {'anna': anna}, **extra}}
+
+
+class NativeContractTest(unittest.TestCase):
+    def test_canonical_catalogue(self):
+        raw = RULES.catalogue.model_dump(mode='json')
+        self.assertEqual(set(raw), {'version', 'types'})
+        self.assertEqual(raw['version'], 6)
+        self.assertEqual(RULES.namespaces.keys(), raw['types'].keys())
+        for name, namespace in [('Count', 'std'), ('Body', 'biology'), ('Affection', 'social'), ('Snapshot', 'core')]:
+            self.assertEqual(RULES.namespaces[name], namespace)
+        copy = Contracts(json.loads(json.dumps(raw, sort_keys=True)))
+        self.assertEqual(copy.digest, RULES.digest)
+        self.assertEqual(copy.types['Affection'].thresholds[150], '满值')
+        raw['types']['Affection']['thresholds']['150'] = '最高'
+        self.assertNotEqual(Contracts(raw).digest, RULES.digest)
+        with self.assertRaises(ValueError):
+            Contracts(json.dumps(raw).encode())
+        with self.assertRaises(ValueError):
+            Contracts({**raw, 'version': 5})
+
+    def test_source_digest_tracks_disk_not_loaded_definitions(self):
+        loaded = RULES.source_digest
+        self.assertEqual(source_digest(), loaded)
+        read = Path.read_bytes
+        for name in ('contracts.py', 'property_types.py', 'properties.py', 'worldgraph.py',
+                     'type_modules.py', 'values.py', 'biology.py'):
+            def changed(path):
+                return read(path) + (b'\n' if path.name == name else b'')
+            with self.subTest(name=name), patch.object(Path, 'read_bytes', changed):
+                self.assertNotEqual(source_digest(), loaded)
+                self.assertEqual(RULES.source_digest, loaded)
+
+    def test_registry_operations(self):
+        request = {'input': '测试', 'narration': '测试', 'minutes': 1, 'payments': [], 'changes': {}}
+        for field in ('definitions', 'components'):
+            self.assertTrue(RULES.snapshot.model_fields[field].is_required())
+            with self.assertRaises(ValueError):
+                RULES.turn.model_validate({**request, 'changes': {field: {}}})
+            for model in (RULES.turn, RULES.record):
+                self.assertEqual(getattr(model.model_validate(request), field), {})
+                data = {'key': [None, 1, True, {'text': '内容'}]}
+                saved = model.model_validate({**request, field: data})
+                self.assertEqual(saved.model_dump(mode='json')[field], data)
+                for bad in (None, [], {'key': object()}):
+                    with self.assertRaises(ValueError):
+                        model.model_validate({**request, field: bad})
+
+    def test_extension_values(self):
+        for spec, good, bad in [({'type': 'Resource', 'capacity': 5}, 5, 6),
+                                ({'type': 'Bounded', 'min': -2, 'max': 2}, -2, -3),
+                                ({'type': 'Percentage'}, 100, 101),
+                                ({'type': 'Enum', 'values': ['a', 'b']}, 'a', 'c'),
+                                ({'type': 'Integer'}, 1, True)]:
+            entry = dict(spec, label='测试', value=good)
+            request = turn({'extensions': {'sample': entry}})
+            with self.subTest(spec=spec):
+                RULES.turn.model_validate(request)
+                entry['value'] = bad
+                with self.assertRaises(ValueError):
+                    RULES.turn.model_validate(request)
 
 
 class ContractTest(unittest.TestCase):
@@ -42,6 +98,18 @@ class ContractTest(unittest.TestCase):
             Draft202012Validator.check_schema(schema)
             Draft202012Validator(schema).validate(value)
         self.assertFalse(Draft202012Validator(RULES.schema('turn')).is_valid(turn({'cash': 88})))
+
+    def test_optional_components_and_required_registry(self):
+        data = deepcopy(self.start)
+        person = data['characters']['anna']
+        del person['body'], person['mind'], data['relationships']['anna->tursom']['affection']
+        result = RULES.snapshot.model_validate(data)
+        self.assertIsNone(result.characters['anna'].body)
+        self.assertIsNone(result.characters['anna'].mind)
+        self.assertIsNone(result.relationships['anna->tursom'].affection)
+        for field in ('definitions', 'components'):
+            with self.assertRaises(ValueError):
+                RULES.snapshot.model_validate({k: v for k, v in data.items() if k != field})
 
     def test_constraints(self):
         for bad in [
@@ -73,15 +141,16 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(self.start, initial('初遇'))
 
     def test_extension(self):
-        config = yaml.safe_load((ROOT / 'types.yaml').read_bytes())
+        config = RULES.catalogue.model_dump(mode='json')
         config['types']['Focus'] = {'type': 'Bounded', 'min': 0, 'max': 10, 'operations': ['set', 'decrease']}
         config['types']['Effects'] = {'type': 'Flags', 'values': ['cold', 'sleepy']}
         config['types']['Mind']['fields'].update(focus='Optional<Focus>', effects='Optional<Effects>')
-        config['panel'].append({'path': 'characters.anna.mind.focus', 'type': 'Focus', 'label': '专注度', 'style': 'bar'})
-        contract = Contracts(yaml.safe_dump(config).encode())
-        with patch('state.RULES', contract):
+        contract = Contracts(config)
+        from projection import panel
+        with patch('state.RULES', contract), patch('properties.RULES', contract):
             state = advance(normalize(self.start), turn({'mind': {'focus': 8, 'effects': ['cold']}}))
-            self.assertEqual(list(contract.panel(state))[-1][1], '8/10')
+            rows = {r['key']: r['value'] for r in panel(state, observer='anna', brief=True)}
+            self.assertEqual(rows['mind.focus'], '8/10')
             for bad in [{'focus': 11}, {'focus': {'increase': 1}}, {'effects': ['cold', 'cold']}]:
                 with self.assertRaises(ValueError):
                     advance(state, turn({'mind': bad}))

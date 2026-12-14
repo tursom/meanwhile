@@ -59,7 +59,7 @@ Pydantic 校验的快照是唯一事实源。`WorldGraph.commit(turn)` 原子返
 
 ## 可预演示例
 
-下例用于 `herbalist`，不向其他世界注入魔法。新规则从本步结束时生效。下一步经过 5 分钟，水晶 `energy` 由 15 增至 25；`keeper` 可感知共鸣，如何反应由叙述者或控制者决定。
+下例用于 `herbalist`，不向其他世界注入魔法。新规则从本步结束时生效。下一步经过 5 分钟，若没有手动编辑，水晶 `energy` 由 15 增至 25，连接 `rate` 由 3 增至 8；`keeper` 可感知共鸣，如何反应由叙述者或控制者决定。
 
 ```json
 {
@@ -67,19 +67,24 @@ Pydantic 校验的快照是唯一事实源。`WorldGraph.commit(turn)` 原子返
   "narration": "水晶亮了起来。",
   "minutes": 1,
   "graph": {
-    "node_types": {"Crystal": {"fields": {"energy": "Percentage"}}},
+    "node_types": {"Crystal": {"fields": {"energy": {
+      "type": "Percentage", "label": "能量", "audience": "observable", "importance": "normal"
+    }}}},
     "nodes": {"gem": {"type": "Crystal", "properties": {"energy": 15}}},
     "edge_types": {
-      "Charge": {"source": "Character", "target": "Crystal"},
+      "Charge": {"source": "Character", "target": "Crystal", "fields": {
+        "rate": {"type": "Integer", "label": "流速", "audience": "endpoints", "importance": "high", "unit": "点/分"}
+      }},
       "Resonance": {"source": "Crystal", "target": "Character"}
     },
     "edges": {
-      "link": {"type": "Charge", "source": "character:traveler", "target": "node:gem"},
+      "link": {"type": "Charge", "source": "character:traveler", "target": "node:gem", "properties": {"rate": 3}},
       "echo": {"type": "Resonance", "source": "node:gem", "target": "character:keeper", "transmittance": 0.5}
     },
     "projections": {"mana": {"edges": ["Charge", "Resonance"], "min_intensity": 0.05}},
     "rules": {
       "charge": {"kind": "adjust", "projection": "mana", "source": "character:traveler", "target": "Crystal", "field": "energy", "per_minute": 2, "reach": 3},
+      "accelerate": {"kind": "adjust", "projection": "mana", "source": "character:traveler", "target": "Charge", "field": "rate", "per_minute": 1, "reach": 3},
       "echo": {"kind": "signal", "projection": "mana", "source": "character:traveler", "target": "Character", "message": "感到共鸣", "reach": 3}
     },
     "events": {"glow": {"summary": "水晶首次亮起", "participants": ["traveler"], "witnesses": ["keeper"], "perspectives": {"keeper": "以为是灯光的反射"}}}
@@ -87,11 +92,50 @@ Pydantic 校验的快照是唯一事实源。`WorldGraph.commit(turn)` 原子返
 }
 ```
 
+## 属性声明与单属性编辑
+
+`node_types`、`edge_types` 的 `fields` 每种类型最多 24 项。每个字段是一个对象，只接受以下键：
+
+| 键 | 约束 |
+|---|---|
+| `type` | 保留 `Text`（含非空白字符，最多 256 字）、`Boolean`、`Integer`、`Percentage`（0 至 100 的整数）短名，也可引用本档已注册的标量类型，如 `magic.Charge`、`core.Decimal`。布尔值不是整数，不转换数字字符串或浮点数。 |
+| `label` | 必填，非空白短文本，最多 32 字。 |
+| `audience` | 节点和边均可用 `hidden`、`public`、`observable`；边还可用 `source`、`target`、`endpoints`。均不允许 `self`。 |
+| `importance` | `critical`、`high`、`normal`、`low` 或 `none`。 |
+| `unit` | 可选，非空白短文本，最多 12 字。与 `label` 一样不含换行或制表符。 |
+
+除 `unit` 外结构各键必填。展示元数据不改变计算，原始快照和叙述者图查询仍含实际值。每个实例的 `properties` 必须与声明逐字段匹配。
+
+例如安装[示例类型包](../packages/magic.ir.json)后，可把上例 `energy` 的声明换成 `{"type":"magic.Charge","label":"能量","audience":"observable","importance":"normal"}`，范围为 0 至 500。图中保留限定名，范围和操作权限从当前快照的 `definitions` 解析。`Decimal` 用精确十进制字符串，枚举须预先定义选项。图属性不接受 `Resource` 等复合值；即使没有实例，也会检查类型引用。
+
+`public` 是对所有观察者公开的图属性，`hidden` 不进入面板。`observable` 节点要求与观察者或其所在场景有直接启用的边，不作传递推断；同类边要求两个端点都在可见范围。`source`、`target`、`endpoints` 只允许相应人物端点看到。禁用边不展示。`graph properties node:gem` 和 `graph properties edge:link` 可查看完整属性记录，不受面板过滤。
+
+接上例，下一轮只改两个属性，不重写端点、权重或生命周期：
+
+```json
+{
+  "input": "我调快流速，把能量调到 42。",
+  "narration": "水晶的读数停在 42。",
+  "minutes": 5,
+  "graph": {"property_edits": {
+    "edge:link": {"rate": {"increase": 1}},
+    "node:gem": {"energy": 42}
+  }}
+}
+```
+
+先结算步前规则，再应用 `property_edits`，所以 `rate` 为 8 + 1 = 9，`energy` 直接设为 42。`rate` 是普通属性，不会改变规则的 `per_minute`。
+
+- 只能指定已有的 `node:ID`、`edge:ID` 和已有属性；每个对象至少写一项。不能同时在 `nodes` 或 `edges` 整条声明、替换或删除同一对象。不能借此写入 `enabled`、`cost` 等边配置或内置实体。
+- 直接写值要求 `set` 权限，整条替换同类型实例也不能借机改写只读值。数值类型可按其权限写 `{"increase": 1}` 或 `{"decrease": 2}`，只能选一个，增减量为正整数。手动设置或增减越界、写 `null` 或引用未知属性都会拒绝整轮，即使对象本轮即将回收。
+- 操作只记录在 `turn.graph`，图中只保存结果。实际变化按原对象计入 `dirty`，例如 `graph/edges/link`，并按原生命周期规则刷新 `idle`；启用边的变化也算端点互动。只写回原值不续期。
+
 ## 约束
 
-- `graph` 与 `changes` 平级。按组、按 ID 整条替换，`null` 删除，不写则保留。一次提交可同时声明和引用，也可同时移除一组引用；最终不能悬空。访客离场前先处理其图引用。字段和容量见 `schema turn`、`schema snapshot`。
-- 类型大写开头；自定义属性只允许 `Text`、`Integer`、`Percentage`、`Boolean`，逐字段严格匹配。边类型 `source` 和 `target` 写类型名，边实例填完整实体引用。默认禁止自环、同类型同向重复，可在边类型设 `allow_self`、`unique`。单边可设 `enabled`、正整数 `cost` 和 `[0,1]` 的 `transmittance`。
+- `graph` 与 `changes` 平级。除 `property_edits` 外按组、按 ID 整条替换，`null` 删除，不写则保留。一次提交可同时声明和引用，也可同时移除一组引用；最终不能悬空。访客离场前先处理其图引用。字段和容量见 `schema turn`、`schema snapshot`。
+- 在 `graph.node_types` 和 `graph.edge_types` 直接声明的类型大写开头。注册表提供的节点和边用限定名引用，不能在 `graph` 中重写或删除其声明。边类型 `source` 和 `target` 写类型名，边实例填完整实体引用。默认禁止自环、同类型同向重复，可在边类型设 `allow_self`、`unique`。单边可设 `enabled`、正整数 `cost` 和 `[0,1]` 的 `transmittance`。
 - 投影按边类型选择，`direction` 为 `forward`、`reverse` 或 `both`。`passage` 决定如何处理房门，默认 `movement`。`sound` 穿过关闭或上锁的门代价 2，其余通行代价 1。`smell` 和 `movement` 不穿关门。声音、气味默认每段透过率 0.8，关门声音 0.35；通道上可用 `sound_transmission`、`smell_transmission` 单独调整。移动不衰减。
 - 路径透过率逐段相乘，低于 `min_intensity`（默认 0.05）立即剪枝。信号有正整数 `reach` 代价上限，环境感知还受源房间的 `noise_range`、`smell_range` 限制。同一规则每个目标只命中一次，跳过源点；优先最低代价，同代价取最强。`intensity` 是剩余比例，`strength` 是剩余代价预算加一。环路不会反复累加。稠密图或接近 1 的透过率仍可能触及许多节点。
-- `signal` 只提供感知，`scene` 包含该人及所在场景接收到的信号。`adjust` 只改自定义节点的 `Percentage`，可达时按固定 `per_minute` 结算，所有增量相加后截断到 0 至 100。按步前连接和本轮时长结算，再应用显式声明。禁止脚本、动态求值、写入人物意愿或绕开资金、控制权及场景校验。
+- `signal` 只以节点为目标，`scene` 包含该人及所在场景接收到的信号。`adjust.target` 写自定义节点或边的**类型名**，`field` 必须是支持增减（`additive`）的数值字段。按步前连接分段结算，命中时按固定 `per_minute`（−100 至 100 的非零整数）乘有效分钟数，不按强度缩放。同一属性的所有增量相加后按类型上下限截断一次，例如 `Percentage` 截断到 0 至 100。不要与[规则包](RULESETS.md)重复结算同一属性。禁止脚本、动态求值、写入人物意愿或绕开资金、控制权及场景校验。
+- 边目标必须能按投影方向实际穿过，计入该边自身的代价和透过率后仍须满足 `cost <= reach`、`intensity >= min_intensity`。未选入投影、禁用或已到期的边不参与传播或命中。边不必属于到终点的最短路径；平行边分别计算，同一条边经双向、环路或多条路径命中时每条规则只算一次。`effects` 用 `edge:ID` 返回目标，规则来源仍是节点。
 - `events` 每个事件一条 `summary`，只登记有意义的参与者和目击者，不自动扩散给同场所有人。人物 ID 不加前缀，两组互斥。由此派生 `Participated`、`Witnessed`。默认沿用客观摘要，`perspectives` 只给误解或掌握部分信息的人填写。`memories` 默认当前受控者，按登记顺序取末尾 10 条，可设 1 至 100。`context` 仅附当前受控者最近 5 条，不展开全部事件；全局摘要、原始快照和图查询仅供叙述者核对，不能直接当成人物知识。

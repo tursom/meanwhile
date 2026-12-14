@@ -5,13 +5,14 @@ from itertools import islice
 import cas
 import scenes
 import setting
+from type_modules import digest
 from contracts import RULES
 from state import normalize, require, _validated
 from worldgraph import EDGES, GraphData, WorldGraph
 
 
 GROUPS = ('characters', 'scenes', 'items', 'relationships', 'visitors', 'passages')
-COLD = {*GROUPS, 'pending', 'graph', 'rulesets'}
+COLD = {*GROUPS, 'pending', 'graph', 'rulesets', 'definitions'}
 ROOT = '$blocks'
 
 
@@ -42,7 +43,7 @@ def _records(state, pulse, dirty=None):
     """Encode only the simulation slice supplied by the caller, including its indexes."""
     now = state['world']['elapsed_minutes']
     occupied = {person['spatial']['scene'] for person in state['characters'].values()}
-    records = {}
+    records = {'definitions': state['definitions']}
     if state.get('rulesets'):
         records['rulesets'] = state['rulesets']
     for group in GROUPS:
@@ -94,7 +95,7 @@ def _put_event(edits, key, seq, event):
 def _hot(state, root, pulse, serial, custom):
     return {**{k: v for k, v in state.items() if k not in COLD}, ROOT: root,
             **({'$rulesets': True} if state.get('rulesets') else {}),
-            '$pulse': pulse, '$serial': serial, '$custom': custom}
+            '$pulse': pulse, '$serial': serial, '$custom': custom, '$types': digest(state['definitions'])}
 
 
 def _custom(state):
@@ -130,7 +131,10 @@ class View:
         return self.store.items(self.root, prefix, reverse=reverse)
 
     def _empty(self):
+        definitions = self.get('definitions')
+        require(definitions is not None and self.hot['$types'] == digest(definitions), '类型注册表摘要不一致')
         return {**{k: v for k, v in self.hot.items() if not k.startswith('$')},
+                'definitions': definitions,
                 'rulesets': self.get('rulesets') if self.hot.get('$rulesets') else [],
                 **{group: {} for group in GROUPS}, 'pending': [], 'graph': GraphData().model_dump()}
 
@@ -238,7 +242,12 @@ class View:
     def _slice(self, observer=None, request=None, *, context=False, preview=False):
         state = self._empty()
         config = setting.story(state['story_id'])
-        required = {config.initial_control, config.lead, state['controlled_id']}
+        required = {config.initial_control, state['controlled_id']}
+        for owner in state['components']:
+            if owner.startswith('character:'):
+                required.add(owner.split(':', 1)[1])
+            elif owner.startswith('relationship:'):
+                required.update(owner.split(':', 1)[1].split('->'))
         if observer:
             required.add(observer)
         rooms = set()
@@ -251,6 +260,10 @@ class View:
                 required.update(config.cast)
                 required.update(path.split('/', 1)[1] for path, _ in self.items('visitors/'))
             required.update(edits.get('characters', {}))
+            for payment in request.payments:
+                required.update({getattr(payment, 'from'), payment.to} - {'external'})
+            for pair in edits.get('relationships', {}):
+                required.update(pair.split('->'))
             required.update(request.routes)
             for route in request.routes.values():
                 rooms.update(route)
@@ -309,7 +322,7 @@ class View:
         request = RULES.turn.model_validate(turn)
         if self.hot.get('tracking', {}).get('stamps') or request.end_scopes:
             return None  # Off-screen roots and overdue objects require the complete world.
-        if request.graph.model_fields_set - {'events'}:
+        if request.definitions or request.graph.model_fields_set - {'events'}:
             return None
         # Moving a carrier can cancel a future temperature/pose task anywhere.
         if request.routes and next(self.items('@due/'), None):

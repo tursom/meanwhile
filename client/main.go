@@ -24,6 +24,7 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   ` + contextUsage + `
   commit 版本号 [文件或 -] [--regenerate 新分支名]
   graph preview [--file 本地路径] [--brief] [--director] [--regenerate]
+  types [--slot 档名] [--step 步数|--node 编号|--tag 标签] list|describe|dependencies|usages [限定ID]
   scene|map|cast|show|panel|player|graph|history|branches|tree|diff [参数...]
 commit 和 graph preview 默认从标准输入读取回合对象；--render 仅用于 commit，成功后显示正文和状态栏。
 环境变量: STORY_URL, STORY_TOKEN, STORY_SAVE, STORY_BRANCH`
@@ -64,12 +65,29 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 	if err != nil || fs.NArg() == 0 {
 		return errors.New(usage)
 	}
-	var empty bool
-	fs.Visit(func(f *flag.Flag) { empty = empty || f.Value.String() == "" })
+	var empty, explicitSave bool
+	fs.Visit(func(f *flag.Flag) {
+		empty = empty || f.Value.String() == ""
+		explicitSave = explicitSave || f.Name == "save"
+	})
 	if empty {
 		return errors.New("命令行选项值不能为空")
 	}
 	cmd := fs.Arg(0)
+	args := fs.Args()[1:]
+	// The server accepts a slot only in the URL, never in query arguments.
+	if cmd == "types" && len(args) > 0 {
+		if key, slot, inline := strings.Cut(args[0], "="); key == "--slot" {
+			args = args[1:]
+			if !inline && len(args) > 0 && !strings.HasPrefix(args[0], "--") {
+				slot, args = args[0], args[1:]
+			}
+			if !validName(slot) || (explicitSave && opt.save != slot) {
+				return errors.New("--slot 需要有效的档名，且不能与 --save 冲突")
+			}
+			opt.save = slot
+		}
+	}
 	if opt.render && (cmd != "commit" || opt.raw) {
 		return errors.New("--render 仅用于 commit，不能与 --json 同用")
 	}
@@ -80,7 +98,7 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 		if opt.raw {
 			return errors.New("length 不支持 --json")
 		}
-		return showLength(fs.Args()[1:], out)
+		return showLength(args, out)
 	}
 	if cmd == "context" && !opt.raw {
 		if opt.length == "" {
@@ -103,7 +121,7 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 		return errors.New("request_id 无效")
 	}
 	token := os.Getenv("STORY_TOKEN")
-	if err := opt.execute(cmd, fs.Args()[1:], token, in, out); err != nil {
+	if err := opt.execute(cmd, args, token, in, out); err != nil {
 		msg := err.Error()
 		if cmd == "commit" {
 			msg += fmt.Sprintf(" (request_id=%q)", opt.id)
@@ -207,7 +225,7 @@ func (opt options) request(cmd string, args []string, in io.Reader) (string, any
 		turn, err := readObject(path, in)
 		body.Turn, body.Version = turn, args[0]
 		return "/turns", body, err
-	case "scene", "map", "cast", "show", "panel", "player", "graph", "history", "branches", "tree", "diff":
+	case "scene", "map", "cast", "show", "panel", "player", "graph", "types", "history", "branches", "tree", "diff":
 		body := map[string]any{"command": cmd, "args": args}
 		if cmd == "graph" {
 			if start := previewOptions(args); start >= 0 {

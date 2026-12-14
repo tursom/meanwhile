@@ -163,7 +163,7 @@ def build(config, origin, template, answers, seed):
         extra = TypeAdapter(Extensions).validate_python(answers['_extensions'], strict=True)
         reserved = {r.field.split('.')[-1] for r in rules.values()} | RULES.reserved
         for key, entry in extra.items():
-            if key in reserved or entry.visible:
+            if key in reserved or entry.audience != 'hidden':
                 raise ValueError(f'扩展冲突或公开：{key}')
             state['extensions'][key] = entry.model_dump()
     return Card.model_validate(data), state

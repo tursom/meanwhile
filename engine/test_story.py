@@ -19,11 +19,9 @@ class StoryTest(unittest.TestCase):
             self.python = sys.executable
         engine = self.root / 'engine'
         engine.mkdir()
-        for filename in ('story.py', 'state.py', 'timeline.py', 'types.yaml', 'contracts.py', 'profiles.py',
-                         'setting.py', 'visits.py', 'scenes.py', 'creation.py', 'worldgraph.py', 'archive.py',
-                         'blocks.py', 'cas.py', 'lifecycle.py', 'overlay.py', 'simulation.py', 'director.py',
-                         'macro.py', 'causality.py', 'constraints.py', 'beliefs.py', 'rule_ir.py', 'rules_runtime.py'):
-            shutil.copy(source / filename, engine)
+        for path in source.glob('*.py'):
+            shutil.copy(path, engine)
+        shutil.copytree(source / 'type_system', engine / 'type_system', ignore=shutil.ignore_patterns('__pycache__'))
         for folder in ('characters', 'presets', 'worlds', 'stories'):
             shutil.copytree(source.parent / folder, self.root / folder)
         self.cli('new', '原档')
@@ -173,7 +171,7 @@ class StoryTest(unittest.TestCase):
         player = self.snapshot()['characters']['tursom']
         self.assertEqual(player['skills'], ['视唱练耳'])
         self.assertTrue(1 <= player['extensions']['luck']['value'] <= 100)
-        self.assertFalse(player['extensions']['secret']['visible'])
+        self.assertEqual(player['extensions']['secret']['audience'], 'hidden')
         self.assertNotIn('隐藏内容', self.cli('show'))
 
     def test_simulation_menu_and_breakpoint(self):
@@ -203,6 +201,7 @@ class StoryTest(unittest.TestCase):
         self.assertFalse(json.loads(self.cli('graph', 'simulation', '--target', 'scene:cafe'))['constraints'])
 
     def test_pinned_rules_without_sdk(self):
+        (self.root / 'engine/story_sdk.py').unlink()
         shutil.copytree(Path(__file__).resolve().parents[1] / 'rulesets', self.root / 'rulesets')
         config = yaml.safe_load((self.root / 'stories/old-town.yaml').read_text())
         config['rulesets'] = ['demo.rest']
@@ -244,6 +243,51 @@ class StoryTest(unittest.TestCase):
         self.assertNotIn('tea', self.snapshot()['items'])
         self.cli('undo')
         self.assertIn('tea', self.snapshot()['items'])
+
+    def test_types_read_only(self):
+        self.cli('tag', '起点')
+        before = self.cli('context')
+        catalog = json.loads(self.cli('types', 'list'))
+        self.assertTrue(catalog['digest'])
+        self.assertEqual(list(catalog['entries']), sorted(catalog['entries']))
+        key = 'std.Percentage'
+        detail = json.loads(self.cli('types', '--slot', '原档', '--step', '0', 'describe', key))
+        self.assertEqual(detail['id'], key)
+        self.assertEqual(detail['digest'], catalog['digest'])
+        self.assertEqual(catalog['entries'][key], {'kind': 'type', 'capabilities': detail['capabilities']})
+        self.assertIsInstance(detail['definition'], dict)
+        for selector, query in [(('--node', '0'), 'dependencies'), (('--tag', '起点'), 'usages')]:
+            result = json.loads(self.cli('types', *selector, query, key))
+            self.assertEqual(result, {'id': key, 'digest': catalog['digest'], query: detail[query]})
+        self.cli('types', 'describe', 'std.Nonexistent', fail=True)
+        self.assertEqual(self.cli('context'), before)
+
+    def test_types_context_and_history(self):
+        before = self.cli('context')
+        cursor = before.split('cursor=')[1].split()[0]
+        definitions = {
+            'properties': {'local.percent': {'type': 'std.Percentage', 'label': '只在反射中出现'}},
+            'components': {'local.Meter': {'properties': {'level': 'local.percent'}}},
+        }
+        graph = {'edge_types': {'Link': {'source': 'Character', 'target': 'Character'}},
+                 'edges': {'link': {'type': 'Link', 'source': 'character:anna', 'target': 'character:tursom'}}}
+        values = {'character:anna': {'local.Meter': {'level': 42}}, 'edge:link': {'local.Meter': {'level': 5}}}
+        self.commit(self.token(), definitions=definitions, components=values, graph=graph)
+        full = self.cli('context')
+        turn = self.cli('context', '--since', cursor, '--mode', 'turn')
+        delta = self.cli('context', '--since', cursor)
+        for text in (before, full, turn, delta):
+            self.assertNotIn('"definitions"', text)
+            self.assertNotIn('"edge_types"', text)
+            self.assertNotIn('只在反射中出现', text)
+        self.assertIn('types list', full)
+        self.assertIn('【上下文】turn', turn.splitlines()[1])
+        self.assertIn('【上下文】delta', delta.splitlines()[1])
+        self.assertEqual(json.loads(delta.splitlines()[-1])['changed']['state']['components'], values)
+        self.assertNotIn('local.Meter', json.loads(self.cli('types', '--step', '0', 'list'))['entries'])
+        self.assertEqual(json.loads(self.cli('types', 'dependencies', 'local.Meter'))['dependencies'], ['local.percent'])
+        self.assertIn('local.percent', json.loads(self.cli('types', 'usages', 'std.Percentage'))['usages'])
+        self.assertEqual(self.snapshot()['components'], values)
 
     def test_graph_preview_and_branch(self):
         self.cli('fork', '图规则')
@@ -301,7 +345,7 @@ class StoryTest(unittest.TestCase):
                                       'menu': {'牛肉面': 450},
                                       'facilities': {'table': '窗边桌'},
                                       'extensions': {'special': {'type': 'Text', 'label': '今日特餐',
-                                                                 'value': '牛肉面', 'visible': True}}}},
+                                                                 'value': '牛肉面', 'audience': 'observable'}}}},
             'passages': {'new_door': {'a': 'street', 'b': 'restaurant', 'door': 'open'}}},
             schedule=[{'scene': 'restaurant', 'kind': 'lighting', 'after': 60, 'value': '灯光变暗'}])
         token = self.token()
@@ -311,7 +355,7 @@ class StoryTest(unittest.TestCase):
         self.assertIn('牛肉面', self.cli('scene'))
         self.assertNotIn('牛肉面', self.cli('scene', '--as', 'anna'))
         self.assertNotIn('牛肉面', self.cli('panel', '--step', '0'))
-        self.assertIn('无法观察', self.cli('show'))
+        self.assertNotIn('安娜', self.cli('show'))
         self.commit(self.token(), routes={'tursom': ['street']})
         self.assertNotIn('牛肉面', self.cli('panel'))
         self.commit(self.token(), routes={'tursom': ['restaurant']})
@@ -403,6 +447,8 @@ class StoryTest(unittest.TestCase):
         self.cli('commit', token, turn=turn, fail=fail)
 
     def test_incremental_context(self):
+        # The original participant and current observer both stay in the window.
+        self.cli('control', 'anna', '--version', self.token())
         full = self.cli('context')
         cursor = full.split('cursor=')[1].split()[0]
         views = [json.loads(s) for s in full.splitlines() if s.startswith('{"observers":')]
@@ -429,9 +475,17 @@ class StoryTest(unittest.TestCase):
         self.cli('undo')
         self.assertIn('【上下文】full', self.cli('context', '--since', cursor))
 
+    def test_departed_profile_invalidates_cursor(self):
+        cursor = self.cli('context').split('cursor=')[1].split()[0]
+        self.commit(self.token(), routes={'tursom': ['cafe']})
+        current = self.cli('context', '--since', cursor)
+        self.assertIn('【上下文】full', current)
+        self.assertNotIn('"instance_id":"anna"', current)
+
     def test_origins_and_world(self):
         encounter = self.cli('context')
-        self.assertIn('-2/150', encounter)
+        self.assertIn('"affection":-2', encounter)
+        self.assertNotIn('-2/150', encounter)
         self.assertIn('【门口与陌生人】', encounter)
         self.assertNotIn('broke butler', encounter)
         self.assertIn('characters.anna.intimacy', encounter)
@@ -442,13 +496,14 @@ class StoryTest(unittest.TestCase):
         self.assertIn('【送冬节】', self.cli('context', '谢肉节'))
         self.cli('new', '春节线', '--start', '春节')
         holiday = self.cli('context')
-        self.assertIn('150/150', holiday)
+        self.assertIn('"affection":150', holiday)
+        self.assertNotIn('150/150', holiday)
         self.assertIn('【中国年】', holiday)
         self.assertIn('体力怪物', holiday)
         self.assertIn('加倍工作', holiday)
         self.assertNotIn('【送冬节】', holiday)
         self.assertIn('* 春节线', self.cli('list'))
-        self.assertIn('-2/150', self.cli('show', '原档'))
+        self.assertIn('-2/150', self.cli('panel', '原档', '--as', 'anna'))
         self.assertEqual(holiday, self.cli('context'))
 
     def test_yaml_cards(self):
@@ -491,12 +546,25 @@ class StoryTest(unittest.TestCase):
         for invalid in [{'willingness': True}, {'tension': 101}, {'physical_comfort': -1}]:
             self.commit(token, fail=True, changes={'characters': {'anna': {'intimacy': invalid}}})
         self.commit(token, changes={'characters': {
-            'anna': {'intimacy': {'tension': 37, 'willingness': 'pause'}},
+            'anna': {'intimacy': {'tension': 37, 'willingness': 'pause', 'extensions': {
+                'organ_penis': {'type': 'Text', 'label': '性器', 'value': '常态，未受刺激', 'audience': 'self'},
+                'organ_note': {'type': 'Text', 'label': '暗记', 'value': '不展示'}}}},
             'tursom': {'intimacy': {'physical_comfort': 82, 'willingness': 'willing'}}}})
-        for cmd in ('show', 'panel'):
-            output = self.cli(cmd)
-            self.assertNotIn('willing', output)
-            self.assertNotIn('37', output.split('\n', 1)[-1])
+        panel = self.cli('panel', '--as', 'anna')
+        show = self.cli('show')
+        self.assertIn('37/100', panel)
+        self.assertIn('紧张度：', panel)
+        self.assertNotIn('身体舒适度', panel)
+        self.assertIn('意愿：暂停', panel)
+        self.assertIn('性器：常态，未受刺激', panel)
+        self.assertIn('身体舒适度：82/100', show)
+        self.assertNotIn('82/100', panel)
+        self.assertNotIn('紧张度', show)
+        self.assertNotIn('暂停', show)
+        self.assertNotIn('性器', show)
+        for output in (panel, show):
+            self.assertNotIn('暗记', output)
+            self.assertNotIn('不展示', output)
         self.commit(self.cli('show').split()[1])
         people = self.snapshot()['characters']
         self.assertEqual(people['anna']['intimacy']['willingness'], 'pause')
@@ -618,9 +686,9 @@ class StoryTest(unittest.TestCase):
             self.commit(self.cli('show').split()[1], minutes=minutes, fail=fail,
                         changes={'items': {'suitcase': {'extensions': edit}}})
         change({'wetness': {'type': 'Bounded', 'min': 0, 'max': 100, 'value': 50, 'unit': '%',
-                            'label': '湿度', 'visible': True, 'remaining_minutes': 10},
+                            'label': '湿度', 'audience': 'observable', 'remaining_minutes': 10},
                 'mark': {'type': 'Text', 'label': '暗记', 'value': '三角形'}}, 30)
-        self.assertIn('湿度：50%（剩余 10 分钟）', self.cli('panel'))
+        self.assertIn('50%（剩余 10 分钟）', self.cli('panel'))
         self.assertNotIn('暗记', self.cli('panel'))
         self.assertIn('暗记', self.cli('context'))
         change({'wetness': {'increase': 60}}, 3, fail=True)
@@ -629,7 +697,7 @@ class StoryTest(unittest.TestCase):
         self.commit(self.cli('show').split()[1], minutes=6)
         self.assertNotIn('wetness', self.snapshot()['items']['suitcase']['extensions'])
         self.cli('undo')
-        self.assertIn('湿度：40%（剩余 6 分钟）', self.cli('panel'))
+        self.assertIn('40%（剩余 6 分钟）', self.cli('panel'))
         self.cli('checkout', 'main')
         self.assertEqual(self.snapshot()['items']['suitcase']['extensions'], {})
 
@@ -637,16 +705,19 @@ class StoryTest(unittest.TestCase):
         first = self.cli('show').split()[1]
         self.commit(first, changes={'characters': {'anna': {'hands': {'left': 'tursom'}}}}, fail=True)
         self.assertEqual(len(self.cli('tree').splitlines()), 1)
-        path = self.root / 'engine/types.yaml'
-        config = yaml.safe_load(path.read_bytes())
-        config['panel'][-1]['label'] = '精力'
-        path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding='utf-8')
+        path = self.root / 'engine/type_system/native/biology.py'
+        with path.open('a', encoding='utf-8') as module:
+            module.write('\n# No change to the catalogue.\n')
+        self.assertEqual(self.token(), first)
+        with path.open('a', encoding='utf-8') as module:
+            module.write("\nTYPES['Stamina']['unit'] = '点'\n")
+        self.assertNotEqual(self.token(), first)
         self.commit(first, fail=True)
         token = self.cli('show').split()[1]
         self.commit(token, changes={'characters': {'anna': {'body': {'stamina': {'current': {'increase': 1}}}}}})
-        self.assertIn('精力 61/100', self.cli('show'))
-        self.assertIn('60/100', self.cli('panel', '--step', '0'))
-        self.assertEqual(self.snapshot()['schema_version'], 4)
+        self.assertIn('61/100点', self.cli('panel', '--as', 'anna', '--brief'))
+        self.assertIn('60/100点', self.cli('panel', '--as', 'anna', '--step', '0'))
+        self.assertEqual(self.snapshot()['schema_version'], 6)
 
 
 if __name__ == '__main__':

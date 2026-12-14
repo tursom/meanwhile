@@ -13,8 +13,9 @@ import {
 import { api } from '../api';
 import type { SaveDetail, SaveNodeDetail, SaveNodeSummary, SaveSummary, StoryItem } from '../types';
 import { Modal } from './FormPrimitives';
+import { TypeBrowser } from './TypeBrowser';
 
-type InspectTab = 'summary' | 'characters' | 'relations' | 'perceptions' | 'diff' | 'raw';
+type InspectTab = 'summary' | 'characters' | 'relations' | 'perceptions' | 'types' | 'diff' | 'raw';
 
 interface LayoutNode {
   node: SaveNodeSummary;
@@ -251,7 +252,7 @@ export function SavesPage({
   const snap = nodeDetail?.snapshot;
 
   return (
-    <div className="workspace">
+    <div className="workspace saves-workspace">
       <aside className="sidebar">
         <div className="sidebar-header">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -447,14 +448,14 @@ export function SavesPage({
               </div>
             </div>
 
-            {nodeDetail && snap && (
+            {(nodeDetail || inspectTab === 'types') && (
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <div>
-                    <strong>节点 #{nodeDetail.node}</strong>{' '}
-                    <span className="badge badge-info">步 {snap.step}</span>{' '}
-                    <span className="badge badge-muted">{nodeDetail.time_label}</span>{' '}
-                    {nodeDetail.version && <span className="badge badge-muted mono">ver: {nodeDetail.version}</span>}
+                    <strong>节点 #{selectedNodeId}</strong>{' '}
+                    {snap && <span className="badge badge-info">步 {snap.step}</span>}{' '}
+                    {nodeDetail && <span className="badge badge-muted">{nodeDetail.time_label}</span>}{' '}
+                    {nodeDetail?.version && <span className="badge badge-muted mono">ver: {nodeDetail.version}</span>}
                   </div>
                   <div className="sub-tabs" style={{ borderBottom: 'none', paddingBottom: 0 }}>
                     {[
@@ -462,6 +463,7 @@ export function SavesPage({
                       ['characters', '人物状态'],
                       ['relations', '关系与物品'],
                       ['perceptions', '各自感知'],
+                      ['types', '类型浏览'],
                       ['diff', '节点对比'],
                       ['raw', '快照 JSON'],
                     ].map(([k, lbl]) => (
@@ -477,20 +479,28 @@ export function SavesPage({
                   </div>
                 </div>
 
-                {inspectTab === 'summary' && (
+                {inspectTab === 'types' && (
+                  <TypeBrowser
+                    key={detail.name}
+                    reflection={nodeDetail?.types}
+                    nodes={detail.nodes}
+                    head={detail.head_node}
+                    pinned={pinned?.id}
+                    onSelectNode={(id) => id === undefined ? setPinned(null) : selectNode(id)}
+                  />
+                )}
+
+                {inspectTab === 'summary' && nodeDetail && snap && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                     <div className="grid-2">
                       <div className="card" style={{ background: 'var(--bg-elev)' }}>
                         <div className="card-title">数值面板 (panel)</div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          {nodeDetail.panel.map((p, i) => (
-                            <div key={i} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                              <span className="muted">{p.label}</span>
+                          {nodeDetail.panel.map((p) => (
+                            <div key={`${p.owner}/${p.key}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, overflowWrap: 'anywhere' }}>
+                              <span className="muted">{p.group}·{p.label}</span>
                               <strong>{p.value}</strong>
                             </div>
-                          ))}
-                          {nodeDetail.visible_extensions.map((ext, i) => (
-                            <div key={`ext-${i}`} className="badge badge-info">{ext}</div>
                           ))}
                         </div>
                       </div>
@@ -517,7 +527,7 @@ export function SavesPage({
                   </div>
                 )}
 
-                {inspectTab === 'characters' && (
+                {inspectTab === 'characters' && nodeDetail && snap && (
                   <div className="grid-2">
                     {Object.entries(snap.characters || {}).map(([cid, ch]: [string, any]) => (
                       <div key={cid} className="card" style={{ background: 'var(--bg-elev)', display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -555,7 +565,7 @@ export function SavesPage({
                   </div>
                 )}
 
-                {inspectTab === 'relations' && (
+                {inspectTab === 'relations' && snap && (
                   <div className="grid-2">
                     <div className="card" style={{ background: 'var(--bg-elev)' }}>
                       <div className="card-title">人物关系 (relationships)</div>
@@ -568,7 +578,7 @@ export function SavesPage({
                   </div>
                 )}
 
-                {inspectTab === 'perceptions' && (
+                {inspectTab === 'perceptions' && nodeDetail && (
                   <div className="grid-2">
                     {Object.entries(nodeDetail.perceptions || {}).map(([who, view]) => (
                       <div key={who} className="card" style={{ background: 'var(--bg-elev)' }}>

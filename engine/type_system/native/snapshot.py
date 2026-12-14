@@ -1,0 +1,41 @@
+from .std import struct
+
+
+TYPES = {
+    'World': struct({
+        'extensions': 'Extensions',
+        'day': 'Positive',
+        'clock': 'Optional<Clock>',
+        'weekday': 'Optional<Weekday>',
+        'elapsed_minutes': 'Count',
+        'weather': 'Optional<Text>',
+        'occasion': 'Optional<Text>',
+        'location': 'Text',
+    }, readonly=['day', 'clock', 'elapsed_minutes', 'location']),
+    'Memory': struct({'long_term': 'Text', 'recent': 'Text', 'next': 'Text', 'accounts': 'Text'}),
+    'Payment': struct({'from': 'Text', 'to': 'Text', 'amount': 'Positive', 'reason': 'Text'}),
+    'Snapshot': struct({
+        'schema_version': 'Version',
+        'story_id': 'Text',
+        'controlled_id': 'CharacterRef',
+        'definitions': 'Map<Text,JsonValue>',
+        'components': 'Map<Text,JsonValue>',
+        'graph': 'GraphData',
+        'rulesets': 'RulePacks',
+        'tracking': 'Tracking',
+        'world_id': 'Text',
+        'visitors': 'Map<Text,Visitor>',
+        'step': 'Count',
+        'origin': 'Text',
+        'world': 'World',
+        'scenes': 'Map<Text,Scene>',
+        'passages': 'Map<Text,Passage>',
+        'pending': 'List<Pending>',
+        'characters': 'Map<Text,Character>',
+        'items': 'Map<Text,Item>',
+        'relationships': 'Map<Text,Relationship>',
+        'memory': 'Memory',
+        'turn': 'RecordedTurn',
+    }, readonly=['schema_version', 'step', 'origin', 'turn', 'story_id', 'world_id', 'visitors',
+                 'pending', 'controlled_id', 'graph', 'tracking', 'rulesets', 'definitions', 'components']),
+}

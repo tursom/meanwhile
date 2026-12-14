@@ -16,7 +16,7 @@ import setting
 import state
 import timeline as tree
 import visits
-from worldgraph import WorldGraph
+from worldgraph import EDGES, NODES, WorldGraph
 
 
 def turn(minutes=5, **extra):
@@ -25,6 +25,33 @@ def turn(minutes=5, **extra):
 
 def stamina(data):
     return data['characters']['anna']['body']['stamina']['current']
+
+
+def magic():
+    def field(kind):
+        return {'type': kind, 'label': '能量', 'audience': 'public', 'importance': 'normal'}
+
+    return {
+        'node_types': {'Crystal': {'fields': {'energy': field('Percentage'), 'rate': field('Integer'),
+                                             'lit': field('Boolean'), 'name': field('Text')}},
+                       'Other': {'fields': {'energy': field('Integer')}}},
+        'nodes': {'gem': {'type': 'Crystal', 'properties': {'energy': 95, 'rate': 2, 'lit': True, 'name': '石'}},
+                  'other': {'type': 'Other', 'properties': {'energy': 1}}},
+        'edge_types': {'Charge': {'source': 'Character', 'target': 'Crystal',
+                                  'fields': {'power': field('Integer'), 'loss': field('Percentage')}}},
+        'edges': {'link': {'type': 'Charge', 'source': 'character:anna', 'target': 'node:gem',
+                           'properties': {'power': 2, 'loss': 4}}}}
+
+
+def graph_pack():
+    return {'ir': rule_ir.IR, 'id': 'magic', 'version': '1.0.0', 'requires': {}, 'rules': [
+        {'id': 'charge', 'on': 'time_elapsed', 'select': {'kind': 'node', 'type': 'Crystal'}, 'effects': [
+            {'op': 'adjust', 'field': 'energy', 'when': {'op': 'lt', 'args': [{'get': 'properties.energy'}, 100]},
+             'value': {'op': 'mul', 'args': [{'get': 'properties.rate'}, {'get': 'event.minutes'}]}}]},
+        {'id': 'decay', 'on': 'time_elapsed', 'select': {'kind': 'edge', 'type': 'Charge'}, 'effects': [
+            {'op': 'adjust', 'field': 'power', 'when': True,
+             'value': {'op': 'sub', 'args': [0, {'get': 'properties.loss'}]}},
+            {'op': 'adjust', 'field': 'loss', 'when': True, 'value': -10}]}]}
 
 
 class RuleTest(unittest.TestCase):
@@ -70,6 +97,182 @@ class RuleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             setting.load_rulesets(['../test'])
 
+    def test_graph_ir_boundaries(self):
+        self.assertEqual(rule_ir.NATIVE_TYPES, NODES | EDGES)
+        schema = Draft202012Validator(rule_ir.schema())
+        pack = graph_pack()
+        schema.validate(pack)
+        self.assertEqual(rule_ir.parse(json.dumps(pack).encode()), pack)
+        for bad in ['Node', {}, {'kind': 'node'}, {'kind': 'item', 'type': 'Crystal'},
+                    {'kind': 'edge', 'type': '*'}, {'kind': 'node', 'type': 'Crystal', 'id': 'gem'},
+                    *({'kind': 'node', 'type': name} for name in NODES | EDGES)]:
+            data = graph_pack()
+            data['rules'][0]['select'] = bad
+            with self.subTest(select=bad):
+                self.assertFalse(schema.is_valid(data))
+                with self.assertRaises(ValueError):
+                    rule_ir.validate_pack(data)
+        for bad in [{'field': 'body.satiety'}, {'field': 'properties.energy'}, {'field': '../cost'},
+                    {'op': 'set'}, {'value': {'get': 'person.body.satiety'}}, {'value': {'get': 'room.humidity'}},
+                    {'value': {'get': 'source'}}, {'value': {'get': 'properties.x.y'}}]:
+            data = graph_pack()
+            data['rules'][0]['effects'][0].update(bad)
+            with self.subTest(effect=bad):
+                self.assertFalse(schema.is_valid(data))
+                with self.assertRaises(ValueError):
+                    rule_ir.validate_pack(data)
+        self.pack['rules'][0]['effects'][0]['value'] = {'get': 'properties.energy'}
+        self.assertFalse(schema.is_valid(self.pack))
+        with self.assertRaises(ValueError):
+            rule_ir.validate_pack(self.pack)
+
+    def test_graph_effects_and_simultaneous_composition(self):
+        data = self.start()
+        data['rulesets'].append(graph_pack())
+        graph = WorldGraph(data).commit(turn(graph=magic()))
+        self.assertEqual([e['actor'] for e in graph.rule_effects], ['anna'])  # New types do not tick yet.
+        self.assertEqual(graph.commit(turn(0)).rule_effects, [])
+        result = graph.commit(turn())
+        self.assertEqual(result.rule_effects, [
+            {'actor': 'anna', 'field': 'body.stamina.current', 'before': 70, 'after': 80},
+            {'actor': 'node:gem', 'field': 'energy', 'before': 95, 'after': 100},
+            {'actor': 'edge:link', 'field': 'loss', 'before': 4, 'after': 0},
+            {'actor': 'edge:link', 'field': 'power', 'before': 2, 'after': -2}])
+        self.assertEqual(result.snapshot['graph']['edges']['link']['properties']['power'], -2)
+        self.assertEqual(result.snapshot['graph']['nodes']['other']['properties']['energy'], 1)
+        self.assertEqual(graph.snapshot['graph']['nodes']['gem']['properties']['energy'], 95)
+        self.assertEqual([e['actor'] for e in result.commit(turn()).rule_effects], ['anna'])
+        extra = graph_pack()
+        extra['id'] = 'drain'
+        extra['rules'].pop()
+        extra['rules'][0]['effects'][0]['value'] = -8
+        for packs in ([extra, graph_pack()], [graph_pack(), extra]):
+            snapshot = graph.snapshot
+            snapshot['rulesets'] = packs
+            effects = rules_runtime.settle(snapshot, 5, {})
+            self.assertEqual(effects[0]['after'], 97)  # 95 + 10 - 8, not 100 - 8.
+
+    def test_graph_write_conflict(self):
+        world = WorldGraph({**self.start(), 'rulesets': [graph_pack()], 'graph': magic()})
+        for edits in [{'property_edits': {'edge:link': {'loss': 42}}}, {'nodes': magic()['nodes']}]:
+            with self.assertRaisesRegex(ValueError, '重复修改'):
+                world.commit(turn(graph=edits))
+        data = magic()
+        data['projections'] = {'mana': {'edges': ['Charge']}}
+        data['rules'] = {'charge': {'kind': 'adjust', 'field': 'energy', 'per_minute': 2,
+                                    'source': 'character:anna', 'target': 'Crystal', 'reach': 1, 'projection': 'mana'}}
+        with self.assertRaisesRegex(ValueError, '重复修改'):
+            WorldGraph({**world.snapshot, 'graph': data}).commit(turn())
+
+    def test_graph_binding_and_atomic_limits(self):
+        data = self.start()
+        data.update(graph=magic(), rulesets=[self.pack, graph_pack()])
+        for field in ('name', 'lit', 'missing', 'cost', 'enabled', 'source'):
+            for read in (True, False):
+                bad = deepcopy(data)
+                rule = bad['rulesets'][1]['rules'][int(field in ('cost', 'enabled', 'source'))]
+                effect = rule['effects'][0]
+                effect['when'] = False
+                effect.update({'value': {'get': 'properties.' + field}} if read else {'field': field})
+                with self.subTest(field=field, read=read), self.assertRaisesRegex(ValueError, rf'\.{field}\b'):
+                    rules_runtime.settle(bad, 5, {})
+                self.assertEqual(stamina(bad), 60)
+        for old in (True, 1.0, None, rule_ir.LIMIT + 1, -rule_ir.LIMIT):
+            bad = deepcopy(data)
+            bad['graph']['edges']['link']['properties']['power'] = old
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                rules_runtime.settle(bad, 5, {})
+            self.assertEqual(bad['graph']['nodes']['gem']['properties']['energy'], 95)
+        before = deepcopy(data)
+        # 6 expression nodes for the node, 6 for the edge, across all selectors.
+        for limit, value in [('MAX_GRAPH_WORK', 11), ('MAX_GRAPH_CHANGES', 2)]:
+            with patch.object(rules_runtime, limit, value), self.assertRaisesRegex(ValueError, '超限'):
+                rules_runtime.settle(data, 5, {})
+            self.assertEqual(data, before)
+        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 12):
+            self.assertEqual(len(rules_runtime.settle(data, 5, {})), 4)
+
+    def test_graph_budget_counts_each_match_even_when_inactive(self):
+        graph = magic()
+        graph['nodes']['full'] = deepcopy(graph['nodes']['gem'])
+        graph['nodes']['full']['properties']['energy'] = 100
+        graph['edges']['link']['enabled'] = False
+        data = {'graph': graph, 'rulesets': [graph_pack()]}
+        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 17), self.assertRaisesRegex(ValueError, '计算量'):
+            rules_runtime.settle(data, 5, {})
+        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 18):
+            effects = rules_runtime.settle(data, 5, {})
+        self.assertEqual([e['actor'] for e in effects], ['node:gem', 'edge:link', 'edge:link'])
+        self.assertIs(graph['edges']['link']['enabled'], False)
+
+    def test_component_selection_and_optional_body(self):
+        pack = graph_pack()
+        pack['rules'].pop()
+        rule = pack['rules'][0]
+        rule['select'] = {'kind': 'component', 'type': 'local.Caster'}
+        rule['effects'][0].update(field='mana', when=True)
+        schema = Draft202012Validator(rule_ir.schema())
+        schema.validate(pack)
+        definitions = {
+            'types': {'local.Charge': {'base': 'core.Integer', 'max': 12},
+                      'local.Fixed': {'base': 'core.Integer', 'operations': []}},
+            'properties': {'local.power': {'type': 'local.Charge', 'label': '魔力'},
+                           'local.speed': {'type': 'local.Fixed', 'label': '速率'}},
+            'components': {'local.Caster': {'properties': {'mana': 'local.power', 'rate': 'local.speed'}}}}
+        data = self.start()
+        data['characters']['anna']['body'] = None
+        data['rulesets'].append(pack)
+        owner = 'character:anna'
+        components = {owner: {'local.Caster': {'mana': 7, 'rate': 2}}}
+        world = WorldGraph(data).commit(turn(definitions=definitions, components=components))
+        self.assertEqual(world.rule_effects, [])
+        result = world.commit(turn())
+        self.assertEqual(result.rule_effects, [{'actor': owner, 'field': 'local.Caster.mana', 'before': 7, 'after': 12}])
+        self.assertIsNone(result.snapshot['characters']['anna']['body'])
+        self.assertEqual(result.snapshot['components'][owner]['local.Caster']['mana'], 12)
+        self.assertIn(('components', owner), result.dirty)
+        with self.assertRaisesRegex(ValueError, '结算'):
+            world.commit(turn(components=components))
+        rule['effects'][0].update(field='rate', when=False)
+        with self.assertRaisesRegex(ValueError, '增减'):
+            rules_runtime.settle({**world.snapshot, 'rulesets': [pack]}, 1, {})
+        for bad in ('local.power', 'bad-key'):
+            rule['effects'][0]['field'] = bad
+            self.assertFalse(schema.is_valid(pack))
+            with self.assertRaises(ValueError):
+                rule_ir.validate_pack(pack)
+
+    def test_qualified_graph_and_component_share_budget(self):
+        graph = magic()
+        graph['node_types']['Crystal']['fields']['energy']['type'] = 'magic.Charge'
+        pack = graph_pack()
+        pack['rules'][1] = {**pack['rules'][0], 'id': 'other', 'select': {'kind': 'component', 'type': 'magic.Caster'}}
+        data = {'graph': graph, 'rulesets': [pack], 'definitions': {
+            'types': {'magic.Charge': {'type': 'Integer', 'max': 99, 'operations': ['increase', 'decrease']}},
+            'properties': {'magic.power': {'type': 'magic.Charge'}, 'magic.rate': {'type': 'core.Integer'}},
+            'components': {'magic.Caster': {'properties': {'energy': 'magic.power', 'rate': 'magic.rate'}}}},
+            'components': {'node:gem': {'magic.Caster': {'energy': 1, 'rate': 2}}}}
+        before = deepcopy(data)
+        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 11), self.assertRaisesRegex(ValueError, '计算量'):
+            rules_runtime.settle(data, 5, {})
+        self.assertEqual(data, before)
+        self.assertEqual(rules_runtime.settle(data, 5, {}), [
+            {'actor': 'node:gem', 'field': 'energy', 'before': 95, 'after': 99},
+            {'actor': 'node:gem', 'field': 'magic.Caster.energy', 'before': 1, 'after': 11}])
+
+    def test_graph_timeline(self):
+        db = self.database()
+        data = self.start()
+        data.update(graph=magic(), rulesets=[graph_pack()])
+        with db:
+            tree.start(db, data)
+            preview = tree.reader(db, 0).preview(turn())
+            head = tree.play(db, turn())
+        self.assertEqual(tree.load(db, 0)['graph']['nodes']['gem']['properties']['energy'], 95)
+        self.assertEqual(tree.load(db, head)['graph'], preview['graph'])
+        self.assertEqual(preview['graph']['nodes']['gem']['properties']['energy'], 100)
+        self.assertEqual(preview['graph']['edges']['link']['properties']['power'], -2)
+
     def test_composition(self):
         other = {**deepcopy(self.pack), 'id': 'cold', 'requires': {'demo.rest': '1.0.0'}}
         other['rules'][0]['effects'][0].update(when={'op': 'lt', 'args': [{'get': 'room.temperature'}, 0]}, value=-6)
@@ -101,7 +304,7 @@ class RuleTest(unittest.TestCase):
                                                 'before': 60, 'after': 70}])
         self.assertEqual(stamina(result.commit(turn()).snapshot), 70)
         self.assertEqual(stamina(graph.commit(turn(0)).snapshot), 60)
-        for bad in [{'rulesets': []}, {'changes': {'rulesets': []}},
+        for bad in [{'rulesets': []}, {'changes': {'rulesets': []}}, {'changes': {'characters': {'anna': {'body': None}}}},
                     {'changes': {'characters': {'anna': {'body': {'stamina': {'current': 80}}}}}}]:
             with self.assertRaises(ValueError):
                 graph.commit(turn(**bad))

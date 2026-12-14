@@ -29,7 +29,7 @@ class QueryParser(argparse.ArgumentParser):
 
 
 parser = story.command_parser(QueryParser)
-QUERIES = ('scene', 'map', 'cast', 'show', 'panel', 'player', 'graph', 'history', 'branches', 'tree', 'diff')
+QUERIES = ('scene', 'map', 'cast', 'show', 'panel', 'player', 'graph', 'types', 'history', 'branches', 'tree', 'diff')
 
 
 class GameRepository(Protocol):

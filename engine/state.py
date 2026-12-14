@@ -4,13 +4,15 @@ from copy import deepcopy
 from datetime import time
 import re
 
-from contracts import RULES, Decrease, Extension, ExtensionEdits, Increase, SetLife, SetValue
+from contracts import RULES, Decrease, Extension, ExtensionEdits, Increase, SetImportance, SetLife, SetValue
 import lifecycle
 import setting
 import scenes
 import creation
 import worldgraph
 import rules_runtime
+import type_modules
+from type_system.registry import TypeRegistry
 
 
 WEEK = '一二三四五六日'
@@ -56,22 +58,25 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
     state = {
         'schema_version': RULES.version, 'story_id': story_id, 'world_id': config.world,
         'controlled_id': controlled,
+        'definitions': setting.type_definitions(config), 'components': deepcopy(start.components),
         'graph': start.graph.model_dump(),
         'rulesets': setting.load_rulesets(config.rulesets),
         'step': 0, 'origin': origin, 'characters': people, 'items': deepcopy(start.items), 'visitors': {},
         'world': {'day': start.day, 'clock': start.clock, 'elapsed_minutes': 0,
                   'weather': start.weather, 'weekday': start.weekday, 'occasion': start.occasion},
-        'relationships': {f'{config.lead}->{config.initial_control}': {
-            'impressions': [], 'promises': [], **start.relationship}},
+        'relationships': {key: {'impressions': [], 'promises': [], **deepcopy(relation)}
+                          for key, relation in start.relationships.items()},
         'memory': {'long_term': start.long_term, 'recent': start.recent, 'next': start.next, 'accounts': start.accounts},
         'turn': {'input': '', 'narration': '', 'minutes': 0, 'payments': [], 'changes': {}},
     }
     creation.apply(state, edits)
+    type_modules.install_graph(state)
     scenes.seed(state)
     return normalize(state)
 
 
 def management_step(state, action, message):
+    type_modules.remove_orphans(state)
     state['step'] += 1
     state['turn'] = {'input': action, 'narration': message, 'minutes': 0, 'payments': [], 'changes': {}}
     return normalize(state)
@@ -98,9 +103,18 @@ def _validated(state, *, local=False):
     require(state.get('schema_version') == RULES.version, '不支持的快照版本')
     refs = {key: set(value) for key, value in state.items() if isinstance(value, dict)}
     result = RULES.snapshot.model_validate(state, context=refs).model_dump(mode='json')
-    for _, entries in [*extension_groups(result), *private_extension_groups(result)]:
+    type_modules.validate(result)
+    for owner, entries in lifecycle.extensions(result):
         conflicts = entries.keys() & RULES.reserved
         require(not conflicts, f'扩展不能使用核心字段名：{sorted(conflicts)}')
+        for entry in entries.values():
+            audience = entry['audience']
+            if audience in ('source', 'target', 'endpoints'):
+                require(owner.startswith('relationship:'), '端点可见性仅适用于关系属性')
+            if audience == 'self':
+                require(owner.startswith(('character:', 'intimacy:', 'item:')), 'self 需要人物或持有物')
+            if owner.startswith('intimacy:'):
+                require(audience in ('hidden', 'self'), '私密扩展不能公开')
     people = result['characters']
     config = setting.story(result['story_id'])
     require(result['world_id'] == config.world and result['origin'] in config.starts, '世界或起点不匹配')
@@ -108,7 +122,6 @@ def _validated(state, *, local=False):
     expected = config.cast.keys() | visitors.keys()
     require(not config.cast.keys() & visitors.keys() and
             (people.keys() <= expected if local else people.keys() == expected), '存档与出场人物不匹配')
-    require(f'{config.lead}->{config.initial_control}' in result['relationships'], '缺少主要人物关系')
     for instance, visit in visitors.items():
         source = setting.story(visit['source_story'])
         require(source.world == visit['source_world'] and visit['source_instance'] in source.cast
@@ -131,22 +144,8 @@ def _validated(state, *, local=False):
     return result
 
 
-def extension_groups(state):
-    yield '世界', state['world']['extensions']
-    for group in ('characters', 'relationships', 'items', 'scenes'):
-        for key, entity in state[group].items():
-            yield entity.get('name', key), entity['extensions']
-
-
-def private_extension_groups(state):
-    """私密分区只参与校验与结算，不进状态栏和 panel。"""
-    for person in state['characters'].values():
-        if person.get('intimacy'):
-            yield '私密', person['intimacy']['extensions']
-
-
 def expire_extensions(state, minutes):
-    for _, entries in [*extension_groups(state), *private_extension_groups(state)]:
+    for _, entries in lifecycle.extensions(state):
         for key, entry in list(entries.items()):
             remaining = entry['remaining_minutes']
             if remaining is not None:
@@ -167,6 +166,8 @@ def edit_extensions(entries, edits):
             require(key in entries, f'{key} 不存在或已到期，需先声明')
             if isinstance(edit, SetValue):
                 entries[key]['value'] = edit.value
+            elif isinstance(edit, SetImportance):
+                entries[key]['importance'] = edit.importance
             elif isinstance(edit, SetLife):
                 entries[key]['lifecycle'] = edit.lifecycle.model_dump() if edit.lifecycle else None
                 entries[key]['remaining_minutes'] = None
@@ -229,7 +230,14 @@ def _advance(graph, turn, *, local=False, count_turn=True):
     changes = request.changes
     world = state['world']
     effects = rules_runtime.settle(state, request.minutes, changes.get('characters', {}))
-    worldgraph.settle(graph, state, request.minutes)
+    computed = worldgraph.settle(graph, state, request.minutes)
+    for effect in effects:
+        owner, field = effect['actor'], effect['field']
+        if owner.startswith(('node:', 'edge:')):
+            kind, key = owner.split(':')
+            require((owner, field) not in computed and key not in getattr(request.graph, kind + 's')
+                    and field not in request.graph.property_edits.get(owner, {}),
+                    f'{owner}.{field} 已由规则包结算，不能重复修改')
     tick(world, request.minutes, request.start_clock)
     scenes.settle(state)
     expire_extensions(state, request.minutes)
@@ -244,7 +252,12 @@ def _advance(graph, turn, *, local=False, count_turn=True):
             private['willingness'] = None
     patch(state, changes)
     scenes.finish(previous, state, changes)
-    request.graph._apply(state['graph'])
+    if request.definitions:
+        TypeRegistry(state['definitions']).declare(request.definitions)
+        type_modules.install_graph(state)
+    request.graph._apply(state['graph'], state['definitions'])
+    type_modules.remove_orphans(state)
+    type_modules.apply_components(state, request.components, effects)
     for payment in state['turn']['payments']:
         payer, receiver, amount = payment['from'], payment['to'], payment['amount']
         parties = [*people, 'external']
@@ -261,4 +274,6 @@ def _advance(graph, turn, *, local=False, count_turn=True):
         # Don't allow a sweep to hide invalid edits, even on expiring objects.
         worldgraph.WorldGraph._from_validated(state)
     report = lifecycle.collect(state)
+    if report['removed']:
+        type_modules.remove_orphans(state)
     return (_validated(state, local=local) if report['removed'] else state), report, effects

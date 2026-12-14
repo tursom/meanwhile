@@ -1,0 +1,43 @@
+from .std import enum, struct
+
+
+TYPES = {
+    'CharacterRef': {'type': 'Reference', 'target': 'characters'},
+    'Posture': enum('standing', 'sitting', 'lying', 'crouching', 'bending', 'kneeling', 'other'),
+    'Hands': struct({'left': 'Optional<ItemRef>', 'right': 'Optional<ItemRef>'}),
+    'Character': struct({
+        'profile': 'CharacterProfile',
+        'spatial': 'Spatial',
+        'intimacy': 'Optional<Intimacy>',
+        'extensions': 'Extensions',
+        'cash': 'Money',
+        'pose': 'Text',
+        'posture': 'Optional<Posture>',
+        'expression': 'Optional<Text>',
+        'gaze': 'Optional<CharacterRef>',
+        'gaze_scene': 'Optional<Text>',
+        'outfit': 'Map<Text,Text>',
+        'hands': 'Hands',
+        'inventory': 'List<ItemRef>',
+        'body': 'Optional<Body>',
+        'mind': 'Optional<Mind>',
+        'knowledge': 'List<Text>',
+        'intentions': 'List<Text>',
+        'skills': 'List<Text>',
+    }, readonly=['profile']),
+    'VisitMode': enum('guest', 'travel'),
+    'Visitor': struct({
+        'card': 'Text',
+        'mode': 'VisitMode',
+        'source_slot': 'Text',
+        'source_node': 'Count',
+        'source_story': 'Text',
+        'source_world': 'Text',
+        'source_instance': 'Text',
+        'source_origin': 'Text',
+        'memories': 'List<Text>',
+        'brought_items': 'List<ItemRef>',
+        'keep_memories': 'Boolean',
+        'keep_relationship': 'Boolean',
+    }),
+}

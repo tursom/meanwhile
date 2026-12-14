@@ -11,25 +11,54 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import lifecycle
 from lifecycle import EdgeLife, EntityLife, Key
+from property_types import Importance, Audience, Label, Unit
+from type_system.registry import Qualified
+from type_system.values import resolve_value, validate_value, capabilities, adjust_value
 
 
 class Strict(BaseModel):
     model_config = ConfigDict(strict=True, extra='forbid', hide_input_in_errors=True)
 
 
-Kind = Annotated[str, Field(pattern=r'^[A-Z][A-Za-z0-9]{0,47}$')]
+LocalKind = Annotated[str, Field(pattern=r'^[A-Z][A-Za-z0-9]{0,47}$')]
+Kind = Annotated[str, Field(pattern=r'^([A-Z][A-Za-z0-9]{0,47}|[a-z][a-z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*)$',
+                            max_length=81)]
 Text = Annotated[str, Field(pattern=r'\S', max_length=256)]
 Transmission = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Threshold = Annotated[float, Field(gt=0, le=1, allow_inf_nan=False)]
-Fields = Annotated[dict[Key, Literal['Text', 'Integer', 'Percentage', 'Boolean']], Field(max_length=24)]
-Values = Annotated[dict[Key, Text | int | bool], Field(max_length=24)]
+Datatype = Literal['Text', 'Integer', 'Percentage', 'Boolean'] | Qualified
+Value = Text | int | bool
+Values = Annotated[dict[Key, Value], Field(max_length=24)]
+PropertyRef = Annotated[str, Field(pattern=r'^(node|edge):[a-z][a-z0-9_-]{0,47}$')]
+Delta = Annotated[dict[Literal['increase', 'decrease'], lifecycle.Positive], Field(min_length=1, max_length=1)]
+PropertyEdits = Annotated[dict[Key, Value | Delta], Field(
+    min_length=1, max_length=24, json_schema_extra={'additionalProperties': False})]
+
+
+class EdgeField(Strict):
+    type: Datatype
+    label: Label
+    audience: Audience = Field(json_schema_extra={'not': {'const': 'self'}})
+    importance: Importance
+    unit: Unit | None = None
+
+    @model_validator(mode='after')
+    def check_audience(self):
+        if self.audience == 'self':
+            raise ValueError('图属性不支持 self')
+        return self
+
+
+class NodeField(EdgeField):
+    audience: Literal['hidden', 'public', 'observable']
 
 
 class NodeType(Strict):
-    fields: Fields = {}
+    fields: dict[Key, NodeField] = Field(default_factory=dict, max_length=24)
 
 
-class EdgeType(NodeType):
+class EdgeType(Strict):
+    fields: dict[Key, EdgeField] = Field(default_factory=dict, max_length=24)
     source: Kind
     target: Kind
     unique: bool = True
@@ -115,15 +144,50 @@ class GraphData(Strict):
 class GraphEdits(Strict):
     # Replace one declaration at a time. The merged graph must be valid as a whole.
     events: dict[Key, Event | None] = {}
-    node_types: dict[Kind, NodeType | None] = {}
-    edge_types: dict[Kind, EdgeType | None] = {}
+    # Qualified declarations belong to the registry; turns may only reference them.
+    node_types: dict[LocalKind, NodeType | None] = {}
+    edge_types: dict[LocalKind, EdgeType | None] = {}
     nodes: dict[Key, Node | None] = {}
     edges: dict[Key, Edge | None] = {}
     projections: dict[Key, Projection | None] = {}
     rules: dict[Key, Effect | None] = {}
+    property_edits: dict[PropertyRef, PropertyEdits] = Field(
+        default_factory=dict, max_length=NODE_LIMIT + EDGE_LIMIT, json_schema_extra={'additionalProperties': False})
 
-    def _apply(self, data):
-        for group in self.model_fields_set:
+    @model_validator(mode='after')
+    def check_conflicts(self):
+        for ref in self.property_edits:
+            prefix, key = ref.split(':')
+            check(key not in getattr(self, prefix + 's'), f'{ref} 不能同时整体声明和修改属性')
+        return self
+
+    def _apply(self, data, definitions):
+        # Resolve against existing facts after settlement, before replacing any declarations.
+        for ref, edits in self.property_edits.items():
+            obj, types = _fact(data, ref)
+            props = obj['properties']
+            for field, value in edits.items():
+                check(field in props, f'{ref} 没有属性 {field}')
+                spec = resolve_value(definitions, types[obj['type']]['fields'][field]['type'])
+                if isinstance(value, dict):
+                    delta = value.get('increase', 0) - value.get('decrease', 0)
+                    value = adjust_value(spec, props[field], delta, clamp=False)
+                else:
+                    check('set' in capabilities(spec), f'{ref}.{field} 不允许直接赋值')
+                    validate_value(spec, value)
+                props[field] = value
+        # Replacing a fact to change its links or lifecycle must not bypass write permissions.
+        for group in ('node', 'edge'):
+            for key, replacement in getattr(self, group + 's').items():
+                old = data[group + 's'].get(key)
+                if old is None or replacement is None or old['type'] != replacement.type:
+                    continue
+                fields = data[group + '_types'][old['type']]['fields']
+                for field, value in replacement.properties.items():
+                    if field in fields and value != old['properties'][field]:
+                        spec = resolve_value(definitions, fields[field]['type'])
+                        check('set' in capabilities(spec), f'{group}:{key}.{field} 不允许直接赋值')
+        for group in self.model_fields_set - {'property_edits'}:
             entries = data[group]
             for key, value in getattr(self, group).items():
                 if value is None:
@@ -143,21 +207,41 @@ def check(condition, message):
         raise ValueError(message)
 
 
+def _fact(data, ref):
+    prefix, key = ref.split(':')
+    obj = data[prefix + 's'].get(key)
+    check(obj is not None, f'图中不存在 {ref}')
+    return obj, data[prefix + '_types']
+
+
+def _field_specs(definitions, types):
+    resolved = {}
+    for kind, declaration in types.items():
+        fields = resolved[kind] = {}
+        for field, meta in declaration['fields'].items():
+            spec = resolve_value(definitions, meta['type'])
+            check(spec['type'] in ('Integer', 'Bounded', 'Percentage', 'Boolean', 'Text', 'Decimal', 'Enum'),
+                  f'{kind}.{field} 图属性只支持标量类型')
+            check(spec['type'] != 'Enum' or spec.get('values'), f'{kind}.{field} 枚举必须声明选项')
+            fields[field] = spec
+    return resolved
+
+
 def validate_fields(key, obj, types):
     kind, props = obj['type'], obj['properties']
     check(kind in types, f'{key} 未声明类型 {kind}')
-    fields = types[kind]['fields']
+    fields = types[kind]
     check(fields.keys() == props.keys(), f'{key} 的属性与 {kind} 定义不符')
-    for field, datatype in fields.items():
-        value = props[field]
-        expected = {'Text': str, 'Integer': int, 'Percentage': int, 'Boolean': bool}[datatype]
-        check(type(value) is expected and (datatype != 'Percentage' or 0 <= value <= 100),
-              f'{key}.{field} 不是有效的 {datatype}')
+    for field, spec in fields.items():
+        try:
+            validate_value(spec, props[field])
+        except ValueError as exc:
+            raise ValueError(f'{key}.{field}: {exc}') from exc
 
 
 def _changed(before, after):
-    for group in ('characters', 'scenes', 'passages', 'relationships', 'items', 'visitors'):
-        left, right = before[group], after[group]
+    for group in ('characters', 'scenes', 'passages', 'relationships', 'items', 'visitors', 'components'):
+        left, right = before.get(group, {}), after.get(group, {})
         for key in left.keys() | right.keys():
             if left.get(key) != right.get(key):
                 yield (group, key)
@@ -260,12 +344,15 @@ class WorldGraph:
         kinds = NODES | nodes.keys()
         for key, spec in edges.items():
             check({spec['source'], spec['target']} <= kinds, f'{key} 的端点类型未声明')
+        definitions = self._facts.get('definitions', {})
+        node_fields = _field_specs(definitions, nodes)
+        edge_fields = _field_specs(definitions, edges)
         for key, node in data['nodes'].items():
-            validate_fields(key, node, nodes)
+            validate_fields(key, node, node_fields)
             g.add_node('node:' + key, type=node['type'])
         seen = set()
         for key, edge in data['edges'].items():
-            validate_fields(key, edge, edges)
+            validate_fields(key, edge, edge_fields)
             a, b, kind = edge['source'], edge['target'], edge['type']
             spec = edges[kind]
             check(a in g and b in g, f'{key} 有悬空端点')
@@ -280,12 +367,16 @@ class WorldGraph:
             check(key not in SPATIAL | {'all'} and selected <= EDGES | edges.keys()
                   and len(selected) == len(spec['edges']), f'投影 {key} 名称保留或关系无效')
         for key, rule in data['rules'].items():
-            check(rule['source'] in g and rule['target'] in kinds, f'{key} 的来源或目标类型无效')
+            target = rule['target']
+            check(rule['source'] in g, f'{key} 的来源无效')
             check(rule['projection'] in SPATIAL | data['projections'].keys(), f'{key} 未指定有效投影')
             if rule['kind'] == 'adjust':
-                spec = nodes.get(rule['target'])
-                check(spec and spec['fields'].get(rule['field']) == 'Percentage' and rule['per_minute'],
-                      f'{key} 只能以非零速率修改自定义节点的 Percentage 字段')
+                fields = node_fields.get(target, edge_fields.get(target, {}))
+                spec = fields.get(rule['field'])
+                check(spec and 'additive' in capabilities(spec) and rule['per_minute'],
+                      f'{key} 只能以非零速率修改自定义节点或边的可增减数值字段')
+            else:
+                check(target in kinds, f'{key} 的目标节点类型无效')
 
     def _projection(self, name):
         if name in SPATIAL:
@@ -323,19 +414,20 @@ class WorldGraph:
                     continue
                 yield dest, edge
 
-    def _search(self, name, source, reach, paths=False):
+    def _search(self, name, source, reach, paths=False, target_type=None):
         """Cost-ordered labels: keep a longer route only if it improves intensity."""
         spec = self._projection(name)
         check(source in self._index, f'未知实体：{source}')
         serial = count()
         queue = [(0, -1.0, next(serial), source, None)]
         best = {}
+        hits = {}
         while queue:
             cost, negative, _, node, parent = heappop(queue)
             intensity = -negative
             if intensity <= best.get(node, 0):
                 continue
-            if node not in best:
+            if node not in best and (target_type is None or (cost and self._index.nodes[node]['type'] == target_type)):
                 yield node, cost, intensity, parent
             best[node] = intensity
             if cost >= reach:
@@ -343,9 +435,19 @@ class WorldGraph:
             for dest, edge in self._links(node, spec):
                 distance = cost + edge.get('cost', 1)
                 power = intensity * edge.get('transmittance', 1.0)
-                if distance > reach or power < spec['min_intensity'] or power <= best.get(dest, 0):
+                if distance > reach or power < spec['min_intensity']:
+                    continue
+                # A parallel or returning edge can qualify even if its destination is already settled.
+                if edge['type'] == target_type:
+                    key = edge['id']
+                    candidate = (distance, -power)
+                    if key not in hits or candidate < hits[key]:
+                        hits[key] = candidate
+                if power <= best.get(dest, 0):
                     continue
                 heappush(queue, (distance, -power, next(serial), dest, (node, parent) if paths else None))
+        for key, (cost, negative) in sorted(hits.items(), key=lambda item: item[1]):
+            yield 'edge:' + key, cost, -negative, None
 
     def distances(self, name, source, reach):
         return {node: cost for node, cost, _, _ in self._search(name, source, reach)}
@@ -421,24 +523,27 @@ class WorldGraph:
         for key, rule in sorted(self._data['rules'].items()):
             if kind and rule['kind'] != kind:
                 continue
-            for target, cost, power, _ in self._search(rule['projection'], rule['source'], rule['reach']):
-                if cost and self._index.nodes[target]['type'] == rule['target']:
-                    details = {k: v for k, v in rule.items() if k in ('kind', 'message', 'field', 'per_minute')}
-                    yield {'rule': key, 'target': target, 'cost': cost,
-                           'strength': rule['reach'] - cost + 1, 'intensity': power, **details}
+            details = {k: v for k, v in rule.items() if k in ('kind', 'message', 'field', 'per_minute')}
+            for target, cost, power, _ in self._search(rule['projection'], rule['source'], rule['reach'],
+                                                       target_type=rule['target']):
+                yield {'rule': key, 'target': target, 'cost': cost,
+                       'strength': rule['reach'] - cost + 1, 'intensity': power, **details}
 
 
 def settle(graph, state, minutes):
     """Integrate the pre-turn graph simultaneously. Newly created links have no retroactive effect."""
     if not minutes or not any(rule['kind'] == 'adjust' for rule in state['graph']['rules'].values()):
-        return
+        return set()
     deltas = defaultdict(int)
     for active, duration in intervals(graph, minutes):
         for effect in active.effects('adjust'):
             deltas[effect['target'], effect['field']] += duration * effect['per_minute']
     for (ref, field), delta in deltas.items():
-        props = state['graph']['nodes'][ref.removeprefix('node:')]['properties']
-        props[field] = min(100, max(0, props[field] + delta))
+        obj, types = _fact(state['graph'], ref)
+        spec = resolve_value(state.get('definitions', {}), types[obj['type']]['fields'][field]['type'])
+        props = obj['properties']
+        props[field] = adjust_value(spec, props[field], delta, clamp=True)
+    return set(deltas)
 
 
 def intervals(graph, minutes):

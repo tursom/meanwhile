@@ -1,7 +1,6 @@
 name: 圣彼得堡旧城区同居日常
 world: saint-petersburg
 initial_control: tursom
-lead: anna
 cast:
   anna: anna
   tursom: tursom
@@ -38,7 +37,8 @@ starts:
       tursom:
         pose: 拖着行李箱滑倒在地，穿得多，没摔疼，懒得立即起来
         inventory: [suitcase]
-    relationship: {identity: 陌生人, affection: -2}
+    relationships:
+      anna->tursom: {identity: 陌生人, affection: -2}
     recent: 两人尚未交谈，未交换姓名，不知道对方的语言能力。tursom 发现了一间租金极低的公寓，还没有认出房东。没有入住、同居或恋爱经历。
     next: |-
       玩家原文：“（我拖着行李箱走在圣彼得堡旧城区的街道上，脚一滑，摔倒了，幸好穿的多，摔得不疼）老实说，不知道出于什么心态，我甚至懒得立即爬起来。这时，一抹影子盖在我的脸上。一个女孩俯身看向我，开口道...”
@@ -67,7 +67,8 @@ starts:
         pose: 躺在被窝里搂着刚睡醒的安娜
         spatial: {anchor: bed, covered_by: quilt}
         skills: [中餐, 炖肉]
-    relationship: {identity: 同居恋人, affection: 150}
+    relationships:
+      anna->tursom: {identity: 同居恋人, affection: 150}
     long_term: |-
       仅本线及其分支继承 [Gemini 旧记录](../82_97.md)。tursom 是安娜的房客兼同居恋人，温和耐心，擅长中餐和炖肉，负责三餐。她叫他「穷光蛋管家」（broke butler），却心疼他花钱，常主动支付买菜和零食钱。她已习惯白天牵手出门，借他挡住陌生人的视线，遇到本地人又会主动帮他翻译。她听得懂「笨蛋、饿了、抱抱、冷死了」等零星中文。家里衣柜和洗漱台也有他的东西。
 

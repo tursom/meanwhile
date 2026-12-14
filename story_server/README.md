@@ -46,8 +46,20 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 导演推演由用户的 Agent 执行。`POST /query` 传 `{"command":"graph","args":["preview","--director"],"draft":{"input":"等一会儿","minutes":10}}`，解析 `text` 中的版本及任务。答复随 `POST /turns` 的 `turn.simulation.director_replies` 提交；工作流程与约束见[导演交互协议](../engine/SIMULATION.md#用户-agent-推演)。不需要服务器模型凭据或长连接。
 
+## v6 类型反射
+
+用游戏令牌向 `POST /api/v1/saves/{档名}/branches/{分支名}/query` 发送只读查询，例如：
+
+```json
+{"command":"types","args":["--step","0","describe","std.Percentage"]}
+```
+
+与 `graph` 一样，档名、分支只从路径读取。`args` 可先传 `--step`、`--node`、`--tag` 之一及其值，再传 `list` 或 `describe|dependencies|usages` 和限定 ID。不接受 `--slot`、`draft`；未知 ID 返回 400。响应的 `text` 是 [JSON 查询结果](../client/README.md#v6-类型反射)，`kind` 为 `type`、`property`、`component`、`node`、`edge` 或 `struct`。`digest` 来自所选节点的类型注册表，不替代 `version`。
+
+`GET /context` 的完整、复用和增量模式均省略 `definitions` 和图类型声明，保留按主体引用组织的局部组件值。反射查询不改变分支头、版本或游标。
+
 ## 运行边界
 
 当前为单机单进程。`Gameplay` 依赖 `GameRepository`，本地实现 `SQLiteRepository` 复用 `story.execute`、时间线和原有目录锁，显式分支不切换 `CURRENT` 或活动分支。新库有内部 UUID，旧 v2 库沿用起点摘要作为兼容标识；分支修订号和回合回执在写入时按需创建，复制存档不复制回执。读旧档无需迁移。对外仍按档名寻址，不能把档名用作跨租户唯一 ID。
 
-服务复用类型模型、故事、世界书和模板缓存。请求时按资源类别检查变更；`types.yaml` 变化需重启。现阶段不持有跨请求的活动快照或长连接，SQLite 事务是权威状态。管理端仍用 `admin/engine_bridge.py` 的文件及 SQLite 实现。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。
+服务复用类型模型、故事、世界书和模板缓存。请求时按资源类别检查变更；原生类型模块变化需重启。现阶段不持有跨请求的活动快照或长连接，SQLite 事务是权威状态。管理端仍用 `admin/engine_bridge.py` 的文件及 SQLite 实现。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。

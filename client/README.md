@@ -65,9 +65,31 @@ HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。�
 
 `commit 版本号 [文件或 -] [--regenerate 新分支名]` 默认打印服务端 `text`。全局 `--render` 只在成功且识别出状态栏时输出本次提交的 `narration` 和状态栏，去掉版本行，保留导演结算提示。遇到 `interrupted` 时保留警告与状态栏，不展示可能超出实际终点的正文。无法识别的回执按原文输出。提交失败不输出草稿。
 
-查询支持 `scene map cast show panel player graph history branches tree diff`。`./story show --json` 是向引擎查询完整快照；`./story --json show` 是查看普通 `show` 的 HTTP 响应对象。
+查询支持 `scene map cast show panel player graph types history branches tree diff`。`./story show --json` 是向引擎查询完整快照；`./story --json show` 是查看普通 `show` 的 HTTP 响应对象。
 
 `graph preview [--file 本地路径] [--brief] [--director] [--regenerate]` 与 `commit` 共用回合读取逻辑。省略文件或写 `-` 均读标准输入。`--file` 和路径不发往服务端，文件内容作为 `draft`；其余参数按原顺序转发，`--brief` 可与 `--director`、`--regenerate` 组合。输入必须是单个 UTF-8 JSON 对象（最多 16 MiB），只传[回合本身](../engine/README.md#每回合)，客户端组装请求外层。成功响应最多 64 MiB。
+
+## v6 类型反射
+
+```sh
+./story types list
+./story types --slot 主线 --step 0 describe std.Percentage
+./story --save 主线 --branch 出门 types --node 7 dependencies std.Percentage
+./story types --tag 起点 usages std.Percentage
+```
+
+`types [--slot 档名] [--step 步数|--node 编号|--tag 标签] 子命令 [限定ID]` 只读指定节点，不切档、不推进。客户端的 `--slot` 紧跟 `types`，等同于全局 `--save`，不能与显式 `--save` 冲突。定位参数放在子命令前，三选一，省略时读取所选分支头。离线用 `python3 engine/story.py types ...`（从仓库根目录运行），按档内活动分支定位。
+
+默认直接打印 JSON；全局 `--json` 返回 HTTP 响应，需再解析 `text`。所有结果含类型注册表摘要 `digest`，它不是提交版本 `version` 或增量游标 `cursor`。
+
+| 子命令 | 结果 |
+| --- | --- |
+| `list` | `entries` 按限定 ID 排序，每项只含 `kind` 和 `capabilities` |
+| `describe ID` | `id`、`kind`、`definition`、`dependencies`、`usages`、`capabilities` |
+| `dependencies ID` | `id` 和该条目直接依赖的 ID 列表 `dependencies` |
+| `usages ID` | `id` 和直接引用该条目的 ID 列表 `usages` |
+
+`context` 不展开类型定义。叙述者资料中的 `components` 按主体引用（如 `character:anna`、`edge:link`）记录组件值，增量仍按 `changed`、`removed` 合并。需要解释某个字段时，先查 `types list`，再按 ID 查单条定义。
 
 ## 用户 Agent 的导演任务
 

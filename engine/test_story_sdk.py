@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import rule_ir
-from story_sdk import RuleSet, Character, Scene, Event
+from story_sdk import RuleSet, Character, Scene, Event, Node, Edge, Component
 
 
 def op(name, *args):
@@ -35,6 +35,80 @@ class StorySDKTest(unittest.TestCase):
                 }],
             }],
         })
+
+    def test_graph_properties(self):
+        @self.rules.on(Event.TimeElapsed)
+        def charge(ctx):
+            gem = ctx.select(Node('Crystal'))
+            energy = gem.prop('energy')
+            with ctx.when(energy < 100):
+                energy.increase(gem.prop('rate-1') * ctx.minutes)
+
+        @self.rules.on(Event.TimeElapsed)
+        def decay(ctx):
+            link = ctx.select(Edge('Charge'))
+            link.prop('power').decrease(ctx.min(link.prop('power'), ctx.minutes))
+
+        node, edge = self.rules.compile()['rules']
+        minutes = {'get': 'event.minutes'}
+        self.assertEqual(node['select'], {'kind': 'node', 'type': 'Crystal'})
+        self.assertEqual(node['effects'], [{'op': 'adjust', 'field': 'energy',
+            'when': op('lt', {'get': 'properties.energy'}, 100),
+            'value': op('mul', {'get': 'properties.rate-1'}, minutes)}])
+        self.assertEqual(edge['select'], {'kind': 'edge', 'type': 'Charge'})
+        self.assertEqual(edge['effects'], [{'op': 'adjust', 'field': 'power', 'when': True,
+            'value': op('sub', 0, op('min', {'get': 'properties.power'}, minutes))}])
+
+    def test_component_aliases(self):
+        @self.rules.on(Event.TimeElapsed)
+        def recharge(ctx):
+            for bad in ('Caster', 'magic.*', 'magic..Caster', 'character:anna'):
+                with self.assertRaises(ValueError):
+                    ctx.select(Component(bad))
+            caster = ctx.select(Component('magic.Caster'))
+            with self.assertRaises(ValueError):
+                caster.prop('magic.mana')
+            with self.assertRaises(ValueError):
+                ctx.select(Node('Caster'))
+            caster.prop('mana').increase(caster.prop('rate') * ctx.minutes)
+
+        rule, = self.rules.compile()['rules']
+        self.assertEqual(rule['select'], {'kind': 'component', 'type': 'magic.Caster'})
+        self.assertEqual(rule['effects'], [{'op': 'adjust', 'field': 'mana', 'when': True,
+            'value': op('mul', {'get': 'properties.rate'}, {'get': 'event.minutes'})}])
+
+    def test_graph_scope_and_key_validation(self):
+        saved = {}
+
+        @self.rules.on(Event.TimeElapsed)
+        def first(ctx):
+            for bad in (Node('*'), Edge(''), Node('Crystal.X'), Edge('LocatedIn'), Node('Character'),
+                        Node('A' * 49), Node(None), Edge('node:link'), Node, Edge):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    ctx.select(bad)
+            gem = ctx.select(Node('Crystal'))
+            for bad in (Character, Edge('Crystal'), Node('Other')):
+                with self.assertRaises(ValueError):
+                    ctx.select(bad)
+            for bad in ('body.satiety', 'properties.energy', '*', 'e' * 49, 0, '__class__', 'a\n'):
+                with self.assertRaises(ValueError):
+                    gem.prop(bad)
+            with self.assertRaises(AttributeError):
+                gem.follow('LocatedIn', Scene)
+            saved['gem'] = gem
+            saved['value'] = gem.prop('energy')
+            saved['value'].adjust(1)
+
+        @self.rules.on(Event.TimeElapsed)
+        def second(ctx):
+            field = ctx.select(Edge('Charge')).prop('power')
+            with self.assertRaises(ValueError):
+                field.adjust(saved['value'])
+            with self.assertRaises(ValueError):
+                saved['gem'].prop('energy')
+            field.adjust(2)
+
+        self.assertEqual(len(self.rules.compile()['rules']), 2)
 
     def test_nested_conditions_and_room(self):
         @self.rules.on(Event.TimeElapsed, id='weather.cold')

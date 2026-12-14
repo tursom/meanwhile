@@ -292,6 +292,7 @@ export function JsonObjectEditor({
       </label>
       <textarea
         className="textarea mono"
+        aria-invalid={!!err}
         style={{ minHeight, fontSize: 12 }}
         value={text}
         onChange={(e) => {

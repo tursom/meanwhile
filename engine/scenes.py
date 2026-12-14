@@ -276,5 +276,6 @@ def view(state, who, world=None):
                   for dest, key in links[here].items()},
         'heard': signals(state, here, world, 'noise'), 'smelled': signals(state, here, world, 'smell'),
         'signals': world.perceive(who, here),
-        'extensions': {key: e['value'] for key, e in room['extensions'].items() if e['visible']},
+        'extensions': {key: e['value'] for key, e in room['extensions'].items()
+                       if e['audience'] in ('public', 'observable')},
     }

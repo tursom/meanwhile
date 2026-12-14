@@ -1,35 +1,47 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import yaml from 'js-yaml';
 import { AlertCircle, CheckCircle2, Eye, FileCode2, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
-import type { StoryItem, ValidationStatus, WorldItem } from '../types';
+import type { StoryData, StoryItem, ValidationStatus, WorldItem } from '../types';
 import { JsonObjectEditor, KeyValueEditor, Modal, TagChipInput, ValidationBanner } from './FormPrimitives';
 
 const FIELD_TYPES = ['Text', 'Integer', 'Height', 'Weight', 'Enum', 'List', 'Boolean'] as const;
 const FIELD_MODES = ['optional', 'required', 'default', 'fixed', 'hidden', 'random', 'derived', 'generated'] as const;
 
-function blankStory(worldId: string): Record<string, any> {
+function blankStart(cast: Record<string, string>) {
+  return {
+    scene: 'porch',
+    day: 1,
+    weekday: null,
+    occasion: null,
+    weather: null,
+    clock: '09:00',
+    items: {},
+    characters: Object.fromEntries(Object.keys(cast).map((id) => [id, { cash: 0, pose: '' }])),
+    relationships: {},
+    components: {},
+    accounts: '',
+    long_term: '',
+    recent: '',
+    next: '',
+  };
+}
+
+function blankStory(worldId: string, solo: boolean): StoryData {
+  const cast: Record<string, string> = { traveler: 'tursom' };
+  if (!solo) cast.keeper = 'anna';
   return {
     name: '新故事',
     world: worldId || 'fantasy',
     initial_control: 'traveler',
-    lead: 'keeper',
-    cast: { traveler: 'tursom', keeper: 'anna' },
+    cast,
+    type_packages: [],
     default_start: '开篇',
     creation: {},
     starts: {
       开篇: {
-        scene: 'porch',
-        day: 1,
-        weekday: null,
-        occasion: null,
+        ...blankStart(cast),
         weather: '晴',
-        clock: '09:00',
-        items: {},
-        characters: { traveler: { cash: 0, pose: '' }, keeper: { cash: 0, pose: '' } },
-        relationship: { identity: '陌生人', affection: 0 },
-        accounts: '',
-        long_term: '',
         recent: '故事刚刚开始。',
         next: '等待玩家行动。',
       },
@@ -49,14 +61,16 @@ export function StoriesPage({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<'form' | 'raw'>('form');
   const [tab, setTab] = useState<'basic' | 'creation' | 'starts'>('basic');
+  const startsEditor = useRef<HTMLDivElement>(null);
 
-  const [formData, setFormData] = useState<Record<string, any> | null>(null);
+  const [formData, setFormData] = useState<StoryData | null>(null);
   const [rawText, setRawText] = useState('');
   const [validation, setValidation] = useState<ValidationStatus | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newId, setNewId] = useState('');
+  const [solo, setSolo] = useState(false);
   const [newStartName, setNewStartName] = useState('');
   const [newFieldKey, setNewFieldKey] = useState('');
   const [formPreview, setFormPreview] = useState<Record<string, any> | null>(null);
@@ -86,8 +100,16 @@ export function StoriesPage({
     load();
   }, []);
 
+  const validDraft = () => {
+    const invalid = startsEditor.current?.querySelector<HTMLTextAreaElement>('textarea[aria-invalid="true"]');
+    if (!invalid) return true;
+    invalid.focus();
+    onNotify('请先修正起点中的 JSON 格式错误', 'error');
+    return false;
+  };
+
   const switchMode = (nextMode: 'form' | 'raw') => {
-    if (nextMode === mode) return;
+    if (nextMode === mode || !validDraft()) return;
     if (nextMode === 'raw') {
       if (formData) setRawText(yaml.dump(formData, { lineWidth: 120, noRefs: true }));
       setMode('raw');
@@ -95,7 +117,7 @@ export function StoriesPage({
       try {
         const parsed = yaml.load(rawText);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('故事 YAML 根节点必须是对象');
-        setFormData(parsed as Record<string, any>);
+        setFormData(parsed as StoryData);
         setMode('form');
       } catch (ex: any) {
         onNotify(`无法切换至可视化表单：${ex.message}`, 'error');
@@ -111,7 +133,7 @@ export function StoriesPage({
   };
 
   const handleValidate = async () => {
-    if (!selectedId) return;
+    if (!selectedId || !validDraft()) return;
     try {
       const payload = mode === 'raw' ? { raw: rawText } : { data: formData || {} };
       const res = await api.validateStory(selectedId, payload);
@@ -123,7 +145,7 @@ export function StoriesPage({
   };
 
   const handleSave = async () => {
-    if (!selectedId) return;
+    if (!selectedId || !validDraft()) return;
     setSaving(true);
     try {
       const payload = mode === 'raw' ? { raw: rawText } : { data: formData || {} };
@@ -144,10 +166,11 @@ export function StoriesPage({
     const id = newId.trim();
     if (!id) return;
     try {
-      const data = blankStory(worlds[0]?.id || 'fantasy');
+      const data = blankStory(worlds[0]?.id || 'fantasy', solo);
       await api.createStory(id, { data });
       setCreateOpen(false);
       setNewId('');
+      setSolo(false);
       onNotify(`已创建故事 ${id}.yaml`, 'ok');
       await load(id);
       onChanged();
@@ -181,7 +204,7 @@ export function StoriesPage({
   };
 
   return (
-    <div className="workspace">
+    <div className="workspace stories-workspace">
       <aside className="sidebar">
         <div className="sidebar-header">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -266,10 +289,10 @@ export function StoriesPage({
             ) : formData ? (
               <>
                 <div className="sub-tabs">
-                  <button type="button" className={`sub-tab ${tab === 'basic' ? 'active' : ''}`} onClick={() => setTab('basic')}>
+                  <button type="button" className={`sub-tab ${tab === 'basic' ? 'active' : ''}`} onClick={() => validDraft() && setTab('basic')}>
                     基础与出场表 (cast)
                   </button>
-                  <button type="button" className={`sub-tab ${tab === 'creation' ? 'active' : ''}`} onClick={() => setTab('creation')}>
+                  <button type="button" className={`sub-tab ${tab === 'creation' ? 'active' : ''}`} onClick={() => validDraft() && setTab('creation')}>
                     创角字段 ({Object.keys(formData.creation || {}).length})
                   </button>
                   <button type="button" className={`sub-tab ${tab === 'starts' ? 'active' : ''}`} onClick={() => setTab('starts')}>
@@ -325,15 +348,14 @@ export function StoriesPage({
                           onChange={(e) => patch((d) => { d.initial_control = e.target.value; })}
                         />
                       </div>
-                      <div className="field">
-                        <label>主角实例 ID (lead)</label>
-                        <input
-                          className="input mono"
-                          value={formData.lead || ''}
-                          onChange={(e) => patch((d) => { d.lead = e.target.value; })}
-                        />
-                      </div>
                     </div>
+                    <TagChipInput
+                      key={selectedId}
+                      label="类型包 (type_packages，可选)"
+                      placeholder="类型包 ID"
+                      values={Array.isArray(formData.type_packages) ? formData.type_packages.filter((v) => typeof v === 'string') : []}
+                      onChange={(next) => patch((d) => { d.type_packages = next; })}
+                    />
                     <KeyValueEditor
                       label="出场人物映射 (cast: 实例ID → 卡ID)"
                       value={formData.cast || {}}
@@ -484,7 +506,7 @@ export function StoriesPage({
                 )}
 
                 {tab === 'starts' && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div ref={startsEditor} key={selectedId} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span>故事起点 (starts)</span>
                       <div style={{ display: 'flex', gap: 6 }}>
@@ -504,21 +526,7 @@ export function StoriesPage({
                             patch((d) => {
                               d.starts = {
                                 ...(d.starts || {}),
-                                [k]: {
-                                  scene: 'porch',
-                                  day: 1,
-                                  weekday: null,
-                                  occasion: null,
-                                  weather: null,
-                                  clock: '09:00',
-                                  items: {},
-                                  characters: {},
-                                  relationship: { identity: '陌生人', affection: 0 },
-                                  accounts: '',
-                                  long_term: '',
-                                  recent: '',
-                                  next: '',
-                                },
+                                [k]: blankStart(d.cast || {}),
                               };
                             });
                             setNewStartName('');
@@ -605,11 +613,16 @@ export function StoriesPage({
                             onChange={(next) => patch((d) => { d.starts[sname].characters = next; })}
                           />
                           <JsonObjectEditor
-                            label="初始关系 (relationship)"
-                            value={sdef.relationship || {}}
-                            onChange={(next) => patch((d) => { d.starts[sname].relationship = next; })}
+                            label="初始关系 (relationships: 来源ID -> 目标ID)"
+                            value={sdef.relationships || {}}
+                            onChange={(next) => patch((d) => { d.starts[sname].relationships = next; })}
                           />
                         </div>
+                        <JsonObjectEditor
+                          label="初始组件 (components)"
+                          value={sdef.components ?? {}}
+                          onChange={(next) => patch((d) => { d.starts[sname].components = next; })}
+                        />
                       </div>
                     ))}
                   </div>
@@ -627,6 +640,10 @@ export function StoriesPage({
           <div className="field">
             <label>故事 ID（文件名，小写字母开头）</label>
             <input className="input mono" value={newId} onChange={(e) => setNewId(e.target.value)} />
+            <label>
+              <input type="checkbox" checked={solo} onChange={(e) => setSolo(e.target.checked)} />
+              单人开局
+            </label>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn" onClick={() => setCreateOpen(false)}>取消</button>

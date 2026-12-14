@@ -1,7 +1,6 @@
 name: 林间药铺
 world: fantasy
 initial_control: traveler
-lead: keeper
 # 旅人使用创角预设，店主使用共享卡。
 cast:
   traveler: tursom
@@ -28,6 +27,7 @@ starts:
     characters:
       traveler: {cash: 12, pose: 站在檐下，身旁放着行囊。}
       keeper: {cash: 40, pose: 在柜台后整理药草，抬眼望向门口。}
-    relationship: {identity: 陌生人, affection: 0}
+    relationships:
+      keeper->traveler: {identity: 陌生人, affection: 0}
     recent: 旅人与药铺店主素未谋面。
     next: 门廊下的风铃刚响，旅人尚未决定是否进门。

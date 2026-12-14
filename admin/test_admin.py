@@ -119,7 +119,6 @@ class AdminIsolatedTest(unittest.TestCase):
             'name': '测试故事',
             'world': 'fantasy',
             'initial_control': 'traveler',
-            'lead': 'keeper',
             'cast': {'traveler': 'tursom', 'keeper': 'anna'},
             'default_start': '初遇',
             'creation': {
@@ -131,7 +130,7 @@ class AdminIsolatedTest(unittest.TestCase):
                     'weather': '晴',
                     'clock': '10:00',
                     'characters': {'traveler': {'cash': 10, 'pose': '站着'}, 'keeper': {'cash': 20, 'pose': '看着'}},
-                    'relationship': {'identity': '陌生人', 'affection': 0},
+                    'relationships': {'keeper->traveler': {'identity': '陌生人', 'affection': 0}},
                     'recent': '初遇。',
                     'next': '待回应。',
                 }
@@ -159,10 +158,48 @@ class AdminIsolatedTest(unittest.TestCase):
         copied = bridge.copy_save('测试档', '副本档', 0)
         self.assertEqual(copied['name'], '副本档')
 
+    def test_story_type_packages_and_start_components(self):
+        packages = self.base / 'packages'
+        packages.mkdir()
+        self.enterContext(patch.object(bridge.setting, 'TYPE_PACKAGES', packages))
+        story = bridge.setting.story('herbalist').model_dump(mode='json')
+        origin = story['default_start']
+        story['type_packages'] = ['weather']
+        components = {'world': {'weather.Climate': {'rain': 12}}}
+        story['starts'][origin]['components'] = components
+        raw = yaml.safe_dump(story, allow_unicode=True)
+        result = bridge.validate_story('rainy', raw=raw)
+        self.assertFalse(result['valid'])
+        self.assertIn('weather', result['errors'][0])
+        with self.assertRaisesRegex(ValueError, 'weather'):
+            bridge.save_story('rainy', data=story, create=True)
+        self.assertFalse((bridge.setting.STORIES / 'rainy.yaml').exists())
+
+        package = {
+            'ir': 'story.types/1', 'id': 'weather', 'version': '1.0.0',
+            'definitions': {
+                'properties': {'weather.rain': {'type': 'core.Integer', 'label': '降雨量'}},
+                'components': {'weather.Climate': {'properties': {'rain': 'weather.rain'}}},
+            },
+        }
+        (packages / 'weather.ir.json').write_text(json.dumps(package), encoding='utf-8')
+        saved = bridge.save_story('rainy', data=story, create=True)
+        self.assertEqual(saved['data']['type_packages'], ['weather'])
+        self.assertEqual(saved['data']['starts'][origin]['components'], components)
+        detail = bridge.create_new_save('雨天', 'rainy', switch_to=False)['head_detail']
+        self.assertEqual(detail['snapshot']['components'], components)
+        entries = detail['types']['entries']
+        self.assertEqual(entries['weather.Climate']['kind'], 'component')
+        self.assertEqual(entries['weather.Climate']['dependencies'], ['weather.rain'])
+        self.assertEqual(entries['weather.rain']['usages'], ['weather.Climate'])
+        self.assertEqual(entries['weather.rain']['definition']['label'], '降雨量')
+        self.assertIn('numeric', entries['core.Integer']['capabilities'])
+
     def _create_branched_save(self):
         root = bridge.engine_state.initial(story_id='herbalist')
         head = bridge.engine_state.advance(root, {
             'input': '我等雨停。', 'narration': '雨声渐弱。' * 100, 'minutes': 5,
+            'definitions': {'types': {'local.Rain': {'base': 'core.Integer', 'min': 0}}},
         })
         path = bridge.engine_story.slot('摘要测试')
         with bridge.slots_lock(), bridge.engine_story.database(path, 'rwc') as db, db:
@@ -174,6 +211,20 @@ class AdminIsolatedTest(unittest.TestCase):
             bridge.tree.append(db, bridge.engine_state.switch_control(root, 'keeper'), root)
             bridge.tree.checkout(db, 'main')
         return head
+
+    def test_node_reflection_is_historical_and_branch_local(self):
+        self._create_branched_save()
+        name = '摘要测试'
+        current = bridge.get_save_detail(name)['head_detail']['types']
+        self.assertEqual(current, bridge.get_save_node(name, 1)['types'])
+        self.assertEqual(current['entries']['local.Rain']['dependencies'], ['core.Integer'])
+        self.assertIn('local.Rain', current['entries']['core.Integer']['usages'])
+        for node in (0, 2):
+            previous = bridge.get_save_node(name, node)['types']
+            self.assertNotEqual(previous['digest'], current['digest'])
+            self.assertNotIn('local.Rain', previous['entries'])
+            self.assertNotIn('local.Rain', previous['entries']['core.Integer']['usages'])
+        self.assertEqual(bridge.get_save_detail(name)['head_node'], 1)
 
     def test_list_saves_reads_only_head_summary(self):
         head = self._create_branched_save()

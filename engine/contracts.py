@@ -1,20 +1,35 @@
 """Compile a declarative type catalogue into strict snapshot and partial turn contracts."""
 
 import hashlib
-from decimal import Decimal
+import json
 from functools import cached_property
 from pathlib import Path
 from typing import Annotated, Literal
 
-import yaml
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, JsonValue, RootModel,
-                      ValidationInfo, create_model, model_validator)
+                      ValidationInfo, create_model, field_validator, model_validator)
 from typing_extensions import TypedDict
 
 from worldgraph import GraphData, GraphEdits, Transmission
 from lifecycle import DetailEdits, Details, EntityLife, Key, Lifecycle, Tracking
 from simulation import SimulationEdits
 from rule_ir import validate_bundle
+from property_types import Audience, Importance, Label, Unit
+from type_system.native import CATALOGUE, NAMESPACES
+from type_system.values import validate_value
+
+
+def source_digest():
+    """Fingerprint on-disk type system sources independently of the loaded IR."""
+    root = Path(__file__).resolve().parent
+    files = [root / name for name in ('contracts.py', 'property_types.py', 'properties.py', 'worldgraph.py',
+                                      'type_modules.py')]
+    files.extend((root / 'type_system').rglob('*.py'))
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        digest.update(path.relative_to(root).as_posix().encode() + b'\0')
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 class Strict(BaseModel):
@@ -36,6 +51,21 @@ class Definition(Strict):
     thresholds: dict[int, str] = {}
     unit: str = ''
 
+    @field_validator('thresholds', mode='before')
+    @classmethod
+    def threshold_keys(cls, thresholds):
+        # JSON object keys are strings, including in catalogue.model_dump(mode='json').
+        if not isinstance(thresholds, dict):
+            return thresholds
+        result = {}
+        for key, label in thresholds.items():
+            if isinstance(key, str) and str(int(key)) == key:
+                key = int(key)
+            if key in result:
+                raise ValueError('阈值重复')
+            result[key] = label
+        return result
+
     @model_validator(mode='after')
     def check(self):
         if self.type == 'Bounded' and (self.min is None or self.max is None):
@@ -55,31 +85,39 @@ class Definition(Strict):
         return self
 
 
-class PanelField(Strict):
-    path: str
-    type: str
-    label: str
-    style: Literal['bar', 'amount', 'text']
-    slot: Literal['cash', 'player_cash', 'relationship', 'metric'] = 'metric'
-
-
 class Catalogue(Strict):
-    version: int
+    version: Literal[6]
     types: dict[str, Definition]
-    panel: list[PanelField]
 
 
-class Resource(Strict):
+def checked(spec):
+    def validate(value):
+        validate_value(spec, value)
+        return value
+    return AfterValidator(validate)
+
+
+def resource_model(name, spec):
+    minimum = spec.min or 0
+
     @model_validator(mode='after')
     def check(self):
-        if self.current is not None and self.current > self.capacity:
-            raise ValueError('当前值不能超过容量')
+        # Unknown current amounts are native snapshot state, not numeric values.
+        if self.current is not None:
+            validate_value({'type': 'Resource', 'min': minimum, 'capacity': self.capacity},
+                           {'current': self.current, 'capacity': self.capacity})
         return self
+
+    amount = Annotated[int, Field(ge=minimum)]
+    return create_model(name, __base__=Strict, __validators__={'check': check}, current=(amount | None, ...),
+                        capacity=(Annotated[int, Field(gt=minimum)], spec.capacity))
 
 
 Nonblank = Annotated[str, Field(pattern=r'\S')]
 Clock = Annotated[str, Field(pattern=r'^([01][0-9]|2[0-3]):[0-5][0-9]$')]
 Delta = Annotated[int, Field(gt=0)]
+PRIMITIVES = {'Text': str, 'Boolean': Annotated[bool, checked({'type': 'Boolean'})],
+              'Integer': Annotated[int, checked({'type': 'Integer'})], 'Clock': Clock, 'JsonValue': JsonValue}
 
 
 class Increase(Strict):
@@ -110,9 +148,10 @@ ShortText = Annotated[str, Field(pattern=r'^[^\r\n\t]*\S[^\r\n\t]*$', max_length
 
 
 class Extension(Strict):
-    label: Annotated[ShortText, Field(max_length=32)]
+    label: Label
     note: ShortText | None = None
-    visible: bool = False
+    audience: Audience = 'hidden'
+    importance: Importance = 'normal'
     remaining_minutes: Delta | None = None
     lifecycle: Lifecycle | None = None
 
@@ -123,20 +162,49 @@ class Extension(Strict):
         return self
 
 
-class TextState(Extension):
+class ValueExtension(Extension):
+    @model_validator(mode='after')
+    def check_value(self):
+        spec = {'type': self.type}
+        value = self.value
+        if self.type == 'Resource':
+            spec['capacity'] = self.capacity
+            value = {'current': value, 'capacity': self.capacity}
+        elif self.type == 'Bounded':
+            if self.min >= self.max:
+                raise ValueError('扩展范围无效')
+            spec.update(min=self.min, max=self.max)
+        elif self.type == 'Enum':
+            spec['values'] = self.values
+        validate_value(spec, value)
+        return self
+
+
+class TextState(ValueExtension):
     type: Literal['Text']
     value: ShortText
 
 
-class BooleanState(Extension):
+class BooleanState(ValueExtension):
     type: Literal['Boolean']
     value: bool
 
 
-class IntegerState(Extension):
+class IntegerState(ValueExtension):
     type: Literal['Integer']
     value: int
-    unit: Annotated[ShortText, Field(max_length=12)] | None = None
+    unit: Unit | None = None
+
+
+class PercentageState(IntegerState):
+    type: Literal['Percentage']
+    value: Annotated[int, Field(ge=0, le=100)]
+
+
+class ResourceState(IntegerState):
+    type: Literal['Resource']
+    capacity: Delta
+    value: Annotated[int, Field(ge=0)]
 
 
 class BoundedState(IntegerState):
@@ -144,23 +212,11 @@ class BoundedState(IntegerState):
     min: int
     max: int
 
-    @model_validator(mode='after')
-    def check(self):
-        if not self.min <= self.value <= self.max or self.min == self.max:
-            raise ValueError('扩展数值或范围无效')
-        return self
 
-
-class EnumState(Extension):
+class EnumState(ValueExtension):
     type: Literal['Enum']
     values: Annotated[list[ShortText], Field(min_length=2, max_length=24), AfterValidator(unique)]
     value: ShortText
-
-    @model_validator(mode='after')
-    def check(self):
-        if self.value not in self.values:
-            raise ValueError('扩展值不属于已声明选项')
-        return self
 
 
 class CharacterState(Extension):
@@ -173,7 +229,7 @@ class ItemState(Extension):
     value: reference('items')
 
 
-ExtensionState = Annotated[TextState | BooleanState | IntegerState | BoundedState | EnumState
+ExtensionState = Annotated[TextState | BooleanState | IntegerState | BoundedState | EnumState | ResourceState | PercentageState
                            | CharacterState | ItemState, Field(discriminator='type')]
 Extensions = Annotated[dict[ExtensionKey, ExtensionState], Field(max_length=32)]
 
@@ -186,7 +242,11 @@ class SetLife(Strict):
     lifecycle: Lifecycle | None
 
 
-class ExtensionEdits(RootModel[dict[ExtensionKey, ExtensionState | SetValue | SetLife | Increase | Decrease | None]]):
+class SetImportance(Strict):
+    importance: Importance
+
+
+class ExtensionEdits(RootModel[dict[ExtensionKey, ExtensionState | SetValue | SetLife | SetImportance | Increase | Decrease | None]]):
     model_config = ConfigDict(strict=True)
 
 
@@ -197,16 +257,21 @@ def partial(name, fields):
 
 
 class Contracts:
-    def __init__(self, raw):
-        self.catalogue = Catalogue.model_validate(yaml.safe_load(raw))
+    def __init__(self, raw: dict):
+        self.catalogue = Catalogue.model_validate(raw)
         self.version = self.catalogue.version
-        self.digest = hashlib.sha256(raw).hexdigest()
         self.types = self.catalogue.types
+        self.namespaces = {name: NAMESPACES.get(name, 'core') for name in self.types}
+        canonical = {**self.catalogue.model_dump(mode='json'), 'namespaces': self.namespaces}
+        encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        self.digest = hashlib.sha256(encoded.encode()).hexdigest()
+        self.source_digest = source_digest()
         self.reserved = {key for spec in self.types.values() for key in spec.fields} | {'payments'}
         self.cache = {}
         self.building = set()
         payment = self.resolve('Payment')
         operations = {'routes': (dict[Nonblank, list[Nonblank]], {}), 'schedule': (list[self.resolve('Task')], []),
+                      'definitions': (dict[str, JsonValue], {}), 'components': (dict[str, JsonValue], {}),
                       'graph': (GraphEdits, Field(default_factory=GraphEdits)),
                       'touch': (list[Nonblank], []), 'end_scopes': (list[Key], [])}
         self.record = create_model('RecordedTurn', __base__=Strict, input=str, narration=str,
@@ -219,12 +284,6 @@ class Contracts:
         for name in self.types:
             if name not in ('Snapshot', 'Character'):
                 self.resolve(name)
-        for field in self.catalogue.panel:
-            if field.type not in self.types:
-                raise ValueError(f'状态栏类型不存在：{field.type}')
-            spec = self.types[field.type]
-            if field.style == 'bar' and spec.type != 'Resource' and (spec.max is None or spec.max <= (spec.min or 0)):
-                raise ValueError(f'进度条缺少有效范围：{field.type}')
 
     @cached_property
     def snapshot(self):
@@ -268,9 +327,10 @@ class Contracts:
             return dict[self.resolve(key.strip()), self.resolve(value.strip(), patch)]
         if name == 'RecordedTurn':
             return self.record
-        primitives = {'Text': str, 'Boolean': bool, 'Integer': int, 'Clock': Clock, 'Version': Literal[self.version]}
-        if name in primitives:
-            return primitives[name]
+        if name == 'Version':
+            return Literal[self.version]
+        if name in PRIMITIVES:
+            return PRIMITIVES[name]
         if name not in self.types:
             raise ValueError(f'未定义类型：{name}')
         spec = self.types[name]
@@ -305,66 +365,31 @@ class Contracts:
                 raise ValueError(f'不能直接修改 {name}')
             return result
         if spec.type == 'Resource':
-            amount = Annotated[int, Field(ge=spec.min or 0)]
-            return create_model(name, __base__=Resource, current=(amount | None, ...),
-                                capacity=(Annotated[int, Field(gt=spec.min or 0)], spec.capacity))
+            return resource_model(name, spec)
         if spec.type == 'Reference':
             return reference(spec.target)
         if spec.type in ('Enum', 'Flags'):
-            choice = Literal[tuple(spec.values)]
+            choice = Annotated[Literal[tuple(spec.values)], checked({'type': 'Enum', 'values': spec.values})]
             if spec.type == 'Flags':
                 return Annotated[list[choice], AfterValidator(unique), Field(json_schema_extra={'uniqueItems': True})]
             return choice
         meta = {'x-type': name, 'x-unit': spec.unit, 'x-operations': spec.operations,
                 'x-thresholds': spec.thresholds}
+        value_spec = spec.model_dump(include={'type', 'min', 'max'}, exclude_none=True)
         if spec.type == 'Decimal':
             # Decimal values travel as canonical base-10 strings, never binary floats.
             sign = '' if spec.min == 0 else '-?'
             pattern = rf'^{sign}(0|[1-9][0-9]*)(\.[0-9]{{1,{spec.places}}})?$'
-            def bounded(text):
-                number = Decimal(text)
-                if (spec.min is not None and number < spec.min) or (spec.max is not None and number > spec.max):
-                    raise ValueError(f'{name} 超出范围')
-                return text
-            return Annotated[str, Field(pattern=pattern, json_schema_extra=meta), AfterValidator(bounded)]
+            value_spec['places'] = spec.places
+            return Annotated[str, Field(pattern=pattern, json_schema_extra=meta), checked(value_spec)]
         if spec.type in ('Integer', 'Bounded'):
-            return Annotated[int, Field(ge=spec.min, le=spec.max, json_schema_extra=meta)]
-        return primitives[spec.type]
+            return Annotated[int, Field(ge=spec.min, le=spec.max, json_schema_extra=meta), checked(value_spec)]
+        return PRIMITIVES[spec.type]
 
     def schema(self, target):
         model = {'snapshot': self.snapshot, 'turn': self.turn}[target]
         return {'$schema': 'https://json-schema.org/draft/2020-12/schema',
                 'x-version': self.version, **model.model_json_schema()}
 
-    def panel(self, state, detailed=False, *, lead='anna', player='tursom', currency=None):
-        for field in self.catalogue.panel:
-            if field.slot == 'relationship' and f'{lead}->{player}' not in state['relationships']:
-                continue
-            value = state
-            path = field.path.replace('{lead}', lead).replace('{player}', player)
-            for key in path.split('.'):
-                if value is None:
-                    break
-                if not isinstance(value, dict) or key not in value:
-                    raise ValueError(f'状态栏路径无效：{field.path}')
-                value = value[key]
-            spec = self.types[field.type]
-            high = spec.max
-            if value is not None and spec.type == 'Resource':
-                high, value = value['capacity'], value['current']
-            if value is None:
-                text = '未定'
-            elif field.style == 'bar':
-                text = f'{value}/{high}'
-                if detailed:
-                    low = spec.min or 0
-                    filled = round(10 * (value - low) / (high - low))
-                    label = next((spec.thresholds[n] for n in sorted(spec.thresholds, reverse=True) if n <= value), '')
-                    text = f"{'█' * filled}{'░' * (10 - filled)} {text} {label}".rstrip()
-            else:
-                text = f'{value:,}' if field.style == 'amount' else str(value)
-            unit = currency if currency and field.type == 'Money' else spec.unit
-            yield field, f'{text} {unit}'.rstrip()
 
-
-RULES = Contracts(Path(__file__).with_name('types.yaml').read_bytes())
+RULES = Contracts(CATALOGUE)

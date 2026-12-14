@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +30,7 @@ import setting  # noqa: E402
 import state as engine_state  # noqa: E402
 import story as engine_story  # noqa: E402
 import timeline as tree  # noqa: E402
+from type_modules import reflect  # noqa: E402
 
 
 ID_PATTERN = re.compile(r'^[a-z][a-z0-9_-]{0,47}$')
@@ -50,7 +50,6 @@ def validate_slot_name(name: str) -> str:
 
 
 _resource_stamps: dict[str, dict[Path, tuple[int, ...]]] = {}
-_verified_rules: tuple[Path, tuple[int, ...], str] | None = None
 
 
 def _stamp(info: os.stat_result) -> tuple[int, ...]:
@@ -58,23 +57,13 @@ def _stamp(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _check_rules(force: bool = False) -> None:
-    global _verified_rules
-    path = ENGINE_DIR / 'types.yaml'
+def _check_rules() -> None:
     try:
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError('types.yaml 不是普通文件，请检查文件并重启服务')
-        signature = path, _stamp(info), contracts.RULES.digest
-        if not force and signature == _verified_rules:
-            return
-        _verified_rules = None
-        # Contracts compiles the raw bytes once; several modules bind RULES at import.
-        if hashlib.sha256(path.read_bytes()).hexdigest() != contracts.RULES.digest:
-            raise ValueError('types.yaml 已变更，请重启服务以加载新规则')
+        digest = contracts.source_digest()
     except OSError as exc:
-        raise ValueError('无法读取 types.yaml，请检查文件并重启服务') from exc
-    _verified_rules = signature
+        raise ValueError('无法读取类型规则源码，请检查文件并重启服务') from exc
+    if digest != contracts.RULES.source_digest:
+        raise ValueError('类型规则源码已变更，请重启服务以加载新规则')
 
 
 def _files(root: Path, pattern: str, *, follow_symlinks: bool = True) -> dict[Path, tuple[int, ...]]:
@@ -92,7 +81,7 @@ def _files(root: Path, pattern: str, *, follow_symlinks: bool = True) -> dict[Pa
 def refresh_engine_caches(force: bool = False) -> None:
     """Check disk resources at serialized request boundaries, before using the engine."""
     global _resource_stamps
-    _check_rules(force)
+    _check_rules()
     # scenes.yaml is read directly by scenes.seed, not cached.
     current = {
         'cards': _files(profiles.CARDS, '*.yaml', follow_symlinks=False),
@@ -597,8 +586,7 @@ def _validate_story_payload(story_id: str, *, raw: str | None = None, data: dict
     try:
         config = setting.Story.model_validate(parsed)
         setting.load_rulesets(config.rulesets)
-        if not {config.lead, config.initial_control} <= config.cast.keys() or config.initial_control == config.lead:
-            errors.append('需要不同的主角(lead)和初始控制(initial_control)实例，且两者必须都在 cast 中')
+        setting.load_type_packages(config.type_packages)
         if config.default_start not in config.starts:
             errors.append(f'默认起点 {config.default_start} 不在 starts 中')
         if not (setting.WORLDS / config.world).is_dir():
@@ -746,17 +734,7 @@ def _node_summaries(db: sqlite3.Connection) -> tuple[str, int, list[dict[str, An
 def _build_node_detail(path: Path, db: sqlite3.Connection, node_id: int) -> dict[str, Any]:
     branch, _, _ = tree.active(db)
     snap = tree.load(db, node_id)
-    panel_items = []
-    try:
-        for field, value in engine_story.panel(snap, detailed=True):
-            panel_items.append({'label': field.label, 'value': str(value), 'style': getattr(field, 'style', 'text')})
-    except Exception as exc:
-        panel_items.append({'label': '面板异常', 'value': str(exc), 'style': 'error'})
-
-    try:
-        vis_ext = list(engine_story.visible_extensions(snap))
-    except Exception:
-        vis_ext = []
+    panel_items = engine_story.panel(snap)
 
     perceptions = {}
     for who in snap.get('characters', {}):
@@ -777,7 +755,7 @@ def _build_node_detail(path: Path, db: sqlite3.Connection, node_id: int) -> dict
         'version': version_token,
         'time_label': engine_story.time_label(snap),
         'panel': panel_items,
-        'visible_extensions': vis_ext,
+        'types': reflect(snap),
         'perceptions': perceptions,
         'snapshot': snap,
     }

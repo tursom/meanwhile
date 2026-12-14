@@ -1,6 +1,6 @@
 # Story Rules v1
 
-故事可以选用一组规则，缺省为空。`story.rules/1` 是创作工具和引擎之间的 JSON 契约。Python SDK 只是第一个生成器，运行时不导入 SDK，不执行包内脚本。原有 `graph.rules` 仍负责自定义图的 `signal` 和 `adjust`；两套规则不共用写入字段。
+故事可以选用一组规则，缺省为空。`story.rules/1` 是创作工具和引擎之间的 JSON 契约。Python SDK 只是第一个生成器，运行时不导入 SDK，不执行包内脚本。规则包可按类型结算自定义图属性；需要沿投影传播时仍用 `graph.rules`。同一实例的同一属性不要交给两套规则重复结算。
 
 ## 从示例开始
 
@@ -51,14 +51,77 @@ rules.compile('rulesets/demo.weather.ir.json')
 
 依赖不自动查找：上例需同时声明 `rulesets: [demo.weather, demo.rest]`，校验时也要列出全部包。`requires` 是 ID 到精确版本的映射，不决定执行顺序。重复包、包内重复规则、缺依赖、版本不匹配、循环依赖一律拒绝。
 
+## 自定义节点与边
+
+假设 `Crystal` 的 `fields` 包含百分比 `energy` 和整数 `rate`，`Charge` 边有整数 `power`。字段按[属性声明](GRAPH.md#属性声明与单属性编辑)定义，例如 `energy: {type: Percentage, label: 能量, audience: public, importance: normal}`。规则只读写实例的 `properties`，不改变字段定义或展示元数据。
+
+```python
+from story_sdk import RuleSet, Node, Edge, Event
+
+rules = RuleSet('demo.magic', '1.0.0')
+
+@rules.on(Event.TimeElapsed)
+def charge(ctx):
+    gem = ctx.select(Node('Crystal'))
+    energy = gem.prop('energy')
+    with ctx.when(energy < 100):
+        energy.increase(gem.prop('rate') * ctx.minutes)
+
+@rules.on(Event.TimeElapsed)
+def decay(ctx):
+    link = ctx.select(Edge('Charge'))
+    link.prop('power').decrease(ctx.minutes)
+
+pack = rules.compile()
+```
+
+例如经过 5 分钟，`gem` 的 `rate` 为 2，`rule_effects` 可以是：
+
+```json
+[{"actor":"node:gem","field":"energy","before":95,"after":100},
+ {"actor":"edge:link","field":"power","before":2,"after":-3}]
+```
+
+每条规则只有一个选择器。图选择器的 IR 为 `{"kind":"node","type":"Crystal"}` 或 `{"kind":"edge","type":"Charge"}`。类型可用图内短名或已注册的限定名，不可用原生类型、通配符或实例 ID。`adjust.field` 只填裸键（`^[a-z][a-z0-9_-]{0,47}$`）。禁用边也参与按类型结算，`enabled` 只影响传播。
+
+## 按组件类型选择
+
+假设 `local.Caster` 组件的别名 `mana` 指向属性 `local.power`，该属性使用上限为 20 的整数类型。规则只需知道别名，无需知道属性 ID 或组件挂在哪类对象上：
+
+```python
+from story_sdk import RuleSet, Component, Event
+
+rules = RuleSet('demo.caster', '1.0.0')
+
+@rules.on(Event.TimeElapsed)
+def recharge(ctx):
+    caster = ctx.select(Component('local.Caster'))
+    mana = caster.prop('mana')
+    with ctx.when(mana < 20):
+        mana.increase(ctx.minutes)
+
+pack = rules.compile()
+```
+
+IR 使用 `select: {"kind":"component","type":"local.Caster"}`、`get: "properties.mana"`、`field: "mana"`。组件类型必须带命名空间，别名匹配 `^[a-z][a-z0-9_]{0,47}$`。若 `character:anna` 的 `mana` 为 18，5 分钟后的效果为 `{"actor":"character:anna","field":"local.Caster.mana","before":18,"after":20}`。同一主体的不同组件即使别名相同也各自结算。
+
+[示例类型包](../packages/magic.ir.json)的 `Component('magic.Caster')` 也可按类型选择。`mana` 是带 `current`、`capacity` 的 `Resource`，表达式、增减及回执均针对 `current`，上限取实例 `capacity`，规则不能改写容量。
+
+图和组件选择器共用以下约束：
+
+- 每个步前匹配实例结算一次。未声明类型不匹配，新增类型和实例从后续回合生效。只能读取 `event.minutes` 和自身 `properties.<键>`，不跟随端点、不读写所有者或边的结构字段。
+- 按当前快照 `definitions` 解析字段。读值要求 `numeric`，写目标还要求 `additive`；只读整数可作输入。条件为假也检查字段声明与能力。缺字段、布尔值、十进制字符串和复合值不能参与整数运算。
+- 同一实例同一字段跨包合计增量后加到步前值，按类型上下限截断一次，结果超出安全整数范围则拒绝整步。效果按人物、节点、边、组件分组，组内按实例或主体、组件 ID、字段名排序，只列实际变化。不要手动重复写入或移除已结算的目标。
+- 每步共用 65536 个表达式节点的计算预算和 4096 项实际变更上限。按 `匹配实例数 × 所有 when 和 value 的节点总数` 计费，条件未命中也计费，超过任一上限拒绝整步。预算不改变原有人物规则。
+
 ## 其他 SDK 和后端的契约
 
 结构以 `schema ruleset` 为准；静态类型、引用、资源限制及下列语义也必须验证。用 [一致性向量](../examples/rules-v1.vectors.json) 读取示例包，按 `bindings` 覆盖各例的 `override`，比较单人的变更后值或溢出错误。参考执行器为 [rules_runtime.py](rules_runtime.py)。
 
 - UTF-8 JSON，无重复键，单文件不超过 131072 字节。包名和规则名为小写点分标识符，版本为 `x.y.z`。摘要为按对象键升序、无多余空白、保留数组顺序的紧凑 JSON 的 SHA-256，不包含末尾换行。字符串只允许 ASCII，转义遵循 Python `json.dumps(..., ensure_ascii=True, sort_keys=True, separators=(',', ':'))`。摘要用于识别内容，不是来源认证。
 - 每档最多 16 包，每包 1 至 32 条规则、共 2048 个表达式节点，每条规则 1 至 8 个效果。`when` 和 `value` 分别从深度 1 开始，最大 16 层。字面量、`get` 和运算各算一个节点。
-- 唯一触发器 `time_elapsed`，零分钟及管理操作不触发。按模拟实际终点计算 `event.minutes`，不按计划时长。`Character` 遍历全部人物实例（含访客，不含场景 `locals`）。每个实例读同一份步前事实，先结算规则，再应用本轮显式变更和路线。
-- `get` 允许 `event.minutes`、`person.posture`、`room.temperature`、`room.humidity`、`person.body.stamina.capacity` 和可写字段（读取时加 `person.`）。`person.posture` 为字符串，其余为整数。`adjust.field` 只允许 `body.stamina.current`、`body.satiety`、`body.hydration`、`body.sleepiness`、`body.thermal_comfort`。
+- 唯一触发器 `time_elapsed`，零分钟及管理操作不触发。按模拟实际终点计算 `event.minutes`，不按计划时长。`Character` 遍历全部人物实例（含访客，不含场景 `locals`）。没有 `body` 的人物跳过身体规则，不补建身体，不影响其组件结算。每个实例读同一份步前事实，先结算规则，再应用本轮显式变更和路线。
+- `Character` 的 `get` 允许 `event.minutes`、`person.posture`、`room.temperature`、`room.humidity`、`person.body.stamina.capacity` 和可写字段（读取时加 `person.`）。`person.posture` 为字符串，其余为整数。`adjust.field` 只允许 `body.stamina.current`、`body.satiety`、`body.hydration`、`body.sleepiness`、`body.thermal_comfort`。
 - 字面量限整数、布尔值和最多 64 个 ASCII 字符的字符串，不接受浮点数。`add/sub/mul/min/max` 和 `lt/le/gt/ge` 仅接受两整数；`eq/ne` 要求两端类型相同；`and/or` 取两布尔值，`not` 取一布尔值。无隐式类型转换。所有操作数均求值，任一未知则结果未知。目标未知时跳过；只在条件为真时计算 `value`，未知增量跳过。
 - 整数范围为 ±(2⁵³−1)。读取、运算和最终合计增量越界均拒绝整步。每个人物每个字段的增量精确求和，最后一次加到原值并截断至 `[0, capacity]` 或 `[0, 100]`。仅输出有变化的字段，按人物 ID、字段名排序。不得依赖包的声明顺序或把中间结果反馈给另一条规则。
 

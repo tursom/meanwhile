@@ -152,6 +152,24 @@ class StoryHTTP(unittest.TestCase):
         self.assertEqual(self.call(MAIN + '/context')['version'], ctx['version'])
         self.call(MAIN + '/turns', dict(data, turn=TURN))
 
+    def test_types_query(self):
+        self.call(SAVE + '/fork', {'branch': 'side'}, 'admin')
+        ctx = self.call(MAIN + '/context')
+        self.call(MAIN + '/turns', {'version': ctx['version'], 'request_id': 'one', 'turn': TURN})
+        before = self.call(MAIN + '/context')
+        key = 'std.Percentage'
+        body = {'command': 'types', 'args': ['--step', '1', 'describe', key]}
+        detail = json.loads(self.call(MAIN + '/query', body)['text'])
+        self.assertEqual(detail['id'], key)
+        self.assertEqual(detail['kind'], 'type')
+        self.call(SIDE + '/query', body, expected=400)
+        for args in (['--slot', '测试档', 'list'], ['--node', '0', '--step', '0', 'list'],
+                     ['describe'], ['usages', 'missing'], ['list', key], ['preview']):
+            self.call(MAIN + '/query', dict(body, args=args), expected=400)
+        self.call(MAIN + '/query', dict(body, draft=TURN), expected=400)
+        self.assertEqual(self.call(MAIN + '/context'), before)
+        self.assertIsNone(story.active_name())
+
     def cue_director(self):
         candidate = {'type': 'director_candidate', 'candidate_id': 'news', 'subgraph_root_id': 'scene:porch',
                      'role': 'daily', 'next_eval_minute': 2, 'reason': '药铺的营业消息'}

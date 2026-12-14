@@ -61,7 +61,7 @@ It was supposed to be a tavern.
 ## 引擎能做什么
 
 - **时间线与分支（CAS 存储）**：每个存档对应一个 `saves/<档名>.sqlite` 文件，支持任意节点分叉（`fork`）、标签（`tag`）、撤销（`undo`）、差异对比（`diff`）、独立导出（`copy`）与 Zstd 冷归档（`archive` / `restore`）。
-- **严格状态契约与按需增量**：基于 `engine/types.yaml` 与 Pydantic v2 校验回合提交与快照状态；支持 `full` / `turn` / `delta` 增量上下文读取及 `control` 受控人物切换。
+- **类型注册表与按需增量**：[模块化类型与组件](engine/TYPES.md)随时间线固定，使用 Pydantic v2 校验回合提交与快照状态；支持 `full` / `turn` / `delta` 增量上下文读取及 `control` 受控人物切换。
 - **空间、物品与感官隔离**：支持场景连通图、门锁状态、声音与气味跨房间衰减传播、人物独立感知（`scene --as`）与按需定时结算（`schedule`）。
 - **世界图与生命周期**：以图结构管理跨实体关系、共享事件、主观记忆视角（`graph memories`）及临场扩展/临时实体的自动回收。
 - **Rules IR v1 与场外模拟**：支持编译为 JSON IR 的确定性规则包（附 Python SDK）以及分支隔离的宏观场、因果事件、人物信念与用户 Agent 导演推演。

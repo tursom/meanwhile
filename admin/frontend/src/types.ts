@@ -64,12 +64,17 @@ export interface PassageDef {
   door: 'open' | 'closed' | 'locked';
 }
 
+export interface StoryData extends Record<string, any> {
+  type_packages?: string[];
+  starts?: Record<string, Record<string, any> & { components?: Record<string, unknown> }>;
+}
+
 export interface StoryItem {
   id: string;
   name: string;
   world: string;
   default_start: string;
-  data: Record<string, any> | null;
+  data: StoryData | null;
   raw: string;
   validation: ValidationStatus;
 }
@@ -104,14 +109,27 @@ export interface SaveNodeSummary {
   is_head: boolean;
 }
 
+export interface TypeEntry {
+  kind: 'type' | 'property' | 'component' | 'node' | 'edge' | 'struct';
+  definition: Record<string, unknown>;
+  dependencies: string[];
+  usages: string[];
+  capabilities: string[];
+}
+
+export interface TypeReflection {
+  digest: string;
+  entries: Record<string, TypeEntry>;
+}
+
 export interface SaveNodeDetail {
   slot: string;
   active_branch: string;
   node: number;
   version: string | null;
   time_label: string;
-  panel: { label: string; value: string; style: string }[];
-  visible_extensions: string[];
+  types: TypeReflection;
+  panel: { owner: string; key: string; group: string; label: string; value: string; style: string; importance: string }[];
   perceptions: Record<string, any>;
   snapshot: Record<string, any>;
 }

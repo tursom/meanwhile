@@ -27,7 +27,9 @@
 | 解档但不切档 | `restore 档名` | 读冷档自动临时解压，切到冷档时自动恢复 |
 | 列出存档 | `list` | 星号标示当前档 |
 | 看看主线 | `show 主线` | 只查看，不切换；省略名字则看当前档 |
-| 查看数值面板 | `panel` | 显示配置中的进度条、单位和阈值标签，也支持指定档名和节点 |
+| 查看属性面板 | `panel` | 从节点当时受控者的视角生成，支持 `--brief`、`--json`、`--as 实例ID` 和历史节点 |
+| 反查类型 | `types describe std.Percentage` | 当前节点的类型、能力、依赖与使用处；也可用 `list`、`dependencies`、`usages` |
+| 核对属性定义和值 | `graph properties character:anna` | 叙述者查询，含隐藏值；也可指定 `node:gem`、`edge:link` 等 |
 | 查看数据契约 | `schema snapshot`、`schema turn` | 输出快照或提交请求的 JSON Schema（Draft 2020-12） |
 | 校验模板 | `card`、`preset` | 分别校验共享卡和创角预设的字段、类型、重复键和语言规则 |
 | 查看模板 | `card anna`、`preset tursom` | 输出完整结构，包含所有起点信息，不用于直接续玩 |
@@ -53,7 +55,7 @@
 
 第 0 步是导入或开局，不是游戏第 0 天。每次正式互动在同一个事务中追加节点、更新对象索引及分支头。第 0 步、分叉点和每 20 步保存热数据与分块根引用，中间只记录结算后的变化。未修改的数据由本档各节点共享。`context`、普通 `show`、`scene` 和日常结算优先按场景读取，`show --json` 和管理端节点详情仍能还原完整世界。世界书仍实时加载。详见 [存储与时间线](TIMELINE.md)。
 
-局部上下文包括控制对象、创角实例、主角、相关房间和周边感知，最多预取 8 条近期任务和受控者的 5 条事件记忆。未列出的场外人物、物品、事件和计划不代表不存在。需要时用 `scene --as 实例ID`、`graph memories 实例ID`、`map`、`cast` 或 `show --json` 核对。
+局部上下文包括控制对象、创角实例、相关房间和周边感知，最多预取 8 条近期任务和受控者的 5 条事件记忆。未列出的场外人物、物品、事件和计划不代表不存在。需要时用 `scene --as 实例ID`、`graph memories 实例ID`、`map`、`cast` 或 `show --json` 核对。
 
 ### 连续游玩的上下文
 
@@ -82,7 +84,7 @@
 - 开局用 `new 安娜线 --player tursom --control anna`，预设和问卷仍用于故事的创角实例，从第 0 步开始控制安娜。
 - 游玩中先查 `cast` 和 `show --json`，再执行 `control 实例ID --version 版本号`，重新读取 `context`。只能接管本节点 `characters` 中的人物，不能直接控制场景里的 `locals`。仅查看视角用 `scene --as 实例ID`。
 - 切换追加一步，不走时、不移动、不转交物品或记忆。取消新受控者待执行的自动动作，保留其他任务。可撤销、分支、复制，不可重新生成。受控访客离场前先切换到其他人物。
-- 状态栏默认观察 `lead`，接管 `lead` 时改为观察创角实例。只显示已有的“对方→当前受控者”关系，不反转或推测另一方的数值。
+- 状态栏、`panel`、管理台节点面板共用[观察者投影](projection.py)。同场能看到动作，不能查看他人的资金、体力、心理或私密状态。原生关系数值只展示自己指向同场人物的方向。`panel --as` 不改变控制权。
 
 ## 新开局与角色创建
 
@@ -120,7 +122,7 @@
 ## 世界、故事与串门
 
 - `characters/` 是共享卡库，`presets/` 存放创角预设。`worlds/<世界>/world.yaml` 定义名称、货币和按模板 ID 的 `overrides`。嵌套对象合并，列表和语言表整体替换；不改人物 ID 和版本。世界书在同目录 `lorebook.json`，只激活当前世界的条目。
-- `stories/<故事>.yaml` 选择世界、出场表 `cast: {实例ID: 模板ID}`、创角及默认受控实例 `initial_control`、主角 `lead` 和开局。创角实例查预设，其他实例查共享卡。参考 [旧城区](../stories/old-town.yaml) 和 [林间药铺](../stories/herbalist.yaml)。`by_origin` 的旧城键用 `春节`、`初遇`，其他故事使用 `故事ID:起点`。不要按相同的起点名共享回忆。
+- `stories/<故事>.yaml` 选择世界、出场表 `cast: {实例ID: 模板ID}`、创角及默认受控实例 `initial_control` 和开局。各起点可写 `relationships: {甲->乙: {identity: 朋友, affection: 10}}`，用实际实例 ID，支持多条或省略。创角实例查预设，其他实例查共享卡。参考 [旧城区](../stories/old-town.yaml) 和 [林间药铺](../stories/herbalist.yaml)。`by_origin` 的旧城键用 `春节`、`初遇`，其他故事使用 `故事ID:起点`。不要按相同的起点名共享回忆。
 - `saves/` 按存档隔离。人物动态数据、关系键和交易一律用**实例 ID**。例如 `keeper` 和 `guest_anna` 可以都来自 `anna` 卡，彼此没有共享的动态状态。
 
 串门前确认当前档是目标，先 `show --json` 查目标版本，`show 主线 --node 0 --json` 查来源。不要切到来源档去执行邀请。以下为两个独立示例，`版本号` 替换为目标档当前版本。
@@ -199,7 +201,7 @@ python3 engine/story.py depart guest_anna --version 版本号
 2. 中文第二人称，按世界和人物设定叙述。旧城区采用细腻的现代言情笔触。玩家独占 `controlled_id` 所指人物的行动、台词和决定。回应当前动作，留出对话空间，不擅自快进。外语按卡片附括号译文。关系、称呼、语言学习、物品、账务、约定只按本线发展。初遇不预设后续走向。只有明确继承 Gemini 的存档才可查 [旧实录](82_97.md) 和 [原提示](pi.md)；其中的开局指令不生效。
 3. 每步检查本线的 `extensions`。遇到固定字段无法表达、会影响后续互动的事实，AI 可自行创建、更新和清除扩展，不必逐项询问玩家。不要为一次性修辞建字段，不能替玩家决定内心和意愿。详见下方「临场扩展」。
    当 `context` 出现「导演」提示，先由当前 Agent 通过 `graph preview --director` 查询本轮任务，按[导演交互协议](SIMULATION.md#用户-agent-推演)在本地生成提案，随完整草稿预演并核对实际终点。任务、场外事件不等同于玩家能感知的剧情。
-4. 回复前用 `python3 story.py commit 版本号` 从标准输入提交单步 JSON，或在版本号后给出临时 JSON 文件路径。版本号取 `context` 首行的 16 位标识。只提交一次，正文与存档一致，末尾附程序输出的 `---` 和七行状态栏。发生冲突先重新核对，不以新版本号强推旧稿；结果不确定时先 `show --json` 核实，不能盲目重试。失败告知玩家。查档和讨论不提交。
+4. 回复前用 `python3 story.py commit 版本号` 从标准输入提交单步 JSON，或在版本号后给出临时 JSON 文件路径。版本号取 `context` 首行的 16 位标识。只提交一次，正文与存档一致，末尾附程序输出的 `---` 和状态栏。发生冲突先重新核对，不以新版本号强推旧稿；结果不确定时先 `show --json` 核实，不能盲目重试。失败告知玩家。查档和讨论不提交。
 
 ### 正文篇幅
 
@@ -235,13 +237,13 @@ python3 engine/story.py depart guest_anna --version 版本号
 
 ### 两人的私密设定
 
-两张卡的 `intimacy` 记录敏感度、偏好和沟通边界。`anatomy` 写整体生理基线，`organs` 按部位记录 `label`、`appearance`、`sensitivity`、`response`、`note`（键用小写英文标识符），`physiology` 写整体反应倾向，都属静态资料，不进入状态栏和 `panel`，也不代替存档里的临时状态。
+两张卡的 `intimacy` 记录敏感度、偏好和沟通边界。`anatomy` 写整体生理基线，`organs` 按部位记录 `label`、`appearance`、`sensitivity`、`response`、`note`（键用小写英文标识符），`physiology` 写整体反应倾向，都属静态资料，不直接进入状态栏和 `panel`，也不代替存档里的临时状态。
 
-共享卡表里的 `organs` 只是初始基线，不随剧情改写。剧情中出现新部位或部位的临时变化时，AI 写本线快照的 `characters.<人物>.intimacy.extensions`，键名用 `organ_<名称>`，例如 `{"organ_thigh": {"type": "Text", "label": "腿缝", "value": "皮肤很薄，怕痒"}}`；后续沿同一路径写 `{"value": ...}`，解除时写 `null`。私密扩展不进入状态栏和 `panel`，`visible` 保持 `false`，也不能占用 `tension`、`willingness`、`physical_comfort` 等核心字段名。`context` 只读取与存档 `origin` 匹配的 `by_origin` 回忆。卡片是叙述者资料，不等于对方已经知道。缺失的个人资料保持未定。成年亲密场景仅在双方均已明确成年且愿意的前提下展开；tursom 的具体年龄尚未设定。
+共享卡表里的 `organs` 只是初始基线，不随剧情改写。临时变化写本线快照的 `characters.<人物>.intimacy.extensions`，键名用 `organ_<名称>`，后续沿同一路径写 `{"value": ...}`，解除时写 `null`。私密扩展的 `audience` 仅允许 `hidden` 或 `self`，不要复制到公开扩展，也不能占用核心字段名。`context` 只读取与存档 `origin` 匹配的 `by_origin` 回忆。卡片是叙述者资料，不等于对方已经知道。缺失的个人资料保持未定。成年亲密场景仅在双方均已明确成年且愿意的前提下展开；tursom 的具体年龄尚未设定。
 
 每个人的 `characters.<人物>.intimacy` 独立保存，默认 `null`。`tension`（紧张度）、`physical_comfort`（身体舒适度）为 0 到 100 的整数；`willingness` 可为 `willing`、`unsure`、`unwilling`、`pause` 或 `null`。`willing` 下一步不自动继承；迟疑、暂停、拒绝应尊重，不能用爱恋值或身体反应代替明确意愿。场景结束后清空临时状态。当前受控人物的主观状态只按玩家明确表达填写。
 
-私密字段不进默认状态栏或 `panel`，不要复制到公开扩展。`context`、`show --json` 和节点差异仍可读到这些信息，存档未加密。
+观察者过滤不是存档加密或访问控制。`context`、`show --json`、节点差异以及叙述者查询含后台资料。
 
 ### 临场扩展
 
@@ -253,22 +255,23 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 {
   "items": {"suitcase": {"extensions": {
     "zipper_iced": {"type": "Boolean", "label": "拉链结冰", "value": true,
-                    "note": "未化开前拉不开", "remaining_minutes": 8, "visible": true}
+                    "note": "未化开前拉不开", "remaining_minutes": 8, "audience": "observable"}
   }}}
 }
 ```
 
 - 键为小写字母开头的英文标识符（数字、下划线可用，最多 48 字符），不与核心字段重名，每个对象最多 32 项。首次声明 `type`、`label`、`value`；可用 `note` 记录成因或解除条件。
-- 类型：`Text`、`Boolean`、`Integer`、`Bounded`（必填 `min`、`max`）、`Enum`（必填 `values`）、`ItemRef` 和 `CharacterRef`（引用已有 ID）。整数类可带 `unit`。选项和范围由创建者确定，不得重新声明覆盖。
+- 类型：`Text`、`Boolean`、`Integer`、`Percentage`（0–100）、`Resource`（`value` 在 0 至 `capacity` 之间）、`Bounded`（必填 `min`、`max`）、`Enum`（必填 `values`）、`ItemRef` 和 `CharacterRef`（引用已有 ID）。整数类可带 `unit`。选项和范围由创建者确定，不得重新声明覆盖。
 - 后续沿相同路径只写 `{"value": 新值}` 或整数增减量；省略即保留。解除时写 `"zipper_iced": null`。未设置 `remaining_minutes` 时由 AI 在条件解除时清理；设置正整数时，先按本轮经过的游戏分钟扣减旧状态，到期移除，再应用本轮变更。新状态从本轮结束时开始计时，已过期则需重新声明。
-- `visible` 默认 `false`，只影响状态栏和 `panel`。只有可观察、值得展示的状态才设为 `true`。`context` 与 `show --json` 可读完整记录；回退、分支、重生成均以对应节点为准。
+- `audience` 默认 `hidden`。`self` 仅本人或物品持有人；`public`、`observable` 限当前世界、所在房间、同场人物、可见或自持物品和同场关系。关系还可用 `source`、`target`、`endpoints` 限定方向。引用目标不可见时不显示该属性。自定义节点和边的范围见 [GRAPH.md](GRAPH.md)。
+- `importance` 默认 `normal`，可单独更新。`critical` 和 `high` 优先，摘要再按稳定顺序取普通属性补至 12 条。`low` 只进详细面板，`none` 不展示。重要性不扩大可见范围。
 
 ## 属性与校验
 
-[types.yaml](types.yaml) 定义类型、字段、操作和 `panel`。`contracts.py` 编译为 Pydantic v2 严格模型；`state.py` 处理时间、资金、引用归属和控制权。`schema turn` 描述输入结构，`schema snapshot` 描述完整状态；跨字段约束（如当前值不超过容量、引用存在、物品唯一）由结算程序在写入前检查。`turn.changes` 是历史操作原文，不能当作新的提交直接重放。
+[原生类型模块](type_system/native/)定义内建契约。`contracts.py` 编译为 Pydantic v2 严格模型；`state.py` 处理时间、资金、引用归属和控制权。`schema turn` 描述输入结构，`schema snapshot` 描述完整状态；跨字段约束（如当前值不超过容量、引用存在、物品唯一）由结算程序在写入前检查。`turn.changes` 是历史操作原文，不能当作新的提交直接重放。
 
-添加可选数值时，可在 `types` 新增 `Focus: {type: Bounded, min: 0, max: 10, operations: [set, decrease]}`，在 `Mind.fields` 加 `focus: Optional<Focus>`。要显示则在 `panel` 加 `{path: characters.anna.mind.focus, type: Focus, label: 专注度, style: bar}`。未指定操作默认为 `set`，空列表表示不允许直接写。阈值只影响展示，不改变身份或剧情。改配置后重新读 `context`，旧版本号自动失效。
+可复用玩法优先查 `types list`，再用[类型包、组件和分支声明](TYPES.md)。临时单体状态仍可使用带生命周期的 `extensions`。普通回合用顶层 `definitions` 声明 `local.*`，顶层 `components` 挂载或更新，不写入 `changes`。先做完整预演。人物 `body`、`mind` 可以为 `null`，不要假设所有实体都具备这些属性。
 
-只读取当前 `types.yaml` 指定版本的快照，不自动转换旧档。快照 `schema_version` 与数据库 `user_version` 独立。
+运行时只读 v6 快照，`schema_version` 与数据库 `user_version` 独立。升级 v5 热档：停服，在仓库根目录运行 `python3 engine/upgrade_v6.py 档名` 演练，再加 `--apply` 逐档备份、迁移和回读。冷档须先解档。重启服务并重新读取上下文。
 
 本工作区已安装 `.venv`，命令 `python3 story.py` 自动使用它。重建环境使用支持 `compression.zstd` 的 Python 3.14，在本目录运行 `python3 -m venv --copies .venv`，再运行 `.venv/bin/python -m pip install -r requirements-test.txt`（仅游玩可改用 `requirements.txt`）。测试：`.venv/bin/python -B -m unittest discover -v`。
