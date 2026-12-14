@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const contextUsage = `context [关键词] [--mode full|turn|delta] [--since CURSOR] [--regenerate]`
+
+const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--request-id ID] [--json|--render] 命令
+  list
+  ` + contextUsage + `
+  commit 版本号 [文件或 -] [--regenerate 新分支名]
+  graph preview [--file 本地路径] [--brief] [--director] [--regenerate]
+  scene|map|cast|show|panel|player|graph|history|branches|tree|diff [参数...]
+commit 和 graph preview 默认从标准输入读取回合对象；--render 仅用于 commit，成功后显示正文和状态栏。
+环境变量: STORY_URL, STORY_TOKEN, STORY_SAVE, STORY_BRANCH`
+
+type options struct {
+	base, save, branch, id string
+	raw, render            bool
+}
+
+func main() {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "story:", err)
+		os.Exit(1)
+	}
+}
+
+func run(argv []string, in io.Reader, out io.Writer) error {
+	var opt options
+	base := os.Getenv("STORY_URL")
+	if base == "" {
+		base = "http://127.0.0.1:8765"
+	}
+	fs := flag.NewFlagSet("story", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&opt.base, "url", base, "")
+	fs.StringVar(&opt.save, "save", os.Getenv("STORY_SAVE"), "")
+	fs.StringVar(&opt.branch, "branch", os.Getenv("STORY_BRANCH"), "")
+	fs.StringVar(&opt.id, "request-id", "", "")
+	fs.BoolVar(&opt.raw, "json", false, "")
+	fs.BoolVar(&opt.render, "render", false, "")
+	err := fs.Parse(argv)
+	if errors.Is(err, flag.ErrHelp) {
+		_, err = fmt.Fprintln(out, usage)
+		return err
+	}
+	if err != nil || fs.NArg() == 0 {
+		return errors.New(usage)
+	}
+	var empty bool
+	fs.Visit(func(f *flag.Flag) { empty = empty || f.Value.String() == "" })
+	if empty {
+		return errors.New("命令行选项值不能为空")
+	}
+	cmd := fs.Arg(0)
+	if opt.render && (cmd != "commit" || opt.raw) {
+		return errors.New("--render 仅用于 commit，不能与 --json 同用")
+	}
+	if cmd == "commit" && opt.id == "" {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return errors.New("无法生成 request_id")
+		}
+		opt.id = hex.EncodeToString(id[:])
+	}
+	if opt.id != "" && (!utf8.ValidString(opt.id) || strings.TrimSpace(opt.id) == "" || strings.IndexFunc(opt.id, unicode.IsControl) >= 0) {
+		return errors.New("request_id 无效")
+	}
+	token := os.Getenv("STORY_TOKEN")
+	if err := opt.execute(cmd, fs.Args()[1:], token, in, out); err != nil {
+		msg := err.Error()
+		if cmd == "commit" {
+			msg += fmt.Sprintf(" (request_id=%q)", opt.id)
+		}
+		if token != "" {
+			msg = strings.ReplaceAll(msg, token, "[redacted]")
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func validName(s string) bool {
+	return s != "" && s != "." && s != ".." && strings.TrimSpace(s) == s &&
+		utf8.ValidString(s) && !strings.ContainsAny(s, `/\`) && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func readObject(path string, in io.Reader) (json.RawMessage, error) {
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("无法打开回合文件: %w", err)
+		}
+		defer f.Close()
+		in = f
+	}
+	data, err := readLimited(in, 16<<20)
+	if err != nil {
+		return nil, fmt.Errorf("读取回合: %w", err)
+	}
+	data = bytes.Trim(data, " \r\n\t")
+	if len(data) == 0 || data[0] != '{' || !utf8.Valid(data) || !json.Valid(data) {
+		return nil, errors.New("回合必须是单个 UTF-8 JSON 对象")
+	}
+	return data, nil
+}
+
+func contextPath(args []string) (string, error) {
+	q := url.Values{"keywords": {""}}
+	if len(args) > 0 && !strings.HasPrefix(args[0], "--") {
+		q.Set("keywords", args[0])
+		args = args[1:]
+	}
+	for len(args) > 0 {
+		key, value, inline := strings.Cut(args[0], "=")
+		args = args[1:]
+		switch key {
+		case "--regenerate":
+			if inline || q.Has("regenerate") {
+				return "", errors.New("用法: " + contextUsage)
+			}
+			q.Set("regenerate", "true")
+		case "--mode", "--since":
+			if !inline && len(args) > 0 && !strings.HasPrefix(args[0], "--") {
+				value, args = args[0], args[1:]
+			}
+			name := key[2:]
+			if q.Has(name) || strings.TrimSpace(value) == "" {
+				return "", fmt.Errorf("%s 需要一个非空值且只能指定一次", key)
+			}
+			if name == "mode" && value != "full" && value != "turn" && value != "delta" {
+				return "", errors.New("--mode 仅支持 full、turn 或 delta")
+			}
+			q.Set(name, value)
+		default:
+			return "", errors.New("用法: " + contextUsage)
+		}
+	}
+	return "/context?" + q.Encode(), nil
+}
+
+type commitRequest struct {
+	RequestID  string          `json:"request_id"`
+	Version    string          `json:"version"`
+	Turn       json.RawMessage `json:"turn"`
+	Regenerate string          `json:"regenerate,omitempty"`
+}
+
+func (opt options) request(cmd string, args []string, in io.Reader) (string, any, error) {
+	switch cmd {
+	case "context":
+		path, err := contextPath(args)
+		return path, nil, err
+	case "commit":
+		body := commitRequest{RequestID: opt.id}
+		if n := len(args); n >= 3 && args[n-2] == "--regenerate" {
+			if !validName(args[n-1]) || strings.HasPrefix(args[n-1], "--") {
+				return "", nil, errors.New("--regenerate 需要有效的新分支名")
+			}
+			body.Regenerate = args[n-1]
+			args = args[:n-2]
+		}
+		if len(args) < 1 || len(args) > 2 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") ||
+			(len(args) == 2 && strings.HasPrefix(args[1], "--")) {
+			return "", nil, errors.New("用法: commit 版本号 [文件或 -] [--regenerate 新分支名]")
+		}
+		path := "-"
+		if len(args) == 2 {
+			path = args[1]
+		}
+		turn, err := readObject(path, in)
+		body.Turn, body.Version = turn, args[0]
+		return "/turns", body, err
+	case "scene", "map", "cast", "show", "panel", "player", "graph", "history", "branches", "tree", "diff":
+		body := map[string]any{"command": cmd, "args": args}
+		if cmd == "graph" {
+			if start := previewOptions(args); start >= 0 {
+				forward, path, err := previewFile(args, start)
+				if err != nil {
+					return "", nil, err
+				}
+				draft, err := readObject(path, in)
+				body["args"], body["draft"] = forward, draft
+				return "/query", body, err
+			}
+		}
+		return "/query", body, nil
+	default:
+		return "", nil, errors.New(usage)
+	}
+}
+
+// Skip graph's node selector, but don't treat e.g. `memories preview` as a draft.
+func previewOptions(args []string) int {
+	i := 0
+	if len(args) > 0 {
+		key, _, inline := strings.Cut(args[0], "=")
+		switch key {
+		case "--node", "--step", "--tag":
+			i++
+			if !inline {
+				i++
+			}
+		}
+	}
+	if i < len(args) && args[i] == "preview" {
+		return i + 1
+	}
+	return -1
+}
+
+func previewFile(args []string, start int) ([]string, string, error) {
+	var path string
+	forward := args[:start:start]
+	for i := start; i < len(args); i++ {
+		key, value, inline := strings.Cut(args[i], "=")
+		if key != "--file" {
+			forward = append(forward, args[i])
+			continue
+		}
+		if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			i++
+			value = args[i]
+		}
+		if path != "" || value == "" {
+			return nil, "", errors.New("--file 需要本地路径且只能指定一次")
+		}
+		path = value
+	}
+	if path == "" {
+		path = "-"
+	}
+	return forward, path, nil
+}
+
+type result struct {
+	Text                  *string `json:"text"`
+	Version, Branch, Save string
+	Node, Step            *int64
+	Simulation            json.RawMessage
+}
+
+func (r result) render(turn json.RawMessage) string {
+	// Only remove the engine's version line, never an arbitrary first line.
+	header := fmt.Sprintf("%s %s %s #%d 步 %d\n", r.Save, r.Version, r.Branch, *r.Node, *r.Step)
+	receipt := strings.TrimPrefix(*r.Text, header)
+	var sim struct {
+		Status, Reason string
+		End            *int64 `json:"actual_end_time"`
+	}
+	if len(r.Simulation) > 0 && json.Unmarshal(r.Simulation, &sim) != nil {
+		return *r.Text
+	}
+	// An interrupted turn may have ended before the submitted narration.
+	if strings.HasPrefix(receipt, "interrupted ") {
+		return receipt
+	}
+	if sim.Status == "interrupted" {
+		warning := "interrupted"
+		if sim.End != nil {
+			warning += fmt.Sprintf(" %d", *sim.End)
+		}
+		return strings.TrimSpace(warning+" "+sim.Reason) + "\n" + receipt
+	}
+	status := receipt
+	if strings.HasPrefix(status, "【导演结算】") {
+		_, status, _ = strings.Cut(status, "\n")
+	}
+	bar, ok := strings.CutPrefix(status, "---\n")
+	if !ok || !strings.HasPrefix(strings.TrimLeft(bar, "\n"), "**当前状态**") {
+		return *r.Text
+	}
+	var draft struct{ Narration string }
+	if json.Unmarshal(turn, &draft) != nil || strings.TrimSpace(draft.Narration) == "" {
+		return *r.Text
+	}
+	return strings.TrimRight(draft.Narration, "\r\n") + "\n\n" + receipt
+}
+
+func (opt options) execute(cmd string, args []string, token string, in io.Reader, out io.Writer) error {
+	api, err := newAPI(opt.base, token)
+	if err != nil {
+		return err
+	}
+	if cmd == "list" {
+		if len(args) != 0 {
+			return errors.New("用法: story [--json] list")
+		}
+		list, data, err := api.list()
+		if err != nil {
+			return err
+		}
+		return api.output(out, opt.raw, data, list.text())
+	}
+	endpoint, body, err := opt.request(cmd, args, in)
+	if err != nil {
+		return err
+	}
+	if opt.save == "" {
+		list, _, err := api.list()
+		if err != nil {
+			return err
+		}
+		current, err := list.current()
+		if err != nil {
+			return err
+		}
+		opt.save = current.Name
+		if opt.branch == "" {
+			opt.branch = current.Branch
+		}
+	} else if opt.branch == "" {
+		opt.branch = "main"
+	}
+	if !validName(opt.save) || !validName(opt.branch) {
+		return errors.New("无效的档名或分支名")
+	}
+	path := "/" + url.PathEscape(opt.save) + "/branches/" + url.PathEscape(opt.branch)
+	var reply result
+	data, err := api.call(path+endpoint, body, &reply)
+	if err != nil {
+		return err
+	}
+	if reply.Text == nil || (endpoint != "/query" && (reply.Version == "" || reply.Node == nil ||
+		reply.Step == nil || reply.Branch == "" || reply.Save == "")) {
+		return errors.New("API 响应缺少必需字段")
+	}
+	text := *reply.Text
+	if commit, ok := body.(commitRequest); opt.render && ok {
+		text = reply.render(commit.Turn)
+	}
+	return api.output(out, opt.raw, data, text)
+}
+
+func (api *apiClient) output(out io.Writer, raw bool, data []byte, text string) error {
+	if token := api.token; token != "" && (strings.Contains(text, token) ||
+		(raw && bytes.Contains(data, []byte("Bearer "+token)))) {
+		return errors.New("API 响应包含认证信息，已拒绝输出")
+	}
+	if raw {
+		_, err := out.Write(data)
+		return err
+	}
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	_, err := io.WriteString(out, text)
+	return err
+}

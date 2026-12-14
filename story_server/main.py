@@ -1,0 +1,180 @@
+"""Story Engine Server: one HTTP listener for gameplay and Admin."""
+
+import asyncio
+from collections import deque
+import hmac
+import os
+import re
+import time
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import ROOT
+from .service import Gameplay, SQLiteRepository, QUERIES
+from admin.routes import app as management
+import setting
+import story
+
+
+class Turn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    version: str = Field(pattern='^[0-9a-f]{16}$')
+    request_id: str = Field(pattern='^[A-Za-z0-9_.:-]{1,128}$')
+    turn: dict[str, Any]
+    regenerate: str | None = Field(None, min_length=1, max_length=48)
+
+
+class Result(BaseModel):
+    save: str
+    branch: str
+    node: int
+    step: int
+    version: str
+    text: str
+    mode: Literal['full', 'turn', 'delta'] | None = None
+    cursor: str | None = None
+    simulation: dict[str, Any] | None = None
+
+
+class Inspection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    command: Literal[*QUERIES]
+    args: list[str] = Field(default_factory=list, max_length=32)
+    draft: dict[str, Any] | None = None
+
+
+class Output(BaseModel):
+    text: str
+
+
+BRANCH = '/api/v1/saves/{name}/branches/{branch}'
+DIST = ROOT / 'admin' / 'dist'
+LOCAL = ('127.0.0.1', 'localhost', '::1')
+DEV = ['http://127.0.0.1:5173', 'http://localhost:5173']
+GAME = re.compile(r'/api/v1/saves/[^/]+/branches/[^/]+/(context|turns|query)')
+
+
+def create_app(repository=None):
+    api = FastAPI(title='Story Engine Server', version='1.0.0')
+    game = Gameplay(repository or SQLiteRepository())
+    started = time.monotonic()
+    subscribers = set()
+    durations = deque(maxlen=1024)
+    token = os.getenv('STORY_TOKEN', '')
+    admin_token = os.getenv('STORY_ADMIN_TOKEN', token)
+    if token and not admin_token:
+        raise ValueError('STORY_ADMIN_TOKEN 不能为空')
+
+    @api.middleware('http')
+    async def protect(request: Request, call_next):
+        path = request.url.path
+        if not path.startswith('/api/'):
+            return await call_next(request)
+        if admin_token:
+            auth = request.headers.get('authorization', '').encode()
+            if not hmac.compare_digest(auth, f'Bearer {admin_token}'.encode()):
+                if not token or not hmac.compare_digest(auth, f'Bearer {token}'.encode()):
+                    return JSONResponse({'detail': '需要有效的访问令牌'}, 401)
+                if not (GAME.fullmatch(path) or (path == '/api/v1/saves' and request.method == 'GET')):
+                    return JSONResponse({'detail': '需要管理员令牌'}, 403)
+        else:
+            origin = request.headers.get('origin')
+            if (request.url.hostname not in LOCAL or not request.client or request.client.host not in LOCAL
+                    or (origin and origin not in DEV and origin != str(request.base_url).rstrip('/'))):
+                return JSONResponse({'detail': '无令牌模式仅限本机访问'}, 403)
+        begin = time.monotonic()
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        durations.append((time.monotonic() - begin) * 1000)
+        if (request.method in ('POST', 'PUT', 'DELETE') and 200 <= response.status_code < 300
+                and not path.endswith(('/query', '/validate', '/simulate'))
+                and response.headers.get('Idempotency-Replayed') != 'true'):
+            for signal in subscribers:
+                signal.set()
+        return response
+
+    api.add_middleware(CORSMiddleware, allow_origins=DEV, allow_methods=['*'], allow_headers=['*'])
+
+    @api.exception_handler(story.VersionConflict)
+    async def conflict(request, exc):
+        return JSONResponse({'detail': str(exc)}, 409)
+
+    @api.exception_handler(FileNotFoundError)
+    async def missing(request, exc):
+        return JSONResponse({'detail': str(exc)}, 404)
+
+    @api.exception_handler(OverflowError)
+    @api.exception_handler(ValueError)
+    async def invalid(request, exc):
+        return JSONResponse({'detail': str(exc)}, 400)
+
+    @api.get(BRANCH + '/context', response_model=Result, tags=['game'])
+    def context(name: str, branch: str, keywords: str = Query('', max_length=8192), regenerate: bool = False,
+                mode: Literal['full', 'turn', 'delta'] | None = None, since: str | None = Query(None, max_length=128)):
+        return game.context(name, branch, keywords, regenerate, mode, since)
+
+    @api.post(BRANCH + '/turns', response_model=Result, response_model_exclude_none=True,
+              tags=['game'], responses={409: {'description': 'Conflict'}})
+    def commit(name: str, branch: str, body: Turn, response: Response):
+        result, replay = game.commit(name, branch, **body.model_dump())
+        response.headers['Idempotency-Replayed'] = str(replay).lower()
+        return result
+
+    @api.post(BRANCH + '/query', response_model=Output, tags=['game'])
+    def query(name: str, branch: str, body: Inspection):
+        return game.query(name, branch, **body.model_dump())
+
+    @api.get('/api/v1/system/status', tags=['system'])
+    async def status():
+        samples = sorted(durations)
+        return {'uptime_seconds': int(time.monotonic() - started), 'subscribers': len(subscribers),
+                'samples': len(samples), 'p95_ms': round(samples[int(len(samples) * .95)], 2) if samples else None,
+                'cache': {f.__name__: f.cache_info()._asdict() for f in (setting.story, setting.world, setting.lore)}}
+
+    @api.get('/api/v1/events', response_class=StreamingResponse, tags=['system'])
+    async def events():
+        async def stream():
+            signal = asyncio.Event()
+            subscribers.add(signal)
+            try:
+                yield 'data: {"type":"ready"}\n\n'
+                while True:
+                    try:
+                        await asyncio.wait_for(signal.wait(), timeout=15)
+                    except TimeoutError:
+                        yield ': keepalive\n\n'
+                    else:
+                        signal.clear()
+                        yield 'data: {"type":"changed"}\n\n'
+            finally:
+                subscribers.discard(signal)
+        return StreamingResponse(stream(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
+
+    api.include_router(management, prefix='/api/v1', tags=['admin'])
+    api.include_router(management, prefix='/api', include_in_schema=False)
+    if (DIST / 'assets').is_dir():
+        api.mount('/assets', StaticFiles(directory=DIST / 'assets'), name='assets')
+    if (DIST / 'index.html').is_file():
+        @api.get('/{path:path}', include_in_schema=False)
+        def spa(path: str):
+            if path.startswith('api/'):
+                raise HTTPException(404, 'API endpoint not found')
+            return FileResponse(DIST / 'index.html')
+    return api
+
+
+app = create_app()
+
+
+def start():
+    import uvicorn
+    host = os.getenv('STORY_HOST', os.getenv('ADMIN_HOST', '127.0.0.1'))
+    port = int(os.getenv('STORY_PORT', os.getenv('ADMIN_PORT', '8765')))
+    if host not in LOCAL and not (os.getenv('STORY_ADMIN_TOKEN') or os.getenv('STORY_TOKEN')):
+        raise SystemExit('非本机监听必须配置令牌，请在 HTTPS 反向代理后部署')
+    uvicorn.run(app, host=host, port=port, access_log=False, workers=1, timeout_graceful_shutdown=3)

@@ -1,0 +1,47 @@
+# parent 是地理归属，不是可通行的路线。双向门只登记一次。
+scenes:
+  city: {name: 圣彼得堡}
+  old_town: {name: 旧城区, parent: city}
+  apartment: {name: 安娜的公寓, parent: old_town}
+  street:
+    name: 圣彼得堡旧城区街道，公寓门前
+    parent: old_town
+    environment: {privacy: public}
+    facilities: {doorstep: 门阶}
+  entrance: {name: 玄关, parent: apartment, facilities: {rack: 衣帽架}}
+  living_room:
+    name: 客厅
+    parent: apartment
+    environment: {privacy: shared}
+    facilities: {table: 矮木桌, lamp: 旧落地灯, radiator: 铸铁暖气片}
+  bedroom:
+    name: 圣彼得堡旧城区公寓卧室
+    parent: apartment
+    environment: {privacy: private}
+    facilities: {bed: 床, wardrobe: 衣柜, window: 双层木窗, quilt: 冬被, radiator: 铸铁暖气片, bedside_table: 床头柜}
+  kitchen:
+    name: 厨房
+    parent: apartment
+    environment: {privacy: shared}
+    facilities: {stove: 炉灶, fridge: 冰箱, counter: 流理台}
+  bathroom:
+    name: 浴室
+    parent: apartment
+    environment: {privacy: private}
+    facilities: {washer: 洗衣机, sink: 洗漱台}
+  cafe: {name: 街角甜品咖啡馆, parent: old_town, environment: {privacy: public}}
+  supermarket: {name: 大道旁的大型超市, parent: old_town, environment: {privacy: public}}
+  university: {name: 大学, parent: city}
+  classroom: {name: 教室, parent: university}
+  canteen: {name: 食堂, parent: university}
+passages:
+  front: {a: street, b: entrance, door: closed}
+  hall: {a: entrance, b: living_room, door: open}
+  bedroom_door: {a: living_room, b: bedroom, door: open}
+  kitchen_door: {a: living_room, b: kitchen, door: open}
+  bathroom_door: {a: living_room, b: bathroom, door: closed}
+  cafe_door: {a: street, b: cafe, door: open}
+  shop_door: {a: street, b: supermarket, door: open}
+  commute: {a: street, b: university, door: open}
+  class_door: {a: university, b: classroom, door: open}
+  canteen_door: {a: university, b: canteen, door: open}

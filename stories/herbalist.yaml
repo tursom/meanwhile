@@ -1,0 +1,33 @@
+name: 林间药铺
+world: fantasy
+initial_control: traveler
+lead: keeper
+# 旅人使用创角预设，店主使用共享卡。
+cast:
+  traveler: tursom
+  keeper: anna
+default_start: 避雨
+creation:
+  name: {field: identity.name, label: 旅人叫什么名字？, type: Text}
+  age: {field: identity.age_years, label: 旅人几岁？, type: Integer, min: 1}
+  lineage: {field: state.extensions.lineage, label: 旅人属于哪个族群？, type: Text}
+  homeland: {field: identity.origin, label: 从哪里来？, type: Text}
+  profession: {field: identity.occupation, label: 以什么为业？, type: Text}
+  talent: {field: state.extensions.talent, label: 具有哪种魔法天赋？, type: Text}
+  skills: {field: state.skills, label: 擅长什么技能？, type: List, detail: 多项可用逗号分隔。}
+  gear: {field: state.equipment, label: 行囊里带了什么？, type: List, detail: 每件物品单独登记。}
+  purpose: {field: state.extensions.purpose, label: 为何踏上旅途？, type: Text}
+  other: {field: supplement, label: 其他想补充的设定？, type: Text}
+  cash: {field: state.cash, label: 初始金币, type: Integer, mode: fixed, default: 12}
+  travel_note: {field: state.extensions.travel_note, label: 旅行印记, type: Text, mode: generated, detail: 可根据玩家明确描述的旅途经历概括一个简短的外在细节，无依据时跳过。}
+starts:
+  避雨:
+    scene: porch
+    weather: 细雨
+    clock: '16:20'
+    characters:
+      traveler: {cash: 12, pose: 站在檐下，身旁放着行囊。}
+      keeper: {cash: 40, pose: 在柜台后整理药草，抬眼望向门口。}
+    relationship: {identity: 陌生人, affection: 0}
+    recent: 旅人与药铺店主素未谋面。
+    next: 门廊下的风铃刚响，旅人尚未决定是否进门。

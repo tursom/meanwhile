@@ -1,0 +1,48 @@
+# Local playthroughs, imported transcripts and agent sessions
+/saves/
+/engine/legacy/
+/engine/82_97.md
+/engine/pi.md
+/.pi-web/
+*.sqlite
+*.sqlite-*
+*.sqlite.zst
+turn.json
+intent.json
+answers.json
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Python environments, caches and test output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Admin frontend
+node_modules/
+/admin/dist/
+/admin/frontend/dist/
+*.tsbuildinfo
+
+# Go client binaries
+/client/story
+/client/story.exe
+/client/*.test
+
+# Local tools and logs
+*.log
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

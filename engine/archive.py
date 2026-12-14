@@ -1,0 +1,225 @@
+"""Cold storage for story slots. Callers hold locked() for the whole operation.
+
+The logical path is always NAME.sqlite, even while only NAME.sqlite.zst exists.
+"""
+
+from compression import zstd
+from contextlib import closing, contextmanager
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import sqlite3
+import stat
+from tempfile import TemporaryDirectory
+
+
+CHUNK = 1024 * 1024
+MAX_SIZE = 8 * 1024**3
+
+
+@contextmanager
+def locked(folder):
+    folder.mkdir(exist_ok=True)
+    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def names(folder):
+    return sorted({p.name.removesuffix('.zst').removesuffix('.sqlite')
+                   for p in folder.iterdir() if p.name.endswith(('.sqlite', '.sqlite.zst'))})
+
+
+def regular(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError(f'{path.name} 必须是普通文件，不能是链接')
+    return True
+
+
+def stored(path):
+    cold = path.with_suffix('.sqlite.zst')
+    hot_exists, cold_exists = regular(path), regular(cold)
+    if hot_exists and cold_exists:
+        raise ValueError(f'{path.stem} 同时存在数据库和归档，请人工核对')
+    for suffix in ('-journal', '-wal', '-shm'):
+        sidecar = path.with_name(path.name + suffix)
+        if regular(sidecar):
+            raise ValueError(f'存在 {sidecar.name}，请先关闭数据库并确认日志已合并')
+    return path if hot_exists else cold if cold_exists else None
+
+
+def existing(path):
+    source = stored(path)
+    if source is None:
+        raise ValueError(f'存档不存在：{path.stem}')
+    return source
+
+
+def _check(db):
+    if db.execute('PRAGMA user_version').fetchone() != (2,):
+        raise ValueError('不支持的数据库格式')
+    if (db.execute('PRAGMA integrity_check').fetchone() != ('ok',)
+            or db.execute('PRAGMA foreign_key_check').fetchone() is not None):
+        raise ValueError('存档完整性检查失败')
+    if not db.execute('''SELECT 1 FROM active JOIN branches ON name=branch
+                         JOIN nodes ON nodes.id=head WHERE singleton=1''').fetchone():
+        raise ValueError('存档没有有效的当前节点')
+    db.execute('SELECT name, node FROM tags LIMIT 0')
+    if db.execute('SELECT 1 FROM nodes WHERE NOT json_valid(snapshot) LIMIT 1').fetchone():
+        raise ValueError('存档含无效的快照 JSON')
+
+
+@contextmanager
+def _exclusive(path):
+    # Also refuse a live SQLite transaction outside the CLI/admin directory lock.
+    with closing(sqlite3.connect(f'{path.as_uri()}?mode=rw', uri=True, timeout=0)) as db:
+        db.execute('BEGIN EXCLUSIVE')
+        existing(path)
+        yield db
+
+
+def _compress(src, target):
+    size = os.fstat(src.fileno()).st_size
+    if not 0 < size <= MAX_SIZE:
+        raise ValueError('存档大小超出归档范围')
+    compressor = zstd.ZstdCompressor(options={zstd.CompressionParameter.checksum_flag: 1})
+    compressor.set_pledged_input_size(size)
+    digest = hashlib.sha256()
+    with target.open('xb') as dst:
+        while chunk := src.read(CHUNK):
+            digest.update(chunk)
+            dst.write(compressor.compress(chunk))
+        dst.write(compressor.flush())
+    return digest.digest()
+
+
+def _decode(source, output=None):
+    """Require one complete checksummed frame, including when verifying a new archive."""
+    digest = hashlib.sha256()
+    decoder = zstd.ZstdDecompressor()
+    with source.open('rb') as src:
+        header = src.peek(18)[:18]
+        size = zstd.get_frame_info(header).decompressed_size
+        # Frame Header Descriptor bit 2 is the Zstandard Content_Checksum_flag.
+        if not size or size > MAX_SIZE or not header[4] & 4:
+            raise ValueError('归档缺少校验和或原始大小无效')
+        total = 0
+        while not decoder.eof:
+            data = b''
+            if decoder.needs_input:
+                data = src.read(CHUNK)
+                if not data:
+                    raise ValueError('归档被截断')
+            chunk = decoder.decompress(data, CHUNK)
+            total += len(chunk)
+            if total > size:
+                raise ValueError('归档大小不符')
+            digest.update(chunk)
+            if output is not None:
+                output.write(chunk)
+        if total != size or decoder.unused_data or src.read(1):
+            raise ValueError('归档大小不符或有多余数据')
+    return digest.digest()
+
+
+def _stamp(path):
+    if path is None:
+        return None
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _publish(path, staging, source, stamp):
+    """Publish without replacement. A crash may leave both names, never neither."""
+    target = path.with_suffix('.sqlite.zst') if source == path else path
+    staging.chmod(0o600)
+    with staging.open('rb') as stream:
+        os.fsync(stream.fileno())
+    if stored(path) != source or _stamp(source) != stamp:
+        raise ValueError(f'存档已变化：{path.stem}')
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.link(staging, target)
+        staging.unlink()
+        os.fsync(fd)
+        if source is not None:
+            source.unlink()
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def pack(path):
+    if existing(path) != path:
+        raise ValueError(f'已经归档：{path.stem}')
+    with TemporaryDirectory(dir=path.parent) as tmp, _exclusive(path) as db:
+        _check(db)
+        staging = Path(tmp) / 'archive.zst'
+        stamp = _stamp(path)
+        # Closing any fd for this inode drops the process's POSIX SQLite locks.
+        with path.open('rb') as src:
+            try:
+                if _compress(src, staging) != _decode(staging):
+                    raise ValueError('归档回读与源文件不一致')
+            except zstd.ZstdError as exc:
+                raise ValueError(f'压缩失败：{exc}') from exc
+            _publish(path, staging, path, stamp)
+
+
+@contextmanager
+def materialize(path, mode):
+    """Yield a SQLite path. Publish cold writes only after commit and close."""
+    if mode == 'rwc':
+        source = stored(path)
+        if source is not None:
+            raise ValueError('已有同名存档')
+    elif mode in ('ro', 'rw'):
+        source = existing(path)
+        if source == path:
+            yield path
+            return
+    else:
+        raise ValueError('无效的数据库访问模式')
+
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        staging = Path(tmp) / 'slot.sqlite'
+        stamp = _stamp(source)
+        if source is not None:
+            try:
+                with staging.open('xb') as dst:
+                    digest = _decode(source, dst)
+            except zstd.ZstdError as exc:
+                raise ValueError(f'归档损坏：{exc}') from exc
+            with staging.open('rb') as src:
+                if hashlib.file_digest(src, 'sha256').digest() != digest:
+                    raise ValueError('解档回读与归档内容不一致')
+            with closing(sqlite3.connect(f'{staging.as_uri()}?immutable=1', uri=True)) as db:
+                _check(db)
+        yield staging
+        if mode != 'ro':
+            existing(staging)  # Never publish a database with outstanding sidecars.
+            _publish(path, staging, source, stamp)
+
+
+def restore(path):
+    if existing(path) == path:
+        raise ValueError(f'未归档：{path.stem}')
+    with materialize(path, 'rw'):
+        pass
+
+
+def delete(path):
+    source = existing(path)
+    if source == path:
+        with _exclusive(path):
+            source.unlink()
+    else:
+        source.unlink()

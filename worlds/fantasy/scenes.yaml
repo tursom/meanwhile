@@ -1,0 +1,15 @@
+scenes:
+  valley: {name: 雾松谷}
+  porch:
+    name: 雾松谷，林间药铺门前
+    parent: valley
+    environment: {privacy: public}
+    facilities: {bell: 门廊风铃}
+  shop:
+    name: 林间药铺
+    parent: valley
+    facilities: {counter: 柜台, scales: 黄铜药秤, cabinet: 药柜}
+  trail: {name: 林间小道, parent: valley}
+passages:
+  shop_door: {a: porch, b: shop, door: open}
+  path: {a: porch, b: trail, door: open}

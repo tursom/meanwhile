@@ -1,0 +1,79 @@
+name: 圣彼得堡旧城区同居日常
+world: saint-petersburg
+initial_control: tursom
+lead: anna
+cast:
+  anna: anna
+  tursom: tursom
+default_start: 初遇
+creation:
+  name: {field: identity.name, label: 你希望怎么称呼自己？, type: Text, detail: 留空沿用创角预设的名字。}
+  age: {field: identity.age_years, label: 角色几岁？, type: Integer, min: 1, max: 120}
+  height: {field: appearance.height_cm, label: 身高是多少厘米？, type: Height, min: 1, max: 300}
+  weight: {field: appearance.weight_kg, label: 体重是多少公斤？, type: Weight, min: 1, max: 500}
+  appearance: {field: appearance.build, label: 外貌和体型有什么特点？, type: Text}
+  traits: {field: personality.traits, label: 性格关键词有哪些？, type: List, detail: 多项可用逗号分隔。}
+  major: {field: identity.major, label: 在圣彼得堡读什么专业？, type: Text}
+  russian: {field: languages.ru, label: 俄语水平如何？, type: Enum, options: [none, basic, intermediate, fluent, native]}
+  finances: {field: background.livelihood, label: 家庭经济状况和生活费来源如何？, type: Text}
+  cash: {field: state.cash, label: 初始生活费有多少卢布？, type: Integer, mode: default, default: 50000, min: 0}
+  history: {field: background.history, label: 有哪些影响这次留学的经历？, type: List}
+  other: {field: supplement, label: 还有哪些个人设定？, type: Text, detail: 可以直接用自然语言描述。}
+starts:
+  初遇:
+    scene: street
+    items:
+      polar_bear_doll: {name: 北极熊玩偶}
+      cigarette: {name: 香烟}
+      suitcase: {name: 行李箱}
+    characters:
+      anna:
+        cash: 12000
+        pose: 安娜夹着北极熊玩偶，叼着烟，俯身冷淡地看向摔倒的陌生人。灰色宽大旧款男式连帽衫、黑色运动背心、深蓝色牛仔裤、白色平角内裤，脏兮兮的白色球鞋，没穿袜子。
+        expression: 冷淡
+        gaze: tursom
+        inventory: [polar_bear_doll, cigarette]
+        body: {satiety: 45, stamina: {current: 60}}
+        outfit: {top: 灰色宽大旧款男式连帽衫, inner: 黑色运动背心, bottom: 深蓝色牛仔裤, underwear: 白色平角内裤, shoes: 脏兮兮的白色球鞋, socks: 未穿}
+      tursom:
+        pose: 拖着行李箱滑倒在地，穿得多，没摔疼，懒得立即起来
+        inventory: [suitcase]
+    relationship: {identity: 陌生人, affection: -2}
+    recent: 两人尚未交谈，未交换姓名，不知道对方的语言能力。tursom 发现了一间租金极低的公寓，还没有认出房东。没有入住、同居或恋爱经历。
+    next: |-
+      玩家原文：“（我拖着行李箱走在圣彼得堡旧城区的街道上，脚一滑，摔倒了，幸好穿的多，摔得不疼）老实说，不知道出于什么心态，我甚至懒得立即爬起来。这时，一抹影子盖在我的脸上。一个女孩俯身看向我，开口道...”
+
+      从女孩第一句话接起，不再重演摔倒。原始资料另记门口姿势为「转身往屋里走，夹着北极熊玩偶，叼着烟」，位置为「公寓门口，准备进入屋内」。这是门口的动作参考，接戏以最后一句的俯身为准，不提前让她离开。
+    accounts: 月租 6,000 卢布。尚无付款记录，不能预扣房租或押金。
+  春节:
+    scene: bedroom
+    day: 98
+    weekday: 五
+    clock: '09:35'
+    weather: 窗外白雪皑皑，屋里暖气充足
+    occasion: 二月上旬，大年初一
+    items:
+      polar_bear_doll: {name: 北极熊玩偶}
+    characters:
+      anna:
+        cash: 17750
+        pose: 安娜刚睡醒，穿着燕麦奶白色珊瑚绒居家服和浅灰色毛绒地板袜，搂着灰扑扑的北极熊玩偶，缩在 tursom 怀里。
+        inventory: [polar_bear_doll]
+        spatial: {anchor: bed, covered_by: quilt}
+        body: {satiety: 58, stamina: {current: 86}}
+        outfit: {home: 燕麦奶白色珊瑚绒居家服, socks: 浅灰色毛绒地板袜}
+        skills: [中文：笨蛋、饿了、抱抱、冷死了]
+      tursom:
+        pose: 躺在被窝里搂着刚睡醒的安娜
+        spatial: {anchor: bed, covered_by: quilt}
+        skills: [中餐, 炖肉]
+    relationship: {identity: 同居恋人, affection: 150}
+    long_term: |-
+      仅本线及其分支继承 [Gemini 旧记录](../82_97.md)。tursom 是安娜的房客兼同居恋人，温和耐心，擅长中餐和炖肉，负责三餐。她叫他「穷光蛋管家」（broke butler），却心疼他花钱，常主动支付买菜和零食钱。她已习惯白天牵手出门，借他挡住陌生人的视线，遇到本地人又会主动帮他翻译。她听得懂「笨蛋、饿了、抱抱、冷死了」等零星中文。家里衣柜和洗漱台也有他的东西。
+
+      第83天，两人在街角咖啡馆吃过浆果蛋糕、喝过热可可，又去买了新衣。tursom 置办的衣橱：燕麦奶白珊瑚绒居家服、浅灰毛绒地板袜；炭黑过膝双面呢大衣、黑羊毛防滑雪地靴、深灰羊绒长围巾、半指毛绒手套；奶杏色露肩针织衫、浅灰格纹和黑灰暗格百褶短裙、白过膝棉袜、加绒黑连裤袜；黑蕾丝蝴蝶结薄纱睡裙及配套长袜、奶白拼浅樱粉蕾丝内衣套装。
+    recent: tursom 这个寒假留在圣彼得堡陪安娜过年。第 96 天，两人一起买了年货，给木窗贴上红窗花和「福」字，给门把手和落地灯系上红缎带。除夕傍晚，安娜包的第一个饺子露了馅，鼻尖还沾了面粉。后来两人包出了整整两排饺子，吃过饺子又一起吃砂糖橘和零食守岁。
+    next: 初一早饭还没做。两人都没起床，等待玩家的第一步。谢肉节集市、郊外短途游、白夜和暑假回国筹备尚未发生。
+    accounts: 以导入记录末尾的余额为起点。安娜已付年货款 2,650 卢布；tursom 已预付下个月全额房租 6,000 卢布。两笔均已结算，不再重复记账。
+    creation:
+      cash: {field: state.cash, label: 已结算余额, type: Integer, mode: fixed, default: 18200}

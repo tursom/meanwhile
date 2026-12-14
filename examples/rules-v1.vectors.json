@@ -1,0 +1,20 @@
+{
+  "ir": "story.rules/1",
+  "packages": ["demo.rest"],
+  "manifest": [{"id":"demo.rest","version":"1.0.0","sha256":"8a634527bfb601b11035e3e323e1e35c34e5904d90280a4e07c2904bc177e324"}],
+  "bindings": {
+    "person.body.stamina.capacity": 100,
+    "person.body.stamina.current": 60,
+    "person.posture": "lying",
+    "event.minutes": 5
+  },
+  "cases": [
+    {"override": {}, "changes": {"body.stamina.current": 70}},
+    {"override": {"event.minutes": 0}, "changes": {}},
+    {"override": {"person.posture": null}, "changes": {}},
+    {"override": {"person.posture": "sitting"}, "changes": {}},
+    {"override": {"person.body.stamina.current": null}, "changes": {}},
+    {"override": {"person.body.stamina.capacity": 62}, "changes": {"body.stamina.current": 62}},
+    {"override": {"event.minutes": 9007199254740991}, "error": "overflow"}
+  ]
+}

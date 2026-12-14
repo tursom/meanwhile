@@ -1,0 +1,154 @@
+"""Cross-check partial execution against full simulation and exercise read budgets."""
+from contextlib import closing
+import json
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+import blocks
+import scenes
+import state
+import timeline as tree
+
+
+def turn(minutes=1, **edits):
+    return {'input': '观察', 'narration': '静候', 'minutes': minutes, **edits}
+
+
+def large_world(count):
+    data = state.initial()
+    data['scenes']['remote'] = {**data['scenes']['cafe'], 'name': '远方'}
+    data['items'].update({f'letter_{i}': {'name': f'旧信 {i}', 'location': {'scene': 'remote', 'relation': 'at'}}
+                          for i in range(count)})
+    data['graph']['events'] = {f'visit_{i}': {'summary': f'旅行 {i}', 'participants': ['anna']}
+                               for i in range(count)}
+    return state.normalize(data)
+
+
+class BlocksTest(unittest.TestCase):
+    def start(self, data):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        tree.schema(self.db)
+        with self.db:
+            tree.start(self.db, data)
+        self.expected = data
+
+    def play(self, draft, *, local=True):
+        self.expected = state.advance(self.expected, draft)
+        with self.db:
+            if local:
+                with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected global read')):
+                    node = tree.play(self.db, draft)
+            else:
+                node = tree.play(self.db, draft)
+        self.assertEqual(tree.load(self.db, node), self.expected)
+        self.assertEqual(tree.summary(self.db, node)['step'], self.expected['step'])
+        return node
+
+    def test_read_budgets_and_structural_sharing(self):
+        self.start(large_world(1000))
+        db = self.db
+        reader = tree.reader(db, 0)
+        local = reader.window(context=True)
+        self.assertNotIn('remote', local['scenes'])
+        self.assertNotIn('letter_0', local['items'])
+        self.assertFalse(local['graph']['events'])
+        self.assertLess(reader.store.reads, 500)
+        reads = reader.store.reads
+        self.assertEqual([e['summary'] for e in reader.memories('anna', 2)], ['旅行 998', '旅行 999'])
+        self.assertLess(reader.store.reads - reads, 100)
+        before = db.execute('SELECT count(*) FROM cas_objects').fetchone()[0]
+        for _ in range(21):
+            tree.play(db, turn())
+        self.assertEqual(reader.root, tree.reader(db, 21).root)
+        self.assertEqual(db.execute('SELECT count(*) FROM cas_objects').fetchone()[0], before)
+        with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected global read')):
+            self.assertEqual(len(list(tree.summaries(db))), 22)
+            self.assertEqual([item[0] for item in tree.recent(db, 21, 2)], [21, 20])
+            tree.play(db, turn(changes={'characters': {'anna': {'pose': '坐下'}}}))
+        self.assertLess(db.execute('SELECT count(*) FROM cas_objects').fetchone()[0] - before, 80)
+        self.assertEqual(tree.load(db, 22)['characters']['anna']['pose'], '坐下')
+
+    def test_route_items_and_relations(self):
+        self.start(state.initial())
+        self.play(turn(routes={'anna': ['cafe']}, changes={'characters': {'anna': {'pose': '进店'}}}))
+        self.play(turn(4, payments=[{'from': 'anna', 'to': 'tursom', 'amount': 11, 'reason': '零用钱'}]))
+        self.play(turn(changes={'characters': {'tursom': {'inventory': []}}}))
+        self.play(turn(0, routes={'tursom': ['cafe']}))
+        self.play(turn(changes={'relationships': {'anna->tursom': {'affection': {'increase': 2}}}}))
+        self.play(turn(routes={'tursom': ['street'], 'anna': ['street']}))
+        self.play(turn(changes={'characters': {'tursom': {'inventory': ['suitcase']}}}))
+        self.assertEqual(scenes.view(tree.window(self.db, 7), 'anna'), scenes.view(self.expected, 'anna'))
+
+    def test_clock_deadlines_and_branch_isolation(self):
+        data = large_world(1)
+        data['items']['letter_0']['extensions'] = {'wet': {'type': 'Boolean', 'value': True, 'label': '潮湿',
+                                                         'remaining_minutes': 8}}
+        self.start(state.normalize(data))
+        self.play(turn(0, schedule=[
+            {'scene': 'remote', 'kind': 'lighting', 'value': '灯亮', 'after': 10},
+            {'scene': 'remote', 'kind': 'temperature', 'target': 'letter_0', 'value': '31', 'after': 5}]))
+        self.play(turn(3))
+        with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected global read')):
+            future = tree.reader(self.db, 2).preview(turn(8))
+            self.assertEqual(future['scenes']['remote']['environment']['lighting'], '灯亮')
+        self.assertEqual(tree.load(self.db, 2), self.expected)
+        self.play(turn(2))
+        self.assertEqual(self.expected['items']['letter_0']['temperature'], 31)
+        self.play(turn(8))
+        self.assertFalse(self.expected['items']['letter_0']['extensions'])
+        self.assertEqual(self.expected['scenes']['remote']['environment']['lighting'], '灯亮')
+        tree.mark(self.db, '早些时候', 2, branch=True)
+        self.expected = tree.load(self.db, 2)
+        self.play(turn(1))
+        self.assertEqual(len(self.expected['pending']), 2)
+        self.assertEqual(self.expected['items']['letter_0']['extensions']['wet']['remaining_minutes'], 4)
+
+    def test_explicit_graph_projection_is_local(self):
+        from test_worldgraph import magic
+        base = state.initial(story_id='herbalist')
+        self.start(state.normalize({**base, 'graph': magic()}))
+        self.play(turn(5))
+        self.assertEqual(self.expected['graph']['nodes']['gem']['properties']['energy'], 25)
+        self.assertEqual(scenes.view(tree.window(self.db, 1), 'keeper'), scenes.view(self.expected, 'keeper'))
+
+    def test_indexed_memories_and_copy(self):
+        self.start(large_world(2))
+        self.play(turn(graph={'events': {'visit_0': {'summary': '有分歧', 'participants': ['tursom'],
+                                                     'perspectives': {'tursom': '看错了'}}}}))
+        self.play(turn(graph={'events': {'visit_1': None}}))
+        reader = tree.reader(self.db, 2)
+        self.assertEqual(reader.memories('anna'), [])
+        self.assertEqual(reader.memories('tursom')[0]['summary'], '看错了')
+        self.assertEqual(len(tree.reader(self.db, 0).memories('anna')), 2)
+        with closing(sqlite3.connect(':memory:')) as other:
+            tree.schema(other)
+            tree.export(self.db, other, 2)
+            self.assertEqual(tree.load(other, 2), self.expected)
+
+    def test_legacy_entry_and_rejected_turn(self):
+        data = state.initial()
+        self.start(data)
+        self.db.execute('DROP TABLE summaries')
+        self.db.execute('DROP TABLE cas_objects')
+        self.db.execute('UPDATE nodes SET snapshot=? WHERE id=0', (json.dumps(data),))
+        self.db.commit()
+        self.assertIsNone(tree.reader(self.db, 0))
+        self.play(turn(), local=False)
+        self.assertEqual(self.db.execute('SELECT snapshot FROM nodes WHERE id=0').fetchone()[0], json.dumps(data))
+        self.assertTrue(tree.reader(self.db, 1))
+        with self.assertRaises(ValueError), self.db:
+            tree.play(self.db, turn(changes={'characters': {'anna': {'inventory': ['suitcase']}}}))
+        self.assertEqual(tree.active(self.db)[1], 1)
+        self.assertEqual(tree.load(self.db, 1), self.expected)
+
+    def test_shared_item_reference_not_duplicated(self):
+        self.start(large_world(1))
+        with self.assertRaises(ValueError), self.db:
+            tree.play(self.db, turn(changes={'characters': {'anna': {'inventory': ['letter_0']}}}))
+        self.assertEqual(tree.load(self.db, 0), self.expected)
+
+
+if __name__ == '__main__':
+    unittest.main()

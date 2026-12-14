@@ -1,0 +1,65 @@
+# Story Rules v1
+
+故事可以选用一组规则，缺省为空。`story.rules/1` 是创作工具和引擎之间的 JSON 契约。Python SDK 只是第一个生成器，运行时不导入 SDK，不执行包内脚本。原有 `graph.rules` 仍负责自定义图的 `signal` 和 `adjust`；两套规则不共用写入字段。
+
+## 从示例开始
+
+在项目根目录：
+
+```sh
+python3 examples/rest.py                      # 重新生成示例包，只运行可信的作者代码
+python3 engine/story.py rulesets demo.rest    # 校验文件、依赖，打印版本和内容摘要
+python3 engine/story.py schema ruleset        # JSON Schema Draft 2020-12
+```
+
+[示例源码](../examples/rest.py) 编译为 [demo.rest.ir.json](../rulesets/demo.rest.ir.json)。第三方包只需分发 IR，不要直接运行不可信的构建脚本。把下面一行放在自建 `stories/<故事>.yaml` 顶层（与 `world` 同级），然后按 [README](README.md) 的创角流程开新档：
+
+```yaml
+rulesets: [demo.rest]
+```
+
+示例按**步前** `posture: lying` 恢复已知的体力，每分钟 2 点。若当前体力 60、容量 100，预演 5 分钟后应为 70。`pose` 自由文本不充当姿势枚举。可在起点人物下声明 `posture: lying` 和 `body: {stamina: {current: 60}}`。在相应目标档和分支用 `graph preview` 传完整草稿，例如：
+
+```json
+{"input":"休息五分钟","narration":"窗外的雨声渐渐小了。","minutes":5}
+```
+
+`rule_effects` 是本轮实际变动列表，每项含 `actor`、`field`、`before`、`after`。仅供叙述者核对，不自动成为角色知识。提交只传正常草稿，引擎重新计算，不接受客户端回传效果或修改规则包。重复手改本轮已自动改变的字段会拒绝整步。
+
+开档时只读 `rulesets/<包ID>.ir.json` 普通文件，校验后一并写入存档的内容寻址对象池。`context` 展示摘要，`show --json` 的 `snapshot.rulesets` 可查原始包。替换或移除外部 IR 不影响旧档、分支、复制档；仍需故事和世界配置。旧档不会自动启用新规则。服务端升级后需重启故事服务以加载新契约。
+
+## 编写规则
+
+作者脚本可用 `PYTHONPATH=engine python3 my_rules.py` 运行；SDK 和 [IR 校验器](rule_ir.py) 仅依赖标准库。以下示例沿原生 `LocatedIn` 查询步前所在房间，读取环境温度：
+
+```python
+from story_sdk import RuleSet, Character, Scene, Event
+
+rules = RuleSet('demo.weather', version='1.0.0', requires={'demo.rest': '1.0.0'})
+
+@rules.on(Event.TimeElapsed)
+def cold(ctx):
+    person = ctx.select(Character)
+    room = person.follow('LocatedIn', Scene)
+    with ctx.when(room.temperature < 0):
+        person.body.thermal_comfort.decrease(ctx.minutes)
+
+rules.compile('rulesets/demo.weather.ir.json')
+```
+
+`compile()` 不传路径时返回 JSON 对象。普通函数、循环和常量在构建时执行，运行时条件用 `with ctx.when(...)`，嵌套表示逻辑与。对符号值使用 `& | ~`、`ctx.min`、`ctx.max`，不能用 Python 的 `if`、`and`、`or` 或链式比较。`adjust` 和 `increase` 传入有符号增量，`decrease(x)` 编译为 `0 - x`。默认用函数名作规则 ID，可用 `@rules.on(Event.TimeElapsed, id='cold')` 覆盖。
+
+依赖不自动查找：上例需同时声明 `rulesets: [demo.weather, demo.rest]`，校验时也要列出全部包。`requires` 是 ID 到精确版本的映射，不决定执行顺序。重复包、包内重复规则、缺依赖、版本不匹配、循环依赖一律拒绝。
+
+## 其他 SDK 和后端的契约
+
+结构以 `schema ruleset` 为准；静态类型、引用、资源限制及下列语义也必须验证。用 [一致性向量](../examples/rules-v1.vectors.json) 读取示例包，按 `bindings` 覆盖各例的 `override`，比较单人的变更后值或溢出错误。参考执行器为 [rules_runtime.py](rules_runtime.py)。
+
+- UTF-8 JSON，无重复键，单文件不超过 131072 字节。包名和规则名为小写点分标识符，版本为 `x.y.z`。摘要为按对象键升序、无多余空白、保留数组顺序的紧凑 JSON 的 SHA-256，不包含末尾换行。字符串只允许 ASCII，转义遵循 Python `json.dumps(..., ensure_ascii=True, sort_keys=True, separators=(',', ':'))`。摘要用于识别内容，不是来源认证。
+- 每档最多 16 包，每包 1 至 32 条规则、共 2048 个表达式节点，每条规则 1 至 8 个效果。`when` 和 `value` 分别从深度 1 开始，最大 16 层。字面量、`get` 和运算各算一个节点。
+- 唯一触发器 `time_elapsed`，零分钟及管理操作不触发。按模拟实际终点计算 `event.minutes`，不按计划时长。`Character` 遍历全部人物实例（含访客，不含场景 `locals`）。每个实例读同一份步前事实，先结算规则，再应用本轮显式变更和路线。
+- `get` 允许 `event.minutes`、`person.posture`、`room.temperature`、`room.humidity`、`person.body.stamina.capacity` 和可写字段（读取时加 `person.`）。`person.posture` 为字符串，其余为整数。`adjust.field` 只允许 `body.stamina.current`、`body.satiety`、`body.hydration`、`body.sleepiness`、`body.thermal_comfort`。
+- 字面量限整数、布尔值和最多 64 个 ASCII 字符的字符串，不接受浮点数。`add/sub/mul/min/max` 和 `lt/le/gt/ge` 仅接受两整数；`eq/ne` 要求两端类型相同；`and/or` 取两布尔值，`not` 取一布尔值。无隐式类型转换。所有操作数均求值，任一未知则结果未知。目标未知时跳过；只在条件为真时计算 `value`，未知增量跳过。
+- 整数范围为 ±(2⁵³−1)。读取、运算和最终合计增量越界均拒绝整步。每个人物每个字段的增量精确求和，最后一次加到原值并截断至 `[0, capacity]` 或 `[0, 100]`。仅输出有变化的字段，按人物 ID、字段名排序。不得依赖包的声明顺序或把中间结果反馈给另一条规则。
+
+本版没有随机数、脚本执行、任意图遍历或自定义事件循环。扩展不兼容的计算语义时应增加 IR 版本，不能让旧存档静默改变运行规律。

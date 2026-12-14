@@ -1,0 +1,232 @@
+version: 4
+types:
+  Count: {type: Integer, min: 0}
+  Positive: {type: Integer, min: 1}
+  Money: {type: Integer, min: 0, operations: [], unit: 卢布}
+  Percentage: {type: Bounded, min: 0, max: 100, operations: [set, increase, decrease]}
+  Mood: {type: Bounded, min: -100, max: 100, operations: [set, increase, decrease]}
+  Affection:
+    type: Bounded
+    min: -150
+    max: 150
+    operations: [set, increase, decrease]
+    thresholds: {-150: 负向, 0: 中性, 1: 正向, 150: 满值}
+  Stamina: {type: Resource, min: 0, capacity: 100}
+  Height: {type: Decimal, places: 1, min: 0, unit: cm}
+  Weight: {type: Decimal, places: 2, min: 0, unit: kg}
+  Posture: {type: Enum, values: [standing, sitting, lying, crouching, bending, kneeling, other]}
+  Weekday: {type: Enum, values: [一, 二, 三, 四, 五, 六, 日]}
+  CharacterRef: {type: Reference, target: characters}
+  ItemRef: {type: Reference, target: items}
+  SceneRef: {type: Reference, target: scenes}
+  Door: {type: Enum, values: [open, closed, locked]}
+  Privacy: {type: Enum, values: [public, shared, private]}
+  Reach: {type: Bounded, min: 0, max: 8}
+  Environment:
+    type: Struct
+    fields:
+      temperature: Optional<Integer>
+      humidity: Optional<Percentage>
+      lighting: Optional<Text>
+      privacy: Optional<Privacy>
+      noise: Optional<Text>
+      noise_range: Optional<Reach>
+      smell: Optional<Text>
+      smell_range: Optional<Reach>
+  LocalNPC:
+    type: Struct
+    fields:
+      name: Text
+      role: Text
+      pose: Optional<Text>
+  Scene:
+    type: Struct
+    readonly: [last_updated]
+    fields:
+      name: Text
+      parent: Optional<SceneRef>
+      environment: Optional<Environment>
+      facilities: Optional<Map<Text,Text>>
+      menu: Optional<Map<Text,Count>>
+      locals: Optional<Map<Text,LocalNPC>>
+      details: Details
+      extensions: Extensions
+      last_updated: Count
+  Passage:
+    type: Struct
+    fields:
+      a: SceneRef
+      b: SceneRef
+      door: Door
+      sound_transmission: Optional<Transmission>
+      smell_transmission: Optional<Transmission>
+  Spatial:
+    type: Struct
+    readonly: [scene]
+    fields:
+      scene: SceneRef
+      anchor: Optional<Text>
+      facing: Optional<Text>
+      covered_by: Optional<Text>
+  Relation: {type: Enum, values: [at, 'on', inside, under, near]}
+  Placement:
+    type: Struct
+    fields:
+      scene: Optional<SceneRef>
+      anchor: Optional<Text>
+      relation: Relation
+      target: Optional<ItemRef>
+  EventKind: {type: Enum, values: [facility, lighting, pose, temperature]}
+  Task:
+    type: Struct
+    fields:
+      scene: SceneRef
+      kind: EventKind
+      target: Optional<Text>
+      value: Text
+      after: Positive
+  Pending:
+    type: Struct
+    fields: {due: Count, task: Task}
+  Willingness: {type: Enum, values: [willing, unsure, unwilling, pause]}
+  Intimacy:
+    type: Struct
+    fields:
+      extensions: Extensions
+      willingness: Optional<Willingness>
+      tension: Optional<Percentage>
+      physical_comfort: Optional<Percentage>
+  Body:
+    type: Struct
+    fields:
+      height: Optional<Height>
+      weight: Optional<Weight>
+      satiety: Optional<Percentage>
+      stamina: Stamina
+      hydration: Optional<Percentage>
+      sleepiness: Optional<Percentage>
+      hygiene: Optional<Percentage>
+      health: Optional<Percentage>
+      thermal_comfort: Optional<Percentage>
+      conditions: List<Text>
+  Mind:
+    type: Struct
+    fields:
+      mood: Optional<Mood>
+      stress: Optional<Percentage>
+      loneliness: Optional<Percentage>
+      social_anxiety: Optional<Percentage>
+      security: Optional<Percentage>
+      emotions: List<Text>
+  Hands:
+    type: Struct
+    fields:
+      left: Optional<ItemRef>
+      right: Optional<ItemRef>
+  Item:
+    type: Struct
+    fields:
+      name: Text
+      lifecycle: Optional<EntityLife>
+      location: Optional<Placement>
+      temperature: Optional<Integer>
+      extensions: Extensions
+  Character:
+    type: Struct
+    readonly: [profile]
+    fields:
+      profile: CharacterProfile
+      spatial: Spatial
+      intimacy: Optional<Intimacy>
+      extensions: Extensions
+      cash: Money
+      pose: Text
+      posture: Optional<Posture>
+      expression: Optional<Text>
+      gaze: Optional<CharacterRef>
+      gaze_scene: Optional<Text>
+      outfit: Map<Text,Text>
+      hands: Hands
+      inventory: List<ItemRef>
+      body: Body
+      mind: Mind
+      knowledge: List<Text>
+      intentions: List<Text>
+      skills: List<Text>
+  Relationship:
+    type: Struct
+    fields:
+      extensions: Extensions
+      identity: Text
+      affection: Affection
+      trust: Optional<Percentage>
+      familiarity: Optional<Percentage>
+      dependence: Optional<Percentage>
+      vigilance: Optional<Percentage>
+      impressions: List<Text>
+      promises: List<Text>
+  World:
+    type: Struct
+    readonly: [day, clock, elapsed_minutes, location]
+    fields:
+      extensions: Extensions
+      day: Positive
+      clock: Optional<Clock>
+      weekday: Optional<Weekday>
+      elapsed_minutes: Count
+      weather: Optional<Text>
+      occasion: Optional<Text>
+      location: Text
+  Memory:
+    type: Struct
+    fields: {long_term: Text, recent: Text, next: Text, accounts: Text}
+  Payment:
+    type: Struct
+    fields: {from: Text, to: Text, amount: Positive, reason: Text}
+  VisitMode: {type: Enum, values: [guest, travel]}
+  Visitor:
+    type: Struct
+    fields:
+      card: Text
+      mode: VisitMode
+      source_slot: Text
+      source_node: Count
+      source_story: Text
+      source_world: Text
+      source_instance: Text
+      source_origin: Text
+      memories: List<Text>
+      brought_items: List<ItemRef>
+      keep_memories: Boolean
+      keep_relationship: Boolean
+  Snapshot:
+    type: Struct
+    readonly: [schema_version, step, origin, turn, story_id, world_id, visitors, pending, controlled_id, graph, tracking, rulesets]
+    fields:
+      schema_version: Version
+      story_id: Text
+      controlled_id: CharacterRef
+      graph: GraphData
+      rulesets: RulePacks
+      tracking: Tracking
+      world_id: Text
+      visitors: Map<Text,Visitor>
+      step: Count
+      origin: Text
+      world: World
+      scenes: Map<Text,Scene>
+      passages: Map<Text,Passage>
+      pending: List<Pending>
+      characters: Map<Text,Character>
+      items: Map<Text,Item>
+      relationships: Map<Text,Relationship>
+      memory: Memory
+      turn: RecordedTurn
+
+# Display order and formatting are independent of numeric validation.
+panel:
+  - {path: 'characters.{lead}.cash', type: Money, label: 资金, style: amount, slot: cash}
+  - {path: 'characters.{player}.cash', type: Money, label: 你的资金, style: amount, slot: player_cash}
+  - {path: 'relationships.{lead}->{player}.affection', type: Affection, label: 爱恋值, style: bar, slot: relationship}
+  - {path: 'characters.{lead}.body.satiety', type: Percentage, label: 饥饱值, style: bar}
+  - {path: 'characters.{lead}.body.stamina', type: Stamina, label: 体力值, style: bar}
