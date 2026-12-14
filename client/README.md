@@ -23,7 +23,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 | `--branch 分支` | `STORY_BRANCH` | 覆盖默认分支或当前档的活动分支。 |
 | `--request-id ID` | 无 | `commit` 默认生成 128 位随机 ID。仅重发同一次提交时复用。 |
 | `--json` | 无 | 成功时原样输出完整 JSON 响应体，包括服务端额外字段，不补换行。 |
-| `--render` | 无 | 仅用于 `commit`，在本地拼接已提交的正文与服务端状态栏。不能与 `--json` 同用。 |
+| `--render` | 无 | 仅用于 `commit`，直接输出服务端的 `rendered`，不含版本行。不能与 `--json` 同用。 |
 
 不指定存档时，每次需要档名的命令先 `GET /api/v1/saves`，按 `active_slot` 精确匹配 `saves[].name`，默认使用该项的 `active_branch`。当前档缺失、损坏或活动分支无效时报错，不猜测其他档或分支。`list` 只请求列表一次，用 `*` 标出当前档，也显示归档和错误信息。
 
@@ -63,11 +63,43 @@ HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。�
 
 `context [关键词] [--mode full|turn|delta] [--since CURSOR] [--regenerate]` 默认打印服务端 `text`。`mode` 和 `since` 仅在显式指定时发送。用 `./story --json context '买菜'` 获取 `version`、`node`、`step`、`branch`、`save`、实际 `mode` 和 `cursor`。`version` 用于提交，`cursor` 仅用于下次读取。若已看到上次提交的正文和新版本，可传 `--since "$CURSOR:$COMMITTED_VERSION"` 省去该轮正文。游标无效或缺失时回到完整模式；会话压缩后主动用 `--mode full`。详见[增量规则](../engine/README.md#连续游玩的上下文)。提交前核对目标，读写时固定同一档名和分支。
 
-`commit 版本号 [文件或 -] [--regenerate 新分支名]` 默认打印服务端 `text`。全局 `--render` 只在成功且识别出状态栏时输出本次提交的 `narration` 和状态栏，去掉版本行，保留导演结算提示。遇到 `interrupted` 时保留警告与状态栏，不展示可能超出实际终点的正文。无法识别的回执按原文输出。提交失败不输出草稿。
+`commit 版本号 [文件或 -] [--regenerate 新分支名]` 默认打印服务端 `text`：版本行、可能的中断或导演提示，以及完整的回合视图。全局 `--render` 直接输出响应顶层字符串 `rendered`，其中已包含提示和完整视图，不含版本行。中断时服务端省略正文。客户端不解析 `text`，也不拼接草稿。
 
-查询支持 `scene map cast show panel player graph types history branches tree diff`。`./story show --json` 是向引擎查询完整快照；`./story --json show` 是查看普通 `show` 的 HTTP 响应对象。
+若提交成功但 `rendered` 缺失或不是字符串，`--render` 会以非零状态退出，标准输出为空，标准错误含 `request_id`。**回合已提交，勿重试**，请在原档和对应分支核对记录。
+
+查询支持 `scene map cast show panel player graph types views history branches tree diff`。`./story show --json` 是向引擎查询完整快照；`./story --json show` 是查看普通 `show` 的 HTTP 响应对象。
 
 `graph preview [--file 本地路径] [--brief] [--director] [--regenerate]` 与 `commit` 共用回合读取逻辑。省略文件或写 `-` 均读标准输入。`--file` 和路径不发往服务端，文件内容作为 `draft`；其余参数按原顺序转发，`--brief` 可与 `--director`、`--regenerate` 组合。输入必须是单个 UTF-8 JSON 对象（最多 16 MiB），只传[回合本身](../engine/README.md#每回合)，客户端组装请求外层。成功响应最多 64 MiB。
+
+## 变换结果与部件
+
+```sh
+./story --save 主线 --branch 出门 graph outcomes --ref character:anna --limit 5
+./story --save 主线 --branch 出门 graph outcomes --ref node:dial --generation 2 --role part
+./story --save 主线 --branch 出门 graph --step 3 outcomes --role actor --type economy.Paid
+./story --save 主线 --branch 出门 graph --node 7 parts character:anna
+python3 engine/story.py graph --slot 主线 --tag 出门前 outcomes --id rent
+```
+
+两项都是**叙述者只读查询**，不代表角色知情。省略定位参数时从分支头查询；`--step`、`--node`、`--tag` 三选一，放在子命令前。默认直接打印 JSON；全局 `--json` 返回 HTTP 响应，查询结果需再解析 `text`。
+
+- `outcomes` 只沿所选节点及其祖先回查，节点从新到旧，同节点按记录逆序。每条保留原结果并加 `node`、`step`；用 `node` 和 `id` 区分不同回合的同名请求。`--ref` 精确匹配当时 `roles` 中的实例引用，配合 `--role` 可指定角色名；`--type` 匹配结果类型，`--id` 匹配动作请求 ID。条件同时满足后取 `--limit` 条（默认 10，范围 1 至 100）。
+- `--generation N` 必须与 `--ref` 同用，`N` 为正整数。按同一角色的 `roles[角色名]` 和 `generations[角色名]` 匹配。例如同名表盘删除后重建，`--ref node:dial --generation 1` 仍可查到旧表盘的删除记录，省略代次则查所有代。`external` 没有代次，加代次筛选不会命中。
+- `parts character:anna` 或 `parts node:vehicle` 返回该节点下已挂接部件的相对槽位路径 `path`、实例 `ref`、类型等。需查属性时用同一节点的 `graph properties 实例引用`。
+
+草稿顶层 `actions` 为 `[{"id":…, "type":…, "roles":…, "params":…}]`，`outcomes` 只读。普通 `graph preview`（含 `--brief`）返回本轮 `outcomes`，无结果时为 `[]`；`--director` 只查任务。`./story --json commit 版本号 turn.json` 的响应顶层也有 `outcomes`，不拼入 `rendered`。离线提交后可用 `graph --node 节点号 outcomes` 回查，或用 `show --node 节点号 --json` 核对 `snapshot.turn.outcomes`。
+
+在快照 `schema_version=13`、SQLite `user_version=9` 中，`snapshot.generations` 按实例引用记录截至所选节点的最后代次，包含已删除的引用，不能据此判断实例仍存在。动作可加 `"expected_generations":{"part":2}`，例如删除前确认 `roles.part` 仍是第二代，代次不符时拒绝执行。这里的键是角色名，不是实例引用；不要为 `external` 或 `composition.Attach` 即将创建的 `part` 指定预期代次。
+
+## 视图查询
+
+```sh
+./story views list
+./story views --slot 主线 --step 0 list
+./story --save 主线 --branch 出门 views --node 7 list
+```
+
+`views` 和 `types` 一样只读，不切档、不推进。紧跟命令的 `--slot` 用于选档，不能与显式 `--save` 冲突。其余参数（包括 `--step`、`--node` 或 `--tag`）按原顺序转发给服务端。默认打印响应的 `text`，全局 `--json` 输出完整响应。
 
 ## 类型反射
 

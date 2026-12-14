@@ -1,0 +1,89 @@
+# Fictional ledger example. One game drop-equivalent is 1,000 integer ticks.
+name: 眼药水与组合实体
+world: saint-petersburg
+initial_control: tursom
+cast: {tursom: tursom, anna: anna}
+default_start: 观察
+cast_archetypes: {anna: story.Observer}
+archetypes:
+  story.Observer:
+    capabilities: [spatial.Located, perception.Local, inventory.Carrier]
+    slots:
+      left_eye: {label: 左眼, accepts: [story.Eye], exposure: observable}
+      right_eye: {label: 右眼, accepts: [story.Eye], exposure: observable}
+definitions:
+  types:
+    story.MilliDrop: {base: core.Integer, min: 0}
+  properties:
+    story.strain: {type: std.Percentage, label: 酸涩度, audience: self}
+    story.amount: {type: story.MilliDrop, label: 存量, audience: hidden}
+  nodes:
+    story.Eye: {role: part, properties: {strain: story.strain}}
+    story.Batch: {}
+    story.Sink: {}
+  edges:
+    story.Bottled: {source: core.Item, target: story.Batch, properties: {amount: story.amount}}
+    story.Retained: {source: story.Eye, target: story.Batch, properties: {amount: story.amount}}
+    story.Lost: {source: story.Sink, target: story.Batch, properties: {amount: story.amount}}
+rewrites:
+  quantities:
+    story.MilliDrop:
+      dimension: story.DropEquivalent
+      base_unit: milli_drop
+      units: {drop: 1000}
+  ledgers:
+    story.Drops:
+      quantity: story.MilliDrop
+      relations: [story.Bottled, story.Retained, story.Lost]
+      accounts:
+        item:bottle: {capacity: 100000}
+        node:eye_a: {capacity: 3000}
+        node:eye_b: {capacity: 3000}
+        node:sink: {}
+  transforms:
+    story.ApplyDrops:
+      roles: {actor: core.Character, bottle: core.Item, eye: story.Eye, batch: story.Batch}
+      params: {drops: std.Positive}
+      require:
+        - edge: {type: core.Carries, source: actor, target: bottle}
+        - edge: {type: composition.HasPart, source: actor, target: eye, bind: mount}
+      effects:
+        - transfer: {ledger: story.Drops, from: bottle, to: eye, asset: batch, amount: {param: drops}, unit: drop}
+      record: {type: story.DropsApplied, capture: [mount.slot]}
+    story.ApplyAvailable:
+      roles: {actor: core.Character, bottle: core.Item, eye: story.Eye, batch: story.Batch}
+      params: {drops: std.Positive}
+      require:
+        - edge: {type: core.Carries, source: actor, target: bottle}
+        - edge: {type: composition.HasPart, source: actor, target: eye, bind: mount}
+      effects:
+        - transfer: {ledger: story.Drops, from: bottle, to: eye, asset: batch, amount: {param: drops}, unit: drop, policy: up_to}
+      record: {type: story.DropsApplied, capture: [mount.slot]}
+    story.Drain:
+      roles: {eye: story.Eye, sink: story.Sink, batch: story.Batch}
+      effects:
+        - transfer: {ledger: story.Drops, from: eye, to: sink, asset: batch, amount: '0.5', unit: drop}
+      record: {type: story.Drained}
+  scheduled: [story.Drain]
+  projections:
+    story.DropsApplied:
+      event: {summary: 安娜使用了眼药水。, participants: [actor]}
+      causal: {actors: [actor], targets: [eye]}
+starts:
+  观察:
+    scene: street
+    characters:
+      anna: {inventory: [bottle]}
+      tursom: {}
+    items:
+      bottle: {name: 眼药水瓶}
+    graph:
+      nodes:
+        eye_a: {type: story.Eye, properties: {strain: 40}}
+        eye_b: {type: story.Eye, properties: {strain: 10}}
+        batch: {type: story.Batch}
+        sink: {type: story.Sink}
+      edges:
+        left_mount: {type: composition.HasPart, source: 'character:anna', target: 'node:eye_a', properties: {slot: left_eye}}
+        right_mount: {type: composition.HasPart, source: 'character:anna', target: 'node:eye_b', properties: {slot: right_eye}}
+        supply: {type: story.Bottled, source: 'item:bottle', target: 'node:batch', properties: {amount: 100000}}

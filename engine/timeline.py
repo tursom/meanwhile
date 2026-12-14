@@ -9,18 +9,19 @@ import uuid
 
 import blocks
 import cas
-from contracts import RULES
+import narrative
+from core import TYPES, VERSION
 from state import normalize, require
 
 
-DB_VERSION = 3
+DB_VERSION = 9
 INTERVAL = 20
 MARKER = '$timeline'
 DELTA = 'delta/1'
 
 
 def create_auxiliary_tables(db):
-    """For fresh slots and offline migration; never repair an open slot."""
+    """Create auxiliary tables for fresh slots; never repair an open slot."""
     db.execute('''CREATE TABLE IF NOT EXISTS branch_revisions (
         branch TEXT PRIMARY KEY REFERENCES branches(name), revision INTEGER NOT NULL)''')
     db.execute('''CREATE TABLE IF NOT EXISTS turn_receipts (
@@ -188,19 +189,21 @@ def _decode(row):
     return data
 
 
-_HOT_KEYS = (RULES.snapshot.model_fields.keys() - blocks.COLD) | {
-    blocks.ROOT, '$pulse', '$serial', '$custom', '$types'}
+_HOT_KEYS = (TYPES['core.Snapshot']['fields'].keys() - blocks.COLD) | {
+    blocks.ROOT, '$serial', '$custom', '$types'}
 _FLAGS = {'$rulesets', '$simulation'}
 
 
 def _frame(data, step):
-    require(type(data.get('schema_version')) is int and data['schema_version'] == RULES.version, '不支持的快照版本')
+    require(type(data.get('schema_version')) is int and data['schema_version'] == VERSION, '不支持的快照版本')
     require(_HOT_KEYS <= data.keys() <= _HOT_KEYS | _FLAGS, '区块清单无效')
     cas.root_digest(data[blocks.ROOT])
     require(isinstance(data['$types'], str) and re.fullmatch('[0-9a-f]{64}', data['$types'])
-            and all(type(data[k]) is int and data[k] >= 0 for k in ('$pulse', '$serial'))
+            and type(data['$serial']) is int and data['$serial'] >= 0
             and type(data['$custom']) is bool and all(data.get(k, True) is True for k in _FLAGS)
-            and all(isinstance(data[k], dict) for k in ('world', 'turn', 'tracking', 'memory', 'components'))
+            and all(isinstance(data[k], dict) for k in ('world', 'turn', 'tracking', 'memory', 'components', 'generations'))
+            and type(data['tracking'].get('turn')) is int and 0 <= data['tracking']['turn'] <= step
+            and isinstance(data['tracking'].get('expiry'), dict) and isinstance(data['tracking'].get('stamps'), dict)
             and type(data['world'].get('elapsed_minutes')) is int and data['world']['elapsed_minutes'] >= 0,
             '区块清单无效')
     require(type(data['step']) is int and data['step'] == step, '节点与快照步数不一致')
@@ -225,7 +228,7 @@ def _chain(db, node):
 
 
 def _restore(state, step, data):
-    """Apply one decoded delta, including during offline migration before frame conversion."""
+    """Apply one decoded delta before validating the resulting frame."""
     _apply(state, data['patch'])
     require(type(state.get('step')) is int and state['step'] == step, '增量步数不一致')
     return state
@@ -280,7 +283,12 @@ def _play(db, turn, branch, head, hot, is_delta, simulation=None):
     result = view.commit(turn, simulation=simulation)
     if result is None:
         before = view.full()
-        result = view.update(before, advance(before, turn), simulation=simulation)
+        after = advance(before, turn)
+        if after['rewrites']['projections']:
+            from action_projection import project_causal
+            next_id = db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0]
+            project_causal(simulation, after, next_id)
+        result = view.update(before, after, simulation=simulation)
     return _append(db, head, hot, result, is_delta, branch, simulation)
 
 
@@ -288,7 +296,8 @@ def _summarize(db, node, frame):
     meta = {k: frame[k] for k in ('story_id', 'world_id', 'origin', 'step', 'controlled_id')}
     meta['world'] = {k: v for k, v in frame['world'].items() if k != 'extensions'}
     turn = frame['turn']
-    meta['turn'] = {'input': turn['input'][:256], 'narration': turn['narration'][:256], 'minutes': turn['minutes']}
+    meta['turn'] = {'input': turn['input'][:256], 'narration': narrative.plain(turn['narration'])[:256],
+                    'minutes': turn['minutes']}
     db.execute('INSERT INTO summaries VALUES (?,?)', (node, _json(meta)))
 
 

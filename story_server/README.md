@@ -41,11 +41,32 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 }
 ```
 
+`POST /turns` 成功后，`rendered` 是服务端生成的[完整回合](../engine/VIEWS.md)，包含可能的结算提示，不含版本行。`text` 另带首行版本信息。不要用提交草稿重组正文。`POST /query` 支持 `views`，例如 `{"command":"views","args":["describe","ui.Turn"]}`。
+
 `GET /context` 可传 `mode=full|turn|delta` 和 `since=上次cursor`。响应 `mode` 为实际模式，`cursor` 是下一次读取的凭据。`since` 可追加 `:上次提交返回的新版本` 确认已读该轮正文。服务端不保存会话缓存，无法复用时返回完整上下文。`POST /query` 的 `graph preview` 支持 `--brief`，详细语义见[连续游玩的上下文](../engine/README.md#连续游玩的上下文)。
 
 每次正式提交使用新 ID。事务内先查该档的请求回执，再校验版本、结算、追加节点并写回执。相同 ID 和内容返回原结果和 `Idempotency-Replayed: true`，即使之后已经撤销也不会再追加。原结果不代表最新进度。复用 ID 提交不同内容、版本过时或再生成目标重名返回 409，需重新核对。管理写接口不具备回合幂等保证。重新生成用 `GET /context?regenerate=true` 获取专用版本，再按原输入提交 `regenerate` 新分支名，不自动切换全局分支。
 
 导演推演由用户的 Agent 执行。`POST /query` 传 `{"command":"graph","args":["preview","--director"],"draft":{"input":"等一会儿","minutes":10}}`，解析 `text` 中的版本及任务。答复随 `POST /turns` 的 `turn.simulation.director_replies` 提交；工作流程与约束见[导演交互协议](../engine/SIMULATION.md#用户-agent-推演)。不需要服务器模型凭据或长连接。
+
+## 变换结果与部件
+
+游戏接口 `POST /query` 示例（各行是独立请求）：
+
+```jsonl
+{"command":"graph","args":["outcomes","--ref","character:anna","--limit","5"]}
+{"command":"graph","args":["outcomes","--ref","node:dial","--generation","2","--role","part"]}
+{"command":"graph","args":["--node","7","outcomes","--role","actor","--id","rent"]}
+{"command":"graph","args":["--step","3","parts","character:anna"]}
+```
+
+响应的 `text` 是 JSON 数组。`outcomes` 从所选节点沿祖先链倒查已记录的结果，不重放动作；每条附加 `node`、`step`。`parts` 只查该节点的部件树。两者都不接受 `draft`、`--slot` 或观察者参数。定位、筛选和顺序见[客户端说明](../client/README.md#变换结果与部件)。
+
+`--generation` 只匹配动作发生时同一角色的 `roles` 引用和 `generations` 代次。缺少 `--ref` 或代次不是正整数时返回 400。只传 `--ref` 时跨代查询。无实际主体的 `external` 在 `generations` 中没有对应键，按代次筛选不会命中。
+
+动作请求放在预演的 `draft.actions` 或提交的 `turn.actions`。每个动作可用 `expected_generations`（角色名 → 正整数）校验已有实例的代次，例如 `"expected_generations":{"actor":1}`。`graph preview`（包括 `--brief`，不含仅领取任务的 `--director`）在 `text` 的 JSON 中返回 `outcomes`；`POST /turns` 成功回执顶层返回 `outcomes`，重试复用原回执。每条含 `id`、`type`、`at`、`roles`、`generations`、`params`、`effects`、`captured`，不可作为输入提交。
+
+管理台「存档与故事线 → 变换结果」按 `snapshot.turn.outcomes` 展示动作发生时各角色的代次。展开节点代次表可查看 `snapshot.generations`（实例引用 → 最后代次，含已删除的引用）。完整记录和部件查询仅供叙述者核对，不自动进入人物感知、面板或正文。`GET /context` 不展开代次表、固定声明 `rewrites`、动作请求和结果明细。
 
 ## 类型反射
 
@@ -59,11 +80,11 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 `GET /context` 的完整、复用和增量模式均省略 `definitions` 和图类型声明，保留按主体引用组织的局部组件值。反射查询不改变分支头、版本或游标。
 
-## v7 数据契约
+## v13 数据契约
 
-- SQLite `user_version` 必须等于 `timeline.DB_VERSION`（3）。管理台列表对版本不符的档标明错误，不读取分支头或摘要。服务不自动迁移或补表；旧库须先备份并离线迁移，不能只修改版本号。
+- SQLite `user_version` 必须等于 `timeline.DB_VERSION`（9）。管理台列表对版本不符的档标明错误，不读取分支头或摘要。服务拒绝旧库，不补表、不提供迁移；不能只修改版本号。
 - 建档时统一创建存档 UUID、分支修订表和回合回执表 `turn_receipts`。复制存档会分配新 UUID，不复制原档回执。
-- 快照 `schema_version` 为 `7`，规则包使用 `story.rules/2`。人物卡和创角预设仍为 `schema_version: 1`，所有故事的 `by_origin` 键统一为 `故事ID:起点`，例如 `old-town:春节`。
+- 快照 `schema_version` 为 `13`，规则包使用 `story.rules/2`。人物卡和创角预设仍为 `schema_version: 1`，所有故事的 `by_origin` 键统一为 `故事ID:起点`，例如 `old-town:春节`。
 
 ## 运行边界
 

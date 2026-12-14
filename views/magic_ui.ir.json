@@ -1,0 +1,31 @@
+{
+  "ir": "story.views/1",
+  "id": "magic_ui",
+  "version": "1.0.0",
+  "requires_types": {
+    "magic": "1.0.0"
+  },
+  "definitions": {
+    "widgets": {
+      "magic_ui.CasterStatus": {
+        "children": [
+          {
+            "field": "magic.Caster.mana",
+            "renderer": "magic_ui.ManaBar"
+          }
+        ]
+      }
+    },
+    "renderers": {
+      "magic_ui.ManaBar": {
+        "accepts": "magic.Mana",
+        "base": "ui.Progress",
+        "filled": "◆",
+        "empty": "◇"
+      }
+    },
+    "blocks": {
+      "magic_ui.Incantation": "italic"
+    }
+  }
+}

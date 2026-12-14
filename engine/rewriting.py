@@ -1,0 +1,248 @@
+"""Run ordered actions on the turn's private working copy, never on a saved frame."""
+
+from copy import deepcopy
+
+from action_contract import Action, Outcome
+import generations
+
+
+def check(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _payment(state, action):
+    from transforms import transfer_balance
+
+    roles, params = action['roles'], action['params']
+    check(roles.keys() == {'actor', 'recipient'} and params.keys() == {'amount', 'reason'}, '支付字段无效')
+    payer, payee = roles['actor'], roles['recipient']
+    check(payer != payee, '收支双方无效')
+    amount = params['amount']
+    check(type(amount) is int and amount > 0 and isinstance(params['reason'], str) and params['reason'].strip(),
+          '支付需要正整数金额和收支事由')
+    wallets = []
+    for ref in (payer, payee):
+        if ref == 'external':
+            wallets.append(None)
+            continue
+        wallet = state['characters'].get(ref.removeprefix('character:'))
+        check(ref.startswith('character:') and wallet is not None, '收支双方无效')
+        check('cash' in wallet, '收支双方需要 economy.Wallet')
+        wallets.append(wallet)
+    before = [w['cash'] if w is not None else None for w in wallets]
+    check(before[0] is None or before[0] >= amount, '余额不足')
+    after = transfer_balance(*before, amount)
+    effects = []
+    for owner, wallet, old, new in zip((payer, payee), wallets, before, after, strict=True):
+        if wallet is not None:
+            wallet['cash'] = new
+            effects.append({'owner': owner, 'field': 'cash', 'before': old, 'after': new})
+    return {'type': 'economy.Paid', 'effects': effects}
+
+
+def _dispatch(state, action):
+    name = action['type']
+    if name == 'economy.Pay':
+        return _payment(state, action)
+    if name in state['rewrites']['transforms']:
+        import transforms
+        return transforms.execute(state, action)
+    import composition
+    import spatial_actions
+    import domain_actions
+    import stdlib
+    import type_modules
+    if name in composition.actions:
+        return {'effects': composition.action(state, action)}
+    for module in (spatial_actions, domain_actions):
+        if name in module.actions:
+            return {'effects': module.execute(state, action)}
+    handlers = stdlib.actions(stdlib.pinned(state['definitions']))
+    if name in handlers:
+        request = Action.model_validate(action)
+        for owner in request.roles.values():
+            check(type_modules._exists(state, owner), f'动作主体不存在：{owner}')
+        edits = handlers[name](state, request.roles, request.params)
+        check(isinstance(edits, dict) and edits, '标准库动作没有生成有效编辑')
+        return {'effects': domain_actions.apply_edits(state, edits)}
+    raise ValueError(f'未声明变换：{name}')
+
+
+def protected(state):
+    if state['rewrites']['ledgers']:
+        import transforms
+        return deepcopy(transforms.protected(state))
+
+
+def validate(state):
+    config = state['rewrites']
+    if config['transforms'] or config['ledgers'] or config['quantities']:
+        import transforms
+        import composition
+        import spatial_actions
+        import domain_actions
+        import stdlib
+        reserved = {'economy.Pay', *composition.actions, *spatial_actions.actions, *domain_actions.actions,
+                    *stdlib.actions(stdlib.pinned(state['definitions']))}
+        check(not reserved.intersection(config['transforms']), '不能覆盖内置变换')
+        transforms.validate(state)
+    scheduled = config['scheduled']
+    check(len(set(scheduled)) == len(scheduled) and set(scheduled) <= config['transforms'].keys(), '调度许可无效')
+    if config['projections']:
+        import action_projection
+        action_projection.validate(state)
+    seen = set()
+    for result in state['turn']['outcomes']:
+        check(result['id'] not in seen and result['at'] <= state['world']['elapsed_minutes'], '动作结果重复或时间无效')
+        seen.add(result['id'])
+
+
+def _structural_changes(before, graph):
+    # Compositions and transfers replace whole records copy-on-write. In-place
+    # scalar edits are reported separately by each executor, including equal writes.
+    for group, old in before.items():
+        current = graph[group]
+        for key in old.keys() | current.keys():
+            if old.get(key) is not current.get(key):
+                yield group[:-1] + ':' + key, '*'
+
+
+def _manual(request):
+    for kind in ('node', 'edge'):
+        for key in getattr(request.graph, kind + 's'):
+            yield kind + ':' + key, '*'
+    for owner, patch in request.graph.property_edits.items():
+        for alias in patch:
+            yield owner, alias
+    for owner, patch in request.components.items():
+        if not isinstance(patch, dict):
+            raise ValueError('无效组件变更')
+        for name, values in patch.items():
+            if not isinstance(values, dict):
+                yield owner, name
+            else:
+                for alias in values:
+                    yield owner, name + '.' + alias
+    for group in ('characters', 'items', 'scenes', 'passages', 'relationships'):
+        for key, patch in request.changes.get(group, {}).items():
+            for name in patch:
+                yield group[:-1] + ':' + key, name
+    for who in request.routes:
+        yield 'character:' + who, 'spatial'
+
+
+def _overlaps(a, b):
+    return '*' in (a, b) or a == b or a.startswith(b + '.') or b.startswith(a + '.')
+
+
+def _dependencies(state, action):
+    """Track the underlying facts, not the spelling of a graph projection."""
+    roles = action['roles']
+    spec = state['rewrites']['transforms'].get(action['type'], {})
+    if spec:
+        check(roles.keys() == spec['roles'].keys(), '变换角色不完整或多余')
+    for condition in spec.get('require', ()):
+        match = condition['edge']
+        kind = match['type']
+        source, target = roles[match['source']], roles[match['target']]
+        if kind == 'core.Carries':
+            yield source, 'inventory'
+            yield target, 'location'
+        elif kind in ('core.LocatedIn', 'core.Placed'):
+            yield source, 'spatial' if source.startswith('character:') else 'location'
+        elif kind == 'core.Gaze':
+            yield source, 'gaze'
+            yield source, 'spatial'
+            yield target, 'spatial'
+        elif kind == 'core.PartOf':
+            yield source, 'parent'
+        else:
+            for key, edge in state['graph']['edges'].items():
+                if (edge['type'], edge['source'], edge['target']) == (kind, source, target):
+                    yield 'edge:' + key, '*'
+
+
+class Plan:
+    def __init__(self, state, request, computed, effects):
+        self.state, self.request = state, request
+        self.outcomes = state['turn']['outcomes'] = []
+        self.ids = set()
+        self.writes = set()
+        self.reads = set()
+        self.scheduled = set()
+        self.auto = computed.copy()
+        for row in effects:
+            owner = row['actor']
+            self.auto.add((owner if ':' in owner or owner == 'world' else 'character:' + owner, row['field']))
+        self.balance = protected(state)
+
+    def guard(self):
+        check(self.balance == protected(self.state), '受管存量只能通过守恒转移变更')
+
+    def record(self, action, *, at, key=None):
+        key = key or action['id']
+        check(key not in self.ids, f'本轮动作 ID 重复：{key}')
+        self.ids.add(key)
+        self.reads.update(_dependencies(self.state, action))
+        spec = self.state['rewrites']['transforms'].get(action['type'])
+        structural = action['type'].startswith('composition.') or (
+            spec and any('transfer' in change for change in spec['effects']))
+        graph = self.state['graph']
+        bound = generations.bind(self.state, action)
+        identities = dict(generations.identities(self.state)) if structural else None
+        before = {k: graph[k].copy() for k in ('nodes', 'edges')} if structural else {}
+        result = _dispatch(self.state, action)
+        if structural:
+            generations.advance(self.state, identities)
+            if action['type'] == 'composition.Attach':
+                bound['part'] = self.state['generations'][action['roles']['part']]
+        writes = self.scheduled if key.startswith('@timer/') else self.writes
+        writes.update(_structural_changes(before, graph))
+        for effect in result['effects']:
+            if 'owner' in effect and 'field' in effect:
+                writes.add((effect['owner'], effect['field']))
+        if action['type'] not in self.state['rewrites']['transforms']:
+            self.guard()
+        else:
+            self.balance = protected(self.state)
+        self.outcomes.append(Outcome(id=key, type=result.get('type', action['type']), at=at,
+                                     roles=action['roles'], generations=bound, params=action['params'],
+                                     effects=deepcopy(result['effects']), captured=deepcopy(result.get('captured', {})))
+                             .model_dump(mode='json'))
+
+    def run_action(self, action, due, task_id):
+        action = Action.model_validate(action).model_dump()
+        check(action['type'] in self.state['rewrites']['scheduled'] and 'actor' not in action['roles'],
+              '未获定时执行授权')
+        self.guard()
+        self.record(action, at=due, key='@timer/' + task_id)
+
+    def finish(self, timer_writes):
+        self.guard()
+        request, state = self.request, self.state
+        now = state['world']['elapsed_minutes']
+        if request.actions:
+            manual = set(_manual(request))
+            for action in request.actions:
+                roles = action.roles
+                actor = roles.get('actor')
+                if actor is not None:
+                    check(actor.startswith('character:') and actor[10:] in state['characters'], '无效行动者')
+                check(not any((ref, '*') in manual for ref in roles.values()), '动作角色不能同时被整体替换')
+                self.record(action.model_dump(), at=now)
+        if request.actions or self.scheduled:
+            forbidden = self.auto | timer_writes | set(_manual(request))
+            for owner, field in sorted(self.writes | self.scheduled | self.reads):
+                if any(owner == other and _overlaps(field, name) for other, name in forbidden):
+                    raise ValueError(f'动作与本轮写入冲突：{owner}.{field}')
+                if (owner, field) in self.writes and (owner, field) in self.scheduled:
+                    raise ValueError(f'动作与定时变换冲突：{owner}.{field}')
+        for n, payment in enumerate(state['turn']['payments']):
+            def ref(person):
+                return 'external' if person == 'external' else 'character:' + person
+            self.record({'type': 'economy.Pay', 'roles': {'actor': ref(payment['from']),
+                                                         'recipient': ref(payment['to'])},
+                         'params': {'amount': payment['amount'], 'reason': payment['reason']}},
+                        key=f'@payment/{n}', at=now)
+        return self.writes | self.scheduled

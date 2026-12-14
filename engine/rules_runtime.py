@@ -4,8 +4,10 @@ import hashlib
 import json
 import operator
 
-from rule_ir import CHARACTER, LIMIT, MAX_GRAPH_CHANGES, MAX_GRAPH_WORK, TARGETS, validate_rule
-from type_system.values import PRIMITIVES, resolve_value, validate_value, capabilities, adjust_value
+from rule_ir import CHARACTER, LIMIT, MAX_GRAPH_CHANGES, MAX_GRAPH_WORK, validate_rule
+from stdlib import known_actor_fields
+from type_system.expressions import unwrap_optional
+from type_system.values import resolve_value, validate_value, capabilities, adjust_value
 
 
 _OPS = {'add': operator.add, 'sub': operator.sub, 'mul': operator.mul, 'min': min, 'max': max,
@@ -47,86 +49,67 @@ def _deltas(effects, bindings, prefix):
     return sorted(changes.items())
 
 
-def _character_effects(packs):
-    return [effect for pack in packs for rule in pack['rules'] if rule['select'] == CHARACTER
-            for effect in rule['effects']]
-
-
-def evaluate(packs, bindings):
-    """One character, validated packs, immutable facts. The portable test vectors use this boundary."""
-    return _character_values(_character_effects(packs), bindings) if bindings['event.minutes'] else {}
-
-
-def _character_values(effects, bindings):
-    result = {}
-    for field, delta in _deltas(effects, bindings, 'person.'):
-        old = _checked(bindings['person.' + field])
-        if field == 'body.stamina.current':
-            spec = {**PRIMITIVES['core.Integer'], 'min': 0,
-                    'max': _checked(bindings['person.body.stamina.capacity'])}
-        else:
-            spec = PRIMITIVES['std.Percentage']
-        new = adjust_value(spec, old, _checked(delta), clamp=True)
-        if new != old:
-            result[field] = new
-    return result
-
-
-def _slot(body, field):
-    return (body['stamina'], 'current') if field == 'body.stamina.current' else (body, field.split('.')[1])
-
-
-def _character_changes(state, minutes, edits):
-    effects = _character_effects(state['rulesets'])
-    if not effects:
-        return
-    for who, person in sorted(state['characters'].items()):
-        body = person['body']
-        if body is None:
-            continue
-        # core.LocatedIn is derived from spatial.scene; no global graph scan needed.
-        room = state['scenes'][person['spatial']['scene']]['environment'] or {}
-        bindings = {'event.minutes': minutes, 'person.posture': person['posture'],
-                    'person.body.stamina.capacity': body['stamina']['capacity'],
-                    'room.temperature': room.get('temperature'), 'room.humidity': room.get('humidity')}
-        for field in TARGETS:
-            source, key = _slot(body, field)
-            bindings['person.' + field] = source[key]
-        manual = edits.get(who, {}).get('body', {})
-        for field, value in _character_values(effects, bindings).items():
-            target, key = _slot(body, field)
-            patch = manual.get('stamina', {}) if manual and field == 'body.stamina.current' else manual
-            if patch is None or key in patch:
-                raise ValueError(f'规则已结算 {who}.{field}，请勿重复修改')
-            yield who, field, target, key, value
+def _native_spec(definitions, field, write):
+    """Follow only struct declarations, never profile data, maps, joins or extensions."""
+    structs = definitions['structs']
+    struct = structs[CHARACTER]
+    path = field.removesuffix('.capacity').split('.')
+    if path[0] not in struct['fields'] and path[0] in known_actor_fields():
+        return None  # Disabled standard library module. No instance can supply this value.
+    for index, key in enumerate(path):
+        declaration = struct['fields'].get(key)
+        if not declaration or key in struct.get('joins', {}):
+            raise ValueError(f'未声明的原生属性 {field}')
+        if write and (key in struct.get('readonly', ()) or not struct.get('operations', ['set'])):
+            raise ValueError(f'只读的原生属性 {field}')
+        name = unwrap_optional(declaration)
+        if index < len(path) - 1:
+            if name not in structs:
+                raise ValueError(f'无效的原生属性路径 {field}')
+            struct = structs[name]
+    ref = struct.get('properties', {}).get(key)
+    meta = definitions['properties'].get(ref)
+    if not meta or meta['type'] != name:
+        raise ValueError(f'未绑定的原生属性 {field}')
+    spec = definitions['types'][name]
+    if field.endswith('.capacity') and spec['type'] != 'Resource':
+        raise ValueError(f'非资源属性不能读取容量 {field}')
+    return spec
 
 
 def _property_plans(state):
     # Bind even conditional reads to declared numeric fields, never to structural attributes.
     graph, definitions = state['graph'], state['definitions']
-    plans = {'node': {}, 'edge': {}, 'component': {}}
+    plans = {'character': {}, 'node': {}, 'edge': {}, 'component': {}}
     for pack in state['rulesets']:
         for rule in pack['rules']:
             select = rule['select']
-            if select == CHARACTER:
-                continue
             fields, cost = validate_rule(rule)
-            kind, name = select['kind'], select['type']
-            declarations = definitions['components'] if kind == 'component' else graph[kind + '_types']
-            declaration = declarations.get(name)
-            if declaration is None:  # A story may introduce this type in a later turn.
-                continue
+            if select == CHARACTER:
+                kind, name = 'character', CHARACTER
+            else:
+                kind, name = select['kind'], select['type']
+                declarations = definitions['components'] if kind == 'component' else graph[kind + '_types']
+                declaration = declarations.get(name)
+                if declaration is None:  # A story may introduce this type in a later turn.
+                    continue
             plan = plans[kind].setdefault(name, {'types': {}, 'effects': [], 'cost': 0})
             targets = {effect['field'] for effect in rule['effects']}
             for field in sorted(fields):
-                if kind == 'component':
-                    property_id = declaration['properties'].get(field)
-                    meta = definitions['properties'].get(property_id)
+                if kind == 'character':
+                    spec = _native_spec(definitions, field, field in targets)
+                    if spec is None:
+                        plan['types'][field] = None
+                        continue
                 else:
-                    meta = declaration['fields'].get(field)
-                if not meta:
-                    raise ValueError(f'未声明的规则属性 {name}.{field}')
-                spec = resolve_value(definitions, meta['type'])
+                    if kind == 'component':
+                        property_id = declaration['properties'].get(field)
+                        meta = definitions['properties'].get(property_id)
+                    else:
+                        meta = declaration['fields'].get(field)
+                    if not meta:
+                        raise ValueError(f'未声明的规则属性 {name}.{field}')
+                    spec = resolve_value(definitions, meta['type'])
                 caps = capabilities(spec)
                 if 'numeric' not in caps or (field in targets and 'additive' not in caps):
                     raise ValueError(f'{name}.{field} 缺少规则所需的数值或增减能力')
@@ -137,7 +120,10 @@ def _property_plans(state):
 
 
 def _instances(state, kind, by_type):
-    if kind == 'component':
+    if kind == 'character':
+        for who, person in sorted(state['characters'].items()):
+            yield who, '', person, by_type[CHARACTER]
+    elif kind == 'component':
         for owner, components in sorted(state['components'].items()):
             for name in sorted(components.keys() & by_type.keys()):
                 yield owner, name + '.', components[name], by_type[name]
@@ -147,42 +133,91 @@ def _instances(state, kind, by_type):
                 yield f'{kind}:{key}', '', obj['properties'], by_type[obj['type']]
 
 
-def _property_changes(state, minutes):
+def _conflicts(patch, field):
+    for key in field.split('.'):
+        if not isinstance(patch, dict):
+            return True  # An ancestor was cleared or replaced.
+        if key not in patch:
+            return False
+        patch = patch[key]
+    return True
+
+
+def _read(props, field, spec, native):
+    """Return the expression scalar and its storage slot; missing native values stay unknown."""
+    if spec is None:
+        return None, None, None
+    target, key = props, field
+    if native:
+        *parents, key = field.removesuffix('.capacity').split('.')
+        for parent in parents:
+            target = target.get(parent)
+            if target is None:
+                return None, None, None
+    value = target.get(key)
+    if native and value is None:
+        return None, None, None
+    if spec['type'] == 'Resource':
+        if native and isinstance(value, dict) and value.get('current') is None and 'current' in value:
+            # Native resources can have known capacity but unknown current amount.
+            validate_value(spec, {**value, 'current': spec.get('min', 0)})
+        else:
+            validate_value(spec, value)
+        _checked(value['capacity'])
+        return value['capacity' if native and field.endswith('.capacity') else 'current'], target, key
+    validate_value(spec, value)
+    return value, target, key
+
+
+def _property_changes(state, minutes, edits):
     plans = _property_plans(state)
     budget, remaining = MAX_GRAPH_WORK, MAX_GRAPH_CHANGES
     for kind, by_type in plans.items():
         if not by_type:
             continue
+        native = kind == 'character'
+        scope = 'person.' if native else 'properties.'
         for actor, prefix, props, plan in _instances(state, kind, by_type):
             budget -= plan['cost']
             if budget < 0:
-                raise ValueError('图规则计算量超限')
+                raise ValueError('规则计算量超限')
             bindings = {'event.minutes': minutes}
+            if native:
+                # Only physical location supplies a room, not network observation sources.
+                room = {}
+                if 'spatial' in props:
+                    room = state['scenes'][props['spatial']['scene']]['environment'] or {}
+                bindings.update({'person.posture': props.get('posture'), 'room.temperature': room.get('temperature'),
+                                 'room.humidity': room.get('humidity')})
+            slots = {}
             for field, spec in plan['types'].items():
-                old = props.get(field)
                 try:
-                    validate_value(spec, old)
+                    old, target, key = _read(props, field, spec, native)
                 except ValueError as exc:
                     raise ValueError(f'{actor}.{prefix}{field}: {exc}') from exc
-                bindings['properties.' + field] = _checked(old['current'] if spec['type'] == 'Resource' else old)
-            for field, delta in _deltas(plan['effects'], bindings, 'properties.'):
-                value = adjust_value(plan['types'][field], props[field], _checked(delta), clamp=True)
-                if value != props[field]:
-                    remaining -= 1
-                    if remaining < 0:
-                        raise ValueError('图规则变更数量超限')
-                    if plan['types'][field]['type'] == 'Resource':
-                        yield actor, prefix + field, props[field], 'current', _checked(value['current'])
-                    else:
-                        yield actor, prefix + field, props, field, _checked(value)
+                bindings[scope + field] = _checked(old)
+                slots[field] = target, key
+            for field, delta in _deltas(plan['effects'], bindings, scope):
+                target, key = slots[field]
+                spec = plan['types'][field]
+                value = adjust_value(spec, target[key], _checked(delta), clamp=True)
+                if value == target[key]:
+                    continue
+                remaining -= 1
+                if remaining < 0:
+                    raise ValueError('规则变更数量超限')
+                if native and _conflicts(edits.get(actor, {}), field):
+                    raise ValueError(f'规则已结算 {actor}.{field}，请勿重复修改')
+                if spec['type'] == 'Resource':
+                    target, key, value = target[key], 'current', value['current']
+                yield actor, prefix + field, target, key, _checked(value)
 
 
 def settle(state, minutes, edits):
     """Stage all changes against pre-turn facts before writing to the working copy."""
     if not state['rulesets'] or not minutes:
         return []
-    changes = list(_character_changes(state, minutes, edits))
-    changes.extend(_property_changes(state, minutes))
+    changes = list(_property_changes(state, minutes, edits))
     effects = []
     for actor, field, target, key, value in changes:
         effects.append({'actor': actor, 'field': field, 'before': target[key], 'after': value})

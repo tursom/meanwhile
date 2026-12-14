@@ -84,6 +84,32 @@ class IsolatedHTTP(unittest.TestCase):
 
 
 class AdminHTTP(IsolatedHTTP):
+    def test_unlocated_controller_and_remote_observation(self):
+        detail = self.call('/api/v1/saves/new', {'name': '测试档', 'story_id': 'tide', 'control': 'harbor'}, 'admin')
+        self.assertIsNotNone(detail['nodes'][0]['location'])
+        city = self.call(SAVE + '/control', {'who': 'city'}, 'admin')['head_detail']
+        self.assertIsNone(city['snapshot']['world']['location'])
+        self.assertEqual(set(city['perceptions']['city']['sources']), {'harbor', 'terminal'})
+        ctx = self.call(MAIN + '/context')
+        self.assertNotIn('货币：None', ctx['text'])
+        self.assertIn('world.City', ctx['text'])
+
+        def query(command, *args, **kwargs):
+            return self.call(MAIN + '/query', {'command': command, 'args': args, **kwargs})['text']
+
+        self.assertIn('* city', query('cast'))
+        self.assertEqual(json.loads(query('player'))['id'], 'civic')
+        self.assertIsNone(json.loads(query('map'))['characters']['city'])
+        self.assertIsNone(json.loads(query('scene', '--after', '1'))['scene'])
+        draft = dict(TURN, simulation={'director_config': {}})
+        self.assertTrue(json.loads(query('graph', 'preview', '--brief', draft=draft))['valid'])
+        result = self.call(MAIN + '/turns', {'version': ctx['version'], 'turn': draft, 'request_id': 'city'})
+        self.assertIn(TURN['narration'], result['rendered'])
+        delta = self.call(MAIN + '/context?since=' + ctx['cursor'])
+        self.assertEqual(delta['mode'], 'delta')
+        changes = json.loads(delta['text'].splitlines()[-1])['changed']['state']
+        self.assertEqual(changes['local_simulation']['target'], 'world')
+
     def test_admin_paths_and_permissions(self):
         self.call('/api/v1/saves', token=None, expected=401)
         self.call('/api/v1/saves', token='bad', expected=401)
@@ -144,8 +170,9 @@ class StoryHTTP(IsolatedHTTP):
         self.call(SAVE + '/fork', {'branch': 'side'}, 'admin')
         self.assertEqual(self.call(SIDE + since)['mode'], 'full')
         brief = self.call(MAIN + '/query', {'command': 'graph', 'args': ['preview', '--brief'], 'draft': TURN})
-        self.assertEqual(json.loads(brief['text']), {'valid': True, 'version': ctx['version']})
+        self.assertEqual(json.loads(brief['text']), {'valid': True, 'version': ctx['version'], 'outcomes': []})
         saved = self.call(MAIN + '/turns', {'version': ctx['version'], 'turn': TURN, 'request_id': 'sample'})
+        self.assertEqual(saved['outcomes'], [])
         self.assertIn(TURN['narration'], self.call(MAIN + since)['text'])
         self.assertEqual(self.call(MAIN + since + ':' + ctx['version'])['mode'], 'full')
         delta = self.call(MAIN + since + ':' + saved['version'])
@@ -154,6 +181,83 @@ class StoryHTTP(IsolatedHTTP):
         self.assertEqual(json.loads(delta['text'].splitlines()[-1])['changed']['state']['step'], 1)
         self.assertNotIn(TURN['narration'], delta['text'])
         self.assertIn(TURN['narration'], self.call(MAIN + '/context')['text'])
+
+    def test_outcomes_follow_selected_line_and_stay_out_of_player_views(self):
+        def query(*args, path=MAIN, **body):
+            return json.loads(self.call(path + '/query', {'command': 'graph', 'args': args, **body})['text'])
+
+        ctx = self.call(MAIN + '/context')
+        self.assertNotIn('outcomes', ctx)
+        self.assertNotIn('"rewrites"', ctx['text'])
+        action = {'id': 'herbs', 'type': 'economy.Pay',
+                  'roles': {'actor': 'character:traveler', 'recipient': 'character:keeper'},
+                  'expected_generations': {'actor': 1},
+                  'params': {'amount': 1, 'reason': '仅供核对的药费'}}
+        draft = dict(TURN, actions=[action, dict(action, id='tea')])
+        stale = dict(action, expected_generations={'actor': 2})
+        self.call(MAIN + '/query', {'command': 'graph', 'args': ['preview'],
+                                     'draft': dict(TURN, actions=[stale])}, expected=400)
+        preview = query('preview', draft=draft)
+        results = preview['outcomes']
+        self.assertEqual(results[0]['generations'], {'actor': 1, 'recipient': 1})
+        self.assertEqual([r['id'] for r in results], ['herbs', 'tea'])
+        self.assertEqual(query('preview', '--brief', draft=draft)['outcomes'], results)
+        self.assertEqual(query('outcomes'), [])
+        req = {'version': ctx['version'], 'request_id': 'first', 'turn': draft}
+        first = self.call(MAIN + '/turns', req)
+        self.assertEqual(first['outcomes'], results)
+        self.assertEqual(self.call(MAIN + '/turns', req), first)
+        self.assertNotIn(action['params']['reason'], first['rendered'])
+        self.assertNotIn(action['params']['reason'], first['text'])
+        for suffix in ('', '?since=' + ctx['cursor'], '?mode=turn&since=' + ctx['cursor']):
+            text = self.call(MAIN + '/context' + suffix)['text']
+            for private in ('"rewrites"', '"outcomes"', '"generations"', '"expected_generations"', action['params']['reason']):
+                self.assertNotIn(private, text)
+        detail = self.call(SAVE, token='admin')['head_detail']
+        self.assertEqual(detail['snapshot']['generations']['character:keeper'], 1)
+        self.assertEqual(detail['snapshot']['turn']['outcomes'], results)
+        for key in ('perceptions', 'panel', 'narration_plain'):
+            self.assertNotIn(action['params']['reason'], json.dumps(detail[key], ensure_ascii=False))
+
+        self.call(SAVE + '/fork', {'branch': 'side'}, 'admin')
+        external = dict(action, roles={'actor': 'character:traveler', 'recipient': 'external'})
+        second = self.call(MAIN + '/turns', {'version': first['version'], 'request_id': 'second',
+                                             'turn': dict(TURN, actions=[external])})
+        original = [dict(row, node=first['node'], step=1) for row in reversed(results)]
+        latest = dict(second['outcomes'][0], node=second['node'], step=2)
+        self.assertEqual(latest['generations'], {'actor': 1})
+        with (
+            patch.object(story.tree, 'load', side_effect=AssertionError('full snapshot read')),
+            patch.object(story.tree, 'reader', wraps=story.tree.reader) as reader,
+        ):
+            self.assertEqual(query('outcomes', '--limit', '1'), [latest])
+            self.assertEqual(reader.call_count, 1)
+            self.assertEqual(query('outcomes', '--ref', 'character:keeper', '--limit', '1'), original[:1])
+            self.assertEqual(query('outcomes', '--ref', 'character:keeper', '--generation', '1'), original)
+            self.assertEqual(query('outcomes', '--ref', 'character:keeper', '--generation', '2'), [])
+            self.assertEqual(query('outcomes', '--ref', 'external'), [latest])
+            self.assertEqual(query('outcomes', '--ref', 'external', '--generation', '1'), [])
+            self.assertEqual(query('outcomes', '--role', 'actor', '--ref', 'character:keeper'), [])
+            self.assertEqual(query('outcomes', '--type', latest['type'], '--id', 'herbs'), [latest, original[1]])
+            self.assertEqual(query('outcomes', path=SIDE), original)
+            self.assertEqual(query('--node', str(first['node']), 'outcomes'), original)
+            self.assertEqual(query('--step', '0', 'outcomes'), [])
+        historical = self.call(SAVE + '/nodes/' + str(first['node']), token='admin')
+        self.assertEqual(historical['snapshot']['turn']['outcomes'], results)
+        self.assertEqual(self.call(MAIN + '/context')['version'], second['version'])
+
+    def test_graph_query_boundaries(self):
+        for args in (['outcomes', '--limit', '0'], ['outcomes', '--limit', '101'], ['parts'],
+                     ['outcomes', '--generation', '1'], ['outcomes', '--ref', '', '--generation', '1'],
+                     ['outcomes', '--ref', 'character:keeper', '--generation', '0'],
+                     ['outcomes', '--ref', 'character:keeper', '--generation', '-1'],
+                     ['outcomes', '--ref', 'character:keeper', '--generation', '1.5'],
+                     ['--slot', '测试档', 'outcomes'], ['outcomes', '--as', 'keeper']):
+            self.call(MAIN + '/query', {'command': 'graph', 'args': args}, expected=400)
+        for args in (['parts', 'character:keeper'], ['outcomes']):
+            self.call(MAIN + '/query', {'command': 'graph', 'args': args, 'draft': TURN}, expected=400)
+        resp = self.call(MAIN + '/query', {'command': 'graph', 'args': ['--step', '0', 'parts', 'character:keeper']})
+        self.assertEqual(json.loads(resp['text']), [])
 
     def test_concurrency_and_persistent_receipts(self):
         with story.database(story.slot('测试档')) as db:
@@ -287,6 +391,26 @@ class StoryHTTP(IsolatedHTTP):
         self.assertEqual(cause['valid_time'], 2)
         self.assertNotIn('requests', client('graph', 'preview', '--director', draft=TURN)['simulation']['director'])
 
+    def test_turn_view_is_authoritative_and_replayable(self):
+        ctx = self.call(MAIN + '/context')
+        body = {'command': 'views', 'args': ['describe', 'ui.Turn']}
+        self.assertIn('story.Traveler', json.loads(self.call(MAIN + '/query', body)['text'])['dependencies'])
+        draft = dict(TURN, narration=[{'type': 'narrative.Dialogue', 'speaker': 'keeper', 'text': '进来吧。'},
+                                      {'type': 'narrative.Event', 'payment': 0},
+                                      {'type': 'story.Incantation', 'text': '雨停。'}],
+                     payments=[{'from': 'traveler', 'to': 'keeper', 'amount': 3, 'reason': '草药'}])
+        preview = self.call(MAIN + '/query', {'command': 'graph', 'args': ['preview'], 'draft': draft})
+        req = {'version': ctx['version'], 'turn': draft, 'request_id': 'turn-view'}
+        saved = self.call(MAIN + '/turns', req)
+        rendered = saved['rendered']
+        self.assertEqual(json.loads(preview['text'])['rendered'], rendered)
+        self.assertEqual(self.call(MAIN + '/turns', req), saved)
+        self.assertEqual(self.call(MAIN + '/query', {'command': 'show'})['text'].split('\n', 1)[1], rendered + '\n')
+        self.assertIn('> **安娜**：进来吧。', rendered)
+        self.assertIn('余额 9 金币', rendered)
+        self.assertIn('*雨停。*', rendered)
+        self.assertNotIn('尚未决定', rendered)
+
     def test_events_and_changed_configuration(self):
         req = Request(self.url + '/api/v1/events', headers={'Authorization': 'Bearer admin'})
         with urlopen(req, timeout=4) as stream:
@@ -309,15 +433,24 @@ class StoryHTTP(IsolatedHTTP):
         self.assertIn('text', json.loads(client('scene')))
         result = json.loads(client('commit', ctx['version'], stdin=json.dumps(TURN)))
         self.assertEqual(result['step'], 1)
+        self.assertEqual(result['outcomes'], [])
+        for args in (['--node', '0', 'parts', 'character:keeper'], ['outcomes', '--ref', 'character:keeper']):
+            self.assertEqual(json.loads(json.loads(client('graph', *args))['text']), [])
         delta = json.loads(client('context', '--since', ctx['cursor'] + ':' + result['version']))
         self.assertEqual(delta['mode'], 'delta')
         self.assertNotIn(TURN['narration'], delta['text'])
         path = story.SLOTS / 'turn.json'
-        path.write_text(json.dumps(TURN), encoding='utf-8')
+        payment = {'from': 'traveler', 'to': 'keeper', 'amount': 1, 'reason': '药费'}
+        path.write_text(json.dumps(dict(TURN, payments=[payment])), encoding='utf-8')
         brief = json.loads(json.loads(client('graph', 'preview', '--brief', '--file', path))['text'])
         self.assertEqual(brief['version'], delta['version'])
         rendered = subprocess.check_output([ROOT / 'client/story', '--url', self.url, '--save', '测试档',
             '--branch', 'main', '--render', 'commit', brief['version'], path], text=True)
         self.assertIn(TURN['narration'], rendered)
-        self.assertIn('**当前状态**', rendered)
+        self.assertTrue(rendered.startswith('**旅人手记**'))
+        self.assertEqual(rendered.count(TURN['narration']), 1)
+        lookup = ['graph', 'outcomes', '--ref', 'character:keeper', '--generation']
+        row, = json.loads(json.loads(client(*lookup, '1'))['text'])
+        self.assertEqual(row['generations']['recipient'], 1)
+        self.assertEqual(json.loads(json.loads(client(*lookup, '2'))['text']), [])
         self.assertEqual(json.loads(client('context'))['step'], 2)

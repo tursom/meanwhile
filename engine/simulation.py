@@ -207,9 +207,8 @@ class SimulationPipeline:
     MACRO_SKIP_THRESHOLD = 7 * 1440
 
     def plan(self, view, turn, node_id, *, generator=None, dry_run=True, agent_version=None):
-        from contracts import RULES
         from macro import MacroFieldEngine
-        request = RULES.turn.model_validate(turn)
+        request = view.rules.turn.model_validate(turn)
         store = Overlay(None, view.store, view.root)
         start, player = view.now, view.hot['controlled_id']
         target = start + request.minutes
@@ -296,7 +295,9 @@ class SimulationPipeline:
         store, draft, report = self.plan(view, turn, next_id, generator=generator, dry_run=dry_run,
                                          agent_version=agent_version)
         if dry_run:
-            WorldGraph._from_validated(view.full()).commit(draft)
+            from action_projection import project_causal
+            settled = WorldGraph._from_validated(view.full()).commit(draft)
+            project_causal(store, settled._facts, next_id)
             return {**report, 'preview': draft}
         owns_transaction = not db.in_transaction
         if owns_transaction:

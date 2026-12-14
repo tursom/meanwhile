@@ -67,6 +67,35 @@ python3 engine/story.py graph --step 0 simulation --target scene:cafe
 }
 ```
 
+## 变换结果投影
+
+在世界或故事的 `rewrites.projections` 中按**结果类型**配置，随开档固定。只读取引擎本步产生的 `turn.outcomes`，不接受回合自报结果。未配置的类型不产生记忆、因果事件、信念或约束。以下示例假定 `example.Delivered` 的变换声明了人物角色 `actor` 和 `observer`，以及物品角色 `parcel`：
+
+```yaml
+rewrites:
+  projections:
+    example.Delivered:
+      event:
+        summary: 包裹已交到柜台。
+        participants: [actor]
+        witnesses: [observer]
+        perspectives: {observer: 看见柜台上多了一个纸盒。}
+      causal:
+        actors: [actor]
+        targets: [parcel]
+        beliefs:
+          - {subject: actor, proposition: 交接手续办妥了。, confidence: 0.8}
+        constraints:
+          - {target: parcel, predicate: exists, value: true}
+```
+
+- `event` 和 `causal` 可分别启用。角色均为结果中 `roles` 的键，不是实例 ID。声明变换共用结果类型时，所选角色须在每个产生该结果的变换上有效。原生动作的动态角色在结果上检查。记忆成员和信念主体必须绑定实际人物，不能是 `external` 或物品。
+- `event` 写一条 `graph.events`。至少一位参与者或目击者，绑定后同一人物不能出现两次。两组成员默认都能读 `summary`，`perspectives` 按角色替换个人摘要。摘要和命题为固定文本，不解析模板，也不复制 `params`、`captured`、`effects` 或其他人的视角。不会从同场、感知来源或因果角色自动推定目击者。
+- `causal: true` 只登记结果引用；对象形式仅接受示例中的四组字段，每组最多 16 项。`actors`、`targets` 只标注因果角色，不授予知识。`beliefs` 只写指定主体的命题，可附 `confidence` 和 `attitude`。`constraints` 只作用于指定目标，`kind`、`granularity`、`op` 默认 `HARD`、`point`、`eq`，可用 `persistent`；谓词与常量值遵循上面的约束契约。先列信念再列约束，按此顺序确定投影下标。不触发导演、菜单更新、变换或支付。
+- `graph memories` 输出的 `outcome_` 加 40 位十六进制摘要由本线步号和结果 ID 派生，不能用普通图编辑改写。因果 ID 为 `outcome:八位因果序号:同一摘要`，序号从本步第 0 条因果投影开始。`graph simulation --event ID` 返回的 `recorded_at` 和 `facts.outcome_id` 定位本线原始结果；`valid_time` 取结果实际分钟 `at`。普通因果事件不能占用 `outcome:` 前缀。完整结果只供叙述者核对。
+
+接入顺序：`action_projection.validate(state)` 校验声明；结算在私有副本上调用 `project(state)` 生成记忆。启用因果时，从首步开始走模拟管线。预演与提交均在实际终点结算一次，随后调用 `project_causal(store, settled_state, node_id)`，传入同一次 `SimulationPipeline.plan` 的 overlay 和候选节点号。预演丢弃 overlay；提交在 `view.update` 前合并整批子层，和图、记忆索引共用事务。重复投影相同结果无变化，冲突拒绝整轮。中断时只投影断点前及当时已执行的定时结果，原草稿终点动作不生效。回归见 [test_action_projection.py](test_action_projection.py)。
+
 ## 用户 Agent 推演
 
 真实模型运行在用户自己的 Agent 里。服务端负责选出到期候选、生成任务数据、校验回复和提交。Go 客户端只传 JSON，不调用模型，不接收模型密钥。候选有预声明 `beat` 时按确定性规则执行；需要 Agent 创作时省略 `beat`，在 `reason` 中说明背景。没有 Agent 交互时不会自行调用外部模型。Python 的 `generate_beat` 注入接口供隔离测试使用。
@@ -89,7 +118,7 @@ python3 engine/story.py graph --step 0 simulation --target scene:cafe
 
 ## 事务与回归
 
-规划使用分支头对应的 CAS 根。发布前在写锁内复核分支版本和槽内候选 ID（**不是分支头加一**），发布后核对 SQLite 分配值。事务失败回滚，版本不符需重读。所有 v7 节点均可按需启用模拟。`undo/fork/copy` 沿既有时间线隔离。`dry_run` 不写 CAS、时钟、冷却或分支。
+规划使用分支头对应的 CAS 根。发布前在写锁内复核分支版本和槽内候选 ID（**不是分支头加一**），发布后核对 SQLite 分配值。事务失败回滚，版本不符需重读。所有节点均可按需启用模拟。`undo/fork/copy` 沿既有时间线隔离。`dry_run` 不写 CAS、时钟、冷却或分支。
 
 | 验收编号 | 回归文件及重点 |
 |---|---|

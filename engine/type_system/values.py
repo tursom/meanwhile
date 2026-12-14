@@ -5,49 +5,64 @@ import re
 
 
 MUTABLE = ('set', 'increase', 'decrease')
+REFERENCE_TARGETS = ('items', 'characters', 'scenes')
 PRIMITIVES = {
     'core.Integer': {'type': 'Integer', 'operations': list(MUTABLE)},
     'core.Text': {'type': 'Text'}, 'core.Boolean': {'type': 'Boolean'},
     'core.Decimal': {'type': 'Decimal', 'places': 2},
     'core.Enum': {'type': 'Enum'},
     'std.Resource': {'type': 'Resource', 'min': 0, 'capacity': 100, 'operations': list(MUTABLE)},
-    'std.Percentage': {'type': 'Bounded', 'min': 0, 'max': 100, 'operations': list(MUTABLE)},
 }
+
+
+def reference_target(definitions, type_id):
+    """Compiled subtypes inherit target. Inline-only types need not be registered."""
+    spec = definitions['types'].get(type_id)
+    if spec and spec['type'] == 'Reference' and spec.get('target') in REFERENCE_TARGETS:
+        return spec['target']
+    return None
 
 
 def resolve_value(definitions, name):
     if type(name) is not str or len(name) > 81 or not re.fullmatch(r'[a-z][a-z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*', name):
         raise ValueError(f'值类型需要限定名：{name}')
     spec = PRIMITIVES.get(name) or definitions['types'].get(name)
-    if not spec or spec['type'] in ('Struct', 'Reference', 'Flags'):
+    if not spec or spec['type'] in ('Struct', 'Flags'):
         raise ValueError(f'未知或非值类型：{name}')
+    if spec['type'] == 'Reference' and spec.get('target') not in REFERENCE_TARGETS:
+        raise ValueError(f'引用目标集合无效：{name}')
     return spec
 
 
 def capabilities(spec):
     kind = spec['type']
     operations = spec.get('operations', ('set',))
+    if kind == 'Reference':
+        return frozenset({'reference'} | ({'set'} & set(operations)))
     result = set(operations)
-    if kind in ('Integer', 'Bounded', 'Percentage', 'Resource'):
+    if kind in ('Integer', 'Bounded', 'Resource'):
         result.update(('numeric', 'comparable'))
         if 'increase' in operations and 'decrease' in operations:
             result.add('additive')
     if kind == 'Decimal':
         result.add('comparable')
-    if kind in ('Resource', 'Bounded', 'Percentage') or spec.get('max') is not None:
+    if kind in ('Resource', 'Bounded') or spec.get('max') is not None:
         result.add('bounded')
     if kind == 'Resource':
         result.add('consumable')
-    if kind == 'Reference':
-        result.add('reference')
     return frozenset(result)
 
 
-def validate_value(spec, value):
+def validate_value(spec, value, *, state=None):
     kind = spec['type']
+    if kind == 'Reference':
+        target = spec.get('target')
+        if target not in REFERENCE_TARGETS or type(value) is not str or not value.strip():
+            raise ValueError('引用需要有效的目标集合和非空 ID')
+        if state is not None and value not in state[target]:
+            raise ValueError(f'{target} 中不存在 {value}')
+        return
     low, high = spec.get('min'), spec.get('max')
-    if kind == 'Percentage':
-        low, high = 0, 100
     if kind == 'Resource':
         if type(value) is not dict or value.keys() != {'current', 'capacity'}:
             raise ValueError('资源须有 current、capacity')
@@ -55,7 +70,7 @@ def validate_value(spec, value):
         value, high = value['current'], value['capacity']
         if type(high) is not int or high <= low:
             raise ValueError('资源容量无效')
-    if kind in ('Integer', 'Percentage', 'Bounded', 'Resource'):
+    if kind in ('Integer', 'Bounded', 'Resource'):
         if type(value) is not int:
             raise ValueError(f'{kind} 要求整数')
     elif kind == 'Decimal':

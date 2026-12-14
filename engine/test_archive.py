@@ -74,7 +74,7 @@ class ArchiveTest(unittest.TestCase):
     def test_reject_old_database_hot_and_cold(self):
         with closing(sqlite3.connect(self.hot)) as db, db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (story.tree.DB_VERSION,))
-            db.execute('PRAGMA user_version=2')
+            db.execute('PRAGMA user_version=6')
         raw = self.hot.read_bytes()
         with self.assertRaisesRegex(ValueError, '不支持的数据库格式'):
             self.show()
@@ -84,6 +84,8 @@ class ArchiveTest(unittest.TestCase):
         blob = zstd.compress(raw, options={zstd.CompressionParameter.checksum_flag: 1})
         self.cold.write_bytes(blob)
         self.hot.unlink()
+        with self.assertRaisesRegex(ValueError, '不支持的数据库格式'):
+            self.show()
         with self.assertRaisesRegex(ValueError, '不支持的数据库格式'):
             self.cli('restore', '甲')
         self.assertEqual(self.cold.read_bytes(), blob)

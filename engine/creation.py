@@ -1,27 +1,32 @@
 """Story-defined questionnaires, used only when constructing step zero."""
 
 from copy import deepcopy
-from decimal import Decimal
 import random
 import re
 
 from pydantic import TypeAdapter
 
-from contracts import Extensions, RegisteredExtension, RULES
+import contracts
+from creation_forms import CONTROLS, LANGUAGE_LABELS, bind, checked, component_target
 from profiles import Card, TEMPLATES
 import setting
 from type_modules import extension_field
 
 
 EDITABLE = {'optional', 'required', 'default'}
-LANGUAGES = {'none': '不会', 'basic': '基础', 'intermediate': '中等', 'fluent': '流利', 'native': '母语'}
-CONTROL_TYPES = {'Text': 'core.Text', 'Enum': 'core.Enum', 'Boolean': 'core.Boolean', 'Integer': 'core.Integer',
-                 'Height': 'biology.Height', 'Weight': 'biology.Weight', 'List': 'List<core.Text>'}
+STATE_FIELDS = {'cash': 'cash', 'skills': 'skills', 'equipment': 'inventory'}
+PROFILE_FIELDS = {
+    'appearance': 'body', 'identity.age_years': 'body', 'identity.age_approximate': 'body',
+    'identity.sex': 'body', 'identity.presentation': 'body', 'personality': 'mind', 'intimacy': 'intimacy',
+    'identity.major': 'knowledge', 'background': 'knowledge', 'background.livelihood': 'cash', 'languages': 'skills',
+}
 
 
-def fields(config, origin):
+def fields(config, origin, *, definitions=None):
     if origin not in config.starts:
         raise ValueError(f'未知起点：{origin}')
+    if definitions is None:
+        definitions = setting.type_definitions(config)
     rules = {**config.creation, **config.starts[origin].creation}
     paths = set()
     for key, rule in rules.items():
@@ -29,8 +34,10 @@ def fields(config, origin):
         if key.startswith('_') or path in paths:
             raise ValueError(f'重复或保留的创角字段：{key}')
         paths.add(path)
-        if not (path in ('supplement', 'state.cash', 'state.skills', 'state.equipment') or
-                re.fullmatch(r'(identity|appearance|personality|background|languages|intimacy.preferences|state.extensions)\.[a-z][a-z0-9_]*', path)):
+        if not (path == 'supplement' or path.startswith('components.') or
+                (path.startswith('state.') and path.removeprefix('state.') in STATE_FIELDS) or
+                re.fullmatch(r'(identity|appearance|personality|background|languages|intimacy\.preferences|'
+                             r'state\.extensions)\.[a-z][a-z0-9_]*', path)):
             raise ValueError(f'不允许的创角路径：{path}')
         if rule.mode == 'hidden' and not path.startswith('state.extensions.'):
             raise ValueError('隐藏属性只能写入非公开扩展')
@@ -38,13 +45,32 @@ def fields(config, origin):
             raise ValueError('技能和装备必须是列表')
         if path == 'state.cash' and rule.type != 'Integer':
             raise ValueError('初始资金必须是整数')
+        rules[key] = bind(rule, definitions)
     return rules
 
 
-def questionnaire(config, origin, template=None):
+def available_fields(config, card, rules, definitions=None):
+    native = setting.native_fields(config, config.initial_control, card, definitions)
+    disabled = set()
+    for key, rule in rules.items():
+        group, _, field = rule.field.partition('.')
+        required = (STATE_FIELDS.get(field) if group == 'state' else
+                    PROFILE_FIELDS.get(rule.field, PROFILE_FIELDS.get(group)))
+        if required and required not in native:
+            disabled.add(key)
+    # A disabled source also removes its dependants, not unrelated broken references or cycles.
+    while more := {k for k, r in rules.items() if r.mode == 'derived' and r.source in disabled} - disabled:
+        disabled.update(more)
+    return {k: r for k, r in rules.items() if k not in disabled}
+
+
+def questionnaire(config, origin, template=None, *, definitions=None):
     card = setting.player_template(config, template)
-    questions, generated, types = [], {}, {}
-    for key, rule in fields(config, origin).items():
+    if definitions is None:
+        definitions = setting.type_definitions(config)
+    declared = fields(config, origin, definitions=definitions)
+    questions, generated, types, controls = [], {}, {}, {}
+    for key, rule in available_fields(config, card, declared, definitions).items():
         if rule.mode == 'generated':
             generated[key] = {'label': rule.label, 'detail': rule.detail, 'type': rule.type}
         if rule.mode not in EDITABLE:
@@ -56,36 +82,26 @@ def questionnaire(config, origin, template=None):
             hints.append(f'最小 {rule.min}')
         if rule.max is not None:
             hints.append(f'最大 {rule.max}')
-        options = rule.options or (['true', 'false'] if rule.type == 'Boolean' else [])
+        control = CONTROLS[rule.type]
+        controls[key] = {**control.describe(), 'min': rule.min, 'max': rule.max, 'required': rule.mode == 'required'}
+        labels = LANGUAGE_LABELS if rule.field.startswith('languages.') else {}
+        if rule.field.startswith('components.'):
+            prop, spec, _ = component_target(definitions, rule.field)
+            labels = spec.get('labels', {})
+            controls[key]['value_type'] = prop['type']
+            if spec['type'] == 'Decimal':
+                controls[key]['places'] = spec.get('places', 2)
+        options = rule.options or controls[key]['choices']
         questions.append({'id': key, 'question': rule.label, 'detail': '；'.join(filter(None, hints)),
-                          'multiple': rule.type == 'List',
-                          'options': [{'label': LANGUAGES.get(v, v) if rule.field.startswith('languages.') else v,
+                          'multiple': control.encoding == 'array',
+                          'options': [{'label': labels.get(v, v),
                                        'value': v, 'detail': ''} for v in options]})
         types[key] = rule.type
     return {'player': card.id, 'templates': list(TEMPLATES),
-            'questions': questions, 'types': types, 'generated': generated}
+            'questions': questions, 'types': types, 'controls': controls, 'generated': generated}
 
 
-def checked(rule, value):
-    try:
-        value = TypeAdapter(RULES.resolve(CONTROL_TYPES[rule.type])).validate_python(value, strict=True)
-    except ValueError as exc:
-        raise ValueError(f'{rule.label} 需要 {rule.type}') from exc
-    choices = value if isinstance(value, list) else [value]
-    if any(isinstance(v, str) and not v.strip() for v in choices) or (rule.mode == 'required' and value == []):
-        raise ValueError(f'{rule.label} 需要 {rule.type}')
-    if rule.options and any(v not in rule.options for v in choices):
-        raise ValueError(f'{rule.label} 超出可选范围')
-    if rule.min is not None or rule.max is not None:
-        if rule.type not in ('Integer', 'Height', 'Weight'):
-            raise ValueError(f'{rule.label} 不支持数值范围')
-        number = Decimal(value)
-        if (rule.min is not None and number < rule.min) or (rule.max is not None and number > rule.max):
-            raise ValueError(f'{rule.label} 超出数值范围')
-    return value
-
-
-def resolve(rules, answers, seed):
+def resolve(rules, answers, seed, definitions):
     if not isinstance(answers, dict) or not all(isinstance(k, str) for k in answers):
         raise ValueError('开局答案应为对象')
     generated = answers.get('_generated', {})
@@ -112,6 +128,8 @@ def resolve(rules, answers, seed):
                 raise ValueError(f'缺少必填项：{rule.label}')
         elif rule.mode == 'random':
             value = rng.choice(rule.options) if rule.options else rng.randint(rule.min, rule.max)
+            if rule.type == 'List':
+                value = [value]
         elif rule.mode == 'generated':
             value = generated.get(key, value)
         elif rule.mode == 'derived':
@@ -121,7 +139,7 @@ def resolve(rules, answers, seed):
                     raise ValueError(f'没有对应的派生值：{key}')
                 value = rule.mapping[str(source)] if rule.mapping else source
         visiting.remove(key)
-        values[key] = checked(rule, value) if value is not None else None
+        values[key] = checked(rule, value, definitions) if value is not None else None
         return values[key]
 
     for key in rules:
@@ -129,21 +147,27 @@ def resolve(rules, answers, seed):
     return values
 
 
-def build(config, origin, template, answers, seed):
+def build(config, origin, template, answers, seed, *, definitions=None):
     """Return a validated card and a small allowlisted set of initial state edits."""
-    rules = fields(config, origin)
-    values = resolve(rules, answers, seed)
-    data = setting.player_template(config, template).model_dump()
+    card = setting.player_template(config, template)
+    if definitions is None:
+        definitions = setting.type_definitions(config)
+    rules = contracts.for_registry(definitions)
+    declared = fields(config, origin, definitions=definitions)
+    active = available_fields(config, card, declared, definitions)
+    values = resolve(active, answers, seed, definitions)
+    data = card.model_dump(exclude_unset=True)
     state = {'extensions': {}}
-    for key, rule in rules.items():
+    for key, rule in active.items():
         value = values[key]
         if value is None:
             continue
         path = rule.field.split('.')
-        if path[:2] == ['state', 'extensions']:
-            if rule.type not in ('Text', 'Integer', 'Boolean', 'Enum'):
-                raise ValueError('扩展属性类型不受支持')
-            extension = {'type': CONTROL_TYPES[rule.type], 'label': rule.label, 'value': value}
+        if path[0] == 'components':
+            component = '.'.join(path[1:-1])
+            state.setdefault('components', {}).setdefault(component, {})[path[-1]] = value
+        elif path[:2] == ['state', 'extensions']:
+            extension = {'type': CONTROLS[rule.type].extension, 'label': rule.label, 'value': value}
             if rule.type == 'Enum':
                 extension['values'] = rule.options
             state['extensions'][path[-1]] = extension
@@ -152,17 +176,16 @@ def build(config, origin, template, answers, seed):
         else:
             parent = data
             for part in path[:-1]:
+                if parent.get(part) is None:
+                    parent[part] = {}
                 parent = parent[part]
             parent[path[-1]] = value
     if '_extensions' in answers:
-        if not any(r.field == 'supplement' and values[k] for k, r in rules.items()):
+        if not any(r.field == 'supplement' and values[k] for k, r in active.items()):
             raise ValueError('自由扩展必须有玩家补充设定作为依据')
-        extra = TypeAdapter(Extensions).validate_python(answers['_extensions'], strict=True)
-        reserved = {r.field.split('.')[-1] for r in rules.values()} | RULES.reserved
-        definitions = None
+        extra = TypeAdapter(contracts.Extensions).validate_python(answers['_extensions'], strict=True)
+        reserved = {r.field.split('.')[-1] for r in declared.values()} | rules.reserved_for('character')
         for key, entry in extra.items():
-            if isinstance(entry, RegisteredExtension) and definitions is None:
-                definitions = setting.type_definitions(config)
             record = entry.model_dump()
             if key in reserved or extension_field(definitions, record)['audience'] != 'hidden':
                 raise ValueError(f'扩展冲突或公开：{key}')
@@ -173,6 +196,12 @@ def build(config, origin, template, answers, seed):
 def apply(state, edits):
     player = setting.story(state['story_id']).initial_control
     person = state['characters'][player]
+    for key in edits.keys() - {'extensions', 'components'}:
+        if key not in STATE_FIELDS or STATE_FIELDS[key] not in person:
+            raise ValueError(f'人物 {player} 不支持创角字段：state.{key}')
+    extensions = edits.get('extensions', {})
+    if person['extensions'].keys() & extensions.keys():
+        raise ValueError('初始扩展冲突')
     if 'cash' in edits:
         person['cash'] = edits['cash']
     if 'skills' in edits:
@@ -183,6 +212,4 @@ def apply(state, edits):
             raise ValueError('初始装备 ID 冲突')
         state['items'][key] = {'name': name}
         person['inventory'].append(key)
-    if person['extensions'].keys() & edits['extensions'].keys():
-        raise ValueError('初始扩展冲突')
-    person['extensions'].update(deepcopy(edits['extensions']))
+    person['extensions'].update(deepcopy(extensions))

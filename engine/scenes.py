@@ -1,11 +1,12 @@
 """Spatial rules. A map is seeded once, then belongs to the timeline snapshot."""
 
 import re
+from functools import cached_property
 
 import yaml
 
 import setting
-from type_modules import extension_field
+from observation import ObserverContext, observation_sources, position
 from profiles import CardLoader
 from worldgraph import WorldGraph
 
@@ -18,39 +19,65 @@ def check(ok, message):
 def seed(state):
     config = setting.story(state['story_id'])
     start = config.starts[state['origin']]
+    if 'spatial' not in state['definitions']['stdlib']:
+        check(start.scene is None, '起点 scene 需要启用 spatial 标准库')
+        state.update(scenes={}, passages={}, pending=[])
+        sync_location(state)
+        return
     path = setting.WORLDS / config.world / 'scenes.yaml'
     try:
-        data = yaml.load(path.read_text(encoding='utf-8'), Loader=CardLoader) if path.exists() else {}
+        data = (yaml.load(path.read_text(encoding='utf-8'), Loader=CardLoader) or {}) if path.exists() else {}
     except yaml.YAMLError as exc:
         raise ValueError(f'{path}: {exc}') from exc
     rooms, edges = data.get('scenes', {}), data.get('passages', {})
-    position = start.scene
-    check(position in rooms, f'未知初始场景：{position}')
+    default = start.scene
+    check(default is None or default in rooms, f'未知初始场景：{default}')
     for room in rooms.values():
         room['last_updated'] = state['world']['elapsed_minutes']
     state.update(scenes=rooms, passages=edges, pending=[])
-    for person in state['characters'].values():
-        person.setdefault('spatial', {}).setdefault('scene', position)
+    for who, person in state['characters'].items():
+        if 'spatial' in person:
+            check(isinstance(person['spatial'], dict), f'{who} 的 spatial 必须是对象')
+            here = person['spatial'].setdefault('scene', default)
+            check(isinstance(here, str) and here in rooms, f'{who} 缺少有效初始场景：{here}')
     sync_location(state)
     holders = owners(state)
     for key, item in state['items'].items():
-        if key not in holders:
-            item.setdefault('location', {'relation': 'at', 'scene': position})
+        if key not in holders and 'location' not in item:
+            check(default is not None, f'{key} 缺少初始位置')
+            item['location'] = {'relation': 'at', 'scene': default}
 
 
 def where(state, who):
+    """Physical position only. Neither perception nor a grant places an entity."""
     check(who in state['characters'], f'未知人物：{who}')
-    return state['characters'][who]['spatial']['scene']
+    return position(state['characters'][who])
+
+
+def _location(state):
+    here = where(state, state['controlled_id'])
+    if here is None:
+        return None
+    check(isinstance(here, str) and here in state['scenes'], f'未知场景：{here}')
+    return state['scenes'][here]['name']
 
 
 def sync_location(state):
-    here = where(state, state['controlled_id'])
-    check(here in state['scenes'], f'未知场景：{here}')
-    state['world']['location'] = state['scenes'][here]['name']
+    state['world']['location'] = _location(state)
 
 
 def owners(state):
-    return {item: who for who, person in state['characters'].items() for item in person['inventory']}
+    result = {}
+    for who, person in state['characters'].items():
+        inventory = person.get('inventory', ())
+        for item in inventory:
+            check(item in state['items'], f'未知物品：{item}')
+            check(item not in result, f'{item} 被重复持有')
+            result[item] = who
+        held = [item for item in person.get('hands', {}).values() if item is not None]
+        check(len(held) == len(set(held)), '同一物品不能重复占用两只手')
+        check(all(item in inventory for item in held), f'{who} 手中物品不在随身物品中')
+    return result
 
 
 def graph(state):
@@ -60,7 +87,7 @@ def graph(state):
         a, b = edge.get('a'), edge.get('b')
         check(a in rooms and b in rooms and a != b, f'通道端点无效：{key}')
         check(b not in links[a], f'重复通道：{a} 与 {b}')
-        check('door' in edge, f'通道缺少门状态：{key}')
+        check(edge.get('door') in ('open', 'closed', 'locked'), f'通道缺少有效门状态：{key}')
         links[a][b] = links[b][a] = key
     return links
 
@@ -107,30 +134,40 @@ def validate(state):
         check(room['name'].strip(), '场景名称不能为空')
         check(room['last_updated'] <= state['world']['elapsed_minutes'], '场景时间超前')
         seen = {key}
-        parent = room['parent']
+        parent = room.get('parent')
         while parent is not None:
+            check(parent in rooms, f'未知上级场景：{parent}')
             check(parent not in seen, f'场景层级循环：{key}')
             seen.add(parent)
-            parent = rooms[parent]['parent']
+            parent = rooms[parent].get('parent')
     for who, person in state['characters'].items():
+        observation_sources(state, who)
         here = where(state, who)
-        for field in ('anchor', 'covered_by'):
-            value = person['spatial'][field]
-            check(value is None or value in (rooms[here]['facilities'] or {}), f'{who} 的 {field} 不在当前场景')
-        check(not person['gaze'] or here == where(state, person['gaze']), '不能隔着房间直视人物')
-    player = state['controlled_id']
-    check(state['world']['location'] == rooms[where(state, player)]['name'], '玩家位置与场景不一致')
+        if 'spatial' in person:
+            check(isinstance(here, str) and here in rooms, f'{who} 所在场景不存在：{here}')
+            for field in ('anchor', 'covered_by'):
+                value = person['spatial'].get(field)
+                check(value is None or value in (rooms[here].get('facilities') or {}), f'{who} 的 {field} 不在当前场景')
+        if person.get('gaze') is not None:
+            check(here is not None and here == where(state, person['gaze']), '不能隔着房间直视人物')
+    check(state['world']['location'] == _location(state), '玩家位置与场景不一致')
     item_rooms(state)
 
 
 def move(previous, state, routes, changes):
     links = graph(state)
+    for who, edits in changes.get('characters', {}).items():
+        if 'spatial' in edits:
+            check('spatial' in previous['characters'][who] and 'scene' not in edits['spatial'],
+                  f'{who} 不能直接设置位置')
     for key, old in previous['passages'].items():
+        check(key in state['passages'], '已有通道不能移除')
         edge = state['passages'][key]
         check((old['a'], old['b']) == (edge['a'], edge['b']), '已有通道不能改接')
         check(not (old['door'] == 'locked' and edge['door'] == 'open'), '锁门需先解锁至 closed')
     for who, route in routes.items():
         here = where(state, who)
+        check(here in links, f'{who} 没有可移动的起点')
         check(route, '移动路线不能为空')
         for dest in route:
             key = links[here].get(dest)
@@ -138,21 +175,32 @@ def move(previous, state, routes, changes):
             here = dest
         person = state['characters'][who]
         edits = changes.get('characters', {}).get(who, {})
-        person['spatial'] = {'scene': here, **edits.get('spatial', {})}
+        person['spatial'] = {'scene': here, 'anchor': None, 'facing': None, 'covered_by': None,
+                             **edits.get('spatial', {})}
         for field in ('posture', 'gaze_scene'):
-            if field not in edits:
+            if field in person and field not in edits:
                 person[field] = None
-        if 'pose' not in edits:
+        if 'pose' in person and 'pose' not in edits:
             person['pose'] = '刚刚抵达。'
+            if 'pose_brief' in person and 'pose_brief' not in edits:
+                person['pose_brief'] = None
     for who, person in state['characters'].items():
-        if person['gaze'] and 'gaze' not in changes.get('characters', {}).get(who, {}):
-            if where(state, who) != where(state, person['gaze']):
+        if person.get('gaze') and 'gaze' not in changes.get('characters', {}).get(who, {}):
+            here = where(state, who)
+            if here is None or here != where(state, person['gaze']):
                 person['gaze'] = None
     sync_location(state)
 
 
 def relocate_items(previous, state, changes):
     # Movement precedes handoff. A carried container moves all its contents.
+    for who, edits in changes.get('characters', {}).items():
+        for field in ('inventory', 'hands', 'outfit'):
+            if field in edits:
+                check(field in previous['characters'][who], f'{who} 没有 {field} 能力')
+    for key, old in previous['items'].items():
+        check(key in state['items'] and state['items'][key]['name'] == old['name'],
+              f'不能移除或更换已有物品身份：{key}')
     before, after = owners(previous), owners(state)
     carried = {**previous, 'characters': state['characters']}
     original = item_rooms(carried, before)
@@ -163,73 +211,164 @@ def relocate_items(previous, state, changes):
         elif key in after:
             item['location'] = None
         elif key in before:
-            item['location'] = {'scene': original[key], 'relation': 'at'}
+            check(original[key] is not None, f'{key} 缺少放下位置')
+            item['location'] = {'scene': original[key], 'relation': 'at', 'anchor': None, 'target': None}
         elif key not in original:
-            player = state['controlled_id']
-            item['location'] = {'scene': where(state, player), 'relation': 'at'}
+            here = where(state, state['controlled_id'])
+            check(here is not None, f'{key} 需要明确指定位置')
+            item['location'] = {'scene': here, 'relation': 'at'}
     final = item_rooms(state, after)
     for key, room in original.items():
         check(room == final[key], f'{key} 不能跨场景取放，请先随身携带再移动')
+        if room is None:
+            check(before.get(key) == after.get(key) and
+                  previous['items'][key].get('location') == state['items'][key].get('location'),
+                  f'{key} 无位置，不能取放')
+
+
+def apply_native(previous, state, routes, changes):
+    """Settle a staged native edit, without running or registering scene tasks."""
+    touched = {where(state, who) for who in routes}
+    move(previous, state, routes, changes)
+    relocate_items(previous, state, changes)
+    for route in routes.values():
+        touched.update(route)
+    for key in changes.get('passages', {}):
+        edge = state['passages'][key]
+        touched.update((edge['a'], edge['b']))
+    return touched
+
+
+class SceneTasks:
+    """Bound to one placement snapshot, before or after movement, never both."""
+
+    def __init__(self, state):
+        self.state = state
+
+    @cached_property
+    def positions(self):
+        return item_rooms(self.state)
+
+    @staticmethod
+    def slot(task):
+        kind, target = task['kind'], task.get('target')
+        if kind == 'pose':
+            return f'character:{target}', 'pose'
+        if kind == 'temperature':
+            return f'item:{target}', 'temperature'
+        field = 'environment.lighting' if kind == 'lighting' else f'facilities.{target}'
+        return 'scene:' + task['scene'], field
+
+    @staticmethod
+    def manual_write(request, slot):
+        owner, field = slot
+        kind, key = owner.split(':', 1)
+        patch = request.changes.get(kind + 's', {}).get(key, {})
+        if kind == 'character' and key in request.routes:
+            return True  # move() supplies a new pose even without an explicit edit.
+        parent, _, child = field.partition('.')  # Facility IDs may themselves contain dots.
+        return parent in patch and (not child or patch[parent] is None or child in patch[parent])
+
+    def facility(self, task, apply):
+        fixtures = self.state['scenes'][task['scene']].get('facilities') or {}
+        target = task.get('target')
+        if apply:
+            if target in fixtures:
+                fixtures[target] = task['value']
+        else:
+            check(target in fixtures, '设施不在任务场景')
+
+    def lighting(self, task, apply):
+        check(task.get('target') is None, '灯光任务无需指定目标')
+        if apply:
+            room = self.state['scenes'][task['scene']]
+            room['environment'] = {**(room.get('environment') or {}), 'lighting': task['value']}
+
+    def pose(self, task, apply):
+        target = task.get('target')
+        person = self.state['characters'].get(target, {})
+        check(target != self.state['controlled_id'], '不得自动替玩家行动')
+        if apply:
+            if 'pose' in person and position(person) == task['scene']:
+                person['pose'] = task['value']
+        else:
+            check(where(self.state, target) == task['scene'], '人物不在任务场景')
+            check('pose' in person, '任务目标没有 pose 字段')
+
+    def temperature(self, task, apply):
+        target = task.get('target')
+        here = self.positions.get(target) == task['scene']
+        check(re.fullmatch(r'-?[0-9]{1,4}', task['value']), '温度须填整数文本')
+        if apply:
+            if here:
+                self.state['items'][target]['temperature'] = int(task['value'])
+        else:
+            check(here, '物品不在任务场景')
+
+    handlers = {'facility': facility, 'lighting': lighting, 'pose': pose, 'temperature': temperature}
+
+    def run(self, task, *, apply):
+        check(task['scene'] in self.state['scenes'] and task['value'].strip(), '定时任务缺少有效场景或结果')
+        handler = self.handlers.get(task['kind'])
+        check(handler, '未知场景任务')
+        handler(self, task, apply)
 
 
 def schedule(state, tasks):
+    if not tasks:
+        return
     now = state['world']['elapsed_minutes']
+    handlers = SceneTasks(state)
+    seen = {(event['due'], handlers.slot(event['task'])) for event in state['pending']}
     for task in tasks:
-        room, kind, target = task['scene'], task['kind'], task.get('target')
-        check(room in state['scenes'] and task['value'].strip(), '定时任务缺少有效场景或结果')
-        if kind == 'facility':
-            check(target in (state['scenes'][room].get('facilities') or {}), '设施不在任务场景')
-        elif kind == 'pose':
-            check(target != state['controlled_id'], '不得自动替玩家行动')
-            check(where(state, target) == room, '人物不在任务场景')
-        elif kind == 'temperature':
-            check(item_rooms(state).get(target) == room, '物品不在任务场景')
-            check(re.fullmatch(r'-?[0-9]{1,4}', task['value']), '温度须填整数文本')
-        else:
-            check(target is None, '灯光任务无需指定目标')
-        state['pending'].append({'due': now + task['after'], 'task': task})
+        handlers.run(task, apply=False)
+        due, slot = now + task['after'], handlers.slot(task)
+        check((due, slot) not in seen, f'场景定时任务冲突：{due} {slot}')
+        seen.add((due, slot))
+        state['pending'].append({'due': due, 'task': task})
     state['pending'].sort(key=lambda entry: entry['due'])
 
 
-def settle(state):
-    """Jump directly to due events, including off-screen scenes, before this turn's edits."""
-    now = state['world']['elapsed_minutes']
-    pending = []
-    for event in state['pending']:
-        if event['due'] > now:
-            pending.append(event)
-            continue
-        task = event['task']
-        key, kind, target, value = (task[k] for k in ('scene', 'kind', 'target', 'value'))
-        room = state['scenes'][key]
-        if kind == 'facility':
-            if target in (room['facilities'] or {}):
-                room['facilities'][target] = value
-        elif kind == 'lighting':
-            room['environment'] = {**(room['environment'] or {}), 'lighting': value}
-        elif kind == 'pose':
-            if target != state['controlled_id'] and target in state['characters'] and where(state, target) == key:
-                state['characters'][target]['pose'] = value
-        elif kind == 'temperature' and item_rooms(state).get(target) == key:
-            state['items'][target]['temperature'] = int(value)
-        room['last_updated'] = event['due']
-    state['pending'] = pending
+def _check_action_edits(previous, state, changes):
+    """Check turn-wide transitions and aliases not visible in a field write diff."""
+    unlocked = set()
+    bound_items = set()
+    doors = {key for key, edit in changes.get('passages', {}).items() if 'door' in edit}
+    links = graph(previous) if doors else {}
+    for outcome in state['turn'].get('outcomes', ()):
+        kind = outcome['type']
+        if kind == 'spatial.SetDoor':
+            for effect in outcome['effects']:
+                if effect['before'] == 'locked':
+                    unlocked.add(effect['owner'])
+                check(effect['owner'] not in unlocked or effect['after'] != 'open', '解锁后下一步才能开门')
+        elif kind == 'spatial.Move' and doors:
+            route = outcome['params']['route']
+            # A round trip may have no net spatial write.
+            here = next((e['before']['scene'] for e in outcome['effects'] if e['field'] == 'spatial'), route[-1])
+            for dest in route:
+                check(links[here][dest] not in doors, '不能手写调整动作途经的门')
+                here = dest
+        elif kind in ('inventory.PickUp', 'inventory.Drop', 'inventory.Give', 'inventory.Hold',
+                      'inventory.Release', 'equipment.Wear') and 'item' in outcome['roles']:
+            bound_items.add(outcome['roles']['item'].removeprefix('item:'))
+    if bound_items:
+        before, after = owners(previous), owners(state)
+        for key in bound_items:
+            check(before.get(key) == after.get(key) and 'location' not in changes.get('items', {}).get(key, {}),
+                  f'不能手写调整动作物品的归属或位置：{key}')
 
 
 def finish(previous, state, changes):
     turn = state['turn']
     now = state['world']['elapsed_minutes']
-    touched = {where(state, who) for who in state['characters']}
+    if turn.get('actions'):
+        _check_action_edits(previous, state, changes)
+    touched = {here for who in state['characters'] if (here := where(state, who)) is not None}
     for key in changes.get('scenes', {}):
         check(state['scenes'][key].get('name', '').strip(), '新场景需要名称')
         touched.add(key)
-    move(previous, state, turn['routes'], changes)
-    relocate_items(previous, state, changes)
-    for route in turn['routes'].values():
-        touched.update(route)
-    for key in changes.get('passages', {}):
-        edge = state['passages'][key]
-        touched.update((edge['a'], edge['b']))
+    touched.update(apply_native(previous, state, turn['routes'], changes))
     for room in touched:
         state['scenes'][room]['last_updated'] = now
     # A pending activity belongs to the original room, not a later return to it.
@@ -246,37 +385,51 @@ def finish(previous, state, changes):
 
 
 def signals(state, here, world, sense):
+    if here is None:
+        return []
     projection = 'sound' if sense == 'noise' else 'smell'
     costs = world.distances(projection, 'scene:' + here, 8)
     result = []
     for cost, key in sorted((cost, ref.removeprefix('scene:')) for ref, cost in costs.items()):
-        env = state['scenes'][key]['environment'] or {}
+        env = state['scenes'][key].get('environment') or {}
         if key != here and env.get(sense) and cost <= (env.get(sense + '_range') or 0):
             result.append(env[sense])
     return result
 
 
-def view(state, who, world=None):
-    world = world or WorldGraph._from_validated(state)
-    here = where(state, who)
-    room = state['scenes'][here]
-    links = graph(state)
-    occupants = {key: person['pose'] for key, person in state['characters'].items()
-                 if where(state, key) == here}
+def _room_view(state, observer, here, world, links):
+    room = state['scenes'][here] if here is not None else {}
+    occupants = {key: next((value for prop, value in observer.visible('character:' + key) if prop.key == 'pose'), '')
+                 for key in observer.people_by_room.get(here, {})}
     positions = {key: state['characters'][key]['spatial'] for key in occupants}
-    objects = {}
-    for key, item in state['items'].items():
-        loc = item['location']
-        if loc and loc['scene'] == here and loc['relation'] not in ('inside', 'under'):
-            objects[key] = item['name']
     return {
-        'observer': who, 'scene': here, 'name': room['name'], 'environment': room['environment'],
-        'facilities': room['facilities'], 'people': occupants, 'items': objects, 'details': room['details'].copy(),
-        'positions': positions, 'locals': room['locals'], 'menu': room['menu'],
+        'scene': here, 'name': room.get('name'), 'environment': room.get('environment'),
+        'facilities': room.get('facilities'), 'people': occupants, 'items': observer.items_by_room.get(here, {}),
+        'details': room.get('details', {}).copy(),
+        'positions': positions, 'locals': room.get('locals'), 'menu': room.get('menu'),
         'exits': {dest: {'passage': key, 'door': state['passages'][key]['door']}
-                  for dest, key in links[here].items()},
+                  for dest, key in links.get(here, {}).items()},
         'heard': signals(state, here, world, 'noise'), 'smelled': signals(state, here, world, 'smell'),
-        'signals': world.perceive(who, here),
-        'extensions': {key: e['value'] for key, e in room['extensions'].items()
-                       if extension_field(state['definitions'], e)['audience'] in ('public', 'observable')},
+        'extensions': observer.scene_extensions(here),
     }
+
+
+def view(state, who, world=None):
+    """Flat local perception plus one room view per explicitly authorized source ID."""
+    observer = ObserverContext(state, who)
+    world = world or WorldGraph._from_validated(state)
+    links = graph(state)
+    local = _room_view(state, observer, observer.scene, world, links)
+    local['signals'] = world.perceive(who, observer.scene)
+    feeds = {}
+    for here in dict.fromkeys(observer.sources.values()):
+        if here == observer.scene:
+            feed = local.copy()
+            received = local['signals']
+        else:
+            feed = _room_view(state, observer, here, world, links)
+            received = world.perceive(who, here)
+        # Personal signals belong to the observer, never to a room feed.
+        feed['signals'] = [s for s in received if s['target'] == 'scene:' + here]
+        feeds[here] = feed
+    return {'observer': who, **local, 'sources': {k: feeds[v] for k, v in observer.sources.items()}}

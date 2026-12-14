@@ -4,6 +4,7 @@ import type { SaveNodeSummary, TypeEntry, TypeReflection } from '../types';
 
 const kinds: Record<TypeEntry['kind'], string> = {
   type: '类型', property: '属性', component: '组件', node: '节点', edge: '边', struct: '结构体',
+  capability: '能力', archetype: '原型',
 };
 
 export function TypeBrowser({ reflection, nodes, head, pinned, onSelectNode }: {
@@ -22,8 +23,10 @@ export function TypeBrowser({ reflection, nodes, head, pinned, onSelectNode }: {
   const index = useMemo(() => Object.entries(entries ?? {})
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([id, entry]) => ({
-      id, entry, key: id.toLowerCase(), text: `${kinds[entry.kind]} ${JSON.stringify(entry)}`.toLowerCase(),
+      id, entry, key: id.toLowerCase(), text: `${kinds[entry.kind] ?? entry.kind} ${JSON.stringify(entry)}`.toLowerCase(),
     })), [entries]);
+  const categories = new Set(index.map(({ entry }) => entry.kind));
+  if (kind) categories.add(kind);
   const capabilities = new Set(index.flatMap(({ entry }) => entry.capabilities));
   if (capability) capabilities.add(capability);
   const term = query.trim().toLowerCase();
@@ -79,7 +82,7 @@ export function TypeBrowser({ reflection, nodes, head, pinned, onSelectNode }: {
           <select className="select" aria-label="条目类别" value={kind}
             onChange={(e) => { setKind(e.target.value); setSelected(undefined); }}>
             <option value="">全部类别</option>
-            {Object.entries(kinds).map(([key, label]) => <option key={key} value={key}>{label} ({key})</option>)}
+            {[...categories].sort().map((key) => <option key={key} value={key}>{kinds[key] ?? key} ({key})</option>)}
           </select>
           <select className="select" aria-label="能力" value={capability}
             onChange={(e) => { setCapability(e.target.value); setSelected(undefined); }}>
@@ -97,7 +100,7 @@ export function TypeBrowser({ reflection, nodes, head, pinned, onSelectNode }: {
               <button type="button" key={key} className={`list-item ${key === id ? 'active' : ''}`}
                 ref={key === id ? activeButton : null} aria-pressed={key === id} onClick={() => setSelected(key)}>
                 <span className="mono">{key}</span>
-                <span className="list-item-sub">{kinds[item.kind]} · 依赖 {item.dependencies.length} · 使用 {item.usages.length}</span>
+                <span className="list-item-sub">{kinds[item.kind] ?? item.kind} · 依赖 {item.dependencies.length} · 使用 {item.usages.length}</span>
               </button>
             ))}
             {!matches.length && <div className="muted">{index.length ? '无匹配条目' : '此节点没有类型条目'}</div>}
@@ -106,7 +109,7 @@ export function TypeBrowser({ reflection, nodes, head, pinned, onSelectNode }: {
             <div className="type-detail" key={id}>
               <div className="toolbar-left">
                 <strong className="mono">{id}</strong>
-                <span className="badge badge-accent">{kinds[entry.kind]} ({entry.kind})</span>
+                <span className="badge badge-accent">{kinds[entry.kind] ?? entry.kind} ({entry.kind})</span>
               </div>
               <div className="chip-list">
                 <span className="muted">能力</span>

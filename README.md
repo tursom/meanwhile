@@ -44,6 +44,7 @@ It was supposed to be a tavern.
 | 你想做什么 | 直接这样对 Agent 说 |
 |---|---|
 | **看看能玩什么** | 「看看有哪些故事」「看看有哪些存档」 |
+| **扮演城市意识** | 「默认新开潮汐初醒，叫回声湾」：通过旧码头和车站两个观测站感知世界。 |
 | **开一局新故事** | 「新开林间药铺，叫雾松」「从春节开一局叫白夜」（Agent 会自动向你收集创角问卷；想省事可以说「默认开局」） |
 | **继续旧存档** | 「读档主线并继续」「看看主线第 3 步发生了什么」 |
 | **推进当前回合** | 直接输入你的动作和台词，例如「我拍掉大衣上的雪，走过去问她是不是房东」 |
@@ -62,6 +63,7 @@ It was supposed to be a tavern.
 
 - **时间线与分支（CAS 存储）**：每个存档对应一个 `saves/<档名>.sqlite` 文件，支持任意节点分叉（`fork`）、标签（`tag`）、撤销（`undo`）、差异对比（`diff`）、独立导出（`copy`）与 Zstd 冷归档（`archive` / `restore`）。
 - **类型注册表与按需增量**：[模块化类型与组件](engine/TYPES.md)随时间线固定，使用 Pydantic v2 校验回合提交与快照状态；支持 `full` / `turn` / `delta` 增量上下文读取及 `control` 受控人物切换。
+- **故事自定义回合视图**：[TurnView](engine/VIEWS.md) 组合场景、正文、对白、交易记录与人物状态。可以直接编辑故事 YAML，也能用 Python SDK 编译可复用视图包。
 - **空间、物品与感官隔离**：支持场景连通图、门锁状态、声音与气味跨房间衰减传播、人物独立感知（`scene --as`）与按需定时结算（`schedule`）。
 - **世界图与生命周期**：以图结构管理跨实体关系、共享事件、主观记忆视角（`graph memories`）及临场扩展/临时实体的自动回收。
 - **Rules IR v2 与场外模拟**：支持编译为 JSON IR 的确定性规则包（附 Python SDK）以及分支隔离的宏观场、因果事件、人物信念与用户 Agent 导演推演。
@@ -106,7 +108,7 @@ CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
 ├── characters/     # 共享人物卡 YAML（如 anna.yaml）
 ├── presets/        # 玩家创角预设 YAML（如 tursom.yaml）
 ├── worlds/         # 世界配置、初始地图与世界书（saint-petersburg, fantasy）
-├── stories/        # 故事剧本与创角规则（old-town.yaml, herbalist.yaml）
+├── stories/        # 故事剧本与创角规则（old-town.yaml, herbalist.yaml, tide.yaml）
 ├── rulesets/       # Rules IR v2 规则包（如 demo.rest.ir.json）
 ├── examples/       # Rules SDK 示例脚本与测试向量
 └── saves/          # 本地存档目录（运行后生成，不纳入版本控制）

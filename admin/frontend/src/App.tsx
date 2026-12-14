@@ -112,14 +112,14 @@ export default function App() {
       {nav === 'overview' && (
         <OverviewPage data={overview} onNavigate={setNav} onRefresh={refreshOverview} />
       )}
-      {nav === 'characters' && (
-        <CharactersPage kind="character" onNotify={notify} onChanged={refreshOverview} />
+      {nav === 'characters' && overview && (
+        <CharactersPage kind="character" forms={overview.schemas.forms} onNotify={notify} onChanged={refreshOverview} />
       )}
-      {nav === 'presets' && (
-        <CharactersPage kind="preset" onNotify={notify} onChanged={refreshOverview} />
+      {nav === 'presets' && overview && (
+        <CharactersPage kind="preset" forms={overview.schemas.forms} onNotify={notify} onChanged={refreshOverview} />
       )}
-      {nav === 'worlds' && <WorldsPage onNotify={notify} onChanged={refreshOverview} />}
-      {nav === 'stories' && <StoriesPage onNotify={notify} onChanged={refreshOverview} />}
+      {nav === 'worlds' && overview && <WorldsPage forms={overview.schemas.forms} onNotify={notify} onChanged={refreshOverview} />}
+      {nav === 'stories' && overview && <StoriesPage forms={overview.schemas.forms} onNotify={notify} onChanged={refreshOverview} />}
       {nav === 'saves' && <SavesPage onNotify={notify} onChanged={refreshOverview} revision={revision} />}
 
       {auth && (

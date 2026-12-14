@@ -70,11 +70,15 @@ class TestModules(unittest.TestCase):
         config = setting.story('herbalist').model_copy(deep=True)
         config.type_packages = ['magic']
         start = config.starts[config.default_start]
-        start.characters['traveler'].update(body=None, mind=None)
+        config.archetypes['story.Spirit'] = setting.Archetype(capabilities=[
+            'spatial.Located', 'perception.Local', 'anatomy.Pose', 'economy.Wallet', 'social.Relations',
+            'inventory.Carrier', 'cognition.Skills'])
+        config.cast_archetypes['traveler'] = 'story.Spirit'
         start.components = {'character:traveler': {'magic.Caster': {'mana': {'current': 30, 'capacity': 120}}}}
         with patch.object(setting, 'story', return_value=config):
             state = initial(story_id='herbalist')
-        self.assertIsNone(state['characters']['traveler']['body'])
+        self.assertNotIn('body', state['characters']['traveler'])
+        self.assertNotIn('mind', state['characters']['traveler'])
         draft = turn(graph={
             'nodes': {'gem': {'type': 'magic.Crystal', 'properties': {'energy': 400}}},
             'edges': {'feed': {'type': 'magic.Channel', 'source': 'character:traveler', 'target': 'node:gem',

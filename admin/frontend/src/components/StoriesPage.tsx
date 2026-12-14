@@ -2,22 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import yaml from 'js-yaml';
 import { AlertCircle, CheckCircle2, Eye, FileCode2, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
-import type { StoryData, StoryItem, ValidationStatus, WorldItem } from '../types';
+import type { AuthoringForms, StoryData, StoryItem, ValidationStatus, WorldItem } from '../types';
+import { CreationInput } from './CreationInput';
 import { JsonObjectEditor, KeyValueEditor, Modal, TagChipInput, ValidationBanner } from './FormPrimitives';
-
-const FIELD_TYPES = ['Text', 'Integer', 'Height', 'Weight', 'Enum', 'List', 'Boolean'] as const;
-const FIELD_MODES = ['optional', 'required', 'default', 'fixed', 'hidden', 'random', 'derived', 'generated'] as const;
 
 function blankStart(cast: Record<string, string>) {
   return {
-    scene: 'porch',
+    scene: null,
     day: 1,
     weekday: null,
     occasion: null,
     weather: null,
     clock: '09:00',
     items: {},
-    characters: Object.fromEntries(Object.keys(cast).map((id) => [id, { cash: 0, pose: '' }])),
+    characters: Object.fromEntries(Object.keys(cast).map((id) => [id, {}])),
     relationships: {},
     components: {},
     accounts: '',
@@ -41,6 +39,7 @@ function blankStory(worldId: string, solo: boolean): StoryData {
     starts: {
       开篇: {
         ...blankStart(cast),
+        scene: !worldId || worldId === 'fantasy' ? 'porch' : null,
         weather: '晴',
         recent: '故事刚刚开始。',
         next: '等待玩家行动。',
@@ -50,9 +49,11 @@ function blankStory(worldId: string, solo: boolean): StoryData {
 }
 
 export function StoriesPage({
+  forms,
   onNotify,
   onChanged,
 }: {
+  forms: AuthoringForms;
   onNotify: (msg: string, type?: 'ok' | 'error') => void;
   onChanged: () => void;
 }) {
@@ -73,6 +74,7 @@ export function StoriesPage({
   const [solo, setSolo] = useState(false);
   const [newStartName, setNewStartName] = useState('');
   const [newFieldKey, setNewFieldKey] = useState('');
+  const [targets, setTargets] = useState<StoryItem['component_fields']>({});
   const [formPreview, setFormPreview] = useState<Record<string, any> | null>(null);
 
   const load = async (preferId?: string) => {
@@ -90,6 +92,7 @@ export function StoriesPage({
 
   const selectStory = (item: StoryItem) => {
     setSelectedId(item.id);
+    setTargets(item.component_fields);
     setFormData(item.data ? structuredClone(item.data) : null);
     setRawText(item.raw);
     setValidation(item.validation);
@@ -137,6 +140,7 @@ export function StoriesPage({
     try {
       const payload = mode === 'raw' ? { raw: rawText } : { data: formData || {} };
       const res = await api.validateStory(selectedId, payload);
+      setTargets(res.component_fields);
       setValidation({ valid: res.valid, errors: res.errors });
       onNotify(res.valid ? '故事配置校验通过' : `发现 ${res.errors.length} 项错误`, res.valid ? 'ok' : 'error');
     } catch (ex: any) {
@@ -348,6 +352,11 @@ export function StoriesPage({
                           onChange={(e) => patch((d) => { d.initial_control = e.target.value; })}
                         />
                       </div>
+                      <div className="field">
+                        <label>默认原型 (default_archetype)</label>
+                        <input className="input mono" value={formData.default_archetype ?? ''}
+                          onChange={(e) => patch((d) => { d.default_archetype = e.target.value || null; })} />
+                      </div>
                     </div>
                     <TagChipInput
                       key={selectedId}
@@ -356,13 +365,31 @@ export function StoriesPage({
                       values={Array.isArray(formData.type_packages) ? formData.type_packages.filter((v) => typeof v === 'string') : []}
                       onChange={(next) => patch((d) => { d.type_packages = next; })}
                     />
+                    <TagChipInput
+                      key={`views-${selectedId}`}
+                      label="视图包 (view_packages，可选)"
+                      placeholder="视图包 ID"
+                      values={Array.isArray(formData.view_packages) ? formData.view_packages.filter((v) => typeof v === 'string') : []}
+                      onChange={(next) => patch((d) => { d.view_packages = next; })}
+                    />
+                    <JsonObjectEditor
+                      label="回合视图 (views)"
+                      value={formData.views ?? {}}
+                      minHeight={240}
+                      onChange={(next) => patch((d) => { d.views = next; })}
+                    />
                     <KeyValueEditor
-                      label="出场人物映射 (cast: 实例ID → 卡ID)"
+                      label="出场实体映射 (cast: 实例ID → 卡ID)"
                       value={formData.cast || {}}
                       keyPlaceholder="实例 ID (如 keeper)"
                       valPlaceholder="人物卡/预设 ID (如 anna)"
                       onChange={(next) => patch((d) => { d.cast = next; })}
                     />
+                    <JsonObjectEditor label="故事原型 (archetypes)" value={formData.archetypes ?? {}}
+                      onChange={(next) => patch((d) => { d.archetypes = next; })} />
+                    <KeyValueEditor label="实例原型 (cast_archetypes)" value={formData.cast_archetypes ?? {}}
+                      keyPlaceholder="实例 ID" valPlaceholder="原型 ID"
+                      onChange={(next) => patch((d) => { d.cast_archetypes = next; })} />
                   </div>
                 )}
 
@@ -387,7 +414,7 @@ export function StoriesPage({
                             patch((d) => {
                               d.creation = {
                                 ...(d.creation || {}),
-                                [k]: { field: `state.extensions.${k}`, label: k, type: 'Text', mode: 'optional' },
+                                [k]: { field: `state.extensions.${k}`, label: k, type: forms.default_type, mode: forms.default_mode },
                               };
                             });
                             setNewFieldKey('');
@@ -397,7 +424,16 @@ export function StoriesPage({
                         </button>
                       </div>
                     </div>
-                    {Object.entries(formData.creation || {}).map(([fkey, fdef]: [string, any]) => (
+                    <datalist id="creation-targets">
+                      {Object.entries(targets).map(([path, target]) => (
+                        <option key={path} value={path}>{target.label} ({target.value_type})</option>
+                      ))}
+                    </datalist>
+                    {Object.entries(formData.creation || {}).map(([fkey, fdef]: [string, any]) => {
+                      const target = targets[fdef.field];
+                      const control = forms.controls[fdef.type ?? target?.type ?? forms.default_type];
+                      const choices: string[] = fdef.options?.length ? fdef.options : target?.options ?? [];
+                      return (
                       <div key={fkey} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <strong className="mono">{fkey}</strong>
@@ -415,7 +451,12 @@ export function StoriesPage({
                             <input
                               className="input mono"
                               value={fdef.field || ''}
-                              onChange={(e) => patch((d) => { d.creation[fkey].field = e.target.value; })}
+                              list="creation-targets"
+                              onChange={(e) => patch((d) => {
+                                const field = d.creation[fkey];
+                                field.field = e.target.value;
+                                if (Object.hasOwn(targets, field.field)) field.type = null;
+                              })}
                             />
                           </div>
                           <div className="field">
@@ -430,10 +471,11 @@ export function StoriesPage({
                             <label>类型 (type)</label>
                             <select
                               className="select"
-                              value={fdef.type || 'Text'}
-                              onChange={(e) => patch((d) => { d.creation[fkey].type = e.target.value; })}
+                              value={fdef.type ?? ''}
+                              onChange={(e) => patch((d) => { d.creation[fkey].type = e.target.value || null; })}
                             >
-                              {FIELD_TYPES.map((t) => (
+                              {(target || !fdef.type) && <option value="">{target?.value_type ?? '自动'}</option>}
+                              {Object.keys(forms.controls).map((t) => (
                                 <option key={t} value={t}>{t}</option>
                               ))}
                             </select>
@@ -442,10 +484,10 @@ export function StoriesPage({
                             <label>模式 (mode)</label>
                             <select
                               className="select"
-                              value={fdef.mode || 'optional'}
+                              value={fdef.mode || forms.default_mode}
                               onChange={(e) => patch((d) => { d.creation[fkey].mode = e.target.value; })}
                             >
-                              {FIELD_MODES.map((m) => (
+                              {forms.modes.map((m) => (
                                 <option key={m} value={m}>{m}</option>
                               ))}
                             </select>
@@ -462,16 +504,9 @@ export function StoriesPage({
                           </div>
                           <div className="field">
                             <label>默认值 (default)</label>
-                            <input
-                              className="input"
-                              value={fdef.default ?? ''}
-                              onChange={(e) =>
-                                patch((d) => {
-                                  const raw = e.target.value;
-                                  d.creation[fkey].default = raw === '' ? null : fdef.type === 'Integer' ? Number(raw) : raw;
-                                })
-                              }
-                            />
+                            {control && <CreationInput control={control} value={fdef.default}
+                              choices={choices.map((value) => ({ value, label: value }))}
+                              onChange={(value) => patch((d) => { d.creation[fkey].default = value; })} />}
                           </div>
                           <div className="field">
                             <label>数值范围 (min / max)</label>
@@ -479,21 +514,21 @@ export function StoriesPage({
                               <input
                                 className="input"
                                 type="number"
-                                placeholder="min"
+                                placeholder={String(target?.min ?? 'min')}
                                 value={fdef.min ?? ''}
                                 onChange={(e) => patch((d) => { d.creation[fkey].min = e.target.value === '' ? null : Number(e.target.value); })}
                               />
                               <input
                                 className="input"
                                 type="number"
-                                placeholder="max"
+                                placeholder={String(target?.max ?? 'max')}
                                 value={fdef.max ?? ''}
                                 onChange={(e) => patch((d) => { d.creation[fkey].max = e.target.value === '' ? null : Number(e.target.value); })}
                               />
                             </div>
                           </div>
                         </div>
-                        {fdef.type === 'Enum' && (
+                        {control?.options && (
                           <TagChipInput
                             label="选项列表 (options)"
                             values={fdef.options || []}
@@ -501,7 +536,8 @@ export function StoriesPage({
                           />
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -554,11 +590,11 @@ export function StoriesPage({
                         </div>
                         <div className="grid-4">
                           <div className="field">
-                            <label>初始场景 ID (scene)</label>
+                            <label>初始场景 ID (scene，可选)</label>
                             <input
                               className="input mono"
                               value={sdef.scene || ''}
-                              onChange={(e) => patch((d) => { d.starts[sname].scene = e.target.value; })}
+                              onChange={(e) => patch((d) => { d.starts[sname].scene = e.target.value || null; })}
                             />
                           </div>
                           <div className="field">

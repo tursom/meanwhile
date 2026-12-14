@@ -11,11 +11,16 @@ import {
   Undo2,
 } from 'lucide-react';
 import { api } from '../api';
-import type { SaveDetail, SaveNodeDetail, SaveNodeSummary, SaveSummary, StoryItem } from '../types';
+import type { CreationForm, SaveDetail, SaveNodeDetail, SaveNodeSummary, SaveSummary, StoryItem } from '../types';
+import { CreationInput, type Answer } from './CreationInput';
 import { Modal } from './FormPrimitives';
 import { TypeBrowser } from './TypeBrowser';
 
-type InspectTab = 'summary' | 'characters' | 'relations' | 'perceptions' | 'types' | 'diff' | 'raw';
+type InspectTab = 'summary' | 'outcomes' | 'characters' | 'relations' | 'perceptions' | 'types' | 'diff' | 'raw';
+
+function GenerationBadge({ generation }: { generation?: number }) {
+  return typeof generation === 'number' ? <span className="badge badge-muted">第 {generation} 代</span> : null;
+}
 
 interface LayoutNode {
   node: SaveNodeSummary;
@@ -101,8 +106,11 @@ export function SavesPage({
   const [newStoryId, setNewStoryId] = useState('');
   const [newStart, setNewStart] = useState('');
   const [newPlayer, setNewPlayer] = useState('');
-  const [formSpec, setFormSpec] = useState<any>(null);
-  const [answers, setAnswers] = useState<Record<string, any>>({});
+  const [newControl, setNewControl] = useState('');
+  const [formSpec, setFormSpec] = useState<CreationForm | null>(null);
+  const [formError, setFormError] = useState('');
+  const formRequest = useRef(0);
+  const [answers, setAnswers] = useState<Record<string, Answer>>({});
 
   const [selection, setSelection] = useState<{ name?: string; list: boolean }>({ list: true });
   const loaded = useRef<{ selection: typeof selection; revision: number }>();
@@ -167,11 +175,12 @@ export function SavesPage({
       const validStories = res.items.filter((s) => s.validation.valid);
       setStories(res.items);
       const first = validStories[0] || res.items[0];
-      if (first) {
-        setNewStoryId(first.id);
-        setNewStart(first.default_start || '');
-        loadCreationForm(first.id, first.default_start);
-      }
+      if (!first) return onNotify('没有可用的故事', 'error');
+      setNewPlayer('');
+      setNewControl('');
+      setNewStoryId(first.id);
+      setNewStart(first.default_start || '');
+      loadCreationForm(first.id, first.default_start);
       setNewOpen(true);
     } catch (ex: any) {
       onNotify(ex.message, 'error');
@@ -179,40 +188,29 @@ export function SavesPage({
   };
 
   const loadCreationForm = async (storyId: string, start?: string, player?: string) => {
+    const request = ++formRequest.current;
+    setFormSpec(null);
+    setFormError('');
+    setAnswers({});
     try {
       const spec = await api.storyForm(storyId, start || undefined, player || undefined);
-      setFormSpec(spec);
-      setAnswers({});
+      if (request === formRequest.current) setFormSpec(spec);
     } catch (ex: any) {
-      setFormSpec({ error: ex.message });
+      if (request === formRequest.current) setFormError(ex.message);
     }
   };
 
   const handleCreateSave = async () => {
+    if (!formSpec) return;
     try {
-      const cleaned: Record<string, any> = {};
-      for (const q of formSpec?.questions || []) {
-        const val = answers[q.id];
-        if (val === undefined || val === '' || (Array.isArray(val) && val.length === 0)) continue;
-        const typ = formSpec.types?.[q.id];
-        if (typ === 'Integer') cleaned[q.id] = Number(val);
-        else if (typ === 'Boolean') cleaned[q.id] = val === 'true' || val === true;
-        else if (typ === 'List') {
-          cleaned[q.id] = Array.isArray(val)
-            ? val
-            : String(val)
-                .split(/[,，\n]/)
-                .map((x) => x.trim())
-                .filter(Boolean);
-        } else {
-          cleaned[q.id] = String(val);
-        }
-      }
+      const cleaned = Object.fromEntries(Object.entries(answers).filter(([, v]) =>
+        v !== null && (!Array.isArray(v) || v.length > 0)));
       await api.createSave({
         name: newSaveName.trim(),
         story_id: newStoryId,
         start: newStart || undefined,
         player: newPlayer || undefined,
+        control: newControl || undefined,
         answers: cleaned,
         switch_to: true,
       });
@@ -460,7 +458,8 @@ export function SavesPage({
                   <div className="sub-tabs" style={{ borderBottom: 'none', paddingBottom: 0 }}>
                     {[
                       ['summary', '剧情与数值面板'],
-                      ['characters', '人物状态'],
+                      ['outcomes', '变换结果'],
+                      ['characters', '实体状态'],
                       ['relations', '关系与物品'],
                       ['perceptions', '各自感知'],
                       ['types', '类型浏览'],
@@ -521,9 +520,34 @@ export function SavesPage({
                         <span>{snap.turn?.input || '（开局节点）'}</span>
                       </div>
                       <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>
-                        {snap.turn?.narration || '（暂无正文）'}
+                        {nodeDetail.narration_plain || '（暂无正文）'}
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {inspectTab === 'outcomes' && nodeDetail && snap && (
+                  <div style={{ display: 'grid', gap: 10, overflowWrap: 'anywhere' }}>
+                    <div className="muted">叙述者记录 · 本节点 {snap.turn.outcomes.length} 条变换结果</div>
+                    {snap.turn.outcomes.map(({ id, type, at, roles, generations, params, effects, captured }) => (
+                      <details key={`${nodeDetail.slot}/${nodeDetail.node}/${id}`}>
+                        <summary style={{ cursor: 'pointer' }}>
+                          <strong className="mono">{type}</strong> · <span className="mono">{id}</span>
+                          <span className="muted"> · 第 {at} 分钟 · {effects.length} 项效果</span>
+                        </summary>
+                        {Object.entries(roles).map(([role, ref]) => (
+                          <div key={role}>
+                            <span className="muted">{role}：</span><span className="mono">{ref}</span>{' '}
+                            <GenerationBadge generation={generations[role]} />
+                          </div>
+                        ))}
+                        <pre className="json-pre">{JSON.stringify({ params, effects, captured }, null, 2)}</pre>
+                      </details>
+                    ))}
+                    <details>
+                      <summary style={{ cursor: 'pointer' }}>本节点实例代次（含已删除实例的最后代次）</summary>
+                      <pre className="json-pre">{JSON.stringify(snap.generations, null, 2)}</pre>
+                    </details>
                   </div>
                 )}
 
@@ -533,19 +557,19 @@ export function SavesPage({
                       <div key={cid} className="card" style={{ background: 'var(--bg-elev)', display: 'flex', flexDirection: 'column', gap: 6 }}>
                         <div className="card-title">
                           <span className="mono">
-                            {cid}
+                            {ch.profile.identity.name} ({cid}){' '}
+                            <GenerationBadge generation={snap.generations[`character:${cid}`]} />
                             {snap.controlled_id === cid && (
                               <span className="badge badge-info" style={{ marginLeft: 8 }}>当前控制</span>
                             )}
                           </span>
                           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                            <span className="badge badge-accent">资金 {ch.cash}</span>
                             {snap.controlled_id !== cid && nodeDetail.node === detail.head_node && (
                               <button
                                 type="button"
                                 className="btn btn-sm"
                                 onClick={() =>
-                                  handleAction(() => api.controlSave(detail.name, cid), `已切换控制人物为 ${cid}`)
+                                  handleAction(() => api.controlSave(detail.name, cid), `已切换控制对象为 ${cid}`)
                                 }
                               >
                                 切换控制
@@ -553,13 +577,16 @@ export function SavesPage({
                             )}
                           </div>
                         </div>
-                        <div><span className="muted">所在场景：</span><span className="mono">{ch.spatial?.scene || '-'}</span></div>
-                        <div><span className="muted">姿态/动作：</span>{ch.pose || '-'} ({ch.posture || '未定'})</div>
-                        <div><span className="muted">神态：</span>{ch.expression || '-'}</div>
-                        <div><span className="muted">体力/饥饱：</span>{ch.body?.stamina?.current ?? '?'} / {ch.body?.stamina?.capacity ?? 100} · 饥饱 {ch.body?.satiety ?? '?'}</div>
-                        <div><span className="muted">情绪/心情：</span>心情 {ch.mind?.mood ?? '?'} · 压力 {ch.mind?.stress ?? '?'}</div>
-                        <div><span className="muted">随身物品：</span>{(ch.inventory || []).join(', ') || '无'}</div>
-                        <div><span className="muted">衣着：</span>{JSON.stringify(ch.outfit || {})}</div>
+                        <div><span className="muted">原型：</span>{ch.archetype}</div>
+                        <div><span className="muted">原生能力：</span>{ch.capabilities.join('、') || '无'}</div>
+                        {'spatial' in ch && <div><span className="muted">所在场景：</span>{ch.spatial.scene}</div>}
+                        {'observation_sources' in ch && <div><span className="muted">观察来源：</span>{ch.observation_sources.join(', ') || '无'}</div>}
+                        {nodeDetail.panel.filter((p) => p.owner === `character:${cid}`).map((p) => (
+                          <div key={p.key} title={p.key} style={{ overflowWrap: 'anywhere' }}>
+                            <span className="muted">{p.label}：</span>{p.value}
+                          </div>
+                        ))}
+                        {'inventory' in ch && <div><span className="muted">随身物品：</span>{ch.inventory.join(', ') || '无'}</div>}
                       </div>
                     ))}
                   </div>
@@ -568,7 +595,7 @@ export function SavesPage({
                 {inspectTab === 'relations' && snap && (
                   <div className="grid-2">
                     <div className="card" style={{ background: 'var(--bg-elev)' }}>
-                      <div className="card-title">人物关系 (relationships)</div>
+                      <div className="card-title">实体关系 (relationships)</div>
                       <pre className="json-pre">{JSON.stringify(snap.relationships || {}, null, 2)}</pre>
                     </div>
                     <div className="card" style={{ background: 'var(--bg-elev)' }}>
@@ -720,10 +747,12 @@ export function SavesPage({
                 onChange={(e) => {
                   const sid = e.target.value;
                   setNewStoryId(sid);
+                  setNewPlayer('');
+                  setNewControl('');
                   const st = stories.find((x) => x.id === sid);
                   const defStart = st?.default_start || '';
                   setNewStart(defStart);
-                  loadCreationForm(sid, defStart, newPlayer);
+                  loadCreationForm(sid, defStart);
                 }}
               >
                 {stories.map((s) => (
@@ -749,7 +778,7 @@ export function SavesPage({
               </select>
             </div>
             <div className="field">
-              <label>玩家模板卡（可选，留空用默认）</label>
+              <label>创角预设</label>
               <select
                 className="select"
                 value={newPlayer}
@@ -764,38 +793,32 @@ export function SavesPage({
                 ))}
               </select>
             </div>
+            <div className="field">
+              <label>初始控制对象</label>
+              <select className="select" value={newControl} onChange={(e) => setNewControl(e.target.value)}>
+                <option value="">（故事默认）</option>
+                {Object.keys(stories.find((s) => s.id === newStoryId)?.data?.cast || {}).map((id) => (
+                  <option key={id} value={id}>{id}</option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          {formSpec?.error ? (
-            <div className="alert alert-error">无法加载创角问卷：{formSpec.error}</div>
+          {formError ? (
+            <div className="alert alert-error">无法加载创角问卷：{formError}</div>
+          ) : !formSpec ? (
+            <div className="muted">正在加载问卷…</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <strong>创角问答（可选项留空即跳过）</strong>
-              {(formSpec?.questions || []).map((q: any) => (
+              {formSpec.questions.map((q) => (
                 <div key={q.id} className="field">
                   <label>
                     <span>{q.question}</span>
                     <span className="muted" style={{ fontSize: 11 }}>{q.detail}</span>
                   </label>
-                  {q.options && q.options.length > 0 ? (
-                    <select
-                      className="select"
-                      value={answers[q.id] ?? ''}
-                      onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
-                    >
-                      <option value="">（跳过 / 使用默认）</option>
-                      {q.options.map((opt: any) => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      className="input"
-                      value={answers[q.id] ?? ''}
-                      placeholder={formSpec.types?.[q.id] === 'List' ? '多项用逗号分隔' : ''}
-                      onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
-                    />
-                  )}
+                  <CreationInput control={formSpec.controls[q.id]} choices={q.options} value={answers[q.id]}
+                    onChange={(value) => setAnswers((prev) => ({ ...prev, [q.id]: value }))} />
                 </div>
               ))}
             </div>
@@ -803,7 +826,7 @@ export function SavesPage({
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn" onClick={() => setNewOpen(false)}>取消</button>
-            <button type="button" className="btn btn-primary" disabled={!!formSpec?.error} onClick={handleCreateSave}>
+            <button type="button" className="btn btn-primary" disabled={!formSpec} onClick={handleCreateSave}>
               创建并切换存档
             </button>
           </div>

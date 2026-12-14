@@ -5,7 +5,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'engine'))
 
-from story_sdk import RuleSet, Character, Scene, Event
+from story_sdk import RuleSet, Character, Event
 
 
 rules = RuleSet('demo.rest', version='1.0.0', requires={})
@@ -14,9 +14,8 @@ rules = RuleSet('demo.rest', version='1.0.0', requires={})
 @rules.on(Event.TimeElapsed)
 def recover(ctx):
     p = ctx.select(Character)
-    room = p.follow('core.LocatedIn', Scene)
     with ctx.when(p.posture == 'lying'):
-        p.body.stamina.current.increase(ctx.minutes * 2)
+        p.prop('body.stamina').increase(ctx.minutes * 2)
 
 
 if __name__ == '__main__':

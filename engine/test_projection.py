@@ -11,6 +11,21 @@ def keys(state, **options):
 
 
 class ProjectionTest(unittest.TestCase):
+    def test_social_properties_are_directional_and_labelled(self):
+        pair = 'anna->tursom'
+        values = {'respect': 80, 'fear': 40, 'address_form': 'title', 'interaction_stance': 'guarded'}
+        state = advance(initial(), {**turn(), 'changes': {'relationships': {pair: values}}})
+        owner = 'relationship:' + pair
+        rows = {r['key']: r['value'] for r in panel(state, observer='anna') if r['owner'] == owner}
+        self.assertEqual(rows['address_form'], '头衔')
+        self.assertEqual(rows['interaction_stance'], '戒备')
+        self.assertIn('80/100', rows['respect'])
+        self.assertIn('40/100', rows['fear'])
+        self.assertFalse({(owner, key) for key in values} & keys(state, observer='tursom'))
+        for patch in ({'respect': 101}, {'fear': -1}, {'address_form': 'guarded'}, {'interaction_stance': 'title'}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                advance(state, {**turn(), 'changes': {'relationships': {pair: patch}}})
+
     def test_endpoints_and_disabled_links(self):
         data = charged()
         data['edges']['slow']['enabled'] = False

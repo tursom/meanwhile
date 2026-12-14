@@ -1,0 +1,285 @@
+"""One elapsed-minute queue for scene changes, property edits and approved rewrites."""
+
+from typing import Annotated, Literal
+
+from pydantic import Field, model_validator
+
+import generations
+from action_contract import Action, Generation, Ref
+from lifecycle import Key, Positive, Strict
+from type_system.registry import Qualified
+from type_system.values import capabilities, reference_target, resolve_value, validate_value
+
+
+class PropertyTask(Strict):
+    owner: str = Field(pattern=r'\S')
+    component: Qualified | None = None
+    field: Key
+    op: Literal['set', 'increase', 'decrease']
+    value: str | int | bool | dict[Literal['current', 'capacity'], int]
+
+    @model_validator(mode='after')
+    def check_operation(self):
+        if self.op != 'set' and (type(self.value) is not int or self.value <= 0):
+            raise ValueError('属性增减量须为正整数')
+        return self
+
+
+class Timer(PropertyTask):
+    after: Positive
+
+
+class PendingTimer(PropertyTask):
+    due: Positive
+    bindings: dict[Ref, Generation]
+
+
+class ActionTimer(Strict):
+    after: Positive
+    action: Action
+
+
+class PendingAction(Strict):
+    due: Positive
+    action: Action
+    bindings: dict[Ref, Generation]
+
+
+TimerEdits = Annotated[dict[Key, Timer | ActionTimer | None], Field(max_length=128)]
+PendingTimers = Annotated[dict[Key, PendingTimer | PendingAction], Field(max_length=128)]
+
+
+def _orphan(state, action, declaration):
+    from transform_ledger import kind_of
+
+    for key, kind in declaration['roles'].items():
+        if kind_of(state, action['roles'][key]) != kind:
+            return True
+    for key, name in declaration.get('params', {}).items():
+        target = reference_target(state['definitions'], name)
+        if target and action['params'][key] not in state[target]:
+            return True
+    return False
+
+
+def _check_action(state, action):
+    import composition
+    import domain_actions
+    import spatial_actions
+
+    library = state['rewrites']
+    name, roles, params = action['type'], action['roles'], action['params']
+    if (name not in library['scheduled'] or name not in library['transforms'] or name == 'economy.Pay' or
+            name in composition.actions or name in domain_actions.actions or name in spatial_actions.actions):
+        raise ValueError(f'未获调度许可的声明变换：{name}')
+    declaration = library['transforms'][name]
+    declared = declaration.get('roles', {})
+    types = declaration.get('params', {})
+    if ('actor' in roles or 'actor' in declared or 'core.Character' in declared.values() or
+            any(ref.startswith('character:') for ref in roles.values())):
+        raise ValueError('定时变换不得指定 actor 或代替任何人物行动')
+    if not declared or roles.keys() != declared.keys() or params.keys() != types.keys():
+        raise ValueError('定时变换角色或参数不完整或多余')
+    for key, value_type in types.items():
+        spec = resolve_value(state['definitions'], value_type)
+        if spec.get('target') == 'characters':
+            raise ValueError('定时变换不得传入人物引用')
+        validate_value(spec, params[key], state=state)
+    if _orphan(state, action, declaration):
+        raise ValueError(f'定时变换目标不存在或类型不符：{name}')
+
+
+def _binding(state, task):
+    """Only declared property slots, never a path into the snapshot."""
+    owner, component, alias = task['owner'], task.get('component'), task['field']
+    if component:
+        values = state['components'].get(owner, {}).get(component, {})
+        if alias in values:
+            definitions = state['definitions']
+            prop = definitions['components'][component]['properties'][alias]
+            return values, definitions['properties'][prop]
+    else:
+        kind, _, key = owner.partition(':')
+        graph = state['graph']
+        if kind in ('node', 'edge') and (obj := graph[kind + 's'].get(key)):
+            fields = graph[kind + '_types'].get(obj['type'], {}).get('fields', {})
+            if alias in fields and alias in obj['properties']:
+                return obj['properties'], fields[alias]
+    return None
+
+
+def _slot(task):
+    prefix = task['component'] + '.' if task.get('component') else ''
+    return task['owner'], prefix + task['field']
+
+
+def _bindings(state, task):
+    if 'action' in task:
+        action = task['action']
+        refs = set(action['roles'].values())
+        params = state['rewrites']['transforms'][action['type']].get('params', {})
+        values = ((kind, action['params'][name]) for name, kind in params.items())
+    else:
+        refs = {task['owner']}
+        values = [(_binding(state, task)[1]['type'], task['value'])]
+    for kind, value in values:
+        if target := reference_target(state['definitions'], kind):
+            refs.add(target.removesuffix('s') + ':' + value)
+    if not refs <= state['generations'].keys():
+        raise ValueError('定时任务缺少目标实例代次')
+    return {ref: state['generations'][ref] for ref in sorted(refs)}
+
+
+def validate(state):
+    """Validate live work, not historical turn input. Deltas use the value at firing."""
+    for event in state['pending']:
+        task = event['task']
+        if task['kind'] == 'pose' and task.get('target') == state['controlled_id']:
+            raise ValueError('不得自动替玩家行动')
+    seen = set()
+    for key, task in state['timers'].items():
+        if task['due'] <= state['world']['elapsed_minutes']:
+            raise ValueError(f'定时任务已到期：{key}')
+        if 'action' in task:
+            _check_action(state, task['action'])
+            generations.bind(state, task['action'])
+            if task['bindings'] != _bindings(state, task):
+                raise ValueError(f'定时动作目标代次不符：{key}')
+            continue
+        slot = task['due'], *_slot(task)
+        if slot in seen:
+            raise ValueError(f'定时任务冲突：{key}')
+        seen.add(slot)
+        binding = _binding(state, task)
+        if not binding:
+            raise ValueError(f'定时任务目标属性不存在：{key}')
+        spec = resolve_value(state['definitions'], binding[1]['type'])
+        if task['op'] not in capabilities(spec):
+            raise ValueError(f'定时任务没有属性操作权限：{key}')
+        if task['op'] == 'set':
+            validate_value(spec, task['value'], state=state)
+        if task['bindings'] != _bindings(state, task):
+            raise ValueError(f'定时任务目标代次不符：{key}')
+
+
+def prune(state, previous=None):
+    """A task is a weak reference. Never let a later reused ID inherit it."""
+    for key, task in list(state['timers'].items()):
+        if any(state['generations'].get(ref) != number for ref, number in task['bindings'].items()):
+            del state['timers'][key]
+            continue
+        if 'action' in task:
+            action = task['action']
+            declaration = state['rewrites']['transforms'][action['type']]
+            if _orphan(state, action, declaration):
+                del state['timers'][key]
+            continue
+        binding = _binding(state, task)
+        if not binding:
+            del state['timers'][key]
+            continue
+        value_type = binding[1]['type']
+        kind, _, name = task['owner'].partition(':')
+        if previous and kind in ('node', 'edge'):
+            group = kind + 's'
+            if (previous['graph'][group][name]['type'] != state['graph'][group][name]['type'] or
+                    _binding(previous, task)[1]['type'] != value_type):
+                del state['timers'][key]
+                continue
+        target = reference_target(state['definitions'], value_type)
+        if target and task['value'] not in state[target]:
+            del state['timers'][key]
+
+
+def _edit(state, task, *, apply):
+    from type_modules import edit_property
+    binding = _binding(state, task)
+    if not binding:
+        raise ValueError(f"定时任务目标属性不存在：{_slot(task)}")
+    props, meta = binding
+    field, value = task['field'], task['value']
+    edit = value if task['op'] == 'set' else {task['op']: value}
+    result = edit_property(state['definitions'], meta, props[field], edit)
+    if apply:
+        props[field] = result
+
+
+def _manual_write(request, task):
+    owner, field = task['owner'], task['field']
+    kind, _, key = owner.partition(':')
+    if kind in ('node', 'edge') and key in getattr(request.graph, kind + 's'):
+        return True
+    if component := task.get('component'):
+        changes = request.components.get(owner, {})
+        if not isinstance(changes, dict):
+            return True
+        patch = changes.get(component, {})
+        return not isinstance(patch, dict) or field in patch
+    return field in request.graph.property_edits.get(owner, {})
+
+
+def settle(state, request, computed, effects, *, run_action):
+    """Work only on the turn copy, after tick() has advanced to the actual endpoint."""
+    from scenes import SceneTasks
+
+    pending = state['timers']
+    for key, edit in request.timers.items():
+        if edit is None:
+            if pending.pop(key, None) is None:
+                raise ValueError(f'没有待取消的定时任务：{key}')
+        elif key in pending:
+            raise ValueError(f'定时任务 ID 重复：{key}')
+    now = state['world']['elapsed_minutes']
+    # Keep the old stable scene ordering and ID ordering for ties on each minute.
+    due = [(event['due'], 0, index, event['task']) for index, event in enumerate(state['pending'])
+           if event['due'] <= now]
+    due.extend((task['due'], 1, key, task) for key, task in pending.items() if task['due'] <= now)
+    if not due:
+        return set()
+    handlers = SceneTasks(state)
+    rules = computed.copy()
+    for effect in effects:
+        owner = effect['actor']
+        if ':' not in owner and owner != 'world':
+            owner = 'character:' + owner
+        rules.add((owner, effect['field']))
+    writes = set()
+    seen = set()
+    for minute, named, key, task in sorted(due):
+        if named and any(state['generations'].get(ref) != number for ref, number in task['bindings'].items()):
+            raise ValueError(f'定时任务目标已换代：{key}')
+        if 'action' in task:
+            action = task['action']
+            _check_action(state, action)
+            run_action(action, minute, key)
+            del pending[key]
+            continue
+        slot = _slot(task) if named else handlers.slot(task)
+        manual = _manual_write(request, task) if named else handlers.manual_write(request, slot)
+        if slot in rules or manual or (minute, slot) in seen:
+            raise ValueError(f'定时任务与本轮写入冲突：{key} {slot}')
+        if named:
+            _edit(state, task, apply=True)
+            del pending[key]
+        else:
+            handlers.run(task, apply=True)
+            state['scenes'][task['scene']]['last_updated'] = minute
+        seen.add((minute, slot))
+        writes.add(slot)
+    state['pending'] = [event for event in state['pending'] if event['due'] > now]
+    return writes
+
+
+def finish(previous, state, edits):
+    prune(state, previous)
+    for key, edit in edits.items():
+        if edit is not None:
+            task = edit.model_dump(exclude={'after'})
+            task['due'] = state['world']['elapsed_minutes'] + edit.after
+            if 'action' in task:
+                _check_action(state, task['action'])
+                generations.bind(state, task['action'])
+            else:
+                _edit(state, task, apply=False)
+            task['bindings'] = _bindings(state, task)
+            state['timers'][key] = task

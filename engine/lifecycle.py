@@ -1,9 +1,13 @@
 """Branch-local lifetimes. Only explicitly managed facts can be collected."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+
+import composition
+from type_system.values import reference_target
 
 
 class Strict(BaseModel):
@@ -74,6 +78,20 @@ class Stamp(Strict):
 class Tracking(Strict):
     turn: Count = 0
     stamps: dict[str, Stamp] = {}
+    expiry: dict[str, dict[str, Positive]] = {}
+
+
+@dataclass(frozen=True)
+class Clock:
+    turn: int
+    minute: int
+
+    @classmethod
+    def read(cls, state):
+        return cls(state['tracking']['turn'], state['world']['elapsed_minutes'])
+
+    def reached(self, unit, end):
+        return end is not None and getattr(self, unit) >= end
 
 
 def extensions(state):
@@ -82,7 +100,7 @@ def extensions(state):
                           ('relationships', 'relationship'), ('scenes', 'scene')]:
         for key, obj in state[group].items():
             yield f'{prefix}:{key}', obj['extensions']
-            if group == 'characters' and obj.get('intimacy'):
+            if group == 'characters' and obj.get('intimacy') and 'extensions' in obj['intimacy']:
                 yield f'intimacy:{key}', obj['intimacy']['extensions']
 
 
@@ -144,7 +162,7 @@ def update(previous, state, request):
     for who, person in state['characters'].items():
         prior = previous['characters'][who]
         for field in ('inventory', 'hands'):
-            a, b = prior[field], person[field]
+            a, b = prior.get(field, {}), person.get(field, {})
             if field == 'hands':
                 a, b = a.values(), b.values()
             touched.update(f'item:{key}' for key in set(a) ^ set(b) if key is not None)
@@ -165,6 +183,7 @@ def deadline(life, stamp, unit):
 
 def due(state):
     clock = state['tracking']
+    now = Clock.read(state)
     for ref, entries, key in records(state):
         stamp = clock['stamps'].get(ref)
         if not stamp:
@@ -173,22 +192,59 @@ def due(state):
         if stamp['ended']:
             yield ref, 'scope'
             continue
-        for unit, value in [('turn', clock['turn']), ('minute', state['world']['elapsed_minutes'])]:
-            end = deadline(life, stamp, unit)
-            if end is not None and value >= end:
+        for unit in ('turn', 'minute'):
+            if now.reached(unit, deadline(life, stamp, unit)):
                 yield ref, unit + 's'
                 break
 
 
-def protected(state, candidates):
+def _item_references(state):
+    definitions, graph = state['definitions'], state['graph']
+    properties = definitions['properties']
+    for owner, entries in extensions(state):
+        for entry in entries.values():
+            field = properties[entry['property']] if 'property' in entry else entry
+            if reference_target(definitions, field['type']) == 'items':
+                yield owner, entry['value']
+    for owner, attached in state['components'].items():
+        for name, values in attached.items():
+            for alias, prop in definitions['components'][name]['properties'].items():
+                if reference_target(definitions, properties[prop]['type']) == 'items':
+                    yield owner, values[alias]
+    for kind in ('node', 'edge'):
+        for key, obj in graph[kind + 's'].items():
+            if kind == 'edge' and obj['type'] == composition.HAS_PART:
+                continue
+            fields = graph[kind + '_types'][obj['type']]['fields']
+            for alias, field in fields.items():
+                if reference_target(definitions, field['type']) == 'items':
+                    yield f'{kind}:{key}', obj['properties'][alias]
+
+
+def protected(state, candidates, positions=None, *, relations=None):
     """Trace dependencies from surviving facts. A dead cycle cannot root itself."""
+    if positions is None:
+        from scenes import item_rooms
+        positions = item_rooms(state)
     live = set()
     links = defaultdict(set)
+    waiting = defaultdict(list)
+    if relations is not None:
+        live.update(relations.pinned)
+        relations.deps.protect(candidates, links)
+        # Implicit descendants have no independent deadline. Restore each
+        # when all the potential causes of its deletion have been retained.
+        for child, causes in relations.parents.items():
+            missing = causes & candidates
+            if not missing:
+                live.add(child)
+            for cause in missing:
+                waiting[cause].append((child, missing))
     graph = state['graph']
     for prefix, group in [('item', state['items']), ('node', graph['nodes'])]:
         live.update(f'{prefix}:{key}' for key in group if f'{prefix}:{key}' not in candidates)
     for person in state['characters'].values():
-        live.update('item:' + key for key in person['inventory'])
+        live.update('item:' + key for key in person.get('inventory', ()))
     for visitor in state['visitors'].values():
         live.update('item:' + key for key in visitor['brought_items'])
     for entry in state['pending']:
@@ -198,29 +254,49 @@ def protected(state, candidates):
     live.update(rule['source'] for rule in graph['rules'].values())
     for key, item in state['items'].items():
         loc = item['location']
-        if loc and loc['target'] and loc['relation'] != 'near':
+        # A 'near' landmark can only be detached if there is a room to fall back to.
+        if loc and loc['target'] and (loc['relation'] != 'near' or positions[key] is None):
             child, parent = 'item:' + key, 'item:' + loc['target']
             links[child].add(parent)
             if loc['relation'] == 'inside':
                 links[parent].add(child)
-    for owner, entries in extensions(state):
-        for entry in entries.values():
-            if entry.get('type') == 'core.ItemRef':
-                links[owner].add('item:' + entry['value'])
-    for edge in graph['edges'].values():
+    for owner, item in _item_references(state):
+        links[owner].add('item:' + item)
+    # Edge properties (including attached components) survive only if both
+    # endpoints survive. A weak edge must not root its own expired endpoint.
+    for key, edge in graph['edges'].items():
+        if edge['type'] == composition.HAS_PART:
+            # Either surviving endpoint keeps the whole tree. An unrooted tree
+            # cannot protect itself, even through strong interior references.
+            links[edge['source']].add(edge['target'])
+            links[edge['target']].add(edge['source'])
+            continue
         if edge['enabled'] and edge['strength'] == 'strong':
             links[edge['source']].add(edge['target'])
-    live.update(links.keys() - candidates)
+        ref = 'edge:' + key
+        if ref in links:
+            missing = {edge['source'], edge['target']} & candidates
+            if not missing:
+                live.add(ref)
+            for endpoint in missing:
+                waiting[endpoint].append((ref, missing))
+    live.update(ref for ref in links if ref not in candidates and not ref.startswith('edge:'))
     stack = list(live)
     while stack:
-        for dest in links.get(stack.pop(), ()):
+        source = stack.pop()
+        for ref, missing in waiting.get(source, ()):
+            missing.remove(source)
+            if not missing and ref not in live:
+                live.add(ref)
+                stack.append(ref)
+        for dest in links.get(source, ()):
             if dest not in live:
                 live.add(dest)
                 stack.append(dest)
     return live & candidates
 
 
-def collect(state):
+def collect(state, *, previous=None, request=None, plan=None):
     """Run on a private, validated snapshot. Never borrow roots from another branch."""
     reasons = dict(due(state)) if state['tracking']['stamps'] else {}
     removed, kept = {}, {}
@@ -236,11 +312,21 @@ def collect(state):
         else:
             entities[ref] = entries, key
     candidates = set(entities)
-    kept.update(dict.fromkeys(protected(state, candidates), 'reference'))
+    children = set(composition.descendants(state['graph'], candidates))
+    candidates.update(children)
+    relations = None
+    if candidates and state['rewrites'].get('constraints'):
+        import relation_constraints
+        relations = relation_constraints.gc_dependencies(state, candidates)
+        children.update(relations.parents)
+        candidates.update(children)
+    from scenes import item_rooms
+    positions = item_rooms(state)
+    kept.update(dict.fromkeys(protected(state, candidates, positions, relations=relations), 'reference'))
     # Reserve bounded detail slots before deleting anything. Refuse to overwrite
     # a newer observation, and keep dependencies of deferred objects alive.
     reserved = {}
-    for ref in sorted(candidates - kept.keys()):
+    for ref in sorted(entities.keys() - kept.keys()):
         entries, key = entities[ref]
         detail = entries[key]['lifecycle']['detail']
         if not detail:
@@ -254,18 +340,23 @@ def collect(state):
         else:
             slots[name] = text
     if 'detail_conflict' in kept.values():
-        kept.update(dict.fromkeys(protected(state, candidates - kept.keys()), 'reference'))
+        remaining = candidates - kept.keys()
+        kept.update(dict.fromkeys(protected(state, remaining, positions, relations=relations), 'reference'))
     dead = candidates - kept.keys()
+    if relations and dead and request is not None:
+        relation_constraints.check_gc(previous, state, request, plan, relations, dead)
     # 'near' is descriptive, not containment. Losing the landmark leaves the
     # surviving item in the same room, without a dangling placement reference.
     if any(ref.startswith('item:') for ref in dead):
-        from scenes import item_rooms
-        positions = item_rooms(state)
         for key, item in state['items'].items():
             loc = item['location']
             if loc and loc['relation'] == 'near' and loc['target'] and 'item:' + loc['target'] in dead:
                 item['location'] = {'scene': positions[key], 'anchor': None, 'target': None, 'relation': 'at'}
     for ref in sorted(dead):
+        if ref in children:
+            del state['graph']['nodes'][ref[5:]]
+            removed[ref] = 'cascade'
+            continue
         entries, key = entities[ref]
         life = entries.pop(key)['lifecycle']
         detail = life['detail']
@@ -279,5 +370,10 @@ def collect(state):
         if edge['source'] in dead or edge['target'] in dead:
             del edges[key]
             removed['edge:' + key] = 'endpoint'
+    # Minute-interval simulations may run several sweeps on the same snapshot.
+    from type_modules import remove_orphans
+    import timers
+    remove_orphans(state)
+    timers.prune(state)
     sync(state)
     return {'removed': removed, 'protected': kept}

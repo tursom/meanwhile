@@ -88,6 +88,67 @@ class AdminIsolatedTest(unittest.TestCase):
                 raw = yaml.safe_dump(card, allow_unicode=True)
                 self.assertFalse(bridge.validate_card(kind, card_id, raw=raw)['valid'])
 
+    def test_minimal_entity_and_currency_free_world(self):
+        world = bridge.create_world('silent', '静域')
+        self.assertIsNone(world['currency'])
+        self.assertTrue(world['world']['validation']['valid'])
+        card = {'schema_version': 1, 'id': 'signal', 'identity': {'name': '信号'}}
+        self.assertEqual(bridge.save_card('preset', 'signal', data=card, create=True)['data'], card)
+        spec = {'name': '微光', 'world': 'silent', 'cast': {'pulse': 'signal'}, 'initial_control': 'pulse',
+                'default_start': '开始', 'starts': {'开始': {}}}
+        invalid = dict(spec, cast_archetypes={'pulse': 'story.Unknown'})
+        self.assertFalse(bridge.validate_story('glow', data=invalid)['valid'])
+        bridge.save_story('glow', data=spec, create=True)
+        detail = bridge.create_new_save('微光', 'glow')
+        self.assertIsNone(detail['nodes'][0]['location'])
+        self.assertIsNone(bridge.list_saves()['saves'][0]['location'])
+        head = detail['head_detail']
+        self.assertIsNone(head['perceptions']['pulse']['scene'])
+        pulse = head['snapshot']['characters']['pulse']
+        self.assertEqual(set(pulse), {'profile', 'extensions', 'archetype', 'capabilities'})
+        self.assertEqual(pulse['capabilities'], [])
+
+    def test_native_scene_contract_before_write(self):
+        path = self.base / 'worlds/fantasy/scenes.yaml'
+        original = path.read_bytes()
+        rooms = {'a': {'name': 'A'}, 'b': {'name': 'B'}}
+        edge = {'a': 'a', 'b': 'b', 'door': 'open'}
+        valid = {'scenes': rooms, 'passages': {'link': edge}}
+        self.assertTrue(bridge.validate_world_file('fantasy', 'scenes', data=valid)['valid'])
+        self.assertNotIn('last_updated', rooms['a'])
+        invalid = [{**valid, 'extra': {}}, {**valid, 'passages': {'link': edge, 'back': {**edge, 'a': 'b', 'b': 'a'}}}]
+        for fields in ({'extra': 1}, {'last_updated': 0}, {'environment': {'typo': 1}},
+                       {'environment': {'humidity': True}}, {'environment': {'noise_range': 9}},
+                       {'facilities': {'x': 1}}, {'locals': {'npc': {'name': 'n', 'role': 'r', 'extra': 1}}},
+                       {'parent': 'missing'}, {'menu': {'a': -1}}):
+            invalid.append({'scenes': {'a': {'name': 'A', **fields}}})
+        for fields in ({'a': 'missing'}, {'door': 'none'}, {'unknown': True}, {'sound_transmission': {'typo': 1}}):
+            invalid.append({**valid, 'passages': {'link': {**edge, **fields}}})
+        for data in invalid:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                bridge.save_world_file('fantasy', 'scenes', data=data)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_form_contracts_and_story_component_choices(self):
+        forms = bridge.get_overview()['schemas']['forms']
+        self.assertEqual(forms['doors'], bridge.contracts.default_rules().types['spatial.Door'].values)
+        self.assertEqual(forms['privacy'], bridge.contracts.default_rules().types['spatial.Privacy'].values)
+        self.assertIn(forms['default_mode'], forms['modes'])
+        story = bridge.setting.story('herbalist').model_dump(mode='json')
+        story['definitions'] = {'properties': {'story.flag': {'type': 'core.Boolean', 'label': '标记'}},
+                                'components': {'story.Mark': {'properties': {'enabled': 'story.flag'}}}}
+        path = 'components.story.Mark.enabled'
+        story['creation']['mark'] = {'field': path, 'label': '启用'}
+        result = bridge.validate_story('mark', data=story)
+        self.assertTrue(result['valid'], result['errors'])
+        self.assertEqual(result['component_fields'][path]['type'], 'Boolean')
+        bridge.save_story('mark', data=story, create=True)
+        form = bridge.story_creation_form('mark')
+        for key, kind in form['types'].items():
+            self.assertEqual(form['controls'][key]['encoding'], forms['controls'][kind]['encoding'])
+        story['creation']['mark']['field'] = path + '.extra'
+        self.assertFalse(bridge.validate_story('mark', data=story)['valid'])
+
     def test_worlds_lorebook_and_scenes(self):
         worlds = bridge.list_worlds()
         self.assertTrue(any(w['id'] == 'fantasy' for w in worlds))
@@ -153,7 +214,8 @@ class AdminIsolatedTest(unittest.TestCase):
         self.assertEqual(detail['name'], '测试档')
         self.assertEqual(detail['active_branch'], 'main')
         snapshot = detail['head_detail']['snapshot']
-        self.assertEqual(snapshot['schema_version'], 7)
+        self.assertEqual(snapshot['schema_version'], 13)
+        self.assertEqual(snapshot['generations']['character:traveler'], 1)
         self.assertEqual(snapshot['rulesets'][0]['ir'], 'story.rules/2')
 
         switched_ctrl = bridge.control_save('测试档', 'keeper')
@@ -170,9 +232,17 @@ class AdminIsolatedTest(unittest.TestCase):
         copied = bridge.copy_save('测试档', '副本档', 0)
         self.assertEqual(copied['name'], '副本档')
 
+    def test_story_view_validation_before_save(self):
+        story = bridge.setting.story('herbalist').model_dump(mode='json')
+        story['views']['turn']['children'].append({'field': 'pose', 'renderer': 'ui.Progress'})
+        with self.assertRaisesRegex(ValueError, '进度条'):
+            bridge.save_story('broken', data=story, create=True)
+        self.assertFalse((bridge.setting.STORIES / 'broken.yaml').exists())
+
     def test_story_type_packages_and_start_components(self):
         packages = self.base / 'packages'
         packages.mkdir()
+        shutil.copy(bridge.setting.TYPE_PACKAGES / 'human.ir.json', packages)
         self.enterContext(patch.object(bridge.setting, 'TYPE_PACKAGES', packages))
         story = bridge.setting.story('herbalist').model_dump(mode='json')
         origin = story['default_start']
@@ -253,7 +323,7 @@ class AdminIsolatedTest(unittest.TestCase):
         summaries.assert_not_called()
         iter_nodes.assert_not_called()
         load.assert_not_called()
-        self.assertEqual(bridge.tree.DB_VERSION, 3)
+        self.assertEqual(bridge.tree.DB_VERSION, 9)
         self.assertEqual((item['user_version'], item['head_node'], item['step']), (bridge.tree.DB_VERSION, 1, 1))
         self.assertEqual((item['node_count'], item['branch_count']), (3, 2))
         self.assertEqual(item['time_label'], bridge.engine_story.time_label(head))
@@ -285,7 +355,7 @@ class AdminIsolatedTest(unittest.TestCase):
         self.assertEqual(bridge.get_save_node('摘要测试', 2)['snapshot']['controlled_id'], 'keeper')
 
     def test_list_rejects_other_versions_before_reading_heads(self):
-        versions = (1, 2, bridge.tree.DB_VERSION + 1)
+        versions = (*range(1, bridge.tree.DB_VERSION), bridge.tree.DB_VERSION + 1)
         for version in versions:
             path = self.base / 'saves' / f'v{version}.sqlite'
             with closing(sqlite3.connect(path)) as db:

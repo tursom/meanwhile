@@ -47,7 +47,7 @@ class CacheTest(unittest.TestCase):
 
     def test_unchanged_requests_and_force(self):
         before = self.cached()
-        with patch.object(bridge.contracts, 'source_digest', return_value=bridge.contracts.RULES.source_digest) as digest:
+        with patch.object(bridge.contracts, 'source_digest', return_value=bridge.contracts.SOURCE_DIGEST) as digest:
             bridge.refresh_engine_caches()
             bridge.simulate_lorebook('fantasy', '')
             self.assertEqual(digest.call_count, 2)

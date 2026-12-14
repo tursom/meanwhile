@@ -1,5 +1,30 @@
 name: 林间药铺
 world: fantasy
+views:
+  blocks:
+    story.Incantation: italic
+  widgets:
+    story.Traveler:
+      layout: ui.Row
+      children:
+        - {widget: ui.Name}
+        - {field: cash, label: false}
+        - {field: body.stamina, renderer: ui.Progress}
+    story.Nearby:
+      layout: ui.Row
+      children:
+        - {widget: ui.Name}
+        - {field: pose_brief, fallback: pose, label: false}
+  turn:
+    children:
+      - {widget: ui.SceneHeader, title: 旅人手记, fields: [day, location, clock, weather]}
+      - {widget: ui.Narration, style: dialogue}
+      - {widget: ui.Divider}
+      - {widget: story.Traveler}
+      - {field: pose_brief, fallback: pose, label: false}
+      - {widget: story.Nearby, repeat: visible_others}
+      - {slot: effects}
+      - {widget: ui.Effects}
 initial_control: traveler
 # 旅人使用创角预设，店主使用共享卡。
 cast:

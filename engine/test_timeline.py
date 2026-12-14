@@ -47,7 +47,7 @@ class TimelineTest(unittest.TestCase):
         return states
 
     def test_schema_and_explicit_branch_revisions(self):
-        self.assertEqual(tree.DB_VERSION, 3)
+        self.assertEqual(tree.DB_VERSION, 9)
         self.assertEqual(self.db.execute('PRAGMA user_version').fetchone(), (tree.DB_VERSION,))
         self.assertEqual({r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
                          {'nodes', 'branches', 'tags', 'active', 'save_identity', 'cas_objects', 'summaries',
@@ -62,7 +62,7 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(len(list(tree.summaries(self.db))), 2)
         self.assertNotRegex('\n'.join(sql).lower(), r'sqlite_(master|schema)|create table|pragma table_info')
 
-    def test_migration_helper_creates_only_auxiliary_tables(self):
+    def test_create_auxiliary_tables_preserves_records_and_version(self):
         db = sqlite3.connect(':memory:')
         self.addCleanup(db.close)
         db.execute('PRAGMA user_version=2')
@@ -92,8 +92,12 @@ class TimelineTest(unittest.TestCase):
 
     def test_reject_invalid_hot_frames(self):
         hot = json.loads(self.raw(0))
-        self.assertEqual(hot['schema_version'], 7)
-        for key, value in [('schema_version', 6), ('schema_version', 7.0), ('$blocks', '0' * 64),
+        self.assertEqual(hot['schema_version'], 13)
+        for key, value in [('schema_version', 8), ('schema_version', 9), ('schema_version', 10),
+                           ('schema_version', 11), ('schema_version', 12), ('schema_version', 13.0),
+                           ('tracking', {**hot['tracking'], 'turn': True}),
+                           ('tracking', {**hot['tracking'], 'turn': 1}),
+                           ('$blocks', '0' * 64),
                            ('$types', 'bad'), ('$custom', 0), ('$serial', -1), ('$pulse', True),
                            ('step', False), ('characters', {})]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError), self.db:
@@ -105,8 +109,8 @@ class TimelineTest(unittest.TestCase):
                 self.db.execute('UPDATE nodes SET snapshot=?', (tree._json(bad),))
                 tree.reader(self.db, 0)
 
-    def test_offline_delta_replay_does_not_require_v7_base(self):
-        old = {'step': 0, 'schema_version': 6}
+    def test_reader_rejects_v10_base_even_with_valid_delta(self):
+        old = {**json.loads(self.raw(0)), 'schema_version': 10}
         result = tree._digest({**old, 'step': 1})
         patch = {'step': [1]}
         delta = {tree.MARKER: tree.DELTA, 'parent': 0, 'patch': patch, 'result': result,

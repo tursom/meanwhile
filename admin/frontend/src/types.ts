@@ -25,7 +25,7 @@ export interface WorldSubFile<T = Record<string, any>> {
 export interface WorldItem {
   id: string;
   name: string;
-  currency: string;
+  currency: string | null;
   world: WorldSubFile;
   lorebook: WorldSubFile<{ entries: Record<string, LoreEntry> }>;
   scenes: WorldSubFile<{ scenes?: Record<string, SceneDef>; passages?: Record<string, PassageDef> }>;
@@ -47,7 +47,7 @@ export interface SceneDef {
     temperature?: number | null;
     humidity?: number | null;
     lighting?: string | null;
-    privacy?: 'public' | 'shared' | 'private' | null;
+    privacy?: string | null;
     noise?: string | null;
     noise_range?: number | null;
     smell?: string | null;
@@ -61,15 +61,19 @@ export interface SceneDef {
 export interface PassageDef {
   a: string;
   b: string;
-  door: 'open' | 'closed' | 'locked';
+  door: string;
 }
 
 export interface StoryData extends Record<string, any> {
   type_packages?: string[];
+  view_packages?: string[];
+  views?: Record<string, unknown>;
   starts?: Record<string, Record<string, any> & { components?: Record<string, unknown> }>;
 }
 
 export interface StoryItem {
+  component_fields: Record<string, { type: string; label: string; value_type: string; options: string[];
+    min: number | null; max: number | null }>;
   id: string;
   name: string;
   world: string;
@@ -90,7 +94,7 @@ export interface SaveSummary {
   head_node?: number;
   step?: number;
   time_label?: string;
-  location?: string;
+  location?: string | null;
   node_count?: number;
   branch_count?: number;
   error?: string | null;
@@ -101,7 +105,7 @@ export interface SaveNodeSummary {
   parent_id: number | null;
   step: number;
   time_label: string;
-  location: string;
+  location: string | null;
   input: string;
   narration_preview: string;
   branches: string[];
@@ -110,7 +114,7 @@ export interface SaveNodeSummary {
 }
 
 export interface TypeEntry {
-  kind: 'type' | 'property' | 'component' | 'node' | 'edge' | 'struct';
+  kind: string;
   definition: Record<string, unknown>;
   dependencies: string[];
   usages: string[];
@@ -122,16 +126,31 @@ export interface TypeReflection {
   entries: Record<string, TypeEntry>;
 }
 
+interface TransformOutcome {
+  id: string;
+  type: string;
+  at: number;
+  roles: Record<string, string>;
+  generations: Partial<Record<string, number>>;
+  params: Record<string, unknown>;
+  effects: Record<string, unknown>[];
+  captured: Record<string, unknown>;
+}
+
 export interface SaveNodeDetail {
   slot: string;
   active_branch: string;
   node: number;
   version: string | null;
   time_label: string;
+  narration_plain: string;
   types: TypeReflection;
   panel: { owner: string; key: string; group: string; label: string; value: string; style: string; importance: string }[];
   perceptions: Record<string, any>;
-  snapshot: Record<string, any>;
+  snapshot: Record<string, any> & {
+    generations: Record<string, number>;
+    turn: { input: string; outcomes: TransformOutcome[] };
+  };
 }
 
 export interface SaveDetail {
@@ -143,6 +162,35 @@ export interface SaveDetail {
   tags: { name: string; node: number; step: number }[];
   nodes: SaveNodeSummary[];
   head_detail: SaveNodeDetail;
+}
+
+export interface FormControl {
+  encoding: 'string' | 'integer' | 'boolean' | 'array' | 'decimal';
+  options: boolean;
+  choices: string[];
+  min?: number | null;
+  max?: number | null;
+  required?: boolean;
+  places?: number;
+  value_type?: string;
+}
+
+export interface CreationForm {
+  templates: string[];
+  questions: { id: string; question: string; detail: string; multiple: boolean;
+    options: { label: string; value: string }[] }[];
+  controls: Record<string, FormControl>;
+}
+
+export interface AuthoringForms {
+  controls: Record<string, FormControl>;
+  modes: string[];
+  default_mode: string;
+  default_type: string;
+  languages: string[];
+  default_language: string;
+  privacy: string[];
+  doors: string[];
 }
 
 export interface OverviewData {
@@ -161,6 +209,7 @@ export interface OverviewData {
     stories: string[];
   };
   schemas: {
+    forms: AuthoringForms;
     card: Record<string, any>;
     types_version: number;
   };

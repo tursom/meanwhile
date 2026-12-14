@@ -6,7 +6,7 @@ from jsonschema import Draft202012Validator
 
 import scenes
 import timeline as tree
-from contracts import RULES
+from contracts import default_rules
 from state import advance, initial, switch_control
 from test_worldgraph import magic
 from worldgraph import WorldGraph
@@ -36,9 +36,9 @@ class LifetimeTest(unittest.TestCase):
         draft = turn(routes={'anna': ['cafe']}, changes={
             'scenes': {'street': {'details': {'tea': None}}},
             'items': {'tea': tea({'policy': 'scoped', 'scope': 'picnic', 'action': 'demote', 'detail': DETAIL})}})
-        Draft202012Validator(RULES.schema('turn')).validate(draft)
+        Draft202012Validator(default_rules().schema('turn')).validate(draft)
         saved = advance(saved, draft)
-        Draft202012Validator(RULES.schema('snapshot')).validate(saved)
+        Draft202012Validator(default_rules().schema('snapshot')).validate(saved)
         self.assertEqual(saved['scenes']['street']['details'], {})
         self.assertIn('tea', advance(saved, turn(999))['items'])
         result = advance(saved, turn(end_scopes=['picnic']))

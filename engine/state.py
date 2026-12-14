@@ -4,16 +4,25 @@ from copy import deepcopy
 from datetime import time
 import re
 
-from contracts import (RULES, Decrease, Extension, ExtensionEdits, Increase, RegisteredExtension,
+from core import VERSION
+from contracts import (for_registry, Decrease, Extension, ExtensionEdits, Increase, RegisteredExtension,
                        SetImportance, SetLife, SetValue)
 import lifecycle
+import property_lifecycle
 import setting
 import scenes
+import timers
 import creation
 import worldgraph
 import rules_runtime
+import rewriting
+import composition
+import generations
 import type_modules
+import narrative
+import views
 from type_system.registry import TypeRegistry
+from type_system.capabilities import seed as seed_capabilities
 
 
 WEEK = '一二三四五六日'
@@ -24,45 +33,53 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def character(profile, pose=''):
-    appearance = profile['appearance']
-    return {
-        'profile': profile, 'extensions': {},
-        'cash': 0, 'pose': pose, 'expression': None, 'gaze': None,
-        'outfit': {}, 'hands': {}, 'inventory': [],
-        'body': {'height': appearance['height_cm'], 'weight': appearance['weight_kg'],
-                 'satiety': None, 'stamina': {'current': None, 'capacity': 100}, 'hydration': None,
-                 'sleepiness': None, 'hygiene': None, 'health': None,
-                 'thermal_comfort': None, 'conditions': []},
-        'mind': {'mood': None, 'stress': None, 'loneliness': None,
-                 'social_anxiety': None, 'security': None, 'emotions': []},
-        'knowledge': [], 'intentions': [], 'skills': [],
-    }
+def character(profile, *, archetype='core.Entity', capabilities=()):
+    return {'profile': profile, 'extensions': {}, 'archetype': archetype, 'capabilities': list(capabilities),
+            **seed_capabilities(profile, capabilities)}
 
 
 def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=None, seed=None, control=None):
     config = setting.story(story_id)
     origin = origin or config.default_start
     require(origin in config.starts, f'本故事没有起点：{origin}')
-    card, edits = creation.build(config, origin, template, {} if answers is None else answers, seed)
+    definitions = setting.type_definitions(config)
+    card, edits = creation.build(config, origin, template, {} if answers is None else answers, seed,
+                                 definitions=definitions)
     start = config.starts[origin]
     controlled = config.initial_control if control is None else control
     require(controlled in config.cast, f'未知人物：{controlled}')
-    require(start.characters.keys() == config.cast.keys(), '起点和故事的出场人物不一致')
+    require(start.characters.keys() <= config.cast.keys(), '起点和故事的出场人物不一致')
+    components = deepcopy(start.components)
     people = {}
     for instance, card_id in config.cast.items():
         base = card if instance == config.initial_control else setting.local_card(config.world, card_id)
-        person = character(setting.freeze_profile(base, story_id, origin))
-        require('profile' not in start.characters[instance], '起点不能替换人物档案')
-        setting.overlay(person, deepcopy(start.characters[instance]))
+        name, spec = setting.archetype(config, instance, base, definitions)
+        person = character(setting.freeze_profile(base, story_id, origin), archetype=name, capabilities=spec.capabilities)
+        initial_values = start.characters.get(instance, {})
+        require('profile' not in initial_values, '起点不能替换人物档案')
+        invalid = initial_values.keys() - (person.keys() - {'profile', 'archetype', 'capabilities'})
+        require(not invalid, f'{instance} 原型不支持起点字段：{sorted(invalid)}')
+        setting.overlay(person, deepcopy(initial_values))
+        if spec.components:
+            owner = 'character:' + instance
+            attached = deepcopy(spec.components)
+            setting.overlay(attached, components.get(owner, {}))
+            components[owner] = attached
         people[instance] = person
+    if edits.get('components'):
+        owner = 'character:' + config.initial_control
+        setting.overlay(components.setdefault(owner, {}), edits['components'])
     state = {
-        'schema_version': RULES.version, 'story_id': story_id, 'world_id': config.world,
+        'schema_version': VERSION, 'story_id': story_id, 'world_id': config.world,
         'tracking': lifecycle.Tracking().model_dump(),
+        'timers': {},
         'controlled_id': controlled,
-        'definitions': setting.type_definitions(config), 'components': deepcopy(start.components),
+        'definitions': definitions, 'components': components,
+        'view_widgets': {},
         'graph': start.graph.model_dump(),
         'rulesets': setting.load_rulesets(config.rulesets),
+        'rewrites': setting.rewrite_library(config),
+        'generations': {},
         'step': 0, 'origin': origin, 'characters': people, 'items': deepcopy(start.items), 'visitors': {},
         'world': {'day': start.day, 'clock': start.clock, 'elapsed_minutes': 0,
                   'weather': start.weather, 'weekday': start.weekday, 'occasion': start.occasion},
@@ -74,11 +91,14 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
     creation.apply(state, edits)
     type_modules.install_graph(state)
     scenes.seed(state)
+    views.ViewRegistry(state, config=config)
     return normalize(state)
 
 
-def management_step(state, action, message):
+def management_step(state, action, message, *, previous):
+    generations.advance(state, dict(generations.identities(previous)))
     type_modules.remove_orphans(state)
+    timers.prune(state)
     state['step'] += 1
     state['turn'] = {'input': action, 'narration': message, 'minutes': 0, 'payments': [], 'changes': {}}
     return normalize(state)
@@ -93,28 +113,30 @@ def switch_control(previous, who):
     scenes.sync_location(state)
     state['pending'] = [event for event in state['pending'] if not (
         event['task']['kind'] == 'pose' and event['task']['target'] == who)]
-    return management_step(state, '[切换控制]', f'控制权：{old} → {who}')
+    return management_step(state, '[切换控制]', f'控制权：{old} → {who}', previous=previous)
 
 
 def normalize(state):
     return worldgraph.WorldGraph(state)._facts
 
 
-def _validated(state, *, local=False):
+def _validated(state, *, local=False, writes=None):
     require(isinstance(state, dict), '快照必须是对象')
-    require(state.get('schema_version') == RULES.version, '不支持的快照版本')
+    require(state.get('schema_version') == VERSION, '不支持的快照版本')
     refs = {key: set(value) for key, value in state.items() if isinstance(value, dict)}
-    result = RULES.snapshot.model_validate(state, context=refs).model_dump(mode='json')
+    rules = for_registry(state.get('definitions'))
+    result = rules.snapshot.model_validate(state, context=refs).model_dump(mode='json')
     type_modules.validate(result)
     for owner, entries in lifecycle.extensions(result):
-        conflicts = entries.keys() & RULES.reserved
-        require(not conflicts, f'扩展不能使用核心字段名：{sorted(conflicts)}')
+        conflicts = entries.keys() & rules.reserved_for(owner)
+        require(not conflicts, f'{owner} 扩展不能使用本主体的核心字段名或保留字：{sorted(conflicts)}')
         for entry in entries.values():
             field = type_modules.extension_field(result['definitions'], entry)
-            type_modules.validate_property(result['definitions'], owner, field, entry['value'])
+            type_modules.validate_property(result, owner, field, entry['value'])
     people = result['characters']
     config = setting.story(result['story_id'])
     require(result['world_id'] == config.world and result['origin'] in config.starts, '世界或起点不匹配')
+    narrative.validate(result)
     visitors = result['visitors']
     expected = config.cast.keys() | visitors.keys()
     require(not config.cast.keys() & visitors.keys() and
@@ -123,33 +145,33 @@ def _validated(state, *, local=False):
         source = setting.story(visit['source_story'])
         require(source.world == visit['source_world'] and visit['source_instance'] in source.cast
                 and people[instance]['profile']['id'] == visit['card'] and instance != 'external', '访客来源无效')
-    require(result['world']['location'].strip(), '地点不能为空')
+    location = result['world']['location']
+    require(location is None or location.strip(), '地点不能为空')
     owned = set()
     for key, person in people.items():
-        require(not (person['gaze'] and person['gaze_scene']), '不能同时注视人物和场景')
-        for item in person['inventory']:
+        require(not (person.get('gaze') and person.get('gaze_scene')), '不能同时注视人物和场景')
+        inventory = person.get('inventory', ())
+        for item in inventory:
             require(item not in owned, f'{item} 被重复持有')
             owned.add(item)
-        held = [v for v in person['hands'].values() if v is not None]
+        held = [v for v in person.get('hands', {}).values() if v is not None]
         require(len(held) == len(set(held)), '同一物品不能重复占用两只手')
-        require(set(held) <= set(person['inventory']), f'{key} 手中物品不在随身物品中')
+        require(set(held) <= set(inventory), f'{key} 手中物品不在随身物品中')
     for pair in result['relationships']:
         participants = pair.split('->')
         require(len(participants) == 2 and set(participants) <= people.keys(), f'关系目标无效：{pair}')
+        require(all('social.Relations' in people[p]['capabilities'] for p in participants), f'关系端点缺少社交能力：{pair}')
     scenes.validate(result)
+    composition.validate(result)
+    generations.validate(result)
+    if result['rewrites']['constraints']:
+        import relation_constraints
+        relation_constraints.validate(result)
+    rewriting.validate(result)
+    timers.validate(result)
     lifecycle.sync(result)
+    property_lifecycle.sync(result, writes)
     return result
-
-
-def expire_extensions(state, minutes):
-    for _, entries in lifecycle.extensions(state):
-        for key, entry in list(entries.items()):
-            remaining = entry['remaining_minutes']
-            if remaining is not None:
-                if remaining <= minutes:
-                    del entries[key]
-                else:
-                    entry['remaining_minutes'] -= minutes
 
 
 def edit_extensions(entries, edits, definitions):
@@ -223,7 +245,7 @@ def advance(previous, turn, *, count_turn=True):
 
 def _advance(graph, turn, *, local=False, count_turn=True):
     previous = graph._facts
-    request = RULES.turn.model_validate(turn)
+    request = for_registry(previous['definitions']).turn.model_validate(turn)
     require('simulation' not in request.model_fields_set, '模拟变更须通过时间线提交或预演')
     state = deepcopy(previous)
     state['step'] += 1
@@ -231,7 +253,12 @@ def _advance(graph, turn, *, local=False, count_turn=True):
     state['turn'] = {'payments': [], 'changes': {}, 'routes': {}, 'schedule': [],
                      **request.model_dump(mode='json', exclude_unset=True)}
     changes = request.changes
+    for who, edit in changes.get('characters', {}).items():
+        require(who in state['characters'], '人物未登记')
+        invalid = edit.keys() - state['characters'][who].keys()
+        require(not invalid, f'{who} 未挂载对应能力：{sorted(invalid)}')
     world = state['world']
+    property_lifecycle.expire(state, lifecycle.Clock(state['tracking']['turn'], world['elapsed_minutes'] + request.minutes))
     effects = rules_runtime.settle(state, request.minutes, changes.get('characters', {}))
     computed = worldgraph.settle(graph, state, request.minutes)
     for effect in effects:
@@ -242,41 +269,57 @@ def _advance(graph, turn, *, local=False, count_turn=True):
                     and field not in request.graph.property_edits.get(owner, {}),
                     f'{owner}.{field} 已由规则包结算，不能重复修改')
     tick(world, request.minutes, request.start_clock)
-    scenes.settle(state)
-    expire_extensions(state, request.minutes)
+    plan = rewriting.Plan(state, request, computed, effects)
+    require(plan.balance == rewriting.protected(previous), '规则和期限不能改写受管存量')
+    timed = timers.settle(state, request, computed, effects, run_action=plan.run_action)
+    computed.update(timed)
+    computed.update(plan.finish(timed))
+    identities = dict(generations.identities(state))
+    baseline = deepcopy(state) if request.actions else previous
     scene = changes.get('world', {})
     if 'weekday' in scene:
         require(world['weekday'] is None and scene['weekday'] in list(WEEK), '星期仅可初始化一次')
     people = state['characters']
-    require(changes.get('characters', {}).keys() <= people.keys(), '人物未登记')
-    for person in people.values():
-        private = person.get('intimacy')
-        if private and private['willingness'] == 'willing':
-            private['willingness'] = None
     if request.definitions:
         TypeRegistry(state['definitions']).declare(request.definitions)
         type_modules.install_graph(state)
     patch(state, changes, state['definitions'])
-    scenes.finish(previous, state, changes)
+    scenes.finish(baseline, state, changes)
+    for who, person in people.items():
+        edit = changes.get('characters', {}).get(who, {})
+        if 'pose' in person and 'pose_brief' not in edit and ('pose' in edit or person['pose'] != previous['characters'][who]['pose']):
+            person['pose_brief'] = None
     request.graph._apply(state['graph'], state['definitions'])
     type_modules.remove_orphans(state)
     type_modules.apply_components(state, request.components, effects)
-    for payment in state['turn']['payments']:
-        payer, receiver, amount = payment['from'], payment['to'], payment['amount']
-        parties = [*people, 'external']
-        require(payer in parties and receiver in parties and payer != receiver, '收支双方无效')
-        require(payment['reason'].strip(), '需要收支事由')
-        if payer in people:
-            people[payer]['cash'] -= amount
-            require(people[payer]['cash'] >= 0, '余额不足')
-        if receiver in people:
-            people[receiver]['cash'] += amount
-    state = _validated(state, local=local)
+    composition.finish(previous, state, request)
+    if state['rewrites']['constraints']:
+        import relation_constraints
+        relation_constraints.finish(previous, state, request, plan=plan)
+    generations.advance(state, identities)
+    timers.finish(previous, state, request.timers)
+    for key, widget in request.view_widgets.items():
+        require(key not in state['view_widgets'], f'临场视图不能重复定义：{key}')
+        state['view_widgets'][key] = widget.model_dump(exclude_defaults=True)
+    if state['rewrites']['projections']:
+        import action_projection
+        old_events = set(state['graph']['events'])
+        action_projection.project(state)
+        for key in state['graph']['events'].keys() - old_events:
+            ref = 'event:' + key
+            state['generations'][ref] = state['generations'].get(ref, 0) + 1
+    plan.guard()
+    narrative.settle(state, views.blocks_for_turn(state, request))
+    writes = {}
+    for owner, field in computed:
+        writes.setdefault(owner, set()).add(field)
+    for effect in effects:
+        writes.setdefault(effect['actor'], set()).add(effect['field'])
+    state = _validated(state, local=local, writes=writes)
     lifecycle.update(previous, state, request)
     if state['tracking']['stamps']:
         # Don't allow a sweep to hide invalid edits, even on expiring objects.
         worldgraph.WorldGraph._from_validated(state)
-    report = lifecycle.collect(state)
-    if report['removed']:
-        type_modules.remove_orphans(state)
+    report = lifecycle.collect(state, previous=previous, request=request, plan=plan)
+    require(plan.balance == rewriting.protected(state), '回收不能丢失受管存量')
     return (_validated(state, local=local) if report['removed'] else state), report, effects

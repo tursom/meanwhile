@@ -2,8 +2,8 @@ import unittest
 
 from jsonschema import Draft202012Validator
 
-from contracts import RULES
-from scenes import item_rooms, view
+from contracts import default_rules
+from scenes import SceneTasks, item_rooms, view
 from state import advance, initial, switch_control
 
 
@@ -94,6 +94,25 @@ class SceneTest(unittest.TestCase):
         self.assertEqual(after['characters']['anna']['pose'], planned['characters']['anna']['pose'])
         self.assertEqual(after['scenes']['bedroom']['environment']['lighting'], '明亮')
 
+    def test_task_handlers_match_schema_and_validate_targets(self):
+        self.assertEqual(set(SceneTasks.handlers), set(default_rules().types['spatial.EventKind'].values))
+        for kind, target, value in [('facility', 'washer', '完成'), ('lighting', 'bed', '亮'),
+                                    ('pose', 'unknown', '起身'), ('temperature', 'tea', '热'),
+                                    ('temperature', 'missing', '18')]:
+            task = {'scene': 'bedroom', 'kind': kind, 'target': target, 'value': value, 'after': 1}
+            with self.subTest(task=task), self.assertRaises(ValueError):
+                play(self.home, changes={'items': {'tea': {'name': '茶'}}}, schedule=[task])
+
+    def test_moving_container_cancels_temperature(self):
+        held = play(self.home, changes={
+            'items': {'bag': {'name': '包'}, 'tea': {'name': '茶', 'temperature': 70,
+                                                  'location': {'relation': 'inside', 'target': 'bag'}}},
+            'characters': {'tursom': {'inventory': ['bag']}}}, schedule=[
+                {'kind': 'temperature', 'scene': 'bedroom', 'target': 'tea', 'value': '30', 'after': 5}])
+        moved = play(held, routes=self.route)
+        self.assertEqual(moved['pending'], [])
+        self.assertEqual(play(moved, minutes=10)['items']['tea']['temperature'], 70)
+
     def test_offscreen_events(self):
         scheduled = play(self.home, changes={'items': {'tea': {'name': '茶', 'temperature': 72}}}, schedule=[
             {'scene': 'bedroom', 'kind': 'lighting', 'value': '午后阳光', 'after': 30},
@@ -114,7 +133,7 @@ class SceneTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             play(self.home, schedule=[{'scene': 'bedroom', 'kind': 'pose', 'target': 'tursom',
                                        'value': '出门', 'after': 5}])
-        Draft202012Validator(RULES.schema('snapshot')).validate(after)
+        Draft202012Validator(default_rules().schema('snapshot')).validate(after)
 
 if __name__ == '__main__':
     unittest.main()

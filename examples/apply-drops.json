@@ -1,0 +1,10 @@
+{
+  "input": "安娜给左眼滴了两滴眼药水。",
+  "narration": "安娜放下小瓶，闭了一会儿眼睛。",
+  "minutes": 1,
+  "actions": [{"id":"apply_01", "type":"story.ApplyDrops",
+    "roles":{"actor":"character:anna", "bottle":"item:bottle", "eye":"node:eye_a", "batch":"node:batch"},
+    "params":{"drops":2}}],
+  "timers": {"later":{"after":10, "action":{"id":"loss", "type":"story.Drain",
+    "roles":{"eye":"node:eye_a", "sink":"node:sink", "batch":"node:batch"}}}}
+}

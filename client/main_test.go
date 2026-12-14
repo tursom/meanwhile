@@ -212,13 +212,18 @@ func TestQuery(t *testing.T) {
 	for _, argv := range [][]string{
 		{"scene", "--as", "anna"}, {"map"}, {"cast"}, {"show", "--json"}, {"panel"}, {"player"},
 		{"graph", "memories", "preview"}, {"graph", "preview"}, {"graph", "--node", "0", "preview"},
+		{"graph", "--tag", "preview", "parts", "character:anna"},
+		{"graph", "--step=1", "outcomes", "--ref", "character:anna", "--role", "actor", "--limit", "5"},
+		{"graph", "--node", "7", "outcomes", "--ref", "node:dial", "--generation", "2", "--role", "part"},
+		{"graph", "outcomes", "--type", "demo.Test", "--id", "preview"},
 		{"graph", "preview", "--brief", "--director", "--regenerate"},
 		{"types", "list"}, {"types", "--step", "0", "describe", "std.Percentage"},
 		{"types", "--node=1", "dependencies", "std.Percentage"}, {"types", "usages", "std.Percentage"},
+		{"views", "list"}, {"views", "--step", "0", "list"}, {"views", "--node=1", "list"},
 		{"history", "--limit", "3"}, {"branches"}, {"tree"}, {"diff", "7", "8"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
-			preview := argv[0] == "graph" && argv[1] != "memories"
+			preview := argv[0] == "graph" && (argv[1] == "preview" || argv[1] == "--node" && argv[3] == "preview")
 			serve(t, func(w http.ResponseWriter, r *http.Request) {
 				var body struct {
 					Command string
@@ -246,23 +251,27 @@ func TestQuery(t *testing.T) {
 	}
 }
 
-func TestTypesSlot(t *testing.T) {
-	serve(t, func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		want := map[string]any{"command": "types", "args": []any{"--tag", "起点", "list"}}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, want) ||
-			r.Method != "POST" || r.URL.Path != root+"/雨 天/branches/出门/query" {
-			t.Errorf("bad types query: %s %+v", r.RequestURI, body)
-		}
-		io.WriteString(w, `{"text":"{\"digest\":\"abc\",\"entries\":{}}\n"}`)
-	})
-	t.Setenv("STORY_SAVE", "旧档")
-	t.Setenv("STORY_BRANCH", "出门")
-	for _, args := range [][]string{{"types", "--slot", "雨 天"}, {"types", "--slot=雨 天"}} {
-		invoke(t, "", "{\"digest\":\"abc\",\"entries\":{}}\n", append(args, "--tag", "起点", "list")...)
+func TestQuerySlot(t *testing.T) {
+	for _, cmd := range []string{"types", "views"} {
+		t.Run(cmd, func(t *testing.T) {
+			serve(t, func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				want := map[string]any{"command": cmd, "args": []any{"--tag", "起点", "list"}}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, want) ||
+					r.Method != "POST" || r.URL.Path != root+"/雨 天/branches/出门/query" {
+					t.Errorf("bad %s query: %s %+v", cmd, r.RequestURI, body)
+				}
+				io.WriteString(w, `{"text":"{\"digest\":\"abc\",\"entries\":{}}\n"}`)
+			})
+			t.Setenv("STORY_SAVE", "旧档")
+			t.Setenv("STORY_BRANCH", "出门")
+			for _, args := range [][]string{{cmd, "--slot", "雨 天"}, {cmd, "--slot=雨 天"}} {
+				invoke(t, "", "{\"digest\":\"abc\",\"entries\":{}}\n", append(args, "--tag", "起点", "list")...)
+			}
+			failure(t, "", cmd, "--slot", "--step", "0", "list")
+			failure(t, "", "--save", "旧档", cmd, "--slot", "雨 天", "list")
+		})
 	}
-	failure(t, "", "types", "--slot", "--step", "0", "list")
-	failure(t, "", "--save", "旧档", "types", "--slot", "雨 天", "list")
 }
 
 func TestPreviewFile(t *testing.T) {
@@ -301,29 +310,24 @@ func TestRender(t *testing.T) {
 		bar      = "---\n\n**当前状态**\n* **时间**： 第1天\n"
 		warning  = "interrupted 15 电话响起。\n"
 		director = "【导演结算】 {\"deferred\":[1]}\n"
-		sim      = `{"status":"interrupted","actual_end_time":15,"reason":"电话响起。"}`
 		turn     = `{"input":"等一会儿","narration":"第一段。\n第二段。\n","minutes":5}`
-		text     = "第一段。\n第二段。\n\n"
+		view     = "服务端正文。\n\n" + bar
 	)
 	file := filepath.Join(t.TempDir(), "回合.json")
 	if err := os.WriteFile(file, []byte(turn), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, receipt, simulation, want string }{
-		{"normal", header + bar, `{"status":"committed"}`, text + bar},
-		{"no header", bar, "", text + bar},
-		{"director", header + director + bar, "", text + director + bar},
-		{"interrupted", header + warning + director + bar, sim, warning + director + bar},
-		{"text warning", header + warning + bar, "", warning + bar},
-		{"metadata warning", header + bar, sim, warning + bar},
-		{"other receipt", "已完成\n", "", "已完成\n"},
-		{"other section", header + "---\n请核对\n", "", header + "---\n请核对\n"},
-		{"unexpected prefix", header + "请核对\n" + bar, "", header + "请核对\n" + bar},
+	for _, tc := range []struct{ name, receipt, rendered string }{
+		{"normal", header + view, view},
+		{"director", header + director + view, director + view},
+		{"interrupted", header + warning + director + bar, warning + director + bar},
+		{"ignore text", header + bar, "自定义视图\n\n"},
+		{"empty view", header + bar, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fields := map[string]any{"version": "v2", "node": 0, "step": 0, "branch": "main", "save": "雨 天", "text": tc.receipt}
-			if tc.simulation != "" {
-				fields["simulation"] = json.RawMessage(tc.simulation)
+			fields := map[string]any{
+				"version": "v2", "node": 0, "step": 0, "branch": "main", "save": "雨 天",
+				"text": tc.receipt, "rendered": tc.rendered,
 			}
 			response, err := json.Marshal(fields)
 			if err != nil {
@@ -337,11 +341,28 @@ func TestRender(t *testing.T) {
 				w.Write(response)
 			})
 			t.Setenv("STORY_SAVE", "雨 天")
-			invoke(t, turn, tc.want, "--render", "commit", "v1")
+			invoke(t, turn, tc.rendered, "--render", "commit", "v1")
 			if tc.name == "normal" {
-				invoke(t, "", tc.want, "--render", "commit", "v1", file)
+				invoke(t, "", tc.rendered, "--render", "commit", "v1", file)
 				invoke(t, turn, tc.receipt, "commit", "v1")
 				invoke(t, turn, string(response), "--json", "commit", "v1")
+			}
+		})
+	}
+}
+
+func TestRenderRequiresString(t *testing.T) {
+	for _, extra := range []string{"", `,"rendered":null`, `,"rendered":{}`, `,"view":{"rendered":"嵌套字段"}`} {
+		t.Run("response"+extra, func(t *testing.T) {
+			var calls atomic.Int32
+			serve(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				io.WriteString(w, strings.TrimSuffix(reply, "}")+extra+"}")
+			})
+			msg := failure(t, `{"narration":"草稿"}`, "--save", "a", "--request-id", "my-id", "--render", "commit", "v1")
+			if calls.Load() != 1 || !strings.Contains(msg, "rendered") || !strings.Contains(msg, "已提交") ||
+				!strings.Contains(msg, "勿重试") || !strings.Contains(msg, "my-id") || strings.Contains(msg, "草稿") {
+				t.Errorf("calls=%d, error=%q", calls.Load(), msg)
 			}
 		})
 	}

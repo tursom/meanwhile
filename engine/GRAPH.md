@@ -15,7 +15,7 @@ python3 engine/story.py graph gc --dry-run --after 15
 
 ## 事实与索引
 
-v7 的**类型引用必须带命名空间**，不推断或补齐短名。原生节点 `core.Character`、`core.Scene`、`core.Item`、`core.Facility`、`core.Event` 的实例引用分别为 `character:anna`、`scene:bedroom`、`item:suitcase`、`facility:bedroom:bed`、`event:glow`。自定义实体和边仍用 `node:gem`、`edge:link`。`neighbors` 的 `type` 和 `memories` 的 `role` 返回限定名。
+**类型引用必须带命名空间**，不推断或补齐短名。原生节点 `core.Character`、`core.Scene`、`core.Item`、`core.Facility`、`core.Event` 的实例引用分别为 `character:anna`、`scene:bedroom`、`item:suitcase`、`facility:bedroom:bed`、`event:glow`。自定义实体和边仍用 `node:gem`、`edge:link`。`neighbors` 的 `type` 和 `memories` 的 `role` 返回限定名。
 
 内置关系 `core.LocatedIn`、`core.Carries`、`core.Placed`、`core.PartOf`、`core.Passage`、`core.Gaze`、`core.Feelings` 由快照派生。移动仍通过 `routes`，物品通过背包或位置，交易通过 `payments`，不手工复制一份关系。
 
@@ -131,6 +131,43 @@ Pydantic 校验的快照是唯一事实源。`WorldGraph.commit(turn)` 原子返
 - 只能指定已有的 `node:ID`、`edge:ID` 和已有属性；每个对象至少写一项。不能同时在 `nodes` 或 `edges` 整条声明、替换或删除同一对象。不能借此写入 `enabled`、`cost` 等边配置或内置实体。
 - 直接写值要求 `set` 权限，整条替换同类型实例也不能借机改写只读值。数值类型可按其权限写 `{"increase": 1}` 或 `{"decrease": 2}`，只能选一个，增减量为正整数。手动设置或增减越界、写 `null` 或引用未知属性都会拒绝整轮，即使对象本轮即将回收。
 - 操作只记录在 `turn.graph`，图中只保存结果。实际变化按原对象计入 `dirty`，例如 `graph/edges/link`，并按原生命周期规则刷新 `idle`；启用边的变化也算端点互动。只写回原值不续期。
+
+## 延时属性操作
+
+在回合顶层用 `timers` 按 ID 登记一次性任务，不要求启用 `spatial`。以下片段假设对象和组件已存在，且没有其他规则在到期回合写入相同属性：
+
+```json
+{
+  "timers": {
+    "pulse": {"after": 5, "owner": "node:gem", "field": "energy", "op": "increase", "value": 2},
+    "stop": {"after": 8, "owner": "edge:link", "field": "rate", "op": "set", "value": 0},
+    "cost": {"after": 8, "owner": "character:traveler", "component": "magic.Caster", "field": "mana", "op": "decrease", "value": 1}
+  }
+}
+```
+
+- `owner` 不带 `component` 时只接受自定义节点或边；带 `component` 时按 `components` 的主体、组件限定名与属性别名寻址。可同轮创建目标并登记。不能写原生字段、边配置或任意路径。`set` 传完整值，`increase`、`decrease` 传正整数。登记时按当前值试算，到期按届时值执行，沿用属性权限、引用和范围校验，不截断。
+- `after` 是从本轮实际结束时起算的正整数分钟。快照 `timers` 按 ID 保存绝对分钟 `due`，随分支热帧保存；`turn.timers` 只记录本轮请求，读历史不重放操作。每轮最多提交 128 项，每个节点最多保留 128 项。ID 沿用图实例键格式，待办 ID 不可覆盖。用 `{"timers":{"pulse":null}}` 取消，未知 ID 报错；取消早于同轮到期执行。
+- `schedule` 和 `timers` 共用同一条时间顺序。按 `due` 从早到晚，在本轮动作和手动编辑之前结算；同分钟先按登记顺序处理场景任务，再按任务 ID 字典序处理 `timers`。不同分钟可先后写同一属性；同一分钟的直接赋值或增减不能重复写同一属性。若与图规则、规则包或本轮手动写入冲突（包括整条替换或删除目标），或执行时越界，整轮拒绝，旧待办仍在。成功写入参与属性期限刷新，按本轮终点计算。
+- 待办不保护目标免于回收。提前删除目标、更换图实例类型或属性值类型、卸载组件、回收目标或移除待设置的引用对象，会清理对应待办，之后复用 ID 不会恢复。局部视图无法验证引用时退回完整校验。
+
+房间任务仍用 `schedule` 和快照 `pending`。`facility`、`lighting`、`pose`、`temperature` 分别占用房间的 `facilities.设施ID`、`environment.lighting`、人物的 `pose`、物品的 `temperature`。到期回合不能手写同一字段（即便写相同值）、清空其父字段，或用 `routes` 隐式改写该人物的动作。修改其他设施或湿度等同级字段不冲突。人物和物品离场、切换控制时的取消规则见[场景与空间](README.md#场景与空间)。
+
+### 延时变换
+
+假定本档的 `rewrites.transforms` 已声明 `demo.Dim`（角色 `gem` 为 `graph.Crystal`，无需参数），且 `rewrites.scheduled` 包含 `demo.Dim`。可用同一个 `timers` 入口登记动作，不能与属性任务的字段混用：
+
+```json
+{
+  "timers": {
+    "fade": {"after": 5, "action": {"id": "dim", "type": "demo.Dim", "roles": {"gem": "node:gem"}, "params": {}}}
+  }
+}
+```
+
+- 只允许已获调度许可的声明变换，不能调用原生动作，不能指定 `actor`、人物角色或人物引用参数，不因人物当前未受控制而例外。登记、读档和执行时都校验权限、角色和参数。执行时才匹配前置条件、计算效果；失败整轮回滚。删除或换型的角色实例、失效的引用参数会使待办取消，不会转交同名新实例。
+- 用 `{"timers":{"fade":null}}` 取消。执行成功后，`turn.outcomes` 用任务 ID 生成 `@timer/fade`，`at` 记录到期分钟而非跳跃终点。预演不消费原待办，读取历史只还原当时的结果。
+- [模拟中断](SIMULATION.md)时只执行实际断点及以前到期的旧任务，保留后续待办；原目标时间提交的新任务和取消请求一并丢弃。
 
 ## 约束
 

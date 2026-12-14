@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import cache
 import os
 from pathlib import Path
 import re
@@ -11,9 +12,9 @@ import sqlite3
 import stat
 import sys
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from pydantic import ValidationError
+from pydantic import ValidationError, create_model
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,8 @@ if str(ENGINE_DIR) not in sys.path:
 import archive  # noqa: E402
 import contracts  # noqa: E402
 import creation  # noqa: E402
+import creation_forms  # noqa: E402
+import narrative  # noqa: E402
 import profiles  # noqa: E402
 import scenes  # noqa: E402
 import setting  # noqa: E402
@@ -62,7 +65,7 @@ def _check_rules() -> None:
         digest = contracts.source_digest()
     except OSError as exc:
         raise ValueError('无法读取类型规则源码，请检查文件并重启服务') from exc
-    if digest != contracts.RULES.source_digest:
+    if digest != contracts.SOURCE_DIGEST:
         raise ValueError('类型规则源码已变更，请重启服务以加载新规则')
 
 
@@ -89,6 +92,7 @@ def refresh_engine_caches(force: bool = False) -> None:
         'worlds': _files(setting.WORLDS, '*/world.yaml'),
         'lore': _files(setting.WORLDS, '*/lorebook.json'),
         'stories': _files(setting.STORIES, '*.yaml'),
+        'views': _files(setting.VIEW_PACKAGES, '*.ir.json', follow_symlinks=False),
     }
     changed = {key for key, files in current.items() if force or files != _resource_stamps.get(key)}
     if not changed:
@@ -102,6 +106,8 @@ def refresh_engine_caches(force: bool = False) -> None:
         profiles.load_card.cache_clear()
     if 'worlds' in changed:
         setting.world.cache_clear()
+    if 'views' in changed:
+        setting.view_package.cache_clear()
     if changed & {'cards', 'presets', 'worlds'}:
         setting.local_card.cache_clear()
     if 'lore' in changed:
@@ -195,7 +201,7 @@ def _validate_card_payload(
             story_id, _, origin = key.partition(':')
             if not ID_PATTERN.fullmatch(story_id) or not origin.strip():
                 errors.append(f'by_origin 键必须为 故事ID:起点：{key!r}')
-        normalized = model.model_dump(mode='json')
+        normalized = model.model_dump(mode='json', exclude_unset=True)
         if raw is None:
             raw_text = _dump_yaml(normalized)
         return (normalized if not errors else parsed), raw_text, errors
@@ -307,7 +313,7 @@ def _validate_world_yaml(world_id: str, *, raw: str | None = None, data: dict[st
                 continue
             try:
                 base = profiles.load_card(card_id, preset=not is_char)
-                merged = base.model_dump()
+                merged = base.model_dump(exclude_unset=True)
                 setting.overlay(merged, edits)
                 profiles.Card.model_validate(merged)
             except Exception as exc:
@@ -354,6 +360,13 @@ def _validate_lorebook_json(*, raw: str | None = None, data: dict[str, Any] | No
     return parsed, raw_text, errors
 
 
+@cache
+def _scene_file_model(rules):
+    return create_model('SceneFile', __base__=contracts.Strict,
+                        scenes=(dict[setting.Identifier, rules.resolve('spatial.Scene')], {}),
+                        passages=(dict[setting.Identifier, rules.resolve('spatial.Passage')], {}))
+
+
 def _validate_scenes_yaml(*, raw: str | None = None, data: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str, list[str]]:
     if raw is not None:
         try:
@@ -372,94 +385,38 @@ def _validate_scenes_yaml(*, raw: str | None = None, data: dict[str, Any] | None
     if not isinstance(parsed, dict):
         return None, raw_text, ['scenes.yaml 根节点必须是映射对象']
 
-    unknown_top = set(parsed.keys()) - {'scenes', 'passages'}
-    errors: list[str] = []
-    if unknown_top:
-        errors.append(f'存在未知顶层字段：{", ".join(sorted(unknown_top))}')
-
-    rooms = parsed.get('scenes', {})
-    passages = parsed.get('passages', {})
-    if not isinstance(rooms, dict):
-        errors.append('scenes 必须是对象')
-        rooms = {}
-    if not isinstance(passages, dict):
-        errors.append('passages 必须是对象')
-        passages = {}
-
-    for key, room in rooms.items():
-        if not ID_PATTERN.fullmatch(str(key)):
-            errors.append(f'scenes.{key}: 无效场景 ID（须小写字母开头，1~48位）')
-        if not isinstance(room, dict):
-            errors.append(f'scenes.{key}: 必须是对象')
-            continue
-        name = room.get('name')
-        if not isinstance(name, str) or not name.strip():
-            errors.append(f'scenes.{key}.name: 场景名称不能为空')
-        parent = room.get('parent')
-        if parent is not None and parent not in rooms:
-            errors.append(f'scenes.{key}.parent: 找不到父场景 {parent}')
-        env = room.get('environment')
-        if env is not None:
-            if not isinstance(env, dict):
-                errors.append(f'scenes.{key}.environment: 必须是对象')
-            else:
-                privacy = env.get('privacy')
-                if privacy is not None and privacy not in ('public', 'shared', 'private'):
-                    errors.append(f'scenes.{key}.environment.privacy: 只能是 public/shared/private')
-                for r_key in ('noise_range', 'smell_range'):
-                    r_val = env.get(r_key)
-                    if r_val is not None and (type(r_val) is not int or not (0 <= r_val <= 8)):
-                        errors.append(f'scenes.{key}.environment.{r_key}: 必须是 0~8 的整数')
-                temp = env.get('temperature')
-                if temp is not None and type(temp) is not int:
-                    errors.append(f'scenes.{key}.environment.temperature: 必须是整数')
-                hum = env.get('humidity')
-                if hum is not None and (type(hum) is not int or not (0 <= hum <= 100)):
-                    errors.append(f'scenes.{key}.environment.humidity: 必须是 0~100 的整数')
-        for map_key in ('facilities', 'menu', 'locals'):
-            val = room.get(map_key)
-            if val is not None and not isinstance(val, dict):
-                errors.append(f'scenes.{key}.{map_key}: 必须是对象')
-        if isinstance(room.get('menu'), dict):
-            for item_k, price in room['menu'].items():
-                if type(price) is not int or price < 0:
-                    errors.append(f'scenes.{key}.menu.{item_k}: 价格必须是非负整数')
-        if isinstance(room.get('locals'), dict):
-            for npc_k, npc in room['locals'].items():
-                if not isinstance(npc, dict) or not isinstance(npc.get('name'), str) or not isinstance(npc.get('role'), str):
-                    errors.append(f'scenes.{key}.locals.{npc_k}: 必须包含字符串 name 和 role')
-
-    for key, room in rooms.items():
-        if not isinstance(room, dict):
-            continue
-        seen = {key}
-        parent = room.get('parent')
-        while parent is not None and parent in rooms:
-            if parent in seen:
-                errors.append(f'scenes.{key}.parent: 场景层级存在循环')
-                break
-            seen.add(parent)
-            parent = rooms[parent].get('parent') if isinstance(rooms[parent], dict) else None
-
-    pairs: set[tuple[str, str]] = set()
-    for key, edge in passages.items():
-        if not ID_PATTERN.fullmatch(str(key)):
-            errors.append(f'passages.{key}: 无效通道 ID')
-        if not isinstance(edge, dict):
-            errors.append(f'passages.{key}: 必须是对象')
-            continue
-        a, b, door = edge.get('a'), edge.get('b'), edge.get('door')
-        if a not in rooms or b not in rooms or a == b:
-            errors.append(f'passages.{key}: 端点 a/b 必须是两个不同的有效场景')
-        else:
-            pair = tuple(sorted((a, b)))
-            if pair in pairs:
-                errors.append(f'passages.{key}: 重复连接 {a} 与 {b}')
-            pairs.add(pair)
-        if door not in ('open', 'closed', 'locked'):
-            errors.append(f'passages.{key}.door: 只能是 open/closed/locked')
-
-    return parsed, raw_text, errors
+    try:
+        rules = contracts.default_rules()
+        rooms = parsed.get('scenes', {})
+        payload = dict(parsed)
+        if isinstance(rooms, dict):
+            # scenes.seed owns the clock; never persist snapshot defaults into the source YAML.
+            payload['scenes'] = {}
+            for key, room in rooms.items():
+                if isinstance(room, dict):
+                    if 'last_updated' in room:
+                        raise ValueError(f'scenes.{key}.last_updated 是只读字段')
+                    room = {**room, 'last_updated': 0}
+                payload['scenes'][key] = room
+        layout = _scene_file_model(rules).model_validate(payload)
+        scenes.graph(layout.model_dump())
+        for key, room in layout.scenes.items():
+            if not room.name.strip():
+                raise ValueError(f'scenes.{key}.name: 场景名称不能为空')
+            if room.extensions.keys() & rules.reserved_for('scene'):
+                raise ValueError(f'scenes.{key}.extensions: 扩展与原生字段冲突')
+            seen = {key}
+            parent = room.parent
+            while parent is not None:
+                if parent not in layout.scenes:
+                    raise ValueError(f'scenes.{key}.parent: 找不到父场景 {parent}')
+                if parent in seen:
+                    raise ValueError(f'scenes.{key}.parent: 场景层级存在循环')
+                seen.add(parent)
+                parent = layout.scenes[parent].parent
+    except ValueError as exc:
+        return parsed, raw_text, _format_errors(exc)
+    return parsed, raw_text, []
 
 
 def list_worlds() -> list[dict[str, Any]]:
@@ -486,7 +443,7 @@ def list_worlds() -> list[dict[str, Any]]:
         worlds.append({
             'id': world_id,
             'name': (w_data or {}).get('name') or world_id,
-            'currency': (w_data or {}).get('currency') or '',
+            'currency': (w_data or {}).get('currency'),
             'world': {'data': w_data, 'raw': w_raw, 'validation': {'valid': len(w_errors) == 0, 'errors': w_errors}},
             'lorebook': {'data': l_data, 'raw': l_raw, 'validation': {'valid': len(l_errors) == 0, 'errors': l_errors}},
             'scenes': {'data': s_data, 'raw': s_raw, 'exists': scenes_path.exists(),
@@ -495,11 +452,11 @@ def list_worlds() -> list[dict[str, Any]]:
     return worlds
 
 
-def create_world(world_id: str, name: str, currency: str) -> dict[str, Any]:
+def create_world(world_id: str, name: str, currency: str | None = None) -> dict[str, Any]:
     _check_rules()
     validate_identifier(world_id, '世界 ID')
-    if not name.strip() or not currency.strip():
-        raise ValueError('世界名称和货币不能为空')
+    if not name.strip():
+        raise ValueError('世界名称不能为空')
     folder = setting.WORLDS / world_id
     if folder.exists():
         raise ValueError(f'已存在同名世界：{world_id}')
@@ -507,7 +464,7 @@ def create_world(world_id: str, name: str, currency: str) -> dict[str, Any]:
     with TemporaryDirectory(dir=setting.WORLDS) as tmp:
         staged = Path(tmp) / world_id
         staged.mkdir()
-        world = {'name': name.strip(), 'currency': currency.strip(), 'overrides': {}}
+        world = {'name': name.strip(), 'currency': (currency or '').strip() or None, 'overrides': {}}
         (staged / 'world.yaml').write_text(_dump_yaml(world), encoding='utf-8')
         (staged / 'lorebook.json').write_text(_dump_json({'entries': {}}), encoding='utf-8')
         (staged / 'scenes.yaml').write_text(_dump_yaml({'scenes': {}, 'passages': {}}), encoding='utf-8')
@@ -569,7 +526,8 @@ def delete_world(world_id: str) -> None:
 # Stories
 # ---------------------------------------------------------------------------
 
-def _validate_story_payload(story_id: str, *, raw: str | None = None, data: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str, list[str]]:
+def _validate_story_payload(story_id: str, *, raw: str | None = None, data: dict[str, Any] | None = None,
+                            component_fields: dict | None = None) -> tuple[dict[str, Any] | None, str, list[str]]:
     validate_identifier(story_id, '故事 ID')
     if raw is not None:
         try:
@@ -589,8 +547,8 @@ def _validate_story_payload(story_id: str, *, raw: str | None = None, data: dict
     errors: list[str] = []
     try:
         config = setting.Story.model_validate(parsed)
+        definitions = None
         setting.load_rulesets(config.rulesets)
-        setting.load_type_packages(config.type_packages)
         if config.default_start not in config.starts:
             errors.append(f'默认起点 {config.default_start} 不在 starts 中')
         if not (setting.WORLDS / config.world).is_dir():
@@ -600,6 +558,10 @@ def _validate_story_payload(story_id: str, *, raw: str | None = None, data: dict
                 setting.lore(config.world)
             except Exception as exc:
                 errors.append(f'世界书校验失败：{exc}')
+            definitions = setting.type_definitions(config)
+            if component_fields is not None:
+                component_fields.update(creation_forms.component_fields(definitions))
+            engine_story.views.ViewRegistry({'definitions': definitions, 'view_widgets': {}}, config=config)
             for who, card_id in config.cast.items():
                 if who == 'external':
                     errors.append('cast 不能使用保留实例 ID external')
@@ -612,12 +574,13 @@ def _validate_story_payload(story_id: str, *, raw: str | None = None, data: dict
                     errors.append(f'cast.{who}: 非创角实例必须引用 characters/ 下的共享卡 {card_id}')
                     continue
                 try:
-                    setting.local_card(config.world, card_id, preset=preset)
+                    card = setting.local_card(config.world, card_id, preset=preset)
+                    setting.archetype(config, who, card, definitions)
                 except Exception as exc:
                     errors.append(f'cast.{who} ({card_id}): {exc}')
         for origin in config.starts:
             try:
-                creation.fields(config, origin)
+                creation.fields(config, origin, definitions=definitions)
             except Exception as exc:
                 errors.append(f'starts.{origin} 创角字段错误：{exc}')
         normalized = config.model_dump(mode='json')
@@ -635,9 +598,11 @@ def list_stories() -> list[dict[str, Any]]:
     for path in sorted(setting.STORIES.glob('*.yaml')):
         story_id = path.stem
         raw = path.read_text(encoding='utf-8')
-        parsed, _, errors = _validate_story_payload(story_id, raw=raw)
+        component_fields = {}
+        parsed, _, errors = _validate_story_payload(story_id, raw=raw, component_fields=component_fields)
         items.append({
             'id': story_id,
+            'component_fields': component_fields,
             'name': (parsed or {}).get('name') or story_id,
             'world': (parsed or {}).get('world') or '',
             'default_start': (parsed or {}).get('default_start') or '',
@@ -650,8 +615,10 @@ def list_stories() -> list[dict[str, Any]]:
 
 def validate_story(story_id: str, *, raw: str | None = None, data: dict[str, Any] | None = None) -> dict[str, Any]:
     refresh_engine_caches()
-    parsed, raw_text, errors = _validate_story_payload(story_id, raw=raw, data=data)
-    return {'id': story_id, 'valid': len(errors) == 0, 'errors': errors, 'data': parsed, 'raw': raw_text}
+    component_fields = {}
+    parsed, raw_text, errors = _validate_story_payload(story_id, raw=raw, data=data, component_fields=component_fields)
+    return {'id': story_id, 'valid': not errors, 'errors': errors, 'data': parsed, 'raw': raw_text,
+            'component_fields': component_fields}
 
 
 def save_story(story_id: str, *, raw: str | None = None, data: dict[str, Any] | None = None, create: bool = False) -> dict[str, Any]:
@@ -665,7 +632,8 @@ def save_story(story_id: str, *, raw: str | None = None, data: dict[str, Any] | 
     setting.STORIES.mkdir(exist_ok=True)
     _atomic_write(path, res['raw'])
     refresh_engine_caches()
-    return {'id': story_id, 'data': res['data'], 'raw': path.read_text(encoding='utf-8'), 'validation': {'valid': True, 'errors': []}}
+    return {'id': story_id, 'data': res['data'], 'raw': path.read_text(encoding='utf-8'),
+            'component_fields': res['component_fields'], 'validation': {'valid': True, 'errors': []}}
 
 
 def delete_story(story_id: str) -> None:
@@ -725,9 +693,9 @@ def _node_summaries(db: sqlite3.Connection) -> tuple[str, int, list[dict[str, An
             'parent_id': parent_id,
             'step': step,
             'time_label': engine_story.time_label(summary),
-            'location': (summary.get('world') or {}).get('location', ''),
+            'location': (summary.get('world') or {}).get('location'),
             'input': turn.get('input', ''),
-            'narration_preview': (turn.get('narration', '') or '')[:120],
+            'narration_preview': narrative.plain(turn.get('narration', ''))[:120],
             'branches': by_node_branches.get(node_id, []),
             'tags': by_node_tags.get(node_id, []),
             'is_head': node_id == head,
@@ -758,6 +726,7 @@ def _build_node_detail(path: Path, db: sqlite3.Connection, node_id: int) -> dict
         'node': node_id,
         'version': version_token,
         'time_label': engine_story.time_label(snap),
+        'narration_plain': narrative.plain(snap['turn']['narration']),
         'panel': panel_items,
         'types': reflect(snap),
         'perceptions': perceptions,
@@ -794,7 +763,7 @@ def list_saves() -> dict[str, Any]:
                     'head_node': head,
                     'step': summary.get('step'),
                     'time_label': engine_story.time_label(summary),
-                    'location': (summary.get('world') or {}).get('location', ''),
+                    'location': (summary.get('world') or {}).get('location'),
                     'node_count': node_count,
                     'branch_count': branch_count,
                     'error': None,
@@ -954,6 +923,19 @@ def delete_save(name: str) -> dict[str, Any]:
     return list_saves()
 
 
+def authoring_forms() -> dict[str, Any]:
+    rules = contracts.default_rules()
+    mode = setting.CreationField.model_fields['mode']
+    return {
+        'controls': {name: control.describe() for name, control in creation_forms.CONTROLS.items()},
+        'modes': get_args(mode.annotation), 'default_mode': mode.default,
+        'default_type': 'Text',
+        'languages': creation_forms.LANGUAGES, 'default_language': 'basic',
+        'privacy': rules.types['spatial.Privacy'].values,
+        'doors': rules.types['spatial.Door'].values,
+    }
+
+
 def get_overview() -> dict[str, Any]:
     chars = list_cards('character')
     presets = list_cards('preset')
@@ -982,6 +964,7 @@ def get_overview() -> dict[str, Any]:
         },
         'schemas': {
             'card': profiles.Card.model_json_schema(),
-            'types_version': contracts.RULES.version,
+            'forms': authoring_forms(),
+            'types_version': engine_state.VERSION,
         },
     }

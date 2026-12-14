@@ -132,6 +132,22 @@ def _project_specs(overlay, event):
 class EventProjector:
     def project(self, overlay, event, node_id):
         event = _event(event, node_id)
+        if event.event_id.startswith('outcome:'):
+            raise ValueError('outcome: 事件只能由变换结果生成')
+        return self._project(overlay, event)
+
+    def project_outcome(self, overlay, node_id, key, outcome, actors, targets, specs):
+        """The receipt stays on the timeline; never replay or copy its effects here."""
+        _time(node_id, 'node_id')
+        if any(spec['type'] not in ('belief', 'constraint') for spec in specs):
+            raise ValueError('结果只允许投影信念和约束')
+        event = CausalEvent(event_id='outcome:' + key, event_type=outcome['type'],
+                            valid_time=outcome['at'], recorded_at=node_id,
+                            facts={'outcome_id': outcome['id']}, actor_ids=actors,
+                            target_ids=targets, projections_spec=specs)
+        return self._project(overlay, event)
+
+    def _project(self, overlay, event):
         key = f'causal/events/{event.event_id}'
         record = canonical_freeze(event)
         previous = overlay.get(key)
@@ -144,7 +160,7 @@ class EventProjector:
             parent = overlay.get(f'causal/events/{parent_id}')
             if parent is None:
                 raise ValueError(f'Missing parent: {parent_id}')
-            if parent['valid_time'] > event.valid_time or parent['recorded_at'] > node_id:
+            if parent['valid_time'] > event.valid_time or parent['recorded_at'] > event.recorded_at:
                 raise ValueError(f'Parent in the future: {parent_id}')
 
         child = overlay.fork_child()

@@ -1,60 +1,42 @@
 """Snapshot partitioning. A hot frame points at a persistent, slot-local object map."""
 from copy import deepcopy
+from functools import cached_property
 from itertools import islice
 
 import cas
+import property_lifecycle
+import rewrite_index
 import scenes
 import setting
+from observation import position
 from type_modules import digest
-from contracts import RULES
+from contracts import for_registry
 from state import normalize, require, _validated
 from worldgraph import EDGES, GraphData, WorldGraph
 
 
 GROUPS = ('characters', 'scenes', 'items', 'relationships', 'visitors', 'passages')
-COLD = {*GROUPS, 'pending', 'graph', 'rulesets', 'definitions'}
+COLD = {*GROUPS, 'pending', 'graph', 'rulesets', 'definitions', 'view_widgets', 'rewrites'}
 ROOT = '$blocks'
 
 
-def _time_fields(group, obj, now, pulse, encode):
-    # Store deadlines, not a countdown rewritten on every tick. The public contract
-    # still presents remaining minutes and one-turn willingness.
-    if group == 'characters' and obj.get('intimacy'):
-        private = obj['intimacy']
-        if private.get('willingness') == 'willing':
-            if encode:
-                private['$pulse'] = pulse
-            elif private.pop('$pulse') != pulse:
-                private['willingness'] = None
-        _time_fields('intimacy', private, now, pulse, encode)
-    for key, entry in list(obj.get('extensions', {}).items()):
-        remaining = entry.get('remaining_minutes')
-        if remaining is None:
-            continue
-        if encode:
-            entry['remaining_minutes'] += now
-        elif remaining > now:
-            entry['remaining_minutes'] -= now
-        else:
-            del obj['extensions'][key]
-
-
-def _records(state, pulse, dirty=None):
+def _records(state, dirty=None):
     """Encode only the simulation slice supplied by the caller, including its indexes."""
-    now = state['world']['elapsed_minutes']
-    occupied = {person['spatial']['scene'] for person in state['characters'].values()}
-    records = {'definitions': state['definitions']}
+    occupied = {position(person) for person in state['characters'].values()} - {None}
+    records = {'definitions': state['definitions'], 'rewrites': state['rewrites']}
+    if state['view_widgets']:
+        records['view_widgets'] = state['view_widgets']
     if state['rulesets']:
         records['rulesets'] = state['rulesets']
     for group in GROUPS:
         for key, raw in state[group].items():
             if dirty is not None and (group, key) not in dirty:
                 continue
-            value = deepcopy(raw)
-            _time_fields(group, value, now, pulse, True)
+            value = property_lifecycle.encode(state, f'{group}/{key}', deepcopy(raw))
             if group == 'characters':
                 records['profile/' + key] = value.pop('profile')
-                records[f"@who/{value['spatial']['scene']}/{key}"] = key
+                if (room := position(value)) is not None:
+                    records[f'@who/{room}/{key}'] = key
             elif group == 'scenes' and key in occupied:
                 value['last_updated'] = 0  # Derived from the hot clock while occupied.
             elif group == 'passages':
@@ -65,13 +47,19 @@ def _records(state, pulse, dirty=None):
                 records[f'@rel/{source}/{key}'] = key
             records[f'{group}/{key}'] = value
     for key, room in scenes.item_rooms(state).items():
-        records[f'@item/{room}/{key}'] = key
+        if room is not None:
+            records[f'@item/{room}/{key}'] = key
+        elif loc := state['items'][key]['location']:
+            # A carrier without a room still owns a whole placement tree.
+            records[f"@content/{loc['target']}/{key}"] = key
     for group, entries in state['graph'].items():
         if group != 'events':
             for key, entry in entries.items():
                 if dirty is not None and ('graph', group, key) not in dirty:
                     continue
-                records[f'graph/{group}/{key}'] = entry
+                path = f'graph/{group}/{key}'
+                records[path] = property_lifecycle.encode(state, path, entry.copy())
+    records.update(rewrite_index.indexes(state, dirty))
     return records
 
 
@@ -92,10 +80,14 @@ def _put_event(edits, key, seq, event):
         edits[index] = key
 
 
-def _hot(state, root, pulse, serial, custom):
+def _hot(state, root, serial, custom):
+    tracking = state['tracking']
+    hot_expiry = {k: v for k, v in tracking['expiry'].items() if k.partition('/')[0] not in COLD}
     return {**{k: v for k, v in state.items() if k not in COLD}, ROOT: root,
+            'tracking': {**tracking, 'expiry': hot_expiry},
             **({'$rulesets': True} if state['rulesets'] else {}),
-            '$pulse': pulse, '$serial': serial, '$custom': custom, '$types': digest(state['definitions'])}
+            **({'$simulation': True} if any(p.get('causal') for p in state['rewrites']['projections'].values()) else {}),
+            '$serial': serial, '$custom': custom, '$types': digest(state['definitions'])}
 
 
 def _custom(state):
@@ -103,7 +95,7 @@ def _custom(state):
 
 
 def pack(db, state):
-    edits = _records(state, 0)
+    edits = _records(state)
     serial = 0
     for key, event in state['graph']['events'].items():
         _put_event(edits, key, serial, event)
@@ -111,7 +103,7 @@ def pack(db, state):
     for task in state['pending']:
         edits[_queue_key(task['due'], serial)] = task
         serial += 1
-    return _hot(state, cas.Store(db).update('', edits), 0, serial, _custom(state))
+    return _hot(state, cas.Store(db).update('', edits), serial, _custom(state))
 
 
 class View:
@@ -122,7 +114,6 @@ class View:
         self.store = cas.Store(db)
         self.root = hot[ROOT]
         self.now = hot['world']['elapsed_minutes']
-        self.pulse = hot['$pulse']
 
     def get(self, key):
         return self.store.get(self.root, key)
@@ -130,11 +121,22 @@ class View:
     def items(self, prefix, reverse=False):
         return self.store.items(self.root, prefix, reverse=reverse)
 
-    def _empty(self):
+    @cached_property
+    def definitions(self):
         definitions = self.get('definitions')
         require(definitions is not None and self.hot['$types'] == digest(definitions), '类型注册表摘要不一致')
-        return {**{k: v for k, v in self.hot.items() if not k.startswith('$')},
-                'definitions': definitions,
+        return definitions
+
+    @cached_property
+    def rules(self):
+        return for_registry(self.definitions)
+
+    def _empty(self):
+        return {**{k: deepcopy(v) if k in ('tracking', 'world', 'components', 'timers', 'generations') else v
+                   for k, v in self.hot.items() if not k.startswith('$')},
+                'definitions': self.definitions,
+                'rewrites': self.get('rewrites'),
+                'view_widgets': self.get('view_widgets') or {},
                 'rulesets': self.get('rulesets') if self.hot.get('$rulesets') else [],
                 **{group: {} for group in GROUPS}, 'pending': [], 'graph': GraphData().model_dump()}
 
@@ -143,33 +145,40 @@ class View:
             return state[group][key]
         obj = self.get(f'{group}/{key}') if obj is None else obj
         require(obj is not None, f'区块不存在：{group}/{key}')
-        _time_fields(group, obj, self.now, self.pulse, False)
+        property_lifecycle.decode_record(state, f'{group}/{key}', obj)
         if group == 'characters':
             obj['profile'] = self.get('profile/' + key)
             require(obj['profile'] is not None, '人物档案缺失')
         state[group][key] = obj
         return obj
 
+    def _graph(self, state):
+        for path, obj in self.items('graph/'):
+            _, group, key = path.split('/', 2)
+            state['graph'][group][key] = property_lifecycle.decode_record(state, path, obj)
+
     def full(self):
         state = self._empty()
         for group in GROUPS:
             for path, obj in self.items(group + '/'):
                 self._add(state, group, path.split('/', 1)[1], obj)
-        for path, obj in self.items('graph/'):
-            _, group, key = path.split('/', 2)
-            state['graph'][group][key] = obj
+        self._graph(state)
         for _, key in self.items('@order/'):
             state['graph']['events'][key] = self.get('events/' + key)[1]
         state['pending'] = [task for _, task in self.items('@due/')]
         self._occupied(state)
+        property_lifecycle.decode(state)
         return normalize(state)
 
     def _occupied(self, state):
         # scenes.finish touches every occupied room on each tick. Materialize
         # that clock when the room is loaded instead of writing all remote rooms.
         for person in state['characters'].values():
-            room = state['scenes'][person['spatial']['scene']]
-            room['last_updated'] = self.now
+            if (room := position(person)) is not None:
+                state['scenes'][room]['last_updated'] = self.now
+
+    def parts(self, parent_ref):
+        return rewrite_index.parts(self, parent_ref)
 
     def memories(self, who, limit=10):
         require(self.get('characters/' + who) is not None and 1 <= limit <= 100, '人物或回忆数量无效')
@@ -200,29 +209,46 @@ class View:
             while parent and parent not in state['scenes']:
                 parent = self._add(state, 'scenes', parent)['parent']
 
-    def _people(self, state, rooms):
-        for room in sorted(rooms):
-            for _, who in self.items(f'@who/{room}/'):
-                self._add(state, 'characters', who)
+    def _people(self, state, required, rooms):
+        # Context renders each loaded observer separately. Close over their sensors
+        # and co-occupants, without treating a sensor room as its owner's position.
+        people = state['characters']
+        pending_rooms = rooms.copy()
+        while required or pending_rooms:
+            for room in sorted(pending_rooms):
+                required.update(who for _, who in self.items(f'@who/{room}/'))
+                for _, item in self.items(f'@item/{room}/'):
+                    self._add(state, 'items', item)
+            pending_rooms.clear()
+            sources = set()
+            for who in sorted(required - people.keys()):
+                person = self._add(state, 'characters', who)
                 visit = self.get('visitors/' + who)
                 if visit:
                     state['visitors'][who] = visit
-            for _, item in self.items(f'@item/{room}/'):
-                self._add(state, 'items', item)
-        people = state['characters']
+                if (room := position(person)) is not None:
+                    if room not in rooms:
+                        pending_rooms.add(room)
+                        rooms.add(room)
+                elif person.get('inventory'):
+                    pending = list(person['inventory'])
+                    while pending:
+                        item = pending.pop()
+                        if item not in state['items']:
+                            self._add(state, 'items', item)
+                            pending.extend(child for _, child in self.items(f'@content/{item}/'))
+                sources.update(person.get('observation_sources', ()))
+            required = sources
         for who in people:
             for _, pair in self.items(f'@rel/{who}/'):
                 if pair.split('->')[1] in people:
                     self._add(state, 'relationships', pair)
-        self._occupied(state)
 
     def _rule_scope(self, state, required, rooms):
         # Custom-only projections can be evaluated from their explicit endpoints.
         # Native edges may traverse implicit neighbours outside this slice.
         graph = state['graph']
-        for path, obj in self.items('graph/'):
-            _, group, key = path.split('/', 2)
-            graph[group][key] = obj
+        self._graph(state)
         refs = set()
         for rule in graph['rules'].values():
             spec = graph['projections'].get(rule['projection'])
@@ -241,6 +267,13 @@ class View:
 
     def _slice(self, observer=None, request=None, *, context=False, preview=False):
         state = self._empty()
+        library = state['rewrites']
+        require(not library['constraints'] and not (request and library['projections']), '约束或结果投影需要完整拓扑')
+        if request:
+            require(not request.definitions and not request.graph.model_fields_set - {'events', 'property_edits'},
+                    '图结构编辑需要完整拓扑')
+        if request and request.schedule and next(self.items('@due/'), None):
+            raise ValueError('登记场景任务需要检查尚未到期的全部时段')
         config = setting.story(state['story_id'])
         required = {config.initial_control, state['controlled_id']}
         for owner in state['components']:
@@ -248,13 +281,27 @@ class View:
                 required.add(owner.split(':', 1)[1])
             elif owner.startswith('relationship:'):
                 required.update(owner.split(':', 1)[1].split('->'))
+            elif owner.startswith('scene:'):
+                # A component timer needs its owner, not the room's occupants or items.
+                self._add(state, 'scenes', owner.split(':', 1)[1])
         if observer:
             required.add(observer)
         rooms = set()
-        if self.hot['$custom']:
+        graph_rewrites = (
+            any(library[group] for group in ('constraints', 'quantities', 'ledgers', 'scheduled', 'projections'))
+            or any(spec.get('require') or any('transfer' in effect for effect in spec.get('effects', ()))
+                   for spec in library['transforms'].values())
+        )
+        indexed = (graph_rewrites or (request and request.actions) or
+                   any(spec.get('role') == 'part' for spec in state['definitions']['nodes'].values()))
+        if indexed:
+            require(not state['rulesets'] and not next(self.items('graph/rules/'), None), '全局规则需要完整拓扑')
+        elif self.hot['$custom']:
             self._rule_scope(state, required, rooms)
         if request:
             edits = request.changes
+            for op in request.actions:
+                required.update(ref[10:] for ref in op.roles.values() if ref.startswith('character:'))
             if request.minutes and state['rulesets']:
                 # Character rules select the cast without requiring the entire event history.
                 required.update(config.cast)
@@ -281,55 +328,65 @@ class View:
                 record = self.get('events/' + key)
                 if record:
                     state['graph']['events'][key] = record[1]
-        for who in sorted(required):
-            person = self._add(state, 'characters', who)
-            rooms.add(person['spatial']['scene'])
+        self._people(state, required, rooms)
         if context:
             state['pending'] = [task for _, task in islice(self.items('@due/'), 8)]
         # Recorded tasks contain SceneRefs but don't activate the entire room.
         for task in [*state['turn']['schedule'], *(event['task'] for event in state['pending'])]:
             self._add(state, 'scenes', task['scene'])
         self._rooms(state, rooms, 1 if request and not preview else 8)
-        self._people(state, rooms)
+        self._occupied(state)
+        if indexed:
+            rewrite_index.Scope(self, state).load(request, rooms, display=not request or preview)
         if request:
             for key in request.changes.get('items', {}):
                 if key not in state['items']:
                     require(self.get('items/' + key) is None, '物品位于场外')
             # Never write through a partially loaded reference or cross-room index.
             require(request.changes.get('relationships', {}).keys() <= state['relationships'].keys(), '关系跨区')
+        property_lifecycle.decode(state)
         return _validated(state, local=True)
 
     def window(self, observer=None, *, context=False):
         # Read-only windows don't run GC and may omit off-screen roots.
         try:
-            return self._slice(observer, context=context)
+            state = self._slice(observer, context=context)
+            if self.hot['$custom']:
+                # As in commit/preview, graph properties may require off-screen targets.
+                WorldGraph._from_validated(state)
+            return state
         except ValueError:
-            # An extension can reference a remote entity. Resolve globally.
             return self.full()
 
+    def _local_turn(self, turn, request, observer=None, *, preview=False):
+        before = self._slice(observer, request, preview=preview)
+        world = WorldGraph._from_validated(before).commit(turn, local=True, count_turn=not preview)
+        # A generated balance edge ID may already belong to an unrelated, unloaded relation.
+        for group in ('nodes', 'edges'):
+            for key in world._facts['graph'][group].keys() - before['graph'][group].keys():
+                require(self.get(f'graph/{group}/{key}') is None, '图实例 ID 冲突')
+        return before, world
+
     def preview(self, turn, observer=None):
-        request = RULES.turn.model_validate(turn)
+        request = self.rules.turn.model_validate(turn)
         if not self.hot['tracking']['stamps']:
             try:
-                before = self._slice(observer, request, preview=True)
-                return WorldGraph._from_validated(before).commit(turn, local=True, count_turn=False)._facts
+                _, world = self._local_turn(turn, request, observer, preview=True)
+                return world._facts
             except ValueError:
                 pass
         return WorldGraph._from_validated(self.full()).commit(turn, count_turn=False)._facts
 
     def commit(self, turn, *, simulation=None):
         """Return a validated hot manifest, or None if this turn needs global validation."""
-        request = RULES.turn.model_validate(turn)
+        request = self.rules.turn.model_validate(turn)
         if self.hot['tracking']['stamps'] or request.end_scopes:
             return None  # Off-screen roots and overdue objects require the complete world.
-        if request.definitions or request.graph.model_fields_set - {'events'}:
-            return None
         # Moving a carrier can cancel a future temperature/pose task anywhere.
         if request.routes and next(self.items('@due/'), None):
             return None
         try:
-            before = self._slice(request=request)
-            world = WorldGraph._from_validated(before).commit(turn, local=True)
+            before, world = self._local_turn(turn, request)
         except ValueError:
             return None
         dirty = set(world.dirty)
@@ -337,17 +394,18 @@ class View:
             if path[0] != 'characters':
                 continue
             for state in (before, world._facts):
-                dirty.add(('scenes', state['characters'][path[1]]['spatial']['scene']))
+                if (room := position(state['characters'][path[1]])) is not None:
+                    dirty.add(('scenes', room))
         return self.update(before, world._facts, dirty=dirty, simulation=simulation)
 
     def update(self, before, after, *, dirty=None, simulation=None):
         """Update a closed slice or a complete world, never deleting omitted chunks."""
-        step = after['turn']
         local = dirty is not None
-        pulse = self.pulse + int(local or step['input'] not in ('[切换控制]', '[出场管理]'))
-        old, new = _records(before, self.pulse, dirty), _records(after, pulse, dirty)
+        old, new = _records(before, dirty), _records(after, dirty)
         edits = {k: None for k in old.keys() - new.keys()}
         edits.update({k: v for k, v in new.items() if k not in old or old[k] != v})
+        if local and (sizes := rewrite_index.counts_after(self, before, after)):
+            edits[rewrite_index.COUNTS] = sizes
         serial = self.hot['$serial']
         prior = before['graph']['events']
         events = after['graph']['events']
@@ -374,4 +432,4 @@ class View:
             refresh_watched(simulation, edits, after['world']['elapsed_minutes'])
             edits.update(simulation.edits())
         root = self.store.update(self.root, edits)
-        return _hot(after, root, pulse, serial, self.hot['$custom'] if local else _custom(after))
+        return _hot(after, root, serial, self.hot['$custom'] if local else _custom(after))

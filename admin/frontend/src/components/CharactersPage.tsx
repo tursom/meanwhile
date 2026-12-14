@@ -2,83 +2,27 @@ import { useEffect, useMemo, useState } from 'react';
 import yaml from 'js-yaml';
 import { CheckCircle2, Copy, Download, FileCode2, Plus, Save, ShieldCheck, Trash2, AlertCircle } from 'lucide-react';
 import { api } from '../api';
-import type { CardItem, CardKind, ValidationStatus } from '../types';
+import type { AuthoringForms, CardItem, CardKind, ValidationStatus } from '../types';
 import { Modal, StringListEditor, TagChipInput, ValidationBanner } from './FormPrimitives';
 
 function blankCard(id: string): Record<string, any> {
   return {
     schema_version: 1,
     id,
-    supplement: null,
-    tags: [],
-    identity: {
-      name: id,
-      full_name: null,
-      aliases: [],
-      pronoun: '她',
-      age_years: null,
-      age_approximate: false,
-      sex: null,
-      presentation: null,
-      origin: null,
-      occupation: null,
-      major: null,
-    },
-    appearance: {
-      height_cm: null,
-      weight_kg: null,
-      measurements: null,
-      build: null,
-      face: null,
-      skin: null,
-      hair: null,
-      eyes: null,
-      marks: [],
-    },
-    background: {
-      family: [],
-      education: null,
-      livelihood: null,
-      history: [],
-    },
-    personality: {
-      traits: [],
-      behaviors: [],
-      signature_items: [],
-    },
-    languages: { zh: 'native' },
-    speech: [],
-    intimacy: {
-      touch_sensitivity: null,
-      sensitive_areas: null,
-      anatomy: null,
-      organs: null,
-      physiology: null,
-      preferences: { closeness: null, initiative: null, communication: null },
-      personal_limits: null,
-      boundaries: [],
-    },
-    by_origin: {},
-    portrayal: {
-      scenario: null,
-      rules: [],
-      first_message: null,
-      examples: [],
-      notes: null,
-    },
+    identity: { name: id },
   };
 }
 
 type SectionTab = 'identity' | 'appearance' | 'personality' | 'language' | 'intimacy' | 'memories' | 'portrayal';
 
-const LANG_LEVELS = ['none', 'basic', 'intermediate', 'fluent', 'native'] as const;
-
 export function CharactersPage({
   kind,
+  forms,
   onNotify,
   onChanged,
 }: {
   kind: CardKind;
+  forms: AuthoringForms;
   onNotify: (msg: string, type?: 'ok' | 'error') => void;
   onChanged: () => void;
 }) {
@@ -168,6 +112,9 @@ export function CharactersPage({
   const patch = (updater: (draft: Record<string, any>) => void) => {
     if (!formData) return;
     const copy = structuredClone(formData);
+    if (section === 'appearance' || section === 'intimacy' || section === 'portrayal') {
+      copy[section] ??= {};
+    }
     updater(copy);
     setFormData(copy);
   };
@@ -372,8 +319,13 @@ export function CharactersPage({
                   <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                     <div className="grid-3">
                       <div className="field">
-                        <label>人物 ID（只读）</label>
+                        <label>卡片 ID（只读）</label>
                         <input className="input mono" value={formData.id || ''} disabled />
+                      </div>
+                      <div className="field">
+                        <label>原型 (archetype，可选)</label>
+                        <input className="input mono" value={formData.archetype ?? ''}
+                          onChange={(e) => patch((d) => { d.archetype = emptyText(e.target.value); })} />
                       </div>
                       <div className="field">
                         <label>姓名 (name)</label>
@@ -396,7 +348,7 @@ export function CharactersPage({
                         <input
                           className="input"
                           value={formData.identity?.pronoun || ''}
-                          onChange={(e) => patch((d) => { d.identity.pronoun = e.target.value; })}
+                          onChange={(e) => patch((d) => { d.identity.pronoun = emptyText(e.target.value); })}
                         />
                       </div>
                       <div className="field">
@@ -633,7 +585,7 @@ export function CharactersPage({
                           <input
                             className="input"
                             value={formData.background?.education ?? ''}
-                            onChange={(e) => patch((d) => { d.background.education = emptyText(e.target.value); })}
+                            onChange={(e) => patch((d) => { (d.background ??= {}).education = emptyText(e.target.value); })}
                           />
                         </div>
                         <div className="field">
@@ -641,7 +593,7 @@ export function CharactersPage({
                           <input
                             className="input"
                             value={formData.background?.livelihood ?? ''}
-                            onChange={(e) => patch((d) => { d.background.livelihood = emptyText(e.target.value); })}
+                            onChange={(e) => patch((d) => { (d.background ??= {}).livelihood = emptyText(e.target.value); })}
                           />
                         </div>
                       </div>
@@ -649,12 +601,12 @@ export function CharactersPage({
                         <StringListEditor
                           label="家庭成员与关系 (family)"
                           values={formData.background?.family || []}
-                          onChange={(next) => patch((d) => { d.background.family = next; })}
+                          onChange={(next) => patch((d) => { (d.background ??= {}).family = next; })}
                         />
                         <StringListEditor
                           label="过往经历 (history)"
                           values={formData.background?.history || []}
-                          onChange={(next) => patch((d) => { d.background.history = next; })}
+                          onChange={(next) => patch((d) => { (d.background ??= {}).history = next; })}
                           multiline
                         />
                       </div>
@@ -666,12 +618,12 @@ export function CharactersPage({
                         <TagChipInput
                           label="性格特质 (traits)"
                           values={formData.personality?.traits || []}
-                          onChange={(next) => patch((d) => { d.personality.traits = next; })}
+                          onChange={(next) => patch((d) => { (d.personality ??= {}).traits = next; })}
                         />
                         <TagChipInput
                           label="标志性物品 (signature_items)"
                           values={formData.personality?.signature_items || []}
-                          onChange={(next) => patch((d) => { d.personality.signature_items = next; })}
+                          onChange={(next) => patch((d) => { (d.personality ??= {}).signature_items = next; })}
                         />
                       </div>
                       <div className="field">
@@ -682,6 +634,7 @@ export function CharactersPage({
                             className="btn btn-sm"
                             onClick={() =>
                               patch((d) => {
+                                d.personality ??= {};
                                 d.personality.behaviors = [...(d.personality.behaviors || []), { when: '情境', response: '反应' }];
                               })
                             }
@@ -736,7 +689,7 @@ export function CharactersPage({
                             value={String(level)}
                             onChange={(e) => patch((d) => { d.languages[lang] = e.target.value; })}
                           >
-                            {LANG_LEVELS.map((lv) => (
+                            {forms.languages.map((lv) => (
                               <option key={lv} value={lv}>
                                 {lv}
                               </option>
@@ -766,7 +719,7 @@ export function CharactersPage({
                             const k = newLangKey.trim().toLowerCase();
                             if (!k) return;
                             patch((d) => {
-                              d.languages = { ...(d.languages || {}), [k]: 'basic' };
+                              d.languages = { ...(d.languages || {}), [k]: forms.default_language };
                             });
                             setNewLangKey('');
                           }}
@@ -958,7 +911,7 @@ export function CharactersPage({
                           <textarea
                             className="textarea"
                             value={formData.intimacy?.preferences?.closeness ?? ''}
-                            onChange={(e) => patch((d) => { d.intimacy.preferences.closeness = emptyText(e.target.value); })}
+                            onChange={(e) => patch((d) => { (d.intimacy.preferences ??= {}).closeness = emptyText(e.target.value); })}
                           />
                         </div>
                         <div className="field">
@@ -966,7 +919,7 @@ export function CharactersPage({
                           <textarea
                             className="textarea"
                             value={formData.intimacy?.preferences?.initiative ?? ''}
-                            onChange={(e) => patch((d) => { d.intimacy.preferences.initiative = emptyText(e.target.value); })}
+                            onChange={(e) => patch((d) => { (d.intimacy.preferences ??= {}).initiative = emptyText(e.target.value); })}
                           />
                         </div>
                         <div className="field">
@@ -974,7 +927,7 @@ export function CharactersPage({
                           <textarea
                             className="textarea"
                             value={formData.intimacy?.preferences?.communication ?? ''}
-                            onChange={(e) => patch((d) => { d.intimacy.preferences.communication = emptyText(e.target.value); })}
+                            onChange={(e) => patch((d) => { (d.intimacy.preferences ??= {}).communication = emptyText(e.target.value); })}
                           />
                         </div>
                       </div>

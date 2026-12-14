@@ -15,6 +15,7 @@ import rules_runtime
 import setting
 import state
 import timeline as tree
+import type_modules
 import visits
 from type_system.registry import TypeRegistry
 from worldgraph import EDGES, NODES, WorldGraph
@@ -68,21 +69,25 @@ class RuleTest(unittest.TestCase):
             Draft202012Validator(schema).validate(pack)
             self.assertEqual(pack['ir'], vectors['ir'])
         self.assertEqual(rules_runtime.manifest(packs), vectors['manifest'])
+        definitions = type_modules.builtin_definitions(stdlib=vectors['stdlib'])
         for case in vectors['cases']:
-            bindings = {**vectors['bindings'], **case['override']}
+            person = deepcopy(case.get('person', vectors['person']))
+            data = {'definitions': definitions, 'rulesets': packs, 'graph': {}, 'characters': {'one': person}}
+            minutes = case.get('minutes', vectors['minutes'])
             with self.subTest(case=case):
                 if 'error' in case:
                     with self.assertRaisesRegex(ValueError, '溢出'):
-                        rules_runtime.evaluate(packs, bindings)
+                        rules_runtime.settle(data, minutes, {})
                 else:
-                    self.assertEqual(rules_runtime.evaluate(packs, bindings), case['changes'])
+                    effects = rules_runtime.settle(data, minutes, {})
+                    self.assertEqual({e['field']: e['after'] for e in effects}, case['changes'])
 
     def test_invalid_ir(self):
         expr = 1
         for _ in range(rule_ir.MAX_DEPTH):
             expr = {'op': 'add', 'args': [expr, 1]}
-        for bad in [{'field': 'cash'}, {'field': 'body.stamina.capacity'}, {'op': 'python'},
-                    {'value': {'get': 'person.profile.identity'}}, {'when': 1}, {'value': True},
+        for bad in [{'field': 'body.stamina.current'}, {'field': 'body.stamina.capacity'}, {'op': 'python'},
+                    {'value': {'get': 'person.body.stamina.current'}}, {'when': 1}, {'value': True},
                     {'value': 1.0}, {'value': expr}, {'value': rule_ir.LIMIT + 1},
                     {'value': {'op': 'mul', 'args': [True, 2]}}, {'when': {'op': 'lt', 'args': [1]}},
                     {'when': {'op': 'eq', 'args': [True, 1]}}, {'script': 'pass'}]:
@@ -133,6 +138,119 @@ class RuleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             rule_ir.validate_pack(self.pack)
 
+    def test_character_paths_and_schema(self):
+        schema = Draft202012Validator(rule_ir.schema())
+        effect = self.pack['rules'][0]['effects'][0]
+        effect.update(field='body.health', value={'get': 'person.body.stamina.capacity'})
+        schema.validate(rule_ir.validate_pack(self.pack))
+        for field in ('body.stamina.current', 'body.stamina.capacity', 'posture', 'body..health',
+                      'body.health.extra-value', '__class__', 'a.' * 8 + 'b'):
+            effect['field'] = field
+            with self.subTest(field=field):
+                self.assertFalse(schema.is_valid(self.pack))
+                with self.assertRaises(ValueError):
+                    rule_ir.validate_pack(self.pack)
+
+    def test_native_scalars_and_resources_share_pre_turn_values(self):
+        data = self.start()
+        anna = data['characters']['anna']
+        anna['body'].update(health=97, stamina={'current': 60, 'capacity': 63})
+        anna['mind']['mood'] = -99
+        self.pack['rules'][0]['effects'].extend([
+            {'op': 'adjust', 'field': 'body.health', 'when': True, 'value': {'get': 'person.body.stamina'}},
+            {'op': 'adjust', 'field': 'mind.mood', 'when': True, 'value': -5},
+            {'op': 'adjust', 'field': 'body.satiety', 'when': True,
+             'value': {'op': 'sub', 'args': [{'get': 'person.body.stamina.capacity'},
+                                              {'get': 'person.body.stamina'}]}}])
+        data['characters']['tursom']['body']['satiety'] = None
+        result = WorldGraph(data).commit(turn())
+        self.assertEqual(result.rule_effects, [
+            {'actor': 'anna', 'field': 'body.health', 'before': 97, 'after': 100},
+            {'actor': 'anna', 'field': 'body.satiety', 'before': 45, 'after': 48},
+            {'actor': 'anna', 'field': 'body.stamina', 'before': 60, 'after': 63},
+            {'actor': 'anna', 'field': 'mind.mood', 'before': -99, 'after': -100}])
+        self.assertEqual(result.snapshot['characters']['anna']['body']['stamina'], {'current': 63, 'capacity': 63})
+
+    def test_no_body_no_space_and_disabled_modules(self):
+        self.pack['rules'][0]['effects'].extend([
+            {'op': 'adjust', 'field': 'mind.stress', 'when': True, 'value': -2},
+            {'op': 'adjust', 'field': 'mind.stress', 'when': True, 'value': {'get': 'person.body.health'}},
+            {'op': 'adjust', 'field': 'mind.stress', 'when': True, 'value': {'get': 'room.temperature'}}])
+        for modules in (['psychology'], None):
+            person = {'mind': {'stress': 40}, 'capabilities': ['psychology.Mind']}
+            data = {'definitions': type_modules.builtin_definitions(stdlib=modules), 'rulesets': [self.pack],
+                    'graph': {}, 'characters': {'one': person}}
+            with self.subTest(modules=modules):
+                with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 11), self.assertRaisesRegex(ValueError, '计算量'):
+                    rules_runtime.settle(data, 1, {})
+                self.assertEqual(rules_runtime.settle(data, 1, {}), [
+                    {'actor': 'one', 'field': 'mind.stress', 'before': 40, 'after': 38}])
+                self.assertEqual(person, {'mind': {'stress': 38}, 'capabilities': ['psychology.Mind']})
+
+    def test_registry_driven_resource_without_body(self):
+        definitions = type_modules.builtin_definitions(stdlib=[])
+        actor = definitions['structs']['core.Character']
+        actor['fields'].update(charge='test.Charge', score='test.Score')
+        actor['properties'] = {'charge': 'test.charge', 'score': 'test.score'}
+        definitions['properties'].update({'test.charge': {'type': 'test.Charge'}, 'test.score': {'type': 'test.Score'}})
+        definitions['types'].update({
+            'test.Charge': {'type': 'Resource', 'min': 3, 'capacity': 50, 'operations': ['increase', 'decrease']},
+            'test.Score': {'type': 'Integer', 'max': 16, 'operations': ['increase', 'decrease']}})
+        self.pack['rules'][0]['effects'] = [
+            {'op': 'adjust', 'field': 'charge', 'when': True, 'value': -20},
+            {'op': 'adjust', 'field': 'score', 'when': True, 'value': {'get': 'person.charge.capacity'}}]
+        people = {'one': {'charge': {'current': 5, 'capacity': 12}, 'score': 0},
+                  'two': {'charge': {'current': None, 'capacity': 17}, 'score': 0}}
+        data = {'definitions': definitions, 'rulesets': [self.pack], 'graph': {}, 'characters': people}
+        before = deepcopy(people)
+        for invalid in ({'current': True}, {'current': 18}, {'capacity': 2}, {'capacity': rule_ir.LIMIT + 1}):
+            with self.subTest(invalid=invalid), patch.dict(people['two']['charge'], invalid):
+                with self.assertRaises(ValueError):
+                    rules_runtime.settle(data, 1, {})
+            self.assertEqual(people, before)
+        self.assertEqual(rules_runtime.settle(data, 1, {}), [
+            {'actor': 'one', 'field': 'charge', 'before': 5, 'after': 3},
+            {'actor': 'one', 'field': 'score', 'before': 0, 'after': 12},
+            {'actor': 'two', 'field': 'score', 'before': 0, 'after': 16}])
+        self.assertEqual(people['two']['charge'], {'current': None, 'capacity': 17})
+
+    def test_native_binding_cannot_bypass_payments_or_readonly(self):
+        data = self.start()
+        effect = self.pack['rules'][0]['effects'][0]
+        for field in ('cash', 'profile.identity', 'pose', 'outerwear', 'body.height', 'body.conditions',
+                      'body.nonexistent', 'extensions.energy', 'intimacy.willingness', 'spatial.scene'):
+            effect.update(field=field, when=False, value=1)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                rules_runtime.settle(data, 5, {})
+        for field in ('body.health.capacity', 'body.height', 'profile.identity', 'pose', 'extensions.energy'):
+            effect.update(field='body.health', when=False, value={'get': 'person.' + field})
+            with self.subTest(read=field), self.assertRaisesRegex(ValueError, field):
+                rules_runtime.settle(data, 5, {})
+        effect.update(field='body.stamina', when=True, value=1)
+        for group, name, edits in [('structs', 'core.Character', {'readonly': ['body']}),
+                                   ('structs', 'biology.Body', {'readonly': ['stamina']}),
+                                   ('structs', 'biology.Body', {'operations': []}),
+                                   ('types', 'biology.Stamina', {'operations': ['set']}),
+                                   ('types', 'biology.Stamina', {'operations': ['increase']})]:
+            with self.subTest(name=name, edits=edits), patch.dict(data['definitions'][group][name], edits):
+                with self.assertRaisesRegex(ValueError, '只读|增减'):
+                    rules_runtime.settle(data, 5, {})
+        self.assertEqual(stamina(data), 60)
+
+    def test_native_conflicts_include_ancestor_and_resource_capacity(self):
+        data = self.start()
+        data['characters']['anna']['intimacy'] = {'tension': 10}
+        self.pack['rules'][0]['effects'].append({'op': 'adjust', 'field': 'intimacy.tension', 'when': True, 'value': 1})
+        world = WorldGraph(data)
+        for edit in ({'intimacy': None}, {'intimacy': {'tension': {'increase': 1}}},
+                     {'body': {'stamina': {'capacity': 120}}}, {'body': {'stamina': {'current': 70}}}):
+            with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, '重复修改'):
+                world.commit(turn(changes={'characters': {'anna': edit}}))
+        self.assertEqual(stamina(world.snapshot), 60)
+        result = world.commit(turn(changes={'characters': {'anna': {'body': {'health': 40}}}}))
+        self.assertEqual(stamina(result.snapshot), 70)
+        self.assertEqual(result.snapshot['characters']['anna']['intimacy']['tension'], 11)
+
     def test_graph_effects_and_simultaneous_composition(self):
         data = self.start()
         data['rulesets'].append(graph_pack())
@@ -141,7 +259,7 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(graph.commit(turn(0)).rule_effects, [])
         result = graph.commit(turn())
         self.assertEqual(result.rule_effects, [
-            {'actor': 'anna', 'field': 'body.stamina.current', 'before': 70, 'after': 80},
+            {'actor': 'anna', 'field': 'body.stamina', 'before': 70, 'after': 80},
             {'actor': 'node:gem', 'field': 'energy', 'before': 95, 'after': 100},
             {'actor': 'edge:link', 'field': 'loss', 'before': 4, 'after': 0},
             {'actor': 'edge:link', 'field': 'power', 'before': 2, 'after': -2}])
@@ -213,12 +331,12 @@ class RuleTest(unittest.TestCase):
                 rules_runtime.settle(bad, 5, {})
             self.assertEqual(bad['graph']['nodes']['gem']['properties']['energy'], 95)
         before = deepcopy(data)
-        # 6 expression nodes for the node, 6 for the edge, across all selectors.
-        for limit, value in [('MAX_GRAPH_WORK', 11), ('MAX_GRAPH_CHANGES', 2)]:
+        # 6 nodes per person (including inactive), 6 for the node and 6 for the edge.
+        for limit, value in [('MAX_GRAPH_WORK', 23), ('MAX_GRAPH_CHANGES', 3)]:
             with patch.object(rules_runtime, limit, value), self.assertRaisesRegex(ValueError, '超限'):
                 rules_runtime.settle(data, 5, {})
             self.assertEqual(data, before)
-        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 12):
+        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 24):
             self.assertEqual(len(rules_runtime.settle(data, 5, {})), 4)
 
     def test_graph_budget_counts_each_match_even_when_inactive(self):
@@ -249,7 +367,8 @@ class RuleTest(unittest.TestCase):
                            'local.speed': {'type': 'local.Fixed', 'label': '速率'}},
             'components': {'local.Caster': {'properties': {'mana': 'local.power', 'rate': 'local.speed'}}}}
         data = self.start()
-        data['characters']['anna']['body'] = None
+        data['characters']['anna']['capabilities'].remove('biology.Body')
+        del data['characters']['anna']['body']
         data['rulesets'].append(pack)
         owner = 'character:anna'
         components = {owner: {'local.Caster': {'mana': 7, 'rate': 2}}}
@@ -257,7 +376,7 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(world.rule_effects, [])
         result = world.commit(turn())
         self.assertEqual(result.rule_effects, [{'actor': owner, 'field': 'local.Caster.mana', 'before': 7, 'after': 12}])
-        self.assertIsNone(result.snapshot['characters']['anna']['body'])
+        self.assertNotIn('body', result.snapshot['characters']['anna'])
         self.assertEqual(result.snapshot['components'][owner]['local.Caster']['mana'], 12)
         self.assertIn(('components', owner), result.dirty)
         with self.assertRaisesRegex(ValueError, '结算'):
@@ -335,7 +454,7 @@ class RuleTest(unittest.TestCase):
     def test_atomic_and_pre_turn(self):
         graph = WorldGraph(self.start())
         result = graph.commit(turn(changes={'characters': {'anna': {'posture': 'standing'}}}))
-        self.assertEqual(result.rule_effects, [{'actor': 'anna', 'field': 'body.stamina.current',
+        self.assertEqual(result.rule_effects, [{'actor': 'anna', 'field': 'body.stamina',
                                                 'before': 60, 'after': 70}])
         self.assertEqual(stamina(result.commit(turn()).snapshot), 70)
         self.assertEqual(stamina(graph.commit(turn(0)).snapshot), 60)

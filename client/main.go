@@ -24,9 +24,12 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   ` + contextUsage + `
   commit 版本号 [文件或 -] [--regenerate 新分支名]
   graph preview [--file 本地路径] [--brief] [--director] [--regenerate]
+  graph [--step 步数|--node 编号|--tag 标签] outcomes [--limit 数量] [--ref 实例引用 [--generation 正整数]] [--role 角色名] [--type 变换名] [--id 请求ID]
+  graph [--step 步数|--node 编号|--tag 标签] parts 父实体引用
   types [--slot 档名] [--step 步数|--node 编号|--tag 标签] list|describe|dependencies|usages [限定ID]
+  views [--slot 档名] [--step 步数|--node 编号|--tag 标签] [参数...]
   scene|map|cast|show|panel|player|graph|history|branches|tree|diff [参数...]
-commit 和 graph preview 默认从标准输入读取回合对象；--render 仅用于 commit，成功后显示正文和状态栏。
+commit 和 graph preview 默认从标准输入读取回合对象；--render 仅用于 commit，显示服务端渲染的回合，不含版本行。
 环境变量: STORY_URL, STORY_TOKEN, STORY_SAVE, STORY_BRANCH`
 
 type options struct {
@@ -76,7 +79,7 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 	cmd := fs.Arg(0)
 	args := fs.Args()[1:]
 	// The server accepts a slot only in the URL, never in query arguments.
-	if cmd == "types" && len(args) > 0 {
+	if (cmd == "types" || cmd == "views") && len(args) > 0 {
 		if key, slot, inline := strings.Cut(args[0], "="); key == "--slot" {
 			args = args[1:]
 			if !inline && len(args) > 0 && !strings.HasPrefix(args[0], "--") {
@@ -225,7 +228,7 @@ func (opt options) request(cmd string, args []string, in io.Reader) (string, any
 		turn, err := readObject(path, in)
 		body.Turn, body.Version = turn, args[0]
 		return "/turns", body, err
-	case "scene", "map", "cast", "show", "panel", "player", "graph", "types", "history", "branches", "tree", "diff":
+	case "scene", "map", "cast", "show", "panel", "player", "graph", "types", "views", "history", "branches", "tree", "diff":
 		body := map[string]any{"command": cmd, "args": args}
 		if cmd == "graph" {
 			if start := previewOptions(args); start >= 0 {
@@ -289,46 +292,9 @@ func previewFile(args []string, start int) ([]string, string, error) {
 
 type result struct {
 	Text                  *string `json:"text"`
+	Rendered              any     `json:"rendered"`
 	Version, Branch, Save string
 	Node, Step            *int64
-	Simulation            json.RawMessage
-}
-
-func (r result) render(turn json.RawMessage) string {
-	// Only remove the engine's version line, never an arbitrary first line.
-	header := fmt.Sprintf("%s %s %s #%d 步 %d\n", r.Save, r.Version, r.Branch, *r.Node, *r.Step)
-	receipt := strings.TrimPrefix(*r.Text, header)
-	var sim struct {
-		Status, Reason string
-		End            *int64 `json:"actual_end_time"`
-	}
-	if len(r.Simulation) > 0 && json.Unmarshal(r.Simulation, &sim) != nil {
-		return *r.Text
-	}
-	// An interrupted turn may have ended before the submitted narration.
-	if strings.HasPrefix(receipt, "interrupted ") {
-		return receipt
-	}
-	if sim.Status == "interrupted" {
-		warning := "interrupted"
-		if sim.End != nil {
-			warning += fmt.Sprintf(" %d", *sim.End)
-		}
-		return strings.TrimSpace(warning+" "+sim.Reason) + "\n" + receipt
-	}
-	status := receipt
-	if strings.HasPrefix(status, "【导演结算】") {
-		_, status, _ = strings.Cut(status, "\n")
-	}
-	bar, ok := strings.CutPrefix(status, "---\n")
-	if !ok || !strings.HasPrefix(strings.TrimLeft(bar, "\n"), "**当前状态**") {
-		return *r.Text
-	}
-	var draft struct{ Narration string }
-	if json.Unmarshal(turn, &draft) != nil || strings.TrimSpace(draft.Narration) == "" {
-		return *r.Text
-	}
-	return strings.TrimRight(draft.Narration, "\r\n") + "\n\n" + receipt
 }
 
 func (opt options) execute(cmd string, args []string, token string, in io.Reader, out io.Writer) error {
@@ -384,8 +350,12 @@ func (opt options) execute(cmd string, args []string, token string, in io.Reader
 		header, rest, _ := strings.Cut(text, "\n")
 		text = header + "\n【正文篇幅】" + opt.length + "，不含状态栏；只展开当前互动，不代玩家行动。\n" + rest
 	}
-	if commit, ok := body.(commitRequest); opt.render && ok {
-		text = reply.render(commit.Turn)
+	if opt.render {
+		var ok bool
+		text, ok = reply.Rendered.(string)
+		if !ok {
+			return errors.New("回合已提交，但响应缺少有效的 rendered 字符串，请核对存档，勿重试")
+		}
 	}
 	return api.output(out, opt.raw, data, text)
 }

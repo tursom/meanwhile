@@ -2,21 +2,29 @@
 
 import hashlib
 import json
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, JsonValue, RootModel,
+from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, JsonValue, MISSING, PlainSerializer, RootModel,
                       ValidationInfo, create_model, field_validator, model_validator)
 from typing_extensions import TypedDict
 
 from worldgraph import GraphData, GraphEdits, Transmission
 from lifecycle import DetailEdits, Details, EntityLife, Key, Lifecycle, Tracking
+from timers import PendingTimers, TimerEdits
+from action_contract import Actions, Generation, Outcome, Rewrites
+from narrative import Narration, RecordedNarration
 from simulation import SimulationEdits
 from rule_ir import validate_bundle
-from property_types import Audience, Importance, Label, Unit
-from type_system.native import CATALOGUE
-from type_system.registry import Qualified
+from property_types import GROUPS, Audience, Importance, Label, Unit
+import stdlib
+from stdlib.std import TYPES as STANDARD_TYPES
+from core import TYPES as CORE_TYPES
+from type_system.capabilities import fields_for
+from type_system.expressions import is_optional, parse_type, unwrap_optional
+from type_system.registry import Alias, PropertyDefinition, Qualified
+from view_ir import LocalWidget
 from type_system.values import validate_value
 
 
@@ -24,8 +32,11 @@ def source_digest():
     """Fingerprint on-disk type system sources independently of the loaded IR."""
     root = Path(__file__).resolve().parent
     files = [root / name for name in ('contracts.py', 'property_types.py', 'properties.py', 'worldgraph.py',
-                                      'type_modules.py')]
-    files.extend((root / 'type_system').rglob('*.py'))
+                                      'type_modules.py', 'observation.py', 'property_lifecycle.py', 'lifecycle.py', 'timers.py',
+                                      'action_contract.py', 'generations.py', 'relation_constraints.py', 'rewrite_index.py',
+                                      'rewriting.py', 'transforms.py', 'transform_ledger.py', 'transform_units.py')]
+    for folder in ('type_system', 'core', 'stdlib'):
+        files.extend((root / folder).rglob('*.py'))
     digest = hashlib.sha256()
     for path in sorted(files):
         digest.update(path.relative_to(root).as_posix().encode() + b'\0')
@@ -33,8 +44,27 @@ def source_digest():
     return digest.hexdigest()
 
 
+SOURCE_DIGEST = source_digest()
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(strict=True, extra='forbid', hide_input_in_errors=True)
+
+
+class Actor(Strict):
+    @model_validator(mode='after')
+    def check_components(self):
+        expected = fields_for(self.capabilities)
+        actual = self.model_fields_set - CORE_TYPES['core.Character']['fields'].keys()
+        if actual != expected:
+            raise ValueError(f'原生能力与字段不匹配：{sorted(actual ^ expected)}')
+        return self
+
+
+class TextJoin(Strict):
+    source: Alias
+    keys: list[Alias] = Field(min_length=1)
+    separator: str
 
 
 class Definition(Strict):
@@ -45,6 +75,10 @@ class Definition(Strict):
     capacity: int | None = None
     places: int = Field(default=2, ge=1, le=12)
     fields: dict[str, str] = {}
+    properties: dict[Alias, Qualified] = {}
+    joins: dict[Alias, TextJoin] = {}
+    formatter: Literal['money'] | None = None
+    labels: dict[str, Label] = {}
     readonly: list[str] = []
     values: list[str] = []
     target: str | None = None
@@ -81,14 +115,45 @@ class Definition(Strict):
             raise ValueError('引用缺少目标集合')
         if self.type == 'Struct' and (not self.fields or set(self.readonly) - self.fields.keys()):
             raise ValueError('结构体字段或只读字段无效')
-        if set(self.operations) - {'set'} and self.type not in ('Integer', 'Bounded'):
-            raise ValueError('只有整数类型可以增减')
+        if self.formatter and self.type != 'Integer':
+            raise ValueError('金额格式只适用于整数')
+        if self.labels and (self.type != 'Enum' or self.labels.keys() - set(self.values)):
+            raise ValueError('枚举标签无效')
+        if self.type != 'Struct' and (self.properties or self.joins):
+            raise ValueError('只有结构体能绑定属性')
+        for alias, join in self.joins.items():
+            if alias in self.fields or alias not in self.properties or self.fields.get(join.source) != 'Map<core.Text,core.Text>':
+                raise ValueError(f'派生文本绑定无效：{alias}')
+        if set(self.operations) - {'set'} and self.type not in ('Integer', 'Bounded', 'Resource'):
+            raise ValueError('只有整数和资源可以增减')
         return self
 
 
 class Catalogue(Strict):
-    version: Literal[7]
+    version: Literal[13]
     types: dict[Qualified, Definition]
+    properties: dict[Qualified, PropertyDefinition]
+
+    @model_validator(mode='after')
+    def check_bindings(self):
+        if self.properties.keys() & (self.types.keys() | PRIMITIVES.keys()):
+            raise ValueError('原生属性与类型重名')
+        for name, spec in self.types.items():
+            for alias, ref in spec.properties.items():
+                field = 'core.Text' if alias in spec.joins else spec.fields.get(alias)
+                nullable = field is not None and is_optional(field)
+                if nullable:
+                    field = unwrap_optional(field)
+                if ref not in self.properties or self.properties[ref].type != field:
+                    raise ValueError(f'属性绑定无效或类型不匹配：{name}.{alias} → {ref}')
+                life = self.properties[ref].lifecycle
+                if life:
+                    if alias in spec.joins or alias in spec.readonly:
+                        raise ValueError('派生或只读属性不能声明期限')
+                    from type_system.values import PRIMITIVES as values
+                    life.check_type(values.get(field) or self.types[field].model_dump(),
+                                    binding='optional' if nullable else 'required')
+        return self
 
 
 def checked(spec):
@@ -131,6 +196,9 @@ PRIMITIVES = {
     'core.Decimal': Annotated[str, checked({'type': 'Decimal'})], 'core.Enum': Nonblank,
     'std.Bounded': int, 'std.Resource': Annotated[ResourceValue, checked({'type': 'Resource'})],
     'core.Clock': Clock, 'core.JsonValue': JsonValue,
+    'core.EmptyMap': Annotated[dict, Field(max_length=0)],
+    'core.EmptyList': Annotated[list, Field(max_length=0)],
+    'core.Absent': type(None),
 }
 
 
@@ -190,7 +258,7 @@ class ValueExtension(Extension):
     @model_validator(mode='after')
     def check_value(self):
         # The discriminated union has already checked the fully qualified ID.
-        spec = {'type': self.type.split('.')[1]}
+        spec = STANDARD_TYPES.get(self.type) or {'type': self.type.split('.')[1]}
         value = self.value
         if self.type == 'std.Resource':
             spec['capacity'] = self.capacity
@@ -223,7 +291,7 @@ class IntegerState(ValueExtension):
 
 class PercentageState(IntegerState):
     type: Literal['std.Percentage']
-    value: Annotated[int, Field(ge=0, le=100)]
+    value: Annotated[int, Field(ge=STANDARD_TYPES['std.Percentage']['min'], le=STANDARD_TYPES['std.Percentage']['max'])]
 
 
 class ResourceState(IntegerState):
@@ -285,26 +353,38 @@ def partial(name, fields):
 
 
 class Contracts:
-    def __init__(self, raw: dict):
+    def __init__(self, raw: dict, *, modules=stdlib.DEFAULT):
+        self.modules = modules
+        self.capabilities = tuple(name for name, _ in stdlib.capabilities(modules))
         self.catalogue = Catalogue.model_validate(raw)
         self.version = self.catalogue.version
         self.types = self.catalogue.types
         canonical = self.catalogue.model_dump(mode='json')
         encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         self.digest = hashlib.sha256(encoded.encode()).hexdigest()
-        self.source_digest = source_digest()
-        self.reserved = {key for spec in self.types.values() for key in spec.fields} | {'payments'}
+        self.source_digest = SOURCE_DIGEST
+        # An extension is flattened only within the struct that owns it.
+        self._reserved = {kind: frozenset(spec.fields.keys() | spec.properties.keys() | {'payments'})
+                          for kind, name in {**GROUPS, 'intimacy': 'social.Intimacy'}.items()
+                          if (spec := self.types.get(name)) is not None}
         self.cache = {}
         self.building = set()
         payment = self.resolve('core.Payment')
-        operations = {'routes': (dict[Nonblank, list[Nonblank]], {}), 'schedule': (list[self.resolve('spatial.Task')], []),
+        spatial = 'spatial' in modules
+        operations = {'routes': (dict[Nonblank, list[Nonblank]] if spatial else PRIMITIVES['core.EmptyMap'], {}),
+                      'schedule': (list[self.resolve('spatial.Task')] if spatial else PRIMITIVES['core.EmptyList'], []),
+                      'timers': (TimerEdits, {}), 'actions': (Actions, []),
+                      'view_widgets': (dict[Qualified, LocalWidget], {}),
                       'definitions': (dict[str, JsonValue], {}), 'components': (dict[str, JsonValue], {}),
                       'graph': (GraphEdits, Field(default_factory=GraphEdits)),
                       'touch': (list[Nonblank], []), 'end_scopes': (list[Key], [])}
-        self.record = create_model('RecordedTurn', __base__=Strict, input=str, narration=str,
+        self.record = create_model('RecordedTurn', __base__=Strict, input=str, narration=RecordedNarration,
                                    minutes=self.resolve('std.Count'), start_clock=(Clock | None, None),
+                                   narrative_blocks=(dict[str, str], {}),
+                                   outcomes=(list[Outcome], []),
+                                   payment_balances=(list[self.resolve('std.Money') | None], []),
                                    payments=list[payment], changes=dict[str, JsonValue], **operations)
-        self.turn = create_model('Turn', __base__=Strict, input=Nonblank, narration=Nonblank,
+        self.turn = create_model('Turn', __base__=Strict, input=Nonblank, narration=Narration,
                                  minutes=self.resolve('std.Count'), start_clock=(Clock | None, None),
                                  simulation=(SimulationEdits | None, None),
                                  payments=(list[payment], []), changes=(self.resolve('core.Snapshot', True), {}), **operations)
@@ -312,9 +392,14 @@ class Contracts:
             if name not in ('core.Snapshot', 'core.Character'):
                 self.resolve(name)
 
+    def reserved_for(self, owner: str) -> frozenset[str]:
+        kind = owner.partition(':')[0]
+        if kind not in self._reserved:
+            raise ValueError(f'未知扩展主体：{owner}')
+        return self._reserved[kind]
+
     @cached_property
     def snapshot(self):
-        # Card itself uses Height and Weight from the initialized catalogue.
         return self.resolve('core.Snapshot')
 
     def resolve(self, name, patch=False):
@@ -330,6 +415,10 @@ class Contracts:
         return self.cache[key]
 
     def compile(self, name, patch):
+        if name == 'core.Rewrites':
+            return Rewrites
+        if name == 'core.Generations':
+            return dict[Nonblank, Generation]
         if name == 'core.Transmission':
             return Transmission
         if name == 'core.GraphData':
@@ -338,22 +427,25 @@ class Contracts:
             return Annotated[list[dict[str, JsonValue]], AfterValidator(validate_bundle)]
         if name == 'core.Tracking':
             return Tracking
+        if name == 'core.Timers':
+            return PendingTimers
         if name == 'core.Details':
             return DetailEdits if patch else Details
         if name == 'core.EntityLife':
             return EntityLife
         if name == 'core.CharacterProfile':
             from profiles import Card
-            return Card
+            return Annotated[Card, PlainSerializer(lambda card: card.model_dump(exclude_unset=True))]
         if name == 'core.Extensions':
             return ExtensionEdits if patch else Extensions
-        if name.startswith('Optional<') and name.endswith('>'):
-            return self.resolve(name[9:-1], patch) | None
-        if name.startswith('List<') and name.endswith('>'):
-            return list[self.resolve(name[5:-1])]
-        if name.startswith('Map<') and name.endswith('>'):
-            key, value = name[4:-1].split(',', 1)
-            return dict[self.resolve(key.strip()), self.resolve(value.strip(), patch)]
+        expr = parse_type(name)
+        if expr.name == 'Optional':
+            return self.resolve(expr.args[0], patch) | None
+        if expr.name == 'List':
+            return list[self.resolve(expr.args[0])]
+        if expr.name == 'Map':
+            key, value = expr.args
+            return dict[self.resolve(key), self.resolve(value, patch)]
         if name == 'core.RecordedTurn':
             return self.record
         if name == 'core.Version':
@@ -365,27 +457,41 @@ class Contracts:
         spec = self.types[name]
         if spec.type == 'Struct':
             fields = {}
+            actor = name == 'core.Character'
             for key, kind in spec.fields.items():
-                base = kind[9:-1] if kind.startswith('Optional<') else kind
-                if patch and (key in spec.readonly or (base in self.types and not self.types[base].operations)):
+                base = unwrap_optional(kind)
+                if patch and (key in spec.readonly or base in ('core.EmptyMap', 'core.EmptyList', 'core.Absent')
+                              or (base in self.types and not self.types[base].operations)):
                     continue
                 annotation = self.resolve(kind, patch)
-                default = None if kind.startswith('Optional<') else ...
+                default = None if is_optional(kind) else ...
                 if kind in ('core.Extensions', 'core.Details'):
                     default = Field(default_factory=dict)
+                if actor and not patch:
+                    if key not in CORE_TYPES['core.Character']['fields']:
+                        annotation, default = annotation | MISSING, MISSING
+                    elif key == 'capabilities':
+                        annotation = (Annotated[list[Literal[self.capabilities]], Field(json_schema_extra={'uniqueItems': True})]
+                                      if self.capabilities else PRIMITIVES['core.EmptyList'])
+                    elif key == 'archetype':
+                        annotation = Qualified
                 fields[key] = annotation if patch else (annotation, default)
             if patch:
                 return partial(name, fields)
-            return create_model(name, __base__=Strict, **fields)
+            return create_model(name, __base__=Actor if actor else Strict, **fields)
         if patch:
-            if spec.type == 'Resource':
-                return partial(name, {'current': int | Increase | Decrease, 'capacity': Delta})
-            options = {'set': self.resolve(name), 'increase': Increase, 'decrease': Decrease}
+            options = {'set': int if spec.type == 'Resource' else self.resolve(name),
+                       'increase': Increase, 'decrease': Decrease}
             result = None
             for op in spec.operations:
                 result = options[op] if result is None else result | options[op]
             if result is None:
                 raise ValueError(f'不能直接修改 {name}')
+            if spec.type == 'Resource':
+                fields = {'current': result}
+                if 'set' in spec.operations:
+                    fields['capacity'] = Delta
+                return partial(name, fields)
             return result
         if spec.type == 'Resource':
             return resource_model(name, spec)
@@ -415,4 +521,15 @@ class Contracts:
                 'x-version': self.version, **model.model_json_schema()}
 
 
-RULES = Contracts(CATALOGUE)
+@lru_cache(maxsize=16)
+def for_modules(modules=stdlib.DEFAULT):
+    return Contracts(stdlib.catalogue(modules), modules=modules)
+
+
+def for_registry(definitions):
+    return for_modules(stdlib.pinned(definitions))
+
+
+def default_rules():
+    """Authoring schema only. Runtime callers use for_registry on the selected node."""
+    return for_modules(stdlib.DEFAULT)

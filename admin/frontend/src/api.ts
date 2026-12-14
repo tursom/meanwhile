@@ -1,6 +1,7 @@
 import type {
   CardItem,
   CardKind,
+  CreationForm,
   OverviewData,
   SaveDetail,
   SaveNodeDetail,
@@ -140,7 +141,7 @@ export const api = {
 
   // Worlds
   listWorlds: () => request<{ items: WorldItem[] }>('/worlds'),
-  createWorld: (id: string, name: string, currency: string) =>
+  createWorld: (id: string, name: string, currency: string | null) =>
     request<WorldItem>('/worlds', { method: 'POST', body: JSON.stringify({ id, name, currency }) }),
   saveWorldFile: (worldId: string, fileKind: 'world' | 'lorebook' | 'scenes', payload: { raw?: string; data?: Record<string, any> }) =>
     request(`/worlds/${encodeURIComponent(worldId)}/${fileKind}`, { method: 'PUT', body: JSON.stringify(payload) }),
@@ -164,7 +165,7 @@ export const api = {
   saveStory: (id: string, payload: { raw?: string; data?: Record<string, any> }) =>
     request<StoryItem>(`/stories/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   validateStory: (id: string, payload: { raw?: string; data?: Record<string, any> }) =>
-    request<{ valid: boolean; errors: string[]; data: any; raw: string }>(
+    request<{ valid: boolean; errors: string[]; data: any; raw: string; component_fields: StoryItem['component_fields'] }>(
       `/stories/${encodeURIComponent(id)}/validate`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
@@ -175,7 +176,7 @@ export const api = {
     if (start) qs.set('start', start);
     if (player) qs.set('player', player);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<Record<string, any>>(`/stories/${encodeURIComponent(id)}/form${suffix}`);
+    return request<CreationForm>(`/stories/${encodeURIComponent(id)}/form${suffix}`);
   },
 
   // Saves & Storylines
@@ -192,6 +193,7 @@ export const api = {
     story_id: string;
     start?: string;
     player?: string;
+    control?: string;
     answers?: Record<string, any>;
     seed?: number | null;
     switch_to?: boolean;

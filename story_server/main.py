@@ -36,9 +36,14 @@ class Result(BaseModel):
     step: int
     version: str
     text: str
+    rendered: str | None = None
     mode: Literal['full', 'turn', 'delta'] | None = None
     cursor: str | None = None
     simulation: dict[str, Any] | None = None
+
+
+class TurnResult(Result):
+    outcomes: list[dict[str, Any]]
 
 
 class Inspection(BaseModel):
@@ -131,7 +136,7 @@ def create_app(repository=None):
                 mode: Literal['full', 'turn', 'delta'] | None = None, since: str | None = Query(None, max_length=128)):
         return game.context(name, branch, keywords, regenerate, mode, since)
 
-    @api.post(BRANCH + '/turns', response_model=Result, response_model_exclude_none=True,
+    @api.post(BRANCH + '/turns', response_model=TurnResult, response_model_exclude_none=True,
               tags=['game'], responses={409: {'description': 'Conflict'}})
     def commit(name: str, branch: str, body: Turn, response: Response):
         result, replay = game.commit(name, branch, **body.model_dump())

@@ -9,8 +9,11 @@ from pydantic import TypeAdapter
 
 import creation
 import setting
-from contracts import Contracts, Extensions, RegisteredExtension, RULES, source_digest
+from contracts import Contracts, Extensions, RegisteredExtension, default_rules, source_digest
 from state import advance, initial, normalize
+
+
+RULES = default_rules()
 
 
 def turn(anna, **extra):
@@ -21,13 +24,13 @@ def turn(anna, **extra):
 class NativeContractTest(unittest.TestCase):
     def test_canonical_catalogue(self):
         raw = RULES.catalogue.model_dump(mode='json')
-        self.assertEqual(set(raw), {'version', 'types'})
-        self.assertEqual(raw['version'], 7)
+        self.assertEqual(set(raw), {'version', 'types', 'properties'})
+        self.assertEqual(raw['version'], 13)
         self.assertIs(RULES.types, RULES.catalogue.types)
         self.assertFalse(hasattr(RULES, 'namespaces'))
         self.assertEqual({key.split('.')[0] for key in raw['types']},
                          {'core', 'std', 'biology', 'psychology', 'social', 'spatial'})
-        self.assertEqual(RULES.types['core.Character'].fields['body'], 'Optional<biology.Body>')
+        self.assertEqual(RULES.types['core.Character'].fields['body'], 'biology.Body')
         self.assertEqual(RULES.types['core.Snapshot'].fields['scenes'], 'Map<core.Text,spatial.Scene>')
         self.assertIs(RULES.resolve('core.Snapshot'), RULES.snapshot)
         self.assertIn('profile', RULES.resolve('core.Character').model_fields)
@@ -38,11 +41,19 @@ class NativeContractTest(unittest.TestCase):
         self.assertNotEqual(Contracts(raw).digest, RULES.digest)
         with self.assertRaises(ValueError):
             Contracts(json.dumps(raw).encode())
-        with self.assertRaises(ValueError):
-            Contracts({**raw, 'version': 6})
+        for version in (6, 7, 8, 9, 10, 11, 12):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                Contracts({**raw, 'version': version})
         raw['types']['Count'] = raw['types']['std.Count']
         with self.assertRaises(ValueError):
             Contracts(raw)
+
+    def test_native_bindings_checked_at_compile_time(self):
+        for alias, ref in [('cash', 'core.pose'), ('pose', 'core.missing'), ('missing', 'core.cash')]:
+            raw = RULES.catalogue.model_dump(mode='json')
+            raw['types']['core.Character']['properties'][alias] = ref
+            with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, '属性绑定'):
+                Contracts(raw)
 
     def test_qualified_references_only(self):
         for name in ('core.Integer', 'core.Text', 'core.Boolean', 'core.Decimal', 'core.Enum', 'std.Percentage',
@@ -155,7 +166,7 @@ class ContractTest(unittest.TestCase):
         self.assertNotIn('player_card', self.start)
         for person in self.start['characters'].values():
             self.assertNotIn('controller', person['profile'])
-        for key, value in [('controlled_id', 'missing'), ('schema_version', 3)]:
+        for key, value in [('controlled_id', 'missing'), ('schema_version', 8), ('schema_version', 10)]:
             with self.assertRaises(ValueError):
                 normalize({**self.start, key: value})
         broken = deepcopy(self.start)
@@ -175,9 +186,13 @@ class ContractTest(unittest.TestCase):
         data = deepcopy(self.start)
         person = data['characters']['anna']
         del person['body'], person['mind'], data['relationships']['anna->tursom']['affection']
+        with self.assertRaises(ValueError):
+            RULES.snapshot.model_validate(data)
+        person['capabilities'].remove('biology.Body')
+        person['capabilities'].remove('psychology.Mind')
         result = RULES.snapshot.model_validate(data)
-        self.assertIsNone(result.characters['anna'].body)
-        self.assertIsNone(result.characters['anna'].mind)
+        self.assertNotIn('body', result.characters['anna'].model_dump())
+        self.assertNotIn('mind', result.characters['anna'].model_dump())
         self.assertIsNone(result.relationships['anna->tursom'].affection)
         for field in ('definitions', 'components', 'graph', 'rulesets', 'tracking'):
             missing = {k: v for k, v in data.items() if k != field}
@@ -221,12 +236,17 @@ class ContractTest(unittest.TestCase):
         config['types']['test.Focus'] = {'type': 'Bounded', 'min': 0, 'max': 10, 'operations': ['set', 'decrease']}
         config['types']['test.Effects'] = {'type': 'Flags', 'values': ['cold', 'sleepy']}
         config['types']['psychology.Mind']['fields'].update(focus='Optional<test.Focus>', effects='Optional<test.Effects>')
+        config['properties']['test.focus'] = {'type': 'test.Focus', 'label': '专注度', 'audience': 'self'}
+        config['types']['psychology.Mind']['properties']['focus'] = 'test.focus'
         contract = Contracts(config)
         from projection import panel
-        with patch('state.RULES', contract), patch('properties.RULES', contract):
-            state = advance(normalize(self.start), turn({'mind': {'focus': 8, 'effects': ['cold']}}))
+        from type_modules import builtin_definitions
+        with patch('contracts.for_modules', return_value=contract):
+            start = {**self.start, 'definitions': builtin_definitions()}
+            state = advance(normalize(start), turn({'mind': {'focus': 8, 'effects': ['cold']}}))
             rows = {r['key']: r['value'] for r in panel(state, observer='anna', brief=True)}
             self.assertEqual(rows['mind.focus'], '8/10')
+            self.assertNotIn('mind.effects', rows)
             for bad in [{'focus': 11}, {'focus': {'increase': 1}}, {'effects': ['cold', 'cold']}]:
                 with self.assertRaises(ValueError):
                     advance(state, turn({'mind': bad}))

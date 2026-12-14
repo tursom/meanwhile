@@ -1,20 +1,18 @@
 {
   "ir": "story.rules/2",
   "packages": ["demo.rest"],
-  "manifest": [{"id":"demo.rest","version":"1.0.0","sha256":"4387b6fcdc0c0b9e376cb5ca96fbdfb4f590ce899dcb023a534d5a1759ddb379"}],
-  "bindings": {
-    "person.body.stamina.capacity": 100,
-    "person.body.stamina.current": 60,
-    "person.posture": "lying",
-    "event.minutes": 5
-  },
+  "manifest": [{"id":"demo.rest","version":"1.0.0","sha256":"aa187fc2e8938060bd8fd298b26142ac422c55dab72dc21d56380792ba03ac0d"}],
+  "stdlib": ["anatomy", "biology", "inventory"],
+  "person": {"posture": "lying", "body": {"stamina": {"current": 60, "capacity": 100}}},
+  "minutes": 5,
   "cases": [
-    {"override": {}, "changes": {"body.stamina.current": 70}},
-    {"override": {"event.minutes": 0}, "changes": {}},
-    {"override": {"person.posture": null}, "changes": {}},
-    {"override": {"person.posture": "sitting"}, "changes": {}},
-    {"override": {"person.body.stamina.current": null}, "changes": {}},
-    {"override": {"person.body.stamina.capacity": 62}, "changes": {"body.stamina.current": 62}},
-    {"override": {"event.minutes": 9007199254740991}, "error": "overflow"}
+    {"changes": {"body.stamina": 70}},
+    {"minutes": 0, "changes": {}},
+    {"person": {"posture": "lying"}, "changes": {}},
+    {"person": {"posture": null, "body": {"stamina": {"current": 60, "capacity": 100}}}, "changes": {}},
+    {"person": {"posture": "sitting", "body": {"stamina": {"current": 60, "capacity": 100}}}, "changes": {}},
+    {"person": {"posture": "lying", "body": {"stamina": {"current": null, "capacity": 100}}}, "changes": {}},
+    {"person": {"posture": "lying", "body": {"stamina": {"current": 60, "capacity": 62}}}, "changes": {"body.stamina": 62}},
+    {"minutes": 9007199254740991, "error": "overflow"}
   ]
 }

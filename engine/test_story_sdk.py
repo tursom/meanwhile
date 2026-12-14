@@ -20,16 +20,15 @@ class StorySDKTest(unittest.TestCase):
         @self.rules.on(Event.TimeElapsed)
         def recover(ctx):
             p = ctx.select(Character)
-            room = p.follow('core.LocatedIn', Scene)
             with ctx.when(p.posture == 'lying'):
-                p.body.stamina.current.increase(ctx.minutes * 2)
+                p.prop('body.stamina').increase(ctx.minutes * 2)
 
         self.assertEqual(self.rules.compile(), {
             'ir': 'story.rules/2', 'id': 'demo.rest', 'version': '1.0.0', 'requires': {},
             'rules': [{
                 'id': 'recover', 'on': 'time_elapsed', 'select': 'core.Character',
                 'effects': [{
-                    'op': 'adjust', 'field': 'body.stamina.current',
+                    'op': 'adjust', 'field': 'body.stamina',
                     'when': {'op': 'eq', 'args': [{'get': 'person.posture'}, 'lying']},
                     'value': {'op': 'mul', 'args': [{'get': 'event.minutes'}, 2]},
                 }],
@@ -120,9 +119,9 @@ class StorySDKTest(unittest.TestCase):
             awake = ~(p.posture != 'standing') & (ctx.minutes > 0)
             with ctx.when(cold):
                 with ctx.when(awake):
-                    p.body.thermal_comfort.decrease(ctx.minutes)
-                p.body.hydration.decrease(1)
-            p.body.satiety.adjust(-2)
+                    p.prop('body.thermal_comfort').decrease(ctx.minutes)
+                p.prop('body.hydration').decrease(1)
+            p.prop('body.satiety').adjust(-2)
 
         rule, = self.rules.compile()['rules']
         self.assertEqual(rule['id'], 'weather.cold')
@@ -141,23 +140,24 @@ class StorySDKTest(unittest.TestCase):
     def test_arithmetic_and_loop_unrolling(self):
         @self.rules.on(Event.TimeElapsed)
         def change(ctx):
-            body = ctx.select(Character).body
-            s = body.stamina
-            with ctx.when(s.current <= s.capacity):
-                s.current.increase(ctx.min(s.capacity - s.current, ctx.max(0, 2 * ctx.minutes)))
-            for i, field in enumerate((body.sleepiness, body.hydration, body.satiety)):
+            p = ctx.select(Character)
+            s = p.prop('body.stamina')
+            with ctx.when(s <= s.capacity):
+                s.increase(ctx.min(s.capacity - s, ctx.max(0, 2 * ctx.minutes)))
+            for i, name in enumerate(('body.health', 'mind.stress', 'intimacy.tension')):
+                field = p.prop(name)
                 field.adjust(i + (10 - field))
-            body.thermal_comfort.adjust(-ctx.minutes.min(5).max(1))
+            p.prop('mind.mood').adjust(-ctx.minutes.min(5).max(1))
 
         first, *loop, last = self.rules.compile()['rules'][0]['effects']
         cap = {'get': 'person.body.stamina.capacity'}
-        cur = {'get': 'person.body.stamina.current'}
+        cur = {'get': 'person.body.stamina'}
         minutes = {'get': 'event.minutes'}
         self.assertEqual(first['when'], op('le', cur, cap))
         self.assertEqual(first['value'], op('min', op('sub', cap, cur),
                                             op('max', 0, op('mul', 2, minutes))))
         self.assertEqual([e['field'] for e in loop],
-                         ['body.sleepiness', 'body.hydration', 'body.satiety'])
+                         ['body.health', 'mind.stress', 'intimacy.tension'])
         for i, effect in enumerate(loop):
             read = {'get': 'person.' + effect['field']}
             self.assertEqual(effect['value'], op('add', i, op('sub', 10, read)))
@@ -170,7 +170,7 @@ class StorySDKTest(unittest.TestCase):
         for key, amount in [('z', 2), ('a', 1)]:
             @rules.on(Event.TimeElapsed, id=key)
             def change(ctx, delta=amount):
-                ctx.select(Character).body.sleepiness.increase(delta)
+                ctx.select(Character).prop('body.sleepiness').increase(delta)
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'nested' / 'pack.json'
@@ -188,7 +188,7 @@ class StorySDKTest(unittest.TestCase):
     def test_writes_and_returns_validator_result(self):
         @self.rules.on(Event.TimeElapsed)
         def rest(ctx):
-            ctx.select(Character).body.sleepiness.decrease(1)
+            ctx.select(Character).prop('body.sleepiness').decrease(1)
 
         validated = self.rules.compile()
         validated['version'] = '1.0.1'
@@ -203,7 +203,7 @@ class StorySDKTest(unittest.TestCase):
     def test_validation_failure_does_not_write(self):
         @self.rules.on(Event.TimeElapsed)
         def invalid(ctx):
-            ctx.select(Character).body.satiety.increase(True)
+            ctx.select(Character).prop('body.satiety').increase(True)
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'out' / 'pack.json'
@@ -215,13 +215,13 @@ class StorySDKTest(unittest.TestCase):
         @self.rules.on(Event.TimeElapsed)
         def check(ctx):
             p = ctx.select(Character)
-            for value in (p, p.body, ctx.minutes, p.posture == 'lying'):
+            for value in (p, p.prop('body.health'), ctx.minutes, p.posture == 'lying'):
                 with self.assertRaises(TypeError):
                     bool(value)
             with self.assertRaises(TypeError):
                 0 < ctx.minutes < 10
             with ctx.when(False):
-                p.body.sleepiness.increase(1)
+                p.prop('body.sleepiness').increase(1)
 
         self.assertIs(self.rules.compile()['rules'][0]['effects'][0]['when'], False)
 
@@ -238,15 +238,21 @@ class StorySDKTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.follow('core.LocatedIn', Character)
             with self.assertRaises(AttributeError):
-                p.body.stamina.capacity.increase(1)
+                p.prop('body.stamina').capacity.increase(1)
             with self.assertRaises(AttributeError):
                 p.follow('core.LocatedIn', Scene).temperature.adjust(1)
             with self.assertRaises(AttributeError):
-                p.body.unknown.increase(1)
+                p.body.stamina.current.increase(1)
+            with self.assertRaises(ValueError):
+                p.follow('core.LocatedIn', Scene).prop('body.health')
+            for bad in (None, '', 'a..b', 'a.b.', 'a-b', 'a' * 49, 'a.' * 8 + 'z', 'a\n', '__dict__',
+                        'posture', 'body.stamina.current', 'body.stamina.capacity'):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    p.prop(bad)
             for raw in (None, 1.5, {'get': 'event.minutes'}, p):
                 with self.assertRaises(TypeError):
-                    p.body.hydration.adjust(raw)
-            p.body.hydration.increase(1)
+                    p.prop('body.hydration').adjust(raw)
+            p.prop('body.hydration').increase(1)
 
         self.assertEqual(len(self.rules.compile()['rules'][0]['effects']), 1)
 
@@ -256,12 +262,14 @@ class StorySDKTest(unittest.TestCase):
         @self.rules.on(Event.TimeElapsed)
         def first(ctx):
             p = ctx.select(Character)
-            saved.update(p=p, field=p.body.sleepiness, condition=ctx.minutes > 0, value=ctx.minutes * 2)
-            p.body.sleepiness.decrease(1)
+            saved.update(p=p, field=p.prop('body.sleepiness'), condition=ctx.minutes > 0, value=ctx.minutes * 2)
+            p.prop('body.sleepiness').decrease(1)
 
         @self.rules.on(Event.TimeElapsed)
         def second(ctx):
-            field = ctx.select(Character).body.sleepiness
+            field = ctx.select(Character).prop('body.sleepiness')
+            with self.assertRaises(ValueError):
+                saved['p'].prop('body.health')
             with self.assertRaises(ValueError):
                 field.adjust(saved['value'])
             with self.assertRaises(ValueError):
@@ -290,7 +298,7 @@ class StorySDKTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.rules.on(Event.TimeElapsed, id=bad)(lambda ctx: None)
         register = self.rules.on(Event.TimeElapsed, id='a' * 64)
-        register(lambda ctx: ctx.select(Character).body.satiety.increase(1))
+        register(lambda ctx: ctx.select(Character).prop('body.satiety').increase(1))
         with self.assertRaises(ValueError):
             register(lambda ctx: None)
         self.assertEqual(self.rules.compile()['rules'][0]['id'], 'a' * 64)

@@ -5,11 +5,14 @@ from copy import deepcopy
 from jsonschema import Draft202012Validator
 
 import timeline
-from contracts import RULES
+from contracts import default_rules
 from scenes import view
 from state import advance, initial, normalize
 from type_system.values import PRIMITIVES, resolve_value
 from worldgraph import WorldGraph
+
+
+RULES = default_rules()
 
 
 def hidden(kind):

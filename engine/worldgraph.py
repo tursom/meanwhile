@@ -9,10 +9,12 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+import composition
 import lifecycle
 from lifecycle import EdgeLife, EntityLife, Key
 from property_types import Importance, Audience, Label, Unit
-from type_system.registry import Qualified
+from type_system.graph import EDGES, NODES, edge_types, node_types
+from type_system.registry import PropertyLife, Qualified
 from type_system.values import resolve_value, validate_value, capabilities, adjust_value
 
 
@@ -32,12 +34,16 @@ PropertyEdits = Annotated[dict[Key, Value | Delta], Field(
     min_length=1, max_length=24, json_schema_extra={'additionalProperties': False})]
 
 
-class EdgeField(Strict):
+class GraphField(Strict):
     type: Qualified
+    lifecycle: PropertyLife | None = Field(default=None, exclude_if=lambda value: value is None)
     label: Label
-    audience: Audience = Field(json_schema_extra={'not': {'const': 'self'}})
     importance: Importance
     unit: Unit | None = None
+
+
+class EdgeField(GraphField):
+    audience: Audience = Field(json_schema_extra={'not': {'const': 'self'}})
 
     @model_validator(mode='after')
     def check_audience(self):
@@ -46,12 +52,20 @@ class EdgeField(Strict):
         return self
 
 
-class NodeField(EdgeField):
+class NodeField(GraphField):
+    audience: Literal['hidden', 'public', 'observable', 'self']
+
+
+class LocalNodeField(GraphField):
     audience: Literal['hidden', 'public', 'observable']
 
 
 class NodeType(Strict):
     fields: dict[Key, NodeField] = Field(default_factory=dict, max_length=24)
+
+
+class LocalNodeType(Strict):
+    fields: dict[Key, LocalNodeField] = Field(default_factory=dict, max_length=24)
 
 
 class EdgeType(Strict):
@@ -144,7 +158,7 @@ class GraphEdits(Strict):
     # Replace one declaration at a time. The merged graph must be valid as a whole.
     events: dict[Key, Event | None] = {}
     # Only graph.* is editable here; the registry owns all other namespaces.
-    node_types: dict[LocalKind, NodeType | None] = Field(
+    node_types: dict[LocalKind, LocalNodeType | None] = Field(
         default_factory=dict, json_schema_extra={'additionalProperties': False})
     edge_types: dict[LocalKind, EdgeType | None] = Field(
         default_factory=dict, json_schema_extra={'additionalProperties': False})
@@ -163,6 +177,7 @@ class GraphEdits(Strict):
         return self
 
     def _apply(self, data, definitions):
+        composition.check_edits(data, definitions, self)
         # Resolve against existing facts after settlement, before replacing any declarations.
         for ref, edits in self.property_edits.items():
             obj, types = _fact(data, ref)
@@ -198,9 +213,6 @@ class GraphEdits(Strict):
                     entries[key] = value.model_dump()
 
 
-NODES = {'core.Character', 'core.Item', 'core.Scene', 'core.Facility', 'core.Event'}
-EDGES = {'core.LocatedIn', 'core.PartOf', 'core.Passage', 'core.Carries', 'core.Placed', 'core.Feelings',
-         'core.Gaze', 'core.Participated', 'core.Witnessed'}
 SPATIAL = {'movement', 'sound', 'smell'}
 
 
@@ -222,21 +234,23 @@ def _field_specs(definitions, types):
         fields = resolved[kind] = {}
         for field, meta in declaration['fields'].items():
             spec = resolve_value(definitions, meta['type'])
-            check(spec['type'] in ('Integer', 'Bounded', 'Boolean', 'Text', 'Decimal', 'Enum'),
+            if meta.get('lifecycle'):
+                PropertyLife.model_validate(meta['lifecycle']).check_type(spec, binding='required')
+            check(spec['type'] in ('Integer', 'Bounded', 'Boolean', 'Text', 'Decimal', 'Enum', 'Reference'),
                   f'{kind}.{field} 图属性只支持标量类型')
             check(spec['type'] != 'Enum' or spec.get('values'), f'{kind}.{field} 枚举必须声明选项')
             fields[field] = spec
     return resolved
 
 
-def validate_fields(key, obj, types):
+def validate_fields(key, obj, types, state):
     kind, props = obj['type'], obj['properties']
     check(kind in types, f'{key} 未声明类型 {kind}')
     fields = types[kind]
     check(fields.keys() == props.keys(), f'{key} 的属性与 {kind} 定义不符')
     for field, spec in fields.items():
         try:
-            validate_value(spec, props[field])
+            validate_value(spec, props[field], state=state)
         except ValueError as exc:
             raise ValueError(f'{key}.{field}: {exc}') from exc
 
@@ -255,6 +269,10 @@ def _changed(before, after):
     for name in ('world', 'pending', 'memory', 'controlled_id'):
         if before[name] != after[name]:
             yield (name,)
+    left, right = before['tracking']['expiry'], after['tracking']['expiry']
+    for path in left.keys() | right.keys():
+        if left.get(path) != right.get(path):
+            yield tuple(path.split('/', 2 if path.startswith('graph/') else 1))
     if before['tracking']['stamps'] != after['tracking']['stamps']:
         yield ('tracking',)
 
@@ -301,17 +319,21 @@ class WorldGraph:
         return nx.freeze(index)
 
     def _native(self, g, state):
+        from observation import position
         for group, prefix, kind in [('characters', 'character', 'core.Character'), ('scenes', 'scene', 'core.Scene'),
                                     ('items', 'item', 'core.Item')]:
             for key in state[group]:
                 g.add_node(f'{prefix}:{key}', type=kind)
         for key, person in state['characters'].items():
             who = f'character:{key}'
-            g.add_edge(who, 'scene:' + person['spatial']['scene'], type='core.LocatedIn')
-            for item in person['inventory']:
+            room = position(person)
+            if room is not None:
+                g.add_edge(who, 'scene:' + room, type='core.LocatedIn')
+            for item in person.get('inventory', ()):
                 g.add_edge(who, 'item:' + item, type='core.Carries')
-            if person['gaze']:
-                g.add_edge(who, 'character:' + person['gaze'], type='core.Gaze')
+            gaze = person.get('gaze')
+            if gaze and room is not None and position(state['characters'][gaze]) == room:
+                g.add_edge(who, 'character:' + gaze, type='core.Gaze')
         for key, obj in state['items'].items():
             loc = obj['location']
             if loc:
@@ -344,19 +366,25 @@ class WorldGraph:
         nodes, edges = data['node_types'], data['edge_types']
         check(not ((nodes.keys() | edges.keys()) & (NODES | EDGES) or nodes.keys() & edges.keys()),
               '节点和关系类型不得重名或占用内置名称')
-        kinds = NODES | nodes.keys()
+        definitions = self._facts['definitions']
+        kinds = node_types(definitions['stdlib']) | nodes.keys()
+        relations = edge_types(definitions['stdlib']) | edges.keys() | {composition.HAS_PART}
         for key, spec in edges.items():
             check({spec['source'], spec['target']} <= kinds, f'{key} 的端点类型未声明')
-        definitions = self._facts['definitions']
         node_fields = _field_specs(definitions, nodes)
         edge_fields = _field_specs(definitions, edges)
         for key, node in data['nodes'].items():
-            validate_fields(key, node, node_fields)
+            validate_fields(key, node, node_fields, self._facts)
             g.add_node('node:' + key, type=node['type'])
         seen = set()
         for key, edge in data['edges'].items():
-            validate_fields(key, edge, edge_fields)
             a, b, kind = edge['source'], edge['target'], edge['type']
+            if kind == composition.HAS_PART:
+                # The registry cannot encode a polymorphic parent as an exact edge signature.
+                check(a in g and b in g, f'{key} 有悬空端点')
+                g.add_edge(a, b, id=key, type=kind, cost=1, transmittance=1.0)
+                continue
+            validate_fields(key, edge, edge_fields, self._facts)
             spec = edges[kind]
             check(a in g and b in g, f'{key} 有悬空端点')
             check(g.nodes[a]['type'] == spec['source'] and g.nodes[b]['type'] == spec['target'],
@@ -367,7 +395,7 @@ class WorldGraph:
             g.add_edge(a, b, id=key, type=kind, cost=edge['cost'], transmittance=edge['transmittance'])
         for key, spec in data['projections'].items():
             selected = set(spec['edges'])
-            check(key not in SPATIAL | {'all'} and selected <= EDGES | edges.keys()
+            check(key not in SPATIAL | {'all'} and selected <= relations
                   and len(selected) == len(spec['edges']), f'投影 {key} 名称保留或关系无效')
         for key, rule in data['rules'].items():
             target = rule['target']
@@ -417,10 +445,12 @@ class WorldGraph:
                     continue
                 yield dest, edge
 
-    def _search(self, name, source, reach, paths=False, target_type=None):
+    def _search(self, name, source, reach, paths=False, target_type=None, excluded=()):
         """Cost-ordered labels: keep a longer route only if it improves intensity."""
         spec = self._projection(name)
         check(source in self._index, f'未知实体：{source}')
+        if source in excluded:
+            return
         serial = count()
         queue = [(0, -1.0, next(serial), source, None)]
         best = {}
@@ -436,6 +466,8 @@ class WorldGraph:
             if cost >= reach:
                 continue
             for dest, edge in self._links(node, spec):
+                if dest in excluded:
+                    continue
                 distance = cost + edge.get('cost', 1)
                 power = intensity * edge.get('transmittance', 1.0)
                 if distance > reach or power < spec['min_intensity']:
@@ -520,15 +552,31 @@ class WorldGraph:
         return result
 
     def perceive(self, who, here):
-        return deepcopy(self._signals.get('character:' + who, []) + self._signals.get('scene:' + here, []))
+        from observation import ObserverContext, local_scene, observation_sources
+        people = self._facts['characters']
+        check(who in people, f'未知人物：{who}')
+        signals = self._signals
+        if signals and any(composition.mounts(self._data)):
+            hidden = ObserverContext(self._facts, who).hidden_parts
+            if hidden:
+                # A hidden shortcut must not alter even the cost or intensity of a visible route.
+                signals = defaultdict(list)
+                for effect in self.effects('signal', excluded=hidden):
+                    signals[effect['target']].append(effect)
+        result = signals.get('character:' + who, [])
+        # A sensor grants access to its room, not signals addressed to the sensor.
+        if here is not None and (here == local_scene(people[who]) or
+                                 here in observation_sources(self._facts, who).values()):
+            result = result + signals.get('scene:' + here, [])
+        return deepcopy(result)
 
-    def effects(self, kind=None):
+    def effects(self, kind=None, *, excluded=()):
         for key, rule in sorted(self._data['rules'].items()):
             if kind and rule['kind'] != kind:
                 continue
             details = {k: v for k, v in rule.items() if k in ('kind', 'message', 'field', 'per_minute')}
             for target, cost, power, _ in self._search(rule['projection'], rule['source'], rule['reach'],
-                                                       target_type=rule['target']):
+                                                       target_type=rule['target'], excluded=excluded):
                 yield {'rule': key, 'target': target, 'cost': cost,
                        'strength': rule['reach'] - cost + 1, 'intensity': power, **details}
 

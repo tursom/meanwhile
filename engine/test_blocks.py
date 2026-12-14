@@ -70,6 +70,31 @@ class BlocksTest(unittest.TestCase):
         self.assertLess(db.execute('SELECT count(*) FROM cas_objects').fetchone()[0] - before, 80)
         self.assertEqual(tree.load(db, 22)['characters']['anna']['pose'], '坐下')
 
+    def test_same_value_renews_without_other_edits(self):
+        self.start(state.initial())
+        draft = turn(0, changes={'characters': {'anna': {'intimacy': {'willingness': 'willing'}}}})
+        first = self.play(draft)
+        renewed = self.play(draft)
+        self.assertNotEqual(tree.reader(self.db, first).root, tree.reader(self.db, renewed).root)
+        self.play(turn(0))
+        self.assertIsNone(self.expected['characters']['anna']['intimacy']['willingness'])
+        self.assertEqual(tree.load(self.db, renewed)['characters']['anna']['intimacy']['willingness'], 'willing')
+
+    def test_social_stance_expires_independently_of_relationship(self):
+        self.start(state.initial())
+        pair = 'anna->tursom'
+        draft = turn(0, changes={'relationships': {pair: {'interaction_stance': 'cooperative',
+                                                          'address_form': 'nickname', 'closeness': 25}}})
+        self.play(draft)
+        renewed = self.play(draft)
+        self.play(turn(0, changes={'relationships': {pair: {'closeness': {'increase': 2}}}}))
+        relation = self.expected['relationships'][pair]
+        self.assertIsNone(relation['interaction_stance'])
+        self.assertEqual(relation['address_form'], 'nickname')
+        self.assertEqual(relation['closeness'], 27)
+        self.assertIsNone(relation['attraction'])
+        self.assertEqual(tree.load(self.db, renewed)['relationships'][pair]['interaction_stance'], 'cooperative')
+
     def test_route_items_and_relations(self):
         self.start(state.initial())
         self.play(turn(routes={'anna': ['cafe']}, changes={'characters': {'anna': {'pose': '进店'}}}))

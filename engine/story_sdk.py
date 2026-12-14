@@ -48,7 +48,6 @@ class Component:
 
 _SELECTORS = {Node: 'node', Edge: 'edge', Component: 'component'}
 _ACTIVE = ContextVar('active_rule', default=None)
-_TARGETS = {'person.' + field for field in rule_ir.TARGETS}
 
 
 class _Symbol:
@@ -68,13 +67,15 @@ class _Ref(_Symbol):
     def __getattr__(self, name):
         self._ctx._check_active()
         path = f'{self._path}.{name}'
-        if path in ('person.body', 'person.body.stamina'):
-            return _Ref(self._ctx, path)
-        if path in _TARGETS:
-            return _Target(self._ctx, {'get': path})
         if path in rule_ir.READS:
             return _Expr(self._ctx, {'get': path})
         raise AttributeError(f'unknown field: {path}')
+
+    def prop(self, path):
+        self._ctx._check_active()
+        if self._path != 'person':
+            raise ValueError('only Character has native property paths')
+        return _NativeTarget(self._ctx, {'get': 'person.' + rule_ir.native_path(path)})
 
     def follow(self, relation, target):
         self._ctx._check_active()
@@ -148,6 +149,15 @@ class _Target(_Expr):
 
     def decrease(self, amount):
         self.adjust(self._ctx._op('sub', 0, amount))
+
+
+class _NativeTarget(_Target):
+    __slots__ = ()
+
+    @property
+    def capacity(self):
+        self._ctx._check_active()
+        return _Expr(self._ctx, {'get': self._node['get'] + '.capacity'})
 
 
 class _Context:

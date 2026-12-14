@@ -2,15 +2,17 @@ import { useEffect, useMemo, useState } from 'react';
 import yaml from 'js-yaml';
 import { AlertCircle, CheckCircle2, FileCode2, Play, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
-import type { LoreEntry, PassageDef, SceneDef, ValidationStatus, WorldItem } from '../types';
+import type { AuthoringForms, LoreEntry, PassageDef, SceneDef, ValidationStatus, WorldItem } from '../types';
 import { JsonObjectEditor, KeyValueEditor, Modal, TagChipInput, ValidationBanner } from './FormPrimitives';
 
 type WorldTab = 'world' | 'lorebook' | 'scenes';
 
 export function WorldsPage({
+  forms,
   onNotify,
   onChanged,
 }: {
+  forms: AuthoringForms;
   onNotify: (msg: string, type?: 'ok' | 'error') => void;
   onChanged: () => void;
 }) {
@@ -19,7 +21,7 @@ export function WorldsPage({
   const [tab, setTab] = useState<WorldTab>('world');
   const [mode, setMode] = useState<'form' | 'raw'>('form');
 
-  const [worldData, setWorldData] = useState<Record<string, any>>({ name: '', currency: '', overrides: {} });
+  const [worldData, setWorldData] = useState<Record<string, any>>({ name: '', currency: null, overrides: {} });
   const [worldRaw, setWorldRaw] = useState('');
   const [worldVal, setWorldVal] = useState<ValidationStatus | null>(null);
 
@@ -61,7 +63,7 @@ export function WorldsPage({
 
   const selectWorld = (w: WorldItem) => {
     setSelectedId(w.id);
-    setWorldData(w.world.data ? structuredClone(w.world.data) : { name: '', currency: '', overrides: {} });
+    setWorldData(w.world.data ? structuredClone(w.world.data) : { name: '', currency: null, overrides: {} });
     setWorldRaw(w.world.raw);
     setWorldVal(w.world.validation);
 
@@ -69,10 +71,11 @@ export function WorldsPage({
     setLoreRaw(w.lorebook.raw);
     setLoreVal(w.lorebook.validation);
 
-    const sd = w.scenes.data || {};
+    const sd = structuredClone(w.scenes.data || {});
     setScenesData({
-      scenes: structuredClone(sd.scenes || {}),
-      passages: structuredClone(sd.passages || {}),
+      ...sd,
+      scenes: sd.scenes ?? {},
+      passages: sd.passages ?? {},
     });
     setScenesRaw(w.scenes.raw);
     setScenesVal(w.scenes.validation);
@@ -117,7 +120,7 @@ export function WorldsPage({
           setLoreData(parsed);
         } else {
           const parsed: any = yaml.load(scenesRaw) || {};
-          setScenesData({ scenes: parsed.scenes || {}, passages: parsed.passages || {} });
+          setScenesData({ ...parsed, scenes: parsed.scenes ?? {}, passages: parsed.passages ?? {} });
         }
         setMode('form');
       } catch (ex: any) {
@@ -163,7 +166,7 @@ export function WorldsPage({
 
   const handleCreateWorld = async () => {
     try {
-      await api.createWorld(newWorldId.trim(), newWorldName.trim(), newWorldCurrency.trim());
+      await api.createWorld(newWorldId.trim(), newWorldName.trim(), newWorldCurrency.trim() || null);
       setCreateOpen(false);
       const id = newWorldId.trim();
       setNewWorldId('');
@@ -340,14 +343,21 @@ export function WorldsPage({
                     />
                   </div>
                   <div className="field">
-                    <label>货币名称 (currency)</label>
+                    <label>货币名称 (currency，可选)</label>
                     <input
                       className="input"
                       value={worldData.currency || ''}
-                      onChange={(e) => setWorldData({ ...worldData, currency: e.target.value })}
+                      onChange={(e) => setWorldData({ ...worldData, currency: e.target.value || null })}
                     />
                   </div>
+                  <div className="field">
+                    <label>默认原型 (default_archetype)</label>
+                    <input className="input mono" value={worldData.default_archetype ?? ''}
+                      onChange={(e) => setWorldData({ ...worldData, default_archetype: e.target.value || null })} />
+                  </div>
                 </div>
+                <JsonObjectEditor label="世界原型 (archetypes)" value={worldData.archetypes ?? {}}
+                  onChange={(archetypes) => setWorldData({ ...worldData, archetypes })} />
 
                 <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <div className="card-title">
@@ -735,7 +745,7 @@ export function WorldsPage({
                                     ...room,
                                     environment: {
                                       ...(room.environment || {}),
-                                      privacy: (e.target.value || null) as any,
+                                      privacy: e.target.value || null,
                                     },
                                   },
                                 },
@@ -743,9 +753,7 @@ export function WorldsPage({
                             }
                           >
                             <option value="">未指定</option>
-                            <option value="public">public</option>
-                            <option value="shared">shared</option>
-                            <option value="private">private</option>
+                            {forms.privacy.map((v) => <option key={v} value={v}>{v}</option>)}
                           </select>
                         </div>
                       </div>
@@ -811,7 +819,7 @@ export function WorldsPage({
                             ...scenesData,
                             passages: {
                               ...scenesData.passages,
-                              [k]: { a: roomIds[0], b: roomIds[1], door: 'open' },
+                              [k]: { a: roomIds[0], b: roomIds[1], door: forms.doors[0] },
                             },
                           });
                           setNewPassageId('');
@@ -862,13 +870,11 @@ export function WorldsPage({
                         onChange={(e) =>
                           setScenesData({
                             ...scenesData,
-                            passages: { ...scenesData.passages, [pid]: { ...edge, door: e.target.value as any } },
+                            passages: { ...scenesData.passages, [pid]: { ...edge, door: e.target.value } },
                           })
                         }
                       >
-                        <option value="open">open</option>
-                        <option value="closed">closed</option>
-                        <option value="locked">locked</option>
+                        {forms.doors.map((v) => <option key={v} value={v}>{v}</option>)}
                       </select>
                       <button
                         type="button"
@@ -901,7 +907,7 @@ export function WorldsPage({
             <input className="input" value={newWorldName} onChange={(e) => setNewWorldName(e.target.value)} />
           </div>
           <div className="field">
-            <label>货币单位</label>
+            <label>货币单位（可选）</label>
             <input className="input" value={newWorldCurrency} onChange={(e) => setNewWorldCurrency(e.target.value)} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

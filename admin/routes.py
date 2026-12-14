@@ -26,7 +26,7 @@ class CreateCardBody(PayloadBody):
 class CreateWorldBody(BaseModel):
     id: str
     name: str
-    currency: str
+    currency: str | None = None
 
 
 class CreateStoryBody(PayloadBody):

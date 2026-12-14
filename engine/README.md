@@ -28,6 +28,7 @@
 | 列出存档 | `list` | 星号标示当前档 |
 | 看看主线 | `show 主线` | 只查看，不切换；省略名字则看当前档 |
 | 查看属性面板 | `panel` | 从节点当时受控者的视角生成，支持 `--brief`、`--json`、`--as 实例ID` 和历史节点 |
+| 查看回合布局 | `views describe ui.Turn` | 查看本线[回合视图](VIEWS.md)，也支持 `list`、`dependencies`、`usages` 和历史节点 |
 | 反查类型 | `types describe std.Percentage` | 当前节点的类型、能力、依赖与使用处；也可用 `list`、`dependencies`、`usages` |
 | 核对属性定义和值 | `graph properties character:anna` | 叙述者查询，含隐藏值；也可指定 `node:gem`、`edge:link` 等 |
 | 查看数据契约 | `schema snapshot`、`schema turn` | 输出快照或提交请求的 JSON Schema（Draft 2020-12） |
@@ -69,6 +70,10 @@
 
 ## 世界图
 
+**图变换**：用回合顶层 `actions` 按顺序请求动作，`turn.outcomes` 由引擎生成。完整或 `--brief` 预演均返回结果。`graph outcomes --ref character:anna --generation 1 --limit 5` 查本线指定代次的事实，`graph parts character:anna` 查当前部件。两者都是叙述者查询。见 [v13 执行接口](GRAPH_REWRITES.md#v13-执行接口) 和 [眼药水示例](../examples/eye-rewrites.yaml)。
+
+**延时属性操作**：回合顶层 `timers` 可以定时设置或增减节点、边和已挂载组件的属性。无需地图，按游戏内分钟执行。用 `{"timers":{"charge":null}}` 取消待办。场景动作仍用 `schedule`。详见[延时属性操作](GRAPH.md#延时属性操作)。
+
 **可选规则包**：故事顶层用 `rulesets: [demo.rest]` 为新档启用。规则包是固定在存档里的 JSON IR，运行时不加载创作脚本。用 `python3 engine/story.py rulesets demo.rest` 校验；完整回合先看 `graph preview` 的 `rule_effects`，不要在 `changes` 里重复结算。参见 [Python SDK 与 Rules IR v2](RULESETS.md)。
 
 **场外模拟**使用回合顶层 `simulation`。宏观场、因果事件、客观约束、人物信念和导演候选均随分支隔离。跨时段推进先用 `graph preview` 核对中断点；若返回 `interrupted`，只到 `actual_end_time`，不要沿用原目标时间的叙述或替玩家回应。示例与接口见 [场外模拟](SIMULATION.md)。
@@ -77,14 +82,14 @@
 
 人物、场景、物品等引用自动进入内存图索引。单对象的特征继续用 `extensions`；跨实体的关系、新实体、事件、感知和自动结算规则用回合顶层 `graph`。AI 可以按本线事实声明类型、投影及受限规则，先用 `graph preview` 验证。客观事件只记一次，存在认知差异时才填写 `perspectives`。命令与完整范例见 [世界图](GRAPH.md)。
 
-## 控制人物
+## 控制实体
 
-`characters.<实例ID>.profile` 保存人物的静态档案，同级的 `body`、`mind`、`cash`、`inventory` 等保存动态状态。创角人物、共享卡人物、访客结构相同。只有快照的 `controlled_id` 指定玩家独占控制的人物。`context` 的 `controller` 是临时展示值。历史台词和开场设定中的人称不随切换改写。
+`characters.<实例ID>` 可表示人、AI、组织或城市意识。`profile` 保存静态档案，`archetype` 和 `capabilities` 记录选定的[原型与能力](TYPES.md#实体原型)。默认 `core.Entity` 不具备身体、位置、感官、钱包或背包。旧城区和雾松谷在世界配置中显式选用 `human.ModernHuman`；[潮汐初醒](../stories/tide.yaml) 的城市意识则通过两个观测站感知环境。只有 `controlled_id` 指定玩家独占控制的实例。`context` 的 `controller` 是临时展示值。历史台词和开场设定中的人称不随切换改写。
 
 - 开局用 `new 安娜线 --player tursom --control anna`，预设和问卷仍用于故事的创角实例，从第 0 步开始控制安娜。
 - 游玩中先查 `cast` 和 `show --json`，再执行 `control 实例ID --version 版本号`，重新读取 `context`。只能接管本节点 `characters` 中的人物，不能直接控制场景里的 `locals`。仅查看视角用 `scene --as 实例ID`。
 - 切换追加一步，不走时、不移动、不转交物品或记忆。取消新受控者待执行的自动动作，保留其他任务。可撤销、分支、复制，不可重新生成。受控访客离场前先切换到其他人物。
-- 状态栏、`panel`、管理台节点面板共用[观察者投影](projection.py)。同场能看到动作，不能查看他人的资金、体力、心理或私密状态。原生关系数值只展示自己指向同场人物的方向。`panel --as` 不改变控制权。
+- `scene`、`context.perceptions`、状态栏、`panel`、管理台节点面板共用[观察者判定](observation.py)。同场能看到动作，不能查看他人的资金、体力、心理或私密状态。原生关系数值只展示自己指向同场人物的方向。引用目标不可见时省略整条属性，包括公开属性。`panel --as` 不改变控制权。
 
 ## 新开局与角色创建
 
@@ -119,6 +124,20 @@
 
 `--step` 按当前路线的步数定位，`--node` 按档内唯一编号定位，`--tag` 按固定标签定位。三者任选其一，用于 `show`、`fork`、`tag`、`copy`。`history` 只沿本线追溯。切换或回退后重新读取 `context`，不带入其他路线和被撤销的剧情。
 
+### 组件创角字段
+
+`creation` 可直接绑定 `components.组件限定名.属性别名`。例如启用 `progression` 并在原型或起点为创角实例挂载 `progression.Advancement` 后，可配置：
+
+```yaml
+creation:
+  initial_level:
+    field: components.progression.Advancement.level
+    label: 初始等级
+    mode: optional
+```
+
+控件、数值范围和枚举选项由[组件属性契约](creation_forms.py)推导。只接受允许 `set` 的人物标量属性。问卷答案覆盖起点初值，起点覆盖原型初值；合并后组件字段必须齐全。即使 `--control` 另选了开局控制对象，答案也只用于 `initial_control` 对应的创角实例。
+
 ## 世界、故事与串门
 
 - `characters/` 是共享卡库，`presets/` 存放创角预设。`worlds/<世界>/world.yaml` 定义名称、货币和按模板 ID 的 `overrides`。嵌套对象合并，列表和语言表整体替换；不改人物 ID 和版本。世界书在同目录 `lorebook.json`，只激活当前世界的条目。
@@ -139,7 +158,9 @@ python3 engine/story.py depart guest_anna --version 版本号
 
 ## 场景与空间
 
-起始地图见 [圣彼得堡](../worlds/saint-petersburg/scenes.yaml) 和 [雾松谷](../worlds/fantasy/scenes.yaml)。故事起点 `scene` 是默认入场点，人物可在初始配置中单独指定 `spatial.scene`。跨世界访客在玩家所在房间到访。`scenes`、`passages`、`pending` 均随节点保存，探索产生的地点不要回写共享模板。
+起始地图见 [圣彼得堡](../worlds/saint-petersburg/scenes.yaml) 和 [雾松谷](../worlds/fantasy/scenes.yaml)。可选的起点 `scene` 仅为 `spatial.Located` 实体提供默认位置，实例可指定 `spatial.scene`。无位置时 `world.location` 为 `null`，不能走路线或隔空取物。有位置的跨世界访客需要玩家所在的房间；无位置的访客不补位置，不复制感知授权。`scenes`、`passages`、`pending` 均随节点保存，探索产生的地点不要回写共享模板。
+
+`perception.Local` 提供本地视角。`perception.Network` 的 `observation_sources` 在起点列出有本地感知的其他实例 ID；`scene` 和 `context.perceptions` 的 `sources` 按来源分别返回房间信息。只接收直接授权站点的现场信息，不继承它持有的物品、私有状态、个人信号或其他授权。看到房间不等于身在其中。
 
 **每回合先核对各自感知。** `scene [档名] --as 实例ID` 支持 `--step`、`--node`、`--tag`，`map` 同理。`context` 中全局故事、角色资料、计划和完整物品表是叙述者信息。角色只能依据所在场景、能传来的感官线索、自己经历过的事件及明确转述作出反应。不要把听见声响写成看见动作或听懂内容。玩家和主角分开时，普通状态栏暂不显示主角的动作、资金和数值。`show --json` 仍保留完整后台数据。
 
@@ -201,7 +222,7 @@ python3 engine/story.py depart guest_anna --version 版本号
 2. 中文第二人称，按世界和人物设定叙述。旧城区采用细腻的现代言情笔触。玩家独占 `controlled_id` 所指人物的行动、台词和决定。回应当前动作，留出对话空间，不擅自快进。外语按卡片附括号译文。关系、称呼、语言学习、物品、账务、约定只按本线发展。初遇不预设后续走向。只有明确继承 Gemini 的存档才可查 [旧实录](82_97.md) 和 [原提示](pi.md)；其中的开局指令不生效。
 3. 每步检查本线的 `extensions`。遇到固定字段无法表达、会影响后续互动的事实，AI 可自行创建、更新和清除扩展，不必逐项询问玩家。不要为一次性修辞建字段，不能替玩家决定内心和意愿。详见下方「临场扩展」。
    当 `context` 出现「导演」提示，先由当前 Agent 通过 `graph preview --director` 查询本轮任务，按[导演交互协议](SIMULATION.md#用户-agent-推演)在本地生成提案，随完整草稿预演并核对实际终点。任务、场外事件不等同于玩家能感知的剧情。
-4. 回复前用 `python3 story.py commit 版本号` 从标准输入提交单步 JSON，或在版本号后给出临时 JSON 文件路径。版本号取 `context` 首行的 16 位标识。只提交一次，正文与存档一致，末尾附程序输出的 `---` 和状态栏。发生冲突先重新核对，不以新版本号强推旧稿；结果不确定时先 `show --json` 核实，不能盲目重试。失败告知玩家。查档和讨论不提交。
+4. 回复前用 `python3 story.py commit 版本号` 从标准输入提交单步 JSON，或在版本号后给出临时 JSON 文件路径。版本号取 `context` 首行的 16 位标识。只提交一次。回复直接使用回执 `rendered` 或文本回执去掉首行，不能重复拼接正文。场景、正文、交易提示和状态栏顺序由[回合视图](VIEWS.md)决定。发生冲突先重新核对，不以新版本号强推旧稿；结果不确定时先 `show --json` 核实，不能盲目重试。失败告知玩家。查档和讨论不提交。
 
 ### 正文篇幅
 
@@ -268,10 +289,10 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 
 ## 属性与校验
 
-[原生类型模块](type_system/native/)定义内建契约。`contracts.py` 编译为 Pydantic v2 严格模型；`state.py` 处理时间、资金、引用归属和控制权。`schema turn` 描述输入结构，`schema snapshot` 描述完整状态；跨字段约束（如当前值不超过容量、引用存在、物品唯一）由结算程序在写入前检查。`turn.changes` 是历史操作原文，不能当作新的提交直接重放。
+[核心契约](core/)与[可选标准库](STDLIB.md)分开。世界或故事用 `stdlib` 指定可用领域；例如回声湾只选择 `cognition`、`perception`、`spatial`。`contracts.py` 按本档清单编译 Pydantic v2 严格模型；`state.py` 处理时间、资金、引用归属和控制权。`schema turn --story tide` 描述该故事的回合结构，`schema snapshot --story tide` 描述完整状态；不传故事时查看默认标准库契约。跨字段约束由结算程序在写入前检查。`turn.changes` 是历史操作原文，不能当作新的提交直接重放。
 
-可复用玩法优先查 `types list`，再用[类型包、组件和分支声明](TYPES.md)。临时单体状态仍可使用带生命周期的 `extensions`。普通回合用顶层 `definitions` 声明 `local.*`，顶层 `components` 挂载或更新，不写入 `changes`。先做完整预演。人物 `body`、`mind` 可以为 `null`，不要假设所有实体都具备这些属性。
+可复用玩法优先查 `types list`，再用[类型包、组件和分支声明](TYPES.md)。临时单体状态仍可使用带生命周期的 `extensions`。普通回合用顶层 `definitions` 声明 `local.*`，顶层 `components` 挂载或更新，不写入 `changes`。先做完整预演。未挂载原生能力时对应字段不存在，不能用 `null` 代替缺席或借普通回合新增。
 
-运行时只读 v7 分块快照（SQLite `user_version=3`）。升级 v6 热档：停服，在仓库根目录运行 `python3 tools/upgrade_v7.py 档名` 演练，再加 `--apply` 逐档备份、迁移和回读。冷档须先用原引擎解档。自建卡、故事、类型包和规则包的源文件按 [v7 说明](TYPES.md) 更新后重启服务，重新读取上下文。
+运行时只接受 v13 分块快照（`schema_version=13`，SQLite `user_version=9`）。v12 及更早的存档无论冷热均会被拒绝，不提供迁移。请保留旧档，用原版本引擎读取；使用新版时请另建新档。自建卡、故事、类型包和规则包的源文件按 [v13 说明](TYPES.md) 更新后重启服务，重新读取上下文。
 
 本工作区已安装 `.venv`，命令 `python3 story.py` 自动使用它。重建环境使用支持 `compression.zstd` 的 Python 3.14，在本目录运行 `python3 -m venv --copies .venv`，再运行 `.venv/bin/python -m pip install -r requirements-test.txt`（仅游玩可改用 `requirements.txt`）。测试：`.venv/bin/python -B -m unittest discover -v`。

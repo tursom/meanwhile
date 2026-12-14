@@ -21,8 +21,9 @@ class StoryTest(unittest.TestCase):
         engine.mkdir()
         for path in source.glob('*.py'):
             shutil.copy(path, engine)
-        shutil.copytree(source / 'type_system', engine / 'type_system', ignore=shutil.ignore_patterns('__pycache__'))
-        for folder in ('characters', 'presets', 'worlds', 'stories'):
+        for package in ('type_system', 'core', 'stdlib'):
+            shutil.copytree(source / package, engine / package, ignore=shutil.ignore_patterns('__pycache__'))
+        for folder in ('characters', 'presets', 'worlds', 'stories', 'packages'):
             shutil.copytree(source.parent / folder, self.root / folder)
         self.cli('new', '原档')
 
@@ -30,7 +31,7 @@ class StoryTest(unittest.TestCase):
         result = subprocess.run([self.python, 'engine/story.py', *args], cwd=self.root,
                                 input=json.dumps(turn), capture_output=True, text=True)
         self.assertEqual(result.returncode, int(fail), result.stderr)
-        return result.stdout
+        return result.stderr if fail else result.stdout
 
     def snapshot(self, *args):
         return json.loads(self.cli('show', '--json', *args))['snapshot']
@@ -58,7 +59,7 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(player['cash'], 25000)
         self.assertTrue(player['extensions']['absolute_pitch']['value'])
         self.assertIn('小林是从中国', self.cli('context'))
-        self.assertIn('你的状态（小林）', self.cli('show'))
+        self.assertIn('**你**　`25,000 卢布`', self.cli('show'))
         self.assertEqual(self.snapshot('原档')['characters']['tursom']['profile']['identity']['name'], 'tursom')
         self.commit(self.token(), changes={'characters': {'tursom': {'profile': card}}}, fail=True)
         (self.root / 'presets/tursom.yaml').unlink()
@@ -289,6 +290,26 @@ class StoryTest(unittest.TestCase):
         self.assertIn('local.percent', json.loads(self.cli('types', 'usages', 'std.Percentage'))['usages'])
         self.assertEqual(self.snapshot()['components'], values)
 
+    def test_graph_parts_and_outcomes_at_tag(self):
+        self.assertEqual(json.loads(self.cli('graph', 'parts', 'character:anna')), [])
+        self.cli('graph', 'parts', 'character:missing', fail=True)
+        self.commit(self.token(), definitions={'nodes': {
+            'local.Clock': {'slots': {'dial': {'label': '表盘', 'accepts': ['local.Dial']}}},
+            'local.Dial': {'role': 'part'},
+        }}, graph={'nodes': {'clock': {'type': 'local.Clock'}}})
+        self.commit(self.token(), actions=[{'id': 'mount', 'type': 'composition.Attach',
+                                          'roles': {'parent': 'node:clock', 'part': 'node:dial'},
+                                          'params': {'slot': 'dial', 'type': 'local.Dial'}}])
+        self.cli('tag', '挂接')
+        self.commit(self.token(), actions=[{'id': 'remove', 'type': 'composition.Delete',
+                                          'roles': {'part': 'node:dial'}, 'params': {}}])
+        self.assertEqual(json.loads(self.cli('graph', 'parts', 'node:clock')), [])
+        part, = json.loads(self.cli('graph', '--tag', '挂接', 'parts', 'node:clock'))
+        self.assertEqual((part['path'], part['ref'], part['type']), (['dial'], 'node:dial', 'local.Dial'))
+        records = json.loads(self.cli('graph', 'outcomes', '--ref', 'node:dial'))
+        self.assertEqual([r['id'] for r in records], ['remove', 'mount'])
+        self.assertEqual(json.loads(self.cli('graph', '--tag', '挂接', 'outcomes')), records[1:])
+
     def test_graph_preview_and_branch(self):
         self.cli('fork', '图规则')
         token = self.token()
@@ -296,9 +317,11 @@ class StoryTest(unittest.TestCase):
                 'target': 'core.Scene', 'projection': 'sound'}
         draft = {'input': '倾听', 'narration': '一声钟响。', 'minutes': 1, 'graph': {'rules': {'bell': rule}}}
         preview = json.loads(self.cli('graph', 'preview', turn=draft))
+        self.assertEqual(preview['outcomes'], [])
         self.assertEqual(self.token(), token)
         self.commit(token, graph={'rules': {'bell': {**rule, 'source': 'scene:missing'}}}, fail=True)
         self.cli('commit', token, turn=draft)
+        self.assertEqual(json.loads(self.cli('graph', '--step', '1', 'outcomes', '--ref', 'character:anna')), [])
         self.assertEqual(json.loads(self.cli('graph', 'effects')), preview['effects'])
         self.assertEqual(json.loads(self.cli('graph', '--node', '0', 'effects')), [])
         self.assertEqual(json.loads(self.cli('scene'))['signals'][0]['message'], '钟声')
@@ -447,7 +470,7 @@ class StoryTest(unittest.TestCase):
 
     def commit(self, token, fail=False, **updates):
         turn = {'input': '测试输入', 'narration': '测试事件', 'minutes': 5, **updates}
-        self.cli('commit', token, turn=turn, fail=fail)
+        return self.cli('commit', token, turn=turn, fail=fail)
 
     def test_incremental_context(self):
         # The original participant and current observer both stay in the window.
@@ -708,19 +731,20 @@ class StoryTest(unittest.TestCase):
         first = self.cli('show').split()[1]
         self.commit(first, changes={'characters': {'anna': {'hands': {'left': 'tursom'}}}}, fail=True)
         self.assertEqual(len(self.cli('tree').splitlines()), 1)
-        path = self.root / 'engine/type_system/native/biology.py'
+        path = self.root / 'engine/stdlib/biology.py'
         with path.open('a', encoding='utf-8') as module:
             module.write('\n# No change to the catalogue.\n')
         self.assertEqual(self.token(), first)
         with path.open('a', encoding='utf-8') as module:
             module.write("\nTYPES['biology.Stamina']['unit'] = '点'\n")
-        self.assertNotEqual(self.token(), first)
-        self.commit(first, fail=True)
+        self.assertIn('存档已更新', self.commit(first, fail=True))
+        self.assertIn('不能删除或改写原生定义', self.cli('show', '--json', fail=True))
+        self.cli('new', '新版')
         token = self.cli('show').split()[1]
         self.commit(token, changes={'characters': {'anna': {'body': {'stamina': {'current': {'increase': 1}}}}}})
         self.assertIn('61/100点', self.cli('panel', '--as', 'anna', '--brief'))
         self.assertIn('60/100点', self.cli('panel', '--as', 'anna', '--step', '0'))
-        self.assertEqual(self.snapshot()['schema_version'], 7)
+        self.assertEqual(self.snapshot()['schema_version'], 13)
 
 
 if __name__ == '__main__':

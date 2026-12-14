@@ -1,4 +1,6 @@
 name: 雾松谷
+type_packages: [human]
+default_archetype: human.ModernHuman
 currency: 金币
 # 按共享人物卡 ID 覆盖。对象逐层合并，列表和语言表整体替换。
 overrides:

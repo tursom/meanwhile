@@ -19,10 +19,9 @@ ALIAS = r'^[a-z][a-z0-9_]{0,47}$'
 NATIVE_TYPES = {CHARACTER, 'core.Item', 'core.Scene', 'core.Facility', 'core.Event', 'core.LocatedIn',
                 'core.PartOf', 'core.Passage', 'core.Carries', 'core.Placed', 'core.Feelings', 'core.Gaze',
                 'core.Participated', 'core.Witnessed'}
-TARGETS = ('body.stamina.current', 'body.satiety', 'body.hydration', 'body.sleepiness', 'body.thermal_comfort')
-READS = {'person.' + field: 'int' for field in TARGETS}
-READS.update({'event.minutes': 'int', 'person.body.stamina.capacity': 'int', 'person.posture': 'str',
-              'room.temperature': 'int', 'room.humidity': 'int'})
+# Numeric character paths bind to registered properties at settlement, never raw JSON slots.
+NATIVE = r'^(?!posture(?:\.|$))[a-z][a-z0-9_]{0,47}(?:\.(?!(?:current|capacity)(?:\.|$))[a-z][a-z0-9_]{0,47}){0,7}$'
+READS = {'event.minutes': 'int', 'person.posture': 'str', 'room.temperature': 'int', 'room.humidity': 'int'}
 # (operand type, result type); equality is homogeneous but polymorphic.
 OPS = {name: ('int', 'int') for name in ('add', 'sub', 'mul', 'min', 'max')}
 OPS.update({name: ('int', 'bool') for name in ('lt', 'le', 'gt', 'ge')})
@@ -61,7 +60,12 @@ def property_key(name, *, component=False):
     return name
 
 
-def _expr(expr, depth, budget, properties):
+def native_path(name):
+    _check(type(name) is str and re.fullmatch(NATIVE, name), '无效的人物属性路径')
+    return name
+
+
+def _expr(expr, depth, budget, properties, character):
     budget[0] -= 1
     _check(depth <= MAX_DEPTH and budget[0] >= 0, '规则表达式过深或过大')
     if type(expr) is bool:
@@ -75,47 +79,49 @@ def _expr(expr, depth, budget, properties):
     if type(expr) is dict and 'get' in expr:
         _keys(expr, 'get')
         path = expr['get']
-        if properties is not None:
-            if path != 'event.minutes':
-                _check(type(path) is str and path.startswith('properties.'), '图和组件规则只能读取自身属性和经过分钟')
-                properties.add(property_key(path[len('properties.'):]))
-            return 'int'
-        _check(type(path) is str and path in READS, f'不允许读取规则字段 {path}')
-        return READS[path]
+        _check(type(path) is str, '规则字段必须为字符串')
+        if character:
+            if path in READS:
+                return READS[path]
+            _check(path.startswith('person.'), f'不允许读取规则字段 {path}')
+            key = path[len('person.'):]
+            native_path(key.removesuffix('.capacity'))
+            properties.add(key)
+        elif path != 'event.minutes':
+            _check(path.startswith('properties.'), '图和组件规则只能读取自身属性和经过分钟')
+            properties.add(property_key(path[len('properties.'):]))
+        return 'int'
     _keys(expr, 'op', 'args')
     op, args = expr['op'], expr['args']
     _check(type(op) is str and op in OPS, '未知规则运算符')
     _check(type(args) is list and len(args) == (1 if op == 'not' else 2), f'{op} 参数数量错误')
     operand, result = OPS[op]
-    types = [_expr(arg, depth + 1, budget, properties) for arg in args]
+    types = [_expr(arg, depth + 1, budget, properties, character) for arg in args]
     _check(all(t == (operand or types[0]) for t in types), f'{op} 参数类型错误')
     return result
 
 
 def validate_rule(rule):
-    """Return local property keys (None for core.Character) and worst-case expression cost."""
+    """Return local property keys and worst-case expression cost."""
     _keys(rule, 'id', 'on', 'select', 'effects')
     identifier(rule['id'])
     _check(rule['on'] == 'time_elapsed', '未知触发器')
     select = rule['select']
-    properties = None
-    if select != CHARACTER:
+    properties = set()
+    character = select == CHARACTER
+    if not character:
         _keys(select, 'kind', 'type')
         graph_selector(select['kind'], select['type'])
-        properties = set()
     effects = rule['effects']
     _check(type(effects) is list and 1 <= len(effects) <= MAX_EFFECTS, '规则效果数量越界')
     budget = [MAX_NODES]
     for effect in effects:
         _keys(effect, 'op', 'field', 'when', 'value')
         _check(effect['op'] == 'adjust', '无效的规则效果')
-        if properties is None:
-            _check(effect['field'] in TARGETS, '只读或未知的人物字段')
-        else:
-            properties.add(property_key(effect['field']))
-        _check(_expr(effect['when'], 1, budget, properties) == 'bool', '规则条件必须为布尔值')
-        _check(_expr(effect['value'], 1, budget, properties) == 'int', '规则增量必须为整数')
-    if properties is not None and select['kind'] == 'component':
+        properties.add(native_path(effect['field']) if character else property_key(effect['field']))
+        _check(_expr(effect['when'], 1, budget, properties, character) == 'bool', '规则条件必须为布尔值')
+        _check(_expr(effect['value'], 1, budget, properties, character) == 'int', '规则增量必须为整数')
+    if not character and select['kind'] == 'component':
         for key in properties:
             property_key(key, component=True)
     return properties, MAX_NODES - budget[0]
@@ -198,7 +204,9 @@ def schema():
     graph = record(kind={'enum': ['node', 'edge']}, type={'type': 'string', 'pattern': QUALIFIED,
                    'maxLength': 81, 'not': {'enum': sorted(NATIVE_TYPES)}})
     component = record(kind={'const': 'component'}, type={'type': 'string', 'pattern': QUALIFIED, 'maxLength': 81})
-    rules = {'oneOf': [rule('expr', {'const': CHARACTER}, {'enum': list(TARGETS)}, {'enum': sorted(READS)}),
+    reads = {'type': 'string', 'anyOf': [{'enum': sorted(READS)},
+                                        {'pattern': r'^person\.' + NATIVE[1:-1] + r'(?:\.capacity)?$'}]}
+    rules = {'oneOf': [rule('expr', {'const': CHARACTER}, {'type': 'string', 'pattern': NATIVE}, reads),
                        property_rule('graphExpr', graph, PROPERTY), property_rule('componentExpr', component, ALIAS)]}
     deps = {'type': 'object', 'propertyNames': name, 'additionalProperties': version, 'maxProperties': MAX_PACKS - 1}
     return {'$schema': 'https://json-schema.org/draft/2020-12/schema', '$defs': defs,
