@@ -18,8 +18,8 @@ from .declarations import StandardModule
 # MODULES 同时是允许选择的名称和外部包不能占用的命名空间。
 # 默认启用身体与性/亲密内容模块；旧存档固定原清单，不随 DEFAULT 自动扩充。
 DEFAULT = ('anatomy', 'biology', 'cognition', 'devices', 'economy', 'equipment', 'exposure',
-           'fluids', 'inventory', 'intimacy', 'perception', 'play', 'psychology', 'reproduction',
-           'sexuality', 'social', 'spatial')
+           'fluids', 'inventory', 'intimacy', 'perception', 'physiology', 'play', 'psychology',
+           'reproduction', 'sexuality', 'social', 'spatial')
 MODULES = (*DEFAULT, 'body', 'environment', 'organization', 'progression', 'production')
 # 当前各标准库包共用的声明版本，独立于 core.VERSION 所表示的快照格式版本。
 VERSION = '1.0.0'
@@ -40,6 +40,8 @@ def module(name):
         raise ValueError(f'无效标准库动作：{name}')
     if not isinstance(spec.rewrites, dict) or spec.rewrites.keys() - REWRITE_GROUPS:
         raise ValueError(f'无效标准库重写声明：{name}')
+    if spec.time is not None and not callable(spec.time):
+        raise ValueError(f'无效标准库时间行为：{name}')
     for group, entries in spec.rewrites.items():
         if group == 'scheduled':
             if not isinstance(entries, (list, tuple)) or any(
@@ -92,6 +94,33 @@ def _rewrites(names):
 def capabilities(names):
     for name in names:
         yield from module(name).capabilities.items()
+
+
+def settle_time(state, minutes, effects=()):
+    """按实际经过分钟结算已选标准模块的时间行为，返回写入字段集合。"""
+    edits = {}
+    for name in pinned(state['definitions']):
+        handler = module(name).time
+        if handler is None:
+            continue
+        for owner, components in handler(state, minutes).items():
+            for component, patch in components.items():
+                target = edits.setdefault(owner, {}).setdefault(component, {})
+                overlap = target.keys() & patch.keys()
+                if overlap:
+                    raise ValueError(f'标准库时间结算字段重复：{owner} {component}.{sorted(overlap)}')
+                target.update(patch)
+    if not edits:
+        return set()
+    import type_modules
+    writes = {(owner, f'{component}.{alias}') for owner, components in edits.items()
+              for component, patch in components.items() for alias in patch}
+    claimed = {(row['actor'], row['field']) for row in effects}
+    if overlap := writes & claimed:
+        owner, field = sorted(overlap)[0]
+        raise ValueError(f'标准库时间结算与规则包重复写入：{owner}.{field}')
+    type_modules.apply_components(state, edits, [])
+    return writes
 
 
 @cache

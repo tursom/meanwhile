@@ -202,7 +202,7 @@ def create_app(repository=None):
         samples = sorted(durations)
         return {'uptime_seconds': int(time.monotonic() - started), 'subscribers': len(subscribers),
                 'samples': len(samples), 'p95_ms': round(samples[int(len(samples) * .95)], 2) if samples else None,
-                'cache': {f.__name__: f.cache_info()._asdict() for f in (setting.story, setting.world, setting.lore)}}
+                'cache': {f.__name__: f.cache_info()._asdict() for f in (setting.story, setting.world, setting.library)}}
 
     @api.get('/api/v1/events', response_class=StreamingResponse, tags=['system'])
     async def events():

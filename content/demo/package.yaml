@@ -1,0 +1,30 @@
+id: demo
+version: 1.0.0
+resources:
+- id: demo.rest
+  type: core.RuleSet
+  data:
+    id: demo.rest
+    ir: story.rules/2
+    requires: {}
+    rules:
+    - effects:
+      - field: body.stamina
+        op: adjust
+        value:
+          args:
+          - get: event.minutes
+          - 2
+          op: mul
+        when:
+          args:
+          - get: person.posture
+          - lying
+          op: eq
+      id: recover
+      'on': time_elapsed
+      select: core.Character
+    version: 1.0.0
+  metadata:
+    name: demo.rest
+requires: {}

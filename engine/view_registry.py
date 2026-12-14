@@ -50,16 +50,16 @@ class ViewRegistry:
         self._install('ui', defaults)
         self.turn = defaults.turn
         if self.fallback is None:
-            self._install_live(config or setting.story(state['story_id']))
+            self._install_live(config or setting.pinned_story(state), state)
         self._register('ui.Turn', 'turn', self.turn)
         self._link()
         self.local = {}
         if self.fallback is None:
             self._install_local(state['view_widgets'])
 
-    def _install_live(self, story):
-        world = setting.world(story.world)
-        packages = {p.id: p for p in setting.view_packages(story)}
+    def _install_live(self, story, state):
+        world = setting.pinned_world(state) if 'world_id' in state else setting.world(story.world)
+        packages = {p.id: p for p in setting.view_packages(story, state.get('resources', {}).get('catalog'))}
         for package in packages.values():
             _check(package.id not in ('world', 'story', 'local', 'ui', 'narrative'), '视图包命名空间保留')
             for name, version in package.requires.items():

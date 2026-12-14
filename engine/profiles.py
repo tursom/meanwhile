@@ -1,7 +1,5 @@
 """Shared, editable character cards. Mutable game state belongs to snapshots."""
 
-from functools import cache
-from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
@@ -10,10 +8,6 @@ from pydantic import Field, model_validator
 from contracts import Nonblank, Strict
 
 
-CARDS = Path(__file__).resolve().parents[1] / 'characters'
-PRESETS = CARDS.parent / 'presets'
-ROLES = tuple(sorted(p.stem for p in CARDS.glob('*.yaml') if p.is_file() and not p.is_symlink()))
-TEMPLATES = tuple(sorted(p.stem for p in PRESETS.glob('*.yaml') if p.is_file() and not p.is_symlink()))
 Positive = Annotated[int, Field(gt=0)]
 Language = Annotated[str, Field(pattern=r'^[a-z]{2,3}$')]
 Height = Annotated[str, Field(pattern=r'^(0|[1-9][0-9]*)(\.[0-9])?$')]
@@ -181,17 +175,3 @@ class Card(Strict):
             'alternate_greetings': [], 'tags': self.tags, 'creator': '', 'character_version': '1.2',
             'extensions': {'intimacy': self.intimacy.model_dump(exclude_unset=True)} if self.intimacy else {},
         }}
-
-
-@cache
-def load_card(who, *, preset=False):
-    if who not in (TEMPLATES if preset else ROLES):
-        raise ValueError('未知创角预设' if preset else '未知人物')
-    path = (PRESETS if preset else CARDS) / f'{who}.yaml'
-    try:
-        card = Card.model_validate(yaml.load(path.read_text(encoding='utf-8'), Loader=CardLoader))
-        if card.id != who:
-            raise ValueError('人物 ID 与文件不符')
-        return card
-    except (yaml.YAMLError, ValueError) as exc:
-        raise ValueError(f'{path.name}: {exc}') from exc

@@ -19,9 +19,11 @@ class OptionalGraphTest(unittest.TestCase):
     def setUp(self):
         data = state.initial(seed=1)
         profiles = {who: person['profile'] for who, person in data['characters'].items()}
-        config = setting.story(data['story_id'])
-        cast = {**config.cast, 'east': 'anna', 'west': 'anna', 'other': 'anna'}
-        self.enterContext(patch.object(setting, 'story', return_value=config.model_copy(update={'cast': cast})))
+        catalog = data['resources']['catalog']
+        cast = catalog['resources']['saint_petersburg.Story']['data']['cast']
+        cast.update(dict.fromkeys(('east', 'west', 'other'), 'shared.anna'))
+        data['components'] = {}
+        data['resources']['bindings'] = {who: [] for who in cast}
         people = {'tursom': state.character(profiles['tursom'], capabilities=['perception.Network']),
                   'anna': state.character(profiles['anna'])}
         people['tursom']['observation_sources'] = ['east', 'west']

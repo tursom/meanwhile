@@ -1,0 +1,270 @@
+id: fantasy
+version: 1.0.0
+resources:
+- id: fantasy.Map
+  type: narrative.Map
+  data:
+    scenes:
+      valley:
+        name: 雾松谷
+      porch:
+        name: 雾松谷，林间药铺门前
+        parent: valley
+        environment:
+          privacy: public
+        facilities:
+          bell: 门廊风铃
+      shop:
+        name: 林间药铺
+        parent: valley
+        facilities:
+          counter: 柜台
+          scales: 黄铜药秤
+          cabinet: 药柜
+      trail:
+        name: 林间小道
+        parent: valley
+    passages:
+      shop_door:
+        a: porch
+        b: shop
+        door: open
+      path:
+        a: porch
+        b: trail
+        door: open
+  metadata:
+    name: 雾松谷地图
+- id: fantasy.Lore0
+  type: narrative.Lore
+  data:
+    constant: true
+    disable: false
+    order: 100
+    key: []
+    comment: 雾松谷
+    content: 谷中居民使用大陆通用语（cmn），精灵语（elf）多用于古老药方。此地以金币交易，异界来客不会自动听懂本地语言。
+  metadata:
+    name: 雾松谷
+- id: fantasy.Lore1
+  type: narrative.Lore
+  data:
+    constant: false
+    disable: false
+    order: 90
+    key:
+    - 药铺
+    - 药方
+    comment: 林间药铺
+    content: 风铃响起时，药柜上睡着的夜光苔会亮一瞬。柜台后放着一把黄铜药秤。
+  metadata:
+    name: 林间药铺
+- id: fantasy.World
+  type: narrative.World
+  data:
+    name: 雾松谷
+    default_archetype: human.ModernHuman
+    currency: 金币
+    overrides:
+      shared.anna:
+        tags:
+        - 雾松谷
+        - 药师
+        identity:
+          occupation: 林间药铺店主
+          origin: 雾松谷
+        background:
+          family:
+          - 父母双亡
+          education: 从魔法学院休学
+          livelihood: 经营森林边的小药铺
+          history: []
+        personality:
+          signature_items:
+          - 灰扑扑的北极熊玩偶
+          - 黄铜药秤
+        languages:
+          cmn: fluent
+          elf: fluent
+        speech:
+        - language: cmn
+          when: 与客人说话
+          style: 简短直白
+        - language: elf
+          when: 独自核对药方
+          style: 小声低喃
+        intimacy:
+          preferences:
+            communication: 用通用语表达希望、迟疑或拒绝。
+        portrayal:
+          scenario: '{{char}}在林边经营药铺，{{user}}是过路旅人。'
+          examples: []
+          rules:
+          - 用中文叙事，精灵语对白附中文译文。
+      shared.tursom:
+        tags:
+        - 旅人
+        identity:
+          occupation: 旅人
+          origin: 远方海港
+          major: null
+        background:
+          family: []
+          education: null
+          livelihood: null
+          history: []
+        personality:
+          signature_items:
+          - 双肩包
+          - 地图
+        languages:
+          cmn: native
+          elf: none
+        speech:
+        - language: cmn
+          when: 与当地人交谈
+          style: 简短直接
+        intimacy:
+          preferences:
+            communication: 惯用通用语，不懂精灵语。
+        portrayal:
+          rules:
+          - 译文不代表角色听懂。
+    slug: fantasy
+    layout: fantasy.Map
+    lore:
+      '0': fantasy.Lore0
+      '1': fantasy.Lore1
+  metadata:
+    name: 雾松谷
+- id: fantasy.Story
+  type: narrative.Story
+  data:
+    name: 林间药铺
+    world: fantasy.World
+    views:
+      blocks:
+        story.Incantation: italic
+      widgets:
+        story.Traveler:
+          layout: ui.Row
+          children:
+          - widget: ui.Name
+          - field: cash
+            label: false
+          - field: body.stamina
+            renderer: ui.Progress
+        story.Nearby:
+          layout: ui.Row
+          children:
+          - widget: ui.Name
+          - field: pose_brief
+            fallback: pose
+            label: false
+      turn:
+        children:
+        - widget: ui.SceneHeader
+          title: 旅人手记
+          fields:
+          - day
+          - location
+          - clock
+          - weather
+        - widget: ui.Narration
+          style: dialogue
+        - widget: ui.Divider
+        - widget: story.Traveler
+        - field: pose_brief
+          fallback: pose
+          label: false
+        - widget: story.Nearby
+          repeat: visible_others
+        - slot: effects
+        - widget: ui.Effects
+    initial_control: traveler
+    cast:
+      traveler: shared.tursom
+      keeper: shared.anna
+    default_start: 避雨
+    creation:
+      name:
+        field: identity.name
+        label: 旅人叫什么名字？
+        type: Text
+      age:
+        field: identity.age_years
+        label: 旅人几岁？
+        type: Integer
+        min: 1
+      lineage:
+        field: state.extensions.lineage
+        label: 旅人属于哪个族群？
+        type: Text
+      homeland:
+        field: identity.origin
+        label: 从哪里来？
+        type: Text
+      profession:
+        field: identity.occupation
+        label: 以什么为业？
+        type: Text
+      talent:
+        field: state.extensions.talent
+        label: 具有哪种魔法天赋？
+        type: Text
+      skills:
+        field: state.skills
+        label: 擅长什么技能？
+        type: List
+        detail: 多项可用逗号分隔。
+      gear:
+        field: state.equipment
+        label: 行囊里带了什么？
+        type: List
+        detail: 每件物品单独登记。
+      purpose:
+        field: state.extensions.purpose
+        label: 为何踏上旅途？
+        type: Text
+      other:
+        field: supplement
+        label: 其他想补充的设定？
+        type: Text
+      cash:
+        field: state.cash
+        label: 初始金币
+        type: Integer
+        mode: fixed
+        default: 12
+      travel_note:
+        field: state.extensions.travel_note
+        label: 旅行印记
+        type: Text
+        mode: generated
+        detail: 可根据玩家明确描述的旅途经历概括一个简短的外在细节，无依据时跳过。
+    starts:
+      避雨:
+        scene: porch
+        weather: 细雨
+        clock: '16:20'
+        characters:
+          traveler:
+            cash: 12
+            pose: 站在檐下，身旁放着行囊。
+          keeper:
+            cash: 40
+            pose: 在柜台后整理药草，抬眼望向门口。
+        relationships:
+          keeper->traveler:
+            identity: 陌生人
+            affection: 0
+        recent: 旅人与药铺店主素未谋面。
+        next: 门廊下的风铃刚响，旅人尚未决定是否进门。
+    slug: herbalist
+  metadata:
+    name: 林间药铺
+requires:
+  narrative: 1.0.0
+  human: 1.0.0
+  life: 1.0.0
+  shared: 1.0.0

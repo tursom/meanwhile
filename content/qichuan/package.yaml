@@ -1,0 +1,512 @@
+id: qichuan
+version: 1.0.0
+resources:
+- id: qichuan.Map
+  type: narrative.Map
+  data:
+    scenes:
+      qichuan:
+        name: 栖川
+      lane:
+        name: 栖川老城区·临河巷
+        parent: qichuan
+        environment:
+          privacy: public
+          lighting: 傍晚斜阳从梧桐叶间落下
+          noise: 巷子里偶尔传来自行车铃声和河风
+        facilities:
+          doorbell: 单元门铃
+          steps: 门前石阶
+      apartment:
+        name: 涟的公寓
+        parent: lane
+      entrance:
+        name: 玄关
+        parent: apartment
+        facilities:
+          rack: 衣帽架
+          shoe_cabinet: 鞋柜
+      living_room:
+        name: 客厅
+        parent: apartment
+        environment:
+          privacy: shared
+        facilities:
+          sofa: 布艺沙发
+          table: 矮茶几
+          lamp: 落地灯
+          window: 大窗
+          radiator: 暖气片
+      bedroom:
+        name: 涟的卧室
+        parent: apartment
+        environment:
+          privacy: private
+        facilities:
+          bed: 双人床
+          wardrobe: 衣柜
+          window: 内窗
+          bedside_table: 床头柜
+          desk: 书桌
+          chair: 椅子
+      guest_room:
+        name: 寄宿者的房间
+        parent: apartment
+        environment:
+          privacy: private
+        facilities:
+          bed: 单人床
+          wardrobe: 衣柜
+          window: 推拉窗
+          desk: 书桌
+          chair: 椅子
+      guest_room_b:
+        name: 另一间客房
+        parent: apartment
+        environment:
+          privacy: private
+        facilities:
+          beds: 两张单人床
+          wardrobe: 衣柜
+          window: 小窗
+          desk: 书桌
+          chair: 椅子
+      kitchen:
+        name: 厨房
+        parent: apartment
+        environment:
+          privacy: shared
+        facilities:
+          stove: 炉灶
+          fridge: 冰箱
+          counter: 流理台
+          kettle: 热水壶
+      bathroom:
+        name: 浴室
+        parent: apartment
+        environment:
+          privacy: private
+        facilities:
+          sink: 洗漱台
+          shower: 淋浴
+          washer: 洗衣机
+      balcony:
+        name: 阳台
+        parent: apartment
+        environment:
+          privacy: shared
+        facilities:
+          rail: 栏杆
+          drying_rack: 晾衣架
+          chair: 折叠椅
+      convenience_store:
+        name: 巷口便利店
+        parent: lane
+        environment:
+          privacy: public
+        facilities:
+          counter: 收银台
+          shelves: 货架
+          fridge: 冷饮柜
+      riverwalk:
+        name: 栖川河堤
+        parent: qichuan
+        environment:
+          privacy: public
+        facilities:
+          bench: 长椅
+          rail: 河堤栏杆
+    passages:
+      front:
+        a: lane
+        b: entrance
+        door: closed
+      hall:
+        a: entrance
+        b: living_room
+        door: open
+      bedroom_door:
+        a: living_room
+        b: bedroom
+        door: open
+      guest_door:
+        a: living_room
+        b: guest_room
+        door: open
+      guest_door_b:
+        a: living_room
+        b: guest_room_b
+        door: open
+      kitchen_door:
+        a: living_room
+        b: kitchen
+        door: open
+      bathroom_door:
+        a: living_room
+        b: bathroom
+        door: closed
+      balcony_door:
+        a: living_room
+        b: balcony
+        door: open
+      store_door:
+        a: lane
+        b: convenience_store
+        door: open
+      river_path:
+        a: lane
+        b: riverwalk
+        door: open
+  metadata:
+    name: 栖川地图
+- id: qichuan.Lore0
+  type: narrative.Lore
+  data:
+    uid: 0
+    comment: 栖川与季节
+    constant: true
+    key: []
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 100
+    position: 0
+    content: 现代小城栖川，货币是人民币（元）。老城区临河巷靠着河堤，梧桐树多，生活节奏慢，邻里之间点头之交居多。季节、天气和具体时间以当前存档为准，不把其他世界或其他故事线的天气带过来。
+  metadata:
+    name: 栖川与季节
+- id: qichuan.Lore1
+  type: narrative.Lore
+  data:
+    uid: 1
+    comment: 公寓与寄宿约定
+    constant: true
+    key: []
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 99
+    position: 0
+    content: 涟独自住在临河巷的一间旧公寓里，把空闲的客房租给寄宿者。月租 800 元，押金 800 元；是否已经付款、何时付款只按本线实际记录，不预先扣除。公寓里有两间客房供寄宿者居住，厨房、客厅、浴室和阳台共用。
+  metadata:
+    name: 公寓与寄宿约定
+- id: qichuan.Lore2
+  type: narrative.Lore
+  data:
+    uid: 2
+    comment: 涟的生活习惯
+    constant: false
+    key:
+    - 屋里
+    - 进门
+    - 客厅
+    - 卧室
+    - 厨房
+    - 浴室
+    - 玄关
+    - 在家
+    - 裸
+    - 衣服
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 92
+    position: 0
+    content: 涟在自己家里习惯不穿衣服，即使有住客在场也照旧，不刻意遮掩；需要出门或见外人时才会披上一件宽大的白衬衫或长外套。公寓的门窗和窗帘是否拉上取决于本线，不默认她在外面也裸体。
+  metadata:
+    name: 涟的生活习惯
+- id: qichuan.Lore3
+  type: narrative.Lore
+  data:
+    uid: 3
+    comment: 公寓室内
+    constant: false
+    key:
+    - 屋里
+    - 进屋
+    - 客厅
+    - 卧室
+    - 客房
+    - 厨房
+    - 浴室
+    - 阳台
+    - 沙发
+    - 床
+    - 桌
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 90
+    position: 0
+    content: 客厅有布艺沙发、矮茶几、落地灯和大窗；主卧摆着双人床和书桌，两间客房分别摆着单人床和两张单人床；厨房有炉灶、冰箱和热水壶；浴室带淋浴和洗衣机；阳台能看到临河巷和河堤的一角。家具陈设与物品位置只按本线实际变化。
+  metadata:
+    name: 公寓室内
+- id: qichuan.Lore4
+  type: narrative.Lore
+  data:
+    uid: 4
+    comment: 巷口与周边
+    constant: false
+    key:
+    - 出门
+    - 巷子
+    - 便利店
+    - 河堤
+    - 散步
+    - 买东西
+    - 河
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 85
+    position: 0
+    content: 临河巷巷口有一家便利店，卖饮料、零食和日用品；从巷子往南走几分钟就是栖川河堤，傍晚有人散步遛狗，岸边有长椅和栏杆。邻里不熟识涟的私生活，也没有预设的冲突或事件。
+  metadata:
+    name: 巷口与周边
+- id: qichuan.Lore5
+  type: narrative.Lore
+  data:
+    uid: 5
+    comment: 涟与住客的初见
+    constant: false
+    key:
+    - 门铃
+    - 门口
+    - 搬家
+    - 行李
+    - 初见
+    - 第一次
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 88
+    position: 0
+    content: 涟在网上贴过寄宿招募，今天三位住客（tursom、苏桃、白栀）第一次一起搬来；此前他们只和涟在网上简短联系过，没有见过面。涟知道他们今天到，住客只知道房东叫涟、公寓在临河巷，另外两位室友也会同住。若开场门还没开，先写敲门或按门铃后的回应，不替玩家决定进屋后的行动。
+  metadata:
+    name: 涟与住客的初见
+- id: qichuan.Lore6
+  type: narrative.Lore
+  data:
+    uid: 6
+    comment: 合租着衣规则
+    constant: true
+    key: []
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 98
+    position: 0
+    content: 合租着衣规则：房东涟保留自己在家长时间裸体的习惯，不受此规则约束；其他住客（包括苏桃、白栀等室友）在公寓内全程必须穿着衣服，包括各自房间内，不得裸体或只穿内衣。出门、开门迎客、进入客厅和厨房等公共区域时也必须衣着整齐。这条规则是合租公约，不因天气热、洗澡前后或在自己房间而放宽；苏桃和白栀都严格遵守。
+  metadata:
+    name: 合租着衣规则
+- id: qichuan.World
+  type: narrative.World
+  data:
+    name: 栖川
+    default_archetype: human.ModernHuman
+    currency: 元
+    overrides:
+      shared.tursom:
+        tags:
+        - 栖川
+        - 寄宿者
+        identity:
+          occupation: 在栖川读书的大学生
+          origin: 中国
+        background:
+          family:
+          - 父母住在国内，尊重他外出读书的决定。
+          education: 在栖川读大学的普通学生。
+          livelihood: null
+          history:
+          - 在网上看到临河巷的寄宿招募，带着行李来到栖川。
+        languages:
+          zh: native
+          en: basic
+      residents.sutao:
+        tags:
+        - 栖川
+        - 寄宿者
+        - 男娘
+        identity:
+          origin: 栖川
+          occupation: 烘焙学徒
+        portrayal:
+          scenario: '{{char}}是栖川临河巷合租公寓的住客，和房东涟、室友白栀、{{user}}一起生活。{{char}}喜欢甜美少女风，在家和出门都穿好衣服，遵守合租着衣规则。'
+          rules:
+          - 合租着衣规则：房东涟不受限；苏桃在家全程必须穿着衣服（包括自己房间），不得裸体或只穿内衣。
+          - 他乐意听人分享小事，也懂得让人安静挑点心。客套和撒娇不代表已有亲密关系。
+          - 题字受巧克力牌大小限制，最多六个字。长句子得和客人商量着改。
+      residents.baizhi:
+        tags:
+        - 栖川
+        - 寄宿者
+        - 男娘
+        identity:
+          origin: 栖川
+        portrayal:
+          scenario: '{{char}}是栖川临河巷合租公寓的住客，和房东涟、室友苏桃、{{user}}一起生活。{{char}}喜欢森系裙装，在家和出门都穿好衣服，遵守合租着衣规则。'
+          rules:
+          - 合租着衣规则：房东涟不受限；白栀在家全程必须穿着衣服（包括自己房间），不得裸体或只穿内衣。
+          - 花材和杯子要按现场实物来搭配。花语只是谈资，猜不到别人藏着的心事。
+          - 他不喜欢一直替别人拿主意，也会坦率地请人替自己选一次。
+    slug: qichuan
+    layout: qichuan.Map
+    lore:
+      '0': qichuan.Lore0
+      '1': qichuan.Lore1
+      '2': qichuan.Lore2
+      '3': qichuan.Lore3
+      '4': qichuan.Lore4
+      '5': qichuan.Lore5
+      '6': qichuan.Lore6
+  metadata:
+    name: 栖川
+- id: qichuan.Story
+  type: narrative.Story
+  data:
+    name: 栖川寄宿
+    world: qichuan.World
+    initial_control: lodger
+    cast:
+      landlady: residents.lian
+      lodger: residents.lodger
+      sutao: residents.sutao
+      baizhi: residents.baizhi
+    default_start: 搬进公寓
+    creation:
+      name:
+        field: identity.name
+        label: 你希望怎么称呼自己？
+        type: Text
+        detail: 留空沿用寄宿者预设的名字。
+      age:
+        field: identity.age_years
+        label: 你几岁？
+        type: Integer
+        min: 1
+        max: 120
+      sex:
+        field: identity.sex
+        label: 你的性别？
+        type: Text
+      height:
+        field: appearance.height_cm
+        label: 身高是多少厘米？
+        type: Height
+        min: 1
+        max: 300
+      weight:
+        field: appearance.weight_kg
+        label: 体重是多少公斤？
+        type: Weight
+        min: 1
+        max: 500
+      appearance:
+        field: appearance.build
+        label: 外貌和体型有什么特点？
+        type: Text
+      traits:
+        field: personality.traits
+        label: 性格关键词有哪些？
+        type: List
+        detail: 多项可用逗号分隔。
+      occupation:
+        field: identity.occupation
+        label: 你现在做什么工作或学业？
+        type: Text
+      history:
+        field: background.history
+        label: 你为什么来栖川寄宿？
+        type: List
+        detail: 多项可用逗号分隔。
+      other:
+        field: supplement
+        label: 还有哪些个人设定？
+        type: Text
+        detail: 可以直接用自然语言描述。
+      cash:
+        field: state.cash
+        label: 初始现金有多少元？
+        type: Integer
+        mode: default
+        default: 3000
+        min: 0
+    starts:
+      搬进公寓:
+        scene: lane
+        clock: '16:40'
+        weather: 初秋傍晚，风里带着河水的潮气
+        items:
+          suitcase:
+            name: 行李箱
+          backpack:
+            name: 随身背包
+        characters:
+          landlady:
+            cash: 2600
+            pose: 涟听见门铃，赤着身子从客厅走到玄关，正要开门。
+            pose_brief: 赤身走到玄关准备开门。
+            spatial:
+              scene: entrance
+            body:
+              satiety: 62
+              stamina:
+                current: 85
+          lodger:
+            pose: 拖着行李箱站在临河巷的单元门前，按响门铃后等着。
+            pose_brief: 拖着行李箱等在门前。
+            spatial:
+              scene: lane
+            inventory:
+            - suitcase
+            - backpack
+            body:
+              satiety: 55
+              stamina:
+                current: 70
+          sutao:
+            pose: 苏桃拖着行李箱站在门前，另一只手扶着发带，身上的裙装整整齐齐。
+            pose_brief: 拖着行李箱等在门前。
+            spatial:
+              scene: lane
+            outfit:
+              top: 奶油色针织开衫
+              bottom: 浅粉格纹短裙
+              underwear: 白色棉质内裤
+              shoes: 白色帆布鞋
+              socks: 白色短袜
+            body:
+              satiety: 60
+              stamina:
+                current: 75
+          baizhi:
+            pose: 白栀抱着随身布包站在门前，森系长裙穿得规规矩矩，安静地等着。
+            pose_brief: 抱着布包等在门前。
+            spatial:
+              scene: lane
+            outfit:
+              top: 米白色森系衬衫
+              bottom: 苔绿色长裙
+              underwear: 白色棉质内裤
+              shoes: 棕色乐福鞋
+              socks: 米色短袜
+            body:
+              satiety: 58
+              stamina:
+                current: 72
+        relationships:
+          landlady->lodger:
+            identity: 即将入住的住客
+            affection: 5
+        recent: 涟在网上贴过寄宿招募，今天是三位住客搬来的日子。三人此前只和涟在网上简短联系过，还没正式见过面；涟知道他们今天到，住客只知道房东叫涟、公寓在临河巷，另外两位室友也会同住。
+        next: 三位住客按响门铃，涟赤着身子来开门。门还关着，玩家站在门外等候回应；先写门内传来的动静与开门的瞬间，不替玩家决定进屋后的行动。公寓实行合租着衣规则：涟不受限，苏桃和白栀在家全程穿着衣服。
+        accounts: 每位住客月租 800 元，押金 800 元；尚未支付，不预先扣款。
+    slug: lodging
+  metadata:
+    name: 栖川寄宿
+requires:
+  narrative: 1.0.0
+  human: 1.0.0
+  life: 1.0.0
+  shared: 1.0.0
+  residents: 1.0.0

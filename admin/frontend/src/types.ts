@@ -3,83 +3,49 @@ export type ValidationStatus = {
   errors: string[];
 };
 
-export type CardKind = 'character' | 'preset';
-
-export interface CardItem {
+export interface Resource {
   id: string;
-  kind: CardKind;
-  name: string;
-  tags: string[];
-  data: Record<string, any> | null;
-  raw: string;
+  type: string;
+  metadata?: { name?: string; description?: string; tags?: string[] };
+  extends?: string;
+  data: Record<string, unknown>;
+}
+
+export interface ResourceField {
+  type: 'text' | 'integer' | 'boolean' | 'texts' | 'ref' | 'refs' | 'object' | 'objects';
+  required?: boolean;
+  default?: unknown;
+  label?: string;
+  min?: number;
+  max?: number;
+  options?: unknown[];
+  target?: string;
+}
+
+export interface ResourceSchema {
+  fields: Record<string, ResourceField>;
+  editor?: { title: string; fields: string[] }[];
+}
+
+export interface ResourceLibrary {
+  packages: Record<string, { version: string; requires: Record<string, string>; digest: string }>;
+  manifests: Record<string, { raw: string; data: { id: string; resources: Resource[] } | null }>;
+  resources: Record<string, Resource>;
+  references: Record<string, string[]>;
+  referenced_by: Record<string, string[]>;
+  revision: string;
   validation: ValidationStatus;
 }
 
-export interface WorldSubFile<T = Record<string, any>> {
-  data: T | null;
-  raw: string;
-  exists?: boolean;
-  validation: ValidationStatus;
-}
-
-export interface WorldItem {
-  id: string;
-  name: string;
-  currency: string | null;
-  world: WorldSubFile;
-  lorebook: WorldSubFile<{ entries: Record<string, LoreEntry> }>;
-  scenes: WorldSubFile<{ scenes?: Record<string, SceneDef>; passages?: Record<string, PassageDef> }>;
-}
-
-export interface LoreEntry {
-  order: number;
-  key: string[];
-  constant: boolean;
-  disable: boolean;
-  comment: string;
-  content: string;
-}
-
-export interface SceneDef {
-  name: string;
-  parent?: string | null;
-  environment?: {
-    temperature?: number | null;
-    humidity?: number | null;
-    lighting?: string | null;
-    privacy?: string | null;
-    noise?: string | null;
-    noise_range?: number | null;
-    smell?: string | null;
-    smell_range?: number | null;
-  } | null;
-  facilities?: Record<string, string> | null;
-  menu?: Record<string, number> | null;
-  locals?: Record<string, { name: string; role: string; pose?: string | null }> | null;
-}
-
-export interface PassageDef {
-  a: string;
-  b: string;
-  door: string;
-}
-
-export interface StoryData extends Record<string, any> {
-  type_packages?: string[];
-  view_packages?: string[];
-  views?: Record<string, unknown>;
-  starts?: Record<string, Record<string, any> & { components?: Record<string, unknown> }>;
-}
+export type PackageEdit = { revision: string } & (
+  { raw: string } | { resource: Resource; create: boolean }
+);
 
 export interface StoryItem {
-  component_fields: Record<string, { type: string; label: string; value_type: string; options: string[];
-    min: number | null; max: number | null }>;
   id: string;
   name: string;
-  world: string;
   default_start: string;
-  data: StoryData | null;
-  raw: string;
+  data: { starts: Record<string, unknown>; cast: Record<string, unknown> } | null;
   validation: ValidationStatus;
 }
 
@@ -180,37 +146,4 @@ export interface CreationForm {
   questions: { id: string; question: string; detail: string; multiple: boolean;
     options: { label: string; value: string }[] }[];
   controls: Record<string, FormControl>;
-}
-
-export interface AuthoringForms {
-  controls: Record<string, FormControl>;
-  modes: string[];
-  default_mode: string;
-  default_type: string;
-  languages: string[];
-  default_language: string;
-  privacy: string[];
-  doors: string[];
-}
-
-export interface OverviewData {
-  active_slot: string | null;
-  counts: {
-    characters: number;
-    presets: number;
-    worlds: number;
-    stories: number;
-    saves: number;
-  };
-  invalid: {
-    characters: string[];
-    presets: string[];
-    worlds: string[];
-    stories: string[];
-  };
-  schemas: {
-    forms: AuthoringForms;
-    card: Record<string, any>;
-    types_version: number;
-  };
 }

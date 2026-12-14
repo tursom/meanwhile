@@ -6,6 +6,7 @@ from projection import panel, turn_projection
 import scenes
 import setting
 from state import advance, initial, switch_control
+from test_solo import install_story, manifest_for
 import views
 from worldgraph import WorldGraph
 
@@ -16,10 +17,12 @@ def play(state, **edits):
 
 class SceneSourcesTest(unittest.TestCase):
     def setUp(self):
-        self.config = config = setting.story('old-town').model_copy(deep=True)
-        self.enterContext(patch.object(setting, 'story', return_value=config))
+        package = manifest_for('saint_petersburg')
+        self.config = config = install_story(self, 'old-town', package)
+        layout = setting.world(config.world).layout
+        self.map_data = next(r['data'] for r in package['resources'] if r['id'] == layout)
         config.creation = {}
-        config.cast.update(back='anna', far='anna', spare='anna')
+        config.cast.update(dict.fromkeys(('back', 'far', 'spare'), config.cast['anna']))
         local = ['spatial.Located', 'perception.Local']
         config.archetypes.update({
             'story.Hub': setting.Archetype(capabilities=['perception.Network']),
@@ -63,10 +66,10 @@ class SceneSourcesTest(unittest.TestCase):
     def test_no_map_no_default(self):
         self.config.cast_archetypes = dict.fromkeys(self.config.cast, 'core.Entity')
         self.config.starts[self.config.default_start] = setting.Start()
+        self.map_data.clear()
         state = initial()
-        with patch.object(setting, 'WORLDS', setting.WORLDS / 'absent'):
-            scenes.seed(state)
         self.assertEqual(state['scenes'], {})
+        self.assertEqual(state['passages'], {})
         state = play(state)
         self.assertIsNone(state['world']['location'])
         self.assertEqual(scenes.view(state, 'tursom')['sources'], {})

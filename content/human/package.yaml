@@ -1,0 +1,31 @@
+id: human
+version: 1.0.0
+resources:
+- id: human.Types
+  type: core.TypePackage
+  data:
+    ir: story.types/1
+    id: human
+    version: 1.0.0
+    definitions: {}
+    archetypes:
+      human.ModernHuman:
+        capabilities:
+        - biology.Body
+        - psychology.Mind
+        - cognition.Memory
+        - cognition.Planner
+        - cognition.Skills
+        - social.Relations
+        - social.Intimacy
+        - economy.Wallet
+        - inventory.Carrier
+        - equipment.Wearable
+        - anatomy.Hands
+        - anatomy.Expression
+        - anatomy.Pose
+        - spatial.Located
+        - perception.Local
+  metadata:
+    name: human
+requires: {}

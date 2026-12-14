@@ -10,6 +10,8 @@ from contracts import for_registry
 import lifecycle
 import relation_constraints as rc
 import setting
+import yaml
+from test_solo import install_story
 from state import advance, initial, normalize
 from test_type_modules import turn
 import timeline
@@ -278,9 +280,7 @@ class RelationsTest(unittest.TestCase):
 
     def test_real_ledger_pins_empty_account_and_batch_during_gc(self):
         examples = Path(__file__).resolve().parents[1] / 'examples'
-        self.enterContext(patch.object(setting, 'STORIES', examples))
-        setting.story.cache_clear()
-        self.addCleanup(setting.story.cache_clear)
+        install_story(self, 'eye-rewrites', yaml.safe_load((examples / 'eye-rewrites.yaml').read_text()))
         start = initial(story_id='eye-rewrites', seed=1)
         for key, kind in [('sink', 'story.Sink'), ('batch', 'story.Batch')]:
             state = deepcopy(start)

@@ -9,11 +9,11 @@
 ```yaml
 # 世界片段：默认启用性/亲密内容模块；body、环境、组织、成长和生产按需加入。
 stdlib: [anatomy, biology, cognition, devices, economy, equipment, exposure, fluids, inventory,
-         intimacy, perception, play, psychology, reproduction, sexuality, social, spatial,
-         body, environment, organization, progression, production]
+         intimacy, perception, physiology, play, psychology, reproduction, sexuality, social,
+         spatial, body, environment, organization, progression, production]
 ```
 
-模块名不能重复。`anatomy` 需要同时列出 `inventory`，`perception` 需要同时列出 `spatial`。选用已有原型或类型包时也要覆盖其依赖。默认清单已包含 `devices`、`exposure`、`fluids`、`intimacy`、`play`、`reproduction`、`sexuality` 等性/亲密内容模块；`body`、`environment`、`organization`、`progression`、`production` 按需选用。旧存档的 `definitions.stdlib` 保持原固定清单，不会自动追加新默认模块，需要时手动导入或迁移。除下文十七个领域外，`anatomy`（手、姿势和表情）、`biology`（身体）、`psychology`（心理）、`social`（关系与亲密状态）、`spatial`（地图、位置和路线）的原生字段见[类型与组件](TYPES.md#实体原型)。选模块与把所需能力授予具体实例是两个步骤。
+模块名不能重复。`anatomy` 需要同时列出 `inventory`，`perception` 需要同时列出 `spatial`。选用已有原型或类型包时也要覆盖其依赖。默认清单已包含 `devices`、`exposure`、`fluids`、`intimacy`、`physiology`、`play`、`reproduction`、`sexuality` 等性/亲密内容模块；`body`、`environment`、`organization`、`progression`、`production` 按需选用。旧存档的 `definitions.stdlib` 保持原固定清单，不会自动追加新默认模块，需要时手动导入或迁移。除下文十八个领域外，`anatomy`（手、姿势和表情）、`biology`（身体）、`psychology`（心理）、`social`（关系与亲密状态）、`spatial`（地图、位置和路线）的原生字段见[类型与组件](TYPES.md#实体原型)。选模块与把所需能力授予具体实例是两个步骤。
 
 ```yaml
 # 故事片段：独立的最小工坊示例。假设已在 cast 声明 apprentice，使用 core.Entity。
@@ -43,7 +43,7 @@ components:
 
 ## 读表与类型限制
 
-下面按命名空间列出[十七个数据包](stdlib/)。数据定义位于各自的同名文件，如 [inventory.py](stdlib/inventory.py)；可执行的标准动作集中在 [behavior.py](stdlib/behavior.py)，由模块通过 `StandardModule(actions=...)` 声明。需要声明式约束或变换时，模块也可在 `StandardModule(rewrites=...)` 中提供带自身命名空间的 `constraints`、`transforms` 等条目。表内省略当前模块前缀，例如 `inventory.Package` 的 `mass` 绑定 `inventory.mass`，值类型是 `inventory.Kilograms`。组件实例只写 `mass` 的值。每行的受众适用于整行字段。
+下面按命名空间列出[十八个数据包](stdlib/)。数据定义位于各自的同名文件，如 [inventory.py](stdlib/inventory.py)；可执行的标准动作集中在 [behavior.py](stdlib/behavior.py)，由模块通过 `StandardModule(actions=...)` 声明。需要声明式约束或变换时，模块也可在 `StandardModule(rewrites=...)` 中提供带自身命名空间的 `constraints`、`transforms` 等条目。表内省略当前模块前缀，例如 `inventory.Package` 的 `mass` 绑定 `inventory.mass`，值类型是 `inventory.Kilograms`。组件实例只写 `mass` 的值。每行的受众适用于整行字段。
 
 | 受众 | 对玩家视角的含义 |
 |---|---|
@@ -54,7 +54,7 @@ components:
 
 整数不接受布尔值、浮点数或数字字符串。百分数均为 **0 到 100 的整数**，不带 `%`。表中「只设」指允许替换值，不接受 `increase`、`decrease`；枚举、文本和十进制也只能替换。其他整数、百分数和耐久当前值支持正整数增减，手动更新越界会报错。`core.Text` 要求非空白、最多 256 字符。枚举区分大小写。
 
-十进制写成带引号的字符串，如 `"0.125"`、`"2"`，不用指数、前导零或单位后缀。组件数据本身不会自行计时、换算、传播、触发规则或检查字段间的业务约定；需要显式行为时应调用所属模块声明的动作或声明式变换，并由外层继续处理授权、同意与时间结算。
+十进制写成带引号的字符串，如 `"0.125"`、`"2"`，不用指数、前导零或单位后缀。组件数据本身不会自行换算、传播、触发规则或检查字段间的业务约定；需要显式行为时调用所属模块声明的动作或声明式变换。声明了 `StandardModule(time=...)` 的模块会在普通回合按实际经过分钟自动结算，例如下文的 `physiology`；管理操作、读档和零分钟设定调整不会回放历史时间。外层仍负责授权、同意边界和整轮校验。
 
 ### economy · 报价与议价
 
@@ -229,6 +229,17 @@ components:
 | `FluidProduction` | `substance`；`rate` 产生速率（ml/分钟）；`cooldown` 冷却分钟；`trigger` 触发条件 | `self` |
 | `Cleanup` | `state: CleanupState` 为 `not_needed/pending/in_progress/complete`；`method` 清理方式；`notes` 备注 | `self` |
 | `Enema` | `solution` 灌肠液；`volume` 量（ml）；`temperature`（°C）；`retention_minutes` 保留分钟；`state: EnemaState` 为 `prepared/administered/retained/expelled` | `self` |
+
+### physiology · 周期储备、膀胱与满溢
+
+默认启用的虚构生理数值模块。组件自身保存周期配置、跨回合余数、容量资源与满溢标记；普通回合按实际经过分钟自动推进，余数跨回合保留，预览、分支和撤销使用同一结算结果。管理操作、读档和零分钟设定调整不补写历史。数值仅为游戏数据，不构成现实医学判断。
+
+| 组件 | 字段、类型和意义 | 受众 |
+|---|---|---|
+| `Reservoir` | `content: FluidKind` 为 `semen/urine/breast_milk/saliva/other`；`volume: std.Resource` 当前储量与容量（ml）；`fill_amount` 每周期产生量（ml，0 表示暂停）；`fill_minutes` 周期分钟（≥1）；`progress_minutes` 当前周期已过分钟（自动维护）；`overflowing` 是否满溢 | `self` |
+| `Bladder` | `volume: std.Resource` 膀胱总储量与容量（ml）；`urine_amount` 每周期产生尿量（ml）；`cycle_minutes` 蓄尿周期分钟（≥1）；`progress_minutes` 当前周期进度（自动维护）；`other_volume` 非尿液灌入量（ml，计入总容量）；`other_content` 非尿液内容物描述（如奶茶，无则填 `无`）；`overflowing` 是否满溢漏液 | `self` |
+
+每个周期按 `divmod(progress_minutes + 实际分钟, 周期)` 补入 `次数 × 单次产量`，达到容量后截断并把 `overflowing` 设为真；储量降到容量以下后下一次结算自动清除满溢。`Bladder` 的时间结算只增加尿液总量，非尿液量保持在 `other_volume` 并计入同一总容量；用 `physiology.FillBladder` 灌入其他液体，用 `physiology.DrainBladder` 排尿或排空（排空后 `other_content` 回到 `无`）。`Reservoir` 用 `physiology.FillReservoir` / `physiology.DrainReservoir` 填写或释放储量；动作同样按容量截断并维护满溢标记。
 
 ### exposure · 覆盖与可见表现
 

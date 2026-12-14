@@ -1,0 +1,595 @@
+id: saint_petersburg
+version: 1.0.0
+resources:
+- id: saint_petersburg.Map
+  type: narrative.Map
+  data:
+    scenes:
+      city:
+        name: 圣彼得堡
+      old_town:
+        name: 旧城区
+        parent: city
+      apartment:
+        name: 安娜的公寓
+        parent: old_town
+      street:
+        name: 圣彼得堡旧城区街道，公寓门前
+        parent: old_town
+        environment:
+          privacy: public
+        facilities:
+          doorstep: 门阶
+      entrance:
+        name: 玄关
+        parent: apartment
+        facilities:
+          rack: 衣帽架
+      living_room:
+        name: 客厅
+        parent: apartment
+        environment:
+          privacy: shared
+        facilities:
+          table: 矮木桌
+          lamp: 旧落地灯
+          radiator: 铸铁暖气片
+      bedroom:
+        name: 圣彼得堡旧城区公寓卧室
+        parent: apartment
+        environment:
+          privacy: private
+        facilities:
+          bed: 床
+          wardrobe: 衣柜
+          window: 双层木窗
+          quilt: 冬被
+          radiator: 铸铁暖气片
+          bedside_table: 床头柜
+      kitchen:
+        name: 厨房
+        parent: apartment
+        environment:
+          privacy: shared
+        facilities:
+          stove: 炉灶
+          fridge: 冰箱
+          counter: 流理台
+      bathroom:
+        name: 浴室
+        parent: apartment
+        environment:
+          privacy: private
+        facilities:
+          washer: 洗衣机
+          sink: 洗漱台
+      cafe:
+        name: 街角甜品咖啡馆
+        parent: old_town
+        environment:
+          privacy: public
+      supermarket:
+        name: 大道旁的大型超市
+        parent: old_town
+        environment:
+          privacy: public
+      university:
+        name: 大学
+        parent: city
+      classroom:
+        name: 教室
+        parent: university
+      canteen:
+        name: 食堂
+        parent: university
+    passages:
+      front:
+        a: street
+        b: entrance
+        door: closed
+      hall:
+        a: entrance
+        b: living_room
+        door: open
+      bedroom_door:
+        a: living_room
+        b: bedroom
+        door: open
+      kitchen_door:
+        a: living_room
+        b: kitchen
+        door: open
+      bathroom_door:
+        a: living_room
+        b: bathroom
+        door: closed
+      cafe_door:
+        a: street
+        b: cafe
+        door: open
+      shop_door:
+        a: street
+        b: supermarket
+        door: open
+      commute:
+        a: street
+        b: university
+        door: open
+      class_door:
+        a: university
+        b: classroom
+        door: open
+      canteen_door:
+        a: university
+        b: canteen
+        door: open
+  metadata:
+    name: 圣彼得堡旧城区地图
+- id: saint_petersburg.Lore0
+  type: narrative.Lore
+  data:
+    uid: 0
+    comment: 旧城区与季节
+    constant: true
+    key: []
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 100
+    position: 0
+    content: 俄罗斯圣彼得堡旧城区，现代留学生活，货币是卢布。冬日白昼短，波罗的海的风穿过街巷，春天来得迟。用此刻的人声、光线、体感写季节；不要强行套用某年公历，也不要把其他故事线的天气带过来。
+  metadata:
+    name: 旧城区与季节
+- id: saint_petersburg.Lore1
+  type: narrative.Lore
+  data:
+    uid: 1
+    comment: 公寓与租约
+    constant: true
+    key: []
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 99
+    position: 0
+    content: 安娜是老公寓的房东。月租仅 6,000 卢布；过去有不少租客被她的脾气和生活习惯吓跑。低价房源不等于已签约。首付日、预付、折扣、押金、家里汇款都要有本线依据。租金实付时双方等额增减，只记一次。
+  metadata:
+    name: 公寓与租约
+- id: saint_petersburg.Lore2
+  type: narrative.Lore
+  data:
+    uid: 2
+    comment: 老公寓室内
+    constant: false
+    key:
+    - 屋里
+    - 进屋
+    - 室内
+    - 客厅
+    - 卧室
+    - 厨房
+    - 被窝
+    - 暖气
+    - 木窗
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 90
+    position: 0
+    content: 双层木窗隔开街声。供暖时，老式铸铁暖气片偶尔发出低低的滋滋声。客厅有矮木桌、厚靠垫和旧落地灯；卧室靠暖气的一侧尤其暖和。过节装饰、食材和私人物品取决于本线。
+  metadata:
+    name: 老公寓室内
+- id: saint_petersburg.Lore3
+  type: narrative.Lore
+  data:
+    uid: 3
+    comment: 门口与陌生人
+    constant: false
+    key:
+    - 门前
+    - 门口
+    - 陌生人
+    - 行李箱
+    - 摔倒
+    - 租房
+    - 看房
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 89
+    position: 0
+    content: 路人只能从行李、衣着和说出口的话猜来意。初次见面时，安娜可能先用俄语，听见英语才换语言。看见陌生人摔倒不等于知道他要租房。楼门、街道和住处有距离，给摔倒的人自己起身和回应的机会。
+  metadata:
+    name: 门口与陌生人
+- id: saint_petersburg.Lore4
+  type: narrative.Lore
+  data:
+    uid: 4
+    comment: 街角店铺
+    constant: false
+    key:
+    - 咖啡馆
+    - 蛋糕
+    - 甜品
+    - 热可可
+    - 服装店
+    - 买衣服
+    - 逛街
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 80
+    position: 0
+    content: 大道旁的街角甜品咖啡馆有靠窗卡座，供应棉花糖热可可、红茶和树莓蓝莓奶油蛋糕。隔壁是安静的日系服装店。地点存在不等于两人曾约会或买过东西。
+  metadata:
+    name: 街角店铺
+- id: saint_petersburg.Lore5
+  type: narrative.Lore
+  data:
+    uid: 5
+    comment: 人群与翻译
+    constant: false
+    key:
+    - 出门
+    - 商店
+    - 超市
+    - 餐厅
+    - 点餐
+    - 车站
+    - 售票
+    - 集市
+    - 翻译
+    - 人群
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 79
+    position: 0
+    content: 会说俄语和害怕人群可以同时存在。安娜可能留意排队长度、靠边的位置；熟悉后可以主动替 tursom 用俄语交涉，再用简短英语解释结果。不要因为一次成功就抹去她的顾虑。
+  metadata:
+    name: 人群与翻译
+- id: saint_petersburg.Lore6
+  type: narrative.Lore
+  data:
+    uid: 6
+    comment: 中国年
+    constant: false
+    key:
+    - 春节
+    - 饺子
+    - 过年
+    - 大年初一
+    - 除夕
+    - 守岁
+    - 窗花
+    - 年货
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 70
+    position: 0
+    content: 包饺子、剪窗花、贴福字、吃砂糖橘和守岁是 tursom 可以分享的年俗。安娜不天然理解汉字和习俗；查过、学过、庆祝过什么以本线经历为准。
+  metadata:
+    name: 中国年
+- id: saint_petersburg.Lore7
+  type: narrative.Lore
+  data:
+    uid: 7
+    comment: 送冬节
+    constant: false
+    key:
+    - 谢肉节
+    - 送冬节
+    - Масленица
+    - 薄饼
+    - 春装
+    - 二月底
+    - 三月
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 69
+    position: 0
+    content: 二月底到三月的可选场景：谢肉节露天集市、刚出锅的俄式薄饼（Блины）和蜂蜜热茶。白天人多，可以先在边缘停留。是否换春装看气温、本人意愿和已有衣物。
+  metadata:
+    name: 送冬节
+- id: saint_petersburg.Lore8
+  type: narrative.Lore
+  data:
+    uid: 8
+    comment: 涅瓦河解冻
+    constant: false
+    key:
+    - 解冻
+    - 皇村
+    - 彼得夏宫
+    - 叶卡捷琳娜宫
+    - 郊游
+    - 短途游
+    - 城际
+    - 四月
+    - 五月
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 68
+    position: 0
+    content: 四五月的可选场景：涅瓦河解冻，周末乘城际小火车去皇村看叶卡捷琳娜宫，或去彼得夏宫。读路牌、买票、点餐都可以是独立互动。未选择目的地前不要默认已出发。
+  metadata:
+    name: 涅瓦河解冻
+- id: saint_petersburg.Lore9
+  type: narrative.Lore
+  data:
+    uid: 9
+    comment: 白夜与暑假
+    constant: false
+    key:
+    - 白夜
+    - 六月
+    - 宫殿桥
+    - 开桥
+    - 回国
+    - 暑假
+    - 见父母
+    - 机场
+    keysecondary: []
+    selective: false
+    disable: false
+    order: 67
+    position: 0
+    content: 六月的涅瓦河畔，凌晨两三点仍有粉紫色微光，可以看宫殿桥开启。若两人有意暑假一起去中国，再逐步讨论见父母、机场人群和练习中文自我介绍。愿望不等于行程或已购机票。
+  metadata:
+    name: 白夜与暑假
+- id: saint_petersburg.World
+  type: narrative.World
+  data:
+    name: 圣彼得堡旧城区
+    default_archetype: human.ModernHuman
+    currency: 卢布
+    overrides: {}
+    slug: saint-petersburg
+    layout: saint_petersburg.Map
+    lore:
+      '0': saint_petersburg.Lore0
+      '1': saint_petersburg.Lore1
+      '2': saint_petersburg.Lore2
+      '3': saint_petersburg.Lore3
+      '4': saint_petersburg.Lore4
+      '5': saint_petersburg.Lore5
+      '6': saint_petersburg.Lore6
+      '7': saint_petersburg.Lore7
+      '8': saint_petersburg.Lore8
+      '9': saint_petersburg.Lore9
+  metadata:
+    name: 圣彼得堡旧城区
+- id: saint_petersburg.Story
+  type: narrative.Story
+  data:
+    name: 圣彼得堡旧城区同居日常
+    world: saint_petersburg.World
+    views:
+      blocks:
+        story.TextMessage: quote
+      widgets:
+        story.Player:
+          layout: ui.Row
+          children:
+          - widget: ui.Name
+            title: 你
+          - field: cash
+            renderer: ui.Badge
+            label: false
+        story.Neighbor:
+          layout: ui.Lines
+          children:
+          - widget: ui.Name
+          - field: pose_brief
+            fallback: pose
+            label: false
+          - field: outerwear
+            label: false
+            renderer: ui.Quote
+        story.AtHome:
+          layout: ui.Lines
+          children:
+          - widget: story.Player
+          - field: pose_brief
+            fallback: pose
+            label: false
+      turn:
+        children:
+        - widget: ui.Narration
+          style: novel
+        - widget: ui.Divider
+        - widget: ui.SceneHeader
+          fields:
+          - day
+          - clock
+          - location
+          - weather
+        - widget: story.AtHome
+        - widget: story.Neighbor
+          repeat: visible_others
+        - slot: effects
+        - widget: ui.Effects
+    initial_control: tursom
+    cast:
+      anna: shared.anna
+      tursom: shared.tursom
+    default_start: 初遇
+    creation:
+      name:
+        field: identity.name
+        label: 你希望怎么称呼自己？
+        type: Text
+        detail: 留空沿用创角预设的名字。
+      age:
+        field: identity.age_years
+        label: 角色几岁？
+        type: Integer
+        min: 1
+        max: 120
+      height:
+        field: appearance.height_cm
+        label: 身高是多少厘米？
+        type: Height
+        min: 1
+        max: 300
+      weight:
+        field: appearance.weight_kg
+        label: 体重是多少公斤？
+        type: Weight
+        min: 1
+        max: 500
+      appearance:
+        field: appearance.build
+        label: 外貌和体型有什么特点？
+        type: Text
+      traits:
+        field: personality.traits
+        label: 性格关键词有哪些？
+        type: List
+        detail: 多项可用逗号分隔。
+      major:
+        field: identity.major
+        label: 在圣彼得堡读什么专业？
+        type: Text
+      russian:
+        field: languages.ru
+        label: 俄语水平如何？
+        type: Enum
+        options:
+        - none
+        - basic
+        - intermediate
+        - fluent
+        - native
+      finances:
+        field: background.livelihood
+        label: 家庭经济状况和生活费来源如何？
+        type: Text
+      cash:
+        field: state.cash
+        label: 初始生活费有多少卢布？
+        type: Integer
+        mode: default
+        default: 50000
+        min: 0
+      history:
+        field: background.history
+        label: 有哪些影响这次留学的经历？
+        type: List
+      other:
+        field: supplement
+        label: 还有哪些个人设定？
+        type: Text
+        detail: 可以直接用自然语言描述。
+    starts:
+      初遇:
+        scene: street
+        items:
+          polar_bear_doll:
+            name: 北极熊玩偶
+          cigarette:
+            name: 香烟
+          suitcase:
+            name: 行李箱
+        characters:
+          anna:
+            cash: 12000
+            pose: 安娜夹着北极熊玩偶，叼着烟，俯身冷淡地看向摔倒的陌生人。
+            pose_brief: 夹着玩偶，俯身看着摔倒的陌生人。
+            expression: 冷淡
+            gaze: tursom
+            inventory:
+            - polar_bear_doll
+            - cigarette
+            body:
+              satiety: 45
+              stamina:
+                current: 60
+            outfit:
+              top: 灰色宽大旧款男式连帽衫
+              inner: 黑色运动背心
+              bottom: 深蓝色牛仔裤
+              underwear: 白色平角内裤
+              shoes: 脏兮兮的白色球鞋
+              socks: 未穿
+          tursom:
+            pose: 拖着行李箱滑倒在地，穿得多，没摔疼，懒得立即起来
+            pose_brief: 拖着行李箱滑倒在地，还没起身。
+            inventory:
+            - suitcase
+        relationships:
+          anna->tursom:
+            identity: 陌生人
+            affection: -2
+        recent: 两人尚未交谈，未交换姓名，不知道对方的语言能力。tursom 发现了一间租金极低的公寓，还没有认出房东。没有入住、同居或恋爱经历。
+        next: '玩家原文：“（我拖着行李箱走在圣彼得堡旧城区的街道上，脚一滑，摔倒了，幸好穿的多，摔得不疼）老实说，不知道出于什么心态，我甚至懒得立即爬起来。这时，一抹影子盖在我的脸上。一个女孩俯身看向我，开口道...”
+
+
+          从女孩第一句话接起，不再重演摔倒。原始资料另记门口姿势为「转身往屋里走，夹着北极熊玩偶，叼着烟」，位置为「公寓门口，准备进入屋内」。这是门口的动作参考，接戏以最后一句的俯身为准，不提前让她离开。'
+        accounts: 月租 6,000 卢布。尚无付款记录，不能预扣房租或押金。
+      春节:
+        scene: bedroom
+        day: 98
+        weekday: 五
+        clock: 09:35
+        weather: 窗外白雪皑皑，屋里暖气充足
+        occasion: 二月上旬，大年初一
+        items:
+          polar_bear_doll:
+            name: 北极熊玩偶
+        characters:
+          anna:
+            cash: 17750
+            pose: 安娜刚睡醒，穿着燕麦奶白色珊瑚绒居家服和浅灰色毛绒地板袜，搂着灰扑扑的北极熊玩偶，缩在 tursom 怀里。
+            pose_brief: 刚醒，抱着北极熊玩偶蜷在被窝里。
+            inventory:
+            - polar_bear_doll
+            spatial:
+              anchor: bed
+              covered_by: quilt
+            body:
+              satiety: 58
+              stamina:
+                current: 86
+            outfit:
+              home: 燕麦奶白色珊瑚绒居家服
+              socks: 浅灰色毛绒地板袜
+            skills:
+            - 中文：笨蛋、饿了、抱抱、冷死了
+          tursom:
+            pose: 躺在被窝里搂着刚睡醒的安娜
+            spatial:
+              anchor: bed
+              covered_by: quilt
+            skills:
+            - 中餐
+            - 炖肉
+        relationships:
+          anna->tursom:
+            identity: 同居恋人
+            affection: 150
+        long_term: '仅本线及其分支继承 [Gemini 旧记录](../82_97.md)。tursom 是安娜的房客兼同居恋人，温和耐心，擅长中餐和炖肉，负责三餐。她叫他「穷光蛋管家」（broke butler），却心疼他花钱，常主动支付买菜和零食钱。她已习惯白天牵手出门，借他挡住陌生人的视线，遇到本地人又会主动帮他翻译。她听得懂「笨蛋、饿了、抱抱、冷死了」等零星中文。家里衣柜和洗漱台也有他的东西。
+
+
+          第83天，两人在街角咖啡馆吃过浆果蛋糕、喝过热可可，又去买了新衣。tursom 置办的衣橱：燕麦奶白珊瑚绒居家服、浅灰毛绒地板袜；炭黑过膝双面呢大衣、黑羊毛防滑雪地靴、深灰羊绒长围巾、半指毛绒手套；奶杏色露肩针织衫、浅灰格纹和黑灰暗格百褶短裙、白过膝棉袜、加绒黑连裤袜；黑蕾丝蝴蝶结薄纱睡裙及配套长袜、奶白拼浅樱粉蕾丝内衣套装。'
+        recent: tursom 这个寒假留在圣彼得堡陪安娜过年。第 96 天，两人一起买了年货，给木窗贴上红窗花和「福」字，给门把手和落地灯系上红缎带。除夕傍晚，安娜包的第一个饺子露了馅，鼻尖还沾了面粉。后来两人包出了整整两排饺子，吃过饺子又一起吃砂糖橘和零食守岁。
+        next: 初一早饭还没做。两人都没起床，等待玩家的第一步。谢肉节集市、郊外短途游、白夜和暑假回国筹备尚未发生。
+        accounts: 以导入记录末尾的余额为起点。安娜已付年货款 2,650 卢布；tursom 已预付下个月全额房租 6,000 卢布。两笔均已结算，不再重复记账。
+        creation:
+          cash:
+            field: state.cash
+            label: 已结算余额
+            type: Integer
+            mode: fixed
+            default: 18200
+    slug: old-town
+  metadata:
+    name: 圣彼得堡旧城区同居日常
+requires:
+  narrative: 1.0.0
+  human: 1.0.0
+  life: 1.0.0
+  shared: 1.0.0

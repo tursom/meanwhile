@@ -5,6 +5,8 @@ import unittest
 from unittest.mock import patch
 
 import setting
+import yaml
+from test_solo import install_story
 import state
 import timeline as tree
 from simulation import SimulationPipeline
@@ -80,9 +82,7 @@ class ActionQueue(unittest.TestCase):
 class CompositionLedger(unittest.TestCase):
     def setUp(self):
         examples = Path(__file__).resolve().parents[1] / 'examples'
-        self.enterContext(patch.object(setting, 'STORIES', examples))
-        setting.story.cache_clear()
-        self.addCleanup(setting.story.cache_clear)
+        install_story(self, 'eye-rewrites', yaml.safe_load((examples / 'eye-rewrites.yaml').read_text()))
         self.request = json.loads((examples / 'apply-drops.json').read_text())
         self.db = sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)

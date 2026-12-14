@@ -11,6 +11,7 @@ python3 engine/story.py restore 雾松
 ```
 
 - `archive 名` 把 `saves/名.sqlite` 压为 `saves/名.sqlite.zst`。可点名当前档；不更改 `CURRENT`。整库归档保留全部节点、CAS 对象、摘要、分支、标签、当前分支、存档身份、修订号和请求回执，区别于只导出一条路线的 `copy`。
+- [开档锁定的资源](TIMELINE.md#开档锁定的资源)及运行状态随库保存。`restore` 不会用当前清单重新装配故事、地图或世界书，也不恢复工作区的 `content/<package>/package.yaml` 源文件。
 - `archive --inactive` 跳过 `CURRENT` 指向的档和已归档的档。**没有 CURRENT 时，所有热档都符合条件**；记录格式错误或为链接时拒绝执行。逐档发布，遇错停止，已完成的档不回滚。不要用修改时间推断当前档。
 - `restore 名` 只解档，不切档。对热档执行 `restore`、对冷档点名执行 `archive` 都会报错。归档、解档不会推进剧情或改变版本号。
 - `list` 用 `[已归档]` 标记冷档。`show`、`history`、`context` 等只读命令，以及 `copy`、`visit` 的来源，按需解到 `saves/` 内的临时目录，只读打开，用完清理。`switch` 或写入冷档时在临时库操作，成功关闭后才发布热档；版本冲突、事务失败不消耗原归档。
@@ -19,7 +20,7 @@ python3 engine/story.py restore 雾松
 ## 安全与限制
 
 - 需要 Linux、带 `compression.zstd` 的 Python 3.14、支持 JSON 函数的 SQLite，以及支持目录 `flock`、硬链接和 `fsync` 的本地文件系统。CLI 和管理端串行持有相同的目录锁。只在可信、可写的 `saves/` 使用，不要同时用外部程序操作文件或保持连接。旧版进程不认识冷档，所有写入端使用新版后再归档。
-- 只支持 [v13 CAS 存档](TIMELINE.md) 所用的 SQLite `user_version=9`（`timeline.DB_VERSION`）。旧库的归档、解档及冷档临时读取都会被拒绝，不提供迁移。
+- 只支持 [v13 CAS 存档](TIMELINE.md)（快照 `schema_version=13`，SQLite `user_version=10`，即 `timeline.DB_VERSION`）。即使快照同为 v13，旧库的归档、解档及冷档临时读取也会被拒绝，不提供迁移。
 - 单库原始大小上限 8 GiB。只接受带原始大小和校验和的单帧 Zstd，不接受拼接、截断或尾随数据。归档和解档都会回读比对 SHA-256，检查 SQLite 版本、完整性、外键、当前节点和快照 JSON 语法；不逐节点重放或校验所有 CAS 对象。不是加密、签名或备份，重要存档仍需独立备份。
 - 需预留临时文件和事务日志空间。读取冷档也要完整解压并校验；列出多个冷档会逐一解压、占用目录锁。进程被强杀可能残留含明文的临时目录。
 - 拒绝存档链接（含悬空链接和多重硬链接）、非普通文件、同名双格式以及 `.sqlite-journal`、`.sqlite-wal`、`.sqlite-shm` 旁文件。归档和删除热档还要求能取得 SQLite 独占事务。仅支持独立的常规 SQLite 文件，不负责 WAL 合并或崩溃恢复。遇到旁文件请保留整组文件，关闭其他连接并由维护者核实日志恢复情况，**不要直接删除日志**。

@@ -8,33 +8,18 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 import engine_bridge as bridge
+import resource_library
 from story_server.service import engine_lock
 
 
 app = APIRouter()
 
 
-class PayloadBody(BaseModel):
+class PackageEditBody(BaseModel, extra='forbid'):
+    revision: str
     raw: str | None = None
-    data: dict[str, Any] | None = None
-
-
-class CreateCardBody(PayloadBody):
-    id: str
-
-
-class CreateWorldBody(BaseModel):
-    id: str
-    name: str
-    currency: str | None = None
-
-
-class CreateStoryBody(PayloadBody):
-    id: str
-
-
-class LoreSimulateBody(BaseModel):
-    query: str = ''
+    resource: dict[str, Any] | None = None
+    create: bool = False
 
 
 class CreateSaveBody(BaseModel):
@@ -69,6 +54,8 @@ def _guard(fn, *args, **kwargs):
             return fn(*args, **kwargs)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except resource_library.RevisionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -78,104 +65,24 @@ def api_overview():
     return _guard(bridge.get_overview)
 
 
-# ---------------------------------------------------------------------------
-# Characters & Presets
-# ---------------------------------------------------------------------------
-
-@app.get('/cards')
-def api_list_cards(kind: Literal['character', 'preset'] = Query('character')):
-    return {'items': _guard(bridge.list_cards, kind)}
+@app.get('/resources')
+def api_resources():
+    return _guard(resource_library.list_resources)
 
 
-@app.post('/cards')
-def api_create_card(body: CreateCardBody, kind: Literal['character', 'preset'] = Query('character')):
-    return _guard(bridge.save_card, kind, body.id, raw=body.raw, data=body.data, create=True)
+@app.post('/resources/{package_id}/validate')
+def api_validate_package(package_id: str, body: PackageEditBody):
+    return _guard(resource_library.edit_package, package_id, **body.model_dump())
 
 
-@app.put('/cards/{card_id}')
-def api_save_card(card_id: str, body: PayloadBody, kind: Literal['character', 'preset'] = Query('character')):
-    return _guard(bridge.save_card, kind, card_id, raw=body.raw, data=body.data, create=False)
+@app.put('/resources/{package_id}')
+def api_save_package(package_id: str, body: PackageEditBody):
+    return _guard(resource_library.edit_package, package_id, save=True, **body.model_dump())
 
-
-@app.post('/cards/{card_id}/validate')
-def api_validate_card(card_id: str, body: PayloadBody, kind: Literal['character', 'preset'] = Query('character')):
-    return _guard(bridge.validate_card, kind, card_id, raw=body.raw, data=body.data)
-
-
-@app.delete('/cards/{card_id}')
-def api_delete_card(card_id: str, kind: Literal['character', 'preset'] = Query('character')):
-    _guard(bridge.delete_card, kind, card_id)
-    return {'ok': True}
-
-
-@app.get('/cards/{card_id}/tavern')
-def api_export_tavern(card_id: str, kind: Literal['character', 'preset'] = Query('character')):
-    return _guard(bridge.export_tavern, kind, card_id)
-
-
-# ---------------------------------------------------------------------------
-# Worlds
-# ---------------------------------------------------------------------------
-
-@app.get('/worlds')
-def api_list_worlds():
-    return {'items': _guard(bridge.list_worlds)}
-
-
-@app.post('/worlds')
-def api_create_world(body: CreateWorldBody):
-    return _guard(bridge.create_world, body.id, body.name, body.currency)
-
-
-@app.put('/worlds/{world_id}/{file_kind}')
-def api_save_world_file(world_id: str, file_kind: Literal['world', 'lorebook', 'scenes'], body: PayloadBody):
-    return _guard(bridge.save_world_file, world_id, file_kind, raw=body.raw, data=body.data)
-
-
-@app.post('/worlds/{world_id}/{file_kind}/validate')
-def api_validate_world_file(world_id: str, file_kind: Literal['world', 'lorebook', 'scenes'], body: PayloadBody):
-    return _guard(bridge.validate_world_file, world_id, file_kind, raw=body.raw, data=body.data)
-
-
-@app.post('/worlds/{world_id}/lorebook/simulate')
-def api_simulate_lorebook(world_id: str, body: LoreSimulateBody):
-    return {'matches': _guard(bridge.simulate_lorebook, world_id, body.query)}
-
-
-@app.delete('/worlds/{world_id}')
-def api_delete_world(world_id: str):
-    _guard(bridge.delete_world, world_id)
-    return {'ok': True}
-
-
-# ---------------------------------------------------------------------------
-# Stories
-# ---------------------------------------------------------------------------
 
 @app.get('/stories')
 def api_list_stories():
     return {'items': _guard(bridge.list_stories)}
-
-
-@app.post('/stories')
-def api_create_story(body: CreateStoryBody):
-    return _guard(bridge.save_story, body.id, raw=body.raw, data=body.data, create=True)
-
-
-@app.put('/stories/{story_id}')
-def api_save_story(story_id: str, body: PayloadBody):
-    return _guard(bridge.save_story, story_id, raw=body.raw, data=body.data, create=False)
-
-
-@app.post('/stories/{story_id}/validate')
-def api_validate_story(story_id: str, body: PayloadBody):
-    return _guard(bridge.validate_story, story_id, raw=body.raw, data=body.data)
-
-
-@app.delete('/stories/{story_id}')
-def api_delete_story(story_id: str):
-    _guard(bridge.delete_story, story_id)
-    return {'ok': True}
 
 
 @app.get('/stories/{story_id}/form')

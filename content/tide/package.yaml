@@ -1,0 +1,113 @@
+id: tide
+version: 1.0.0
+resources:
+- id: tide.Map
+  type: narrative.Map
+  data:
+    scenes:
+      pier:
+        name: 旧码头
+        environment:
+          lighting: 雾灯一闪一灭
+          noise: 潮水漫过石阶的声音
+        facilities:
+          gauge: 水尺的红线刚被淹没
+      hall:
+        name: 车站大厅
+        environment:
+          lighting: 站台亮着应急灯
+          noise: 广播反复播放末班车即将进站的消息
+        facilities:
+          board: 时刻表停在零点整
+  metadata:
+    name: 回声湾地图
+- id: tide.Lorenetwork
+  type: narrative.Lore
+  data:
+    order: 1
+    key: []
+    constant: true
+    disable: false
+    comment: 城市的边界
+    content: 你是回声湾的城市意识。两个观测站同时在线，信息分别标明来源。你可以调配电力或借公共广播说话，但无法感受人类的饥饿、伸手取物，也不能直接知道站点之外发生的事。
+  metadata:
+    name: 城市的边界
+- id: tide.World
+  type: narrative.World
+  data:
+    name: 回声湾
+    stdlib:
+    - cognition
+    - perception
+    - spatial
+    archetypes:
+      world.Station:
+        capabilities:
+        - spatial.Located
+        - perception.Local
+      world.City:
+        capabilities:
+        - cognition.Memory
+        - cognition.Planner
+        - perception.Network
+        components:
+          world.Grid:
+            reserve: 72
+    definitions:
+      properties:
+        world.reserve:
+          type: std.Percentage
+          label: 电网储备
+          audience: self
+          importance: high
+      components:
+        world.Grid:
+          properties:
+            reserve: world.reserve
+    slug: tide
+    layout: tide.Map
+    lore:
+      network: tide.Lorenetwork
+  metadata:
+    name: 回声湾
+- id: tide.Story
+  type: narrative.Story
+  data:
+    name: 潮汐初醒
+    world: tide.World
+    initial_control: city
+    cast:
+      city: coast.civic
+      harbor: coast.station
+      terminal: coast.station
+    cast_archetypes:
+      city: world.City
+      harbor: world.Station
+      terminal: world.Station
+    creation:
+      name:
+        field: identity.name
+        label: 城市网络如何称呼自己？
+        type: Text
+    default_start: 零点
+    starts:
+      零点:
+        clock: 00:00
+        characters:
+          city:
+            observation_sources:
+            - harbor
+            - terminal
+          harbor:
+            spatial:
+              scene: pier
+          terminal:
+            spatial:
+              scene: hall
+        next: 零点，两个站点首次同时发来信号。码头的潮水已经越过警戒线，末班车即将到站。玩家尚未发出第一条调度指令。
+    slug: tide
+  metadata:
+    name: 潮汐初醒
+requires:
+  narrative: 1.0.0
+  coast: 1.0.0

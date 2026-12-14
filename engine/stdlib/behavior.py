@@ -23,6 +23,8 @@ COVERAGE = 'exposure.Coverage'
 VISIBLE_STATE = 'exposure.VisibleState'
 EDGE_PLAY = 'play.EdgePlay'
 SUSPENSION = 'play.Suspension'
+PHYSIOLOGY_RESERVOIR = 'physiology.Reservoir'
+PHYSIOLOGY_BLADDER = 'physiology.Bladder'
 
 
 def _keys(data, required, optional=()):
@@ -348,3 +350,127 @@ def suspension_tension(state, roles, params):
     if value == current['tension']:
         raise ValueError('张力没有变化')
     return {subject: {SUSPENSION: {'tension': value}}}
+
+
+def _text(value):
+    if type(value) is not str or not value.strip() or len(value) > 256:
+        raise ValueError('内容物须为非空文本（最多 256 字）')
+    return value
+
+
+def settle_physiology(state, minutes):
+    """推进周期储备与膀胱；满容量后截断并标记满溢，余数跨回合保留。"""
+    if type(minutes) is not int or minutes < 0:
+        raise ValueError('标准库时间应为非负整数分钟')
+    edits = {}
+    for owner, attached in sorted(state['components'].items()):
+        reservoir = attached.get(PHYSIOLOGY_RESERVOIR)
+        if reservoir is not None:
+            capacity = reservoir['volume']['capacity']
+            current = reservoir['volume']['current']
+            progress = reservoir['progress_minutes']
+            if reservoir['fill_amount'] > 0:
+                cycles, progress = divmod(progress + minutes, reservoir['fill_minutes'])
+                current = min(capacity, current + cycles * reservoir['fill_amount'])
+            overflow = current >= capacity
+            patch = {}
+            if progress != reservoir['progress_minutes']:
+                patch['progress_minutes'] = progress
+            if current != reservoir['volume']['current']:
+                patch['volume'] = {'current': current, 'capacity': capacity}
+            if overflow != reservoir['overflowing']:
+                patch['overflowing'] = overflow
+            if patch:
+                edits.setdefault(owner, {})[PHYSIOLOGY_RESERVOIR] = patch
+        bladder = attached.get(PHYSIOLOGY_BLADDER)
+        if bladder is not None:
+            capacity = bladder['volume']['capacity']
+            current = bladder['volume']['current']
+            progress = bladder['progress_minutes']
+            if bladder['urine_amount'] > 0:
+                cycles, progress = divmod(progress + minutes, bladder['cycle_minutes'])
+                current = min(capacity, current + cycles * bladder['urine_amount'])
+            other = min(bladder['other_volume'], current)
+            overflow = current >= capacity
+            patch = {}
+            if progress != bladder['progress_minutes']:
+                patch['progress_minutes'] = progress
+            if current != bladder['volume']['current']:
+                patch['volume'] = {'current': current, 'capacity': capacity}
+            if other != bladder['other_volume']:
+                patch['other_volume'] = other
+            if overflow != bladder['overflowing']:
+                patch['overflowing'] = overflow
+            if patch:
+                edits.setdefault(owner, {})[PHYSIOLOGY_BLADDER] = patch
+    return edits
+
+
+def fill_reservoir(state, roles, params):
+    _keys(roles, {'owner'})
+    _keys(params, {'amount'})
+    amount = _positive(params['amount'])
+    owner = roles['owner']
+    current = _component(state, owner, PHYSIOLOGY_RESERVOIR)
+    capacity = current['volume']['capacity']
+    volume = min(capacity, current['volume']['current'] + amount)
+    overflowing = volume >= capacity
+    if volume == current['volume']['current'] and overflowing == current['overflowing']:
+        raise ValueError('储备已满溢，没有可填入容量')
+    return {owner: {PHYSIOLOGY_RESERVOIR: {
+        'volume': {'current': volume, 'capacity': capacity}, 'overflowing': overflowing}}}
+
+
+def drain_reservoir(state, roles, params):
+    _keys(roles, {'owner'})
+    _keys(params, {'amount'})
+    amount = _positive(params['amount'])
+    owner = roles['owner']
+    current = _component(state, owner, PHYSIOLOGY_RESERVOIR)
+    before = current['volume']['current']
+    if before == 0:
+        raise ValueError('储备已经为空')
+    capacity = current['volume']['capacity']
+    volume = max(0, before - amount)
+    overflowing = volume >= capacity
+    return {owner: {PHYSIOLOGY_RESERVOIR: {
+        'volume': {'current': volume, 'capacity': capacity}, 'overflowing': overflowing}}}
+
+
+def fill_bladder(state, roles, params):
+    _keys(roles, {'owner'})
+    _keys(params, {'amount', 'content'})
+    amount = _positive(params['amount'])
+    content = _text(params['content'])
+    owner = roles['owner']
+    current = _component(state, owner, PHYSIOLOGY_BLADDER)
+    capacity = current['volume']['capacity']
+    before = current['volume']['current']
+    volume = min(capacity, before + amount)
+    other = min(volume, current['other_volume'] + amount)
+    overflowing = volume >= capacity
+    if (volume == before and other == current['other_volume'] and
+            content == current['other_content'] and overflowing == current['overflowing']):
+        raise ValueError('膀胱已满溢，没有可灌入容量')
+    return {owner: {PHYSIOLOGY_BLADDER: {
+        'volume': {'current': volume, 'capacity': capacity}, 'other_volume': other,
+        'other_content': content, 'overflowing': overflowing}}}
+
+
+def drain_bladder(state, roles, params):
+    _keys(roles, {'owner'})
+    _keys(params, {'amount'})
+    amount = _positive(params['amount'])
+    owner = roles['owner']
+    current = _component(state, owner, PHYSIOLOGY_BLADDER)
+    before = current['volume']['current']
+    if before == 0:
+        raise ValueError('膀胱已经排空')
+    capacity = current['volume']['capacity']
+    volume = max(0, before - amount)
+    other = min(current['other_volume'], volume)
+    content = current['other_content'] if other else '无'
+    overflowing = volume >= capacity
+    return {owner: {PHYSIOLOGY_BLADDER: {
+        'volume': {'current': volume, 'capacity': capacity}, 'other_volume': other,
+        'other_content': content, 'overflowing': overflowing}}}

@@ -184,7 +184,7 @@ class ReferenceTest(unittest.TestCase):
             'nodes': {'log': record('a', lifecycle=TTL)}, 'edges': {'note': link('b')}}))
         dead = advance(saved, turn())
         self.assertFalse(items.keys() & dead['items'].keys())
-        self.assertFalse(dead['components'])
+        self.assertEqual(dead['components'], self.start['components'])
         rooted = advance(saved, turn(graph={'edges': {'note': link('b', strength='strong')}}))
         self.assertTrue(items.keys() <= rooted['items'].keys())
         with self.assertRaises(ValueError):

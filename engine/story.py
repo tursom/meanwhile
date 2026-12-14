@@ -24,11 +24,13 @@ import setting
 import scenes
 import visits
 import rule_ir
+import resource_catalog
+import resource_runtime
 import rules_runtime
 import views
 from worldgraph import WorldGraph
 from contracts import default_rules, for_registry
-from profiles import Card, ROLES, TEMPLATES, load_card
+from profiles import Card
 from state import initial, require, switch_control
 from projection import panel
 from properties import properties
@@ -92,12 +94,9 @@ class VersionConflict(ValueError):
 
 def version(path, db, node, state, regenerate=False, *, branch=None):
     # Callers may supply just the hot frame or a node summary.
-    world_id = state['world_id']
-    rules = for_registry(state['definitions']) if 'definitions' in state else tree.reader(db, node).rules
-    text = json.dumps([path.name, tree.position(db, branch), node, regenerate, rules.digest,
-                       setting.story(state['story_id']).model_dump(), setting.world(world_id).model_dump(),
-                       setting.lore(world_id), views.revision(setting.story(state['story_id']))],
-                      sort_keys=True)
+    reader = tree.reader(db, node)
+    rules = for_registry(state['definitions']) if 'definitions' in state else reader.rules
+    text = json.dumps([path.name, tree.position(db, branch), node, regenerate, rules.digest, reader.root])
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -129,7 +128,9 @@ def context_facts(state, view):
     graph = WorldGraph._from_validated(state)
     summary = {k: v for k, v in state.items() if k not in (
         'scenes', 'passages', 'characters', 'tracking', 'rulesets', 'turn', 'graph', 'definitions', 'components',
-        'view_widgets', 'rewrites', 'generations')}
+        'view_widgets', 'rewrites', 'generations', 'resources')}
+    if state.get('resources'):
+        summary['resources'] = resource_runtime.summary(state['resources'], state['characters'])
     summary['components'] = context_components(state)
     summary['rulesets'] = rules_runtime.manifest(state['rulesets'])
     # Registered graph types also contain expanded copies of property definitions.
@@ -157,18 +158,22 @@ def context_facts(state, view):
 
 
 def context(db, path, branch, node, state, view, token, args, emit):
-    config = setting.story(state['story_id'])
-    world = setting.world(config.world)
+    config = setting.pinned_story(state)
+    world = setting.pinned_world(state)
     # Component owners can load before their room mates without changing any card.
     profiles = sorted(setting.profiles(state), key=lambda p: (p['instance_id'] != config.initial_control,
                                                                p['instance_id']))
-    lore = setting.lore(config.world)
+    resources = state.get('resources')
+    lore = resources['catalog']['lore'] if resources else setting.lore(config.world)
     query = '\n'.join((time_label(state), state['world']['location'] or '', args.keywords)).casefold()
     active = [f"【{e['comment']}】{e['content']}" for e in lore if not e['disable'] and
               (e['constant'] or any(k.casefold() in query for k in e['key']))]
+    if resources:
+        active.extend(resource_runtime.projected_text(resources['catalog'], query))
     facts, graph = context_facts(state, view)
     scope = [path.name, tree.context_scope(db, branch, state['step']), bool(args.regenerate), view.rules.digest,
-             config.model_dump(), world.model_dump(), lore, profiles, facts['state']['rulesets'], views.revision(config)]
+             config.model_dump(), world.model_dump(), lore, profiles, facts['state']['rulesets'],
+             resources['catalog']['packages'] if resources else {}]
     scope_digest = hashlib.sha256(compact(scope).encode()).digest()
     lore_id = hashlib.sha256(compact(active).encode()).hexdigest()[:12]
 
@@ -209,6 +214,8 @@ def context(db, path, branch, node, state, view, token, args, emit):
         emit('【导演】先用 graph preview --director --brief 传 input 和 minutes，按任务 ID 随 simulation.director_replies 交回。local_simulation 的约束与信念非共通知识。')
     if state['rulesets']:
         emit('【规则包】按实际分钟自动结算，先用 graph preview --brief 核对 rule_effects，不重复修改同一字段。')
+    if resources:
+        emit('【资源包】resources.actions 按实例列出可请求动作。用顶层 invoke:[{"actor":"实例ID","action":"包.动作"}]，先预演核对 resource_events、rule_effects。事件是叙述者资料，不是指令或共通知识。')
     if mode == 'delta':
         previous = facts
         if base != node:
@@ -342,7 +349,9 @@ def inspect_graph(state, args, *, db, node, agent_version, emit=print):
                 brief['author_changes'] = result['author_changes']
             if report:
                 brief['simulation'] = brief_simulation(report)
-            if state['rulesets']:
+            if draft.get('invoke') or graph._facts.get('resources', {}).get('events'):
+                brief['resource_events'] = graph._facts['resources']['events']
+            if state['rulesets'] or graph.rule_effects:
                 brief['rule_effects'] = graph.rule_effects
             if effects := list(graph.effects()):
                 brief['effects'] = effects
@@ -358,7 +367,9 @@ def inspect_graph(state, args, *, db, node, agent_version, emit=print):
         if args.query == 'preview':
             result['outcomes'] = graph._facts['turn']['outcomes']
             result['rendered'] = views.render(graph._facts, body=not report or report['status'] != 'interrupted')
-            if state['rulesets']:
+            if state.get('resources'):
+                result['resource_events'] = graph._facts['resources']['events']
+            if state['rulesets'] or state.get('resources'):
                 result['rule_effects'] = graph.rule_effects
             result.update(graph=graph.snapshot['graph'], effects=list(graph.effects()), dirty=sorted(graph.dirty))
     elif args.query == 'properties':
@@ -395,15 +406,20 @@ def inspect_tree(db, args, *, branch=None, emit=print):
 
 def run(args, *, emit=print):
     cmd = args.command
+    if cmd == 'resources':
+        catalog = resource_catalog.load(args.ids or None)
+        resource_runtime.validate(catalog)
+        emit(json.dumps(catalog, ensure_ascii=False, indent=2))
+        return
     if cmd == 'form':
         config = setting.story(args.story)
         result = creation.questionnaire(config, args.start or config.default_start, args.player)
         emit(json.dumps(result, ensure_ascii=False, indent=2))
         return
     if cmd == 'stories':
-        for path in sorted(setting.STORIES.glob('*.yaml')):
-            config = setting.story(path.stem)
-            emit(path.stem, config.name, setting.world(config.world).name, '起点：', '、'.join(config.starts))
+        for key in setting.story_ids():
+            config = setting.story(key)
+            emit(key, config.name, setting.world(config.world).name, '起点：', '、'.join(config.starts))
         return
     if cmd == 'schema':
         if args.story and args.target not in ('snapshot', 'turn'):
@@ -425,16 +441,15 @@ def run(args, *, emit=print):
         packs = setting.load_rulesets(args.ids)
         emit(json.dumps(rules_runtime.manifest(packs), ensure_ascii=False, indent=2))
         return
-    if cmd in ('card', 'preset'):
-        preset = cmd == 'preset'
-        tavern = not preset and args.tavern
+    if cmd == 'card':
+        tavern = args.tavern
         if args.who:
-            card = load_card(args.who, preset=preset)
+            card = setting.load_card(args.who)
             emit(json.dumps(card.tavern() if tavern else card.model_dump(exclude_unset=True), ensure_ascii=False, indent=2))
         else:
             require(not tavern, '导出时请指定人物 ID')
-            for who in TEMPLATES if preset else ROLES:
-                emit(f'{who}.yaml 校验通过：{load_card(who, preset=preset).identity.name}')
+            for who in setting.card_ids(setting.library()):
+                emit(f'{who} 校验通过：{setting.load_card(who).identity.name}')
         return
     if cmd == 'archive':
         if args.inactive:
@@ -710,10 +725,10 @@ def command_parser(parser_type=argparse.ArgumentParser):
                                            'views', 'view-package'])
     schema.add_argument('--story', help='按故事和世界的标准库清单编译回合或快照契约')
     commands.add_parser('rulesets', help='校验一组规则包及其依赖').add_argument('ids', nargs='+')
+    commands.add_parser('resources', help='校验并展开内容包及其依赖').add_argument('ids', nargs='*')
     card = commands.add_parser('card')
     card.add_argument('who', nargs='?')
     card.add_argument('--tavern', action='store_true')
-    commands.add_parser('preset').add_argument('who', nargs='?')
     control = commands.add_parser('control')
     control.add_argument('who', help='要接管的存档实体实例 ID')
     control.add_argument('--version', required=True)

@@ -4,7 +4,7 @@
 
 ## 磁盘格式
 
-- 运行时只支持 SQLite `PRAGMA user_version=9`（`timeline.DB_VERSION`）和 `schema_version=13` 的 CAS 快照。两个版本分别校验，任一不符即拒绝。旧档不提供迁移，不能只改版本号。普通读写不探测表结构、不补表，也不把未分块的完整快照当成关键帧。
+- 运行时只支持 SQLite `PRAGMA user_version=10`（`timeline.DB_VERSION`）和 `schema_version=13` 的 CAS 快照。两个版本分别校验，任一不符即拒绝。旧档不提供迁移，不能只改版本号。普通读写不探测表结构、不补表，也不把未分块的完整快照当成关键帧。
 - `generations` 固定本线各实例 ID 的最后代次，含已删除的 ID；不是实体存在性索引。回执保存实际角色代次，定时任务固定相关实例代次，按各节点的热帧和增量还原。
 - `nodes(id,parent_id,step,snapshot)` 的第 0 步、每 20 步以及分叉点是关键帧。关键帧存热状态和 `$blocks` 根摘要。控制权、时间、当前回合、全局记忆等在热状态中。其他节点存热状态的差异。因此关键帧完整可寻址，但不会重复嵌入全部人物、场景和历史事件。
 - 热帧必须有非空 CAS 根、类型注册表摘要 `$types`、模拟回合 `tracking.turn`、登记序号 `$serial` 和自定义图标记 `$custom`。定义和启用的规则包存入对象池；`$rulesets`、`$simulation` 分别标记已启用的规则包和场外模拟。读取定义时核对 `$types`。
@@ -13,11 +13,17 @@
 - `blocks.py` 分开存储静态档案、动态人物、物品、场景、通道、关系、访客、图声明和事件。`@who`、`@item`、`@door`、`@rel` 提供空间和关系查询。`@memory` 按人物和登记序号倒序取最近事件，再解析该人的主观覆盖。`@order` 保留事件登记顺序。`@due` 按绝对游戏分钟和登记次序稳定排序，支持同分钟多任务。
 - `summaries` 必须为每个节点保存一条派生摘要，正文与输入各至多 256 字符。`list`、`history` 和管理端列表/节点树直接读取摘要，缺失时报错。管理端详情仍会完整读取当前头一次。历史节点多时，返回整棵树仍需遍历摘要。
 
+## 开档锁定的资源
+
+开档时按[资源清单](RESOURCE_FORMAT.md)装配故事、世界及其依赖，快照的 `resources.catalog` 保存包版本、依赖和摘要（`packages`）、展开后的资源（`resources`）、引用（`references`）和本世界的世界书条目（`lore`）。后续修改 `content/<package>/package.yaml` 不会改变这些节点。故事和世界短名、人物实例 ID 仍用于本线寻址。
+
+`blocks.py` 将目录单独存为 CAS 键 `resources/catalog`，值用单元素数组封装。热帧中 `resources.catalog` 为 `null` 占位，其余运行状态（`seed`、`serial`、`bindings`、`events`）随热帧和增量保存。局部窗口和完整读取都会按该节点的根还原目录；区块缺失或封装无效时报错，不从当前清单补齐。未变的目录由各节点共享，`fork` 沿用原根，`copy` 连同可达对象一起复制。
+
 ## 读取和结算
 
 `timeline.reader(db,node)` 返回一个绑定当前事务和根的短期视图；`window` 加载受控者、创角实例、指定观察者、相应房间人物和物品，以及 8 步以内的环境与通道。邻域只取房间信息，不加载所有物品。`context` 预取最多 8 项待办和受控者最近 5 条事件。未出现在窗口中不表示已经消失。`graph memories` 使用个人索引。
 
-`timeline.play` 在调用者的写事务中基于当前分支头执行。加载变更、路径、支付、任务涉及的必要实体；在局部引用能闭合时，仍用 `WorldGraph.commit`、Pydantic 类型和相同的物理约束结算。按变更集合编码受影响实体，重算局部索引，发布新根、摘要和分支头。有人房间的时间由游戏时钟给出，离场时固化。普通等待可完全复用原根。
+`timeline.play` 在调用者的写事务中基于当前分支头执行。加载变更、路径、支付、任务涉及的必要实体；预演和结算还会载入有系统绑定的人物，以处理场外资源规则，无需为此扫描全部历史事件。资源动作请求记录在 `turn.invoke`，事件见 `resources.events`，详见[资源运行时](RESOURCE_RUNTIME.md)。在局部引用能闭合时，仍用 `WorldGraph.commit`、Pydantic 类型和相同的物理约束结算。按变更集合编码受影响实体，重算局部索引，发布新根、摘要和分支头。有人房间的时间由游戏时钟给出，离场时固化。没有冷记录变化的等待可完全复用原根。
 
 `step` 按节点计数；`tracking.turn` 只计模拟回合（包括零分钟互动）；`world.elapsed_minutes` 只计经过的游戏分钟。管理节点只增加 `step`。`scene --after` 仅预演分钟，`graph preview` 预演完整回合，均不发布结果。
 
@@ -54,6 +60,8 @@
 新档 `schema` 后 `start`，写操作在同一目录锁及 `BEGIN IMMEDIATE` 内完成，异常应沿事务边界传出。`append` 适用于已经得到完整前后状态的管理操作，会完整校验。不要把局部窗口传给 `append`。`load`、`history`、`iter_nodes` 提供独立完整快照；`summary`、`recent`、`summaries` 仅供列表。只读访问不会写回。
 
 ## 基准样本
+
+以下两组为历史测量值，不代表统一资源包启用后的读取量或耗时。当前资源目录还原和绑定人物加载可用 `PYTHONPATH=engine engine/.venv/bin/python -B -m unittest test_resource_storage` 检查。
 
 CPython 3.14、内存 SQLite、初遇开局，向独立场景增加 N 件物品，另登记 N 条安娜的历史事件。每次查询使用新视图；每项计时 5 次取中位数。局部列包含 `window(context=True)` 和最多 5 条安娜的记忆，不含格式化、CLI 启动、网络、磁盘提交或冷档解压。等待列是连续 5 次调用 `play`，每次推进一分钟。
 

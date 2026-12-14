@@ -10,11 +10,13 @@ from contracts import (for_registry, Decrease, Extension, ExtensionEdits, Increa
 import lifecycle
 import property_lifecycle
 import setting
+import stdlib
 import scenes
 import timers
 import creation
 import worldgraph
 import rules_runtime
+import resource_runtime
 import rewriting
 import composition
 import generations
@@ -42,9 +44,10 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
     config = setting.story(story_id)
     origin = origin or config.default_start
     require(origin in config.starts, f'本故事没有起点：{origin}')
-    definitions = setting.type_definitions(config)
+    catalog = setting.content(config)
+    definitions = setting.type_definitions(config, catalog=catalog)
     card, edits = creation.build(config, origin, template, {} if answers is None else answers, seed,
-                                 definitions=definitions)
+                                 definitions=definitions, catalog=catalog)
     start = config.starts[origin]
     controlled = config.initial_control if control is None else control
     require(controlled in config.cast, f'未知人物：{controlled}')
@@ -52,7 +55,7 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
     components = deepcopy(start.components)
     people = {}
     for instance, card_id in config.cast.items():
-        base = card if instance == config.initial_control else setting.local_card(config.world, card_id)
+        base = card if instance == config.initial_control else setting.cast_card(config, card_id, catalog=catalog)
         name, spec = setting.archetype(config, instance, base, definitions)
         person = character(setting.freeze_profile(base, story_id, origin), archetype=name, capabilities=spec.capabilities)
         initial_values = start.characters.get(instance, {})
@@ -77,7 +80,7 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         'definitions': definitions, 'components': components,
         'view_widgets': {},
         'graph': start.graph.model_dump(),
-        'rulesets': setting.load_rulesets(config.rulesets),
+        'rulesets': setting.load_rulesets(config.rulesets, catalog=catalog),
         'rewrites': setting.rewrite_library(config),
         'generations': {},
         'step': 0, 'origin': origin, 'characters': people, 'items': deepcopy(start.items), 'visitors': {},
@@ -89,6 +92,8 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         'turn': {'input': '', 'narration': '', 'minutes': 0, 'payments': [], 'changes': {}},
     }
     creation.apply(state, edits)
+    if catalog['packages']:
+        resource_runtime.initialize(state, catalog, seed, setting.lore(config.world, catalog))
     type_modules.install_graph(state)
     scenes.seed(state)
     views.ViewRegistry(state, config=config)
@@ -104,6 +109,8 @@ def management_step(state, action, message, *, previous):
     timers.prune(state)
     state['step'] += 1
     state['turn'] = {'input': action, 'narration': message, 'minutes': 0, 'payments': [], 'changes': {}}
+    if state.get('resources'):
+        state['resources']['events'] = []
     return normalize(state)
 
 
@@ -137,7 +144,7 @@ def _validated(state, *, local=False, writes=None):
             field = type_modules.extension_field(result['definitions'], entry)
             type_modules.validate_property(result, owner, field, entry['value'])
     people = result['characters']
-    config = setting.story(result['story_id'])
+    config = setting.pinned_story(result)
     require(result['world_id'] == config.world and result['origin'] in config.starts, '世界或起点不匹配')
     narrative.validate(result)
     visitors = result['visitors']
@@ -298,6 +305,10 @@ def _advance(graph, turn, *, local=False, count_turn=True):
     request.graph._apply(state['graph'], state['definitions'])
     type_modules.remove_orphans(state)
     type_modules.apply_components(state, request.components, effects)
+    standard_clock = stdlib.settle_time(state, request.minutes, effects)
+    computed.update(standard_clock)
+    resource_runtime.settle(state, state['turn'].get('invoke', []), effects, timed=standard_clock)
+    computed.update(stdlib.settle_time(state, 0))
     composition.finish(previous, state, request)
     if state['rewrites']['constraints']:
         import relation_constraints

@@ -1,9 +1,7 @@
 """The runtime consumes portable JSON only, not authoring code."""
 from copy import deepcopy
 import json
-from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -290,7 +288,8 @@ class RuleTest(unittest.TestCase):
             WorldGraph({**world.snapshot, 'graph': data}).commit(turn())
 
     def test_registry_and_graph_selectors_are_distinct(self):
-        config = setting.story(setting.DEFAULT).model_copy(update={'type_packages': ['magic']})
+        config = setting.story(setting.DEFAULT).model_copy(deep=True)
+        config.content.append('magic')
         with patch.object(setting, 'story', return_value=config):
             data = self.start()
         pack = graph_pack()
@@ -472,38 +471,38 @@ class RuleTest(unittest.TestCase):
 
     def test_pin_preview_fork_copy_and_interrupt(self):
         db = self.database()
-        with TemporaryDirectory() as folder, patch.object(setting, 'RULESETS', Path(folder)):
-            path = Path(folder, 'demo.rest.ir.json')
-            path.write_text(json.dumps(self.pack))
-            config = setting.story(setting.DEFAULT).model_copy(update={'rulesets': ['demo.rest']})
-            with patch.object(setting, 'story', return_value=config):
-                start = state.initial('初遇', seed=1)
-                self.assertEqual(start['rulesets'], [self.pack])
-                start['characters']['anna']['posture'] = 'lying'
-                start['characters']['anna']['body']['stamina']['current'] = 60
-                with db:
-                    tree.start(db, start)
-                path.unlink()
-                with self.assertRaises(ValueError):
-                    state.initial()
-                view = tree.reader(db, 0)
-                self.assertNotIn('rulesets', view.hot)
-                self.assertEqual(stamina(view.preview(turn())), 70)
-                self.assertEqual(stamina(tree.load(db, 0)), 60)
-                with db:
-                    node = tree.play(db, turn(0, simulation={'schedule': [{'task_id': 'call', 'due_time': 5,
-                        'event': {'event_id': 'call', 'event_type': 'observation'}, 'requires_player_decision': True}]}))
-                    report = {}
-                    head = tree.play(db, turn(60), report=report)
-                self.assertEqual(report['actual_end_time'], 5)
-                self.assertEqual(stamina(tree.load(db, head)), 70)
-                with db:
-                    tree.mark(db, 'other', node, branch=True)
-                    fork = tree.play(db, turn(1))
-                self.assertEqual(stamina(tree.load(db, fork)), 62)
-                dest = self.database()
-                tree.export(db, dest, head)
-                self.assertEqual(stamina(tree.load(dest, tree.play(dest, turn(2)))), 74)
+        config = setting.story(setting.DEFAULT).model_copy(deep=True)
+        config.content.append('demo')
+        with patch.object(setting, 'story', return_value=config):
+            start = state.initial('初遇', seed=1)
+        self.assertEqual(start['rulesets'], [self.pack])
+        self.assertEqual(start['resources']['catalog']['resources']['demo.rest']['data'], self.pack)
+        start['characters']['anna']['posture'] = 'lying'
+        start['characters']['anna']['body']['stamina']['current'] = 60
+        with db:
+            tree.start(db, start)
+        self.assertNotIn(self.pack, state.initial()['rulesets'])
+        with patch.object(setting, 'content', side_effect=ValueError('资源包不存在：demo')):
+            with self.assertRaisesRegex(ValueError, '资源包不存在'):
+                state.initial()
+            view = tree.reader(db, 0)
+            self.assertNotIn('rulesets', view.hot)
+            self.assertEqual(stamina(view.preview(turn())), 70)
+            self.assertEqual(stamina(tree.load(db, 0)), 60)
+            with db:
+                node = tree.play(db, turn(0, simulation={'schedule': [{'task_id': 'call', 'due_time': 5,
+                    'event': {'event_id': 'call', 'event_type': 'observation'}, 'requires_player_decision': True}]}))
+                report = {}
+                head = tree.play(db, turn(60), report=report)
+            self.assertEqual(report['actual_end_time'], 5)
+            self.assertEqual(stamina(tree.load(db, head)), 70)
+            with db:
+                tree.mark(db, 'other', node, branch=True)
+                fork = tree.play(db, turn(1))
+            self.assertEqual(stamina(tree.load(db, fork)), 62)
+            dest = self.database()
+            tree.export(db, dest, head)
+            self.assertEqual(stamina(tree.load(dest, tree.play(dest, turn(2)))), 74)
 
     def test_offscreen_visitor_without_full_history(self):
         data = self.start()

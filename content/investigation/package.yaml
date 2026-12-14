@@ -1,0 +1,75 @@
+id: investigation
+version: 1.0.0
+resources:
+- id: investigation.Types
+  type: core.TypePackage
+  data:
+    ir: story.types/1
+    id: investigation
+    version: 1.0.0
+    definitions:
+      properties:
+        investigation.sanity:
+          type: std.Percentage
+          label: 理智
+          audience: self
+        investigation.spot:
+          type: std.Percentage
+          label: 侦查
+          audience: self
+      components:
+        investigation.Sheet:
+          properties:
+            sanity: investigation.sanity
+            spot: investigation.spot
+- id: investigation.Investigator
+  type: core.Archetype
+  data:
+    capabilities:
+    - biology.Body
+    - cognition.Memory
+    - psychology.Mind
+    - spatial.Located
+    - perception.Local
+    components:
+      investigation.Sheet:
+        sanity: 60
+        spot: 55
+- id: investigation.Checks
+  type: core.System
+  data:
+    archetype: investigation.Investigator
+    fields:
+      sanity: components.investigation.Sheet.sanity
+      spot: components.investigation.Sheet.spot
+- id: investigation.Spot
+  type: core.Action
+  metadata:
+    name: 侦查检定
+  data:
+    system: investigation.Checks
+    effects:
+    - sides: 100
+      target: spot
+      success: investigation.Found
+      failure: investigation.Missed
+- id: investigation.Sanity
+  type: core.Action
+  metadata:
+    name: 理智检定
+  data:
+    system: investigation.Checks
+    effects:
+    - sides: 100
+      target: sanity
+      success: investigation.Steady
+      failure: investigation.Shaken
+- id: investigation.Loss
+  type: core.Rule
+  data:
+    system: investigation.Checks
+    event: investigation.Shaken
+    effects:
+    - field: sanity
+      op: add
+      value: -2

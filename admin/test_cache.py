@@ -1,11 +1,8 @@
-"""Request-boundary cache tests with private copies of engine resources."""
+"""Request-boundary cache tests against private content manifests."""
 
-import json
 import os
 from pathlib import Path
-import shutil
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -14,176 +11,145 @@ if str(ADMIN_DIR) not in sys.path:
     sys.path.insert(0, str(ADMIN_DIR))
 
 import engine_bridge as bridge  # noqa: E402
-from engine_bridge import profiles, setting  # noqa: E402
+import resource_library  # noqa: E402
+from engine_bridge import setting  # noqa: E402
+from test_admin import PrivateAdminTestCase  # noqa: E402
 
 
-class CacheTest(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.addCleanup(bridge.refresh_engine_caches)
-        for module, attr, folder in (
-            (profiles, 'CARDS', 'characters'), (profiles, 'PRESETS', 'presets'),
-            (setting, 'WORLDS', 'worlds'), (setting, 'STORIES', 'stories'),
-        ):
-            dest = self.root / folder
-            shutil.copytree(getattr(module, attr), dest)
-            self.enterContext(patch.object(module, attr, dest))
-        self.world = setting.WORLDS / 'fantasy'
-        bridge.refresh_engine_caches()
-
+class CacheTest(PrivateAdminTestCase):
     def cached(self):
         return {
-            'card': profiles.load_card('anna'),
-            'local': setting.local_card('fantasy', 'anna'),
+            'library': setting.library(),
             'world': setting.world('fantasy'),
-            'lore': setting.lore('fantasy'),
             'story': setting.story('herbalist'),
         }
 
-    def assert_reloaded(self, before, *keys):
+    def assert_cache(self, before, *, reloaded):
         after = self.cached()
-        self.assertEqual({key for key in before if before[key] is not after[key]}, set(keys))
+        for key, value in before.items():
+            with self.subTest(cache=key):
+                self.assertEqual(after[key] is not value, reloaded)
         return after
 
     def test_unchanged_requests_and_force(self):
         before = self.cached()
+        (self.content / 'fantasy/draft.yaml').write_text('unfinished: [', encoding='utf-8')
         with patch.object(bridge.contracts, 'source_digest', return_value=bridge.contracts.SOURCE_DIGEST) as digest:
-            bridge.refresh_engine_caches()
-            bridge.simulate_lorebook('fantasy', '')
-            self.assertEqual(digest.call_count, 2)
-            self.assert_reloaded(before)
-        bridge.refresh_engine_caches(force=True)
-        after = self.assert_reloaded(before, *before)
-        bridge.refresh_engine_caches()
-        self.assert_reloaded(after)
-
-    def test_disk_card_edit_and_switched_root(self):
-        before = self.cached()
-        path = profiles.CARDS / 'anna.yaml'
-        data = before['card'].model_dump(mode='json')
-        data['identity']['name'] = '改名'
-        path.write_text(json.dumps(data), encoding='utf-8')
-        bridge.refresh_engine_caches()
-        after = self.assert_reloaded(before, 'card', 'local')
-        self.assertEqual(after['local'].identity.name, '改名')
-        other = self.root / 'other'
-        other.mkdir()
-        os.link(path, other / path.name)
-        bridge.refresh_engine_caches()
-        original = profiles.load_card('anna')
-        with patch.object(profiles, 'CARDS', other):
-            bridge.refresh_engine_caches()
-            self.assertIsNot(profiles.load_card('anna'), original)
-
-    def test_card_indices_and_questionnaire_follow_add_and_delete(self):
-        preset = profiles.load_card('tursom', preset=True).model_dump(mode='json')
-        preset['id'] = 'extra'
-        bridge.save_card('preset', 'extra', data=preset, create=True)
-        self.assertIn('extra', bridge.story_creation_form('herbalist')['templates'])
-        self.assertIs(bridge.engine_story.TEMPLATES, profiles.TEMPLATES)
-        self.assertIs(bridge.creation.TEMPLATES, profiles.TEMPLATES)
-        setting.local_card('fantasy', 'extra', preset=True)
-        bridge.delete_card('preset', 'extra')
-        self.assertNotIn('extra', bridge.story_creation_form('herbalist')['templates'])
-        with self.assertRaises(ValueError):
-            setting.local_card('fantasy', 'extra', preset=True)
-
-        extra = profiles.CARDS / 'extra.yaml'
-        extra.write_text(json.dumps(preset), encoding='utf-8')
-        bridge.refresh_engine_caches()
-        self.assertIn('extra', bridge.engine_story.ROLES)
-        profiles.load_card('extra')
-        extra.unlink()
-        extra.symlink_to(profiles.CARDS / 'anna.yaml')
-        bridge.refresh_engine_caches()
-        self.assertNotIn('extra', bridge.engine_story.ROLES)
-        with self.assertRaises(ValueError):
-            profiles.load_card('extra')
-
-    def test_deleted_preset_cannot_fall_back_to_same_named_character(self):
-        story = setting.story('herbalist').model_dump(mode='json')
-        data = profiles.load_card('tursom', preset=True).model_dump(mode='json')
-        bridge.save_card('character', 'tursom', data=data, create=True)
-        self.assertTrue(bridge.validate_story('herbalist', data=story)['valid'])
-        (profiles.PRESETS / 'tursom.yaml').unlink()
-        result = bridge.validate_story('herbalist', data=story)
-        self.assertFalse(result['valid'])
-        self.assertIn('presets/', result['errors'][0])
-        with self.assertRaises(ValueError):
+            bridge.get_overview()
             bridge.story_creation_form('herbalist')
-
-    def test_world_override_and_uncached_scenes(self):
-        before = self.cached()
-        data = before['world'].model_dump(mode='json')
-        data['overrides']['anna']['identity']['name'] = '新店主'
-        bridge.save_world_file('fantasy', 'world', data=data)
-        after = self.assert_reloaded(before, 'world', 'local')
-        self.assertEqual(after['local'].identity.name, '新店主')
-        bridge.save_world_file('fantasy', 'scenes', data={'scenes': {'porch': {'name': '新门廊'}}})
-        self.assert_reloaded(after)
-        state = bridge.engine_state.initial(story_id='herbalist')
-        self.assertEqual(state['world']['location'], '新门廊')
-
-    def test_lore_edit_and_removal_revalidate_story(self):
-        before = self.cached()
-        path = self.world / 'lorebook.json'
-        path.write_text('{"entries": {}}', encoding='utf-8')
+            self.assertEqual(digest.call_count, 2)
+            self.assert_cache(before, reloaded=False)
+        bridge.refresh_engine_caches(force=True)
+        after = self.assert_cache(before, reloaded=True)
         bridge.refresh_engine_caches()
-        after = self.assert_reloaded(before, 'lore', 'story')
-        self.assertEqual(after['lore'], [])
-        path.unlink()
-        bridge.refresh_engine_caches()
-        with self.assertRaises(FileNotFoundError):
-            setting.story('herbalist')
-        bridge.save_world_file('fantasy', 'lorebook', data={'entries': {}})
-        self.assertEqual(setting.story('herbalist').world, 'fantasy')
+        self.assert_cache(after, reloaded=False)
 
-    def test_story_replacement_preserving_size_and_mtime(self):
+    def test_manifest_replacement_preserving_size_and_mtime(self):
+        view = resource_library.list_resources()
+        story = self.source_resource(view, 'fantasy.Story')
+        story['data']['name'] = 'first'
+        resource_library.edit_package('fantasy', view['revision'], resource=story, save=True)
+        bridge.refresh_engine_caches()
         before = self.cached()
-        story = before['story'].model_dump(mode='json')
-        story['name'] = 'first'
-        bridge.save_story('herbalist', data=story)
-        after = self.assert_reloaded(before, 'story')
-        self.assertEqual(after['story'].name, 'first')
-        path = setting.STORIES / 'herbalist.yaml'
+        self.assertEqual(before['story'].name, 'first')
+
+        path = self.content / 'fantasy/package.yaml'
         info = path.stat()
         staged = path.with_suffix('.tmp')
         staged.write_bytes(path.read_bytes().replace(b'first', b'other'))
         os.utime(staged, ns=(info.st_atime_ns, info.st_mtime_ns))
         staged.replace(path)
-        bridge.refresh_engine_caches()
-        self.assertEqual(setting.story('herbalist').name, 'other')
-        bridge.delete_story('herbalist')
-        with self.assertRaises(ValueError):
-            setting.story('herbalist')
+        stories = {item['id']: item for item in bridge.list_stories()}
+        self.assertEqual(stories['herbalist']['name'], 'other')
+        self.assert_cache(before, reloaded=True)
+
+    def test_removed_and_restored_package_updates_story_index(self):
+        before = self.cached()
+        path = self.content / 'fantasy/package.yaml'
+        parked = self.base / 'parked.yaml'
+        path.rename(parked)
+        self.assertNotIn('herbalist', [s['id'] for s in bridge.list_stories()])
+        with self.assertRaisesRegex(ValueError, '未知故事'):
+            bridge.story_creation_form('herbalist')
+        with self.assertRaisesRegex(ValueError, '未知世界'):
+            setting.world('fantasy')
+        parked.rename(path)
+        self.assertIn('herbalist', [s['id'] for s in bridge.list_stories()])
+        self.assert_cache(before, reloaded=True)
+
+    def test_dependency_edit_updates_templates_and_rejects_stale_revision(self):
+        before = self.cached()
+        view = resource_library.list_resources()
+        extra = {'id': 'shared.extra', 'type': 'narrative.Character', 'data': {'identity': {'name': '旅客'}}}
+        self.assertNotIn(extra['id'], bridge.story_creation_form('herbalist')['templates'])
+        saved = resource_library.edit_package('shared', view['revision'], resource=extra, create=True, save=True)
+        self.assertIn(extra['id'], bridge.story_creation_form('herbalist')['templates'])
+        self.assertEqual(bridge.story_creation_form('herbalist', player=extra['id'])['player'], extra['id'])
+        self.assert_cache(before, reloaded=True)
+        with self.assertRaises(resource_library.RevisionConflict):
+            resource_library.edit_package('fantasy', view['revision'], raw=view['manifests']['fantasy']['raw'], save=True)
+        resource_library.edit_package('shared', saved['revision'], raw=view['manifests']['shared']['raw'], save=True)
+        self.assertNotIn(extra['id'], bridge.story_creation_form('herbalist')['templates'])
+        with self.assertRaisesRegex(ValueError, 'shared.extra'):
+            bridge.story_creation_form('herbalist', player=extra['id'])
+
+    def test_preview_and_save_only_affect_future_snapshots(self):
+        original = bridge.create_new_save('原档', 'herbalist')['head_detail']['snapshot']
+        before = self.cached()
+        view = resource_library.list_resources()
+        world = self.source_resource(view, 'fantasy.World')
+        world['data']['overrides']['shared.anna']['identity']['name'] = '新店主'
+        preview = resource_library.edit_package('fantasy', view['revision'], resource=world)
+        self.assertTrue(preview['valid'], preview)
+        bridge.get_overview()
+        self.assert_cache(before, reloaded=False)
+        resource_library.edit_package('fantasy', view['revision'], resource=world, save=True)
+        updated = bridge.create_new_save('新档', 'herbalist', switch_to=False)['head_detail']['snapshot']
+        self.assert_cache(before, reloaded=True)
+        self.assertEqual(updated['characters']['keeper']['profile']['identity']['name'], '新店主')
+        self.assertNotEqual(original['characters']['keeper']['profile']['identity']['name'], '新店主')
+        self.assertEqual(bridge.get_save_node('原档', 0)['snapshot'], original)
+
+    def test_broken_manifest_does_not_serve_cached_story_and_can_be_repaired(self):
+        before = self.cached()
+        path = self.content / 'fantasy/package.yaml'
+        original = path.read_text(encoding='utf-8')
+        path.write_text('id: other\nversion: 1.0.0\nresources: []\n', encoding='utf-8')
+        for request in (bridge.get_overview, bridge.list_stories):
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                request()
+        broken = resource_library.list_resources()
+        self.assertFalse(broken['validation']['valid'])
+        resource_library.edit_package('fantasy', broken['revision'], raw=original, save=True)
+        bridge.story_creation_form('herbalist')
+        self.assert_cache(before, reloaded=True)
 
     def test_rules_mismatch_repeatedly_blocks_requests_and_writes(self):
+        bridge.create_new_save('保留档', 'herbalist')
         with patch.object(bridge.contracts, 'source_digest', return_value='changed'):
             for force in (False, True, False):
                 with self.assertRaisesRegex(ValueError, '已变更.*重启'):
                     bridge.refresh_engine_caches(force=force)
             with self.assertRaisesRegex(ValueError, '重启'):
-                bridge.delete_card('character', 'anna')
-        self.assertTrue((profiles.CARDS / 'anna.yaml').is_file())
+                bridge.delete_save('保留档')
         with patch.object(bridge.contracts, 'source_digest', side_effect=OSError('missing')):
             with self.assertRaisesRegex(ValueError, '无法读取.*重启'):
-                bridge.refresh_engine_caches()
-        bridge.refresh_engine_caches()
+                bridge.list_saves()
+        self.assertTrue(bridge.get_save_detail('保留档')['active'])
 
     def test_failed_replace_leaves_original_and_cache_intact(self):
         before = self.cached()
-        path = profiles.CARDS / 'anna.yaml'
-        raw = path.read_bytes()
-        names = set(profiles.CARDS.iterdir())
-        data = before['card'].model_dump(mode='json')
-        data['identity']['name'] = '新名字'
-        with patch.object(Path, 'replace', side_effect=OSError('replace failed')):
+        path = self.content / 'fantasy/package.yaml'
+        raw = path.read_text(encoding='utf-8')
+        names = set(path.parent.iterdir())
+        revision = resource_library.list_resources()['revision']
+        with patch.object(os, 'replace', side_effect=OSError('replace failed')):
             with self.assertRaisesRegex(OSError, 'replace failed'):
-                bridge.save_card('character', 'anna', data=data)
-        self.assertEqual(path.read_bytes(), raw)
-        self.assertEqual(set(profiles.CARDS.iterdir()), names)
+                resource_library.edit_package('fantasy', revision, raw=raw + '\n# draft\n', save=True)
+        self.assertEqual(path.read_text(encoding='utf-8'), raw)
+        self.assertEqual(set(path.parent.iterdir()), names)
         bridge.refresh_engine_caches()
-        self.assert_reloaded(before)
+        self.assert_cache(before, reloaded=False)
 
 
 if __name__ == '__main__':

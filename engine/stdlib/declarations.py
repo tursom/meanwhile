@@ -29,6 +29,7 @@ class StandardModule:
     build: Callable[[Module], None] | None = None
     rewrites: dict = field(default_factory=dict)
     actions: dict = field(default_factory=dict)
+    time: Callable[[dict, int], dict] | None = None
 
     @property
     def requires(self):

@@ -14,7 +14,7 @@ from state import advance, initial, normalize
 from story_sdk import Component, Event, RuleSet
 from test_blocks import large_world, turn
 from test_property_lifecycle import timed
-from test_type_modules import battery, local
+from test_type_modules import battery, local, with_battery
 from test_worldgraph import charged
 import timeline as tree
 from worldgraph import WorldGraph
@@ -74,7 +74,7 @@ class TimerTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 advance(saved, turn(0, **extra))
         ok = advance(saved, turn(0, timers={'ok': charge(op='decrease')}))
-        self.assertEqual(advance(ok, turn(5))['components'], battery(3))
+        self.assertEqual(advance(ok, turn(5))['components'], with_battery(ok, 3))
         forged = deepcopy(ok)
         forged['timers']['ok']['op'] = 'set'
         with self.assertRaises(ValueError):
@@ -162,11 +162,10 @@ class TimerTest(unittest.TestCase):
         self.assertIn('ticket', fired['items'])
 
     def test_no_spatial(self):
-        config = setting.Story.model_validate({
-            'name': '空域', 'world': 'empty', 'cast': {'tursom': 'civic'}, 'initial_control': 'tursom',
-            'default_start': 'start', 'starts': {'start': {}}, 'stdlib': []})
-        self.enterContext(patch.object(setting, 'story', return_value=config))
-        self.enterContext(patch.object(setting, 'world', return_value=setting.World(name='空域')))
+        from test_archetypes import empty_story
+        config = empty_story(self, 'signal', [])
+        config.cast = {'tursom': 'coast.civic'}
+        config.initial_control = 'tursom'
         data = initial(story_id='signal')
         self.assertNotIn('spatial', data['definitions']['stdlib'])
         saved = advance(data, turn(0, definitions=local(), components=battery(5), timers={'tick': charge()}))
@@ -183,7 +182,7 @@ class TimerTest(unittest.TestCase):
                 'schedule': [interrupt('call', 3, requires_player_decision=True, reason='来电')]}))
         result = tree.load(db, tree.play(db, turn(20, timers={'discard': charge()})))
         self.assertEqual(result['world']['elapsed_minutes'], 3)
-        self.assertEqual(result['components'], battery(7))
+        self.assertEqual(result['components'], with_battery(tree.load(db, 0), 7))
         self.assertEqual(set(result['timers']), {'later'})
 
     def test_remote_scene_component_and_failed_local_turn(self):
@@ -231,7 +230,7 @@ class TimerTest(unittest.TestCase):
         expected = advance(before, turn(5))
         self.assertEqual(tree.load(db, fired), expected)
         self.assertEqual(tree.load(db, end), advance(expected, turn(5)))
-        self.assertEqual(tree.load(db, end)['components'], battery(7))
+        self.assertEqual(tree.load(db, end)['components'], with_battery(base, 7))
         tree.mark(db, 'fork', first, branch=True)
         fork = tree.play(db, turn(5, timers={'pulse': None}))
         self.assertEqual(tree.load(db, fork)['graph']['nodes']['gem']['properties']['energy'], 15)

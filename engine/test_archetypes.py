@@ -1,14 +1,13 @@
 """Archetypes across authoring, snapshot validation and local timeline turns."""
 
-from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import scenes
 import setting
 import state
+from test_solo import install_story
 import timeline
 from type_modules import reflect
 from type_system.sdk import Module
@@ -18,23 +17,30 @@ def turn(**operations):
     return {'input': '调度', 'narration': '收到回执。', 'minutes': 1, **operations}
 
 
+def empty_story(case, slug, modules=None, **packages):
+    story = {'slug': slug, 'name': '信号', 'world': 'empty.World', 'cast': {'hub': 'coast.civic'},
+             'initial_control': 'hub', 'default_start': 'start', 'starts': {'start': {}}}
+    if modules is not None:
+        story['stdlib'] = modules
+    return install_story(case, slug, {
+        'id': 'empty', 'version': '1.0.0', 'requires': dict.fromkeys(['narrative', 'coast', *packages], '1.0.0'),
+        'resources': [
+            {'id': 'empty.Map', 'type': 'narrative.Map', 'data': {}},
+            {'id': 'empty.World', 'type': 'narrative.World', 'data': {
+                'name': '空域', 'slug': 'empty', 'layout': 'empty.Map', 'lore': {}, 'stdlib': ['social']}},
+            {'id': 'empty.Story', 'type': 'narrative.Story', 'data': story},
+        ],
+    }, **packages)
+
+
 class ArchetypesTest(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)
         timeline.schema(self.db)
 
-    def empty_story(self):
-        config = setting.Story.model_validate({
-            'name': '信号', 'world': 'empty', 'cast': {'hub': 'civic'}, 'initial_control': 'hub',
-            'default_start': 'start', 'starts': {'start': {}},
-        })
-        self.enterContext(patch.object(setting, 'story', return_value=config))
-        self.enterContext(patch.object(setting, 'world', return_value=setting.World(name='空域')))
-        return config
-
     def test_unconfigured_actor_has_no_implied_capabilities(self):
-        config = self.empty_story()
+        config = empty_story(self, 'signal')
         data = state.initial(story_id='signal')
         actor = data['characters']['hub']
         self.assertEqual(actor, state.character(actor['profile']))
@@ -76,21 +82,20 @@ class ArchetypesTest(unittest.TestCase):
                 'identity': '朋友', 'impressions': [], 'promises': []}}}))
 
     def test_package_actor_and_pinned_defaults(self):
-        config = self.empty_story()
-        folder = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch.object(setting, 'TYPE_PACKAGES', folder))
         package = Module('union', '1.0.0')
         power = package.property('power', 'std.Percentage', '储备')
         resource = package.component('Grid', reserve=power)
-        config.default_archetype = package.archetype('State', capabilities=['economy.Wallet'],
-                                                     components={resource: {'reserve': 12}})
-        config.type_packages = ['union']
-        package.compile(folder / 'union.ir.json')
+        actor = package.archetype('State', capabilities=['economy.Wallet'], components={resource: {'reserve': 12}})
+        config = empty_story(self, 'signal', ['economy'], union={
+            'id': 'union', 'version': '1.0.0',
+            'resources': [{'id': 'union.Types', 'type': 'core.TypePackage', 'data': package.compile()}],
+        })
+        config.default_archetype = actor
         data = state.initial(story_id='signal')
         timeline.start(self.db, data)
         self.assertEqual(data['characters']['hub']['cash'], 0)
         self.assertNotIn('hands', data['characters']['hub'])
-        with patch.object(setting, 'load_type_packages', side_effect=AssertionError('must use pinned registry')):
+        with patch.object(setting, 'content', side_effect=AssertionError('must use pinned registry')):
             node = timeline.play(self.db, turn(payments=[{'from': 'external', 'to': 'hub', 'amount': 5, 'reason': '税收'}]))
             result = timeline.load(self.db, node)
         self.assertEqual(result['characters']['hub']['cash'], 5)
@@ -100,7 +105,7 @@ class ArchetypesTest(unittest.TestCase):
         for caps in (['biology.Unknown'], ['anatomy.Hands'], ['perception.Local'], ['economy.Wallet'] * 2):
             with self.subTest(caps=caps), self.assertRaises(ValueError):
                 setting.Archetype(capabilities=caps)
-        config = self.empty_story()
+        config = empty_story(self, 'signal')
         for key, attrs in [('world.Misplaced', {}), ('story.Unknown', {'components': {'story.Bad': {}}})]:
             config.archetypes = {key: setting.Archetype(**attrs)}
             with self.subTest(key=key), self.assertRaises(ValueError):

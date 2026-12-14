@@ -19,4 +19,6 @@ def recover(ctx):
 
 
 if __name__ == '__main__':
-    rules.compile(ROOT / 'rulesets' / 'demo.rest.ir.json')
+    import json
+    print(json.dumps({'id': 'demo', 'version': '1.0.0', 'resources': [
+        {'id': 'demo.rest', 'type': 'core.RuleSet', 'data': rules.compile()}]}, indent=2))

@@ -57,7 +57,7 @@ def panel(state, *, observer=None, brief=False, graph=None):
     who = state['controlled_id'] if observer is None else observer
     scope = ObserverContext(state, who)
     remote = _remote_names(scope)
-    currency = setting.world(state['world_id']).currency
+    currency = setting.pinned_world(state).currency
     rows = []
     for prop, name, value in scope.candidates():
         if brief and prop.importance == 'low':

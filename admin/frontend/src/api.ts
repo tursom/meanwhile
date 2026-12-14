@@ -1,13 +1,12 @@
 import type {
-  CardItem,
-  CardKind,
   CreationForm,
-  OverviewData,
+  PackageEdit,
+  ResourceLibrary,
   SaveDetail,
   SaveNodeDetail,
   SaveSummary,
   StoryItem,
-  WorldItem,
+  ValidationStatus,
 } from './types';
 
 type TokenPrompt = (invalid: boolean) => Promise<string | null>;
@@ -121,62 +120,24 @@ export function subscribeEvents(onSync: () => void) {
 }
 
 export const api = {
-  overview: () => request<OverviewData>('/overview'),
-
-  // Cards & Presets
-  listCards: (kind: CardKind) => request<{ items: CardItem[] }>(`/cards?kind=${kind}`),
-  createCard: (kind: CardKind, id: string, payload: { raw?: string; data?: Record<string, any> }) =>
-    request<CardItem>(`/cards?kind=${kind}`, { method: 'POST', body: JSON.stringify({ id, ...payload }) }),
-  saveCard: (kind: CardKind, id: string, payload: { raw?: string; data?: Record<string, any> }) =>
-    request<CardItem>(`/cards/${encodeURIComponent(id)}?kind=${kind}`, { method: 'PUT', body: JSON.stringify(payload) }),
-  validateCard: (kind: CardKind, id: string, payload: { raw?: string; data?: Record<string, any> }) =>
-    request<{ valid: boolean; errors: string[]; data: any; raw: string }>(
-      `/cards/${encodeURIComponent(id)}/validate?kind=${kind}`,
-      { method: 'POST', body: JSON.stringify(payload) },
-    ),
-  deleteCard: (kind: CardKind, id: string) =>
-    request<{ ok: boolean }>(`/cards/${encodeURIComponent(id)}?kind=${kind}`, { method: 'DELETE' }),
-  exportTavern: (kind: CardKind, id: string) =>
-    request<Record<string, any>>(`/cards/${encodeURIComponent(id)}/tavern?kind=${kind}`),
-
-  // Worlds
-  listWorlds: () => request<{ items: WorldItem[] }>('/worlds'),
-  createWorld: (id: string, name: string, currency: string | null) =>
-    request<WorldItem>('/worlds', { method: 'POST', body: JSON.stringify({ id, name, currency }) }),
-  saveWorldFile: (worldId: string, fileKind: 'world' | 'lorebook' | 'scenes', payload: { raw?: string; data?: Record<string, any> }) =>
-    request(`/worlds/${encodeURIComponent(worldId)}/${fileKind}`, { method: 'PUT', body: JSON.stringify(payload) }),
-  validateWorldFile: (worldId: string, fileKind: 'world' | 'lorebook' | 'scenes', payload: { raw?: string; data?: Record<string, any> }) =>
-    request<{ valid: boolean; errors: string[]; data: any; raw: string }>(
-      `/worlds/${encodeURIComponent(worldId)}/${fileKind}/validate`,
-      { method: 'POST', body: JSON.stringify(payload) },
-    ),
-  simulateLorebook: (worldId: string, query: string) =>
-    request<{ matches: any[] }>(`/worlds/${encodeURIComponent(worldId)}/lorebook/simulate`, {
-      method: 'POST',
-      body: JSON.stringify({ query }),
+  listResources: (signal?: AbortSignal) => request<ResourceLibrary>('/resources', { signal }),
+  validatePackage: (id: string, payload: PackageEdit) =>
+    request<ValidationStatus>(`/resources/${encodeURIComponent(id)}/validate`, {
+      method: 'POST', body: JSON.stringify(payload),
     }),
-  deleteWorld: (worldId: string) =>
-    request<{ ok: boolean }>(`/worlds/${encodeURIComponent(worldId)}`, { method: 'DELETE' }),
+  savePackage: (id: string, payload: PackageEdit) =>
+    request<ResourceLibrary>(`/resources/${encodeURIComponent(id)}`, {
+      method: 'PUT', body: JSON.stringify(payload),
+    }),
 
-  // Stories
-  listStories: () => request<{ items: StoryItem[] }>('/stories'),
-  createStory: (id: string, payload: { raw?: string; data?: Record<string, any> }) =>
-    request<StoryItem>('/stories', { method: 'POST', body: JSON.stringify({ id, ...payload }) }),
-  saveStory: (id: string, payload: { raw?: string; data?: Record<string, any> }) =>
-    request<StoryItem>(`/stories/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
-  validateStory: (id: string, payload: { raw?: string; data?: Record<string, any> }) =>
-    request<{ valid: boolean; errors: string[]; data: any; raw: string; component_fields: StoryItem['component_fields'] }>(
-      `/stories/${encodeURIComponent(id)}/validate`,
-      { method: 'POST', body: JSON.stringify(payload) },
-    ),
-  deleteStory: (id: string) =>
-    request<{ ok: boolean }>(`/stories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  storyForm: (id: string, start?: string, player?: string) => {
+  // Save creation
+  listStories: (signal?: AbortSignal) => request<{ items: StoryItem[] }>('/stories', { signal }),
+  storyForm: (id: string, start?: string, player?: string, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (start) qs.set('start', start);
     if (player) qs.set('player', player);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<CreationForm>(`/stories/${encodeURIComponent(id)}/form${suffix}`);
+    return request<CreationForm>(`/stories/${encodeURIComponent(id)}/form${suffix}`, { signal });
   },
 
   // Saves & Storylines

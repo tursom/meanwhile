@@ -30,7 +30,7 @@ class TestStdlibExtras(unittest.TestCase):
         self.assertEqual(set(PACKAGES), {'economy', 'inventory', 'equipment', 'cognition', 'perception',
                                         'environment', 'organization', 'progression', 'production', 'sexuality',
                                         'intimacy', 'body', 'devices', 'fluids', 'exposure', 'play',
-                                        'reproduction'})
+                                        'reproduction', 'physiology'})
         # The native Local capability requires spatial, independently of the data package.
         data = type_modules.builtin_definitions(stdlib=(*PACKAGES, 'spatial'))
         for name, raw in PACKAGES.items():
@@ -128,6 +128,12 @@ class TestStdlibExtras(unittest.TestCase):
                 'fluids.Cleanup': {'state': 'pending', 'method': '擦拭', 'notes': '稍后清洗'},
                 'fluids.Enema': {'solution': '生理盐水', 'volume': 500, 'temperature': 37,
                                  'retention_minutes': 10, 'state': 'prepared'},
+                'physiology.Reservoir': {'content': 'semen', 'volume': {'current': 0, 'capacity': 30},
+                                         'fill_amount': 1, 'fill_minutes': 180, 'progress_minutes': 0,
+                                         'overflowing': False},
+                'physiology.Bladder': {'volume': {'current': 0, 'capacity': 300}, 'urine_amount': 1,
+                                       'cycle_minutes': 2, 'progress_minutes': 0, 'other_volume': 0,
+                                       'other_content': '无', 'overflowing': False},
                 'reproduction.Postpartum': {'state': 'recovering', 'recovery': 60, 'bleeding': 'light',
                                             'care': '休息', 'recovery_days': 7},
                 'reproduction.ReproductionPlan': {'goal': 'avoid', 'risk_acceptance': 'low',

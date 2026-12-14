@@ -31,6 +31,8 @@ class Module:
     def block(self, name, style):
         return self._add('blocks', name, style)
 
-    def compile(self, path):
+    def compile(self, path=None):
         package = Package.model_validate(self.package.model_dump())
-        Path(path).write_text(package.model_dump_json(indent=2, exclude_defaults=True) + '\n', encoding='utf-8')
+        if path is not None:
+            Path(path).write_text(package.model_dump_json(indent=2, exclude_defaults=True) + '\n', encoding='utf-8')
+        return package.model_dump(mode='json', exclude_defaults=True)

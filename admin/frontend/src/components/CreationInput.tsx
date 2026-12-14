@@ -3,7 +3,8 @@ import { TagChipInput } from './FormPrimitives';
 
 export type Answer = string | number | boolean | string[] | null;
 
-export function CreationInput({ control, value, choices = [], onChange }: {
+export function CreationInput({ id, control, value, choices = [], onChange }: {
+  id: string;
   control: FormControl;
   value: Answer | undefined;
   choices?: { label: string; value: string }[];
@@ -15,7 +16,7 @@ export function CreationInput({ control, value, choices = [], onChange }: {
   const options = choices.length ? choices : control.choices.map((value) => ({ label: value, value }));
   if (options.length) {
     return (
-      <select className="select" multiple={multiple} required={required}
+      <select id={id} className="select" multiple={multiple} required={required}
         value={multiple ? items : String(value ?? '')}
         onChange={({ target }) => {
           if (multiple) onChange(Array.from(target.selectedOptions, (opt) => opt.value));
@@ -27,10 +28,10 @@ export function CreationInput({ control, value, choices = [], onChange }: {
       </select>
     );
   }
-  if (multiple) return <TagChipInput label="" values={items} onChange={onChange} />;
+  if (multiple) return <TagChipInput id={id} label="" values={items} onChange={onChange} />;
   const integer = encoding === 'integer';
   return (
-    <input className="input" type={integer ? 'number' : 'text'} required={required}
+    <input id={id} className="input" type={integer ? 'number' : 'text'} required={required}
       inputMode={encoding === 'decimal' ? 'decimal' : undefined}
       min={min ?? undefined} max={max ?? undefined} value={String(value ?? '')}
       onChange={({ target }) => {

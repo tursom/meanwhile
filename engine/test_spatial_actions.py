@@ -190,15 +190,11 @@ class SpatialActionsTest(unittest.TestCase):
             self.rejected(state, request)
 
     def test_no_spatial_module(self):
-        config = setting.Story.model_validate({
-            'name': '网络', 'world': 'empty', 'cast': {'hub': 'civic'}, 'initial_control': 'hub',
-            'default_start': 'start', 'starts': {'start': {}}, 'stdlib': [],
-        })
-        with patch.object(setting, 'story', return_value=config), \
-                patch.object(setting, 'world', return_value=setting.World(name='网络')):
-            state = initial(story_id='mesh')
-            result = advance(state, {'input': '观察', 'narration': '等待。', 'minutes': 1})
-            self.assertIsNone(result['world']['location'])
-            self.assertEqual(result['scenes'], {})
-            self.rejected(result, action('spatial.Move', 'hub', route=['bedroom']),
-                          action('equipment.Wear', 'hub', slot='coat', text='外套'))
+        from test_archetypes import empty_story
+        empty_story(self, 'mesh', [])
+        state = initial(story_id='mesh')
+        result = advance(state, {'input': '观察', 'narration': '等待。', 'minutes': 1})
+        self.assertIsNone(result['world']['location'])
+        self.assertEqual(result['scenes'], {})
+        self.rejected(result, action('spatial.Move', 'hub', route=['bedroom']),
+                      action('equipment.Wear', 'hub', slot='coat', text='外套'))

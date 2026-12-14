@@ -8,7 +8,7 @@ from pydantic import TypeAdapter
 
 import contracts
 from creation_forms import CONTROLS, LANGUAGE_LABELS, bind, checked, component_target
-from profiles import Card, TEMPLATES
+from profiles import Card
 import setting
 from type_modules import extension_field
 
@@ -65,9 +65,10 @@ def available_fields(config, card, rules, definitions=None):
 
 
 def questionnaire(config, origin, template=None, *, definitions=None):
-    card = setting.player_template(config, template)
+    catalog = setting.content(config)
+    card = setting.player_template(config, template, catalog=catalog)
     if definitions is None:
-        definitions = setting.type_definitions(config)
+        definitions = setting.type_definitions(config, catalog=catalog)
     declared = fields(config, origin, definitions=definitions)
     questions, generated, types, controls = [], {}, {}, {}
     for key, rule in available_fields(config, card, declared, definitions).items():
@@ -97,7 +98,7 @@ def questionnaire(config, origin, template=None, *, definitions=None):
                           'options': [{'label': labels.get(v, v),
                                        'value': v, 'detail': ''} for v in options]})
         types[key] = rule.type
-    return {'player': card.id, 'templates': list(TEMPLATES),
+    return {'player': card.id, 'templates': setting.card_ids(catalog),
             'questions': questions, 'types': types, 'controls': controls, 'generated': generated}
 
 
@@ -147,9 +148,9 @@ def resolve(rules, answers, seed, definitions):
     return values
 
 
-def build(config, origin, template, answers, seed, *, definitions=None):
+def build(config, origin, template, answers, seed, *, definitions=None, catalog=None):
     """Return a validated card and a small allowlisted set of initial state edits."""
-    card = setting.player_template(config, template)
+    card = setting.player_template(config, template, catalog=catalog)
     if definitions is None:
         definitions = setting.type_definitions(config)
     rules = contracts.for_registry(definitions)

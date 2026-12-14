@@ -1,7 +1,6 @@
 """Leadless stories, from authoring through local timeline reads and turns."""
-from pathlib import Path
+from functools import partial
 import sqlite3
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +8,7 @@ import yaml
 
 import blocks
 import creation
+import resource_catalog
 import setting
 import state
 import timeline
@@ -17,12 +17,50 @@ import timeline
 def solo():
     return {
         'name': '独行', 'world': 'fantasy', 'initial_control': 'traveler',
-        'cast': {'traveler': 'tursom'}, 'default_start': '开篇',
+        'cast': {'traveler': 'shared.tursom'}, 'default_start': '开篇',
         'starts': {'开篇': {'scene': 'porch', 'characters': {'traveler': {}}}},
     }
 
 
+def install_story(case, slug, manifest, **packages):
+    """Resolve a private package without populating the process-wide setting caches."""
+    name = manifest['id']
+    load = partial(resource_catalog.load, overrides={name: manifest, **packages})
+    catalog = load([name])
+    config = setting.resolve_story(slug, catalog)
+    world = setting.resolve_world(config.world, catalog)
+    entry = next(r for r in manifest['resources'] if r['type'] == 'narrative.Story' and r['data']['slug'] == slug)
+    world_ref = entry['data']['world']
+
+    def assemble(names):
+        # Freeze the current authoring edits on each new start, not on later reads.
+        data = config.model_dump(mode='json', exclude_defaults=True, exclude={'content'})
+        entry['data'] = {**data, 'slug': slug, 'world': world_ref}
+        return load(names)
+
+    case.enterContext(patch.object(resource_catalog, 'load', assemble))
+    case.enterContext(patch.object(setting, 'story', return_value=config))
+    case.enterContext(patch.object(setting, 'world', return_value=world))
+    return config
+
+
+def manifest_for(name):
+    return yaml.safe_load((resource_catalog.ROOT / name / 'package.yaml').read_text(encoding='utf-8'))
+
+
+def edit_story(case, slug, **packages):
+    name, = setting.story(slug).content
+    return install_story(case, slug, manifest_for(name), **packages)
+
+
 class SoloTest(unittest.TestCase):
+    def install(self, slug, data):
+        install_story(self, slug, {
+            'id': 'solo', 'version': '1.0.0', 'requires': {'narrative': '1.0.0', 'fantasy': '1.0.0', 'shared': '1.0.0'},
+            'resources': [{'id': 'solo.Story', 'type': 'narrative.Story',
+                           'data': {**data, 'slug': slug, 'world': 'fantasy.World'}}],
+        })
+
     def test_form_round_trip(self):
         config = setting.Story.model_validate(solo())
         self.assertEqual(config.starts['开篇'].relationships, {})
@@ -30,7 +68,7 @@ class SoloTest(unittest.TestCase):
         data['starts']['开篇']['relationships'] = {}
         self.assertEqual(setting.Story.model_validate(data), config)
         self.assertEqual(setting.Story.model_validate(config.model_dump(mode='json')), config)
-        self.assertEqual(creation.questionnaire(config, '开篇')['player'], 'tursom')
+        self.assertEqual(creation.questionnaire(config, '开篇')['player'], 'shared.tursom')
 
     def test_invalid_cast_and_relationship(self):
         for changes in ({'cast': {}}, {'initial_control': 'missing'}, {'lead': 'traveler'},
@@ -43,11 +81,7 @@ class SoloTest(unittest.TestCase):
             setting.Story.model_validate(data)
 
     def test_solo_local_turn(self):
-        folder = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch.object(setting, 'STORIES', folder))
-        setting.story.cache_clear()
-        self.addCleanup(setting.story.cache_clear)
-        (folder / 'solo.yaml').write_text(yaml.safe_dump(solo()), encoding='utf-8')
+        self.install('solo', solo())
         initial = state.initial(story_id='solo')
         self.assertEqual(initial['controlled_id'], 'traveler')
         self.assertEqual(set(initial['characters']), {'traveler'})
@@ -67,12 +101,12 @@ class SoloTest(unittest.TestCase):
 
     def test_cast_without_lead(self):
         data = solo()
-        data['cast']['keeper'] = 'anna'
+        data['cast']['keeper'] = 'shared.anna'
         data['starts']['开篇']['characters']['keeper'] = {}
-        with patch.object(setting, 'story', return_value=setting.Story.model_validate(data)):
-            initial = state.initial(story_id='ensemble', control='keeper')
-            self.assertEqual(initial['controlled_id'], 'keeper')
-            self.assertEqual(initial['relationships'], {})
+        self.install('ensemble', data)
+        initial = state.initial(story_id='ensemble', control='keeper')
+        self.assertEqual(initial['controlled_id'], 'keeper')
+        self.assertEqual(initial['relationships'], {})
 
     def test_initial_relationships_are_not_invariants(self):
         config = setting.story('herbalist')

@@ -2,14 +2,13 @@
 
 import sqlite3
 import unittest
-from unittest.mock import patch
 
 from pydantic import TypeAdapter
 
 from contracts import Contracts, default_rules, for_registry
 from properties import properties
-import setting
 import state
+from test_archetypes import empty_story
 import timeline
 from type_modules import reflect
 from type_system.graph import EDGES, NODES
@@ -64,12 +63,7 @@ class EngineBoundaries(unittest.TestCase):
         self.assertNotIn('core.Carries', limited)
 
     def test_graph_without_actor_domains(self):
-        config = setting.Story.model_validate({
-            'name': '网络', 'world': 'empty', 'cast': {'hub': 'civic'}, 'initial_control': 'hub',
-            'default_start': 'start', 'starts': {'start': {}}, 'stdlib': [],
-        })
-        self.enterContext(patch.object(setting, 'story', return_value=config))
-        self.enterContext(patch.object(setting, 'world', return_value=setting.World(name='网络')))
+        empty_story(self, 'mesh', [])
         root = state.initial(story_id='mesh')
         field = {'type': 'core.Integer', 'label': '流量', 'audience': 'public', 'importance': 'normal'}
         declaration = turn(graph={

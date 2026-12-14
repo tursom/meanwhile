@@ -34,7 +34,7 @@ It was supposed to be a tavern.
 ./admin/start.sh
 ```
 
-- 启动后可访问 Web 管理台 `http://127.0.0.1:8765/`，直观浏览与编辑人物卡、世界书、故事剧本和分支故事线。
+- 启动后可访问 Web 管理台 `http://127.0.0.1:8765/`，浏览和编辑资源包、查询故事与创角问卷、管理存档和分支。
 - 未启动常驻服务时，Agent 也会自动走离线模式。
 
 ### 2. 直接用自然语言指挥 Agent
@@ -54,20 +54,35 @@ It was supposed to be a tavern.
 | **分支、标签与回退** | 「标记第一次约会」「从这里开分支叫留在家」「从第 3 步开分支叫重逢」「撤销上一步」 |
 | **切分支与另存** | 「切回 main 分支」「另存为出门前」「对比第 7 步和第 8 步」 |
 | **跨世界串门** | 「把主线里的安娜请到雾松来串门」「让访客离场」 |
-| **设定与存档维护** | 「看看人物卡」「把安娜导出成酒馆卡」「归档闲置存档」 |
+| **设定与存档维护** | 「看看有哪些人物资源」「把安娜导出成酒馆卡」「归档闲置存档」 |
 
 > [!TIP]
 > 在游玩过程中，你只负责决定**当前受控人物**的行动、台词与意愿；查档、开分支、讨论设定时，Agent 只会操作存档而不会擅自推进剧情。
+
+## 内容包与存档
+
+世界、故事、人物、地图、世界书条目和玩法都在 `content/<package>/package.yaml` 中声明。开档时，存档锁定故事、世界及其依赖包的内容。之后修改清单会影响新开局，不会改写已有存档或其分支。
+
+在项目根目录可用 Python CLI 只读查询：
+
+```sh
+python3 engine/story.py resources saint_petersburg  # 展开这个包及其依赖；不传包名查全部
+python3 engine/story.py stories                    # 查故事短名和起点
+python3 engine/story.py card shared.anna           # 查人物资源
+python3 engine/story.py form --story old-town --start 初遇 --player shared.tursom
+```
+
+`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。当前存档要求 SQLite `user_version=10` 和快照 `schema_version=13`，旧库请保留并用原版本读取。
 
 ## 引擎能做什么
 
 - **时间线与分支（CAS 存储）**：每个存档对应一个 `saves/<档名>.sqlite` 文件，支持任意节点分叉（`fork`）、标签（`tag`）、撤销（`undo`）、差异对比（`diff`）、独立导出（`copy`）与 Zstd 冷归档（`archive` / `restore`）。
 - **类型注册表与按需增量**：[模块化类型与组件](engine/TYPES.md)随时间线固定，使用 Pydantic v2 校验回合提交与快照状态；支持 `full` / `turn` / `delta` 增量上下文读取及 `control` 受控人物切换。
-- **故事自定义回合视图**：[TurnView](engine/VIEWS.md) 组合场景、正文、对白、交易记录与人物状态。可以直接编辑故事 YAML，也能用 Python SDK 编译可复用视图包。
+- **故事自定义回合视图**：[TurnView](engine/VIEWS.md) 组合场景、正文、对白、交易记录与人物状态。可以在故事资源中声明视图，也能用 Python SDK 编译可复用视图包。
 - **空间、物品与感官隔离**：支持场景连通图、门锁状态、声音与气味跨房间衰减传播、人物独立感知（`scene --as`）与按需定时结算（`schedule`）。
 - **世界图与生命周期**：以图结构管理跨实体关系、共享事件、主观记忆视角（`graph memories`）及临场扩展/临时实体的自动回收。
 - **Rules IR v2 与场外模拟**：支持编译为 JSON IR 的确定性规则包（附 Python SDK）以及分支隔离的宏观场、因果事件、人物信念与用户 Agent 导演推演。
-- **多世界与跨档串门**：同一共享人物卡可通过世界覆盖（`overrides`）与故事开局规则在不同世界实例化，并支持从其他存档只读邀请访客（`visit` / `depart`）及导出 SillyTavern Character Card V2。
+- **多世界与跨档串门**：同一人物资源可通过世界覆盖（`overrides`）与故事开局规则在不同世界实例化，并支持从其他存档只读邀请访客（`visit` / `depart`）及导出 SillyTavern Character Card V2。
 - **常驻服务、Go 客户端与 Web 管理台**：FastAPI 统一服务托管游戏 v1 API、幂等回合提交、SSE 事件推送与 React 管理界面；纯标准库 Go 客户端（`client/story`）适合 Agent 低开销调用。
 
 ## 安装与构建（首次使用）
@@ -105,11 +120,10 @@ CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
 ├── story_server/   # 常驻 HTTP 服务 (FastAPI)，提供游戏与管理台 API
 ├── client/         # 零第三方依赖 Go CLI 客户端 (client/story)
 ├── admin/          # Web 管理台后端及 React + Vite 前端 (admin/frontend)
-├── characters/     # 共享人物卡 YAML（如 anna.yaml）
-├── presets/        # 玩家创角预设 YAML（如 tursom.yaml）
-├── worlds/         # 世界配置、初始地图与世界书（saint-petersburg, fantasy）
-├── stories/        # 故事剧本与创角规则（old-town.yaml, herbalist.yaml, tide.yaml）
-├── rulesets/       # Rules IR v2 规则包（如 demo.rest.ir.json）
+├── content/        # 每包一份 <package>/package.yaml，含资源与精确版本依赖
+│   ├── narrative/  # 故事、世界、人物、地图、世界书等资源类型
+│   ├── shared/     # shared.anna、shared.tursom 等人物资源
+│   └── …           # saint_petersburg、fantasy、tide、life、demo 等包
 ├── examples/       # Rules SDK 示例脚本与测试向量
 └── saves/          # 本地存档目录（运行后生成，不纳入版本控制）
 ```
@@ -133,6 +147,8 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 ## 延伸文档
 
 - [引擎使用与回合协议](engine/README.md)
+- [资源清单、类型与引用](engine/RESOURCE_FORMAT.md)
+- [资源装配与运行时](engine/RESOURCE_RUNTIME.md)
 - [Go 客户端说明](client/README.md)
 - [Story Engine Server v1 接口与部署](story_server/README.md)
 - [世界图与按需实体化](engine/GRAPH.md)

@@ -125,6 +125,8 @@ actions:
 | `fluids.TransferDeposit` | `roles.source`、`roles.target` 挂载同一种 `FluidDeposit` 或 `FluidBatch` 且物质相同；`amount` 为正整数且不超过来源量，两端同增同减保持总量守恒。 |
 | `fluids.ConsumeDeposit` | `roles.owner` 有 `fluids.FluidDeposit`；按 `amount` 减少残留，耗尽时把状态记为 `absorbed`。 |
 | `fluids.CleanDeposit` | `roles.owner` 有 `fluids.FluidDeposit`；把状态设为 `cleaned` 并将数量归零，重复清理拒绝。 |
+| `physiology.FillReservoir` / `DrainReservoir` | `roles.owner` 有 `physiology.Reservoir`；按正整数 `amount` 填入或释放储量，按容量截断并维护 `overflowing`，已满溢无法填入或已空无法释放时拒绝。 |
+| `physiology.FillBladder` / `DrainBladder` | `roles.owner` 有 `physiology.Bladder`；`FillBladder` 还要求 `content` 非空文本，把非尿液灌入量计入总容量；`DrainBladder` 按 `amount` 排空总量并同步 `other_volume`，非尿液量归零时把 `other_content` 重置为 `无`。 |
 | `exposure.DisplaceCoverage` / `RestoreCoverage` | `roles.owner` 有 `exposure.Coverage`；在 `worn` 与 `displaced` 之间转换，湿透、移除等其他状态不会被自动还原。 |
 | `exposure.WetCoverage` | `roles.owner` 有 `exposure.Coverage`；按 `increase` 增加 `wetness`，不得超过 100，达到 100 时记为 `soaked`。 |
 | `exposure.SetVisibleState` | `roles.owner` 挂载/更新 `exposure.VisibleState`；`bulge`、`outline`、`wet_patch`、`visible_device` 可全量或部分更新。 |

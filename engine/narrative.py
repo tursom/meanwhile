@@ -164,7 +164,7 @@ def _event(state, index):
     balance = turn['payment_balances'][index]
     payment = turn['payments'][index]
     direction = '支出' if payment['from'] == state['controlled_id'] else '收入'
-    currency = setting.world(state['world_id']).currency
+    currency = setting.pinned_world(state).currency
     unit = ' ' + _inline(currency) if currency else ''
     reason = _inline(payment['reason'])
     return _quote(f"**{direction} {payment['amount']:,}{unit}** · {reason} · 余额 {balance:,}{unit}")

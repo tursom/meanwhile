@@ -23,12 +23,26 @@ class StoryTest(unittest.TestCase):
             shutil.copy(path, engine)
         for package in ('type_system', 'core', 'stdlib'):
             shutil.copytree(source / package, engine / package, ignore=shutil.ignore_patterns('__pycache__'))
-        for folder in ('characters', 'presets', 'worlds', 'stories', 'packages'):
-            shutil.copytree(source.parent / folder, self.root / folder)
+        shutil.copytree(source.parent / 'content', self.root / 'content')
         self.cli('new', '原档')
 
+    def package_path(self, name):
+        return self.root / 'content' / name / 'package.yaml'
+
+    def package(self, name):
+        return yaml.safe_load(self.package_path(name).read_bytes())
+
+    def write_package(self, package):
+        self.package_path(package['id']).write_text(
+            yaml.safe_dump(package, allow_unicode=True, sort_keys=False), encoding='utf-8')
+
+    @staticmethod
+    def resource(package, key):
+        entry, = (r for r in package['resources'] if r['id'] == key)
+        return entry['data']
+
     def cli(self, *args, fail=False, turn=None):
-        result = subprocess.run([self.python, 'engine/story.py', *args], cwd=self.root,
+        result = subprocess.run([self.python, '-E', 'engine/story.py', *args], cwd=self.root,
                                 input=json.dumps(turn), capture_output=True, text=True)
         self.assertEqual(result.returncode, int(fail), result.stderr)
         return result.stderr if fail else result.stdout
@@ -41,6 +55,8 @@ class StoryTest(unittest.TestCase):
 
     def test_player_creation_and_freeze(self):
         form = json.loads(self.cli('form'))
+        self.assertEqual(form['player'], 'shared.tursom')
+        self.assertCountEqual(form['templates'], ['shared.anna', 'shared.tursom'])
         self.assertEqual(form['types']['height'], 'Height')
         self.assertNotIn('cash', json.loads(self.cli('form', '--start', '春节'))['types'])
         answers = {'name': '小林', 'age': 21, 'height': '175.5', 'weight': '65', 'major': '音乐',
@@ -62,8 +78,7 @@ class StoryTest(unittest.TestCase):
         self.assertIn('**你**　`25,000 卢布`', self.cli('show'))
         self.assertEqual(self.snapshot('原档')['characters']['tursom']['profile']['identity']['name'], 'tursom')
         self.commit(self.token(), changes={'characters': {'tursom': {'profile': card}}}, fail=True)
-        (self.root / 'presets/tursom.yaml').unlink()
-        (self.root / 'characters/anna.yaml').unlink()
+        self.package_path('shared').unlink()
         self.cli('fork', '分线')
         self.commit(self.token())
         self.cli('copy', '带卡副本')
@@ -124,7 +139,7 @@ class StoryTest(unittest.TestCase):
             with self.subTest(data=data):
                 self.cli('new', '失败', '--answers', '-', turn=data, fail=True)
         self.cli('new', '失败', '--start', '春节', '--answers', '-', turn={'cash': 1}, fail=True)
-        self.cli('new', '失败', '--player', 'anna', fail=True)
+        self.assertIn('未装配的人物资源', self.cli('new', '失败', '--player', 'anna', fail=True))
         self.assertFalse((self.root / 'saves/失败.sqlite').exists())
         self.assertEqual(self.token(), original)
 
@@ -146,13 +161,12 @@ class StoryTest(unittest.TestCase):
         self.assertNotIn('斗篷沾着泥点', self.cli('panel'))
 
     def test_creation_policy_and_alternate_template(self):
-        cards = self.root / 'presets'
-        alternate = yaml.safe_load((cards / 'tursom.yaml').read_bytes())
-        alternate.update(id='alternate')
-        alternate['identity']['name'] = '明'
-        (cards / 'alternate.yaml').write_text(yaml.safe_dump(alternate), encoding='utf-8')
-        story = self.root / 'stories/old-town.yaml'
-        rules = yaml.safe_load(story.read_bytes())
+        story = self.package('saint_petersburg')
+        story['resources'].append({
+            'id': 'saint_petersburg.Alternate', 'type': 'narrative.Character',
+            'extends': 'shared.tursom', 'data': {'identity': {'name': '明'}},
+        })
+        rules = self.resource(story, 'saint_petersburg.Story')
         rules['creation'].update({
             'major': {'field': 'identity.major', 'label': '专业', 'type': 'Text', 'mode': 'required'},
             'gift': {'field': 'state.skills', 'label': '技能', 'type': 'List', 'mode': 'derived',
@@ -162,14 +176,19 @@ class StoryTest(unittest.TestCase):
             'secret': {'field': 'state.extensions.secret', 'label': '隐藏属性', 'type': 'Text',
                        'mode': 'hidden', 'default': '隐藏内容'},
         })
-        story.write_text(yaml.safe_dump(rules, allow_unicode=True), encoding='utf-8')
-        self.assertNotIn('隐藏内容', self.cli('form'))
-        self.cli('new', '缺少必填', fail=True)
+        self.write_package(story)
+        form = self.cli('form')
+        self.assertIn('saint_petersburg.Alternate', json.loads(form)['templates'])
+        self.assertNotIn('隐藏内容', form)
+        self.assertIn('缺少必填项', self.cli('new', '缺少必填', fail=True))
         for name in ('变体一', '变体二'):
-            self.cli('new', name, '--player', 'alternate', '--seed', '3', '--answers', '-', turn={'major': '音乐'})
+            self.cli('new', name, '--player', 'saint_petersburg.Alternate', '--seed', '3',
+                     '--answers', '-', turn={'major': '音乐'})
         self.assertEqual(self.snapshot('变体一'), self.snapshot('变体二'))
-        self.assertEqual(self.snapshot()['characters']['tursom']['profile']['identity']['name'], '明')
         player = self.snapshot()['characters']['tursom']
+        self.assertEqual(player['profile']['id'], 'saint_petersburg.Alternate')
+        self.assertEqual(player['profile']['identity']['name'], '明')
+        self.assertEqual(player['profile']['identity']['origin'], '中国')
         self.assertEqual(player['skills'], ['视唱练耳'])
         self.assertTrue(1 <= player['extensions']['luck']['value'] <= 100)
         self.assertEqual(player['extensions']['secret']['audience'], 'hidden')
@@ -203,14 +222,14 @@ class StoryTest(unittest.TestCase):
 
     def test_pinned_rules_without_sdk(self):
         (self.root / 'engine/story_sdk.py').unlink()
-        shutil.copytree(Path(__file__).resolve().parents[1] / 'rulesets', self.root / 'rulesets')
-        config = yaml.safe_load((self.root / 'stories/old-town.yaml').read_text())
-        config['rulesets'] = ['demo.rest']
+        story = self.package('saint_petersburg')
+        story['requires']['demo'] = self.package('demo')['version']
+        config = self.resource(story, 'saint_petersburg.Story')
         config['starts']['初遇']['characters']['anna']['posture'] = 'lying'
-        (self.root / 'stories/demo.yaml').write_text(yaml.safe_dump(config, allow_unicode=True))
+        self.write_package(story)
         manifest = json.loads(self.cli('rulesets', 'demo.rest'))
-        self.cli('new', '休息', '--story', 'demo', '--start', '初遇')
-        (self.root / 'rulesets/demo.rest.ir.json').unlink()
+        self.cli('new', '休息', '--story', 'old-town', '--start', '初遇')
+        self.package_path('demo').unlink()
         self.assertIn(manifest[0]['sha256'], self.cli('context'))
         token = self.token()
         draft = {'input': '稍等', 'narration': '片刻后。', 'minutes': 3}
@@ -265,6 +284,8 @@ class StoryTest(unittest.TestCase):
 
     def test_types_context_and_history(self):
         before = self.cli('context')
+        expected = self.snapshot()['components']
+        self.assertIn('physiology.Bladder', expected['character:anna'])
         cursor = before.split('cursor=')[1].split()[0]
         definitions = {
             'properties': {'local.percent': {'type': 'std.Percentage', 'label': '只在反射中出现'}},
@@ -284,11 +305,13 @@ class StoryTest(unittest.TestCase):
         self.assertIn('types list', full)
         self.assertIn('【上下文】turn', turn.splitlines()[1])
         self.assertIn('【上下文】delta', delta.splitlines()[1])
-        self.assertEqual(json.loads(delta.splitlines()[-1])['changed']['state']['components'], values)
+        for owner, components in values.items():
+            expected.setdefault(owner, {}).update(components)
+        self.assertEqual(json.loads(delta.splitlines()[-1])['changed']['state']['components'], expected)
         self.assertNotIn('local.Meter', json.loads(self.cli('types', '--step', '0', 'list'))['entries'])
         self.assertEqual(json.loads(self.cli('types', 'dependencies', 'local.Meter'))['dependencies'], ['local.percent'])
         self.assertIn('local.percent', json.loads(self.cli('types', 'usages', 'std.Percentage'))['usages'])
-        self.assertEqual(self.snapshot()['components'], values)
+        self.assertEqual(self.snapshot()['components'], expected)
 
     def test_graph_parts_and_outcomes_at_tag(self):
         self.assertEqual(json.loads(self.cli('graph', 'parts', 'character:anna')), [])
@@ -336,10 +359,10 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(json.loads(self.cli('graph', 'effects')), [])
 
     def test_starter_graph(self):
-        path = self.root / 'stories/old-town.yaml'
-        config = yaml.safe_load(path.read_bytes())
+        story = self.package('saint_petersburg')
+        config = self.resource(story, 'saint_petersburg.Story')
         config['starts']['初遇']['graph'] = {'projections': {'bonds': {'edges': ['core.Feelings'], 'direction': 'both'}}}
-        path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding='utf-8')
+        self.write_package(story)
         self.cli('new', '预设图')
         args = ('graph', 'path', 'character:tursom', 'character:anna', '--projection', 'bonds')
         self.assertEqual(json.loads(self.cli(*args))['cost'], 1)
@@ -491,6 +514,7 @@ class StoryTest(unittest.TestCase):
         changes = json.loads(delta.splitlines()[-1])
         self.assertEqual(changes['changed']['perceptions']['tursom']['scene'], 'cafe')
         self.assertIn(['perceptions', 'anna', 'people', 'tursom'], changes['removed'])
+        self.assertIn(['perceptions', 'tursom', 'people', 'anna'], changes['removed'])
         self.assertEqual(changes['changed']['state']['memory']['next'], '咖啡馆')
         turn = self.cli('context', '--mode', 'turn', '--since', cursor)
         self.assertEqual(turn.count('"observers":'), 2)
@@ -502,11 +526,15 @@ class StoryTest(unittest.TestCase):
         self.assertIn('【上下文】full', self.cli('context', '--since', cursor))
 
     def test_departed_profile_invalidates_cursor(self):
-        cursor = self.cli('context').split('cursor=')[1].split()[0]
+        before = self.cli('context')
+        self.assertIn('"instance_id":"anna"', before)
+        self.assertIn('"character:anna"', before)
+        cursor = before.split('cursor=')[1].split()[0]
         self.commit(self.token(), routes={'tursom': ['cafe']})
         current = self.cli('context', '--since', cursor)
         self.assertIn('【上下文】full', current)
         self.assertNotIn('"instance_id":"anna"', current)
+        self.assertNotIn('"character:anna"', current)
 
     def test_origins_and_world(self):
         encounter = self.cli('context')
@@ -532,34 +560,51 @@ class StoryTest(unittest.TestCase):
         self.assertIn('-2/150', self.cli('panel', '原档', '--as', 'anna'))
         self.assertEqual(holiday, self.cli('context'))
 
+    def test_pinned_lore(self):
+        story = self.package('saint_petersburg')
+        lore = self.resource(story, 'saint_petersburg.Lore7')
+        original = lore['content']
+        before = self.cli('context', '谢肉节')
+        self.assertIn('【送冬节】' + original, before)
+        lore['content'] = '新版集市只在周末开放。'
+        self.write_package(story)
+        self.assertEqual(self.cli('context', '谢肉节'), before)
+        self.cli('new', '新版世界书')
+        current = self.cli('context', '谢肉节')
+        self.assertIn('【送冬节】' + lore['content'], current)
+        self.assertNotIn(original, current)
+
     def test_yaml_cards(self):
-        self.assertIn('anna.yaml', self.cli('card'))
+        cards = self.cli('card')
+        self.assertIn('shared.anna 校验通过：安娜', cards)
+        self.assertIn('shared.tursom 校验通过：tursom', cards)
         self.assertIn('identity', json.loads(self.cli('schema', 'card'))['properties'])
-        self.cli('card', 'tursom', fail=True)
-        player = json.loads(self.cli('preset', 'tursom'))
+        self.assertIn('未装配的人物资源', self.cli('card', 'tursom', fail=True))
+        player = json.loads(self.cli('card', 'shared.tursom'))
+        self.assertEqual(player['id'], 'shared.tursom')
         self.assertIsNone(player['identity']['age_years'])
         self.assertNotIn('controller', player)
-        export = json.loads(self.cli('card', 'anna', '--tavern'))
+        export = json.loads(self.cli('card', 'shared.anna', '--tavern'))
         self.assertEqual(export['spec'], 'chara_card_v2')
         self.assertEqual(export['data']['mes_example'].count('<START>'), 3)
         self.assertNotIn('体力怪物', str(export))
         self.assertNotIn(export['data']['first_mes'], self.cli('context'))
-        token = self.cli('show').split()[1]
-        path = self.root / 'characters/anna.yaml'
-        original = path.read_text(encoding='utf-8')
-        path.write_text(original + '\nid: anna\n', encoding='utf-8')
-        self.cli('card', fail=True)
-        data = yaml.safe_load(original)
+        token = self.token()
+        shared = self.package('shared')
+        with self.package_path('shared').open('a', encoding='utf-8') as path:
+            path.write('\nid: shared\n')
+        self.assertIn('不能重复', self.cli('card', fail=True))
+        data = self.resource(shared, 'shared.anna')
         data['identity']['age_years'] = '19'
-        path.write_text(yaml.safe_dump(data), encoding='utf-8')
-        self.cli('card', fail=True)
+        self.write_package(shared)
+        self.assertIn('age_years', self.cli('card', fail=True))
         data['identity']['age_years'] = 19
         data['languages']['ja'] = 'none'
-        path.write_text(yaml.safe_dump(data), encoding='utf-8')
-        self.cli('card', fail=True)
+        self.write_package(shared)
+        self.assertIn('说话规则与语言能力不符', self.cli('card', fail=True))
         data['languages']['ja'] = 'fluent'
         data['appearance']['height_cm'] = '150'
-        path.write_text(yaml.safe_dump(data), encoding='utf-8')
+        self.write_package(shared)
         self.commit(token)
         self.assertEqual(self.snapshot()['characters']['anna']['body']['height'], '148')
         self.cli('new', '新卡')
@@ -600,6 +645,8 @@ class StoryTest(unittest.TestCase):
         self.assertIsNone(self.snapshot()['characters']['tursom']['intimacy'])
 
     def test_branch_and_stale_commits(self):
+        story = self.package_path('saint_petersburg')
+        template = story.read_bytes()
         original = self.cli('show')
         self.cli('copy', '备份')
         self.assertEqual(original, self.cli('show'))
@@ -613,7 +660,7 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), self.snapshot('备份'))
         self.commit(original.split()[1], fail=True)
         self.assertNotIn('测试事件', self.cli('show', '备份'))
-        self.assertNotIn('测试事件', (self.root / 'stories/old-town.yaml').read_text())
+        self.assertEqual(story.read_bytes(), template)
 
     def test_snapshot_and_historical_fork(self):
         start = self.snapshot()
@@ -703,7 +750,10 @@ class StoryTest(unittest.TestCase):
         self.cli('new', '原档', '--start', '春节', fail=True)
         self.cli('new', '../越界', fail=True)
         self.cli('switch', '不存在', fail=True)
-        self.cli('commit', original.split()[1], 'worlds/saint-petersburg/lorebook.json', fail=True)
+        invalid = self.root / 'invalid-turn.json'
+        invalid.write_text(json.dumps(self.resource(self.package('saint_petersburg'), 'saint_petersburg.Lore0')),
+                           encoding='utf-8')
+        self.assertIn('narration', self.cli('commit', original.split()[1], invalid.name, fail=True))
         self.assertEqual(original, self.cli('show'))
 
     def test_branch_local_extension_lifetime(self):
@@ -712,7 +762,8 @@ class StoryTest(unittest.TestCase):
             self.commit(self.cli('show').split()[1], minutes=minutes, fail=fail,
                         changes={'items': {'suitcase': {'extensions': edit}}})
         change({'wetness': {'type': 'std.Bounded', 'min': 0, 'max': 100, 'value': 50, 'unit': '%',
-                            'label': '湿度', 'audience': 'observable', 'remaining_minutes': 10},
+                            'label': '湿度', 'audience': 'observable', 'importance': 'critical',
+                            'remaining_minutes': 10},
                 'mark': {'type': 'core.Text', 'label': '暗记', 'value': '三角形'}}, 30)
         self.assertIn('50%（剩余 10 分钟）', self.cli('panel'))
         self.assertNotIn('暗记', self.cli('panel'))

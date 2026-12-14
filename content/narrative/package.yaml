@@ -1,0 +1,177 @@
+id: narrative
+version: 1.0.0
+resources:
+- id: narrative.Character
+  type: core.ResourceType
+  data:
+    fields:
+      identity:
+        type: object
+        required: true
+      tags:
+        type: texts
+      appearance:
+        type: object
+      background:
+        type: object
+      personality:
+        type: object
+      languages:
+        type: object
+      portrayal:
+        type: object
+      speech:
+        type: objects
+      intimacy:
+        type: object
+      by_origin:
+        type: object
+      supplement:
+        type: text
+      archetype:
+        type: text
+  metadata:
+    name: 人物
+- id: narrative.Map
+  type: core.ResourceType
+  data:
+    fields:
+      scenes:
+        type: object
+      passages:
+        type: object
+  metadata:
+    name: 场景与通道
+- id: narrative.Lore
+  type: core.ResourceType
+  data:
+    fields:
+      content:
+        type: text
+        required: true
+      comment:
+        type: text
+        required: true
+      key:
+        type: texts
+        required: true
+      constant:
+        type: boolean
+        required: true
+      order:
+        type: integer
+        required: true
+      disable:
+        type: boolean
+        required: true
+      uid:
+        type: integer
+      selective:
+        type: boolean
+      keysecondary:
+        type: texts
+      position:
+        type: integer
+  metadata:
+    name: 世界书条目
+- id: narrative.World
+  type: core.ResourceType
+  data:
+    fields:
+      slug:
+        type: text
+        required: true
+      name:
+        type: text
+        required: true
+      layout:
+        type: ref
+        required: true
+        target: narrative.Map
+      lore:
+        type: refs
+        required: true
+        target: narrative.Lore
+      overrides:
+        type: object
+      currency:
+        type: text
+      views:
+        type: object
+      stdlib:
+        type: texts
+      archetypes:
+        type: object
+      default_archetype:
+        type: text
+      definitions:
+        type: object
+      rewrites:
+        type: object
+      view_packages:
+        type: texts
+  metadata:
+    name: 世界
+- id: narrative.Story
+  type: core.ResourceType
+  data:
+    fields:
+      slug:
+        type: text
+        required: true
+      world:
+        type: ref
+        required: true
+        target: narrative.World
+      name:
+        type: text
+        required: true
+      cast:
+        type: refs
+        required: true
+      initial_control:
+        type: text
+        required: true
+      default_start:
+        type: text
+        required: true
+      cast_archetypes:
+        type: object
+      creation:
+        type: object
+      starts:
+        type: object
+        required: true
+      views:
+        type: object
+      stdlib:
+        type: texts
+      archetypes:
+        type: object
+      default_archetype:
+        type: text
+      definitions:
+        type: object
+      rewrites:
+        type: object
+      view_packages:
+        type: texts
+  metadata:
+    name: 故事
+- id: narrative.Views
+  type: core.ResourceType
+  data:
+    fields:
+      ir:
+        type: text
+      id:
+        type: text
+      version:
+        type: text
+      requires_types:
+        type: object
+      definitions:
+        type: object
+  metadata:
+    name: 展示包
+requires: {}

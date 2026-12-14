@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Compass, Database, Globe, KeyRound, LayoutDashboard, UserCheck, Users } from 'lucide-react';
+import { Compass, Database, KeyRound, Library } from 'lucide-react';
 import { api, onTokenRequired, subscribeEvents } from './api';
-import { CharactersPage } from './components/CharactersPage';
 import { Modal } from './components/FormPrimitives';
-import { OverviewPage, type NavSection } from './components/OverviewPage';
+import { ResourcesPage } from './components/ResourcesPage';
 import { SavesPage } from './components/SavesPage';
-import { StoriesPage } from './components/StoriesPage';
-import { WorldsPage } from './components/WorldsPage';
-import type { OverviewData } from './types';
+
+const tabs = [
+  { id: 'resources', label: '资源库', icon: Library },
+  { id: 'saves', label: '存档', icon: Database },
+] as const;
 
 export default function App() {
-  const [nav, setNav] = useState<NavSection>('overview');
-  const [overview, setOverview] = useState<OverviewData | null>(null);
-  const overviewRequest = useRef(0);
+  const [nav, setNav] = useState<typeof tabs[number]['id']>('resources');
+  const [activeSlot, setActiveSlot] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [auth, setAuth] = useState<{ invalid: boolean; resolve: (value: string | null) => void } | null>(null);
   const [paused, setPaused] = useState(false);
@@ -39,36 +39,23 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const refreshOverview = useCallback(async () => {
-    const id = ++overviewRequest.current;
-    try {
-      const data = await api.overview();
-      if (id === overviewRequest.current) setOverview(data);
-    } catch (ex: any) {
-      if (id === overviewRequest.current) notify(ex.message, 'error');
-    }
-  }, [notify]);
-
   useEffect(() => {
-    refreshOverview();
-  }, [refreshOverview]);
+    if (nav === 'saves' || paused) return;
+    const controller = new AbortController();
+    api.listSaves(controller.signal).then((list) => {
+      if (!controller.signal.aborted) setActiveSlot(list.active_slot);
+    }).catch((ex) => {
+      if (controller.signal.aborted) return;
+      setActiveSlot(null);
+      notify(ex.message, 'error');
+    });
+    return () => controller.abort();
+  }, [nav, revision, paused, notify]);
 
   useEffect(() => {
     if (paused) return;
-    return subscribeEvents(() => {
-      refreshOverview();
-      setRevision((n) => n + 1);
-    });
-  }, [paused, refreshOverview]);
-
-  const tabs: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
-    { id: 'overview', label: '总览', icon: LayoutDashboard },
-    { id: 'characters', label: '人物卡', icon: Users },
-    { id: 'presets', label: '创角预设', icon: UserCheck },
-    { id: 'worlds', label: '世界与世界书', icon: Globe },
-    { id: 'stories', label: '故事与开局', icon: BookOpen },
-    { id: 'saves', label: '存档与故事线', icon: Database },
-  ];
+    return subscribeEvents(() => setRevision((n) => n + 1));
+  }, [paused]);
 
   return (
     <div className="app-shell">
@@ -80,13 +67,14 @@ export default function App() {
           <span>多世界故事档案管理台</span>
         </div>
 
-        <nav className="nav-tabs">
+        <nav className="nav-tabs" aria-label="管理台">
           {tabs.map((t) => {
             const Icon = t.icon;
             return (
               <button
                 key={t.id}
                 type="button"
+                aria-current={nav === t.id ? 'page' : undefined}
                 className={`nav-tab ${nav === t.id ? 'active' : ''}`}
                 onClick={() => setNav(t.id)}
               >
@@ -99,28 +87,18 @@ export default function App() {
 
         <div className="topbar-meta">
           {paused && (
-            <button type="button" className="btn btn-sm" onClick={refreshOverview}>
+            <button type="button" className="btn btn-sm" onClick={() => setPaused(false)}>
               <KeyRound size={13} /> 重新验证
             </button>
           )}
-          {overview?.active_slot && (
-            <span className="badge badge-accent">当前档：{overview.active_slot}</span>
+          {activeSlot && (
+            <span className="badge badge-accent" title={activeSlot}>当前档：{activeSlot}</span>
           )}
         </div>
       </header>
 
-      {nav === 'overview' && (
-        <OverviewPage data={overview} onNavigate={setNav} onRefresh={refreshOverview} />
-      )}
-      {nav === 'characters' && overview && (
-        <CharactersPage kind="character" forms={overview.schemas.forms} onNotify={notify} onChanged={refreshOverview} />
-      )}
-      {nav === 'presets' && overview && (
-        <CharactersPage kind="preset" forms={overview.schemas.forms} onNotify={notify} onChanged={refreshOverview} />
-      )}
-      {nav === 'worlds' && overview && <WorldsPage forms={overview.schemas.forms} onNotify={notify} onChanged={refreshOverview} />}
-      {nav === 'stories' && overview && <StoriesPage forms={overview.schemas.forms} onNotify={notify} onChanged={refreshOverview} />}
-      {nav === 'saves' && <SavesPage onNotify={notify} onChanged={refreshOverview} revision={revision} />}
+      {nav === 'resources' && <ResourcesPage onNotify={notify} />}
+      {nav === 'saves' && <SavesPage onNotify={notify} onActiveSlot={setActiveSlot} revision={revision} />}
 
       {auth && (
         <Modal title="需要访问令牌" onClose={() => finishAuth(null)}>
@@ -143,7 +121,7 @@ export default function App() {
       )}
 
       {toast && (
-        <div className={`toast ${toast.type === 'error' ? 'alert-error' : 'alert-ok'}`}>
+        <div role="status" className={`toast ${toast.type === 'error' ? 'alert-error' : 'alert-ok'}`}>
           {toast.msg}
         </div>
       )}

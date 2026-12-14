@@ -13,6 +13,7 @@ import stdlib
 import timeline
 from stdlib import std
 from stdlib.declarations import StandardModule
+from test_archetypes import empty_story
 from type_modules import builtin_definitions, reflect
 from type_system.capabilities import Capability, seed
 from type_system.registry import TypeRegistry, ValueType
@@ -86,13 +87,7 @@ class DeclarationTest(unittest.TestCase):
 
 class StandardLibraryTest(unittest.TestCase):
     def story(self, modules=None):
-        config = setting.Story.model_validate({
-            'name': '试验', 'world': 'empty', 'cast': {'hub': 'civic'}, 'initial_control': 'hub',
-            'default_start': 'start', 'starts': {'start': {}}, 'stdlib': modules,
-        })
-        self.enterContext(patch.object(setting, 'story', return_value=config))
-        self.enterContext(patch.object(setting, 'world', return_value=setting.World(name='空域', stdlib=['social'])))
-        return config
+        return empty_story(self, 'empty', modules)
 
     def test_empty_overrides_world_and_closes_turn(self):
         config = self.story([])

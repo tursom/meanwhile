@@ -101,7 +101,7 @@ class AdminHTTP(IsolatedHTTP):
             return self.call(MAIN + '/query', {'command': command, 'args': args, **kwargs})['text']
 
         self.assertIn('* city', query('cast'))
-        self.assertEqual(json.loads(query('player'))['id'], 'civic')
+        self.assertEqual(json.loads(query('player'))['id'], 'coast.civic')
         self.assertIsNone(json.loads(query('map'))['characters']['city'])
         self.assertIsNone(json.loads(query('scene', '--after', '1'))['scene'])
         draft = dict(TURN, simulation={'director_config': {}})
@@ -118,13 +118,15 @@ class AdminHTTP(IsolatedHTTP):
         self.call('/api/v1/saves', token='bad', expected=401)
         self.call('/api/v1/saves')
         self.assertIn('counts', self.call('/api/v1/overview', token='admin'))
-        for path in ('cards?kind=character', 'cards?kind=preset', 'worlds', 'stories', 'saves', 'system/status'):
+        for path in ('resources', 'stories', 'saves', 'system/status'):
             self.call('/api/v1/' + path, token='admin')
-        for path in ('/api/v1/cards', '/api/v1/system/status', '/api/v1/events'):
+        for path in ('/api/v1/resources', '/api/v1/system/status', '/api/v1/events'):
             self.call(path, expected=403)
         paths = self.call('/openapi.json')['paths']
         self.assertIn('/api/v1/saves/{name}/branches/{branch}/turns', paths)
-        self.assertIn('/api/v1/worlds', paths)
+        self.assertIn('/api/v1/resources', paths)
+        self.assertNotIn('/api/v1/cards', paths)
+        self.assertNotIn('/api/v1/worlds', paths)
         self.assertTrue(all(path.startswith('/api/v1/') for path in paths))
 
     def test_spa_never_serves_old_api_paths(self):
@@ -528,8 +530,9 @@ class StoryHTTP(IsolatedHTTP):
             body = {'version': ctx['version'], 'turn': TURN, 'request_id': 'event'}
             saved = self.call(MAIN + '/turns', body)
             self.assertIn(b'changed', stream.readline())
-        with patch.object(bridge.setting, 'lore', return_value=[]):
-            self.call(MAIN + '/turns', dict(body, version=saved['version'], request_id='change'), expected=409)
+        with patch.object(bridge.setting, 'lore', side_effect=AssertionError('world book must be frozen')):
+            self.call(MAIN + '/turns', dict(body, version=saved['version'], request_id='change'))
+            self.call(MAIN + '/turns', dict(body, version=saved['version'], request_id='stale'), expected=409)
 
     @unittest.skipUnless((ROOT / 'client/story').is_file(), 'build Go client first')
     def test_native_client(self):

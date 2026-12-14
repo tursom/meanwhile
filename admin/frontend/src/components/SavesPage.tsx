@@ -11,9 +11,9 @@ import {
   Undo2,
 } from 'lucide-react';
 import { api } from '../api';
-import type { CreationForm, SaveDetail, SaveNodeDetail, SaveNodeSummary, SaveSummary, StoryItem } from '../types';
-import { CreationInput, type Answer } from './CreationInput';
+import type { SaveDetail, SaveNodeDetail, SaveNodeSummary, SaveSummary } from '../types';
 import { Modal } from './FormPrimitives';
+import { NewSaveDialog } from './NewSaveDialog';
 import { TypeBrowser } from './TypeBrowser';
 
 type InspectTab = 'summary' | 'outcomes' | 'characters' | 'relations' | 'perceptions' | 'types' | 'diff' | 'raw';
@@ -72,15 +72,15 @@ function layoutDag(nodes: SaveNodeSummary[]): { items: LayoutNode[]; width: numb
 
 export function SavesPage({
   onNotify,
-  onChanged,
+  onActiveSlot,
   revision,
 }: {
   onNotify: (msg: string, type?: 'ok' | 'error') => void;
-  onChanged: () => void;
+  onActiveSlot: (name: string | null) => void;
   revision: number;
 }) {
   const [saves, setSaves] = useState<SaveSummary[]>([]);
-  const [activeSlot, setActiveSlot] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [detail, setDetail] = useState<SaveDetail | null>(null);
   // 未手选节点时跟随分支头；手选后即使原先选的是头节点也保持不变。
@@ -101,16 +101,6 @@ export function SavesPage({
   const [copyName, setCopyName] = useState('');
 
   const [newOpen, setNewOpen] = useState(false);
-  const [stories, setStories] = useState<StoryItem[]>([]);
-  const [newSaveName, setNewSaveName] = useState('');
-  const [newStoryId, setNewStoryId] = useState('');
-  const [newStart, setNewStart] = useState('');
-  const [newPlayer, setNewPlayer] = useState('');
-  const [newControl, setNewControl] = useState('');
-  const [formSpec, setFormSpec] = useState<CreationForm | null>(null);
-  const [formError, setFormError] = useState('');
-  const formRequest = useRef(0);
-  const [answers, setAnswers] = useState<Record<string, Answer>>({});
 
   const [selection, setSelection] = useState<{ name?: string; list: boolean }>({ list: true });
   const loaded = useRef<{ selection: typeof selection; revision: number }>();
@@ -124,16 +114,24 @@ export function SavesPage({
     const { signal } = controller;
     const load = async () => {
       const list = changed || selection.list ? await api.listSaves(signal) : null;
+      if (signal.aborted) return;
+      if (list) onActiveSlot(list.active_slot);
       const items = list?.saves ?? saves;
       const name = manual ? selection.name : selectedName;
       const target = items.find((s) => s.name === name) || items.find((s) => s.active) || items[0];
-      const d = target && !target.error ? await api.getSave(target.name, signal) : null;
+      let d: SaveDetail | null = null;
+      let error = target?.error || '';
+      if (target && !error) {
+        try {
+          d = await api.getSave(target.name, signal);
+        } catch (ex) {
+          error = (ex as Error).message;
+        }
+      }
       if (signal.aborted) return;
       loaded.current = { selection, revision };
-      if (list) {
-        setSaves(list.saves);
-        setActiveSlot(list.active_slot);
-      }
+      if (list) setSaves(list.saves);
+      setLoadError(error);
       setSelectedName(target?.name ?? null);
       setDetail(d);
       if (manual || target?.name !== selectedName) {
@@ -144,10 +142,10 @@ export function SavesPage({
       }
     };
     load().catch((ex) => {
-      if (!signal.aborted) onNotify(ex.message, 'error');
+      if (!signal.aborted) setLoadError(ex.message);
     });
     return () => controller.abort();
-  }, [selection, revision, editing, selectedName, saves, onNotify]);
+  }, [selection, revision, editing, selectedName, saves, onActiveSlot]);
 
   const selectNode = async (nodeId: number) => {
     if (!selectedName) return;
@@ -169,68 +167,11 @@ export function SavesPage({
     return m;
   }, [dag]);
 
-  const openNewSaveModal = async () => {
-    try {
-      const res = await api.listStories();
-      const validStories = res.items.filter((s) => s.validation.valid);
-      setStories(res.items);
-      const first = validStories[0] || res.items[0];
-      if (!first) return onNotify('没有可用的故事', 'error');
-      setNewPlayer('');
-      setNewControl('');
-      setNewStoryId(first.id);
-      setNewStart(first.default_start || '');
-      loadCreationForm(first.id, first.default_start);
-      setNewOpen(true);
-    } catch (ex: any) {
-      onNotify(ex.message, 'error');
-    }
-  };
-
-  const loadCreationForm = async (storyId: string, start?: string, player?: string) => {
-    const request = ++formRequest.current;
-    setFormSpec(null);
-    setFormError('');
-    setAnswers({});
-    try {
-      const spec = await api.storyForm(storyId, start || undefined, player || undefined);
-      if (request === formRequest.current) setFormSpec(spec);
-    } catch (ex: any) {
-      if (request === formRequest.current) setFormError(ex.message);
-    }
-  };
-
-  const handleCreateSave = async () => {
-    if (!formSpec) return;
-    try {
-      const cleaned = Object.fromEntries(Object.entries(answers).filter(([, v]) =>
-        v !== null && (!Array.isArray(v) || v.length > 0)));
-      await api.createSave({
-        name: newSaveName.trim(),
-        story_id: newStoryId,
-        start: newStart || undefined,
-        player: newPlayer || undefined,
-        control: newControl || undefined,
-        answers: cleaned,
-        switch_to: true,
-      });
-      setNewOpen(false);
-      const createdName = newSaveName.trim();
-      setNewSaveName('');
-      onNotify(`已新建并切换到存档 ${createdName}`, 'ok');
-      setSelection({ name: createdName, list: true });
-      onChanged();
-    } catch (ex: any) {
-      onNotify(ex.message, 'error');
-    }
-  };
-
   const handleAction = async (fn: () => Promise<any>, okMsg: string) => {
     try {
       await fn();
       onNotify(okMsg, 'ok');
       setSelection({ name: selectedName ?? undefined, list: true });
-      onChanged();
     } catch (ex: any) {
       onNotify(ex.message, 'error');
     }
@@ -246,7 +187,6 @@ export function SavesPage({
     }
   };
 
-  const currentSummary = saves.find((s) => s.name === selectedName);
   const snap = nodeDetail?.snapshot;
 
   return (
@@ -255,12 +195,9 @@ export function SavesPage({
         <div className="sidebar-header">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <strong>存档与故事线</strong>
-            <button type="button" className="btn btn-sm btn-primary" onClick={openNewSaveModal}>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setNewOpen(true)}>
               <Plus size={13} /> 开新档
             </button>
-          </div>
-          <div className="muted" style={{ fontSize: 12 }}>
-            当前档：{activeSlot || '未设置'}
           </div>
         </div>
         <div className="sidebar-list">
@@ -289,17 +226,19 @@ export function SavesPage({
               </div>
             </button>
           ))}
-          {saves.length === 0 && <div className="muted" style={{ padding: 12 }}>暂无存档</div>}
         </div>
       </aside>
 
       <main className="main-pane">
-        {!selectedName ? (
-          <div className="empty-state">请从左侧选择一个存档或点击「开新档」</div>
-        ) : currentSummary?.error ? (
+        {loadError ? (
           <div className="page-container">
-            <div className="alert alert-error">读取存档失败：{currentSummary.error}</div>
+            <div role="alert" className="alert alert-error">读取存档失败：{loadError}</div>
+            <div><button className="btn" onClick={() => setSelection({ name: selectedName ?? undefined, list: true })}>
+              <RefreshCw size={14} /> 重试
+            </button></div>
           </div>
+        ) : !selectedName ? (
+          <div className="empty-state">{loaded.current ? '暂无存档' : '正在加载存档…'}</div>
         ) : detail ? (
           <div className="page-container">
             <div className="toolbar">
@@ -321,7 +260,7 @@ export function SavesPage({
                 </span>
               </div>
               <div className="toolbar-right">
-                <button type="button" className="btn btn-sm" onClick={() => setSelection({ name: detail.name, list: false })}>
+                <button type="button" className="btn btn-sm" onClick={() => setSelection({ name: detail.name, list: true })}>
                   <RefreshCw size={13} /> 刷新
                 </button>
                 <button type="button" className="btn btn-sm" onClick={() => setForkOpen(true)}>
@@ -357,7 +296,6 @@ export function SavesPage({
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div className="card-title">
                 <span>分支与标签</span>
-                <span className="muted" style={{ fontSize: 12 }}>点击分支名可直接 checkout 切换</span>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 {detail.branches.map((b) => (
@@ -389,7 +327,6 @@ export function SavesPage({
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div className="card-title">
                 <span>故事线分支树 ({detail.nodes.length} 节点)</span>
-                <span className="muted" style={{ fontSize: 12 }}>点击节点查看该步完整快照</span>
               </div>
               <div className="dag-wrap">
                 <svg width={dag.width} height={dag.height}>
@@ -733,104 +670,11 @@ export function SavesPage({
       )}
 
       {newOpen && (
-        <Modal title="新建存档与创角" onClose={() => setNewOpen(false)} large>
-          <div className="grid-2">
-            <div className="field">
-              <label>新存档名称</label>
-              <input className="input" placeholder="如 雾松初夜" value={newSaveName} onChange={(e) => setNewSaveName(e.target.value)} />
-            </div>
-            <div className="field">
-              <label>选择故事</label>
-              <select
-                className="select"
-                value={newStoryId}
-                onChange={(e) => {
-                  const sid = e.target.value;
-                  setNewStoryId(sid);
-                  setNewPlayer('');
-                  setNewControl('');
-                  const st = stories.find((x) => x.id === sid);
-                  const defStart = st?.default_start || '';
-                  setNewStart(defStart);
-                  loadCreationForm(sid, defStart);
-                }}
-              >
-                {stories.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.id}){s.validation.valid ? '' : ' [配置有误]'}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>开局起点</label>
-              <select
-                className="select"
-                value={newStart}
-                onChange={(e) => {
-                  setNewStart(e.target.value);
-                  loadCreationForm(newStoryId, e.target.value, newPlayer);
-                }}
-              >
-                {Object.keys(stories.find((x) => x.id === newStoryId)?.data?.starts || {}).map((st) => (
-                  <option key={st} value={st}>{st}</option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>创角预设</label>
-              <select
-                className="select"
-                value={newPlayer}
-                onChange={(e) => {
-                  setNewPlayer(e.target.value);
-                  loadCreationForm(newStoryId, newStart, e.target.value);
-                }}
-              >
-                <option value="">（默认模板）</option>
-                {(formSpec?.templates || []).map((tpl: string) => (
-                  <option key={tpl} value={tpl}>{tpl}</option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>初始控制对象</label>
-              <select className="select" value={newControl} onChange={(e) => setNewControl(e.target.value)}>
-                <option value="">（故事默认）</option>
-                {Object.keys(stories.find((s) => s.id === newStoryId)?.data?.cast || {}).map((id) => (
-                  <option key={id} value={id}>{id}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {formError ? (
-            <div className="alert alert-error">无法加载创角问卷：{formError}</div>
-          ) : !formSpec ? (
-            <div className="muted">正在加载问卷…</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <strong>创角问答（可选项留空即跳过）</strong>
-              {formSpec.questions.map((q) => (
-                <div key={q.id} className="field">
-                  <label>
-                    <span>{q.question}</span>
-                    <span className="muted" style={{ fontSize: 11 }}>{q.detail}</span>
-                  </label>
-                  <CreationInput control={formSpec.controls[q.id]} choices={q.options} value={answers[q.id]}
-                    onChange={(value) => setAnswers((prev) => ({ ...prev, [q.id]: value }))} />
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="btn" onClick={() => setNewOpen(false)}>取消</button>
-            <button type="button" className="btn btn-primary" disabled={!formSpec} onClick={handleCreateSave}>
-              创建并切换存档
-            </button>
-          </div>
-        </Modal>
+        <NewSaveDialog onClose={() => setNewOpen(false)} onCreated={(name) => {
+          setNewOpen(false);
+          onNotify(`已新建并切换到存档 ${name}`);
+          setSelection({ name, list: true });
+        }} />
       )}
     </div>
   );

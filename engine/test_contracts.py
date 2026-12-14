@@ -160,7 +160,7 @@ class NativeContractTest(unittest.TestCase):
 
 class ContractTest(unittest.TestCase):
     def setUp(self):
-        self.start = initial('初遇')
+        self.start = initial('初遇', seed=1)
 
     def test_unified_profiles_and_control(self):
         self.assertNotIn('player_card', self.start)
@@ -229,7 +229,7 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(state['relationships']['anna->tursom']['affection'], 1)
         self.assertEqual(state['turn']['changes'], request['changes'])
         self.assertEqual(normalize(state), state)
-        self.assertEqual(self.start, initial('初遇'))
+        self.assertEqual(self.start, initial('初遇', seed=1))
 
     def test_extension(self):
         config = RULES.catalogue.model_dump(mode='json')

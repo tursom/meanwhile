@@ -1,6 +1,0 @@
-{
-  "entries": {
-    "0": {"constant": true, "disable": false, "order": 100, "key": [], "comment": "雾松谷", "content": "谷中居民使用大陆通用语（cmn），精灵语（elf）多用于古老药方。此地以金币交易，异界来客不会自动听懂本地语言。"},
-    "1": {"constant": false, "disable": false, "order": 90, "key": ["药铺", "药方"], "comment": "林间药铺", "content": "风铃响起时，药柜上睡着的夜光苔会亮一瞬。柜台后放着一把黄铜药秤。"}
-  }
-}

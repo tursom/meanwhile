@@ -1,0 +1,141 @@
+id: harbor
+version: 1.0.0
+requires:
+  life: 1.0.0
+  investigation: 1.0.0
+  narrative: 1.0.0
+resources:
+- id: harbor.Person
+  type: core.ResourceType
+  metadata:
+    name: 雾港人物
+  data:
+    fields:
+      identity:
+        type: object
+        required: true
+        label: 身份
+      archetype:
+        type: ref
+        target: core.Archetype
+        label: 原型
+      supplement:
+        type: text
+        label: 补充设定
+    editor:
+    - title: 档案
+      fields:
+      - identity
+      - archetype
+    - title: 经历
+      fields:
+      - supplement
+- id: harbor.Reporter
+  type: harbor.Person
+  metadata:
+    name: 许砚
+    tags:
+    - 记者
+    - 调查员
+  data:
+    identity:
+      name: 许砚
+      occupation: 记者
+    archetype: investigation.Investigator
+- id: harbor.Photographer
+  type: harbor.Person
+  extends: harbor.Reporter
+  metadata:
+    name: 沈禾
+    tags:
+    - 摄影师
+    - 调查员
+  data:
+    identity:
+      name: 沈禾
+      occupation: 摄影师
+    supplement: 每张底片都按拍摄顺序编号。
+- id: harbor.Clue
+  type: core.ResourceType
+  metadata:
+    name: 调查线索
+  data:
+    fields:
+      text:
+        type: text
+        label: 叙述者资料
+        required: true
+      keywords:
+        type: texts
+        label: 关键词
+        required: true
+      source:
+        type: ref
+        label: 来源人物
+        target: harbor.Person
+    projection:
+      text: text
+      keywords: keywords
+      priority: 80
+- id: harbor.Negative
+  type: harbor.Clue
+  metadata:
+    name: 错位的底片
+  data:
+    source: harbor.Photographer
+    keywords:
+    - 底片
+    - 暗房
+    text: 第七张底片的编号是从背面刻上去的，字迹与其余几张相反。只有仔细检查才能发现。
+- id: harbor.Map
+  type: narrative.Map
+  data:
+    scenes:
+      studio:
+        name: 港口照相馆
+        facilities:
+          desk: 冲印台
+          sink: 水池
+    passages: {}
+  metadata:
+    name: 雾港地图
+- id: harbor.World
+  type: narrative.World
+  data:
+    name: 雾港
+    slug: harbor
+    layout: harbor.Map
+    lore: {}
+  metadata:
+    name: 雾港
+- id: harbor.Story
+  type: narrative.Story
+  data:
+    name: 雾港来信
+    world: harbor.World
+    cast:
+      reporter: harbor.Reporter
+      partner: harbor.Photographer
+    initial_control: reporter
+    creation:
+      name:
+        field: identity.name
+        label: 调查员的名字
+        type: Text
+      spot:
+        field: components.investigation.Sheet.spot
+        label: 侦查技能
+    default_start: 晨报
+    starts:
+      晨报:
+        scene: studio
+        clock: 08:00
+        characters:
+          reporter:
+            body:
+              satiety: 34
+        recent: 港口照相馆收到了失踪水手寄来的一卷底片。
+        next: 许砚和沈禾约好先检查信封。
+    slug: harbor
+  metadata:
+    name: 雾港来信

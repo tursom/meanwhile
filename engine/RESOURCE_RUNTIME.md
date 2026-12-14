@@ -1,0 +1,61 @@
+# 资源包与回合
+
+协议及管理台编辑约定见 [RESOURCE_FORMAT.md](RESOURCE_FORMAT.md)。正式资源只从 `content/<id>/package.yaml` 加载。`python3 engine/story.py resources harbor` 只读校验、展开并打印雾港包和直接、间接依赖；不传包名则检查整库。输出可能包含隐藏资料。
+
+## 组合与冻结
+
+`narrative` 包定义人物、地图、世界书条目、世界、故事、展示库。`narrative.Story` 的 `slug` 是开档命令使用的故事名，`world` 是资源引用，`cast` 的键是档内实例 ID，值是人物资源 ID。`narrative.World` 的 `layout` 引用地图，`lore` 引用世界书条目。编辑时按引用找到实际资源，不要改已创建的档案。
+
+例如 [雾港包](../content/harbor/package.yaml) 的 `harbor.Story` 声明 `reporter: harbor.Reporter`。`harbor.Photographer` 继承 `harbor.Reporter`，两者都能用于创角或 NPC。自定义人物类型用 `identity` 及 [人物档案契约](profiles.py) 允许的字段；`id` 与 `schema_version` 在实例化时提供。`python3 engine/story.py form --story harbor` 列出可选择的模板和由组件类型推导的问卷。`card harbor.Reporter` 查看静态档案，`cast` 查看实例。
+
+依赖包随故事装配。`core.TypePackage` 的 `data` 是 `story.types/1`；`core.Archetype` 直接用资源 ID 注册原型；`core.RuleSet` 的 `data` 是 `story.rules/2`；`narrative.Views` 使用 `story.views/1`。第三方包不能导入运行时代码、修改快照布局或通过字段访问未授予的能力。可以在引擎支持的原语内声明新玩法；新的原生能力、运算或控件仍需要引擎支持。
+
+开档时将展开后的资源定义、摘要和世界书固定至 `resources/catalog` 冷块。`resources.bindings` 固定开场人物装配结果；动态数值仍在原生属性或组件，不再复制第二份。`resources.events` 只记录当前回合的事件，旧事件随历史节点读取。游戏中改外部包只影响未来开局。运行时的标准库契约仍由受信任引擎提供。
+
+## 行为原语
+
+下例可以放入 `content/weather/package.yaml` 并在有 `biology.Body` 的故事包中声明 `requires: {weather: 1.0.0}`（保留原有依赖）。
+
+```yaml
+id: weather
+version: 1.0.0
+resources:
+  - id: weather.Comfort
+    type: core.System
+    data:
+      capability: biology.Body
+      fields: {warmth: body.thermal_comfort}
+      defaults: {warmth: 80}
+  - id: weather.Cooling
+    type: core.Rule
+    data:
+      system: weather.Comfort
+      every: 30
+      effects: [{field: warmth, op: add, value: -2}]
+  - id: weather.Chill
+    type: core.Rule
+    data:
+      system: weather.Comfort
+      event: core.Changed
+      when: [{field: warmth, op: crosses_below, value: 30}]
+      effects: [{emit: weather.Cold}]
+  - id: weather.Rest
+    type: core.Action
+    data:
+      system: weather.Comfort
+      effects: [{field: warmth, op: add, value: 10}]
+```
+
+- `core.System` 的可选选择器 `capability` 和 `archetype` 同时满足才装配。`components` 是组件初值，起点、原型及创角值优先；`defaults` 仅填缺失的数值。`fields` 的别名绑定已授权的数值属性，例如 `body.satiety`、`components.investigation.Sheet.spot`。资源值取当前量，容量不变。
+- `core.Rule` 在 `every`（正整数分钟）或 `event` 中选择一个触发器。`core.Created` 在开局触发，`core.Changed` 在该运行时写入实际变化时触发。`when` 中所有条件都必须成立，支持 `lt/le/eq/ne/ge/gt`；`crosses_below/above` 只用于 `core.Changed`，分别是从不小于到小于、从不大于到大于。条件和效果中的值可以是整数或本系统字段别名。
+- `effects` 按顺序执行：`set` 必须合法，`add` 按边界截断，`emit` 发本包事件，`{sides: 100, target: spot, success: investigation.Found, failure: investigation.Missed}` 做一次不大于目标值即成功的检定。随机数取决于存档种子、检定序号、人物和规则 ID。事件队列按人物处理，单回合最多 512 条对外事件，超预算整步拒绝。
+- 已注册的标准时钟优先结算其实际写入的属性。包内周期规则按累计游戏分钟的整数倍触发，按时间、资源 ID、人物 ID 排序。每个周期或动作完成后处理衍生事件。所有剩余时钟均已停止变化时可跳过空转。生效的改动不能再由同回合手动重复提交。
+- 回合末尾用 `invoke` 请求最多 32 个动作。例：`{"input":"观察","narration":"窗外起了雾。","minutes":60,"invoke":[{"actor":"reporter","action":"investigation.Spot"}]}`。先用 `graph preview --brief` 检查 `resource_events` 与 `rule_effects`，再按版本提交同稿。条件不满足、未绑定动作或循环超限都会拒绝整个回合。输出是叙述者资料，不自动授予人物知识。
+
+## 示例范围
+
+[生活包](../content/life/package.yaml) 演示饱食度、水分、困倦、蓄积、饮水、进餐和如厕；数值是虚构的游戏抽象。需求事件只提示，不代玩家行动，也不自动消费库存或检查设施。[调查包](../content/investigation/package.yaml) 演示百分骰、理智变化与侦查，不是完整 CoC 七版规则。包外的普通回合、创世操作和权限规定仍按 [README](README.md) 执行。
+
+## 迁移
+
+SQLite `user_version=10`。`tools/convert_content.py` 和 `tools/migrate_resources.py` 只针对本次已核对的旧项目，不能当作通用升级器。前者从独立备份输出到空目录；后者在目录锁内校验备份、旧库、当前档和每个时间线节点，默认只试迁，`--publish` 才逐库原子替换。它拒绝未覆盖的旧格式、冷档、访客、场外模拟与意外变动；仅特定单根 v3 存档使用旧 Git 修订的只读时间线。禁止用修改版本号代替转换。正常开档读档不加载转换工具。

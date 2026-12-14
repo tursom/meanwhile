@@ -1,0 +1,124 @@
+id: life
+version: 1.0.0
+resources:
+- id: life.Daily
+  type: core.System
+  metadata:
+    name: 日常需求
+  data:
+    capability: biology.Body
+    fields:
+      food: body.satiety
+      water: body.hydration
+      fatigue: body.sleepiness
+      bladder: components.physiology.Bladder.volume
+    defaults:
+      food: 65
+      water: 75
+      fatigue: 10
+    components:
+      physiology.Bladder:
+        volume:
+          current: 60
+          capacity: 400
+        urine_amount: 0
+        cycle_minutes: 1
+        progress_minutes: 0
+        overflowing: false
+        other_volume: 0
+        other_content: 无
+- id: life.Hourly
+  type: core.Rule
+  data:
+    system: life.Daily
+    every: 60
+    effects:
+    - field: food
+      op: add
+      value: -5
+    - field: water
+      op: add
+      value: -6
+    - field: fatigue
+      op: add
+      value: 4
+    - field: bladder
+      op: add
+      value: 30
+- id: life.Hunger
+  type: core.Rule
+  data:
+    system: life.Daily
+    event: core.Changed
+    when:
+    - field: food
+      op: crosses_below
+      value: 30
+    effects:
+    - emit: life.Hungry
+- id: life.Thirst
+  type: core.Rule
+  data:
+    system: life.Daily
+    event: core.Changed
+    when:
+    - field: water
+      op: crosses_below
+      value: 35
+    effects:
+    - emit: life.Thirsty
+- id: life.Urgency
+  type: core.Rule
+  data:
+    system: life.Daily
+    event: core.Changed
+    when:
+    - field: bladder
+      op: crosses_above
+      value: 299
+    effects:
+    - emit: life.NeedsBathroom
+- id: life.Drink
+  type: core.Action
+  metadata:
+    name: 饮水
+  data:
+    system: life.Daily
+    effects:
+    - field: water
+      op: add
+      value: 25
+    - emit: life.Drank
+- id: life.Absorb
+  type: core.Rule
+  data:
+    system: life.Daily
+    event: life.Drank
+    effects:
+    - field: bladder
+      op: add
+      value: 40
+- id: life.Eat
+  type: core.Action
+  metadata:
+    name: 进餐
+  data:
+    system: life.Daily
+    effects:
+    - field: food
+      op: add
+      value: 35
+- id: life.Relieve
+  type: core.Action
+  metadata:
+    name: 如厕
+  data:
+    system: life.Daily
+    when:
+    - field: bladder
+      op: gt
+      value: 0
+    effects:
+    - field: bladder
+      op: set
+      value: 0

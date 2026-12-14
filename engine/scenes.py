@@ -3,11 +3,10 @@
 import re
 from functools import cached_property
 
-import yaml
+from copy import deepcopy
 
 import setting
 from observation import ObserverContext, observation_sources, position
-from profiles import CardLoader
 from worldgraph import WorldGraph
 
 
@@ -24,11 +23,8 @@ def seed(state):
         state.update(scenes={}, passages={}, pending=[])
         sync_location(state)
         return
-    path = setting.WORLDS / config.world / 'scenes.yaml'
-    try:
-        data = (yaml.load(path.read_text(encoding='utf-8'), Loader=CardLoader) or {}) if path.exists() else {}
-    except yaml.YAMLError as exc:
-        raise ValueError(f'{path}: {exc}') from exc
+    layout = setting.world(config.world).layout
+    data = deepcopy(state['resources']['catalog']['resources'][layout]['data']) if layout else {}
     rooms, edges = data.get('scenes', {}), data.get('passages', {})
     default = start.scene
     check(default is None or default in rooms, f'未知初始场景：{default}')

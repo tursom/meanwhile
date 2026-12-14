@@ -10,7 +10,8 @@ import blocks
 import composition
 import projection
 import rewrite_index
-import setting
+import yaml
+from test_solo import install_story
 import state
 import timeline as tree
 from test_blocks import turn
@@ -30,9 +31,7 @@ class RewriteIndexTest(unittest.TestCase):
 
     def setUp(self):
         examples = Path(__file__).resolve().parents[1] / 'examples'
-        self.enterContext(patch.object(setting, 'STORIES', examples))
-        setting.story.cache_clear()
-        self.addCleanup(setting.story.cache_clear)
+        install_story(self, 'eye-rewrites', yaml.safe_load((examples / 'eye-rewrites.yaml').read_text()))
         self.db = self.database()
         self.data = state.initial(story_id='eye-rewrites')
         self.apply = json.loads((examples / 'apply-drops.json').read_text())

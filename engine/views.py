@@ -49,7 +49,7 @@ class Markdown:
         self.registry = ViewRegistry.for_display(state)
         self.me = 'character:' + state['controlled_id']
         self.actors, self.names, self.fields = projection.turn_projection(state, graph)
-        self.currency = setting.world(state['world_id']).currency
+        self.currency = setting.pinned_world(state).currency
         self.world = state['world'].copy()
         if local_scene(state['characters'][state['controlled_id']]) is None:
             self.world['location'] = None

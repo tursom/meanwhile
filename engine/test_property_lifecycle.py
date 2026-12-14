@@ -11,7 +11,7 @@ import timeline as tree
 import type_modules
 from story_sdk import Component, Event, RuleSet
 from test_blocks import large_world, turn
-from test_type_modules import battery, local
+from test_type_modules import battery, local, with_battery
 from type_system.registry import Package, TypeRegistry
 from type_system.sdk import Module
 from worldgraph import WorldGraph
@@ -81,20 +81,21 @@ class TestPropertyLife(unittest.TestCase):
             self.assertEqual(state.advance(data, turn(0))['characters']['anna']['intimacy']['willingness'], value)
 
     def test_component_refresh_branch_and_undo(self):
-        tree.start(self.db, state.initial())
+        base = state.initial()
+        tree.start(self.db, base)
         first = tree.play(self.db, turn(0, definitions=timed(turns=2), components=battery(7)))
         second = tree.play(self.db, turn(0, components=battery(7)))
         after = tree.play(self.db, turn(0))
-        self.assertEqual(tree.load(self.db, after)['components'], battery(7))
+        self.assertEqual(tree.load(self.db, after)['components'], with_battery(base, 7))
         last = tree.play(self.db, turn(0))
-        self.assertEqual(tree.load(self.db, last)['components'], battery(0))
+        self.assertEqual(tree.load(self.db, last)['components'], with_battery(base, 0))
         self.assertFalse(tree.load(self.db, last)['tracking']['expiry'])
         tree.mark(self.db, 'other', first, branch=True)
         tree.play(self.db, turn(0))
         other = tree.play(self.db, turn(0))
-        self.assertEqual(tree.load(self.db, other)['components'], battery(0))
+        self.assertEqual(tree.load(self.db, other)['components'], with_battery(base, 0))
         tree.move(self.db, second)
-        self.assertEqual(tree.load(self.db, tree.play(self.db, turn(0)))['components'], battery(7))
+        self.assertEqual(tree.load(self.db, tree.play(self.db, turn(0)))['components'], with_battery(base, 7))
 
     def test_rule_refresh_and_once(self):
         rules = RuleSet('test', '1.0.0')
@@ -108,8 +109,8 @@ class TestPropertyLife(unittest.TestCase):
             data['rulesets'] = [rules.compile()]
             data = state.advance(data, turn(0, definitions=timed(turns=2, refresh=refresh), components=battery(5)))
             data = state.advance(data, turn(1))
-            self.assertEqual(data['components'], battery(6))
-            self.assertEqual(state.advance(data, turn(0))['components'], battery(expected))
+            self.assertEqual(data['components']['character:tursom']['local.Battery']['charge'], 6)
+            self.assertEqual(state.advance(data, turn(0))['components'], with_battery(data, expected))
 
     def test_package_registered_extension_and_graph(self):
         mod = Module('buff', '1.0.0')

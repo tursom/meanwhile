@@ -1,9 +1,0 @@
-scenes:
-  pier:
-    name: 旧码头
-    environment: {lighting: 雾灯一闪一灭, noise: 潮水漫过石阶的声音}
-    facilities: {gauge: 水尺的红线刚被淹没}
-  hall:
-    name: 车站大厅
-    environment: {lighting: 站台亮着应急灯, noise: 广播反复播放末班车即将进站的消息}
-    facilities: {board: 时刻表停在零点整}

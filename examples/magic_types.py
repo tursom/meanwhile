@@ -14,4 +14,6 @@ crystal = magic.node('Crystal', energy=energy)
 magic.edge('Channel', 'core.Character', crystal, properties={'rate': rate})
 
 if __name__ == '__main__':
-    magic.compile('packages/magic.ir.json')
+    import json
+    print(json.dumps({'id': 'magic', 'version': '1.0.0', 'resources': [
+        {'id': 'magic.Types', 'type': 'core.TypePackage', 'data': magic.compile()}]}, ensure_ascii=False, indent=2))

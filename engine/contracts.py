@@ -192,6 +192,15 @@ class ResourceValue(TypedDict):
     capacity: int
 
 
+class Invocation(TypedDict):
+    __pydantic_config__ = Strict.model_config
+    action: Nonblank
+    actor: Nonblank
+
+
+Invocations = Annotated[list[Invocation], Field(max_length=32)]
+
+
 PRIMITIVES = {
     'core.Text': str, 'core.Boolean': Annotated[bool, checked({'type': 'Boolean'})],
     'core.Integer': Annotated[int, checked({'type': 'Integer'})],
@@ -383,12 +392,14 @@ class Contracts:
                       'touch': (list[Nonblank], []), 'end_scopes': (list[Key], [])}
         self.record = create_model('RecordedTurn', __base__=Strict, input=str, narration=RecordedNarration,
                                    minutes=self.resolve('std.Count'), start_clock=(Clock | None, None),
+                                   invoke=(Invocations | MISSING, MISSING),
                                    narrative_blocks=(dict[str, str], {}),
                                    outcomes=(list[Outcome], []),
                                    payment_balances=(list[self.resolve('std.Money') | None], []),
                                    payments=list[payment], changes=dict[str, JsonValue], **operations)
         self.turn = create_model('Turn', __base__=Strict, input=Nonblank, narration=Narration,
                                  minutes=self.resolve('std.Count'), start_clock=(Clock | None, None),
+                                 invoke=(Invocations, []),
                                  simulation=(SimulationEdits | None, None),
                                  payments=(list[payment], []), changes=(self.resolve('core.Snapshot', True), {}), **operations)
         for name in self.types:
@@ -482,9 +493,10 @@ class Contracts:
             if patch:
                 return partial(name, fields)
             if name == 'core.Snapshot':
-                # Optional envelope outside the pinned v13 type catalogue. Old snapshots
+                # Optional envelopes outside the pinned v13 type catalogue. Old snapshots
                 # must round-trip byte-for-byte without injecting an empty extension.
                 fields['author'] = (AuthorState | MISSING, MISSING)
+                fields['resources'] = (dict[str, JsonValue] | MISSING, MISSING)
             return create_model(name, __base__=Actor if actor else Strict, **fields)
         if patch:
             options = {'set': int if spec.type == 'Resource' else self.resolve(name),

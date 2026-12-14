@@ -31,7 +31,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 - `STORY_ADMIN_TOKEN` 提供管理权限。另设不同的 `STORY_TOKEN` 作为游戏令牌，可列档、使用下述三条游戏接口、预演创世和查创世历史。**只设置 `STORY_TOKEN` 时它仍兼任管理员，但不能写入创世操作**。管理页面按提示输入，不写本地存储。令牌通过 `Authorization: Bearer …` 发送。游戏令牌可查看所有档的叙述者私密信息，不是玩家级或按档隔离的授权。
 - 创世写入需独立的 `STORY_AUTHOR_TOKEN` 或 `STORY_ADMIN_TOKEN`，与 `STORY_TOKEN` 相同的值一律拒绝写入，即使是回执重放。独立的创世令牌只授权下述三条创世接口，不授予列档、提交普通回合或管理权限。单设创世令牌也会开启认证，其他接口将不可用。建议分设游戏、管理和创世令牌，只向负责确认的可信进程提供写令牌。
 - 远程访问必须配置令牌，使用 HTTPS 反向代理，阻止公网直连 HTTP 后端；在代理限制请求体、连接数并关闭日志中的查询参数、凭据和 SSE 缓冲。不要把本机免认证服务经代理公开。配置变化后重启服务。
-- 管理：`/api/v1/{overview,cards,worlds,stories,saves}`。`GET /api/v1/system/status` 返回进程运行时间、最近 1024 个 API 响应头耗时的 P95 及缓存计数。`GET /api/v1/events` 是 SSE，连接时发送 `ready`，本进程写成功后发送可合并的 `changed`，客户端重新拉取数据。不是持久消息队列，离线写入或别的进程不会直接广播。
+- 管理：见[资源、故事与存档](#资源故事与存档)。`GET /api/v1/system/status` 返回进程运行时间、最近 1024 个 API 响应头耗时的 P95 及缓存计数。`GET /api/v1/events` 是 SSE，连接时发送 `ready`，本进程写成功后发送可合并的 `changed`，客户端重新拉取数据。不是持久消息队列，离线写入或别的进程不会直接广播。
 - 游戏：前缀 `/api/v1/saves/{档名}/branches/{分支名}`。`GET /context?keywords=...` 取得 `version`、`node`、`step`、`branch`、`save` 和与 CLI 同格式的 `text`。`POST /query` 只允许查询白名单，不执行 shell、不读客户端指定的服务端文件。`POST /turns` 传 JSON，`turn` 为原引擎[单步契约](../engine/README.md#单步格式虚构示例不属于任何存档)：
 
 ```json
@@ -49,6 +49,25 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 每次正式提交使用新 ID。事务内先查该档的请求回执，再校验版本、结算、追加节点并写回执。相同 ID 和内容返回原结果和 `Idempotency-Replayed: true`，即使之后已经撤销也不会再追加。原结果不代表最新进度。复用 ID 提交不同内容、版本过时或再生成目标重名返回 409，需重新核对。管理写接口不具备回合幂等保证。重新生成用 `GET /context?regenerate=true` 获取专用版本，再按原输入提交 `regenerate` 新分支名，不自动切换全局分支。
 
 导演推演由用户的 Agent 执行。`POST /query` 传 `{"command":"graph","args":["preview","--director"],"draft":{"input":"等一会儿","minutes":10}}`，解析 `text` 中的版本及任务。答复随 `POST /turns` 的 `turn.simulation.director_replies` 提交；工作流程与约束见[导演交互协议](../engine/SIMULATION.md#用户-agent-推演)。不需要服务器模型凭据或长连接。
+
+## 资源、故事与存档
+
+以下路径以 `/api/v1` 为前缀。游戏令牌可以列档，其余操作需要管理权限。世界、故事、人物、地图和世界书条目都在 `content/<package>/package.yaml` 中声明，统一经资源接口编辑。故事接口只提供查询和创角问卷。
+
+| 接口 | 用途 |
+|---|---|
+| `GET /resources` | 读取全库 `revision`、原始清单 `manifests`、展开的 `packages` 与 `resources`、正反引用 `references` 与 `referenced_by`、校验结果 `validation` |
+| `POST /resources/{package_id}/validate` | 将草稿代入已有包校验全库，不写盘、不发 `changed` |
+| `PUT /resources/{package_id}` | 校验并保存已有包，返回更新后的资源库 |
+| `GET /stories` | 返回 `items`，含故事短名 `id`、世界、默认起点、配置和校验结果 |
+| `GET /stories/{story_id}/form` | 按故事短名查询问卷，可传 `start`、`player`，不建档 |
+| `GET /saves`、`POST /saves/new` | 列档、建档；建档必填 `name`、`story_id`，可传 `start`、`player`、`answers`、`seed`、`switch_to`、`control` |
+| `GET /saves/{name}`、`GET /saves/{name}/nodes/{node_id}`、`GET /saves/{name}/diff?left=7&right=8` | 读取存档详情、节点或差异 |
+| `POST /saves/{name}/…`、`DELETE /saves/{name}` | 分别用 `switch`、`checkout`、`fork`、`tag`、`undo`、`copy`、`control` 管理进度；删除整档不可撤销 |
+
+资源校验和保存使用相同请求体：传入 `GET /resources` 返回的 `revision`，再二选一提交整份 YAML 字符串 `raw` 或单个完整 `resource` 对象。新增单个资源时附 `create: true`。编辑以原始声明为准，不把继承和默认值展开后的结果写回。全库版本冲突返回 409，保留草稿并重新读取、核对。`revision` 不是存档回合的 `version`。详见[资源清单格式](../engine/RESOURCE_FORMAT.md)。
+
+例如 `GET /api/v1/stories/old-town/form?start=初遇&player=shared.tursom`。`player` 取问卷 `templates` 中的人物资源限定 ID，范围限于故事包及其依赖，默认取 `cast[initial_control]`。建档沿用问卷的故事短名、起点和人物资源；另传 `control: "anna"` 才指定初始接管实例，问卷仍应用于创角实例 `tursom`。见[创角流程](../engine/README.md#新开局与角色创建)。
 
 ## 创世权
 
@@ -97,12 +116,13 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 ## v13 数据契约
 
-- SQLite `user_version` 必须等于 `timeline.DB_VERSION`（9）。管理台列表对版本不符的档标明错误，不读取分支头或摘要。服务拒绝旧库，不补表、不提供迁移；不能只修改版本号。
+- SQLite `user_version` 必须等于 `timeline.DB_VERSION`（10）。管理台列表对版本不符的档标明错误，不读取分支头或摘要。服务拒绝旧库，不补表、不提供迁移；不能只修改版本号。
 - 建档时统一创建存档 UUID、分支修订表和回合回执表 `turn_receipts`。复制存档会分配新 UUID，不复制原档回执。
-- 快照 `schema_version` 为 `13`，规则包使用 `story.rules/2`。人物卡和创角预设仍为 `schema_version: 1`，所有故事的 `by_origin` 键统一为 `故事ID:起点`，例如 `old-town:春节`。
+- 快照 `schema_version` 为 `13`，规则包使用 `story.rules/2`。人物档案由人物资源构造，`by_origin` 键统一为 `故事短名:起点`，例如 `old-town:春节`。
+- 开档时锁定 `resources.catalog`，包含故事、世界及依赖包的资源和世界书。资源库修改不会刷新已有存档。`GET /context` 的上下文使用锁定内容，资源摘要含包版本、各实例可请求的动作及事件。回合顶层 `invoke` 与图变换 `actions` 分开，预演核对 `resource_events`、`rule_effects`。详见[资源运行时](../engine/RESOURCE_RUNTIME.md)。
 
 ## 运行边界
 
 当前为单机单进程。`Gameplay` 依赖 `GameRepository`，本地实现 `SQLiteRepository` 复用 `story.execute`、时间线和原有目录锁，显式分支不切换 `CURRENT` 或活动分支。对外仍按档名寻址，不能把档名用作跨租户唯一 ID。
 
-服务复用类型模型、故事、世界书和模板缓存。请求时按资源类别检查变更；原生类型模块变化需重启。现阶段不持有跨请求的活动快照或长连接，SQLite 事务是权威状态。管理端仍用 `admin/engine_bridge.py` 的文件及 SQLite 实现。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。
+服务检查 `content/*/package.yaml` 的变化并使资源库、故事和世界缓存失效；原生类型模块变化需重启。资源编辑由 `admin/resource_library.py` 处理，故事查询和存档管理由 `admin/engine_bridge.py` 处理。现阶段不持有跨请求的活动快照或 SQLite 长连接，SQLite 事务是权威状态。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。

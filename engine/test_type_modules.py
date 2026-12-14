@@ -1,11 +1,10 @@
 from copy import deepcopy
-from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from projection import panel
+import resource_catalog
 import setting
 from state import initial, advance
 from story_sdk import RuleSet, Component, Event
@@ -26,6 +25,12 @@ def local(maximum=20):
 
 def battery(charge):
     return {'character:tursom': {'local.Battery': {'charge': charge}}}
+
+
+def with_battery(base, charge):
+    components = deepcopy(base['components'])
+    components['character:tursom']['local.Battery'] = {'charge': charge}
+    return components
 
 
 class TestModules(unittest.TestCase):
@@ -68,7 +73,7 @@ class TestModules(unittest.TestCase):
 
     def test_story_graph_and_resource(self):
         config = setting.story('herbalist').model_copy(deep=True)
-        config.type_packages = ['magic']
+        config.content.append('magic')
         start = config.starts[config.default_start]
         config.archetypes['story.Spirit'] = setting.Archetype(capabilities=[
             'spatial.Located', 'perception.Local', 'anatomy.Pose', 'economy.Wallet', 'social.Relations',
@@ -85,7 +90,7 @@ class TestModules(unittest.TestCase):
                                'properties': {'rate': 3}}}},
             components={'character:traveler': {'magic.Caster': {'mana': {'decrease': 5}}}})
         tree.start(self.db, state)
-        with patch.object(setting, 'load_type_packages', side_effect=AssertionError('must not reload packages')):
+        with patch.object(resource_catalog, 'load', side_effect=AssertionError('must not reload packages')):
             node = tree.play(self.db, draft)
             result = tree.load(self.db, node)
         view = {row['key']: row['value'] for row in panel(result, brief=True)}
@@ -122,13 +127,13 @@ class TestModules(unittest.TestCase):
         self.assertNotEqual(digest, old)
         second = tree.play(self.db, turn(components=battery({'increase': 2})))
         self.assertEqual(tree.reader(self.db, second).hot['$types'], digest)
-        self.assertEqual(tree.load(self.db, second)['components'], battery(7))
+        self.assertEqual(tree.load(self.db, second)['components'], with_battery(tree.load(self.db, 0), 7))
         tree.mark(self.db, 'other', 0, branch=True)
         self.assertNotIn('local.Energy', reflect(tree.load(self.db, 0))['entries'])
         fork = tree.play(self.db, turn(definitions=local(120), components=battery(70)))
         self.assertNotEqual(tree.reader(self.db, fork).hot['$types'], digest)
-        self.assertEqual(tree.load(self.db, one)['components'], battery(5))
-        self.assertEqual(tree.load(self.db, fork)['components'], battery(70))
+        self.assertEqual(tree.load(self.db, one)['components'], with_battery(tree.load(self.db, 0), 5))
+        self.assertEqual(tree.load(self.db, fork)['components'], with_battery(tree.load(self.db, 0), 70))
         copy = sqlite3.connect(':memory:')
         self.addCleanup(copy.close)
         tree.schema(copy)
@@ -136,21 +141,27 @@ class TestModules(unittest.TestCase):
         self.assertEqual(tree.load(copy, fork), tree.load(self.db, fork))
 
     def test_type_package_dependencies(self):
-        folder = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch.object(setting, 'TYPE_PACKAGES', folder))
         base = Module('battery', '1.0.0')
         energy = base.define('Energy', 'core.Integer', min=0, max=1000)
-        base.compile(folder / 'battery.ir.json')
         ext = Module('phone', '1.0.0', requires={'battery': '1.0.0'})
         ext.define('Energy', energy, max=500)
-        ext.compile(folder / 'phone.ir.json')
-        self.assertEqual(setting.load_type_packages(['phone', 'battery'])['types']['phone.Energy']['max'], 500)
+
+        def load(*modules):
+            manifests = {}
+            for module in modules:
+                data = module.compile()
+                key = data['id']
+                manifests[key] = dict(id=key, version=data['version'], requires=data['requires'], resources=[
+                    dict(id=key + '.Types', type='core.TypePackage', data=data)])
+            catalog = resource_catalog.load(['saint_petersburg', *manifests], overrides=manifests)
+            return setting.type_definitions(setting.story('old-town'), catalog=catalog)
+
+        self.assertEqual(load(ext, base)['types']['phone.Energy']['max'], 500)
         with self.assertRaises(ValueError):
-            setting.load_type_packages(['phone'])
+            load(ext)
         ext.requires = {}
-        ext.compile(folder / 'phone.ir.json')
         with self.assertRaises(ValueError):
-            setting.load_type_packages(['phone', 'battery'])
+            load(ext, base)
 
     def test_conflicts_and_atomicity(self):
         start = initial()
@@ -172,12 +183,12 @@ class TestModules(unittest.TestCase):
 
         start['rulesets'] = [rules.compile()]
         data = advance(start, turn(definitions=local(), components=battery(5)))
-        self.assertEqual(advance(data, turn(minutes=50))['components'], battery(20))
+        self.assertEqual(advance(data, turn(minutes=50))['components'], with_battery(start, 20))
         for draft in (turn(definitions=local()), turn(minutes=2, components=battery(7)),
                       turn(components=battery(-1)), turn(components=battery(True)),
                       turn(components={'character:absent': {'local.Battery': {'charge': 1}}})):
             with self.assertRaises(ValueError):
                 advance(data, draft)
-        self.assertEqual(data['components'], battery(5))
+        self.assertEqual(data['components'], with_battery(start, 5))
         cleared = advance(data, turn(components={'character:tursom': {'local.Battery': None}}))
-        self.assertEqual(cleared['components'], {})
+        self.assertEqual(cleared['components'], start['components'])

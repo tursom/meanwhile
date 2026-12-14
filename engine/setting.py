@@ -1,35 +1,31 @@
 """Resolve a story's local cast against the shared library and its world's overrides."""
 from functools import cache
-import json
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-import yaml
 from pydantic import Field, model_validator
 
 import rule_ir
+import resource_catalog
+import resource_runtime
 import stdlib
 import view_ir
 from action_contract import Rewrites
 from contracts import Nonblank, Strict
-from profiles import Card, CardLoader, load_card
+from profiles import Card
 from worldgraph import GraphData
 from type_system.capabilities import fields_for
-from type_system.registry import Archetype, Package, Qualified, TypeRegistry, Namespace
+from type_system.registry import Archetype, Qualified, TypeRegistry, Namespace
 from type_modules import builtin_definitions
 
 
 ROOT = Path(__file__).resolve().parents[1]
-STORIES = ROOT / 'stories'
-WORLDS = ROOT / 'worlds'
-RULESETS = ROOT / 'rulesets'
-TYPE_PACKAGES = ROOT / 'packages'
-VIEW_PACKAGES = ROOT / 'views'
 DEFAULT = 'old-town'
 Identifier = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_-]{0,47}$')]
 
 
 class Presentation(Strict):
+    content: list[Namespace] = Field(default_factory=list, max_length=64)
     rewrites: Rewrites = Field(default_factory=Rewrites)
     stdlib: list[Namespace] | None = Field(default=None, max_length=64)
     archetypes: dict[Qualified, Archetype] = Field(default_factory=dict, max_length=64)
@@ -54,10 +50,11 @@ def rewrite_library(config):
 
 class World(Presentation):
     name: Nonblank
-    type_packages: list[Namespace] = Field(default_factory=list, max_length=16)
+    layout: Qualified | None = None
+    lore: dict[str, Qualified] = {}
     definitions: dict[str, Any] = {}
     currency: Nonblank | None = None
-    overrides: dict[Identifier, dict[str, Any]] = {}
+    overrides: dict[Qualified, dict[str, Any]] = {}
 
 
 class CreationField(Strict):
@@ -116,13 +113,12 @@ class Start(Strict):
 
 class Story(Presentation):
     name: Nonblank
-    type_packages: list[Namespace] = Field(default_factory=list, max_length=16)
     definitions: dict[str, Any] = {}
     world: Identifier
     rulesets: list[Annotated[str, Field(pattern=rule_ir.ID, max_length=64)]] = Field(
         default_factory=list, max_length=rule_ir.MAX_PACKS)
     initial_control: Identifier
-    cast: dict[Identifier, Identifier]
+    cast: dict[Identifier, Identifier | Qualified]
     cast_archetypes: dict[Identifier, Qualified] = {}
     creation: dict[Identifier, CreationField] = {}
     default_start: Nonblank
@@ -143,50 +139,90 @@ class Story(Presentation):
 
 
 @cache
-def view_package(name):
-    path = VIEW_PACKAGES / f'{name}.ir.json'
-    if not name.isidentifier() or not name.isascii() or path.is_symlink() or not path.is_file():
-        raise ValueError(f'找不到视图包：{name}')
-    with path.open('rb') as stream:
-        raw = stream.read(rule_ir.MAX_BYTES + 1)
-    if len(raw) > rule_ir.MAX_BYTES:
-        raise ValueError(f'视图包过大：{name}')
-    try:
-        package = view_ir.Package.model_validate(json.loads(raw.decode('utf-8'), object_pairs_hook=rule_ir._unique))
-    except RecursionError as exc:
-        raise ValueError(f'视图包嵌套过深：{name}') from exc
-    if package.id != name:
-        raise ValueError('视图包文件名与 ID 不符')
-    return package
+def library():
+    catalog = resource_catalog.load()
+    resource_runtime.validate(catalog)
+    return catalog
 
 
-def view_packages(config):
-    ids = dict.fromkeys([*world(config.world).view_packages, *config.view_packages])
-    return [view_package(key) for key in ids]
+def _index(kind, catalog):
+    result = {}
+    for key, data in resource_runtime._entries(catalog, 'narrative.' + kind):
+        slug = data['slug']
+        if slug in result:
+            raise ValueError(f'重复的{kind}短名：{slug}')
+        result[slug] = key
+    return result
 
 
-def load_type_packages(names, *, modules=None):
-    packages = []
-    for name in names:
-        if name in stdlib.MODULES:
-            raise ValueError(f'类型包使用了标准库命名空间：{name}')
-        if not name.isidentifier() or not name.isascii():
-            raise ValueError('类型包名无效')
-        path = TYPE_PACKAGES / f'{name}.ir.json'
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f'找不到类型包：{name}')
-        with path.open('rb') as stream:
-            raw = stream.read(rule_ir.MAX_BYTES + 1)
-        if len(raw) > rule_ir.MAX_BYTES:
-            raise ValueError(f'类型包过大：{name}')
-        try:
-            package = Package.model_validate(json.loads(raw.decode('utf-8'), object_pairs_hook=rule_ir._unique))
-        except RecursionError as exc:
-            raise ValueError('类型包嵌套过深') from exc
-        if package.id != name:
-            raise ValueError(f'类型包文件名与 ID 不符：{name}')
-        packages.append(package)
-    return TypeRegistry(builtin_definitions(stdlib=modules)).install(packages)
+def story_ids():
+    return sorted(_index('Story', library()))
+
+
+def resolve_story(story_id, catalog):
+    key = _index('Story', catalog).get(story_id)
+    if not key:
+        raise ValueError(f'未知故事：{story_id}')
+    data = dict(catalog['resources'][key]['data'])
+    data.pop('slug')
+    data['world'] = catalog['resources'][data['world']]['data']['slug']
+    config = Story.model_validate({**data, 'content': [key.partition('.')[0]]})
+    if 'external' in config.cast or config.default_start not in config.starts:
+        raise ValueError('故事使用保留实例名或缺少默认起点')
+    return config
+
+
+def resolve_world(world_id, catalog):
+    key = _index('World', catalog).get(world_id)
+    if not key:
+        raise ValueError(f'未知世界：{world_id}')
+    data = dict(catalog['resources'][key]['data'])
+    data.pop('slug')
+    return World.model_validate({**data, 'content': [key.partition('.')[0]]})
+
+
+@cache
+def story(story_id):
+    return resolve_story(story_id, library())
+
+
+@cache
+def world(world_id):
+    return resolve_world(world_id, library())
+
+
+def pinned_story(state):
+    catalog = state.get('resources', {}).get('catalog')
+    if isinstance(catalog, dict) and 'resources' in catalog and _index('Story', catalog):
+        return resolve_story(state['story_id'], catalog)
+    return story(state['story_id'])
+
+
+def pinned_world(state):
+    catalog = state.get('resources', {}).get('catalog')
+    if isinstance(catalog, dict) and 'resources' in catalog and _index('World', catalog):
+        return resolve_world(state['world_id'], catalog)
+    return world(state['world_id'])
+
+
+def lore(world_id, catalog=None):
+    catalog = catalog or library()
+    refs = resolve_world(world_id, catalog).lore
+    return sorted((catalog['resources'][key]['data'] for key in refs.values()), key=lambda e: -e['order'])
+
+
+def view_packages(config, catalog=None):
+    catalog = catalog or content(config)
+    return [view_ir.Package.model_validate(data) for _, data in resource_runtime._entries(catalog, 'narrative.Views')]
+
+
+def load_rulesets(names, *, catalog=None):
+    if catalog is None:
+        catalog = resource_catalog.load([rule_ir.identifier(name).partition('.')[0] for name in names])
+    packs = resource_runtime.rulesets(catalog)
+    if set(names) - {p['id'] for p in packs}:
+        raise ValueError('引用了未装配的规则包')
+    return rule_ir.validate_bundle(packs)
 
 
 def selected_modules(config):
@@ -194,11 +230,19 @@ def selected_modules(config):
     return stdlib.select(config.stdlib if config.stdlib is not None else base.stdlib)
 
 
-def type_definitions(config):
+def content(config):
+    names = [*world(config.world).content, *config.content]
+    catalog = resource_catalog.load(names)
+    resource_runtime.validate(catalog)
+    return catalog
+
+
+def type_definitions(config, *, catalog=None):
     base = world(config.world)
-    packages = list(dict.fromkeys([*base.type_packages, *config.type_packages]))
     modules = selected_modules(config)
-    registry = TypeRegistry(load_type_packages(packages, modules=modules))
+    embedded = resource_runtime.type_packages(catalog if catalog is not None else content(config))
+    registry = TypeRegistry(builtin_definitions(stdlib=modules))
+    registry.install(embedded)
     for source, namespace in ((base, 'world'), (config, 'story')):
         registry.declare(source.definitions, namespace)
         registry.install_archetypes(source.archetypes, namespace)
@@ -222,51 +266,6 @@ def native_fields(config, instance, card, definitions=None):
     return fields_for(spec.capabilities) | {'extensions'}
 
 
-def load_rulesets(names):
-    packs = []
-    for name in names:
-        path = RULESETS / f'{rule_ir.identifier(name)}.ir.json'
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f'找不到规则包普通文件：{path.name}')
-        try:
-            with path.open('rb') as source:
-                pack = rule_ir.parse(source.read(rule_ir.MAX_BYTES + 1))
-        except (OSError, ValueError) as exc:
-            raise ValueError(f'{path.name}: {exc}') from exc
-        if pack['id'] != name:
-            raise ValueError(f'规则包 ID 和文件名不符：{name}')
-        packs.append(pack)
-    return rule_ir.validate_bundle(packs)
-
-
-def read_config(path, model):
-    try:
-        return model.model_validate(yaml.load(path.read_text(encoding='utf-8'), Loader=CardLoader))
-    except (yaml.YAMLError, ValueError) as exc:
-        raise ValueError(f'{path.name}: {exc}') from exc
-
-
-@cache
-def world(world_id):
-    return read_config(WORLDS / world_id / 'world.yaml', World)
-
-
-@cache
-def lore(world_id):
-    path = WORLDS / world_id / 'lorebook.json'
-    data = json.loads(path.read_text(encoding='utf-8'))
-    if not isinstance(data, dict) or not isinstance(data.get('entries'), dict):
-        raise ValueError(f'{path} 缺少 entries 对象')
-    entries = data['entries']
-    for key, entry in entries.items():
-        if not (isinstance(entry, dict) and type(entry.get('order')) is int
-                and isinstance(entry.get('key'), list) and all(isinstance(k, str) for k in entry['key'])
-                and all(isinstance(entry.get(k), bool) for k in ('constant', 'disable'))
-                and all(isinstance(entry.get(k), str) for k in ('comment', 'content'))):
-            raise ValueError(f'{path} 条目 {key} 格式错误')
-    return sorted(entries.values(), key=lambda e: -e['order'])
-
-
 def overlay(base, edits):
     for key, value in edits.items():
         if key != 'languages' and isinstance(base.get(key), dict) and isinstance(value, dict):
@@ -275,10 +274,23 @@ def overlay(base, edits):
             base[key] = value
 
 
-@cache
-def local_card(world_id, card_id, *, preset=False):
-    card = load_card(card_id, preset=preset)
-    edits = world(world_id).overrides.get(card_id, {})
+def card_ids(catalog):
+    return sorted(key for key, entry in catalog['resources'].items()
+                  if not entry['type'].startswith('core.') and 'identity' in entry['data'])
+
+
+def load_card(card_id, catalog=None):
+    catalog = catalog or library()
+    if card_id not in card_ids(catalog):
+        raise ValueError(f'未装配的人物资源：{card_id}')
+    data = catalog['resources'][card_id]['data']
+    return Card.model_validate({**data, 'id': card_id, 'schema_version': 1})
+
+
+def cast_card(config, card_id, *, catalog=None):
+    catalog = catalog if catalog is not None else content(config)
+    card = load_card(card_id, catalog)
+    edits = world(config.world).overrides.get(card_id, {})
     if {'id', 'schema_version'} & edits.keys():
         raise ValueError('世界不能覆盖人物 ID 或版本')
     data = card.model_dump(exclude_unset=True)
@@ -286,21 +298,8 @@ def local_card(world_id, card_id, *, preset=False):
     return Card.model_validate(data)
 
 
-@cache
-def story(story_id):
-    if story_id not in {path.stem for path in STORIES.glob('*.yaml')}:
-        raise ValueError(f'未知故事：{story_id}')
-    config = read_config(STORIES / f'{story_id}.yaml', Story)
-    if 'external' in config.cast:
-        raise ValueError('external 是保留的实例 ID')
-    if config.default_start not in config.starts:
-        raise ValueError('默认起点不存在')
-    lore(config.world)
-    return config
-
-
-def player_template(config, template=None):
-    return local_card(config.world, template or config.cast[config.initial_control], preset=True)
+def player_template(config, template=None, *, catalog=None):
+    return cast_card(config, template or config.cast[config.initial_control], catalog=catalog)
 
 
 def origin_key(story_id, origin):
@@ -316,7 +315,7 @@ def freeze_profile(card, story_id, origin):
 
 
 def profiles(state):
-    config = story(state['story_id'])
+    config = pinned_story(state)
     # The scenario's {{user}} refers to the original participant, even after a switch.
     original = state['characters'][config.initial_control]['profile']['identity']['name']
     # Same-named starts in different stories do not inherit one another's memories.

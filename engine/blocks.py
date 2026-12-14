@@ -4,6 +4,7 @@ from functools import cached_property
 from itertools import islice
 
 import cas
+from lifecycle import Clock
 import property_lifecycle
 import rewrite_index
 import scenes
@@ -18,12 +19,16 @@ from worldgraph import EDGES, GraphData, WorldGraph
 GROUPS = ('characters', 'scenes', 'items', 'relationships', 'visitors', 'passages')
 COLD = {*GROUPS, 'pending', 'graph', 'rulesets', 'definitions', 'view_widgets', 'rewrites'}
 ROOT = '$blocks'
+RESOURCE_CATALOG = 'resources/catalog'
 
 
 def _records(state, dirty=None):
     """Encode only the simulation slice supplied by the caller, including its indexes."""
     occupied = {position(person) for person in state['characters'].values()} - {None}
     records = {'definitions': state['definitions'], 'rewrites': state['rewrites']}
+    if 'catalog' in state.get('resources', {}):
+        # CAS treats None as deletion; even a JSON null must round-trip.
+        records[RESOURCE_CATALOG] = [state['resources']['catalog']]
     if state['view_widgets']:
         records['view_widgets'] = state['view_widgets']
     if state['rulesets']:
@@ -83,7 +88,11 @@ def _put_event(edits, key, seq, event):
 def _hot(state, root, serial, custom):
     tracking = state['tracking']
     hot_expiry = {k: v for k, v in tracking['expiry'].items() if k.partition('/')[0] not in COLD}
-    return {**{k: v for k, v in state.items() if k not in COLD}, ROOT: root,
+    fields = {k: v for k, v in state.items() if k not in COLD}
+    if 'catalog' in state.get('resources', {}):
+        # Keep the key's position, never the frozen definition, in the hot delta.
+        fields['resources'] = {**state['resources'], 'catalog': None}
+    return {**fields, ROOT: root,
             'tracking': {**tracking, 'expiry': hot_expiry},
             **({'$rulesets': True} if state['rulesets'] else {}),
             **({'$simulation': True} if any(p.get('causal') for p in state['rewrites']['projections'].values()) else {}),
@@ -132,13 +141,18 @@ class View:
         return for_registry(self.definitions)
 
     def _empty(self):
-        return {**{k: deepcopy(v) if k in ('tracking', 'world', 'components', 'timers', 'generations') else v
+        state = {**{k: deepcopy(v) if k in ('tracking', 'world', 'components', 'timers', 'generations') else v
                    for k, v in self.hot.items() if not k.startswith('$')},
                 'definitions': self.definitions,
                 'rewrites': self.get('rewrites'),
                 'view_widgets': self.get('view_widgets') or {},
                 'rulesets': self.get('rulesets') if self.hot.get('$rulesets') else [],
                 **{group: {} for group in GROUPS}, 'pending': [], 'graph': GraphData().model_dump()}
+        if 'catalog' in state.get('resources', {}):
+            record = self.get(RESOURCE_CATALOG)
+            require(isinstance(record, list) and len(record) == 1, '资源目录区块无效或缺失')
+            state['resources'] = {**state['resources'], 'catalog': record[0]}
+        return state
 
     def _add(self, state, group, key, obj=None):
         if key in state[group]:
@@ -275,11 +289,17 @@ class View:
                     '图结构编辑需要完整拓扑')
         if request and request.schedule and next(self.items('@due/'), None):
             raise ValueError('登记场景任务需要检查尚未到期的全部时段')
-        config = setting.story(state['story_id'])
+        config = setting.pinned_story(state)
         required = {config.initial_control, state['controlled_id']}
+        if state.get('resources'):
+            runtime = state['resources']
+            require(isinstance(runtime.get('catalog'), dict) and 'bindings' in runtime, '资源目录不完整')
+            if request is not None:
+                required.update(actor for actor, systems in runtime['bindings'].items() if systems)
         for owner in state['components']:
             if owner.startswith('character:'):
-                required.add(owner.split(':', 1)[1])
+                if request is not None:
+                    required.add(owner.split(':', 1)[1])
             elif owner.startswith('relationship:'):
                 required.update(owner.split(':', 1)[1].split('->'))
             elif owner.startswith('scene:'):
@@ -330,6 +350,9 @@ class View:
                 if record:
                     state['graph']['events'][key] = record[1]
         self._people(state, required, rooms)
+        if request is None:
+            state['components'] = {k: v for k, v in state['components'].items()
+                                   if not k.startswith('character:') or k[10:] in state['characters']}
         if context:
             state['pending'] = [task for _, task in islice(self.items('@due/'), 8)]
         # Recorded tasks contain SceneRefs but don't activate the entire room.
@@ -391,6 +414,22 @@ class View:
         except ValueError:
             return None
         dirty = set(world.dirty)
+        # A newly bound timer can bring dormant actors into the working set. Expiry
+        # alone is reconstructible from the original block and the new hot clock.
+        after = world._facts
+        for key, person in before['characters'].items():
+            path = 'characters/' + key
+            deadlines = before['tracking']['expiry'].get(path)
+            if not deadlines or ('characters', key) not in dirty:
+                continue
+            expected = {'definitions': before['definitions'], 'characters': {key: deepcopy(person)},
+                        'tracking': {'expiry': {path: deadlines.copy()}}, 'components': {},
+                        'graph': {'nodes': {}, 'edges': {}}, 'world': {},
+                        **{group: {} for group in GROUPS if group != 'characters'}}
+            property_lifecycle.expire(expected, Clock.read(after))
+            if (expected['characters'][key] == after['characters'][key] and
+                    expected['tracking']['expiry'].get(path) == after['tracking']['expiry'].get(path)):
+                dirty.discard(('characters', key))
         for path in world.dirty:
             if path[0] != 'characters':
                 continue
@@ -404,7 +443,8 @@ class View:
         local = dirty is not None
         old, new = _records(before, dirty), _records(after, dirty)
         edits = {k: None for k in old.keys() - new.keys()}
-        edits.update({k: v for k, v in new.items() if k not in old or old[k] != v})
+        # CAS compares exact JSON bytes for the opaque catalog (True == 1 in Python).
+        edits.update({k: v for k, v in new.items() if k == RESOURCE_CATALOG or k not in old or old[k] != v})
         if local and (sizes := rewrite_index.counts_after(self, before, after)):
             edits[rewrite_index.COUNTS] = sizes
         serial = self.hot['$serial']

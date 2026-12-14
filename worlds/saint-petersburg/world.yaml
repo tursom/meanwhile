@@ -1,5 +1,0 @@
-name: 圣彼得堡旧城区
-type_packages: [human]
-default_archetype: human.ModernHuman
-currency: 卢布
-overrides: {}

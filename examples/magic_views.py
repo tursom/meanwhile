@@ -9,4 +9,7 @@ magic.widget('CasterStatus', children=[field('magic.Caster.mana', renderer=bar)]
 magic.block('Incantation', 'italic')
 
 if __name__ == '__main__':
-    magic.compile('views/magic_ui.ir.json')
+    import json
+    print(json.dumps({'id': 'magic_ui', 'version': '1.0.0', 'requires': {'magic': '1.0.0', 'narrative': '1.0.0'},
+                      'resources': [{'id': 'magic_ui.Views', 'type': 'narrative.Views', 'data': magic.compile()}]},
+                     ensure_ascii=False, indent=2))

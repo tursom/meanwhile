@@ -47,7 +47,7 @@ class TimelineTest(unittest.TestCase):
         return states
 
     def test_schema_and_explicit_branch_revisions(self):
-        self.assertEqual(tree.DB_VERSION, 9)
+        self.assertEqual(tree.DB_VERSION, 10)
         self.assertEqual(self.db.execute('PRAGMA user_version').fetchone(), (tree.DB_VERSION,))
         self.assertEqual({r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
                          {'nodes', 'branches', 'tags', 'active', 'save_identity', 'cas_objects', 'summaries',
