@@ -18,8 +18,9 @@ import (
 
 const contextUsage = `context [关键词] [--mode full|turn|delta] [--since CURSOR] [--regenerate]`
 
-const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--request-id ID] [--json|--render] 命令
+const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--request-id ID] [--json|--render] [--length 本轮篇幅] 命令
   list
+  ` + lengthUsage + `
   ` + contextUsage + `
   commit 版本号 [文件或 -] [--regenerate 新分支名]
   graph preview [--file 本地路径] [--brief] [--director] [--regenerate]
@@ -29,6 +30,7 @@ commit 和 graph preview 默认从标准输入读取回合对象；--render 仅�
 
 type options struct {
 	base, save, branch, id string
+	length                 string
 	raw, render            bool
 }
 
@@ -51,6 +53,7 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 	fs.StringVar(&opt.save, "save", os.Getenv("STORY_SAVE"), "")
 	fs.StringVar(&opt.branch, "branch", os.Getenv("STORY_BRANCH"), "")
 	fs.StringVar(&opt.id, "request-id", "", "")
+	fs.StringVar(&opt.length, "length", "", "")
 	fs.BoolVar(&opt.raw, "json", false, "")
 	fs.BoolVar(&opt.render, "render", false, "")
 	err := fs.Parse(argv)
@@ -69,6 +72,25 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 	cmd := fs.Arg(0)
 	if opt.render && (cmd != "commit" || opt.raw) {
 		return errors.New("--render 仅用于 commit，不能与 --json 同用")
+	}
+	if opt.length != "" && (cmd != "context" || opt.raw) {
+		return errors.New("--length 仅用于文本 context")
+	}
+	if cmd == "length" {
+		if opt.raw {
+			return errors.New("length 不支持 --json")
+		}
+		return showLength(fs.Args()[1:], out)
+	}
+	if cmd == "context" && !opt.raw {
+		if opt.length == "" {
+			opt.length, err = narrationLength(nil)
+		} else {
+			opt.length, err = lengthLabel(opt.length)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if cmd == "commit" && opt.id == "" {
 		var id [16]byte
@@ -340,6 +362,10 @@ func (opt options) execute(cmd string, args []string, token string, in io.Reader
 		return errors.New("API 响应缺少必需字段")
 	}
 	text := *reply.Text
+	if cmd == "context" && opt.length != "" && opt.length != "自动" {
+		header, rest, _ := strings.Cut(text, "\n")
+		text = header + "\n【正文篇幅】" + opt.length + "，不含状态栏；只展开当前互动，不代玩家行动。\n" + rest
+	}
 	if commit, ok := body.(commitRequest); opt.render && ok {
 		text = reply.render(commit.Turn)
 	}

@@ -29,6 +29,12 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 
 HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。远程服务必须使用 HTTPS，校验证书。客户端直连，不使用环境代理，不跟随重定向，不自动重试，不切换其他接口或本地引擎。单次 HTTP 请求超时 60 秒。
 
+## 正文篇幅
+
+`client/story length` 查询本机偏好，不连接服务器。`length short`（200–400 字）、`length medium`（500–800 字）、`length long`（1000–1500 字）、`length 1000` 或 `length 800-1200` 设置默认正文目标，`length auto` 恢复自动。设置保存在当前系统用户配置目录下的 `meanwhile/length`，Linux 默认是 `~/.config/meanwhile/length`，跨会话和存档生效。
+
+`client/story --length 300 context '关键词'` 只覆盖本次读取，不修改偏好。文本 `context` 在首行版本后提示 Agent，适用于完整、增量和重新生成；原始 `--json` 不变。目标不计状态栏，客户端不截断正文或改变存档。
+
 ## 使用
 
 ```sh

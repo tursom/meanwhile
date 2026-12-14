@@ -30,6 +30,7 @@ func serve(t *testing.T, h http.HandlerFunc) string {
 	t.Setenv("STORY_TOKEN", "")
 	t.Setenv("STORY_SAVE", "")
 	t.Setenv("STORY_BRANCH", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	return srv.URL
 }
 
@@ -104,6 +105,32 @@ func TestContextSelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLengthPreference(t *testing.T) {
+	const data = `{"text":"版本行\n增量\n","version":"v2","node":1,"step":1,"branch":"main","save":"a"}`
+	serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != root+"/a/branches/main/context" || r.URL.Query().Has("length") {
+			t.Errorf("unexpected request: %s", r.RequestURI)
+		}
+		io.WriteString(w, data)
+	})
+	t.Setenv("STORY_SAVE", "a")
+	const long = "版本行\n【正文篇幅】长篇 1000-1500 字，不含状态栏；只展开当前互动，不代玩家行动。\n增量\n"
+	invoke(t, "", "正文篇幅：自动\n", "length")
+	invoke(t, "", "正文篇幅：长篇 1000-1500 字\n", "length", "long")
+	invoke(t, "", long, "context", "--since", "cursor")
+	invoke(t, "", strings.Replace(long, "长篇 1000-1500", "约 300", 1), "--length", "300", "context")
+	invoke(t, "", long, "context", "--regenerate")
+	invoke(t, "", data, "--json", "context")
+	invoke(t, "", "正文篇幅：800-1200 字\n", "length", "800-1200")
+	for _, bad := range []string{"1200-800", "0", "-1", "free text", "1-2-3"} {
+		failure(t, "", "length", bad)
+	}
+	invoke(t, "", "正文篇幅：800-1200 字\n", "length")
+	failure(t, "", "--length", "long", "commit", "v2")
+	invoke(t, "", "正文篇幅：自动\n", "length", "auto")
+	invoke(t, "", "版本行\n增量\n", "context")
 }
 
 func TestContextOptions(t *testing.T) {
