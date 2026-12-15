@@ -1,9 +1,11 @@
 """Independent, fail-closed verifier for the first lowered v8-draft profile."""
 
 from collections.abc import Mapping
+from fractions import Fraction
 from graphlib import CycleError, TopologicalSorter
+import math
 import re
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from . import canonical, errors as err
 from .errors import child, fail
@@ -14,6 +16,7 @@ TABLES = ('types', 'slots', 'metrics', 'projections', 'arbitrations', 'rules',
           'transforms', 'semantic_tasks')
 _NAME = re.compile(r'[a-zA-Z][a-zA-Z0-9_]{0,63}')
 _CID = re.compile(r'sha256:[0-9a-f]{64}')
+_MIN = -canonical.MAX_INT - 1
 
 
 class TrustContext(Protocol):
@@ -44,6 +47,76 @@ def _keys(obj, path, keys):
         if key in ('scope', 'scope_id', 'origin_cid', 'source_scope', 'target_scope'):
             fail(child(path, key), err.E_CROSS_SCOPE_DIRECT_REF, 'not a local reference')
         fail(child(path, key), err.E_INVALID_SCHEMA, 'unknown or missing field')
+
+
+def _quantity(obj, path, keys):
+    _keys(obj, path, keys + (' unit' if 'unit' in obj else ''))
+    if 'unit' in obj:
+        _name(obj['unit'], path + '/unit')
+
+
+def _unit(obj):
+    return ((obj['unit'], 1),) if 'unit' in obj else ()
+
+
+def _product(left, right, sign=1):
+    powers = dict(left or ())
+    for unit, power in right or ():
+        powers[unit] = powers.get(unit, 0) + sign * power
+    return tuple(sorted((k, v) for k, v in powers.items() if v))
+
+
+class _Scalar(NamedTuple):
+    kind: type
+    low: int | Fraction = 0
+    high: int | Fraction = 0
+    # Literals are contextual in addition and comparisons, scalars in products.
+    unit: tuple | None = None
+    axis: str | None = None
+    rational: bool = False
+
+
+def _operation(op, operands, path):
+    logical = op in ('and', 'or', 'not')
+    expected = bool if logical or (op == 'eq' and operands[0].kind is bool) else int
+    _require(all(x.kind is expected for x in operands), path, 'incompatible operands', err.E_TYPE_MISMATCH)
+    if expected is bool:
+        return _Scalar(bool)
+    a, b = operands[0], operands[-1]
+    axes = {x.axis for x in operands if x.axis is not None}
+    _require(len(axes) <= 1, path, 'incompatible counter axes', err.E_TYPE_MISMATCH)
+    axis = next(iter(axes), None)
+    units = {x.unit for x in operands if x.unit is not None}
+    if op in ('mul', 'div'):
+        unit = _product(a.unit, b.unit, -1 if op == 'div' else 1) if units else None
+    else:
+        _require(len(units) <= 1, path, 'incompatible units', err.E_TYPE_MISMATCH)
+        unit = next(iter(units), None)
+    rational = any(x.rational for x in operands)
+    if op in ('floor', 'ceil'):
+        rounding = math.floor if op == 'floor' else math.ceil
+        lo, hi, rational = rounding(a.low), rounding(a.high), False
+    elif op == 'clamp':
+        lower, upper = operands[1].low, operands[2].high
+        lo, hi = (min(upper, max(lower, n)) for n in (a.low, a.high))
+    elif op in ('min', 'max'):
+        combine = min if op == 'min' else max
+        lo, hi = combine(a.low, b.low), combine(a.high, b.high)
+    elif op == 'add':
+        lo, hi = a.low + b.low, a.high + b.high
+    elif op == 'sub':
+        lo, hi = a.low - b.high, a.high - b.low
+    elif op in ('mul', 'div'):
+        if op == 'div':
+            _require(b.low > 0, path + '/args/1', 'divisor not proven positive', err.E_TYPE_MISMATCH)
+            rational = True
+        bounds = [Fraction(x, y) if op == 'div' else x * y
+                  for x in (a.low, a.high) for y in (b.low, b.high)]
+        lo, hi = min(bounds), max(bounds)
+    else:
+        return _Scalar(bool)
+    _require(_MIN <= lo <= hi <= canonical.MAX_INT, path, 'possible arithmetic overflow', err.E_TYPE_MISMATCH)
+    return _Scalar(int, lo, hi, unit, axis, rational)
 
 
 def _array(value, path):
@@ -87,15 +160,16 @@ def _refs(table, keys, path):
     return set(keys)
 
 
-def _limits(value, path, fields, trust, *, propagation=False):
-    if propagation and (type(value) is not dict or any(
-            type(value.get(k)) is not int or value[k] <= 0 for k in fields.split())):
-        fail(path, err.E_UNBOUNDED_PROPAGATION, 'missing finite propagation limits')
+def _limits(value, path, fields, limits, *, propagation=False):
+    if propagation:
+        for k in fields.split():
+            if type(value) is not dict or type(value.get(k)) is not int or value[k] <= 0:
+                fail(child(path, k), err.E_UNBOUNDED_PROPAGATION, 'missing finite propagation limit')
     _keys(value, path, fields)
     for key in fields.split():
         n = _int(value[key], child(path, key), 1)
-        limit = trust.limits.get(key)
-        _require(type(limit) is int and n <= limit, child(path, key), 'host limit exceeded',
+        limit = limits.get(key) if limits is not None else canonical.MAX_INT
+        _require(type(limit) is int and n <= limit <= canonical.MAX_INT, child(path, key), 'host limit exceeded',
                  err.E_BUDGET_EXCEEDED)
 
 
@@ -123,7 +197,7 @@ def _lock(lock, trust):
     _require(lock == trust.lockfile, path, 'lock does not match trusted closure', err.E_INTEGRITY)
 
 
-def _topology(meta, blueprints, trust):
+def _topology(meta, blueprints, trust, limits):
     path = '/meta_topology'
     _keys(meta, path, 'scopes grants routes')
     scopes = _index(meta['scopes'], path + '/scopes')
@@ -133,7 +207,8 @@ def _topology(meta, blueprints, trust):
         _keys(scope, p, 'id gen blueprint')
         _int(scope['gen'], p + '/gen', 1)
         _ref(blueprints, scope['blueprint'], p + '/blueprint')
-    _require(meta['scopes'] == trust.scopes, path + '/scopes', 'unbound scope or generation',
+    _require(trust is None or (meta['scopes'] == trust.scopes and
+             all(type(s['gen']) is int for s in trust.scopes)), path + '/scopes', 'unbound scope or generation',
              err.E_CAPABILITY_UNGRANTED)
     _require({s['blueprint'] for s in scopes.values()} == blueprints.keys(), path, 'unused blueprint')
 
@@ -143,7 +218,7 @@ def _topology(meta, blueprints, trust):
         _keys(grant, p, 'id action holder revision')
         _name(grant['holder'], p + '/holder')
         _int(grant['revision'], p + '/revision', 1)
-    used = set()
+    used, connected, graph = set(), set(), {}
     for i, route in enumerate(_array(meta['routes'], path + '/routes')):
         p = f'{path}/routes/{i}'
         _require(type(route) is dict and 'out_grant' in route and 'in_grant' in route,
@@ -154,50 +229,108 @@ def _topology(meta, blueprints, trust):
         src = _ref(scopes, route['source'], p + '/source')
         dst = _ref(scopes, route['target'], p + '/target')
         _require(src != dst, p, 'expected cross-scope route')
-        projection = _ref(blueprints[src['blueprint']].projections, route['projection'], p + '/projection')
-        inlet = _ref(blueprints[dst['blueprint']].slots, route['inlet'], p + '/inlet')
+        graph.setdefault(dst['id'], set()).add(src['id'])
+        source, landing = blueprints[src['blueprint']], blueprints[dst['blueprint']]
+        projection = _ref(source.projections, route['projection'], p + '/projection')
+        inlet = _ref(landing.slots, route['inlet'], p + '/inlet')
+        endpoint = (dst['id'], inlet['id'])
+        _require(endpoint not in connected, p + '/inlet', 'duplicate route writer', err.E_CAPABILITY_UNGRANTED)
+        connected.add(endpoint)
         _require(inlet['kind'] == 'Inlet' and inlet['frame'] == projection['output'], p + '/inlet',
                  'incompatible port', err.E_TYPE_MISMATCH)
         if 'projection' in inlet:
-            landing = blueprints[dst['blueprint']]
             local = _ref(landing.projections, inlet['projection'], p + '/inlet')
-            _require(local['levels'] == projection['levels'] and local['limits'] == projection['limits'],
+            _require(canonical.canonical_bytes(local) == canonical.canonical_bytes(dict(projection, id=local['id'])) and
+                     landing.cost_units.get(local['id']) == source.cost_units.get(projection['id']),
                      p + '/inlet', 'incompatible sampling profile', err.E_TYPE_MISMATCH)
-            for field in projection['levels'][0]['fields']:
-                _require(blueprints[src['blueprint']].slots[field] == landing.slots[field],
-                         p + '/inlet', 'incompatible field domain', err.E_TYPE_MISMATCH)
-        _limits(route['limits'], p + '/limits', 'max_depth max_nodes max_bytes', trust, propagation=True)
+            for field in sorted(source.dependencies['projection', projection['id']]):
+                _require(field in source.slots and source.slots[field] == landing.slots.get(field)
+                         and 'axis' not in source.slots[field], p + '/inlet',
+                         'incompatible field domain or nonportable guard', err.E_TYPE_MISMATCH)
+        else:
+            _require(source is landing, p + '/inlet', 'missing landing projection', err.E_CAPABILITY_UNGRANTED)
+        # Legacy unbound ports cannot be used by a window.
+        for arb in landing.arbitrations.values() if 'projection' in inlet else ():
+            if arb['mode'] == 'proportional_share':
+                continue
+            capacity = landing.metrics[arb['capacity_metric']]
+            _require(source.cost_units.get(projection['id']) == capacity.get('unit'),
+                     p + '/projection', 'cost and capacity units differ', err.E_TYPE_MISMATCH)
+            _require(landing.scores[arb['id']] <= set(projection['levels'][0]['fields']),
+                     p + '/projection', 'score reads unprojected fields', err.E_CAPABILITY_UNGRANTED)
+        _limits(route['limits'], p + '/limits', 'max_depth max_nodes max_bytes', limits, propagation=True)
         for key, action in (('out_grant', 'PROJECT_OUT'), ('in_grant', 'INGEST')):
             handle = _name(route[key], child(p, key))
             _require(handle not in used and handle in grants and grants[handle]['action'] == action,
                      child(p, key), 'missing, reused or wrong-direction grant', err.E_CAPABILITY_UNGRANTED)
             used.add(handle)
     _require(used == grants.keys(), path + '/grants', 'unbound grant', err.E_CAPABILITY_UNGRANTED)
+    for scope in scopes.values():
+        for slot in blueprints[scope['blueprint']].slots.values():
+            if slot['kind'] == 'Inlet' and 'projection' in slot:
+                _require((scope['id'], slot['id']) in connected, path + '/routes', 'unconnected inlet',
+                         err.E_CAPABILITY_UNGRANTED)
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError:
+        fail(path + '/routes', err.E_UNBOUNDED_PROPAGATION, 'cyclic delivery is unsupported')
     return used
 
 
 class _Blueprint:
-    def __init__(self, obj, path, trust):
+    def __init__(self, obj, path, trust, limits=None):
         self.trust = trust
+        self.limits = trust.limits if trust is not None else limits
         self.dependencies = {}
-        _keys(obj, path, 'initial ' + ' '.join(TABLES))
+        self.bounds, self.anchors, self.scores = {}, {}, {}
+        _keys(obj, path, 'initial ' + ' '.join(TABLES) +
+              (' cost_units' if type(obj) is dict and 'cost_units' in obj else ''))
         for name in TABLES:
             setattr(self, name, _index(obj[name], child(path, name)))
         _require(not self.slots.keys() & self.metrics.keys(), path, 'overlapping slot and metric ids',
                  err.E_AMBIGUOUS_SYMBOL)
         self.resources = self.slots | self.metrics
+        self.cost_units = obj.get('cost_units', {})
+        _require(type(self.cost_units) is dict, path + '/cost_units', 'expected cost unit map')
+        for key, unit in self.cost_units.items():
+            p = child(path + '/cost_units', key)
+            _ref(self.projections, key, p)
+            _name(unit, p)
         for name in ('types', 'slots', 'metrics', 'projections', 'arbitrations', 'transforms',
                      'semantic_tasks', 'rules'):
             check = getattr(self, '_check_' + name)
-            for i, item in enumerate(getattr(self, name).values()):
-                check(item, f'{path}/{name}/{i}')
+            items = {key: (item, f'{path}/{name}/{i}')
+                     for i, (key, item) in enumerate(getattr(self, name).items())}
+            order = items.keys()
             if name == 'metrics':
+                graph = {}
+                for key, (item, p) in items.items():
+                    deps = graph[key] = set()
+                    stack = [item.get('expr_ast')]
+                    while stack:
+                        node = stack.pop()
+                        if type(node) is dict:
+                            for field in ('metric', 'axis'):
+                                dep = node.get(field)
+                                if type(dep) is str and dep in items:
+                                    deps.add(dep)
+                            if type(node.get('args')) is list:
+                                stack.extend(node['args'])
+                    for field in ('axis', 'source'):
+                        dep = item.get(field)
+                        if type(dep) is str and dep in items:
+                            deps.add(dep)
                 try:
-                    TopologicalSorter(self.dependencies).prepare()
-                except CycleError:
-                    fail(path + '/metrics', err.E_CYCLIC_DEPENDENCY, 'cyclic metric dependencies')
+                    order = list(TopologicalSorter(graph).static_order())
+                except CycleError as exc:
+                    fail(items[exc.args[1][0]][1], err.E_CYCLIC_DEPENDENCY, 'cyclic metric dependencies')
+            for key in order:
+                check(*items[key])
         self._check_transform_links(path + '/transforms')
         self._check_initial(obj['initial'], path + '/initial')
+        invoked = {e['task'] for r in self.rules.values() for e in r['effects'] if 'task' in e}
+        _require(invoked == self.semantic_tasks.keys(), path + '/semantic_tasks', 'unreachable task',
+                 err.E_CAPABILITY_UNGRANTED)
 
     def _check_types(self, t, path):
         _keys(t, path, 'id kind')
@@ -211,9 +344,14 @@ class _Blueprint:
                 _ref(self.projections, slot['projection'], path + '/projection')
             _require(_ref(self.types, slot['frame'], path + '/frame')['kind'] == 'Frame', path, 'expected frame')
         elif kind == 'Integer':
-            _keys(slot, path, 'id kind min max')
+            _quantity(slot, path, 'id kind min max' + (' axis' if 'axis' in slot else ''))
             lo = _int(slot['min'], path + '/min', -canonical.MAX_INT - 1)
             _int(slot['max'], path + '/max', lo)
+            if 'axis' in slot:
+                m = _ref(self.metrics, slot['axis'], path + '/axis')
+                _require(m.get('kind') == 'Counter' and lo >= 0 and _unit(slot) == _unit(m),
+                         path + '/axis', 'invalid anchor domain', err.E_TYPE_MISMATCH)
+                self.anchors[slot['id']] = m['id']
         else:
             _keys(slot, path, 'id kind')
             _require(kind in ('Boolean', 'Text', 'Selector', 'Managed', 'Journal'), path, 'unsupported slot kind')
@@ -228,39 +366,44 @@ class _Blueprint:
                      or (slot['kind'] == 'Boolean' and type(value) is bool)
                      or (slot['kind'] == 'Text' and type(value) is str and 1 <= len(value) <= 4096))
             _require(valid, p + '/value', 'invalid slot initializer', err.E_TYPE_MISMATCH)
+            if slot['id'] in self.anchors:
+                _require(value <= self.metrics[self.anchors[slot['id']]]['initial'], p + '/value',
+                         'anchor later than initial axis', err.E_TYPE_MISMATCH)
 
     def _expr(self, node, path, reads):
-        """Return scalar type and a conservative integer lower bound for divisors and weights."""
+        """Infer the domain at every intermediate operation, not just at the root."""
         if type(node) is int:
-            return int, node
+            return _Scalar(int, node, node)
         if type(node) is bool:
-            return bool, None
+            return _Scalar(bool)
         _require(type(node) is dict, path, 'expected expression')
+        for key in ('scope', 'scope_id', 'origin_cid', 'source_scope', 'target_scope'):
+            if key in node:
+                fail(child(path, key), err.E_CROSS_SCOPE_DIRECT_REF, 'not a local expression')
         if 'field' in node:
             _keys(node, path, 'field')
             slot = _ref(self.slots, node['field'], path + '/field')
             reads.add(slot['id'])
             _require(slot['kind'] in ('Integer', 'Boolean'), path, 'expected scalar', err.E_TYPE_MISMATCH)
-            return (int, slot['min']) if slot['kind'] == 'Integer' else (bool, None)
+            if slot['kind'] == 'Boolean':
+                return _Scalar(bool)
+            return _Scalar(int, slot['min'], slot['max'], _unit(slot), slot.get('axis'))
         if 'metric' in node:
             _keys(node, path, 'metric')
             metric = _ref(self.metrics, node['metric'], path + '/metric')
             reads.add(metric['id'])
-            # A forward reference may still be awaiting its own schema check.
-            if metric.get('kind') == 'Gauge' and type(metric.get('min')) is int:
-                return int, metric['min']
-            if metric.get('kind') in ('Counter', 'IntegratedCounter'):
-                return int, 0
-            return int, None
+            return self.bounds[metric['id']]
         op = node.get('op')
         if op == 'delta_since':
             _keys(node, path, 'op axis anchor')
             axis = _ref(self.metrics, node['axis'], path + '/axis')
             anchor = _ref(self.slots, node['anchor'], path + '/anchor')
-            _require(axis.get('kind') == 'Counter' and anchor['kind'] == 'Integer' and anchor['min'] >= 0,
+            _require(axis.get('kind') == 'Counter' and anchor['kind'] == 'Integer' and anchor['min'] >= 0
+                     and _unit(axis) == _unit(anchor)
+                     and self.anchors.setdefault(anchor['id'], axis['id']) == axis['id'],
                      path, 'invalid elapsed axis or anchor', err.E_TYPE_MISMATCH)
             reads.update((axis['id'], anchor['id']))
-            return int, 0
+            return _Scalar(int, 0, canonical.MAX_INT - anchor['min'], _unit(axis), axis['id'])
         _keys(node, path, 'op args')
         numeric = ('add', 'sub', 'mul', 'div', 'max', 'min', 'clamp', 'floor', 'ceil')
         logical = ('and', 'or', 'not')
@@ -269,60 +412,50 @@ class _Blueprint:
         arity = 3 if op == 'clamp' else 1 if op in ('floor', 'ceil', 'not') else 2
         _require(len(args) == arity, path + '/args', 'wrong arity')
         types = [self._expr(a, f'{path}/args/{i}', reads) for i, a in enumerate(args)]
-        expected = bool if op in logical else int
-        _require(all(t is expected for t, _ in types), path, 'incompatible operands', err.E_TYPE_MISMATCH)
-        if op not in numeric:
-            return bool, None
         if op == 'clamp':
             _require(type(args[1]) is int and type(args[2]) is int and args[1] <= args[2], path,
                      'invalid clamp range', err.E_TYPE_MISMATCH)
-            return int, args[1]
-        if op in ('floor', 'ceil'):
-            return int, types[0][1]
-        left, right = types[0][1], types[1][1]
-        if op == 'div':
-            _require(right is not None and right > 0, path, 'divisor not proven positive', err.E_TYPE_MISMATCH)
-            return int, 0 if left is not None and left >= 0 else None
-        if op == 'max':
-            return int, max((v for v in (left, right) if v is not None), default=None)
-        if left is not None and right is not None:
-            if op == 'min':
-                return int, min(left, right)
-            if op == 'add':
-                return int, left + right
-            if op == 'sub' and type(args[1]) is int:
-                return int, left - right
-            if op == 'mul' and min(left, right) >= 0:
-                return int, left * right
-        return int, None
+        return _operation(op, types, path)
 
     def _check_metrics(self, metric, path):
         kind = metric.get('kind')
+        key = metric['id']
         if kind == 'Counter':
-            _keys(metric, path, 'id kind initial')
-            _int(metric['initial'], path + '/initial')
+            _quantity(metric, path, 'id kind initial')
+            initial = _int(metric['initial'], path + '/initial')
+            self.bounds[key] = _Scalar(int, initial, canonical.MAX_INT, _unit(metric), key)
         elif kind == 'Gauge':
-            _keys(metric, path, 'id kind min max initial')
+            _quantity(metric, path, 'id kind min max initial')
             low = _int(metric['min'], path + '/min', -canonical.MAX_INT - 1)
             initial = _int(metric['initial'], path + '/initial', low)
-            _int(metric['max'], path + '/max', initial)
+            high = _int(metric['max'], path + '/max', initial)
+            self.bounds[key] = _Scalar(int, low, high, _unit(metric))
         elif kind == 'IntegratedCounter':
-            _keys(metric, path, 'id kind axis source weight_ast')
-            for key, need in (('axis', 'Counter'), ('source', 'Gauge')):
-                m = _ref(self.metrics, metric[key], child(path, key))
-                _require(m.get('kind') == need, child(path, key), 'invalid metric kind', err.E_TYPE_MISMATCH)
+            _quantity(metric, path, 'id kind axis source weight_ast')
+            for field, need in (('axis', 'Counter'), ('source', 'Gauge')):
+                m = _ref(self.metrics, metric[field], child(path, field))
+                _require(m.get('kind') == need, child(path, field), 'invalid metric kind', err.E_TYPE_MISMATCH)
             reads = set()
-            t, low = self._expr(metric['weight_ast'], path + '/weight_ast', reads)
-            self.dependencies[metric['id']] = {metric['axis'], metric['source']}
-            _require(t is int and low is not None and low >= 0 and reads <= {metric['source']},
-                     path, 'expected nonnegative weight of source', err.E_TYPE_MISMATCH)
+            weight = self._expr(metric['weight_ast'], path + '/weight_ast', reads)
+            self.dependencies[key] = {metric['axis'], metric['source']}
+            _require(weight.kind is int and weight.low >= 0 and reads <= {metric['source']},
+                     path + '/weight_ast', 'expected nonnegative weight of source', err.E_TYPE_MISMATCH)
+            unit = _product(self.bounds[metric['axis']].unit, weight.unit)
+            _require('unit' not in metric or unit == _unit(metric), path + '/unit',
+                     'incorrect integrated unit', err.E_TYPE_MISMATCH)
+            self.bounds[key] = _Scalar(int, 0, canonical.MAX_INT, unit, key)
         else:
-            _keys(metric, path, 'id kind target expr_ast states')
+            _quantity(metric, path, 'id kind target expr_ast states')
             _require(kind == 'Derived', path + '/kind', 'unsupported metric')
-            _ref(self.types, metric['target'], path + '/target')
+            target = _ref(self.types, metric['target'], path + '/target')
+            _require(target['kind'] in ('Node', 'Edge'), path + '/target', 'invalid target', err.E_TYPE_MISMATCH)
             reads = set()
-            t, _ = self._expr(metric['expr_ast'], path + '/expr_ast', reads)
-            _require(t is int, path, 'expected numeric metric', err.E_TYPE_MISMATCH)
+            value = self._expr(metric['expr_ast'], path + '/expr_ast', reads)
+            _require(value.kind is int and not value.rational, path + '/expr_ast',
+                     'expected explicitly rounded integer metric', err.E_TYPE_MISMATCH)
+            _require('unit' not in metric or value.unit in (None, _unit(metric)), path + '/unit',
+                     'incorrect derived unit', err.E_TYPE_MISMATCH)
+            self.bounds[key] = value._replace(unit=value.unit if value.unit is not None else _unit(metric))
             self.dependencies[metric['id']] = reads
             states = _array(metric['states'], path + '/states')
             names, previous = set(), None
@@ -336,6 +469,9 @@ class _Blueprint:
                          'duplicate state, gap or overlap', err.E_TYPE_MISMATCH)
                 previous = lo
                 names.add(name)
+            if states:
+                _require(states[-1][0] <= value.low and value.high <= states[0][1], path + '/states',
+                         'states do not cover result domain', err.E_TYPE_MISMATCH)
 
     def _check_projections(self, proj, path):
         _keys(proj, path, 'id input output eligibility_ast levels limits')
@@ -343,10 +479,10 @@ class _Blueprint:
             t = _ref(self.types, proj[key], child(path, key))
             _require(t['kind'] == 'Frame', path, 'expected frame type', err.E_TYPE_MISMATCH)
         reads = set()
-        kind, _ = self._expr(proj['eligibility_ast'], path + '/eligibility_ast', reads)
-        _require(kind is bool, path, 'expected boolean eligibility', err.E_TYPE_MISMATCH)
+        value = self._expr(proj['eligibility_ast'], path + '/eligibility_ast', reads)
+        _require(value.kind is bool, path + '/eligibility_ast', 'expected boolean eligibility', err.E_TYPE_MISMATCH)
         _limits(proj['limits'], path + '/limits', 'max_hops max_visited_nodes max_bytes',
-                self.trust, propagation=True)
+                self.limits, propagation=True)
         levels = _index(proj['levels'], path + '/levels')
         _require(levels, path + '/levels', 'projection without levels')
         previous = None
@@ -368,8 +504,11 @@ class _Blueprint:
         _require(capacity['kind'] == 'Gauge' and capacity['min'] >= 0, path, 'invalid capacity',
                  err.E_TYPE_MISMATCH)
         _require(arb['tie_breaker'] == 'permitted_features', path, 'invalid tie breaker')
-        t, _ = self._expr(arb['score_ast'], path + '/score_ast', set())
-        _require(t is int, path, 'non-numeric score', err.E_TYPE_MISMATCH)
+        reads = set()
+        score = self._expr(arb['score_ast'], path + '/score_ast', reads)
+        self.scores[arb['id']] = reads & self.slots.keys()
+        _require(score.kind is int and not score.rational, path + '/score_ast',
+                 'expected explicitly rounded integer score', err.E_TYPE_MISMATCH)
         policy = arb['policy']
         p = path + '/policy'
         if arb['mode'] == 'single_focus_preempt':
@@ -382,6 +521,8 @@ class _Blueprint:
             _keys(policy, p, 'preempt_threshold')
             _int(policy['preempt_threshold'], p + '/preempt_threshold')
         elif arb['mode'] == 'proportional_share':
+            _require(score.low >= 0 and score.unit in (None, _unit(capacity)), path + '/score_ast',
+                     'negative or incompatible share weight', err.E_TYPE_MISMATCH)
             _keys(policy, p, 'remainder')
             _require(policy['remainder'] == 'largest', p, 'unsupported distribution')
         else:
@@ -419,7 +560,7 @@ class _Blueprint:
                      err.E_INVALID_TRANSFORM_MODE)
         else:
             fail(path + '/mode', err.E_INVALID_TRANSFORM_MODE, 'unsupported transform mode')
-        _limits(x['limits'], path + '/limits', fields, self.trust)
+        _limits(x['limits'], path + '/limits', fields, self.limits)
 
     def _check_transform_links(self, path):
         # Both lossless modes already require the same fixed codec and digest contract.
@@ -429,6 +570,10 @@ class _Blueprint:
             if x.get('mode') == 'verified_decompress':
                 _require(x['selector'] in packed, f'{path}/{i}/selector', 'no matching lossless pack',
                          err.E_INVALID_TRANSFORM_MODE)
+                for source in self.transforms.values():
+                    if source.get('mode') == 'lossless_pack' and source['selector'] == x['selector']:
+                        _require(all(x['limits'][k] >= v for k, v in source['limits'].items()),
+                                 f'{path}/{i}/limits', 'restore cannot cover pack bounds', err.E_INVALID_TRANSFORM_MODE)
             elif x.get('mode') == 'semantic_reconstruct':
                 _require(x['id'] in reducers, f'{path}/{i}', 'reconstruction requires an isolated task',
                          err.E_INVALID_TRANSFORM_MODE)
@@ -442,15 +587,15 @@ class _Blueprint:
                 if key not in reads:
                     reads.add(key)
                     stack.append(key)
-        _require(reads <= declared and writes == targets, path, 'incomplete reads or unauthorized writes',
-                 err.E_CAPABILITY_UNGRANTED)
+        _require(reads == declared, path + '/reads', 'inexact read set', err.E_CAPABILITY_UNGRANTED)
+        _require(writes == targets, path + '/writes', 'inexact write set', err.E_CAPABILITY_UNGRANTED)
 
     def _check_semantic_tasks(self, task, path):
         _require('fallback' not in task, path, 'no runtime fallback', err.E_ILLEGAL_ISOLATION_DOWNGRADE)
         _keys(task, path, 'id execution contract_ref projection reads writes limits reducer audit_tags_allowed')
         contract = _name(task['contract_ref'], path + '/contract_ref')
         level = task['execution']
-        approval = self.trust.contracts.get(contract)
+        approval = self.trust.contracts.get(contract) if self.trust is not None else {'execution': level}
         _require(isinstance(approval, Mapping) and level in ('isolated', 'contextual')
                  and approval.get('execution') == level,
                  path + '/execution', 'unauthorized task level', err.E_ILLEGAL_ISOLATION_DOWNGRADE)
@@ -468,7 +613,7 @@ class _Blueprint:
             self._check_reducer(reducer, task, path)
         tags = _refs(self.types, task['audit_tags_allowed'], path + '/audit_tags_allowed')
         _require(tags and all(self.types[k]['kind'] == 'AuditTag' for k in tags), path, 'expected audit tags')
-        _limits(task['limits'], path + '/limits', 'max_bytes max_output_tokens', self.trust)
+        _limits(task['limits'], path + '/limits', 'max_bytes max_output_tokens', self.limits)
         self._access(task, path, self.dependencies['projection', projection['id']] | {subject}, {subject})
 
     @staticmethod
@@ -486,7 +631,7 @@ class _Blueprint:
 
     def _check_rules(self, rule, path):
         _keys(rule, path, 'id trigger guard_ast reads writes effects limits')
-        _limits(rule['limits'], path + '/limits', 'max_steps', self.trust)
+        _limits(rule['limits'], path + '/limits', 'max_steps', self.limits)
         reads, writes = set(), set()
         trigger, p = rule['trigger'], path + '/trigger'
         _require(type(trigger) is dict, p, 'expected trigger')
@@ -513,8 +658,13 @@ class _Blueprint:
             _require(hi < metric['max'], p, 'unreachable hysteresis threshold', err.E_TYPE_MISMATCH)
         else:
             fail(p + '/kind', err.E_INVALID_SCHEMA, 'unsupported trigger')
-        kind, _ = self._expr(rule['guard_ast'], path + '/guard_ast', reads)
-        _require(kind is bool, path, 'non-boolean guard', err.E_TYPE_MISMATCH)
+        guard_reads = set()
+        value = self._expr(rule['guard_ast'], path + '/guard_ast', guard_reads)
+        _require(value.kind is bool, path + '/guard_ast', 'non-boolean guard', err.E_TYPE_MISMATCH)
+        if trigger['kind'] == 'frame':
+            _require(guard_reads & self.slots.keys() <= set(projection['levels'][-1]['fields']),
+                     path + '/guard_ast', 'guard reads fields absent from frame', err.E_CAPABILITY_UNGRANTED)
+        reads.update(guard_reads)
         effects = _array(rule['effects'], path + '/effects')
         _require(0 < len(effects) <= rule['limits']['max_steps'], path, 'effect count', err.E_BUDGET_EXCEEDED)
         for i, effect in enumerate(effects):
@@ -522,6 +672,9 @@ class _Blueprint:
             if type(effect) is dict and 'task' in effect:
                 _keys(effect, p, 'task')
                 task = _ref(self.semantic_tasks, effect['task'], p + '/task')
+                _require(trigger['kind'] != 'frame' or trigger['projection'] == task['projection'],
+                         p + '/task', 'task bound to a different frame', err.E_CAPABILITY_UNGRANTED)
+                _require(writes.isdisjoint(task['writes']), p, 'duplicate writer', err.E_AMBIGUOUS_SYMBOL)
                 reads.update(task['reads'])
                 writes.update(task['writes'])
             else:
@@ -530,9 +683,83 @@ class _Blueprint:
                 _require(transform.get('mode') != 'semantic_reconstruct', p + '/transform',
                          'reconstruction requires an isolated task', err.E_INVALID_TRANSFORM_MODE)
                 selector = transform['selector']
+                _require(selector not in writes, p, 'duplicate writer', err.E_AMBIGUOUS_SYMBOL)
                 reads.add(selector)
                 writes.add(selector)
         self._access(rule, path, reads, writes)
+
+
+def _budget(meta, checked, limits):
+    """Static reservations and one dispatch (including all frames in one window).
+
+    A batch or repeated tick can cause multiple dispatches; their cumulative
+    charge is enforced by the host at execution time.
+    """
+    totals = {'max_scopes': len(meta['scopes']), 'max_routes': len(meta['routes'])}
+
+    def reserve(record):
+        for key, amount in record['limits'].items():
+            total = 'max_total_' + key.removeprefix('max_')
+            totals[total] = totals.get(total, 0) + amount
+
+    scopes = {s['id']: checked[s['blueprint']] for s in meta['scopes']}
+    windows = {}
+    for route in meta['routes']:
+        reserve(route)
+        target = route['target']
+        inlet = scopes[target].slots[route['inlet']]
+        if 'projection' in inlet:
+            by_projection = windows.setdefault(target, {})
+            key = inlet['projection']
+            by_projection[key] = by_projection.get(key, 0) + 1
+    cascade = 1
+    for sid, bp in scopes.items():
+        for table in (bp.projections, bp.rules, bp.transforms, bp.semantic_tasks):
+            for record in table.values():
+                reserve(record)
+        groups = {}
+        for rule in bp.rules.values():
+            trigger = rule['trigger']
+            key = rule['id'] if trigger['kind'] == 'explicit' else canonical.canonical_bytes(trigger)
+            groups[key] = groups.get(key, 0) + 1 + len(rule['effects'])
+            cascade = max(cascade, 1 + groups[key])
+        if any(a['mode'] != 'proportional_share' for a in bp.arbitrations.values()):
+            for projection, count in windows.get(sid, {}).items():
+                key = canonical.canonical_bytes(dict(kind='frame', projection=projection))
+                cascade = max(cascade, 1 + count * (1 + groups.get(key, 0)))
+    totals['max_cascade_steps'] = cascade
+    for key, value in totals.items():
+        cap = limits.get(key, canonical.MAX_INT)
+        if key == 'max_cascade_steps':
+            cap = limits.get(key, 4096)
+            _require(value <= 65536, '/meta_topology', 'dispatch exceeds runtime ceiling', err.E_BUDGET_EXCEEDED)
+        _require(type(cap) is int and value <= cap <= canonical.MAX_INT, '/meta_topology',
+                 f'instance budget exceeded: {key}', err.E_BUDGET_EXCEEDED)
+    return totals
+
+
+def _structure(doc, trust=None, *, limits=None):
+    """Untrusted candidate preflight or full verification. Never grants authority."""
+    blueprints = doc['scope_blueprints']
+    if trust is not None:
+        limits = trust.limits
+    _require(limits is None or isinstance(limits, Mapping), '/meta_topology', 'invalid host limits')
+    meta = doc['meta_topology']
+    if type(meta) is dict and type(meta.get('scopes')) is list:
+        _require(len(meta['scopes']) <= 256, '/meta_topology/scopes', 'scope limit', err.E_BUDGET_EXCEEDED)
+    _require(type(blueprints) is dict, '/scope_blueprints', 'expected blueprint map')
+    checked = {}
+    for name in sorted(blueprints):
+        path = child('/scope_blueprints', name)
+        checked[_name(name, path)] = _Blueprint(blueprints[name], path, trust, limits)
+    handles = _topology(doc['meta_topology'], checked, trust, limits)
+    if 'assembly_cid' in doc['lockfile']:
+        for name, bp in checked.items():
+            for i, slot in enumerate(bp.slots.values()):
+                _require(slot['kind'] != 'Inlet' or 'projection' in slot,
+                         f'/scope_blueprints/{name}/slots/{i}', 'missing inlet binding', err.E_CAPABILITY_UNGRANTED)
+    totals = _budget(doc['meta_topology'], checked, limits if limits is not None else {})
+    return checked, handles, totals
 
 
 def verify(ir: dict | str | bytes, trust_context: TrustContext) -> dict:
@@ -547,13 +774,7 @@ def verify(ir: dict | str | bytes, trust_context: TrustContext) -> dict:
              and type(getattr(trust_context, 'scopes', None)) is list,
              '', 'missing or incomplete trust context', err.E_CAPABILITY_UNGRANTED)
     _lock(doc['lockfile'], trust_context)
-    blueprints = doc['scope_blueprints']
-    _require(type(blueprints) is dict, '/scope_blueprints', 'expected blueprint map')
-    checked = {}
-    for name in sorted(blueprints):
-        path = child('/scope_blueprints', name)
-        checked[_name(name, path)] = _Blueprint(blueprints[name], path, trust_context)
-    handles = _topology(doc['meta_topology'], checked, trust_context)
+    checked, handles, _ = _structure(doc, trust_context)
     _require(doc['ir_digest'] == canonical.ir_digest(doc), '/ir_digest', 'plan digest mismatch', err.E_INTEGRITY)
     artifact = canonical.artifact_digest(doc)
     _require(doc['artifact_digest'] == artifact, '/artifact_digest', 'artifact digest mismatch', err.E_INTEGRITY)

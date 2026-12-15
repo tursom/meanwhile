@@ -27,10 +27,14 @@ class Diagnostic:
     path: str
     code: str
     message: str
+    source_path: str = ''
+    preset_chain: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.code not in CODES:
             raise ValueError('unknown v8 diagnostic code')
+        if self.stage != 'verify' and not self.source_path:
+            object.__setattr__(self, 'source_path', self.path)
 
 
 class VerifierError(ValueError):
@@ -38,6 +42,7 @@ class VerifierError(ValueError):
         self.diagnostics = tuple(sorted(diagnostics))
         first = self.diagnostics[0]
         self.code, self.path = first.code, first.path
+        self.source_path, self.preset_chain = first.source_path, first.preset_chain
         super().__init__(f'{first.code} at {first.path or "<root>"}: {first.message}')
 
 

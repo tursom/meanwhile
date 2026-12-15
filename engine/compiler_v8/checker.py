@@ -18,6 +18,8 @@ class Bindings:
     generations: Mapping[str, int]
     grants: Mapping[tuple[str, str, str, str, str], tuple[dict, dict]]
     levels: frozenset[str] = frozenset()
+    # Optional early rejection only. Execution still requires an independent TrustContext.
+    limits: Mapping[str, int] | None = None
 
 
 def check_route(resolver, wire, endpoint, bindings, worlds, requests, path):
@@ -34,8 +36,8 @@ def check_route(resolver, wire, endpoint, bindings, worlds, requests, path):
     require(policy == request['policy'], path, 'projection differs from requested policy',
             err.E_CAPABILITY_UNGRANTED)
     pair = bindings.grants.get((source, endpoint, channel, policy, edge))
-    require(pair is not None and len(pair) == 2 and
-            [g['action'] for g in pair] == ['PROJECT_OUT', 'INGEST'],
+    require(type(pair) in (list, tuple) and len(pair) == 2 and all(isinstance(g, Mapping) for g in pair)
+            and [g.get('action') for g in pair] == ['PROJECT_OUT', 'INGEST'],
             path, 'no paired host permission for route', err.E_CAPABILITY_UNGRANTED)
     return request, pair
 

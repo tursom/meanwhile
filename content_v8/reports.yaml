@@ -1,0 +1,20 @@
+api_version: story.assembly/1
+story: {id: reports, version: 0.1.0}
+imports: [{package: organization.intelligence, version: 1.0.0}]
+world_scopes:
+  - {id: geology, kind: organization.intelligence.Department}
+  - {id: operations, kind: organization.intelligence.Department}
+entities: [{id: hq, preset: organization.intelligence.classified_vault}]
+wiring:
+  - channel: organization.intelligence.submit
+    from_scope: geology
+    to_entity_slots: [hq.geo_in]
+    out_policy: organization.intelligence.redacted
+    valid_while_edge: organization.intelligence.Assigned
+    constraints: {max_depth: 1, max_nodes: 10, max_bytes: 4096, allow_cycle: false}
+  - channel: organization.intelligence.submit
+    from_scope: operations
+    to_entity_slots: [hq.ops_in]
+    out_policy: organization.intelligence.redacted
+    valid_while_edge: organization.intelligence.Assigned
+    constraints: {max_depth: 1, max_nodes: 10, max_bytes: 4096, allow_cycle: false}

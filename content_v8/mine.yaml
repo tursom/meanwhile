@@ -1,0 +1,11 @@
+api_version: package.manifest/1
+package: {id: mine, version: 1.0.0}
+types:
+  - {id: ObjectiveWorld, kind: Node}
+  - {id: ConsciouslyInhabits, kind: Edge}
+channels: [{id: vision_audio}]
+slots:
+  - {id: salience, kind: Integer, min: 0, max: 100}
+  - {id: sensory_surprise, kind: Integer, min: 0, max: 100}
+  - {id: signal, kind: Integer, min: 1, max: 255}
+  - {id: detail, kind: Integer, min: 0, max: 100000}

@@ -151,24 +151,30 @@ class _Parser:
         return left
 
 
-def _check(node, path, depth=0):
-    """Check lowered depth (including left folds). Only the verifier knows slot types/bounds."""
+def _check(node, path, depth=0, *, fields=None):
+    """Check lowered depth and static types, leaving range proofs to the IR verifier."""
     if depth > _MAX_OP_DEPTH:
         _fail(path, err.E_BUDGET_EXCEEDED, 'expression tree depth limit')
     if type(node) is not dict:
         return type(node)
     if 'field' in node:
-        return None
+        if fields is None:
+            return None
+        kind = fields[node['field']]['kind']
+        if kind not in ('Boolean', 'Integer'):
+            _fail(path, err.E_TYPE_MISMATCH, 'expected scalar field')
+        return bool if kind == 'Boolean' else int
     if 'args' not in node:
         return int
     op, args = node['op'], node['args']
-    expected = bool if op in _LOGICAL else int
-    for arg in args:
-        if _check(arg, path, depth + 1) not in (None, expected):
-            _fail(path, err.E_TYPE_MISMATCH, 'incompatible operands')
-    if op == 'clamp' and not (type(args[1]) is int and type(args[2]) is int and args[1] <= args[2]):
+    types = [_check(arg, path, depth + 1, fields=fields) for arg in args]
+    expected = bool if op in _LOGICAL or (op == 'eq' and bool in types) else int
+    if any(t not in (None, expected) for t in types):
+        _fail(path, err.E_TYPE_MISMATCH, 'incompatible operands')
+    if op == 'clamp' and not (type(args[1]) is int and type(args[2]) is int and
+                              (fields is not None or args[1] <= args[2])):
         _fail(path, err.E_TYPE_MISMATCH, 'invalid clamp range')
-    if op == 'div':
+    if op == 'div' and fields is None:
         divisor = args[1]
         if type(divisor) is dict and 'field' in divisor:
             return int  # The verifier checks the field's declared minimum.
@@ -179,9 +185,7 @@ def _check(node, path, depth=0):
     return bool if op in _LOGICAL or op in _COMPARISONS else int
 
 
-def parse(source: str | int | bool, *, slots: dict[str, str], metrics: dict[str, str],
-          params: dict, path: str = '') -> dict | int | bool:
-    """Lower source names and scalar parameter values without interpreting host syntax."""
+def _syntax(source, *, slots, metrics, params, path):
     if any(type(table) is not dict for table in (slots, metrics, params)):
         _fail(path, err.E_INVALID_SCHEMA, 'expected symbol tables')
     if type(source) is not str:
@@ -190,6 +194,13 @@ def parse(source: str | int | bool, *, slots: dict[str, str], metrics: dict[str,
     node = parser.expression()
     if parser.current:
         _fail(path, err.E_INVALID_SCHEMA, 'unexpected trailing token')
+    return node
+
+
+def parse(source: str | int | bool, *, slots: dict[str, str], metrics: dict[str, str],
+          params: dict, path: str = '') -> dict | int | bool:
+    """Lower source names and scalar parameter values without interpreting host syntax."""
+    node = _syntax(source, slots=slots, metrics=metrics, params=params, path=path)
     _check(node, path)
     return node
 
@@ -212,7 +223,7 @@ def evaluate(expr, values: dict) -> int | bool | Fraction:
         if key not in values:
             fail(f'missing local value: {key}', err.E_UNRESOLVED_SYMBOL)
         value = values[key]
-        if type(value) not in (int, bool, Fraction):
+        if type(value) not in (int, bool, Fraction) or not -canonical.MAX_INT - 1 <= value <= canonical.MAX_INT:
             fail('expected exact scalar')
         return value
 
@@ -230,11 +241,15 @@ def evaluate(expr, values: dict) -> int | bool | Fraction:
                 fail('invalid elapsed axis or anchor')
             return now - anchor
         args = [visit(arg) for arg in node['args']]
-        if any((type(arg) is bool) != (op in _LOGICAL) for arg in args):
+        logical = op in _LOGICAL or (op == 'eq' and type(args[0]) is bool)
+        if any((type(arg) is bool) != logical for arg in args):
             fail('incompatible operands')
         if op == 'div' and args[1] <= 0:
             fail('expected positive divisor')
-        return _OPS[op](*args)
+        result = _OPS[op](*args)
+        if not -canonical.MAX_INT - 1 <= result <= canonical.MAX_INT:
+            fail('arithmetic overflow')
+        return result
 
     if type(values) is not dict:
         fail('expected local value map', err.E_INVALID_SCHEMA)

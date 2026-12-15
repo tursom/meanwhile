@@ -212,7 +212,7 @@ propagation_spec:
 
 ## 7. 验收矩阵
 
-以下是实现准入向量，不表示当前运行时已支持。固定初态和语义答复，分别运行参考求值与优化求值。`GC` 在这里是 Graph Computation 的测试前缀。
+以下是实现准入向量。固定初态和语义答复，分别运行参考求值与优化求值。参见[传播与归约](tests/compiler_v8/test_graph_math.py)、[度量](tests/compiler_v8/test_runtime_metrics.py)和[调度](tests/compiler_v8/test_execution.py)测试。`GC` 在这里是 Graph Computation 的测试前缀。
 
 | 编号 | 输入与对照 | 必须满足 |
 |---|---|---|

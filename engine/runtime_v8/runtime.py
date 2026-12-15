@@ -53,6 +53,13 @@ def _copy_json(data):
     return canonical.loads(canonical.canonical_bytes(data))
 
 
+def _trust_bytes(trust):
+    # Retain a value snapshot, not references to the host's mutable approval tables.
+    return canonical.canonical_bytes(dict(lockfile=dict(trust.lockfile), scopes=trust.scopes,
+        grants=dict(trust.grants), limits=dict(trust.limits),
+        contracts={k: dict(v) for k, v in trust.contracts.items()}))
+
+
 def _assign(bp, fields, updates):
     _check(type(updates) is dict, 'expected field map')
     for name, value in updates.items():
@@ -90,19 +97,25 @@ def _initial(bp, seed):
 _COMMANDS = {
     'assign': {'fields'}, 'advance': {'metric', 'delta'}, 'gauge': {'metric', 'value'},
     'invoke': {'rule'}, 'window': {'arbitration', 'routes'}, 'share': {'arbitration', 'weights'},
+    'program': {'name'},
 }
 
 
 class Runtime:
     """One in-memory branch. Never hand the runtime or its trust provider to a model."""
 
-    def __init__(self, ir, authority: Callable[[], Access], *, initial=None):
+    def __init__(self, ir, authority: Callable[[], Access], *, initial=None, programs=None):
         self._authority = authority
-        self._ir = verify(ir, authority().trust)
+        trust = authority().trust
+        self._ir = verify(ir, trust)
+        self._verified_trust = _trust_bytes(trust)
         meta = self._ir['meta_topology']
         self._refs = {s['id']: (s['id'], s['gen']) for s in meta['scopes']}
         self._plans = {s['id']: self._ir['scope_blueprints'][s['blueprint']] for s in meta['scopes']}
         self._routes = meta['routes']
+        self._programs = _copy_json(programs or {})
+        _check(type(self._programs) is dict and self._programs.keys() <= self._refs.keys(),
+               'invalid graph program bindings')
         seeds = {} if initial is None else _copy_json(initial)
         _check(type(seeds) is dict and seeds.keys() <= self._refs.keys(), 'invalid initial scope')
         self._state = {s: _initial(bp, seeds.get(s, {})) for s, bp in self._plans.items()}
@@ -116,7 +129,8 @@ class Runtime:
 
     def _authorize(self, scopes, routes=(), *, write=False):
         access = self._authority()
-        verify(self._ir, access.trust)
+        if _trust_bytes(access.trust) != self._verified_trust:
+            verify(self._ir, access.trust)
         for scope in scopes:
             ref = self._refs.get(scope)
             if not ref or ref not in access.read or (write and ref not in access.write):
@@ -136,8 +150,24 @@ class Runtime:
             state = self._state[scope]
             revision = self._revision
         view = deepcopy(state)
+        view.pop('ledgers', None)
+        view.pop('domain_private', None)
         view['metrics'] = metrics.values(self._plans[scope], state['metrics'], state['fields'])
         return dict(revision=revision, scope=scope, gen=self._refs[scope][1], **view)
+
+    def _program(self, scope, name):
+        table = self._programs.get(scope, {})
+        if type(name) is not str or name not in table:
+            raise PermissionError('program not bound for this scope')
+        return table[name]
+
+    def recall(self, scope, name, seeds):
+        from .programs import recall
+        self._authorize([scope])
+        with self._lock:
+            state = self._state[scope]
+        ref = dict(id=scope, gen=self._refs[scope][1])
+        return recall(state, ref, self._program(scope, name), _copy_json(seeds))
 
     def preview(self, commands):
         return self._run(commands, None)
@@ -146,7 +176,8 @@ class Runtime:
         _check(type(expected_revision) is int and expected_revision >= 0, 'expected revision required')
         return self._run(commands, expected_revision)
 
-    def _run(self, commands, expected):
+    def _run(self, commands, expected, *, on_task=None, before_command=None,
+             before_batch=None, after_batch=None):
         commands = _copy_json(commands)
         _check(type(commands) is list and 0 < len(commands) <= 256, 'invalid batch size')
         scopes, routes = set(), set()
@@ -166,13 +197,21 @@ class Runtime:
             if expected is not None and base != expected:
                 raise Conflict('stale revision')
             working = self._state.copy()
+        if before_batch is not None:
+            # PersistentRuntime owns a private snapshot. Settle earlier barriers
+            # after command authorization and before copying the working scopes.
+            before_batch(commands)
         for scope in scopes:
             working[scope] = deepcopy(working[scope])
-        batch = _Batch(self, working, limits)
+        batch = _Batch(self, working, limits, on_task=on_task)
         pending = None
         try:
             for command in commands:
+                if before_command is not None:
+                    before_command(command)
                 batch.execute(command)
+            if after_batch is not None:
+                after_batch()
         except SemanticRequired as exc:
             pending = exc.task
         for scope in scopes:
@@ -192,10 +231,12 @@ class Runtime:
 
 
 class _Batch:
-    def __init__(self, runtime, state, limits):
+    def __init__(self, runtime, state, limits, *, on_task=None):
         self.runtime = runtime
         self.state = state
         self.events = []
+        self.on_task = on_task
+        self.active_routes = ()
         self.remaining = min(65536, limits.get('max_cascade_steps', 4096))
 
     def spend(self, n=1):
@@ -204,6 +245,7 @@ class _Batch:
 
     def execute(self, op):
         self.spend()
+        self.active_routes = tuple(op.get('routes', ()))
         sid, kind = op['scope'], op['op']
         bp, local = self.runtime._plans[sid], self.state[sid]
         state, fields = local['metrics'], local['fields']
@@ -223,6 +265,12 @@ class _Batch:
             rule = _record(bp['rules'], op['rule'])
             _check(rule['trigger']['kind'] == 'explicit', 'only explicit rules can be invoked')
             self.fire(sid, rule['trigger'], metrics.values(bp, state, fields), only=rule['id'])
+        elif kind == 'program':
+            from .programs import execute
+            name = op['name']
+            ref = dict(id=sid, gen=self.runtime._refs[sid][1])
+            result = execute(local, ref, name, self.runtime._program(sid, name))
+            self.events.append(dict(scope=sid, program=name, result=result))
         else:
             self.sample(sid, op)
 
@@ -299,6 +347,9 @@ class _Batch:
                 self.spend()
                 if 'task' in effect:
                     task = _record(bp['semantic_tasks'], effect['task'])
+                    if self.on_task is not None:
+                        self.on_task(sid, rule, task, local, frame, values, at, self.active_routes)
+                        continue
                     raise SemanticRequired(dict(scope=sid, rule=rule['id'], task=task['id'],
                                                 execution=task['execution']))
                 transform = _record(bp['transforms'], effect['transform'])

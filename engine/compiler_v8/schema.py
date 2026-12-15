@@ -128,9 +128,9 @@ def _pattern(pattern):
 
 
 _PACKAGE = r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*'
-_SYMBOL = r'[A-Za-z][A-Za-z0-9_]*'
+_SYMBOL = r'[A-Za-z][A-Za-z0-9_]{0,63}'
 _VERSION = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
-_package_id = _pattern(_PACKAGE)
+_package_id = _pattern(r'(?=.{1,192}$)' + _PACKAGE)
 _name = _pattern(_SYMBOL)
 _version = _pattern(_VERSION)
 _ref = _pattern(rf'(?:{_PACKAGE}\.)?{_SYMBOL}')
@@ -227,16 +227,16 @@ def _state(value, path):
 
 _names = _array(_name)
 _level = _enum('isolated', 'contextual')
-_limits = _record({}, max_depth=_int, max_nodes=_int, max_bytes=_int, max_hops=_int,
-                  max_visited_nodes=_int, max_steps=_int, max_unpacked_bytes=_int,
-                  max_output_tokens=_int, timeout_ms=_int)
+_limits = _record({}, max_depth=_amount, max_nodes=_amount, max_bytes=_amount, max_hops=_amount,
+                  max_visited_nodes=_amount, max_steps=_amount, max_unpacked_bytes=_amount,
+                  max_output_tokens=_amount, timeout_ms=_amount)
 _metric_fields = {
-    'Counter': _record({'id': _name, 'type': _name, 'initial': _amount}),
-    'Gauge': _record({'id': _name, 'type': _name, 'initial': _amount, 'min': _amount, 'max': _amount}),
+    'Counter': _record({'id': _name, 'type': _name, 'initial': _amount}, unit=_name),
+    'Gauge': _record({'id': _name, 'type': _name, 'initial': _amount, 'min': _amount, 'max': _amount}, unit=_name),
     'IntegratedCounter': _record({'id': _name, 'type': _name, 'axis': _ref, 'source': _ref,
-                                  'weight_expr': _scalar}),
+                                  'weight_expr': _scalar}, unit=_name),
     'Derived': _record({'id': _name, 'type': _name, 'target': _ref, 'expr': _scalar, 'states': _array(_state)},
-                       axis=_ref, fields=_names),
+                       axis=_ref, fields=_names, unit=_name),
 }
 
 
@@ -248,7 +248,8 @@ def _metric(value, path):
 
 _lod = _record({'name': _name, 'cost': _amount, 'fields': _names})
 _projection = _record({'id': _name, 'lod_levels': _array(_lod), 'anonymize_unidentified': _bool},
-                      direction=_enum('inbound', 'outbound'), limits=_limits, eligibility_expr=_scalar)
+                      direction=_enum('inbound', 'outbound'), limits=_limits, eligibility_expr=_scalar,
+                      cost_unit=_name)
 _arb = _record({'id': _name, 'capacity_metric': _ref, 'mode': _name, 'score_expr': _scalar},
                preempt_threshold=_amount, release_to=_amount, request=_amount, remainder=_name)
 _transition = {'metric': _ref, 'from': _name, 'to': _name}
@@ -263,12 +264,6 @@ def _policy(value, path):
                 task=_ref, audit_tag=_ref)(value, path)
 
 
-_transform = _record({'id': _name, 'op': _enum('Split', 'Merge', 'Redirect', 'Collapse', 'Expand')},
-                     selector=_ref, policy=_policy, limits=_limits, conflict_edge=_ref, link_edge=_ref,
-                     mode=_name, target_type=_ref, task=_ref, audit_tag=_ref,
-                     trigger_transition=_record(_transition), conservation=_names)
-
-
 def _trigger(value, path):
     if type(value) is str:
         _name(value, path)
@@ -279,7 +274,13 @@ def _trigger(value, path):
     elif type(value) is dict and value.get('kind') == 'frame':
         _record({'kind': _name, 'projection': _ref})(value, path)
     else:
-        _record({'kind': _name}, name=_name, event=_name)(value, path)
+        _record({'kind': _enum('explicit')})(value, path)
+
+
+_transform = _record({'id': _name, 'op': _enum('Split', 'Merge', 'Redirect', 'Collapse', 'Expand')},
+                     selector=_ref, policy=_policy, limits=_limits, conflict_edge=_ref, link_edge=_ref,
+                     mode=_name, target_type=_ref, task=_ref, audit_tag=_ref, trigger=_trigger,
+                     trigger_transition=_record(_transition), conservation=_names)
 
 
 def _effect(value, path):
@@ -312,7 +313,7 @@ _package = _record(
     imports=_imports, parameters=_mapping(_parameter), presets=_mapping(_preset), audit_tags=_names,
     types=_array(_record({'id': _name, 'kind': _enum('Node', 'Frame', 'Edge', 'AuditTag')})),
     slots=_array(_record({'id': _name, 'kind': _enum('Integer', 'Boolean', 'Selector', 'Managed', 'Text', 'Journal')},
-                         min=_int, max=_int)),
+                         min=_int, max=_int, unit=_name, axis=_ref)),
     contracts=_array(_record({'id': _name, 'level': _level})), channels=_array(_record({'id': _name})),
     prior_slots=_record({}, belief=_array(_name, size=1), entity_impression=_array(_name, size=3)),
     metrics=_array(_metric), projections=_array(_projection), arbitrations=_array(_arb),

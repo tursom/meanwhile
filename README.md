@@ -199,6 +199,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 - [图传播、有界竞争、演化度量与惰性求值（设计规格）](engine/GRAPH_COMPUTATION.md)
 - [Agent 运行时、分级调度与隔离推演（设计规格）](engine/AGENT_RUNTIME.md)
 - [v8-draft 声明式编译器与运行时 IR 契约（原型草案）](engine/V8_DRAFT.md)
+- [v8 运行指南：持久作用域、认知、语义任务与原生时间线](engine/runtime_v8/README.md)
 - [场外模拟与导演交互](engine/SIMULATION.md)
 - [Story Rules v2 与 Python SDK](engine/RULESETS.md)
 - [时间线与分块存储](engine/TIMELINE.md)

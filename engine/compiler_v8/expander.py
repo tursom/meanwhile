@@ -59,6 +59,10 @@ def _used_parameters(package, flat):
             if fallback:
                 selected['rules'].add(fallback)
     used = set()
+    for name, path in _references(flat['capability_requests'], '/capability_requests'):
+        if name not in flat['params']:
+            _fail(path, 'unknown or missing parameter: ' + name)
+        used.add(name)
     for kind, names in selected.items():
         table = 'semantic_tasks' if kind == 'tasks' else kind
         seen = set()
@@ -75,7 +79,7 @@ def _used_parameters(package, flat):
     return used
 
 
-def expand(package: dict, preset_name: str, overrides: dict) -> dict:
+def expand(package: dict, preset_name: str, overrides: dict, *, trace=None) -> dict:
     """Return detached lists and actual parameters; never rewrite expressions."""
     if type(package) is not dict or type(preset_name) is not str or type(overrides) is not dict:
         _fail('', 'expected package dict, preset name and overrides dict')
@@ -110,6 +114,8 @@ def expand(package: dict, preset_name: str, overrides: dict) -> dict:
     seen = set()
     for name, preset in _lineage(package.get('presets', {}), preset_name):
         path = child('/presets', name)
+        if trace is not None:
+            trace.setdefault('preset_chain', []).append(name)
         if 'scope_kind' not in flat:
             if 'scope_kind' not in preset:
                 _fail(path + '/scope_kind', 'missing root scope kind')
@@ -133,6 +139,8 @@ def expand(package: dict, preset_name: str, overrides: dict) -> dict:
                 seen.add((target, key))
                 flat[target].append(deepcopy(entry))
     apply(overrides, '/overrides')
+    if trace is not None:
+        trace['parameter_sources'] = {key: supplied.get(key, f'/parameters/{key}/default') for key in params}
     used = _used_parameters(package, flat)
     for name, path in supplied.items():
         # Opaque text can be consumed outside the expression language.
