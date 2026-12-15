@@ -1,5 +1,6 @@
 """Spatial rules. A map is seeded once, then belongs to the timeline snapshot."""
 
+import json
 import re
 from functools import cached_property
 
@@ -7,6 +8,7 @@ from copy import deepcopy
 
 from domains import lifecycle
 from observation import ObserverContext, observation_sources, position
+from type_modules import extension_field
 from worldgraph import WorldGraph
 
 
@@ -156,7 +158,7 @@ def validate(state):
     item_rooms(state)
 
 
-def move(previous, state, routes, changes):
+def move(previous, state, routes, changes, *, trace=None):
     links = graph(state)
     for who, edits in changes.get('characters', {}).items():
         if 'spatial' in edits:
@@ -174,18 +176,24 @@ def move(previous, state, routes, changes):
         for dest in route:
             key = links[here].get(dest)
             check(key and state['passages'][key]['door'] == 'open', f'{here} 到 {dest} 没有打开的通道')
+            if trace is not None:
+                ref = 'passage:' + key
+                trace.result.setdefault('route', []).append((here, ref, state['generations'][ref], dest))
             here = dest
         person = state['characters'][who]
         edits = changes.get('characters', {}).get(who, {})
-        person['spatial'] = {'scene': here, 'anchor': None, 'facing': None, 'covered_by': None,
-                             **edits.get('spatial', {})}
+        moved = {'spatial': {'scene': here, 'anchor': None, 'facing': None, 'covered_by': None,
+                             **edits.get('spatial', {})}}
         for field in ('posture', 'gaze_scene'):
             if field in person and field not in edits:
-                person[field] = None
+                moved[field] = None
         if 'pose' in person and 'pose' not in edits:
-            person['pose'] = '刚刚抵达。'
+            moved['pose'] = '刚刚抵达。'
             if 'pose_brief' in person and 'pose_brief' not in edits:
-                person['pose_brief'] = None
+                moved['pose_brief'] = None
+        person.update(moved)
+        if trace is not None:
+            trace.claims.update(('character:' + who, field) for field in moved)
     for who, person in state['characters'].items():
         if person.get('gaze') and 'gaze' not in changes.get('characters', {}).get(who, {}):
             here = where(state, who)
@@ -242,10 +250,10 @@ def relocate_items(previous, state, changes, routes=()):
     lifecycle.invalidate_placements(state['items'], moved, edits)
 
 
-def apply_native(previous, state, routes, changes):
+def apply_native(previous, state, routes, changes, *, trace=None):
     """Settle a staged native edit, without running or registering scene tasks."""
     touched = {where(state, who) for who in routes}
-    move(previous, state, routes, changes)
+    move(previous, state, routes, changes, trace=trace)
     relocate_items(previous, state, changes, routes)
     for route in routes.values():
         touched.update(route)
@@ -258,8 +266,18 @@ def apply_native(previous, state, routes, changes):
 class SceneTasks:
     """Bound to one placement snapshot, before or after movement, never both."""
 
-    def __init__(self, state):
+    def __init__(self, state, *, tracing=False):
         self.state = state
+        self.tracing = tracing
+
+    def _assign(self, props, key, value):
+        if self.tracing:
+            change = {'after': value}
+            if key in props:
+                change['before'] = props[key]
+        props[key] = value
+        if self.tracing:
+            return change
 
     @cached_property
     def positions(self):
@@ -290,7 +308,7 @@ class SceneTasks:
         target = task.get('target')
         if apply:
             if target in fixtures:
-                fixtures[target] = task['value']
+                return self._assign(fixtures, target, task['value'])
         else:
             check(target in fixtures, '设施不在任务场景')
 
@@ -298,7 +316,8 @@ class SceneTasks:
         check(task.get('target') is None, '灯光任务无需指定目标')
         if apply:
             room = self.state['scenes'][task['scene']]
-            room['environment'] = {**(room.get('environment') or {}), 'lighting': task['value']}
+            room['environment'] = dict(room.get('environment') or {})
+            return self._assign(room['environment'], 'lighting', task['value'])
 
     def pose(self, task, apply):
         target = task.get('target')
@@ -306,7 +325,7 @@ class SceneTasks:
         check(target != self.state['controlled_id'], '不得自动替玩家行动')
         if apply:
             if 'pose' in person and position(person) == task['scene']:
-                person['pose'] = task['value']
+                return self._assign(person, 'pose', task['value'])
         else:
             check(where(self.state, target) == task['scene'], '人物不在任务场景')
             check('pose' in person, '任务目标没有 pose 字段')
@@ -317,7 +336,7 @@ class SceneTasks:
         check(re.fullmatch(r'-?[0-9]{1,4}', task['value']), '温度须填整数文本')
         if apply:
             if here:
-                self.state['items'][target]['temperature'] = int(task['value'])
+                return self._assign(self.state['items'][target], 'temperature', int(task['value']))
         else:
             check(here, '物品不在任务场景')
 
@@ -327,7 +346,7 @@ class SceneTasks:
         check(task['scene'] in self.state['scenes'] and task['value'].strip(), '定时任务缺少有效场景或结果')
         handler = self.handlers.get(task['kind'])
         check(handler, '未知场景任务')
-        handler(self, task, apply)
+        return handler(self, task, apply)
 
 
 def schedule(state, tasks):
@@ -400,38 +419,98 @@ def finish(previous, state, changes):
     schedule(state, turn['schedule'])
 
 
-def signals(state, here, world, sense):
+def _ambient(state, here, world, sense):
     if here is None:
-        return []
+        return
     projection = 'sound' if sense == 'noise' else 'smell'
     costs = world.distances(projection, 'scene:' + here, 8)
-    result = []
     for cost, key in sorted((cost, ref.removeprefix('scene:')) for ref, cost in costs.items()):
         env = state['scenes'][key].get('environment') or {}
         if key != here and env.get(sense) and cost <= (env.get(sense + '_range') or 0):
-            result.append(env[sense])
-    return result
+            yield key, cost, env[sense + '_range'], env[sense]
 
 
-def _room_view(state, observer, here, world, links):
+def signals(state, here, world, sense):
+    return [text for _, _, _, text in _ambient(state, here, world, sense)]
+
+
+class _RoomWitness:
+    """The authorized room query, independent of its display rows."""
+
+    def __init__(self, state, observer, here, links):
+        self.columns = set()
+        self.bindings = {}
+        self.origins = {}
+        people = observer.people_by_room.get(here, {})
+        items = observer.items_by_room.get(here, {})
+        self.placements = {key: state['items'][key]['location'] for key in items}
+        self.passages = {key: state['passages'][key] for key in links.get(here, {}).values()}
+        refs = {'character:' + key for key in people} | {'item:' + key for key in items}
+        if here is not None:
+            refs.add('scene:' + here)
+            refs.update(f'facility:{here}:{key}' for key in state['scenes'][here]['facilities'] or {})
+            refs.update('scene:' + dest for dest in links[here])
+            refs.update('passage:' + key for key in self.passages)
+        self.generations = {ref: state['generations'][ref] for ref in sorted(refs)}
+
+    def record(self, state, recorder, key, projection):
+        # Unclassified projections (including environmental and sensory evidence)
+        # remain exact. Only producer-declared columns admit additional facts.
+        exact = {k: v for k, v in projection.items() if k not in self.columns}
+        signals = {}
+        graph = state['graph']
+        for signal in projection['signals']:
+            rule = graph['rules'][signal['rule']]
+            signals[signal['rule']] = dict(source=rule['source'], generation=state['generations'][rule['source']],
+                                           projection=rule['projection'], spec=graph['projections'].get(rule['projection']))
+        recorder.record('scene', key, dict(generations=self.generations, placements=self.placements,
+                                           passages=self.passages, locals=sorted(projection['locals'] or {}),
+                                           origins=self.origins, signals=signals, exact=exact))
+
+
+def _room_view(state, observer, here, world, links, witness=None):
+    def attributes(**columns):
+        if witness is not None:
+            witness.columns.update(columns)
+        return columns
+
+    def received(sense):
+        if witness is None:
+            return signals(state, here, world, sense)
+        rows = list(_ambient(state, here, world, sense))
+        witness.origins[sense] = [[key, state['generations']['scene:' + key], cost, reach]
+                                  for key, cost, reach, _ in rows]
+        return [text for _, _, _, text in rows]
+
     room = state['scenes'][here] if here is not None else {}
     occupants = {key: next((value for prop, value in observer.visible('character:' + key) if prop.key == 'pose'), '')
                  for key in observer.people_by_room.get(here, {})}
-    positions = {key: state['characters'][key]['spatial'] for key in occupants}
+    positions = {key: state['characters'][key]['spatial'] for key in observer.people_by_room.get(here, {})}
+    extensions = observer.scene_extensions(here)
+    if witness is not None:
+        for key in extensions:
+            entry = room['extensions'][key]
+            field = extension_field(state['definitions'], entry)
+            witness.bindings['extensions', key] = [entry.get('property'), field['type'], field['audience'],
+                                                   field.get('unit')]
     return {
         'scene': here, 'name': room.get('name'), 'environment': room.get('environment'),
-        'facilities': room.get('facilities'), 'people': occupants, 'items': observer.items_by_room.get(here, {}),
-        'details': room.get('details', {}).copy(),
-        'positions': positions, 'locals': room.get('locals'), 'menu': room.get('menu'),
+        'facilities': room.get('facilities'), **attributes(people=occupants),
+        'items': observer.items_by_room.get(here, {}), **attributes(details=room.get('details', {}).copy()),
+        'positions': positions, **attributes(locals=room.get('locals'), menu=room.get('menu')),
         'exits': {dest: {'passage': key, 'door': state['passages'][key]['door']}
                   for dest, key in links.get(here, {}).items()},
-        'heard': signals(state, here, world, 'noise'), 'smelled': signals(state, here, world, 'smell'),
-        'extensions': observer.scene_extensions(here),
+        'heard': received('noise'), 'smelled': received('smell'),
+        **attributes(extensions=extensions),
     }
 
 
 def view(state, who, world=None):
     """Flat local perception plus one room view per explicitly authorized source ID."""
+    return _project(state, who, world)
+
+
+def _project(state, who, world=None, witnesses=None):
     from domains import evolution_view
     facet = evolution_view.view(state, who)
     if facet and facet['space'] != 'native':
@@ -440,7 +519,14 @@ def view(state, who, world=None):
     observer = ObserverContext(state, who)
     world = world or WorldGraph._from_validated(state)
     links = graph(state)
-    local = _room_view(state, observer, observer.scene, world, links)
+
+    def room(here):
+        witness = None
+        if witnesses is not None:
+            witness = witnesses[here] = _RoomWitness(state, observer, here, links)
+        return _room_view(state, observer, here, world, links, witness)
+
+    local = room(observer.scene)
     local['signals'] = world.perceive(who, observer.scene)
     if facet:
         local['evolution'] = facet
@@ -453,9 +539,79 @@ def view(state, who, world=None):
             feed = local.copy()
             received = local['signals']
         else:
-            feed = _room_view(state, observer, here, world, links)
+            feed = room(here)
             received = world.perceive(who, here)
         # Personal signals belong to the observer, never to a room feed.
         feed['signals'] = [s for s in received if s['target'] == 'scene:' + here]
         feeds[here] = feed
     return {'observer': who, **local, 'sources': {k: feeds[v] for k, v in observer.sources.items()}}
+
+
+_MISSING = object()
+
+
+def _differences(old, new, path=(), bindings=()):
+    """Path and final value; a missing member is not a JSON null or an empty value."""
+    if isinstance(old, dict) and isinstance(new, dict) and path not in bindings:
+        for key in sorted(old.keys() | new.keys()):
+            yield from _differences(old.get(key, _MISSING), new.get(key, _MISSING), (*path, key), bindings)
+    elif (type(old) is not type(new) or
+          json.dumps(old, sort_keys=True, allow_nan=False) != json.dumps(new, sort_keys=True, allow_nan=False)):
+        # A typed property value (including a split resource), a list or a
+        # replacement of a non-map is one fact, not a collection of partial edits.
+        yield path, new
+
+
+def trial_observation(before, after, who, recorder):
+    """Record endpoint evidence privately. Deliver only changes in the authorized scene view."""
+    previous = view(before, who)
+    witnesses = {}
+    current = _project(after, who, witnesses=witnesses)
+    changed, removed = {}, []
+
+    def deliver(path, value):
+        if value is _MISSING:
+            removed.append(list(path))
+            return
+        target = changed
+        for part in path[:-1]:
+            target = target.setdefault(part, {})
+        target[path[-1]] = deepcopy(value)
+
+    def room(old, new, prefix, key):
+        witness = witnesses[new['scene']]
+        witness.record(after, recorder, key, new)
+        if old is None:
+            # First grant: each visible cell is new, not one replacement of a
+            # previous column. Empty columns carry no property commitments.
+            old = {k: {} for k in witness.columns if isinstance(new[k], dict)}
+        for path, value in _differences(old, new, bindings=witness.bindings):
+            deliver(prefix + path, value)
+            if path[0] in witness.columns:
+                result = {'removed': True} if value is _MISSING else {'value': value}
+                if path in witness.bindings:
+                    result['binding'] = witness.bindings[path]
+                recorder.observe(key + path, result)
+
+    if not witnesses:
+        # A non-native facet has no native room or grants. Never fall through to them.
+        recorder.record('scene', (who, 'facet'), current)
+        for path, value in _differences(previous, current):
+            deliver(path, value)
+    else:
+        sources = current.pop('sources')
+        old_sources = previous.pop('sources', {})
+        person = after['characters'][who]
+        generations = after['generations']
+        recorder.record('scene', (who, 'audience'), dict(
+            minute=after['world']['elapsed_minutes'], generation=generations['character:' + who],
+            position=person.get('spatial'), local=current['scene'], sources=observation_sources(after, who),
+            inventory={k: generations['item:' + k] for k in person.get('inventory', ())}))
+        room(previous, current, (), (who, 'local'))
+        for source in sorted(old_sources.keys() - sources.keys()):
+            deliver(('sources', source), _MISSING)
+        for source, feed in sorted(sources.items()):
+            room(old_sources.get(source), feed, ('sources', source), (who, 'source', source))
+    if removed:
+        changed['removed'] = removed
+    return changed

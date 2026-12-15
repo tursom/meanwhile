@@ -241,13 +241,18 @@ def _count(previous, state, rule, raw):
     return 1
 
 
-def _matches(state, condition):
+def _matches(state, condition, recorder=None, key=None):
     import authoring
 
     if isinstance(condition, _Presence):
-        return authoring.exists(state, 'status:' + condition.id) == (condition.op == 'has_status')
-    actual = authoring.get_value(state, condition.target, condition.field)
-    return type(actual) is type(condition.value) and _COMPARE[condition.op](actual, condition.value)
+        actual = authoring.exists(state, 'status:' + condition.id)
+        matched = actual == (condition.op == 'has_status')
+    else:
+        actual = authoring.get_value(state, condition.target, condition.field)
+        matched = type(actual) is type(condition.value) and _COMPARE[condition.op](actual, condition.value)
+    if recorder is not None:
+        recorder.record('status.guard', key, matched, dependencies=[condition.model_dump(mode='json'), actual])
+    return matched
 
 
 def _write(previous, state, effect, count):
@@ -280,7 +285,7 @@ def _write(previous, state, effect, count):
     return slot
 
 
-def settle(previous, state):
+def settle(previous, state, *, recorder=None):
     """One endpoint pass, then floors. Return successful scalar writes for lifecycle tracking."""
     records = state.get('author', {}).get('rules', {})
     writes = set()
@@ -295,6 +300,8 @@ def settle(previous, state):
             continue
         raw = records[key]
         count = _count(previous, state, rule, raw)
+        if recorder is not None:
+            recorder.record('status.trigger', key, [count, raw.get('remainder')], dependencies=rule.bindings)
         if not count:
             continue
         raw.pop('fault', None)
@@ -305,14 +312,20 @@ def settle(previous, state):
             if not all(authoring.exists(state, ref) for ref in rule.bindings):
                 raw['fault'] = 'unavailable'
                 continue
-            if not all(_matches(state, condition) for condition in rule.conditions):
+            if not all(_matches(state, condition, recorder, (key, str(i)))
+                       for i, condition in enumerate(rule.conditions)):
                 continue
         except (KeyError, ValueError):
             raw['fault'] = 'unavailable'
             continue
         try:
-            if slot := _write(previous, state, rule.effect, count):
+            effect = rule.effect
+            if recorder is not None and isinstance(effect, _Slot):
+                before = authoring.get_value(state, effect.target, effect.field)
+            if slot := _write(previous, state, effect, count):
                 writes.add(slot)
+                if recorder is not None:
+                    recorder.record('status.write', key, [slot, before, authoring.get_value(state, *slot)])
         except (KeyError, ValueError):
             # authoring checks permissions and bounds before each individual write.
             raw['fault'] = 'rejected'

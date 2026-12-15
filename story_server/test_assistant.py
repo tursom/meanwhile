@@ -181,6 +181,25 @@ class AssistantTests(unittest.TestCase):
         self.post(502, draft=supplied)
         self.assertEqual(before, story.slot('shop').read_bytes())
 
+    def test_trial_adds_unrelated_custom_attribute_but_preserves_existing_edits(self):
+        actions = self.shop()
+        existing = {'memory': {'next': '等客人确认'}}
+        draft = dict(TURN, actions=actions, changes=existing)
+        note = dict(type='core.Text', label='标记', audience='observable', value='已包装')
+        edits = dict(existing, scenes={'porch': {'extensions': {'label': note}}})
+        reply = dict(narration='纸包上多了一个标记。', changes=edits)
+        self.response.read.return_value = self.answer(reply)
+        self.assertEqual(self.post(draft=draft)['draft'], {**draft, **reply})
+        data = self.payload()[1]
+        self.assertEqual(data['editable'], ['changes', 'narration'])
+        self.assertEqual(set(data['trial']), {'status', 'fixed', 'facts', 'draft_questions'})
+        for invalid in (dict(reply, changes={}), dict(reply, changes={'memory': {'next': '离开'}}),
+                        dict(reply, schedule=[])):
+            self.response.read.return_value = self.answer(invalid)
+            self.post(502, draft=draft)
+        self.assertEqual(self.http.request.call_count, 4)
+        self.assertEqual(self.context()['version'], self.version)
+
     def test_trial_private_evidence_association_and_no_retry(self):
         actions = self.shop()
         draft = dict(TURN, actions=actions)

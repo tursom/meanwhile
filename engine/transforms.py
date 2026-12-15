@@ -13,7 +13,7 @@ from transform_math import Calculation, Formula, Guard, Program
 from transform_units import Unit, from_ticks, number, to_ticks
 from type_system.graph import EDGE_SIGNATURES, edge_types, node_types
 from type_system.registry import Alias, Qualified, Scalar
-from type_system.values import adjust_value, capabilities, resolve_value, validate_value
+from type_system.values import adjust_value, capabilities, reference_target, resolve_value, validate_value
 from worldgraph import WorldGraph, check
 
 __all__ = ['validate', 'execute', 'protected', 'transfer_balance', 'to_ticks', 'from_ticks']
@@ -270,34 +270,68 @@ def validate(state):
         _link(state, books, raw)
 
 
-def _match(state, plan, roles, params):
+def _reference(trace, state, target, value):
+    if target:
+        ref = target.removesuffix('s') + ':' + value
+        trace.result.setdefault('references', {})[ref] = state['generations'][ref]
+
+
+def _match(state, plan, roles, params, *, trace=None):
     graph = state['graph']
     bindings = {}
     native = None
     for item in plan.require:
         edge = item.edge
         a, b = roles[edge.source], roles[edge.target]
+        ref = None
+        expected = None
         if edge.type == 'core.Carries':
             hits = state['characters'][a.removeprefix('character:')].get('inventory', []).count(b.removeprefix('item:'))
         elif edge.type in EDGE_SIGNATURES and edge.type != HAS_PART:
             if native is None:
                 native = WorldGraph._from_validated(state)._index
-            hits = sum(e['type'] == edge.type for e in native.get_edge_data(a, b, default={}).values())
+            found = [e for e in native.get_edge_data(a, b, default={}).values() if e['type'] == edge.type]
+            hits = len(found)
+            if trace is not None and hits == 1 and 'id' in found[0]:
+                prefix = {'core.Passage': 'passage:', 'core.Feelings': 'relationship:'}[edge.type]
+                ref = prefix + found[0]['id']
         else:
             expected = {key: _eval(value, params) for key, value in edge.properties.items()}
             matched = [key for key, obj in graph['edges'].items()
                        if obj['type'] == edge.type and obj['source'] == a and obj['target'] == b
                        and obj.get('enabled', True) and expected.items() <= obj['properties'].items()]
             hits = len(matched)
-            if hits == 1 and edge.bind:
-                bindings[edge.bind] = 'edge:' + matched[0]
+            if hits == 1:
+                ref = 'edge:' + matched[0]
+                if edge.bind:
+                    bindings[edge.bind] = ref
         check(hits == 1, f'前置关系必须唯一匹配：{edge.type}')
+        if trace is not None:
+            # A projection without a backing record is identified by its typed
+            # directed endpoints (including their role generations in Outcome).
+            scope = {'type': edge.type, 'source': a, 'target': b}
+            match = dict(scope, count=hits, bind=edge.bind)
+            if ref is not None:
+                match.update(ref=ref, generation=state['generations'][ref])
+            trace.result.setdefault('matches', []).append(match)
+            predicate = dict(scope, exactly=1)
+            if expected is not None:
+                predicate.update(enabled=True, properties=expected)
+                for field, value in expected.items():
+                    kind = _fields(graph, edge.type)[field]['type']
+                    _reference(trace, state, reference_target(state['definitions'], kind), value)
+            trace.dependencies.setdefault('predicates', []).append(predicate)
     captured = {}
     for path in plan.record.capture:
         key, field = path.split('.')
-        props = graph['edges'][bindings[key][5:]]['properties']
+        obj = graph['edges'][bindings[key][5:]]
+        props = obj['properties']
         check(field in props, f'缺少捕获属性：{path}')
         captured[path] = props[field]
+        if trace is not None:
+            kind = _fields(graph, obj['type'])[field]['type']
+            _reference(trace, state, reference_target(state['definitions'], kind), props[field])
+            trace.dependencies.setdefault('captures', {})[path] = (bindings[key], field)
     return bindings, captured
 
 
@@ -323,7 +357,7 @@ def _write(state, edit, spec, refs, params, pending, program):
     return {'owner': owner, 'field': field, 'op': edit.op, 'before': deepcopy(before), 'after': deepcopy(value)}
 
 
-def _transfer(books, move, name, roles, params, pending, claimed):
+def _transfer(books, move, name, roles, params, pending, claimed, *, trace=None):
     asset = roles[move.asset]
     source = name, roles[move.source], asset
     dest = name, roles[move.to], asset
@@ -335,6 +369,18 @@ def _transfer(books, move, name, roles, params, pending, claimed):
     else:
         requested = books.units[quantity].to_ticks(_eval(move.amount, params), _eval(move.unit, params))
     partial = move.policy == 'up_to'
+    if trace is not None:
+        # Keep absent cells distinct from existing edges, even on a
+        # zero-fill. Other holdings affect capacity but are not the result.
+        for cell in (source, dest):
+            key = books.cells.get(cell)
+            row = {'ledger': name, 'owner': cell[1], 'asset': asset, 'count': int(key is not None)}
+            if key is not None:
+                row.update(ref='edge:' + key, generation=books.state['generations']['edge:' + key])
+            trace.result.setdefault('cells', []).append(row)
+            trace.dependencies.setdefault('accounts', []).append({
+                'cell': cell, 'capacity': books.ledgers[name].accounts[cell[1]].capacity,
+                'holdings': books.holdings.get(cell[:2], 0), 'requested': requested, 'policy': move.policy})
     before, after = books.reserve(source, dest, requested, partial=partial)
     actual = before[0] - after[0]
     check(actual or move.on_zero == 'record', '无法转移正数存量')
@@ -351,7 +397,7 @@ def _transfer(books, move, name, roles, params, pending, claimed):
     return result
 
 
-def execute(state, action):
+def execute(state, action, *, trace=None):
     """Execute one authorized request, reading one pre-state and publishing only after all checks."""
     request = Action.model_validate(action)
     library = state.get('rewrites', {})
@@ -365,9 +411,13 @@ def execute(state, action):
         check(kind_of(state, ref) == plan.roles[key], f'角色实例不存在或类型不符：{key}')
     for key, spec in specs.items():
         validate_value(spec, params[key], state=state)
-    bindings, captured = _match(state, plan, roles, params)
+        if trace is not None and spec['type'] == 'Reference':
+            _reference(trace, state, spec['target'], params[key])
+    bindings, captured = _match(state, plan, roles, params, trace=trace)
     if program is not None:
         program.run(params, captured)
+        if trace is not None:
+            trace.dependencies['compute'] = [step.model_dump() for step in plan.compute]
     refs = roles | bindings
     effects = [None] * len(plan.effects)
     writes, balances, claimed = {}, {}, set()
@@ -380,11 +430,14 @@ def execute(state, action):
         if isinstance(effect, Move):
             move = effect.transfer
             name = _ledger(books, plan.roles, move)
-            effects[index] = _transfer(books, move, name, roles, params, balances, claimed)
+            effects[index] = _transfer(books, move, name, roles, params, balances, claimed, trace=trace)
         else:
             edit = effect.write
             spec = _write_spec(state, books, plan, owners, edit)
             effects[index] = _write(state, edit, spec, refs, params, writes, program)
+            if trace is not None and spec['type'] == 'Reference':
+                for side in ('before', 'after'):
+                    _reference(trace, state, spec['target'], effects[index][side])
     if balances:
         books.settle(balances)
     for (_, _, field), (props, value) in writes.items():

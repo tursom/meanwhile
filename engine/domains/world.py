@@ -25,6 +25,7 @@ class Turn:
     interrupted_draft: bool
     computed: set = field(default_factory=set)
     effects: list = field(default_factory=list)
+    recorder: object | None = None
     actions: rewriting.Plan = field(init=False)
     identities: dict = field(init=False)
 
@@ -79,7 +80,8 @@ def elapsed(turn):
     world = state['world']
     deadline = lifecycle.Clock(state['tracking']['turn'], world['elapsed_minutes'] + request.minutes)
     property_lifecycle.expire(state, deadline)
-    turn.effects = story_rules.settle(state, request.minutes, request.changes.get('characters', {}))
+    turn.effects = story_rules.settle(state, request.minutes, request.changes.get('characters', {}),
+                                      recorder=turn.recorder)
     turn.computed.update(worldgraph.settle(turn.graph, state, request.minutes))
     for effect in turn.effects:
         owner, name = effect['actor'], effect['field']
@@ -106,7 +108,8 @@ def resources(turn):
 def statuses(turn):
     if 'author' in turn.state:
         import authoring
-        turn.computed.update(authoring.settle(turn.previous, turn.state, turn.request.status_values))
+        turn.computed.update(authoring.settle(turn.previous, turn.state, turn.request.status_values,
+                                              recorder=turn.recorder))
     else:
         require(not turn.request.status_values, '本线没有可编辑的创世状态')
     turn.actions.guard()

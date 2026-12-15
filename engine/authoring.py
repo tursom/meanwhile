@@ -198,7 +198,7 @@ def pinned(state):
     return refs
 
 
-def settle(previous, state, edits):
+def settle(previous, state, edits, *, recorder=None):
     import author_actors
     import author_rules
     author_actors.detach_missing(previous, state)
@@ -212,7 +212,7 @@ def settle(previous, state, edits):
             remove_status(state, key, source='narrator')
         else:
             set_value(state, 'status:' + key, 'value', value, source='narrator')
-    return author_rules.settle(previous, state)
+    return author_rules.settle(previous, state, recorder=recorder)
 
 
 def _operation(state, op):

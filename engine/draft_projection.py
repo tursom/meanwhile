@@ -1,25 +1,15 @@
 """Internal, non-executable views for ordinary draft editing. No model or store access."""
 
 from dataclasses import dataclass, field
-import hashlib
-import json
 
 from action_contract import Action
 import scenes
+from trial_receipts import InconsistentTrial, TrialReceipt, digest
 from type_system.values import resolve_value
 
 
 class DedicatedProtocol(ValueError):
     pass
-
-
-class InconsistentTrial(ValueError):
-    pass
-
-
-def _digest(value):
-    # Python equality would also accept e.g. True in place of 1.
-    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).digest()
 
 
 @dataclass(frozen=True)
@@ -108,10 +98,8 @@ class TrialView:
     draft_questions: list
     interruption: str | None
     # Never serialize this object. Only project() is a model-facing representation.
-    boundary: bytes = field(repr=False)
-    evidence: bytes | None = field(default=None, repr=False)
+    receipt: TrialReceipt = field(repr=False)
     applied: int = 0
-    poses: frozenset[tuple[str, bytes]] = field(default_factory=frozenset, repr=False)
 
     def project(self):
         result = dict(status=self.status, fixed=self.fixed, facts=self.facts, draft_questions=self.draft_questions)
@@ -120,12 +108,12 @@ class TrialView:
         return result
 
     def verify(self, final):
-        if (final.status != 'ready' or self.boundary != final.boundary or not self.poses <= final.poses or
-                self.evidence is not None and self.evidence != final.evidence):
+        if self.status == 'invalid' or final.status != 'ready':
             raise InconsistentTrial
+        self.receipt.verify(final.receipt)
 
 
-def _trial(draft, report, facts, *, evidence=None, applied=0, poses=frozenset()):
+def _trial(draft, report, facts, recorder, *, clock_only=False, applied=0):
     director = report.get('director', {})
     questions = director.get('requests', [])
     status = 'incomplete' if questions else 'ready'
@@ -133,16 +121,12 @@ def _trial(draft, report, facts, *, evidence=None, applied=0, poses=frozenset())
         status = 'invalid'
     fixed = {k: draft[k] for k in ('minutes', 'advance') if k in draft}
     reason = report.get('reason') if report.get('status') == 'interrupted' else None
-    # The time probe uses simulation; a native clock without a director reports via evolution.
-    settlement = report.get('status')
-    boundary = _digest([fixed, 'dry_run_ok' if settlement == 'settled' else settlement,
-                        report.get('target_time', report.get('requested_until')),
-                        report.get('actual_end_time', report.get('actual_until')), report.get('executed', []), reason])
-    return TrialView(status, fixed, facts if status == 'ready' else [], questions, reason, boundary, evidence, applied, poses)
+    receipt = recorder.finish(draft, report, clock_only=clock_only)
+    return TrialView(status, fixed, facts if status == 'ready' else [], questions, reason, receipt, applied)
 
 
-def clock_trial(draft, report):
-    return _trial(draft, report, [])
+def clock_trial(draft, report, recorder):
+    return _trial(draft, report, [], recorder, clock_only=True)
 
 
 def _action_facts(state, actions, outcomes):
@@ -156,7 +140,7 @@ def _action_facts(state, actions, outcomes):
         spec = state['rewrites']['transforms'].get(name)
         receipt = spec['record']['type'] if spec else {'economy.Pay': 'economy.Paid'}.get(name, name)
         if (row['type'] != receipt or row['id'] != action['id'] or row['roles'] != action['roles'] or
-                _digest(row['params']) != _digest(action['params'])):
+                digest(row['params']) != digest(action['params'])):
             raise InconsistentTrial
         # Named compute scalars depend only on the submitted parameters. Graph captures,
         # generation numbers and write effects have no such disclosure contract.
@@ -169,25 +153,7 @@ def _action_facts(state, actions, outcomes):
     return facts
 
 
-def _scene_evidence(before, now, edits):
-    # Room views combine presence and pose text. Only explicit pose edits may be
-    # added after a probe; keep membership, automatic changes and all other fields.
-    if 'people' not in now or not edits:
-        return now
-
-    def room(old, new):
-        people = dict(new['people'])
-        for key, pose in people.items():
-            if key in old.get('people', {}) and edits.get(key, {}).get('pose') == pose:
-                people[key] = old['people'][key]
-        return {**new, 'people': people}
-
-    local = room(before, now)
-    local['sources'] = {key: room(before['sources'].get(key, {}), feed) for key, feed in now['sources'].items()}
-    return local
-
-
-def turn_trial(state, draft, after, report):
+def turn_trial(state, draft, after, report, recorder):
     if not report.get('valid') or 'building' in report:
         raise InconsistentTrial
     turn = after['turn']
@@ -200,25 +166,25 @@ def turn_trial(state, draft, after, report):
     expected = attempted
     if interrupted:
         expected = attempted[:len(applied)] if scoped else []
-    if _digest(expected) != _digest(applied):
+    if digest(expected) != digest(applied):
         raise InconsistentTrial
     facts = []
     if not scoped:
         facts = _action_facts(state, applied, report['outcomes'])
     who = state['controlled_id']
-    observation = None
-    poses = frozenset()
     if scoped:
         facts.append({'observer': who, 'observable': {'switch': True} if evolution.get('switch') else report['evolution']})
-        observation = facts
+        recorder.record('pulse', 'projection', facts)
     elif applied:
-        before, now = scenes.view(state, who), scenes.view(after, who)
-        edits = draft.get('changes', {}).get('characters', {})
-        poses = frozenset((key, _digest(fields['pose'])) for key, fields in edits.items() if 'pose' in fields)
-        observation = _scene_evidence(before, now, edits)
-        changed = {k: v for k, v in now.items() if before.get(k) != v}
+        changed = scenes.trial_observation(state, after, who, recorder)
         if changed:
             facts.append({'observer': who, 'observable': changed})
-    evidence = _digest([applied, report['outcomes'], observation, report.get('evolution_report'),
-                        report.get('rule_effects'), report.get('resource_events'), simulation.get('director')])
-    return _trial(draft, simulation, facts, evidence=evidence, applied=len(applied), poses=poses)
+    recorder.record('turn', 'actions', applied)
+    recorder.record('turn', 'outcome_order', [row['id'] for row in report['outcomes']])
+    for row in report['outcomes']:
+        recorder.record('outcome', row['id'], row)
+    # Uninstrumented producers retain their complete deterministic result.
+    for key in ('evolution_report', 'rule_effects', 'resource_events', 'effects'):
+        recorder.record('report', key, report.get(key))
+    recorder.record('report', 'director', simulation.get('director'))
+    return _trial(draft, simulation, facts, recorder, applied=len(applied))

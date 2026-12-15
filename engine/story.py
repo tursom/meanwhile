@@ -457,7 +457,7 @@ def facet_result(state):
     return result
 
 
-def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False):
+def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False, recorder=None):
     """Settle a complete turn without publishing the simulation overlay or graph."""
     view = tree.reader(db, node)
     review = None if gc else building.Review.prepare(state, draft, agent_version)
@@ -468,7 +468,7 @@ def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False
         from simulation import SimulationPipeline
         next_id = db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0]
         store, draft, report = SimulationPipeline().plan(view, draft, next_id, agent_version=agent_version)
-    graph = WorldGraph._from_validated(state).commit(draft)
+    graph = WorldGraph._from_validated(state).commit(draft, recorder=recorder)
     after = graph._facts
     from runtime.game import rehearsal
     rehearsal(view, after)
@@ -763,6 +763,11 @@ def _assistant_read(db, path, args, branch, node, original_input):
         raise projection.DedicatedProtocol
     if args.phase == 'guard':
         return {'version': token}
+    if args.phase in ('clock', 'trial'):
+        from trial_receipts import Recorder
+        recorder = Recorder((token, tree.position(db, branch), node, reader.root, reader.hot['controlled_id'],
+                             args.regenerate, args.mode, args.field),
+                            replace_field=args.field if args.mode == 'partial' else None)
     if args.phase == 'draft':
         state = reader.window(context=True)
         facet = evolution_view.view(state, state['controlled_id'])
@@ -781,12 +786,13 @@ def _assistant_read(db, path, args, branch, node, original_input):
         from simulation import SimulationPipeline
         _, _, report = SimulationPipeline().plan(
             reader, args.draft, db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0], agent_version=token)
-        result = projection.clock_trial(args.draft, report)
+        result = projection.clock_trial(args.draft, report, recorder)
     else:
         require(args.phase == 'trial', '未知草稿查询')
         state = reader.full()
-        after, report = preview_turn(state, args.draft, db=db, node=node, agent_version=token, brief=True)
-        result = projection.turn_trial(state, args.draft, after, report)
+        after, report = preview_turn(state, args.draft, db=db, node=node, agent_version=token, brief=True,
+                                     recorder=recorder)
+        result = projection.turn_trial(state, args.draft, after, report, recorder)
     return {'version': token, 'view': result}
 
 

@@ -29,7 +29,7 @@ _NATIVE = (
 )
 
 
-def execute(graph, mutation, *, local=False, count_turn=True):
+def execute(graph, mutation, *, local=False, count_turn=True, recorder=None):
     """Return a new validated graph. Never publish or retry a partial plan."""
     previous = graph._facts
     request = for_registry(previous['definitions']).turn.model_validate(mutation)
@@ -40,9 +40,11 @@ def execute(graph, mutation, *, local=False, count_turn=True):
     # One private workspace. The previous receipt is replaced, not replayed.
     state = deepcopy({**previous, 'turn': {}})
     state['step'] += 1
-    turn = world.Turn(graph, state, request, count_turn, isinstance(mutation, InterruptedDraft))
+    turn = world.Turn(graph, state, request, count_turn, isinstance(mutation, InterruptedDraft), recorder=recorder)
     for operator in plan:
         operator(turn)
+        if recorder is not None:
+            recorder.settled(operator.__name__, turn)
 
     # Validation and collection are barriers, never a second execution.
     if pulse:

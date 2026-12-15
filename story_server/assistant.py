@@ -181,6 +181,9 @@ def _merge(draft, result, editable, questions, body):
         if result.keys() - editable - locked.keys() or 'narration' not in result:
             raise HTTPException(502, BAD_OUTPUT)
         candidate = {**result, **locked}
+        # A planned operation outside the current generation contract belongs
+        # to the host. Do not require the model to copy it back into the draft.
+        candidate.update({k: v for k, v in draft.items() if k not in editable and k != 'narration'})
     replies = _replies(result, questions, only=partial)
     previous = draft.get('simulation') or {}
     if 'simulation' in draft or replies:
@@ -317,12 +320,16 @@ def _generate(body, view, read, ask):
             candidate['simulation'] = {'director_replies': replies}
     else:
         editable = view.editable - view.plan_fields
+        if full and trial and trial.applied:
+            editable &= {'narration', 'changes'}
         if view.scoped or questions:
             # An action depending on a reply must have gone through the separate answer and trial above.
             editable -= {'actions'}
         task = FACET if view.scoped else NATIVE
         if full:
             task += '\n返回 editable 中必要的回合字段，必填 narration 中文正文。'
+            if trial and trial.applied and not view.scoped:
+                task += '保留 changes 中已有的编辑，可补充不改变试算事实的描述。其他已计划操作由宿主保留。'
             if 'minutes' in editable:
                 task += '同时填写 minutes 非负整数。'
         else:

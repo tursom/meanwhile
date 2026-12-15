@@ -341,9 +341,9 @@ class WorldGraph:
     def snapshot(self):
         return deepcopy(self._facts)
 
-    def commit(self, mutation, *, local=False, count_turn=True):
+    def commit(self, mutation, *, local=False, count_turn=True, recorder=None):
         from runtime.turn import execute
-        return execute(self, mutation, local=local, count_turn=count_turn)
+        return execute(self, mutation, local=local, count_turn=count_turn, recorder=recorder)
 
     @cached_property
     def _index(self):

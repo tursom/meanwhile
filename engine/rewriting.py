@@ -42,7 +42,7 @@ def _payment(state, action):
     return {'type': 'economy.Paid', 'effects': effects}
 
 
-def _dispatch(state, action):
+def _dispatch(state, action, *, trace=None):
     name = action['type']
     if name in building_actions.actions:
         return building_actions.execute(state, action)
@@ -50,7 +50,7 @@ def _dispatch(state, action):
         return _payment(state, action)
     if name in state['rewrites']['transforms']:
         import transforms
-        return transforms.execute(state, action)
+        return transforms.execute(state, action, trace=trace)
     import composition
     import spatial_actions
     import domain_actions
@@ -58,9 +58,10 @@ def _dispatch(state, action):
     import type_modules
     if name in composition.actions:
         return {'effects': composition.action(state, action)}
-    for module in (spatial_actions, domain_actions):
-        if name in module.actions:
-            return {'effects': module.execute(state, action)}
+    if name in spatial_actions.actions:
+        return {'effects': spatial_actions.execute(state, action, trace=trace)}
+    if name in domain_actions.actions:
+        return {'effects': domain_actions.execute(state, action)}
     handlers = stdlib.actions(stdlib.pinned(state['definitions']))
     if name in handlers:
         request = Action.model_validate(action)
@@ -173,9 +174,34 @@ def _dependencies(state, action):
                     yield 'edge:' + key, '*'
 
 
+class _ActionTrace:
+    """Private sidecar for one invocation. Never add witnesses to Outcome or the working state."""
+
+    def __init__(self):
+        self.result = {}
+        self.dependencies = {}
+        self.claims = set()
+
+    def structure(self, before, graph, old_generations, generations, changed):
+        rows = []
+        for owner, _ in sorted(changed):
+            kind, key = owner.split(':', 1)
+            group = kind + 's'
+            row = {'owner': owner}
+            if key in before[group]:
+                row.update(before=before[group][key], before_generation=old_generations[owner])
+            if key in graph[group]:
+                row.update(after=graph[group][key], after_generation=generations[owner])
+            rows.append(row)
+        self.result['structure'] = rows
+
+
 class Plan:
-    def __init__(self, state, request, computed, effects):
+    def __init__(self, state, request, computed, effects, recorder=None):
         self.state, self.request = state, request
+        self.recorder = recorder
+        if recorder is not None:
+            self._claims = set()
         self.outcomes = state['turn']['outcomes'] = []
         self.ids = set()
         self.writes = set()
@@ -194,7 +220,8 @@ class Plan:
         key = key or action['id']
         check(key not in self.ids, f'本轮动作 ID 重复：{key}')
         self.ids.add(key)
-        self.reads.update(_dependencies(self.state, action))
+        reads = set(_dependencies(self.state, action))
+        self.reads.update(reads)
         spec = self.state['rewrites']['transforms'].get(action['type'])
         building = action['type'] in building_actions.actions
         structural = action['type'].startswith('composition.') or (
@@ -204,7 +231,10 @@ class Plan:
         creates = action['type'] in (building_actions.MATERIALIZE, building_actions.PROCESS)
         identities = dict(generations.identities(self.state)) if structural or creates else None
         before = {k: graph[k].copy() for k in ('nodes', 'edges')} if structural else {}
-        result = _dispatch(self.state, action)
+        trace = _ActionTrace() if self.recorder is not None else None
+        if trace is not None and structural:
+            old_generations = self.state['generations'].copy()
+        result = _dispatch(self.state, action, trace=trace)
         roles = action['roles']
         if identities is not None:
             generations.advance(self.state, identities)
@@ -212,16 +242,19 @@ class Plan:
                 bound['part'] = self.state['generations'][action['roles']['part']]
         if building:
             self.reads.update(result['reads'])
+            reads.update(result['reads'])
             if created := result.get('created'):
                 role, ref = created
                 roles = {**roles, role: ref}
                 bound[role] = self.state['generations'][ref]
                 result['captured'].update({role: ref, 'generation': bound[role]})
-        writes = self.scheduled if key.startswith('@timer/') else self.writes
-        writes.update(_structural_changes(before, graph))
+        writes = set(_structural_changes(before, graph))
+        if trace is not None and structural:
+            trace.structure(before, graph, old_generations, self.state['generations'], writes)
         for effect in result['effects']:
             if 'owner' in effect and 'field' in effect:
                 writes.add((effect['owner'], effect['field']))
+        (self.scheduled if key.startswith('@timer/') else self.writes).update(writes)
         # A ledger transfer never authorizes a building edit, or vice versa.
         ledger, stock = protected(self.state)
         check(spec or ledger == self.balance[0], '受管存量只能通过守恒转移变更')
@@ -231,6 +264,18 @@ class Plan:
                                      roles=roles, generations=bound, params=action['params'],
                                      effects=deepcopy(result['effects']), captured=deepcopy(result.get('captured', {})))
                              .model_dump(mode='json'))
+        if trace is not None:
+            # An event type need not identify the transform, and a timer substitutes
+            # its own ID for the original action ID. Preserve both identities.
+            self._claims.update(trace.claims)
+            writes.update(trace.claims)
+            trace.result.update(ordinal=len(self.outcomes) - 1, action=action, outcome=self.outcomes[-1],
+                                targets={ref: self.state['generations'][ref] for ref, _ in sorted(writes)})
+            if trace.claims:
+                trace.result['assignments'] = sorted(trace.claims)
+            trace.dependencies.update(reads=sorted(reads), writes=sorted(writes))
+            self.recorder.record('dispatch', ('action', key), deepcopy(trace.result),
+                                 dependencies=deepcopy(trace.dependencies))
 
     def run_action(self, action, due, task_id):
         action = Action.model_validate(action).model_dump()
@@ -269,4 +314,14 @@ class Plan:
                                                          'recipient': ref(payment['to'])},
                          'params': {'amount': payment['amount'], 'reason': payment['reason']}},
                         key=f'@payment/{n}', at=now)
+        if self.recorder is not None:
+            # Commit even the empty prefix: an extra invocation must be observable.
+            self.recorder.record('dispatch', 'order', [(row['id'], row['at']) for row in self.outcomes])
+            # Do not change ordinary conflict handling. Include semantic overlaps
+            # even when spatial settlement reported no diff or payment ran last.
+            if self._claims or state['turn']['payments']:
+                targets = self._claims | self.writes
+                overlaps = {(o, f) for o, f in _manual(request)
+                            if any(o == owner and _overlaps(f, field) for owner, field in targets)}
+                self.recorder.record('dispatch', 'overrides', sorted(overlaps))
         return self.writes | self.scheduled

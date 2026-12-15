@@ -123,7 +123,7 @@ def _plan(state, request):
     return {}, changes
 
 
-def execute(state: dict, action: dict) -> list[dict]:
+def execute(state: dict, action: dict, *, trace=None) -> list[dict]:
     """Apply one action atomically. The caller owns authorization and queue rollback."""
     request = Action.model_validate(action)
     routes, changes = _plan(state, request)
@@ -134,7 +134,13 @@ def execute(state: dict, action: dict) -> list[dict]:
     for group in groups:
         edits = changes.get(group, {})
         staged[group] = {key: {**record, **edits.get(key, {})} for key, record in state[group].items()}
-    touched = scenes.apply_native(state, staged, routes, changes)
+    touched = scenes.apply_native(state, staged, routes, changes, trace=trace)
+    if trace is not None:
+        # Assignments that leave the old value unchanged have no public effect row.
+        for group, edits in changes.items():
+            for key, patch in edits.items():
+                trace.claims.update((f'{group[:-1]}:{key}', field) for field in patch)
+        trace.claims.update(('scene:' + room, 'last_updated') for room in touched)
     writes = []
     for group in groups:
         for key, record in staged[group].items():

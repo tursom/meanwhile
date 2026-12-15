@@ -160,7 +160,7 @@ def _inputs(selection, state, props, minutes):
     return frame
 
 
-def _property_changes(state, plans, minutes, edits):
+def _property_changes(state, plans, minutes, edits, recorder):
     budget, remaining = MAX_GRAPH_WORK, MAX_GRAPH_CHANGES
     for kind, by_type in plans.items():
         if not by_type:
@@ -181,6 +181,12 @@ def _property_changes(state, plans, minutes, edits):
                 frame[selection.properties[field]] = checked(old)
                 slots[field] = target, key
             deltas = adjustments.contributions(plan.program, frame, check=checked)
+            if recorder is not None:
+                recorder.record('rules', (kind, actor, prefix), sorted(deltas.items()), dependencies={
+                    'properties': [(name, frame[slot]) for name, slot in selection.properties.items() if slot in frame],
+                    'inputs': [(name, frame[slot]) for name, slot in selection.inputs.items()],
+                    'writes': sorted(selection.writes),
+                })
             for field in sorted(selection.writes):
                 delta = deltas.get(selection.properties[field])
                 if delta is None:
@@ -200,12 +206,12 @@ def _property_changes(state, plans, minutes, edits):
                 yield actor, prefix + field, target, key, checked(value)
 
 
-def settle(state, minutes, edits):
+def settle(state, minutes, edits, *, recorder=None):
     """Stage all changes against pre-turn facts before writing to the working copy."""
     if not state['rulesets'] or not minutes:
         return []
     plans = _bind(state, compile_bundle(state['rulesets']))
-    changes = list(_property_changes(state, plans, minutes, edits))
+    changes = list(_property_changes(state, plans, minutes, edits, recorder))
     effects = []
     for actor, field, target, key, value in changes:
         effects.append({'actor': actor, 'field': field, 'before': target[key], 'after': value})

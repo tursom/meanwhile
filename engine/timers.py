@@ -191,7 +191,7 @@ def prune(state, previous=None):
             del state['timers'][key]
 
 
-def _edit(state, task, *, apply):
+def _edit(state, task, *, apply, tracing=False):
     from type_modules import edit_property
     binding = _binding(state, task)
     if not binding:
@@ -201,7 +201,10 @@ def _edit(state, task, *, apply):
     edit = value if task['op'] == 'set' else {task['op']: value}
     result = edit_property(state['definitions'], meta, props[field], edit)
     if apply:
+        before = props[field]
         props[field] = result
+        if tracing:
+            return {'before': before, 'after': result}
 
 
 def _manual_write(request, task):
@@ -218,7 +221,7 @@ def _manual_write(request, task):
     return field in request.graph.property_edits.get(owner, {})
 
 
-def settle(state, request, computed, effects, *, run_action):
+def settle(state, request, computed, effects, *, run_action, recorder=None):
     """Work only on the turn copy, after tick() has advanced to the actual endpoint."""
     from scenes import SceneTasks
 
@@ -234,9 +237,14 @@ def settle(state, request, computed, effects, *, run_action):
     due = [(event['due'], 0, index, event['task']) for index, event in enumerate(state['pending'])
            if event['due'] <= now]
     due.extend((task['due'], 1, key, task) for key, task in pending.items() if task['due'] <= now)
+    if recorder is not None:
+        recorder.record('dispatch', 'timers', {
+            'cancelled': sorted(k for k, v in request.timers.items() if v is None),
+            'order': [(at, named, key) for at, named, key, _ in sorted(due)],
+        }, dependencies={'due_through': now})
     if not due:
         return set()
-    handlers = SceneTasks(state)
+    handlers = SceneTasks(state, tracing=recorder is not None)
     rules = computed.copy()
     for effect in effects:
         owner = effect['actor']
@@ -259,11 +267,15 @@ def settle(state, request, computed, effects, *, run_action):
         if slot in rules or manual or (minute, slot) in seen:
             raise ValueError(f'定时任务与本轮写入冲突：{key} {slot}')
         if named:
-            _edit(state, task, apply=True)
+            change = _edit(state, task, apply=True, tracing=recorder is not None)
             del pending[key]
         else:
-            handlers.run(task, apply=True)
+            change = handlers.run(task, apply=True)
             state['scenes'][task['scene']]['last_updated'] = minute
+        if recorder is not None:
+            recorder.record('timer' if named else 'scene_task', str(key), {
+                'at': minute, 'slot': slot, 'generation': state['generations'].get(slot[0]),
+                'task': task, 'write': change})
         seen.add((minute, slot))
         writes.add(slot)
     state['pending'] = [event for event in state['pending'] if event['due'] > now]
