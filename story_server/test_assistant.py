@@ -351,6 +351,37 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(assistant.game.context('rain', 'main', '', False)['version'], ctx['version'])
         self.assertIsNone(story.active_name())
 
+    def test_double_flash_allows_late_pose_but_not_changed_observation(self):
+        self.save = 'rain'
+        bridge.create_new_save(self.save, 'automatic-door', switch_to=False)
+        route = ['hall', 'nursery', 'skylight']
+        walk = dict(TURN, routes={'passenger': route, 'attendant': route},
+                    changes={'passages': {'sliding': {'door': 'open'}}})
+        base, _ = assistant.game.commit(self.save, 'main', self.context()['version'], walk, 'walk', None)
+        self.version = base['version']
+        pose = {'characters': {'attendant': {'pose': '俯身看记录纸'}}}
+        reply = dict(narration='弥安俯身看记录纸。', changes=pose)
+        self.response.read.return_value = self.answer(reply)
+        for distance, expected in [(6, [2, 3, 4, 5, 6, 8]), (12, [4, 6, 6, 8, 12, 14]), (18, [6, 8, 9, 11, 18, 20])]:
+            pulse = dict(id='flash', type='world.Pulse', params={'distance': distance},
+                         roles={'actor': 'character:passenger', 'room': 'scene:skylight'})
+            draft = dict(input='同一盏标灯间隔两刻闪两次。', minutes=0, actions=[pulse])
+            self.assertEqual(self.post(draft=draft)['draft'], {**draft, **reply})
+            delays = self.payload()[1]['trial']['facts'][0]['computed']
+            arrivals = {color: int(delays[color]) for color in ('violet', 'green', 'red')}
+            self.assertEqual(sorted(t + offset for t in arrivals.values() for offset in (0, 2)), expected)
+            self.assertEqual(arrivals['violet'] + 2 - arrivals['green'], {6: 1, 12: 0, 18: -1}[distance])
+
+        locked = dict(draft, changes={'characters': {'attendant': {'pose': '握着开关'}}})
+        self.post(502, draft=locked)
+        self.assertIn('握着开关', str(self.payload()[1]['trial']['facts']))
+        self.response.read.return_value = self.answer(dict(reply, routes={'attendant': ['nursery']}))
+        self.post(502, draft=draft)
+        self.response.read.return_value = self.answer(dict(narration='弥安换了位置。', changes={
+            'characters': {'attendant': {'pose': '俯身看记录纸', 'spatial': {'anchor': 'lamp'}}}}))
+        self.post(502, draft=draft)
+        self.assertEqual(self.context()['version'], self.version)
+
     def test_measurement_guardrails(self):
         bridge.create_new_save('rain', 'automatic-door', switch_to=False)
         ctx = assistant.game.context('rain', 'main', '', False)

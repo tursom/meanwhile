@@ -111,6 +111,7 @@ class TrialView:
     boundary: bytes = field(repr=False)
     evidence: bytes | None = field(default=None, repr=False)
     applied: int = 0
+    poses: frozenset[tuple[str, bytes]] = field(default_factory=frozenset, repr=False)
 
     def project(self):
         result = dict(status=self.status, fixed=self.fixed, facts=self.facts, draft_questions=self.draft_questions)
@@ -119,12 +120,12 @@ class TrialView:
         return result
 
     def verify(self, final):
-        if (final.status != 'ready' or self.boundary != final.boundary or
+        if (final.status != 'ready' or self.boundary != final.boundary or not self.poses <= final.poses or
                 self.evidence is not None and self.evidence != final.evidence):
             raise InconsistentTrial
 
 
-def _trial(draft, report, facts, *, evidence=None, applied=0):
+def _trial(draft, report, facts, *, evidence=None, applied=0, poses=frozenset()):
     director = report.get('director', {})
     questions = director.get('requests', [])
     status = 'incomplete' if questions else 'ready'
@@ -137,7 +138,7 @@ def _trial(draft, report, facts, *, evidence=None, applied=0):
     boundary = _digest([fixed, 'dry_run_ok' if settlement == 'settled' else settlement,
                         report.get('target_time', report.get('requested_until')),
                         report.get('actual_end_time', report.get('actual_until')), report.get('executed', []), reason])
-    return TrialView(status, fixed, facts if status == 'ready' else [], questions, reason, boundary, evidence, applied)
+    return TrialView(status, fixed, facts if status == 'ready' else [], questions, reason, boundary, evidence, applied, poses)
 
 
 def clock_trial(draft, report):
@@ -168,6 +169,24 @@ def _action_facts(state, actions, outcomes):
     return facts
 
 
+def _scene_evidence(before, now, edits):
+    # Room views combine presence and pose text. Only explicit pose edits may be
+    # added after a probe; keep membership, automatic changes and all other fields.
+    if 'people' not in now or not edits:
+        return now
+
+    def room(old, new):
+        people = dict(new['people'])
+        for key, pose in people.items():
+            if key in old.get('people', {}) and edits.get(key, {}).get('pose') == pose:
+                people[key] = old['people'][key]
+        return {**new, 'people': people}
+
+    local = room(before, now)
+    local['sources'] = {key: room(before['sources'].get(key, {}), feed) for key, feed in now['sources'].items()}
+    return local
+
+
 def turn_trial(state, draft, after, report):
     if not report.get('valid') or 'building' in report:
         raise InconsistentTrial
@@ -187,13 +206,19 @@ def turn_trial(state, draft, after, report):
     if not scoped:
         facts = _action_facts(state, applied, report['outcomes'])
     who = state['controlled_id']
+    observation = None
+    poses = frozenset()
     if scoped:
         facts.append({'observer': who, 'observable': {'switch': True} if evolution.get('switch') else report['evolution']})
+        observation = facts
     elif applied:
         before, now = scenes.view(state, who), scenes.view(after, who)
+        edits = draft.get('changes', {}).get('characters', {})
+        poses = frozenset((key, _digest(fields['pose'])) for key, fields in edits.items() if 'pose' in fields)
+        observation = _scene_evidence(before, now, edits)
         changed = {k: v for k, v in now.items() if before.get(k) != v}
         if changed:
             facts.append({'observer': who, 'observable': changed})
-    evidence = _digest([applied, report['outcomes'], facts, report.get('evolution_report'),
+    evidence = _digest([applied, report['outcomes'], observation, report.get('evolution_report'),
                         report.get('rule_effects'), report.get('resource_events'), simulation.get('director')])
-    return _trial(draft, simulation, facts, evidence=evidence, applied=len(applied))
+    return _trial(draft, simulation, facts, evidence=evidence, applied=len(applied), poses=poses)
