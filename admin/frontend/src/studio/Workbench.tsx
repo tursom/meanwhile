@@ -1,0 +1,512 @@
+import { useEffect, useState } from 'react';
+import { Eye, Redo2, Undo2, Trash2, Check, PanelLeft, PanelRight } from 'lucide-react';
+import { ApiError, request } from '../api';
+import { Modal } from '../components/FormPrimitives';
+import { Atlas } from './Atlas';
+import { Inspector, Outline } from './Inspector';
+import { Author } from './Author';
+import { Assistant } from './Assistant';
+import { Maintenance } from './Maintenance';
+import { Console, Json, Operations, Simulation, type Context } from './Tools';
+import { fieldLabel } from './SchemaForm';
+
+type Data = Record<string, any>;
+type Props = {
+  ctx: Context;
+  base: string;
+  mode: '游戏' | '导演' | '创世';
+  regenerate: boolean;
+  stale: boolean;
+  onGuard: (v: null | 'busy' | 'dirty') => void;
+  onDone: (branch?: string, rendered?: string) => void;
+};
+const atlas = ['地图', '关系', '世界图', '视角', '时间线'] as const;
+const tabs = ['剧情', ...atlas, '操作', '模拟', 'AI 助手', '查询', 'JSON', '维护'] as const;
+type View = (typeof tabs)[number] | '创世';
+type Review = { result: Data; payload: string; unknown?: boolean };
+
+// Render the engine's common text styles without interpreting story content as HTML.
+function Reading({ text }: { text: string }) {
+  return (
+    <article>
+      {text.split('\n').map((line, i) => {
+        if (line === '---') return <hr key={i} />;
+        if (!line.trim()) return null;
+        const quote = line.startsWith('> ');
+        const body = quote ? line.slice(2) : line;
+        return (
+          <div key={i} className={quote ? 'st-quote' : ''}>
+            {body
+              .split('**')
+              .map((part, j, all) =>
+                j % 2 === 1 && j < all.length - 1 ? (
+                  <strong key={j}>{part}</strong>
+                ) : j % 2 === 1 ? (
+                  '**' + part
+                ) : (
+                  part
+                ),
+              )}
+          </div>
+        );
+      })}
+    </article>
+  );
+}
+
+export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone }: Props) {
+  const author = mode === '创世',
+    player = mode === '游戏';
+  const { save, branch, version, snapshot } = ctx;
+  const [view, setView] = useState<View>(author ? '创世' : '剧情');
+  const [side, setSide] = useState<'left' | 'right' | null>(null);
+  const [selection, setSelection] = useState<[string, string]>(['characters', snapshot.controlled_id]);
+  const [initial] = useState<Data>(() =>
+    author ? { intent: '', operations: [] } : { input: ctx.original_input || '', narration: '', minutes: 0 },
+  );
+  const [history, setHistory] = useState([initial]);
+  const [cursor, setCursor] = useState(0);
+  const [raw, setRaw] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [review, setReview] = useState<Review>();
+  const [newBranch, setNewBranch] = useState('');
+  const [approved, setApproved] = useState(false);
+  const [checked, setChecked] = useState(false);
+  const frozen = busy || review ? { inert: '' } : {};
+  const draft = history[cursor];
+  const dirty = draft !== initial || raw !== undefined || !!newBranch;
+  const disabled = busy || stale || raw !== undefined || (player && !draft.narration);
+  useEffect(() => onGuard(busy || review ? 'busy' : dirty ? 'dirty' : null), [busy, dirty, review, onGuard]);
+  function change(d: Data) {
+    if (review || busy) return;
+    if (regenerate) d = { ...d, input: ctx.original_input };
+    const next = [...history.slice(Math.max(0, cursor - 79), cursor + 1), d];
+    setHistory(next);
+    setCursor(next.length - 1);
+    setError('');
+    setRaw(undefined);
+  }
+  function applyJson() {
+    if (raw === undefined) return;
+    try {
+      const d = JSON.parse(raw);
+      if (!d || typeof d !== 'object' || Array.isArray(d)) throw Error('草稿必须为对象');
+      if (
+        author
+          ? typeof d.intent !== 'string' ||
+            !Array.isArray(d.operations) ||
+            d.operations.some((op: any) => !op || typeof op !== 'object')
+          : typeof d.input !== 'string' ||
+            !(typeof d.narration === 'string' || Array.isArray(d.narration)) ||
+            !Number.isInteger(d.minutes)
+      )
+        throw Error('请检查草稿必填字段');
+      if (regenerate && d.input !== ctx.original_input) throw Error('须沿用原输入');
+      change(d);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+  async function preview() {
+    if (disabled) return;
+    setBusy(true);
+    setError('');
+    setApproved(false);
+    setChecked(false);
+    try {
+      const result = await request<Data>(base + (author ? '/author/preview' : '/studio/preview'), {
+        method: 'POST',
+        body: JSON.stringify(author ? { draft } : { draft, version, regenerate }),
+      });
+      if (version !== result.version) throw Error('版本已更改，请重新读取工作台');
+      const submission = author
+        ? { draft, approval: result.approval }
+        : { turn: draft, regenerate: regenerate ? newBranch.trim() : undefined };
+      // getRandomValues also works on HTTP LAN origins where randomUUID is unavailable.
+      const request_id = crypto.getRandomValues(new Uint32Array(4)).join('-');
+      const payload = JSON.stringify({ ...submission, version, request_id });
+      setReview({ result, payload });
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function recover() {
+    if (!review) return;
+    setBusy(true);
+    try {
+      const { request_id } = JSON.parse(review.payload);
+      const receipt = await request<Data>(`${base}/studio/receipts/${request_id}`);
+      if (receipt.found) onDone(receipt.branch, `已核对回执 · 节点 #${receipt.node}`);
+      else {
+        setChecked(true);
+        setError('尚无已提交回执，可使用原请求 ID 恢复。');
+      }
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function commit() {
+    if (!review || busy || (author && !approved)) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await request<Data>(base + (author ? '/author/apply' : '/turns'), {
+        method: 'POST',
+        body: review.payload,
+      });
+      onDone(result.branch, author ? draft.intent : player ? '' : result.rendered);
+    } catch (e: any) {
+      if (e instanceof ApiError && e.status < 500) {
+        setError(e.message);
+        setReview(undefined);
+      } else {
+        setChecked(false);
+        setReview({ ...review, unknown: true });
+        setError('结果未明，请先核对记录。恢复请求将使用原请求 ID 与原参数。');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  const ctxProps = { ctx, draft, onDraft: change, base, regenerate };
+  const inspector = {
+    snapshot,
+    types: ctx.types,
+    schema: ctx.turn_schema,
+    draft,
+    onDraft: change,
+    selection,
+    onSelect: (s: [string, string]) => {
+      setSelection(s);
+      setSide('right');
+    },
+  };
+  const sections: readonly View[] = author ? ['创世', '查询', 'JSON'] : player ? ['剧情'] : tabs;
+  const tools = !author && !player;
+  const items = Object.keys(draft).filter((k) => !['input', 'minutes', 'narration'].includes(k));
+  const interrupted = review?.result.report?.simulation?.status === 'interrupted';
+  const prev = ctx.rendered;
+  return (
+    <>
+      {regenerate && (
+        <div className="st-bar">
+          <label htmlFor="st-fork">重新生成到新分支</label>
+          <input
+            className="input"
+            disabled={busy || !!review}
+            id="st-fork"
+            value={newBranch}
+            onChange={(e) => setNewBranch(e.target.value)}
+            placeholder="新分支名"
+          />
+        </div>
+      )}
+      <div {...frozen} className={`st-body ${tools ? 'st-grid' : ''} st-${side || 'center'}`}>
+        {tools && (
+          <aside className="st-outline">
+            <Outline {...inspector} />
+          </aside>
+        )}
+        <main className="st-main">
+          {!player && (
+            <nav className="st-tabs">
+              {sections.map((tab) => (
+                <button
+                  className={`sub-tab ${view === tab ? 'active' : ''}`}
+                  key={tab}
+                  disabled={raw !== undefined && tab !== 'JSON'}
+                  onClick={() => setView(tab)}
+                >
+                  {tab}
+                </button>
+              ))}
+            </nav>
+          )}
+          <div className="st-content" key={view}>
+            {view === '剧情' && (
+              <div className="st-stack st-story">
+                <div className="st-inline">
+                  <strong>
+                    {snapshot.characters?.[snapshot.controlled_id]?.profile?.identity?.name ||
+                      snapshot.controlled_id}
+                  </strong>
+                  <small>
+                    {snapshot.world?.location} · 第 {snapshot.world.day} 天
+                  </small>
+                </div>
+                {prev && (
+                  <details className="st-detail" open={player}>
+                    <summary>当前回合</summary>
+                    <Reading text={prev} />
+                  </details>
+                )}
+                <details className="st-detail">
+                  <summary>角色面板 · {ctx.panel.length}</summary>
+                  {ctx.panel.map((p, i) => (
+                    <div key={i} className="st-inline">
+                      <small>{p.label}</small>
+                      {p.value}
+                    </div>
+                  ))}
+                </details>
+                <label className="st-stack">
+                  玩家输入
+                  <textarea
+                    className="textarea"
+                    readOnly={regenerate}
+                    value={draft.input}
+                    onChange={(e) => change({ ...(player ? initial : draft), input: e.target.value })}
+                  />
+                </label>
+                {!player &&
+                  (typeof draft.narration === 'string' ? (
+                    <label className="st-stack">
+                      回合正文
+                      <textarea
+                        className="textarea st-narration"
+                        value={draft.narration}
+                        onChange={(e) => change({ ...draft, narration: e.target.value })}
+                      />
+                    </label>
+                  ) : (
+                    <button className="btn" onClick={() => setView('操作')}>
+                      编辑结构化正文
+                    </button>
+                  ))}
+                {!player && (
+                  <label className="st-inline">
+                    经过分钟
+                    <input
+                      className="input"
+                      type="number"
+                      min="0"
+                      value={draft.minutes}
+                      onChange={(e) => change({ ...draft, minutes: +e.target.value })}
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+            {(player || view === 'AI 助手') && <Assistant {...ctxProps} version={version} player={player} />}
+            {view === '创世' && <Author base={base} snapshot={snapshot} draft={draft} onDraft={change} />}
+            {view === '查询' && <Console {...ctxProps} />}
+            {view === '操作' && <Operations {...ctxProps} />}
+            {view === '模拟' && <Simulation {...ctxProps} />}
+            {atlas.map(
+              (v) =>
+                v === view && (
+                  <Atlas
+                    key={v}
+                    view={v}
+                    base={base}
+                    snapshot={snapshot}
+                    perceptions={ctx.perceptions}
+                    selection={selection}
+                    onSelect={inspector.onSelect}
+                    save={save}
+                    branch={branch}
+                    node={ctx.node}
+                  />
+                ),
+            )}
+            {view === 'JSON' && (
+              <div className="st-stack">
+                <div className="st-inline">
+                  <button className="btn" disabled={raw === undefined} onClick={applyJson}>
+                    应用到草稿
+                  </button>
+                  <button
+                    className="btn"
+                    disabled={raw === undefined}
+                    onClick={() => {
+                      setRaw(undefined);
+                      setError('');
+                    }}
+                  >
+                    放弃文本修改
+                  </button>
+                </div>
+                <textarea
+                  spellCheck={false}
+                  aria-label="原始草稿"
+                  className="code-editor"
+                  value={raw ?? JSON.stringify(draft, null, 2)}
+                  onChange={(e) => setRaw(e.target.value)}
+                />
+              </div>
+            )}
+            {view === '维护' &&
+              (dirty || regenerate || stale ? (
+                <p>维护需要当前分支头且没有未提交的草稿。</p>
+              ) : (
+                <Maintenance
+                  save={save}
+                  branch={branch}
+                  version={version}
+                  snapshot={snapshot}
+                  onDone={() => onDone()}
+                />
+              ))}
+          </div>
+        </main>
+        {tools && (
+          <aside className="st-inspector">
+            <fieldset disabled={raw !== undefined}>
+              <Inspector {...inspector} />
+            </fieldset>
+          </aside>
+        )}
+      </div>
+      {error && !review && (
+        <div role="alert" className="alert alert-error st-error">
+          {error}
+        </div>
+      )}
+      <footer {...frozen} className="st-bar st-footer">
+        {tools && (
+          <div className="st-sides">
+            <button className="btn" title="世界大纲" onClick={() => setSide(side === 'left' ? null : 'left')}>
+              <PanelLeft size={16} />
+            </button>
+            <button className="btn" title="属性检查器" onClick={() => setSide(side === 'right' ? null : 'right')}>
+              <PanelRight size={16} />
+            </button>
+          </div>
+        )}
+        <button
+          className="btn"
+          title="撤销草稿修改"
+          disabled={!cursor || busy || raw !== undefined}
+          onClick={() => {
+            setCursor(cursor - 1);
+            setError('');
+          }}
+        >
+          <Undo2 size={16} />
+        </button>
+        <button
+          className="btn"
+          title="重做"
+          disabled={cursor + 1 === history.length || busy || raw !== undefined}
+          onClick={() => {
+            setCursor(cursor + 1);
+            setError('');
+          }}
+        >
+          <Redo2 size={16} />
+        </button>
+        <button
+          className="btn"
+          title="清空草稿"
+          disabled={!dirty || busy}
+          onClick={() => {
+            if (confirm('清空本次草稿？')) {
+              setRaw(undefined);
+              change(initial);
+              setNewBranch('');
+            }
+          }}
+        >
+          <Trash2 size={16} />
+        </button>
+        <small>
+          {raw !== undefined
+            ? '文本未应用'
+            : !dirty
+              ? '未修改'
+              : author
+                ? `${draft.operations.length} 项设定`
+                : player
+                  ? '未提交'
+                  : `草稿 · ${items.map(fieldLabel).join(' · ') || '剧情'}`}
+        </small>
+        <button
+          className="btn btn-primary"
+          disabled={disabled || (regenerate && !newBranch.trim())}
+          onClick={preview}
+        >
+          <Eye size={16} />
+          {busy ? '处理中…' : '预演'}
+        </button>
+      </footer>
+      {review && (
+        <Modal
+          large
+          title={`${author ? '创世确认' : '回合预演'} · ${save} / ${branch}${regenerate ? ' → ' + newBranch : ''}`}
+          onClose={() => {
+            if (!busy && !review.unknown) setReview(undefined);
+          }}
+        >
+          <div className="st-stack st-review">
+            {author ? (
+              <>
+                <strong>{draft.intent} · 不推进时间</strong>
+                <Json value={JSON.parse(review.result.text).changes} />
+                <Json value={draft.operations} />
+                <label>
+                  <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} />{' '}
+                  我已核对目标、期限、可见性、修改权与自动效果，确认应用本批设定
+                </label>
+              </>
+            ) : (
+              <>
+                {interrupted && (
+                  <div className="alert alert-error">
+                    时间推进在第 {review.result.report.simulation.actual_end_time} 分钟中断，原终点操作不会执行。
+                  </div>
+                )}
+                <Reading text={player ? review.result.player_rendered : review.result.rendered} />
+                {!player && (
+                  <>
+                    <strong>实际变化 · {review.result.diff.length}</strong>
+                    {review.result.diff.map((row: Data, i: number) => (
+                      <div className="st-diff" key={i}>
+                        <code>{row.path.join(' › ')}</code>
+                        {'before' in row && <del>{JSON.stringify(row.before)}</del>}
+                        {'after' in row && <ins>{JSON.stringify(row.after)}</ins>}
+                      </div>
+                    ))}
+                    <details>
+                      <summary>规则、导演与完整报告</summary>
+                      <Json value={review.result.report} />
+                    </details>
+                  </>
+                )}
+              </>
+            )}
+            {error && <div className="alert alert-error">{error}</div>}
+            {review.unknown && <small>请求 ID：{JSON.parse(review.payload).request_id}</small>}
+            <div className="st-inline st-actions">
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => (review.unknown ? onDone() : setReview(undefined))}
+              >
+                {review.unknown ? '返回核对分支' : '继续编辑'}
+              </button>
+              {review.unknown && !checked ? (
+                <button className="btn btn-primary" disabled={busy} onClick={recover}>
+                  核对回执
+                </button>
+              ) : (
+                <button
+                  className="btn btn-primary"
+                  disabled={busy || stale || (author && !approved)}
+                  onClick={commit}
+                >
+                  <Check size={15} />
+                  {review.unknown ? '恢复原请求' : author ? '应用设定' : '提交回合'}
+                </button>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}

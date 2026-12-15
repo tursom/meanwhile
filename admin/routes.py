@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -83,6 +85,21 @@ def api_overview():
 @app.get('/resources')
 def api_resources():
     return _guard(resource_library.list_resources)
+
+
+@app.get('/catalog/inspect')
+def inspect_catalog(command: Literal['schema', 'rulesets', 'card'],
+                    target: Literal['snapshot', 'turn', 'card', 'ruleset', 'definitions', 'type-package',
+                                    'views', 'view-package'] = 'turn',
+                    story: str | None = None, who: str | None = None, tavern: bool = False,
+                    ids: list[str] = Query(default=[], max_length=64)):
+    """Read the current resource library, never a save's frozen catalog."""
+    if command == 'rulesets' and not ids:
+        raise HTTPException(400, '请选择规则包')
+    args = argparse.Namespace(command=command, target=target, story=story, who=who, tavern=tavern, ids=ids)
+    output = []
+    _guard(bridge.engine_story.run, args, emit=output.append)
+    return {'data': output if command == 'card' and not who else json.loads(output[0])}
 
 
 @app.post('/resources/{package_id}/validate')

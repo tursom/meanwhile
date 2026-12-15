@@ -103,6 +103,22 @@ def version(path, db, node, state, regenerate=False, *, branch=None):
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def turn_base(db, node, regenerate):
+    if not regenerate:
+        return node, None
+    original = tree.reader(db, node).hot
+    parent = tree.parent(db, node)
+    require(original['tracking']['turn'] > tree.reader(db, parent).hot['tracking']['turn'], '管理节点不能重新生成')
+    return parent, original['turn']['input']
+
+
+def check_turn(token, expected, turn, original_input):
+    if expected != token:
+        raise VersionConflict('已切档、切换分支或存档已更新，请重新读取')
+    if original_input is not None:
+        require(isinstance(turn, dict) and turn.get('input') == original_input, '重新生成必须沿用原玩家输入')
+
+
 def time_label(state):
     world = state['world']
     labels = [f"第{world['day']}天", world['clock'],
@@ -329,54 +345,67 @@ def inspect_outcomes(db, node, args):
     return records
 
 
-def inspect_graph(state, args, *, db, node, agent_version, emit=print):
-    graph = WorldGraph._from_validated(state)
-    if args.query in ('preview', 'gc'):
-        view = tree.reader(db, node)
-        draft = args.draft if args.query == 'preview' else {
-            'input': '[预演]', 'narration': '回收预演', 'minutes': args.after}
-        report = store = None
-        if view.hot.get('$simulation') or isinstance(draft, dict) and 'simulation' in draft:
-            from simulation import SimulationPipeline
-            next_id = db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0]
-            store, draft, report = SimulationPipeline().plan(view, draft, next_id, agent_version=agent_version)
-        graph = graph.commit(draft)
-        if store is not None and graph._facts['rewrites']['projections']:
-            from action_projection import project_causal
-            project_causal(store, graph._facts, next_id)
-        result = {'gc': graph.gc_report, 'stats': graph.stats()}
-        if 'author' in state:
-            result['author_changes'] = list(tree.diff(state, graph._facts))
-        if args.query == 'preview' and args.brief:
-            brief = {'valid': True, 'version': agent_version, 'outcomes': graph._facts['turn']['outcomes']}
-            if 'author_changes' in result:
-                brief['author_changes'] = result['author_changes']
-            if report:
-                brief['simulation'] = brief_simulation(report)
-            if draft.get('invoke') or graph._facts.get('resources', {}).get('events'):
-                brief['resource_events'] = graph._facts['resources']['events']
-            if state['rulesets'] or graph.rule_effects:
-                brief['rule_effects'] = graph.rule_effects
-            if effects := list(graph.effects()):
-                brief['effects'] = effects
-            if warnings := result['stats']['warnings']:
-                brief['warnings'] = warnings
-            if any(result['gc'].values()):
-                brief['gc'] = result['gc']
-            emit(compact(brief))
-            return
+def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False):
+    """Settle a complete turn without publishing the simulation overlay or graph."""
+    view = tree.reader(db, node)
+    report = store = None
+    if view.hot.get('$simulation') or isinstance(draft, dict) and 'simulation' in draft:
+        from simulation import SimulationPipeline
+        next_id = db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0]
+        store, draft, report = SimulationPipeline().plan(view, draft, next_id, agent_version=agent_version)
+    graph = WorldGraph._from_validated(state).commit(draft)
+    after = graph._facts
+    if store is not None and after['rewrites']['projections']:
+        from action_projection import project_causal
+        project_causal(store, after, next_id)
+    result = {'gc': graph.gc_report, 'stats': graph.stats()}
+    if 'author' in state:
+        result['author_changes'] = list(tree.diff(state, after))
+    if brief:
+        summary = {'valid': True, 'version': agent_version, 'outcomes': after['turn']['outcomes']}
+        if 'author_changes' in result:
+            summary['author_changes'] = result['author_changes']
         if report:
-            result['simulation'] = report
-            result['version'] = agent_version
-        if args.query == 'preview':
-            result['outcomes'] = graph._facts['turn']['outcomes']
-            result['rendered'] = views.render(graph._facts, body=not report or report['status'] != 'interrupted')
-            if state.get('resources'):
-                result['resource_events'] = graph._facts['resources']['events']
-            if state['rulesets'] or state.get('resources'):
-                result['rule_effects'] = graph.rule_effects
-            result.update(graph=graph.snapshot['graph'], effects=list(graph.effects()), dirty=sorted(graph.dirty))
-    elif args.query == 'properties':
+            summary['simulation'] = brief_simulation(report)
+        if draft.get('invoke') or after.get('resources', {}).get('events'):
+            summary['resource_events'] = after['resources']['events']
+        if state['rulesets'] or graph.rule_effects:
+            summary['rule_effects'] = graph.rule_effects
+        if effects := list(graph.effects()):
+            summary['effects'] = effects
+        if warnings := result['stats']['warnings']:
+            summary['warnings'] = warnings
+        if any(result['gc'].values()):
+            summary['gc'] = result['gc']
+        return after, summary
+    if report:
+        result['simulation'] = report
+        result['version'] = agent_version
+    if not gc:
+        result['outcomes'] = after['turn']['outcomes']
+        if state.get('resources'):
+            result['resource_events'] = after['resources']['events']
+        if state['rulesets'] or state.get('resources') or graph.rule_effects:
+            result['rule_effects'] = graph.rule_effects
+        result.update(graph=after['graph'], effects=list(graph.effects()), dirty=sorted(graph.dirty))
+    return after, result
+
+
+def inspect_graph(state, args, *, db, node, agent_version, emit=print):
+    if args.query in ('preview', 'gc'):
+        gc = args.query == 'gc'
+        draft = {'input': '[预演]', 'narration': '回收预演', 'minutes': args.after} if gc else args.draft
+        brief = not gc and args.brief
+        after, result = preview_turn(state, draft, db=db, node=node, agent_version=agent_version, brief=brief, gc=gc)
+        if brief:
+            emit(compact(result))
+            return
+        if not gc:
+            result['rendered'] = views.render(after, body=result.get('simulation', {}).get('status') != 'interrupted')
+        emit(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    graph = WorldGraph._from_validated(state)
+    if args.query == 'properties':
         result = [prop.record() for prop in properties(state, args.source)]
     elif args.query == 'neighbors':
         result = graph.neighbors(args.projection, args.source)
@@ -570,6 +599,21 @@ def author_command(db, path, args, node, branch, emit):
     return result
 
 
+def render_turn(state, simulation_report, *, body=True):
+    notices = []
+    interrupted = simulation_report.get('status') == 'interrupted'
+    if interrupted:
+        notices.append(f"interrupted {simulation_report['actual_end_time']} {simulation_report['reason']}")
+    director = simulation_report.get('director', {})
+    if director.get('requests'):
+        # AgentExchange exposes pending jobs on dry runs; commit defers the unanswered ones.
+        director = director.copy()
+        director['deferred'] = [job['candidate']['candidate_id'] for job in director.pop('requests')]
+    if director.get('deferred') or director.get('discarded'):
+        notices.append('【导演结算】 ' + json.dumps(director, ensure_ascii=False))
+    return '\n'.join([*notices, views.render(state, body=body and not interrupted)])
+
+
 def execute(db, path, args, *, branch=None, emit=print):
     """Run one slot operation inside the caller's transaction and output stream."""
     cmd = args.command
@@ -605,11 +649,7 @@ def execute(db, path, args, *, branch=None, emit=print):
         tree.move(db, node)
         emit(f'撤销前节点 #{old}，仍可从该节点分支')
     retry = getattr(args, 'regenerate', None)
-    if retry:
-        original = tree.reader(db, node).hot
-        original_input = original['turn']['input']
-        node = tree.parent(db, node)
-        require(original['tracking']['turn'] > tree.reader(db, node).hot['tracking']['turn'], '管理节点不能重新生成')
+    node, original_input = turn_base(db, node, retry)
     context_meta = {}
     simulation_report = {}
     if cmd == 'graph' and args.query == 'simulation':
@@ -696,11 +736,8 @@ def execute(db, path, args, *, branch=None, emit=print):
         node = tree.append(db, state, previous)
         token = version(path, db, node, state)
     if cmd == 'commit':
-        if args.version != token:
-            raise VersionConflict('已切档、切换分支或存档已更新，请重新读取')
+        check_turn(token, args.version, args.turn, original_input)
         if retry:
-            require(isinstance(args.turn, dict) and args.turn.get('input') == original_input,
-                    '重新生成必须沿用原玩家输入')
             tree.mark(db, retry, node, branch=True, activate=branch is None)
             if branch is not None:
                 branch = retry
@@ -722,20 +759,12 @@ def execute(db, path, args, *, branch=None, emit=print):
                 emit(f"{row['group']}·{row['label']}：{row['value']}")
         return
     emit(path.stem, token, branch, f'#{node}', '步', state['step'])
-    notices = []
-    interrupted = simulation_report.get('status') == 'interrupted'
-    if interrupted:
-        notices.append(f"interrupted {simulation_report['actual_end_time']} {simulation_report['reason']}")
-    director = simulation_report.get('director', {})
-    if director.get('deferred') or director.get('discarded'):
-        notices.append('【导演结算】 ' + json.dumps(director, ensure_ascii=False))
     if cmd == 'context':
         context_meta = context(db, path, requested_branch, node, state, view, token, args, emit)
         if retry:
             emit('待重新生成的玩家输入：', original_input)
     else:
-        content = views.render(state, body=cmd in ('show', 'commit') and not interrupted)
-        rendered = '\n'.join([*notices, content])
+        rendered = render_turn(state, simulation_report, body=cmd in ('show', 'commit'))
         emit(rendered)
         if cmd == 'commit':
             context_meta['rendered'] = rendered

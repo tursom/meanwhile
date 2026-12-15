@@ -46,7 +46,12 @@ async function fetchApi(path: string, options: RequestInit): Promise<Response> {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
+}
+
+export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetchApi(path, { headers: { 'Content-Type': 'application/json' }, ...options });
   const text = await res.text();
   let body: any = null;
@@ -56,7 +61,11 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     body = { detail: text };
   }
   if (!res.ok) {
-    throw new Error(body?.detail || `HTTP ${res.status}`);
+    const detail = body?.detail;
+    const message = Array.isArray(detail)
+      ? detail.map(e => `${e.loc?.join('.') || ''}: ${e.msg}`).join('\n')
+      : detail;
+    throw new ApiError(message || `HTTP ${res.status}`, res.status);
   }
   return body as T;
 }

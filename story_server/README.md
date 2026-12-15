@@ -1,5 +1,7 @@
 # Story Engine Server v1
 
+Web：[世界工作台与能力覆盖](STUDIO.md) · [可选模型、数据范围与配置](ASSISTANT.md)。
+
 在项目根目录启动 `./admin/start.sh`，或 `admin/.venv/bin/python -B -m story_server`。服务前台运行，Ctrl+C 停止。管理台 http://127.0.0.1:8765/ ，交互文档 `/docs`，机器可读契约 `/openapi.json`。默认只允许本机访问。无需启动第二个 Admin 后端。
 
 ## 安装与验证

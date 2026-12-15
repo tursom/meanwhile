@@ -16,6 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import ROOT
 from .service import Gameplay, SQLiteRepository, QUERIES
+from .studio import Preview, PreviewResult, Studio
+from .assistant import router as assistant_router
+from .maintenance import router as maintenance_router
 from admin.routes import app as management
 from author_contract import Draft as AuthorDraft
 import setting
@@ -73,10 +76,12 @@ class Inspection(BaseModel):
     command: Literal[*QUERIES]
     args: list[str] = Field(default_factory=list, max_length=32)
     draft: dict[str, Any] | None = None
+    structured: bool = False
 
 
 class Output(BaseModel):
     text: str
+    data: Any = None
 
 
 BRANCH = '/api/v1/saves/{name}/branches/{branch}'
@@ -142,7 +147,8 @@ def create_app(repository=None):
         response.headers['Cache-Control'] = 'no-store'
         durations.append((time.monotonic() - begin) * 1000)
         if (request.method in ('POST', 'PUT', 'DELETE') and 200 <= response.status_code < 300
-                and not path.endswith(('/query', '/validate', '/simulate', '/author/preview', '/casting/preview'))
+                and not path.endswith(('/query', '/validate', '/simulate', '/author/preview', '/casting/preview',
+                                       '/studio/preview', '/assist'))
                 and response.headers.get('Idempotency-Replayed') != 'true'):
             for signal in subscribers:
                 signal.set()
@@ -176,9 +182,22 @@ def create_app(repository=None):
         response.headers['Idempotency-Replayed'] = str(replay).lower()
         return result
 
-    @api.post(BRANCH + '/query', response_model=Output, tags=['game'])
+    @api.post(BRANCH + '/query', response_model=Output, response_model_exclude_unset=True, tags=['game'])
     def query(name: str, branch: str, body: Inspection):
         return game.query(name, branch, **body.model_dump())
+
+    @api.get(BRANCH + '/studio', response_model=Studio, response_model_exclude_unset=True, tags=['studio'])
+    def studio(name: str, branch: str, regenerate: bool = False):
+        return game.studio(name, branch, regenerate)
+
+    @api.get(BRANCH + '/studio/receipts/{request_id}', tags=['studio'])
+    def receipt(name: str, branch: str, request_id: str):
+        return game.receipt(name, branch, request_id)
+
+    @api.post(BRANCH + '/studio/preview', response_model=PreviewResult, response_model_exclude_unset=True,
+              tags=['studio'], responses={409: {'description': 'Conflict'}})
+    def preview(name: str, branch: str, body: Preview):
+        return game.studio(name, branch, **body.model_dump())
 
     @api.post(BRANCH + '/author/preview', response_model=AuthorPreviewResult,
               response_model_exclude_unset=True, tags=['author'])
@@ -224,6 +243,8 @@ def create_app(repository=None):
         return StreamingResponse(stream(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
     api.include_router(management, prefix='/api/v1', tags=['admin'])
+    api.include_router(assistant_router, prefix='/api/v1')
+    api.include_router(maintenance_router, prefix='/api/v1')
     if (DIST / 'assets').is_dir():
         api.mount('/assets', StaticFiles(directory=DIST / 'assets'), name='assets')
     if (DIST / 'index.html').is_file():

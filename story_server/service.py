@@ -12,6 +12,7 @@ from typing import Protocol
 import archive
 import engine_bridge as bridge
 import story
+from . import studio
 
 
 engine_lock = RLock()
@@ -58,6 +59,16 @@ class SQLiteRepository:
             path = self._path(save)
             with story.database(path) as db, db:
                 db.execute('BEGIN')
+                if args.command == 'studio':
+                    return studio.read(db, path, branch, args, QUERIES)
+                if args.command == 'receipt':
+                    story.tree.position(db, branch)
+                    row = db.execute('SELECT result FROM turn_receipts WHERE request_id=?', (args.request_id,)).fetchone()
+                    if not row:
+                        return {'found': False}
+                    # IDs are unique within a save; regeneration receipts identify the NEW branch.
+                    result = json.loads(row[0])
+                    return {'found': True, 'branch': result['branch'], 'node': result['node']}
                 return render(db, path, args, branch)
 
     def submit(self, save, branch, args, request_id, digest):
@@ -95,7 +106,14 @@ class Gameplay:
         args = argparse.Namespace(command='context', keywords=keywords, regenerate=regenerate, mode=mode, since=since)
         return self._read(save, branch, args)
 
-    def query(self, save, branch, command, args, draft):
+    def studio(self, save, branch, regenerate=False, *, draft=None, version=None):
+        args = argparse.Namespace(command='studio', regenerate=regenerate, draft=draft, version=version)
+        return self._read(save, branch, args)
+
+    def receipt(self, save, branch, request_id):
+        return self._read(save, branch, argparse.Namespace(command='receipt', request_id=request_id))
+
+    def query(self, save, branch, command, args, draft, structured=False):
         if command not in QUERIES:
             raise ValueError('不支持的查询')
         parsed = parser.parse_args([command, *args])
@@ -107,7 +125,13 @@ class Gameplay:
             parsed.draft = draft
         elif draft is not None:
             raise ValueError('只有预演接受 draft')
-        return self._read(save, branch, parsed)
+        result = self._read(save, branch, parsed)
+        if structured:
+            try:
+                result['data'] = json.loads(result['text'])
+            except json.JSONDecodeError:
+                pass  # Human-readable commands such as history still return just text.
+        return result
 
     def commit(self, save, branch, version, turn, request_id, regenerate):
         args = argparse.Namespace(command='commit', version=version, turn=turn, regenerate=regenerate)

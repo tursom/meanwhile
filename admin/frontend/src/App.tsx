@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Compass, Database, KeyRound, Library } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Compass, Database, KeyRound, Library, PanelsTopLeft } from 'lucide-react';
 import { api, onTokenRequired, subscribeEvents } from './api';
 import { Modal } from './components/FormPrimitives';
 import { ResourcesPage } from './components/ResourcesPage';
 import { SavesPage } from './components/SavesPage';
 
+const Studio = lazy(() => import('./studio/Studio'));
 const tabs = [
   { id: 'resources', label: '资源库', icon: Library },
   { id: 'saves', label: '存档', icon: Database },
+  { id: 'studio', label: '世界工作台', icon: PanelsTopLeft },
 ] as const;
 
 export default function App() {
   const [nav, setNav] = useState<typeof tabs[number]['id']>('resources');
+  const [guard, setGuard] = useState<'dirty' | 'busy' | null>(null);
   const [activeSlot, setActiveSlot] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [auth, setAuth] = useState<{ invalid: boolean; resolve: (value: string | null) => void } | null>(null);
@@ -76,7 +79,12 @@ export default function App() {
                 type="button"
                 aria-current={nav === t.id ? 'page' : undefined}
                 className={`nav-tab ${nav === t.id ? 'active' : ''}`}
-                onClick={() => setNav(t.id)}
+                disabled={guard === 'busy' && t.id !== nav}
+                onClick={() => {
+                  if (nav === t.id || (guard === 'dirty' && !window.confirm('离开工作台将丢弃未提交的草稿，继续吗？'))) return;
+                  setGuard(null);
+                  setNav(t.id);
+                }}
               >
                 <Icon size={15} />
                 {t.label}
@@ -98,6 +106,9 @@ export default function App() {
       </header>
 
       {nav === 'resources' && <ResourcesPage onNotify={notify} />}
+      {nav === 'studio' && <Suspense fallback={<p className="main-pane">载入工作台…</p>}>
+        <Studio revision={revision} onGuard={setGuard} />
+      </Suspense>}
       {nav === 'saves' && <SavesPage onNotify={notify} onActiveSlot={setActiveSlot} revision={revision} />}
 
       {auth && (

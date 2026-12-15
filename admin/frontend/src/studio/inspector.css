@@ -1,0 +1,76 @@
+.mi-tree, .mi-inspector {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.mi-stack { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+.mi-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mi-grow { min-width: 0; flex: 1; }
+.mi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.mi-tree svg, .mi-inspector svg { flex-shrink: 0; }
+.mi-note, .mi-inspector small, .mi-tree small { font-size: 11px; color: var(--text-muted); }
+.mi-error { color: var(--danger); }
+.mi-inspector code { font: 11px/1.5 var(--mono); color: var(--text-muted); }
+.mi-inspector pre { white-space: pre-wrap; margin: 0; font: 11px/1.6 var(--mono); color: var(--text-muted); }
+.mi-inspector .btn { justify-content: center; white-space: nowrap; }
+.mi-row > .btn { flex-shrink: 0; }
+
+.mi-tool, .mi-leaf, .mi-group > button:first-child, .mi-link, .mi-summary {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  font-size: 12px;
+  background: transparent;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: left;
+}
+.mi-tool { justify-content: center; width: 22px; height: 22px; flex: none; }
+.mi-tool:hover, .mi-leaf:hover, .mi-group > button:first-child:hover { background: var(--bg-card); color: var(--text); }
+.mi-link, .mi-summary:hover { color: var(--accent); }
+.mi-link:hover { color: var(--accent-hover); text-decoration: underline; }
+.mi-tree button:focus-visible, .mi-inspector button:focus-visible { outline: 1px solid var(--accent); }
+
+.mi-search { background: var(--bg-input); border: 1px solid var(--border); color: var(--text-muted); padding: 0 6px; height: 30px; border-radius: var(--radius-sm); margin-bottom: 8px; }
+.mi-search:focus-within { border-color: var(--accent); }
+.mi-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: none; color: var(--text); padding: 0; }
+.mi-group { margin: 6px 0 2px; }
+.mi-group > button:first-child { flex: 1; font-weight: 600; padding: 5px 2px; }
+.mi-group small { margin-left: auto; font: 11px var(--mono); }
+.mi-group [aria-expanded=true] svg:first-child, .mi-summary[aria-expanded=true] svg { transform: rotate(90deg); }
+.mi-leaf { width: 100%; padding: 5px 6px 5px 21px; color: var(--text); }
+.mi-tree section:first-of-type .mi-leaf { padding-left: 5px; }
+.mi-leaf[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
+.mi-leaf > span:not(.mi-player), .mi-leaf small { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.mi-leaf small { max-width: 43%; margin-left: auto; flex-shrink: 0; }
+.mi-leaf i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex: none; }
+.mi-player { flex: none; color: var(--ok); font-size: 10px; }
+
+.mi-heading { gap: 9px; }
+.mi-heading > svg { color: var(--accent); }
+.mi-heading strong, .mi-heading code { display: block; }
+.mi-heading strong { font-size: 14px; }
+.mi-section { border-top: 1px solid var(--border); }
+.mi-summary { width: 100%; padding: 9px 0 2px; font-weight: 600; color: var(--text); }
+.mi-summary svg { color: var(--text-muted); }
+.mi-section > .mi-stack { margin-top: 8px; padding-bottom: 3px; }
+.mi-record { padding-left: 9px; border-left: 2px solid var(--border-strong); gap: 4px; }
+.mi-field { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.mi-field > .mi-row { min-height: 20px; justify-content: space-between; color: var(--text-muted); }
+.mi-field .mi-tool { height: 18px; color: var(--accent); }
+.mi-inspector :is(input:not([type=checkbox],[type=range]), select, textarea) {
+  width: 100%; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 5px 7px; outline: 0; background: var(--bg-input); color: var(--text); font-size: 12px;
+}
+.mi-inspector :is(input, select, textarea):focus { border-color: var(--accent); }
+.mi-inspector :is(input, select, textarea):is(:invalid,[aria-invalid=true]) { border-color: var(--danger); }
+.mi-inspector select { height: 30px; text-overflow: ellipsis; }
+.mi-inspector select:disabled { opacity: .58; }
+.mi-inspector textarea { resize: vertical; }
+.mi-inspector .mi-transfer { max-width: 52%; }

@@ -5,6 +5,7 @@ import { customSchemas, newResource, visibleResources } from '../resourceForms';
 import type { ResourceLibrary } from '../types';
 import { ValidationBanner } from './FormPrimitives';
 import { ResourceEditor, type EditorTarget } from './ResourceEditor';
+import { CatalogTools } from './CatalogTools';
 
 export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void }) {
   const [library, setLibrary] = useState<ResourceLibrary>();
@@ -103,6 +104,7 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
               {info && !Object.keys(info.requires).length && '无'}
             </div>
             <div className="toolbar-right">
+              <CatalogTools library={library} />
               <button className="btn" onClick={() => setTarget({ mode: 'source', pkg })}><FileCode2 size={14} /> 源清单</button>
               <button className="btn btn-primary" disabled={!type} title={type ? undefined : '本包和直接依赖中没有自定义类型'}
                 onClick={() => setTarget({ mode: 'create', pkg, initial: newResource(pkg, type, schemas[type]) })}>

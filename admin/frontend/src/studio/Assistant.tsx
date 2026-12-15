@@ -1,0 +1,133 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { Check, ClipboardCheck, Send, Sparkles, X } from 'lucide-react';
+import { request } from '../api';
+import './assistant.css';
+
+type Draft = Record<string, any>;
+type Props = {
+  base: string;
+  version: string;
+  regenerate: boolean;
+  draft: Draft;
+  onDraft: (draft: Draft) => void;
+  player?: boolean;
+};
+type Answer = { version: string; draft?: Draft; report?: string };
+
+const modes = { partial: '局部补全', full: '完整主持', check: '一致性检查' };
+const fields = {
+  narration: '正文', changes: '状态变化', payments: '交易', routes: '移动路线',
+  schedule: '场景安排', graph: '世界图',
+};
+
+export function Assistant(props: Props) {
+  // A change of branch, perspective or turn base also clears private instructions and results.
+  const scope = JSON.stringify([props.base, props.version, props.regenerate, !!props.player]);
+  return <AssistantPanel key={scope} {...props} />;
+}
+
+function AssistantPanel({ base, version, regenerate, draft, onDraft, player }: Props) {
+  const [mode, setMode] = useState<keyof typeof modes>(player ? 'full' : 'partial');
+  const [field, setField] = useState<keyof typeof fields>('narration');
+  const [instruction, setInstruction] = useState('');
+  const [answer, setAnswer] = useState<Answer>();
+  const [delivered, setDelivered] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  const deliver = useRef(onDraft);
+  const source = JSON.stringify(draft);
+  const ready = !!version && typeof draft.input === 'string' && !!draft.input.trim();
+
+  useLayoutEffect(() => { deliver.current = onDraft; }, [onDraft]);
+
+  useLayoutEffect(() => {
+    setAnswer(undefined);
+    setError('');
+    setBusy(false);
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [source, mode, field, instruction]);
+
+  async function send() {
+    if (!ready || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setError('');
+    setDelivered('');
+    setAnswer(undefined);
+    try {
+      const result = await request<Answer>(`${base}/assist`, {
+        method: 'POST', signal: controller.signal,
+        body: JSON.stringify({ version, regenerate, draft, instruction, mode,
+          field: mode === 'partial' ? field : undefined }),
+      });
+      if (controller.signal.aborted) return;
+      if (result.version !== version) throw new Error('分支版本已变化，请刷新后再生成。');
+      if (mode === 'check' ? !result.report : !result.draft) throw new Error('没有收到有效的候选结果。');
+      if (player && result.draft) {
+        deliver.current(result.draft);
+        setDelivered(JSON.stringify(result.draft));
+      } else setAnswer(result);
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      const message = cause instanceof Error ? cause.message : '';
+      const fallback = '本次未能生成，请重试或手工录入。';
+      setError(player && message !== 'AI 助手未配置，请手工录入草稿。' ? fallback : message || fallback);
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  return <section className="mw-assistant" aria-label="AI 助手">
+    <div className="mw-assistant-row">
+      <strong><Sparkles size={15} aria-hidden /> AI 助手</strong>
+      {!player && <div className="mw-assistant-modes" role="group" aria-label="助手模式">
+        {(Object.keys(modes) as (keyof typeof modes)[]).map(key =>
+          <button key={key} type="button" disabled={busy} aria-pressed={mode === key}
+            onClick={() => setMode(key)}>{modes[key]}</button>)}
+      </div>}
+      {!player && mode === 'partial' && <select className="select" aria-label="补全字段" value={field}
+        disabled={busy} onChange={e => setField(e.target.value as keyof typeof fields)}>
+        {Object.entries(fields).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select>}
+    </div>
+    <textarea className="textarea" aria-label="本次要求" rows={2} maxLength={4096} value={instruction}
+      placeholder={mode === 'check' ? '检查重点（可选）' : '本次要求（可选），如：放慢节奏，保留对话余地'}
+      disabled={busy} onChange={e => setInstruction(e.target.value)} />
+    <small>发送至服务器配置的模型：本次要求、整份草稿（含玩家原文）、本分支上下文（含人物私密档案、世界书、近期剧情与感知）及适用的导演任务。可能多次请求。不会自动写档。</small>
+    <div className="mw-assistant-row">
+      <button className="btn btn-primary" type="button" disabled={!ready || busy} onClick={send}>
+        {mode === 'check' ? <ClipboardCheck size={15} /> : <Send size={14} />}
+        {busy ? '等待模型…' : mode === 'check' ? '发送并检查' : '发送并生成草稿'}
+      </button>
+      {!ready && <small>{version ? '请先填写玩家输入' : '等待载入分支'}</small>}
+      {busy && <button className="btn btn-sm" type="button" onClick={() => {
+        active.current?.abort();
+        active.current = null;
+        setBusy(false);
+      }}><X size={14} />停止等待</button>}
+    </div>
+    {error && <span role="alert">{error}</span>}
+    {player && delivered === source && <small role="status">草稿已生成，待预演。</small>}
+    {!player && answer && <div className="mw-assistant-result" aria-live="polite">
+      <strong>{answer.report ? '检查意见' : '候选草稿'}</strong>
+      <pre>{answer.report ?? JSON.stringify(answer.draft, null, 2)}</pre>
+      <div className="mw-assistant-row">
+        {answer.draft && <button className="btn btn-primary btn-sm" type="button" onClick={() => {
+          onDraft(answer.draft!);
+          setAnswer(undefined);
+        }}><Check size={14} />采用草稿</button>}
+        <button className="btn btn-sm" type="button" onClick={() => setAnswer(undefined)}>
+          <X size={14} />关闭
+        </button>
+      </div>
+    </div>}
+  </section>;
+}
