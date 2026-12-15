@@ -5,7 +5,6 @@ The logical path is always NAME.sqlite, even while only NAME.sqlite.zst exists.
 
 from compression import zstd
 from contextlib import closing, contextmanager
-import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ import sqlite3
 import stat
 from tempfile import TemporaryDirectory
 
+import local_files as files
 from timeline import DB_VERSION
 
 
@@ -23,12 +23,8 @@ MAX_SIZE = 8 * 1024**3
 @contextmanager
 def locked(folder):
     folder.mkdir(exist_ok=True)
-    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with files.directory(folder) as root, files.locked(root):
         yield
-    finally:
-        os.close(fd)
 
 
 def names(folder):
@@ -41,7 +37,7 @@ def regular(path):
         info = path.lstat()
     except FileNotFoundError:
         return False
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    if files.linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError(f'{path.name} 必须是普通文件，不能是链接')
     return True
 
@@ -51,6 +47,10 @@ def stored(path):
     hot_exists, cold_exists = regular(path), regular(cold)
     if hot_exists and cold_exists:
         raise ValueError(f'{path.stem} 同时存在数据库和归档，请人工核对')
+    if os.name == 'nt' and (hot_exists or cold_exists):
+        actual = path if hot_exists else cold
+        if actual.name not in os.listdir(path.parent):
+            raise ValueError(f'请使用存档原名（含大小写）：{path.stem}')
     for suffix in ('-journal', '-wal', '-shm'):
         sidecar = path.with_name(path.name + suffix)
         if regular(sidecar):
@@ -86,6 +86,27 @@ def _exclusive(path):
         db.execute('BEGIN EXCLUSIVE')
         existing(path)
         yield db
+
+
+@contextmanager
+def reserve(path, *, check=False):
+    """Prevent concurrent database access while retiring a hot file."""
+    stamp = _stamp(path)
+    with _exclusive(path) as db:
+        if check:
+            _check(db)
+        if os.name != 'nt':
+            # Closing this descriptor also drops POSIX SQLite locks. Keep it open through publication.
+            with path.open('rb') as src:
+                yield src
+            return
+    # SQLite for Windows does not share DELETE. Close it under the directory
+    # mutex, deny other readers/writers, then recheck the file and sidecars.
+    import win_files
+    with os.fdopen(win_files.open_file(path, os.O_RDONLY, share=win_files.SHARE_DELETE), 'rb') as src:
+        if existing(path) != path or _stamp(path) != stamp:
+            raise ValueError(f'存档已变化：{path.stem}')
+        yield src
 
 
 def _compress(src, target):
@@ -143,37 +164,30 @@ def _publish(path, staging, source, stamp):
     """Publish without replacement. A crash may leave both names, never neither."""
     target = path.with_suffix('.sqlite.zst') if source == path else path
     staging.chmod(0o600)
-    with staging.open('rb') as stream:
-        os.fsync(stream.fileno())
+    files.sync_file(staging)
     if stored(path) != source or _stamp(source) != stamp:
         raise ValueError(f'存档已变化：{path.stem}')
-    fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    with files.directory(path.parent) as folder:
         os.link(staging, target)
         staging.unlink()
-        os.fsync(fd)
+        files.sync_directory(folder)
         if source is not None:
             source.unlink()
-            os.fsync(fd)
-    finally:
-        os.close(fd)
+            files.sync_directory(folder)
 
 
 def pack(path):
     if existing(path) != path:
         raise ValueError(f'已经归档：{path.stem}')
-    with TemporaryDirectory(dir=path.parent) as tmp, _exclusive(path) as db:
-        _check(db)
+    with TemporaryDirectory(dir=path.parent) as tmp, reserve(path, check=True) as src:
         staging = Path(tmp) / 'archive.zst'
         stamp = _stamp(path)
-        # Closing any fd for this inode drops the process's POSIX SQLite locks.
-        with path.open('rb') as src:
-            try:
-                if _compress(src, staging) != _decode(staging):
-                    raise ValueError('归档回读与源文件不一致')
-            except zstd.ZstdError as exc:
-                raise ValueError(f'压缩失败：{exc}') from exc
-            _publish(path, staging, path, stamp)
+        try:
+            if _compress(src, staging) != _decode(staging):
+                raise ValueError('归档回读与源文件不一致')
+        except zstd.ZstdError as exc:
+            raise ValueError(f'压缩失败：{exc}') from exc
+        _publish(path, staging, path, stamp)
 
 
 @contextmanager
@@ -221,7 +235,7 @@ def restore(path):
 def delete(path):
     source = existing(path)
     if source == path:
-        with _exclusive(path):
+        with reserve(path):
             source.unlink()
     else:
         source.unlink()

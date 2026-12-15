@@ -3,7 +3,6 @@ import argparse
 from contextlib import closing, ExitStack
 from copy import deepcopy
 import hashlib
-import os
 from pathlib import Path
 import secrets
 import shutil
@@ -11,6 +10,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 import archive
+import local_files
 import migrate_v3
 import resource_runtime
 import setting
@@ -101,23 +101,19 @@ def run(backup, publish):
             state.require(archive.regular(path) and checksum(path) == checksum(backup / path.name), '备份与源不符')
         for path in paths:
             state.require(archive.existing(path) == path, '仅处理已关闭热档')
-            locks.enter_context(archive._exclusive(path))
+            locks.enter_context(archive.reserve(path))
             target = Path(tmp) / path.name
             migrate(backup / path.name, target)
             target.chmod(0o600)
-            with target.open('rb') as f:
-                os.fsync(f.fileno())
+            local_files.sync_file(target)
         if publish:
             published = []
             try:
                 for path in paths:
                     (Path(tmp) / path.name).replace(path)
                     published.append(path)
-                fd = os.open(story.SLOTS, os.O_DIRECTORY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+                with local_files.directory(story.SLOTS) as folder:
+                    local_files.sync_directory(folder)
             except BaseException:
                 for path in published:
                     restored = Path(tmp) / path.name

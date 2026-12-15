@@ -52,7 +52,7 @@ class ResourceLibraryTest(unittest.TestCase):
         self.life = self.root / 'life/package.yaml'
         for path, raw in [(self.base, BASE), (self.life, LIFE)]:
             path.parent.mkdir(parents=True)
-            path.write_text(raw, encoding='utf-8')
+            path.write_text(raw, encoding='utf-8', newline='\n')
         self.view = routes.api_resources()
         self.assertTrue(self.view['validation']['valid'], self.view['validation'])
 
@@ -138,7 +138,7 @@ class ResourceLibraryTest(unittest.TestCase):
         for path in (self.life, self.life.parent, self.root):
             outside = self.tmp / 'outside'
             path.rename(outside)
-            path.symlink_to(outside)
+            path.symlink_to(outside, target_is_directory=outside.is_dir())
             with self.subTest(path=path), self.assertRaises(HTTPException):
                 routes.api_resources()
             with self.assertRaises(HTTPException):
@@ -152,7 +152,7 @@ class ResourceLibraryTest(unittest.TestCase):
 
         def swap(_):
             self.life.parent.rename(outside)
-            self.life.parent.symlink_to(outside)
+            self.life.parent.symlink_to(outside, target_is_directory=True)
 
         with patch.object(resource_runtime, 'validate', side_effect=swap), self.assertRaises(HTTPException):
             routes.api_save_package('life', self.body(raw=LIFE + '# 草稿'))

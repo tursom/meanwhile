@@ -2,11 +2,41 @@
 
 Web：[世界工作台与能力覆盖](STUDIO.md) · [可选模型、数据范围与配置](ASSISTANT.md)。
 
-在项目根目录启动 `./admin/start.sh`，或 `admin/.venv/bin/python -B -m story_server`。服务前台运行，Ctrl+C 停止。管理台 http://127.0.0.1:8765/ ，交互文档 `/docs`，机器可读契约 `/openapi.json`。默认只允许本机访问。无需启动第二个 Admin 后端。
+在项目根目录启动 `./admin/start.sh`（Linux）或 `.\admin\start.ps1`（Windows）。服务前台运行，Ctrl+C 停止。管理台 http://127.0.0.1:8765/ ，交互文档 `/docs`，机器可读契约 `/openapi.json`。默认只允许本机访问。无需启动第二个 Admin 后端。
 
 ## 安装与验证
 
 已有虚拟环境、前端产物和客户端时可跳过构建。新环境使用 Python 3.14（含 `compression.zstd`）、Go 1.22+、Node.js 及 npm。
+
+### Windows 启动与验证
+
+先按[Windows 初始化](../README.md#windows-初始化)准备 `admin\.venv`、`admin\dist` 和 `client\story.exe`。PowerShell 5.1 / 7 可从任意目录运行 `& 'C:\My Projects\Meanwhile\admin\start.ps1'`。脚本继承当前进程的配置，不激活或创建环境。若策略不允许执行脚本，从**项目根目录**直接运行等价命令，无需更改执行策略：
+
+```powershell
+& '.\admin\.venv\Scripts\python.exe' -X utf8 -B -m story_server
+```
+
+默认 TCP 端口为 `8765`。若已占用，在两个新窗口进入项目根目录，改用同一个空闲端口，例如：
+
+```powershell
+# 窗口 A：服务端，只监听本机
+$env:STORY_HOST = '127.0.0.1'
+$env:STORY_PORT = '18765'
+.\admin\start.ps1
+```
+
+```powershell
+# 窗口 B：客户端，示例假定本机免认证
+$env:STORY_URL = 'http://127.0.0.1:18765'
+Invoke-RestMethod -Uri "$env:STORY_URL/api/v1/system/status"
+.\client\story.exe --json list
+```
+
+`STORY_URL` 是客户端基址，不含 `/api/v1`；也可在命令前传 `--url`。已启用认证时，状态接口需管理令牌，Go 列档从 `STORY_TOKEN` 读取令牌。预演、提交与失败恢复见[客户端说明](../client/README.md)和[PowerShell 草稿示例](../engine/README.md#windows-离线-cli)。
+
+### Linux 启动与验证
+
+也可直接运行 `admin/.venv/bin/python -B -m story_server`。
 
 ```sh
 python3 -m venv --copies admin/.venv

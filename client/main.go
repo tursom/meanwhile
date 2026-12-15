@@ -172,6 +172,8 @@ func readObject(path string, in io.Reader) (json.RawMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取 JSON: %w", err)
 	}
+	// Windows PowerShell can prepend a BOM when writing UTF-8 files.
+	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
 	data = bytes.Trim(data, " \r\n\t")
 	if len(data) == 0 || data[0] != '{' || !utf8.Valid(data) || !json.Valid(data) {
 		return nil, errors.New("输入必须是单个 UTF-8 JSON 对象")

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-import fcntl
+from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 import json
 import os
@@ -16,6 +15,7 @@ from tempfile import TemporaryDirectory
 import yaml
 
 import engine_bridge as bridge
+import local_files as files
 import resource_catalog
 
 
@@ -33,30 +33,28 @@ def _check_name(name: str) -> None:
 
 
 @contextmanager
-def _directory(name: Path | str, parent: int | None = None):
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-    except FileNotFoundError:
-        raise
-    except OSError as exc:
-        raise ValueError(f'资源目录不可用或为符号链接：{name}') from exc
-    try:
-        yield fd
-    finally:
-        os.close(fd)
+def _directory(name: Path | str, parent: int | Path | None = None):
+    with ExitStack() as stack:
+        try:
+            folder = stack.enter_context(files.directory(name, parent))
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise ValueError(f'资源目录不可用或为符号链接：{name}') from exc
+        yield folder
 
 
-def _read(root: int) -> dict[str, str]:
+def _read(root: int | Path) -> dict[str, str]:
     sources = {}
     for name in sorted(os.listdir(root)):
-        info = os.stat(name, dir_fd=root, follow_symlinks=False)
-        if stat.S_ISLNK(info.st_mode):
+        info = files.info(root, name)
+        if files.linked(info):
             raise ValueError(f'资源目录不允许符号链接：{name}')
         if not stat.S_ISDIR(info.st_mode):
             continue
         with _directory(name, root) as folder:
             try:
-                fd = os.open(MANIFEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                fd = files.open_file(folder, MANIFEST, os.O_RDONLY)
             except FileNotFoundError:
                 continue
             except OSError as exc:
@@ -81,22 +79,24 @@ def source_snapshot() -> tuple[dict[str, str], str]:
     return sources, _revision(sources)
 
 
-def _replace(root: int, name: str, raw: str, revision: str) -> None:
+def _replace(root: int | Path, name: str, raw: str, revision: str) -> None:
     with _directory(name, root) as folder:
         tmp = f'.manifest-{secrets.token_hex(16)}'
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+        fd = files.open_file(folder, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         try:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(raw.encode('utf-8'))
-                mode = os.stat(MANIFEST, dir_fd=folder, follow_symlinks=False).st_mode
-                os.fchmod(fd, mode & 0o777)
+                if os.name != 'nt':
+                    os.fchmod(fd, files.info(folder, MANIFEST).st_mode & 0o777)
+                stream.flush()
+                os.fsync(fd)
             if (_revision(_read(root)) != revision
-                    or not os.path.samestat(os.fstat(root), CONTENT.lstat())
-                    or not os.path.samestat(os.fstat(folder), os.stat(name, dir_fd=root, follow_symlinks=False))):
+                    or not os.path.samestat(files.info(root), CONTENT.lstat())
+                    or not os.path.samestat(files.info(folder), files.info(root, name))):
                 raise RevisionConflict('资源库在校验期间已变化，请刷新后重试')
-            os.replace(tmp, MANIFEST, src_dir_fd=folder, dst_dir_fd=folder)
+            files.replace(folder, tmp, MANIFEST)
         except BaseException:
-            os.unlink(tmp, dir_fd=folder)
+            files.unlink(folder, tmp)
             raise
 
 
@@ -198,9 +198,7 @@ def edit_package(name: str, revision: str, *, raw: str | None = None, resource: 
     _check_name(name)
     if (raw is None) == (resource is None) or (create and resource is None):
         raise ValueError('请提交整份 raw 清单或单个 resource；新建资源需提供 resource')
-    with _directory(CONTENT) as root:
-        # Also serialize writers in different service processes.
-        fcntl.flock(root, fcntl.LOCK_EX)
+    with _directory(CONTENT) as root, files.locked(root):
         sources = _read(root)
         if _revision(sources) != revision:
             raise RevisionConflict('资源库版本已变化，请保留草稿并刷新后重试')

@@ -2,9 +2,9 @@
 
 **玩家创世权**：明确要求改变设定时才走[创世操作](AUTHOR.md)。`author preview` 只读预演，核对目标和差异并取得玩家确认后才 `author apply`，`author history` 查本线记录。操作只追加零分钟管理节点，不消耗剧情回合，不产生角色记忆。普通回合不能创建创世状态、规则、锁或化身；已有 `normal` 状态可用顶层 `status_values` 编辑。另见[动态规则](AUTHOR_RULES.md)和[化身与能力](AUTHOR_ACTORS.md)。
 
-**常驻模式**：从工作区根目录运行 `./admin/start.sh`，同时提供 [Admin](http://127.0.0.1:8765/) 和 [Story Engine Server](../story_server/README.md)。普通回合优先用 [Go 客户端](../client/README.md)，如 `client/story context '关键词'`、`client/story commit 版本号 < turn.json`，无需启动 Python。未指定档名时使用服务的当前档及活动分支；显式 `--save` 默认选 `main`，使用其他分支时还要传 `--branch`。以 `client/story --json list` 核对当前档和分支，回合内固定同一目标。下表未被客户端支持的本地管理操作仍用 Python CLI。
+**常驻模式**：从工作区根目录运行 `./admin/start.sh`（[Windows](../story_server/README.md#windows-启动与验证) 用 `.\admin\start.ps1`），同时提供 [Admin](http://127.0.0.1:8765/) 和 [Story Engine Server](../story_server/README.md)。普通回合优先用 [Go 客户端](../client/README.md)，如 `client/story context '关键词'`、`client/story commit 版本号 turn.json`，无需启动 Python。未指定档名时使用服务的当前档及活动分支；显式 `--save` 默认选 `main`，使用其他分支时还要传 `--branch`。以 `client/story --json list` 核对当前档和分支，回合内固定同一目标。下表未被客户端支持的本地管理操作仍用 Python CLI。
 
-在工作区直接说「读档主线并继续」或「新开林间药铺，叫雾松」。仅管理存档时不演戏。有管理权限且服务可用时，资源、故事和存档管理优先用 [Admin 接口](../story_server/README.md#资源故事与存档) 或管理台。下表是工作区根目录下 `python3 engine/story.py` 的参数；在 `engine/` 内使用 `python3 story.py`。
+在工作区直接说「读档主线并继续」或「新开林间药铺，叫雾松」。仅管理存档时不演戏。有管理权限且服务可用时，资源、故事和存档管理优先用 [Admin 接口](../story_server/README.md#资源故事与存档) 或管理台。下表是工作区根目录下 `python3 engine/story.py` 的参数；在 `engine/` 内使用 `python3 story.py`。Windows 请用[虚拟环境中的 python.exe](#windows-离线-cli)。
 
 | 对话示例 | 参数 | 效果 |
 |---|---|---|
@@ -322,4 +322,36 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 
 运行时只接受 SQLite `user_version=11` 和 `schema_version=14`。原 v13/10 存档请按[时间线迁移说明](TIMELINE.md)离线迁移并校验，不能只改版本号。格式迁移不自动安装新玩法。
 
-本工作区已安装 `.venv`，命令 `python3 story.py` 自动使用它。重建环境使用支持 `compression.zstd` 的 Python 3.14，在本目录运行 `python3 -m venv --copies .venv`，再运行 `.venv/bin/python -m pip install -r requirements-test.txt`（仅游玩可改用 `requirements.txt`）。测试：`.venv/bin/python -B -m unittest discover -v`。
+## Windows 离线 CLI
+
+在 PowerShell 5.1 / 7 中进入项目根目录。只用离线引擎需要 Python 3.14（含 `compression.zstd`），不需要管理服务、Node、Go 或 Docker。已有[管理台环境](../README.md#windows-初始化)时跳过安装，直接用 `$python = '.\admin\.venv\Scripts\python.exe'`；否则首次安装：
+
+```powershell
+py -3.14 -X utf8 -m venv .\engine\.venv
+$python = '.\engine\.venv\Scripts\python.exe'
+& $python -X utf8 -m pip install -r .\engine\requirements.txt
+```
+
+每次打开新窗口时重新设置上述 `$python`，不必重复安装。以下查询不建档：
+
+```powershell
+& $python -X utf8 -B .\engine\story.py stories
+& $python -X utf8 -B .\engine\story.py form --story old-town --start '初遇' --player shared.tursom
+```
+
+草稿、问卷答案等 JSON 文件请存为 **UTF-8 无 BOM**。PowerShell 不支持 Bash 的 `< 文件`，5.1 的 `>` 默认写 UTF-16，`Set-Content -Encoding UTF8` 会加 BOM。已有当前档时，离线 `graph preview` 只读标准输入，用局部 `$OutputEncoding` 将中文传给 Python：
+
+```powershell
+$draft = 'C:\My Drafts\回合 1.json'
+& {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -LiteralPath $draft -Raw -Encoding UTF8 -ErrorAction Stop |
+        & $python -X utf8 -B .\engine\story.py graph preview --brief
+}
+```
+
+常驻模式则直接传文件路径，例如 `.\client\story.exe --save '主线' --branch main graph preview --brief --file $draft`。两种入口的 `commit` 都可在版本号后传 `$draft`，只用同一入口、同一档和分支核对后的版本与原稿提交一次。
+
+## Linux 离线 CLI
+
+本目录已有 `.venv` 时，命令 `python3 story.py` 自动使用它。重建环境使用支持 `compression.zstd` 的 Python 3.14，在本目录运行 `python3 -m venv --copies .venv`，再运行 `.venv/bin/python -m pip install -r requirements-test.txt`（仅游玩可改用 `requirements.txt`）。测试：`.venv/bin/python -B -m unittest discover -v`。

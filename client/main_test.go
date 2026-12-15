@@ -32,7 +32,18 @@ func serve(t *testing.T, h http.HandlerFunc) string {
 	t.Setenv("STORY_ADMIN_TOKEN", "")
 	t.Setenv("STORY_SAVE", "")
 	t.Setenv("STORY_BRANCH", "")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// os.UserConfigDir uses different environment variables on Windows, macOS and Unix.
+	dir := filepath.Join(t.TempDir(), "用户 配置")
+	for _, key := range []string{"APPDATA", "USERPROFILE", "HOME", "XDG_CONFIG_HOME"} {
+		t.Setenv(key, dir)
+	}
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel, err := filepath.Rel(dir, config); err != nil || !filepath.IsLocal(rel) {
+		t.Fatalf("config directory %q outside test directory %q", config, dir)
+	}
 	return srv.URL
 }
 
@@ -183,8 +194,8 @@ func TestNoCurrentFallback(t *testing.T) {
 
 func TestCommit(t *testing.T) {
 	const turn = `{"input":"买茶","big":9007199254740993}`
-	file := filepath.Join(t.TempDir(), "回合.json")
-	if err := os.WriteFile(file, []byte(turn), 0600); err != nil {
+	file := filepath.Join(t.TempDir(), "回合 草稿.json")
+	if err := os.WriteFile(file, []byte("\uFEFF\r\n"+turn+"\r\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
@@ -278,7 +289,7 @@ func TestQuerySlot(t *testing.T) {
 
 func TestPreviewFile(t *testing.T) {
 	const turn = `{"narration":"门铃响了。","big":9007199254740993}`
-	file := filepath.Join(t.TempDir(), "同一 草稿.json")
+	file := filepath.Join(t.TempDir(), "同一 草稿=1.json")
 	if err := os.WriteFile(file, []byte(turn), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +314,7 @@ func TestPreviewFile(t *testing.T) {
 	t.Setenv("STORY_SAVE", "a")
 	invoke(t, "not stdin", "预演\n", "graph", "--tag=起点", "preview", "--director", "--file", file, "--brief", "--regenerate")
 	invoke(t, "", "预演\n", append(append([]string{"graph"}, args...), "--file="+file)...)
-	invoke(t, turn, "预演\n", append(append([]string{"graph"}, args...), "--file", "-")...)
+	invoke(t, "\uFEFF"+turn+"\r\n", "预演\n", append(append([]string{"graph"}, args...), "--file", "-")...)
 }
 
 func TestFacetContextAndAdvance(t *testing.T) {
@@ -469,7 +480,8 @@ func TestInvalidInputNeverSent(t *testing.T) {
 	} {
 		failure(t, "{}", args...)
 	}
-	for _, input := range []string{"", `[]`, `null`, `"x"`, `{`, `{} {}`, "{\"bad\":\"\xff\"}"} {
+	for _, input := range []string{"", `[]`, `null`, `"x"`, `{`, `{} {}`, "{\"bad\":\"\xff\"}",
+		"\uFEFF\uFEFF{}", "\uFEFF{} {}", "\xff\xfe{\x00}\x00"} {
 		failure(t, input, "commit", "v1")
 		failure(t, input, "graph", "preview")
 	}

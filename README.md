@@ -28,10 +28,16 @@ It was supposed to be a tavern.
 
 用支持终端与文件读写的 AI Agent 打开本仓库目录即可开始游玩（Agent 会自动读取 [AGENTS.md](AGENTS.md) 与 [engine/README.md](engine/README.md) 了解引擎规则）。
 
-如果已完成安装构建，建议先在终端启动常驻服务：
+完成[安装与构建](#安装与构建首次使用)后，从项目根目录启动常驻服务。Linux：
 
 ```sh
 ./admin/start.sh
+```
+
+Windows（PowerShell 5.1 或 7）：
+
+```powershell
+.\admin\start.ps1
 ```
 
 - 启动后可访问 Web 管理台 `http://127.0.0.1:8765/`，浏览和编辑资源包、管理存档和分支。在[世界工作台](story_server/STUDIO.md)里可以手动主持、观察世界、预演回合、确认创世操作或使用可选 AI 助手。
@@ -71,7 +77,7 @@ It was supposed to be a tavern.
 
 世界、故事、人物、地图、世界书条目和玩法都在 `content/<package>/package.yaml` 中声明。开档时，存档锁定故事、世界及其依赖包的内容。之后修改清单会影响新开局，不会改写已有存档或其分支。
 
-在项目根目录可用 Python CLI 只读查询：
+在项目根目录可用 Python CLI 只读查询（Windows 将 `python3` 换成 `& '.\admin\.venv\Scripts\python.exe' -X utf8`，仅安装 CLI 见[引擎说明](engine/README.md#windows-离线-cli)）：
 
 ```sh
 python3 engine/story.py resources saint_petersburg  # 展开这个包及其依赖；不传包名查全部
@@ -103,7 +109,29 @@ python3 engine/story.py form --story old-town --start 初遇 --player shared.tur
 - **Go 1.22+**（用于构建 `client/story`）
 - **Node.js & npm**（用于构建 `admin/frontend` 管理台前端）
 
-### 初始化命令
+### Windows 初始化
+
+本机 CLI、管理服务和 Go 客户端使用 Windows 原生工具，服务通过回环 TCP 通信。只有**自建**[创意工坊 Registry](registry/README.md#windows-docker-desktop) 才需要 Docker Desktop 的 Linux 容器。只用 CLI 可跳过前端和 Go，见[独立安装](engine/README.md#windows-离线-cli)。
+
+在 Windows PowerShell 5.1 或 PowerShell 7 中逐步执行，先换成实际项目路径。没有 `py` 启动器时用 `& '实际路径\python.exe'` 指向已安装的 Python 3.14，代替 `py -3.14`。不要与 Linux/WSL 共用 `.venv`、`node_modules` 或可执行文件。
+
+含中文的命令可以直接粘贴到终端；若另存为 `.ps1` 供 PowerShell 5.1 执行，请用 UTF-8 **带 BOM**。传给程序的 JSON 和资源清单则使用 UTF-8 **无 BOM**。
+
+```powershell
+Set-Location -LiteralPath 'C:\My Projects\Meanwhile'
+py -3.14 -X utf8 -m venv .\admin\.venv
+& '.\admin\.venv\Scripts\python.exe' -X utf8 -m pip install -r .\admin\requirements.txt
+& '.\admin\.venv\Scripts\python.exe' -X utf8 -B .\engine\story.py stories
+
+npm.cmd --prefix .\admin\frontend ci
+npm.cmd --prefix .\admin\frontend run build
+go -C .\client build -trimpath -o story.exe .
+.\admin\start.ps1
+```
+
+在第二个 PowerShell 窗口进入项目根目录，运行 `.\client\story.exe --url http://127.0.0.1:8765 --json list`。未建档也能列档。访问 <http://127.0.0.1:8765/>；在服务窗口按 Ctrl+C 停止。脚本只使用已有虚拟环境，无需激活，不安装依赖或改写配置。执行策略限制脚本时，可用[直接启动命令](story_server/README.md#windows-启动与验证)。
+
+### Linux 初始化
 
 在项目根目录执行：
 

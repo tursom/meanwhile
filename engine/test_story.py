@@ -14,7 +14,7 @@ class StoryTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         source = Path(__file__).resolve().parent
-        self.python = source / '.venv/bin/python'
+        self.python = source / '.venv' / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
         if not self.python.exists():
             self.python = sys.executable
         engine = self.root / 'engine'
@@ -43,7 +43,7 @@ class StoryTest(unittest.TestCase):
 
     def cli(self, *args, fail=False, turn=None):
         result = subprocess.run([self.python, '-E', 'engine/story.py', *args], cwd=self.root,
-                                input=json.dumps(turn), capture_output=True, text=True)
+                                input=json.dumps(turn), capture_output=True, encoding='utf-8')
         self.assertEqual(result.returncode, int(fail), result.stderr)
         return result.stderr if fail else result.stdout
 

@@ -2,6 +2,35 @@
 
 在仓库根目录执行下列命令。FastAPI 入口 `registry.backend.main:app`，网站和 API 共用一个源。只分发单个 UTF-8 `package.yaml`，不连接游戏管理服务、不读取玩家存档或本地创作目录。网站是原生模块，无 Node 构建或外部 CDN。图标来自 lucide-static 1.91.0，见 [LICENSE](frontend/icons/LICENSE)。
 
+## Windows Docker Desktop
+
+Registry 的发布校验子进程依赖 Linux seccomp 和 `libseccomp.so.2`，不能直接用 Windows Python 运行。请启用 Docker Desktop 的 **Linux 容器**，使用 Compose v2（支持 `up --wait`）。镜像已安装 `libseccomp2`，不需要特权模式。Windows 上的游戏服务和 Go 客户端仍在宿主机运行；只连接已有资源站时不用安装 Docker。
+
+在独立的 PowerShell 5.1 / 7 窗口进入仓库根目录，确认 `docker info --format '{{.OSType}}'` 输出 `linux`。以下示例使用新项目 `meanwhile-demo` 和空闲的本机端口 `8041`。**只在首次建站时**生成两个独立密钥；已有站点应从安全存储载入原值，尤其不要为已有数据库卷重新生成密码。
+
+```powershell
+function New-RegistrySecret {
+    $bytes = [byte[]]::new(32)
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+}
+$env:REGISTRY_DB_PASSWORD = New-RegistrySecret
+$env:REGISTRY_ADMIN_TOKEN = New-RegistrySecret
+```
+
+妥善保管密钥，`$env:` 只在本窗口及其子进程中生效。以下命令在同一窗口逐条执行，遇错先停止。`config -q` 只校验，避免打印含凭据的配置。
+
+```powershell
+$env:REGISTRY_PORT = '8041'
+docker compose -p meanwhile-demo -f .\registry\compose.yaml config -q
+docker compose -p meanwhile-demo -f .\registry\compose.yaml up -d --build --wait
+docker compose -p meanwhile-demo -f .\registry\compose.yaml ps
+Invoke-RestMethod -Uri 'http://127.0.0.1:8041/v1/info'
+```
+
+确认返回 `site_id` 和 `protocol` 后打开 <http://127.0.0.1:8041/>。使用站点管理员令牌登录，按需给作者签发普通令牌。在**另一窗口**按[Windows 游戏端配置](../workshop/README.md#windows-游戏端配置)接入。端口有变时同步调整检查地址和游戏端源地址。结束演示时在原窗口运行 `docker compose -p meanwhile-demo -f .\registry\compose.yaml down`，保留 PostgreSQL 卷；下次使用相同项目名和密钥。
+
 ## 本机 SQLite 演示
 
 需要 Linux、Python 3.11+、`libseccomp.so.2`（Debian 包 `libseccomp2`）。其他系统建议用 Compose。已有独立虚拟环境时跳过安装。

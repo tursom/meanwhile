@@ -42,7 +42,8 @@ class PresetStorage(unittest.TestCase):
         saved = presets.save(self.slots, '朋友 A', raw)
         self.assertEqual(saved, {'朋友 A': FRIEND})
         self.assertEqual(json.loads(self.path.read_text()), saved)
-        self.assertEqual(self.path.stat().st_mode & 0o077, 0)
+        if os.name != 'nt':
+            self.assertEqual(self.path.stat().st_mode & 0o077, 0)
         self.assertEqual(presets.list_presets(self.base / 'other'), {})
         self.assertEqual(presets.delete(self.slots, '朋友 A'), {})
         self.assertEqual(presets.list_presets(self.slots), {})
@@ -93,11 +94,12 @@ class PresetStorage(unittest.TestCase):
                 with self.subTest(name=name, link=link), self.assertRaises(ValueError):
                     presets.save(self.slots, '新版', FRIEND)
                 path.unlink()
-        os.mkfifo(self.path)
-        with self.assertRaises(ValueError):
-            presets.list_presets(self.slots)
+        if hasattr(os, 'mkfifo'):
+            os.mkfifo(self.path)
+            with self.assertRaises(ValueError):
+                presets.list_presets(self.slots)
         alias = self.base / 'alias'
-        alias.symlink_to(self.slots)
+        alias.symlink_to(self.slots, target_is_directory=True)
         with self.assertRaises(ValueError):
             presets.list_presets(alias)
         self.assertEqual(target.read_text(), '{}')

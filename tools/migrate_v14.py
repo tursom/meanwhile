@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 import archive
 import blocks
+import local_files
 import story
 import timeline
 import type_modules
@@ -218,11 +219,8 @@ def copy_checked(src, dst):
 
 
 def sync_dir(folder):
-    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    with local_files.directory(folder) as handle:
+        local_files.sync_directory(handle)
 
 
 def publish(folder, names, stamps, before, after, backup):
@@ -273,7 +271,7 @@ def run(folder, names, *, apply=False, checking=False, backup=None, affection=Fa
                 # Reject WAL before opening read/write. Closing another fd for
                 # this inode later would release SQLite's POSIX locks.
                 check_header(before / filename)
-                locks.enter_context(archive._exclusive(path))
+                locks.enter_context(archive.reserve(path))
         for filename in stamps:
             if filename == 'CURRENT':
                 if checking:
@@ -284,8 +282,7 @@ def run(folder, names, *, apply=False, checking=False, backup=None, affection=Fa
             if apply:
                 staged = after / filename
                 staged.chmod(0o600)
-                with staged.open('rb') as stream:
-                    os.fsync(stream.fileno())
+                local_files.sync_file(staged)
             label = 'v14/11 affection -100..100' if affection else 'v13/10 -> v14/11'
             print(f'{label}, {count} nodes checked')
         require(inventory(folder, names) == stamps, 'source changed during migration')

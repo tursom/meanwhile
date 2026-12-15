@@ -1,4 +1,4 @@
-"""Manage independent story slots and assemble turn context (Linux, Python 3)."""
+"""Manage independent story slots and assemble turn context."""
 
 import argparse
 import hashlib
@@ -13,9 +13,18 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
 # Keep the existing `python3 story.py` entry point working with local dependencies.
-VENV = ROOT / '.venv' / 'bin' / 'python'
+VENV = ROOT / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 if __name__ == '__main__' and sys.prefix == sys.base_prefix and VENV.is_file():
+    if os.name == 'nt':
+        import subprocess
+        sys.exit(subprocess.call([VENV, '-B', *sys.argv]))
     os.execv(VENV, [str(VENV), '-B', *sys.argv])
+
+if __name__ == '__main__' and os.name == 'nt':
+    # Keep the JSON pipe protocol UTF-8 even on legacy Windows code pages.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty():
+            stream.reconfigure(encoding='utf-8')
 
 import archive
 import timeline as tree
@@ -43,6 +52,8 @@ ACTIVE = SLOTS / 'CURRENT'
 def slot(name):
     if not re.fullmatch(r'[\w-][\w -]{0,47}', name) or name.endswith(' '):
         raise ValueError('存档名限 1 至 48 个字，可用文字、数字、下划线、短横线和内部空格')
+    if os.name == 'nt' and os.path.isreserved(name):
+        raise ValueError('存档名不能使用 Windows 保留设备名')
     return SLOTS / f'{name}.sqlite'
 
 
@@ -62,7 +73,7 @@ def select(path):
     archive.regular(ACTIVE)
     with TemporaryDirectory(dir=SLOTS) as tmp:
         marker = Path(tmp) / 'CURRENT'
-        marker.write_text(path.stem + '\n', encoding='utf-8')
+        marker.write_text(path.stem + '\n', encoding='utf-8', newline='\n')
         marker.replace(ACTIVE)
 
 
@@ -1013,7 +1024,7 @@ def read_creation_json(source, label):
         raw = raw.encode('utf-8')
     require(len(raw) <= limit, f'{label}不能超过 1 MiB')
     try:
-        data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
+        data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique)
         # Reject non-finite numbers (including exponent overflow) and unpaired surrogates.
         json.dumps(data, ensure_ascii=False, allow_nan=False).encode('utf-8')
     except RecursionError as exc:
@@ -1044,12 +1055,17 @@ def load_creation_inputs(args):
         args.casting = config
 
 
+def read_draft(source):
+    raw = sys.stdin.read() if source == '-' else Path(source).read_text(encoding='utf-8')
+    return json.loads(raw.removeprefix('\ufeff'))
+
+
 def main():
     args = command_parser().parse_args()
     if args.command == 'author' and args.action != 'history':
-        args.draft = json.loads(sys.stdin.read() if args.draft == '-' else Path(args.draft).read_text(encoding='utf-8'))
+        args.draft = read_draft(args.draft)
     if args.command == 'graph' and args.query == 'preview':
-        args.draft = json.load(sys.stdin)
+        args.draft = read_draft('-')
     # Presets manage their own lock. Resolve them before entering the save transaction.
     if args.command == 'new' or (args.command == 'casting' and args.query == 'preview'):
         load_creation_inputs(args)
@@ -1058,7 +1074,7 @@ def main():
     if args.command in ('casting', 'preset'):
         return run(args)
     if args.command == 'commit':
-        args.turn = json.loads(sys.stdin.read() if args.draft == '-' else Path(args.draft).read_text(encoding='utf-8'))
+        args.turn = read_draft(args.draft)
     with archive.locked(SLOTS):
         run(args)
 

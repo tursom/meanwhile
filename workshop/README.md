@@ -2,7 +2,29 @@
 
 [独立资源站](../registry/README.md) 负责账号、下载与审核。本机的 `story_server` 管理组合，只有本机管理接口能访问它；玩家读档不要求本站在线。无需把游戏服务暴露到互联网。
 
-## 在临时环境走一遍
+## Windows 游戏端配置
+
+按[Windows 初始化](../README.md#windows-初始化)构建管理台和客户端。可连接已有 HTTPS 站点，或另按 [Docker Desktop 示例](../registry/README.md#windows-docker-desktop)启动本机 Registry。只有资源站需要 Linux，游戏端不需要 WSL。以下示例假定本机站点公开读取，端口 `8041`；游戏管理台使用 `8765`。
+
+在新的 PowerShell 5.1 / 7 窗口进入项目根目录，**启动游戏服务之前**设置源。示例是完整的源列表，已有配置请保留原有别名并合并；基址不加 `/v1`。
+
+```powershell
+$env:STORY_REGISTRIES = '{"dev":"http://127.0.0.1:8041"}'
+# 仅私有站读取或发布时，使用事先安全注入的普通站点令牌：
+# $env:STORY_REGISTRY_TOKEN_DEV = $env:MY_PUBLISH_TOKEN
+.\admin\start.ps1
+```
+
+打开 <http://127.0.0.1:8765/> → 创意工坊，选 `dev` 搜索。新站尚无包时结果为空。不要把 `REGISTRY_ADMIN_TOKEN` 或数据库密码传给游戏服务。需要单独指定组合库时，在启动前设置 `$env:STORY_WORKSHOP_HOME = 'C:\My Games\Workshop'`，指向本机可写目录。
+
+使用 Go 工坊命令时，先为游戏服务和客户端分别注入同一个 `STORY_ADMIN_TOKEN`（本机管理令牌，不是资源站令牌）。在客户端窗口运行：
+
+```powershell
+.\client\story.exe --url http://127.0.0.1:8765 --json workshop profiles
+.\client\story.exe --url http://127.0.0.1:8765 --json workshop search dev '林间药铺'
+```
+
+## 在临时环境走一遍（Linux）
 
 从项目根目录运行，先按[主说明](../README.md)安装 `admin/.venv` 并构建管理台。以下演示需要 Linux 和 `libseccomp.so.2`：
 
@@ -16,7 +38,7 @@ admin/.venv/bin/python -B tools/workshop_smoke.py --serve
 
 ## 接入自己的资源站
 
-在启动 `./admin/start.sh` 的进程中配置下列环境变量。源别名由小写字母开头，允许小写字母、数字、下划线，最长 64 字符。只接受 HTTPS，回环开发地址允许 HTTP。一个组合可显式使用多个源；只连接本机配置的地址，不跟随重定向，不使用远端返回的 URL 或源别名来下载依赖。
+在启动 `./admin/start.sh` 或 `.\admin\start.ps1` 的进程中配置下列环境变量。源别名由小写字母开头，允许小写字母、数字、下划线，最长 64 字符。只接受 HTTPS，回环开发地址允许 HTTP。一个组合可显式使用多个源；只连接本机配置的地址，不跟随重定向，不使用远端返回的 URL 或源别名来下载依赖。
 
 ```sh
 export STORY_REGISTRIES='{"community":"https://packages.example.org","dev":"http://127.0.0.1:8780"}'
@@ -53,6 +75,8 @@ export STORY_REGISTRY_TOKEN_COMMUNITY="$MY_PUBLISH_TOKEN"
 - `GET /profiles/{profile_id}/updates?lock_id=...` 按各根包所在站点、作者和包 ID 查询 `sort=version` 首屏（需站点支持全局版本排序）。按三段整数比较，不降级。`items` 仅列有更新的 `{current,latest}` 坐标，`roots` 是含未变根包的完整建议列表。不会独立升级传递依赖。沿用组合 `source`、`overrides`，将新 `roots` 交给 `POST /plans` 重新检查兼容性，再手动确认。导出、更新和整合包预览都要求当前锁，过时返回 409。
 
 ## 作者流程
+
+原文 SHA-256 包含换行和注释。仓库的 `.gitattributes` 指定 `content/*/package.yaml` 以 LF 检出；编辑时也请保持 UTF-8 无 BOM、LF。既有工作区可用 `git ls-files --eol 'content/*/package.yaml'` 检查 `w/lf`。若看到 `w/crlf`，先保护本地修改并核对已发布的原文，勿直接覆盖或批量转换。
 
 1. 先向站点申请作者命名空间与发布令牌。创意工坊 → 发布本地包，选择 `content/<id>/package.yaml`，填写许可、分级、说明。只共享有权分发的资料。**清单原文包含注释、隐藏资料和剧透**。
 2. 按依赖顺序发布，例如 `narrative` 在 `shared` 之前，`human`、`life`、`narrative`、`shared` 均先于 `fantasy`。默认绑定同作者，跨作者时明确指定直接依赖作者，必须与本地原文字节完全一致。不要自动代发其他作者的包。

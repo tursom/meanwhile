@@ -4,6 +4,7 @@ from copy import deepcopy
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from typing import Annotated, Literal
@@ -101,19 +102,24 @@ class _Loader(yaml.SafeLoader):
 
 
 def _package_id(name):
-    if not isinstance(name, str) or not re.fullmatch(_PACKAGE, name) or name == 'core':
+    if (not isinstance(name, str) or not re.fullmatch(_PACKAGE, name) or name == 'core'
+            or (os.name == 'nt' and os.path.isreserved(name))):
         raise ValueError(f'非法或保留的资源包名：{name!r}')
     return name
+
+
+def _linked(path):
+    return path.is_symlink() or (os.name == 'nt' and path.is_junction())
 
 
 def _discover(root):
     if not root.exists():
         return
     for folder in root.iterdir():
-        if folder.is_symlink():
+        if _linked(folder):
             raise ValueError(f'资源包不允许符号链接：{folder}')
         path = folder / 'package.yaml'
-        if folder.is_dir() and (path.exists() or path.is_symlink()):
+        if folder.is_dir() and (path.exists() or _linked(path)):
             yield _package_id(folder.name)
 
 
@@ -139,7 +145,7 @@ def _manifest(root, name, overrides):
             raise ValueError(f'资源包 id 与组合不符：{name}')
         return manifest
     path = root / name / 'package.yaml'
-    if path.parent.is_symlink() or path.is_symlink():
+    if _linked(path.parent) or _linked(path):
         raise ValueError(f'资源包不允许符号链接：{path}')
     try:
         if name in overrides:
@@ -329,7 +335,7 @@ def load(names: list[str] | None = None, root: Path | None = None, *, overrides:
     for name in overrides:
         _package_id(name)
     try:
-        if names != [] and root.is_symlink():
+        if names != [] and _linked(root):
             raise ValueError(f'资源根目录不允许符号链接：{root}')
         if names is None:
             selected = set(_discover(root)) | overrides.keys()

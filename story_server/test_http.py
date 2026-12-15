@@ -24,6 +24,7 @@ from story_server.service import bridge, story
 
 
 TURN = {'input': '等一会儿', 'minutes': 1, 'narration': '雨声稍歇。'}
+CLIENT = ROOT / 'client' / ('story.exe' if os.name == 'nt' else 'story')
 SAVE = '/api/v1/saves/' + quote('测试档')
 MAIN = SAVE + '/branches/main'
 SIDE = SAVE + '/branches/side'
@@ -529,11 +530,11 @@ class StoryHTTP(IsolatedHTTP):
             'regenerate': 'rewrite', 'turn': dict(TURN, simulation={'director_replies': {retry_key: None}})})
         self.assertEqual(skipped['simulation']['director']['skipped'], ['news'])
 
-    @unittest.skipUnless((ROOT / 'client/story').is_file(), 'build Go client first')
+    @unittest.skipUnless(CLIENT.is_file(), 'build Go client first')
     def test_client_agent_director_round_trip(self):
         def client(*args, draft=None):
-            return json.loads(subprocess.check_output([ROOT / 'client/story', '--url', self.url, '--save', '测试档',
-                '--branch', 'main', *args], text=True, input=json.dumps(draft)))
+            return json.loads(subprocess.check_output([CLIENT, '--url', self.url, '--save', '测试档',
+                '--branch', 'main', *args], encoding='utf-8', input=json.dumps(draft)))
         setup = self.cue_director()
         plan = client('graph', 'preview', '--director', draft={'input': TURN['input'], 'minutes': 1})
         self.assertEqual(plan['version'], setup['version'])
@@ -589,11 +590,11 @@ class StoryHTTP(IsolatedHTTP):
             self.call(MAIN + '/turns', dict(body, version=saved['version'], request_id='change'))
             self.call(MAIN + '/turns', dict(body, version=saved['version'], request_id='stale'), expected=409)
 
-    @unittest.skipUnless((ROOT / 'client/story').is_file(), 'build Go client first')
+    @unittest.skipUnless(CLIENT.is_file(), 'build Go client first')
     def test_native_client(self):
         def client(*args, stdin=''):
-            return subprocess.check_output([ROOT / 'client/story', '--url', self.url, '--save', '测试档',
-                                            '--branch', 'main', '--json', *args], text=True, input=stdin)
+            return subprocess.check_output([CLIENT, '--url', self.url, '--save', '测试档',
+                                            '--branch', 'main', '--json', *args], encoding='utf-8', input=stdin)
         ctx = json.loads(client('context', '测试'))
         self.assertEqual(ctx['step'], 0)
         self.assertIn('text', json.loads(client('scene')))
@@ -610,8 +611,8 @@ class StoryHTTP(IsolatedHTTP):
         path.write_text(json.dumps(dict(TURN, payments=[payment])), encoding='utf-8')
         brief = json.loads(json.loads(client('graph', 'preview', '--brief', '--file', path))['text'])
         self.assertEqual(brief['version'], delta['version'])
-        rendered = subprocess.check_output([ROOT / 'client/story', '--url', self.url, '--save', '测试档',
-            '--branch', 'main', '--render', 'commit', brief['version'], path], text=True)
+        rendered = subprocess.check_output([CLIENT, '--url', self.url, '--save', '测试档',
+            '--branch', 'main', '--render', 'commit', brief['version'], path], encoding='utf-8')
         self.assertIn(TURN['narration'], rendered)
         self.assertTrue(rendered.startswith('**旅人手记**'))
         self.assertEqual(rendered.count(TURN['narration']), 1)

@@ -1,7 +1,6 @@
 """Machine-local casting presets shared by the CLI and Admin."""
 
-from contextlib import contextmanager
-import fcntl
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
@@ -10,6 +9,7 @@ import secrets
 import stat
 
 import casting as casting_engine
+import local_files as files
 
 
 FILE = 'casting-presets.json'
@@ -35,26 +35,23 @@ def _validate(data):
 
 @contextmanager
 def _directory(slots, *, create=False):
-    try:
-        if create:
-            Path(slots).mkdir(mode=0o700, exist_ok=True)
-        folder = os.open(slots, os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        if create:
-            raise
-        yield None
-        return
-    except OSError as exc:
-        raise ValueError('选角预设目录不可用或为符号链接') from exc
-    try:
+    with ExitStack() as stack:
+        try:
+            if create:
+                Path(slots).mkdir(mode=0o700, exist_ok=True)
+            folder = stack.enter_context(files.directory(slots))
+        except FileNotFoundError:
+            if create:
+                raise
+            folder = None
+        except OSError as exc:
+            raise ValueError('选角预设目录不可用或为符号链接') from exc
         yield folder
-    finally:
-        os.close(folder)
 
 
 def _open(folder, name, flags):
     try:
-        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=folder)
+        fd = files.open_file(folder, name, flags)
     except FileNotFoundError:
         raise
     except OSError as exc:
@@ -97,17 +94,17 @@ def _write(folder, presets):
     if len(raw) > MAX_BYTES:
         raise ValueError('选角预设文件超过 4 MiB')
     tmp = f'.casting-{secrets.token_hex(16)}'
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+    fd = files.open_file(folder, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, FILE, src_dir_fd=folder, dst_dir_fd=folder)
+        files.replace(folder, tmp, FILE)
     except BaseException:
-        os.unlink(tmp, dir_fd=folder)
+        files.unlink(folder, tmp)
         raise
-    os.fsync(folder)
+    files.sync_directory(folder)
 
 
 @contextmanager
@@ -116,7 +113,7 @@ def _edit(slots):
     # inode, not the directory or the JSON file replaced on each write.
     with _directory(slots, create=True) as folder:
         with os.fdopen(_open(folder, LOCK, os.O_RDWR | os.O_CREAT), 'r+b') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            files.lock_file(lock)
             presets = _read(folder)
             yield presets
             _write(folder, presets)
