@@ -412,9 +412,11 @@ class Contracts:
         self.building = set()
         payment = self.resolve('core.Payment')
         spatial = 'spatial' in modules
+        route_step = Annotated[Nonblank, Field(json_schema_extra={'x-target': 'scenes'})]
+        routes = Annotated[dict[Nonblank, list[route_step]], Field(json_schema_extra={'x-key-target': 'characters'})]
         operations = {'arrivals': (list[Nonblank] | MISSING, MISSING),
                       'advance': (Pulse | EventOnly | MISSING, MISSING),
-                      'routes': (dict[Nonblank, list[Nonblank]] if spatial else PRIMITIVES['core.EmptyMap'], {}),
+                      'routes': (routes if spatial else PRIMITIVES['core.EmptyMap'], {}),
                       'schedule': (list[self.resolve('spatial.Task')] if spatial else PRIMITIVES['core.EmptyList'], []),
                       'timers': (TimerEdits, {}), 'actions': (Actions, []),
                       'status_values': (dict[Key, StatusValue | None], {}),

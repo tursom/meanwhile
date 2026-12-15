@@ -1,39 +1,76 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowRight, ArrowRightLeft, Box, ChevronRight, CircleUserRound, Component, DoorOpen, Globe2,
-  MapPin, Package, Plus, RotateCcw, Search, Tags, Trash2, Users, X, type LucideIcon,
+  ArrowRight, ArrowRightLeft, BookOpen, Box, ChevronRight, CircleUserRound, Component, DoorOpen, Globe2, Network,
+  ChevronLeft, Database, Landmark, MapPin, Package, Plus, RotateCcw, Search, Tags, Trash2, Users, X, type LucideIcon,
 } from 'lucide-react';
-import { SchemaForm } from './SchemaForm';
+import { fieldLabel, SchemaForm } from './SchemaForm';
+import { GraphProperties } from './GraphProperties';
+import { matchesEntry, type ObjectIndex } from './objectIndex';
+import { FieldTree, RemainingFields } from './SnapshotFields';
 import {
-  allowedAudience, at, doorNames, extensionPath, forObject, inspect, keys, list, nativeGroups, objectPath, own, ownerOf, put,
+  allowedAudience, at, doorNames, extensionPath, forObject, keys, list, nativeGroups, objectPath, own, ownerOf, put,
   subject, validValue, valueSpec, type Data, type InspectorProps, type Model, type Selection,
 } from './inspectorModel';
 import './inspector.css';
 
-const groups: Record<string, [string, LucideIcon]> = {
-  world: ['世界', Globe2], characters: ['人物', CircleUserRound], scenes: ['场景', MapPin],
-  passages: ['通道', DoorOpen], items: ['物品', Package], relationships: ['关系', Users],
-  extensions: ['扩展', Tags], components: ['组件', Component],
+const icons: Record<string, LucideIcon> = {
+  world: Globe2, characters: CircleUserRound, scenes: MapPin, passages: DoorOpen, items: Package,
+  relationships: Users, extensions: Tags, components: Component, 'graph.events': BookOpen, 'graph.nodes': Box, facilities: Landmark,
 };
+const groupTitle = (group: string) => fieldLabel(group.replace(/^graph\./, ''));
 const creatable = ['scenes', 'passages', 'items', 'relationships'];
-const Context = createContext<(InspectorProps & { m: Model }) | null>(null);
+type IndexedProps = InspectorProps & { index: ObjectIndex; model: Model };
+const Context = createContext<(IndexedProps & { m: Model }) | null>(null);
 const useInspector = () => useContext(Context)!;
 
 function Tool({ title, icon: Icon, run }: { title: string; icon: LucideIcon; run: () => void }) {
   return <button type="button" className="mi-tool" title={title} aria-label={title} onClick={run}><Icon size={14} /></button>;
 }
 
-export function Outline(props: InspectorProps) {
-  const { snapshot, draft, selection: [selected, key], onSelect } = props;
-  const m = inspect(props);
+export function Outline(props: IndexedProps) {
+  const { snapshot, draft, selection: [selected, key], onSelect, index, model: m } = props;
   const [query, search] = useState('');
-  const [folded, fold] = useState<string[]>([]);
+  const [folded, fold] = useState<Record<string, boolean>>({});
+  const [pages, setPages] = useState<Record<string, number>>({});
+  const tree = useRef<HTMLDivElement>(null);
+  const size = 60;
   const filter = query.trim().toLowerCase();
-  const sections = keys(groups).map(group => {
-    const [title, Icon] = groups[group];
-    const ids = group === 'world' ? [''] : group === 'extensions' ? m.extensionOwners :
+  useEffect(() => {
+    fold(old => ({ ...old, [selected]: false }));
+    setPages(old => {
+      const next = { ...old };
+      delete next[selected];
+      return next;
+    });
+    const id = requestAnimationFrame(() => {
+      const leaf = tree.current?.querySelector('.mi-leaf[aria-pressed=true]');
+      if (!leaf && tree.current?.querySelector('input')?.value) search('');
+      else leaf?.scrollIntoView({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [selected, key]);
+  const sections = [...new Set([...m.outlineGroups, ...index.groups.keys()])].map(group => {
+    const indexed = index.groups.get(group);
+    const general = !m.outlineGroups.includes(group);
+    const title = general ? indexed!.title : index.groupLabel(group) ?? groupTitle(group);
+    const Icon = icons[group] ?? (general ? Database : Network);
+    const graph = group.startsWith('graph.');
+    const ids = general ? indexed!.entries.map(row => row.selection[1]) : group === 'world' ? [''] : group === 'extensions' ? m.extensionOwners :
       group === 'components' ? m.componentOwners : m.ids(group);
-    const rows = ids.map(id => {
+    if (graph && !ids.length && group !== 'graph.events') return null;
+    const collapsed = !filter && (folded[group] ?? ((general || ids.length > 40) && selected !== group));
+    const rows = collapsed ? [] : ids.map(id => {
+      const entry = index.get([group, id]);
+      if (general) {
+        const { label, hint, path, ref } = entry!;
+        return { id, label, hint, changed: false, controlled: false, details: [title, label, hint, ref, ...path].join(' ') };
+      }
+      if (graph) {
+        const row = m.graphRecord(group, id);
+        const label = row.label === id ? entry?.label ?? id : row.label;
+        const details = [title, label, id, row.hint, ...row.search].join(' ');
+        return { id, label, hint: row.hint, changed: row.changed, details, controlled: false };
+      }
       const extra = group === 'extensions' ? m.extensions(id) : group === 'components' ? m.components(id) : null;
       const label = extra ? m.ownerName(id) : m.name(group, id);
       const actor = group === 'characters';
@@ -42,20 +79,31 @@ export function Outline(props: InspectorProps) {
         room ? m.name('scenes', room) : actor ? '无位置' : group === 'relationships' ? m.object(group, id).identity : '';
       const changed = group === 'extensions' ? at(draft.changes, extensionPath(id)) : group === 'components'
         ? draft.components?.[id] : m.edit(group, id) || (actor && (m.route(id).length || m.payments.some(p => p?.from === id || p?.to === id)));
-      const details = [title, label, id, hint, ...keys(extra), ...Object.values(extra ?? {}).map((e: any) => e?.label)].join(' ');
+      const details = [title, label, id, hint, entry?.ref, entry?.type, ...keys(extra), ...Object.values(extra ?? {}).map((e: any) => e?.label)].join(' ');
       return { id, label, hint, changed, details, controlled: actor && id === snapshot.controlled_id };
-    }).filter(row => row.details.toLowerCase().includes(filter));
+    }).filter(row => {
+      if (!filter || row.details.toLowerCase().includes(filter)) return true;
+      const entry = index.get([group, row.id]);
+      return entry && matchesEntry(entry, filter);
+    });
     if (filter && !rows.length) return null;
-    const collapsed = !filter && folded.includes(group);
+    const last = Math.ceil(rows.length / size) - 1;
+    const active = group === selected ? rows.findIndex(row => row.id === key) : -1;
+    const page = Math.max(0, Math.min(last, pages[group] ?? Math.floor(active / size)));
     const canCreate = creatable.includes(group) && m.enabled(group);
     return <section key={group}>
       {group !== 'world' && <div className="mi-row mi-group">
-        <button type="button" aria-expanded={!collapsed} disabled={!!filter} onClick={() => fold(collapsed ? folded.filter(v => v !== group) : [...folded, group])}>
-          <ChevronRight size={13} /><Icon size={14} />{title}<small>{rows.length}</small>
+        <button type="button" aria-expanded={!collapsed} disabled={!!filter} onClick={() => fold({ ...folded, [group]: !collapsed })}>
+          <ChevronRight size={13} /><Icon size={14} />{title}<small>{collapsed ? ids.length : rows.length}</small>
         </button>
         {canCreate && <Tool icon={Plus} title={`新建${title}`} run={() => onSelect(['create', group])} />}
       </div>}
-      {!collapsed && rows.map(({ id, label, hint, changed, controlled, details }) =>
+      {!collapsed && last > 0 && <div className="mi-row mi-pages">
+        <button type="button" className="mi-tool" title="上一批" disabled={!page} onClick={() => setPages({ ...pages, [group]: page - 1 })}><ChevronLeft size={14} /></button>
+        <small>{page + 1} / {last + 1}</small>
+        <button type="button" className="mi-tool" title="下一批" disabled={page === last} onClick={() => setPages({ ...pages, [group]: page + 1 })}><ChevronRight size={14} /></button>
+      </div>}
+      {rows.slice(page * size, (page + 1) * size).map(({ id, label, hint, changed, controlled, details }) =>
         <button type="button" className="mi-leaf" key={id} title={details} aria-pressed={selected === group && id === key}
           onClick={() => onSelect([group, id])}>
           {group === 'world' && <Globe2 size={15} />}
@@ -64,9 +112,10 @@ export function Outline(props: InspectorProps) {
         </button>)}
     </section>;
   });
-  return <div className="mi-tree">
-    <div className="mi-search mi-row"><Search size={14} /><input aria-label="搜索世界大纲" placeholder="搜索名称或 ID" value={query}
-      onChange={e => search(e.target.value)} />{query && <Tool icon={X} title="清空搜索" run={() => search('')} />}</div>
+  return <div className="mi-tree" ref={tree}>
+    <div className="mi-search mi-row"><Search size={14} /><input aria-label="搜索世界大纲" placeholder="搜索名称、摘要或 ID" value={query}
+      onChange={e => { search(e.target.value); setPages({}); }} />{query && <Tool icon={X} title="清空搜索" run={() => { search(''); setPages({}); }} />}</div>
+    {filter && <small>搜索当前节点 · 不含锁定资源目录正文</small>}
     {sections.some(Boolean) ? sections : <p className="mi-note">没有匹配的对象</p>}
   </div>;
 }
@@ -117,7 +166,7 @@ function Create({ group }: { group: string }) {
     onSelect([group, key]);
   }
   return <div className="mi-stack">
-    <strong>新建{groups[group][0]}</strong>
+    <strong>新建{groupTitle(group)}</strong>
     {!relation && <Field label="实例 ID"><input aria-label="实例 ID" maxLength={48} value={id} onChange={e => setId(e.target.value)} /></Field>}
     {(passage || relation) && <div className="mi-grid">{[a, b].map((v, i) => {
       const label = (passage ? ['场景 A', '场景 B'] : ['发起者', '对象'])[i];
@@ -306,7 +355,7 @@ function Actor({ id }: { id: string }) {
 }
 
 function Native({ group, id }: { group: string; id: string }) {
-  const { m, snapshot } = useInspector();
+  const { m, snapshot, index } = useInspector();
   const obj = m.object(group, id);
   const base = m.base(group, id);
   switch (group) {
@@ -326,6 +375,13 @@ function Native({ group, id }: { group: string; id: string }) {
         </div>
       </Section>
       <Connections room={id} />
+      {['facilities', 'details', 'locals'].map(key => {
+        const section = index.groups.get(key);
+        const rows = section?.entries.filter(entry => entry.parent?.[1] === id);
+        return section && rows?.length ? <Section key={key} title={`${section.title} · ${rows.length}`}>
+          {rows.map(row => <Link key={row.selection[1]} to={row.selection}>{row.label}</Link>)}
+        </Section> : null;
+      })}
       <Section title="场内对象">
         {m.people.filter(who => m.here(who) === id).map(who => <Link key={who} to={['characters', who]} />)}
         {m.items.filter(item => m.roomOf(item) === id && !m.holders.has(item)).map(item => <Transfer key={item} id={item} />)}
@@ -524,31 +580,69 @@ function Extensions({ owner }: { owner: string }) {
   </>;
 }
 
+function EventDetails({ event }: { event: Data }) {
+  const { m } = useInspector();
+  return <>
+    <div>{String(event.summary ?? '')}</div>
+    {['participants', 'witnesses'].map(key => {
+      const people = list(event[key]).filter(who => typeof who === 'string');
+      if (!people.length) return null;
+      return <Section key={key} title={`${fieldLabel(key)} · ${people.length}`}>
+        {people.map((who, i) => <div key={i} className="mi-stack">
+          {m.people.includes(who) ? <Link to={['characters', who]} /> : who}
+          {typeof event.perspectives?.[who] === 'string' && <div className="mi-record">
+            <small>个人视角 · </small>{event.perspectives[who]}</div>}
+        </div>)}
+      </Section>;
+    })}
+  </>;
+}
+
 function Details() {
-  const { draft, snapshot, schema, m, onDraft, selection } = useInspector();
+  const props = useInspector();
+  const { draft, snapshot, schema, m, onDraft, selection, index } = props;
   const [group, id] = selection;
   if (group === 'create') return <Create group={id} />;
+  const entry = index.get(selection);
+  if (entry && !m.outlineGroups.includes(group)) return <>
+    <header className="mi-row mi-heading"><Database size={18} /><div className="mi-grow">
+      <strong>{entry.label}</strong><code>{entry.ref || entry.path.join(' › ')}</code>
+    </div></header>
+    {entry.parent && <Link to={entry.parent}>所属场景 · {m.name(...entry.parent)}</Link>}
+    <small>节点快照 · 只读</small>
+    <FieldTree value={entry.value} />
+  </>;
   const native = group === 'world' || nativeGroups.includes(group);
-  const graph = ['graph.nodes', 'graph.edges', 'graph.events'].includes(group);
-  const owner = native ? ownerOf(selection) : graph ? ownerOf([group.slice(6), id]) : id;
-  const base = graph ? snapshot.graph?.[group.slice(6)]?.[id] : native ? m.base(group, id) : undefined;
-  const patch = native ? m.edit(group, id) : undefined;
-  const [title, Icon] = groups[group] ?? ['图对象', Box];
-  if ((!native && !graph && !own(groups, group)) || ((native || graph) && !base && !patch) || (group === 'characters' && !base)) {
+  const graph = group.startsWith('graph.');
+  const owner = native || graph ? ownerOf(selection) : id;
+  const base = native || graph ? m.base(group, id) : undefined;
+  const patch = native || graph ? m.edit(group, id) : undefined;
+  const title = index.groupLabel(group) ?? groupTitle(group);
+  const Icon = icons[group] ?? Network;
+  if (!m.outlineGroups.includes(group) || ((native || graph) && !base && !patch) || (group === 'characters' && !base)) {
     return <div className="mi-note">未找到对象</div>;
   }
   const hasExtensions = group === 'extensions' || (native && group !== 'passages');
-  const hasComponents = native || group === 'components' || (graph && group !== 'graph.events');
+  const hasComponents = native || group === 'components' || group === 'graph.nodes' || group === 'graph.edges';
   const path = ['changes', ...objectPath(selection)];
   const target = owner.startsWith('intimacy:') ? ['characters', subject(owner)[1]] as Selection : subject(owner);
   return <>
     <header className="mi-row mi-heading"><Icon size={18} />
-      <div className="mi-grow"><strong>{native ? m.name(group, id) : graph ? id : m.ownerName(owner)}</strong>
-        <code>{title}{id && ` · ${id}`}</code></div>
-      {patch && <span className="badge badge-accent">{base ? '已改' : '新建'}</span>}
+      <div className="mi-grow"><strong>{native ? m.name(group, id) : graph ? title : m.ownerName(owner)}</strong>
+        <code>{graph ? id : id ? `${title} · ${id}` : title}</code></div>
+      {patch !== undefined && <span className="badge badge-accent">{patch === null ? '待移除' : base ? '已改' : '新建'}</span>}
     </header>
-    {!native && !graph && groups[target[0]] && <Link to={target}>所属对象</Link>}
+    {!native && !graph && m.outlineGroups.includes(target[0]) && <Link to={target}>所属对象</Link>}
+    {group === 'graph.events' && <EventDetails event={patch ?? base} />}
+    {(group === 'graph.nodes' || group === 'graph.edges') && <GraphProperties {...props} />}
+    {group === 'graph.edges' && ['source', 'target'].map(side => {
+      const ref = (patch ?? base)[side];
+      const target = index.references.get(ref);
+      return target && <Link key={side} to={target}>{side === 'source' ? '起点' : '终点'} · {ref}</Link>;
+    })}
+    {graph && patch && <Section title="草稿属性" open={group !== 'graph.events'}><Original value={patch} /></Section>}
     {native && <Native group={group} id={id} />}
+    {native && base && <RemainingFields {...props} />}
     {hasExtensions && <Section title={`扩展 · ${keys(m.extensions(owner)).length}`} open={group === 'extensions' || !!keys(m.extensions(owner)).length}>
       <Extensions owner={owner} />
     </Section>}
@@ -560,7 +654,7 @@ function Details() {
       <SchemaForm schema={forObject(schema, group, base)} value={patch ?? {}} path={path} snapshot={snapshot}
         onChange={value => onDraft(put(draft, path, keys(value).length ? value : undefined))} />
     </Section>}
-    {base && <Section title="原始属性" open={false}><Original value={base} /></Section>}
+    {base && <Section title="原始属性" open={graph && group !== 'graph.events' && !patch}><Original value={base} /></Section>}
   </>;
 }
 
@@ -568,8 +662,8 @@ function Original({ value }: { value: Data }) {
   return <pre>{JSON.stringify(value, null, 2)}</pre>;
 }
 
-export function Inspector(props: InspectorProps) {
-  return <Context.Provider value={{ ...props, m: inspect(props) }}>
+export function Inspector(props: IndexedProps) {
+  return <Context.Provider value={{ ...props, m: props.model }}>
     <div className="mi-inspector mi-stack"><Details key={JSON.stringify(props.selection)} /></div>
   </Context.Provider>;
 }

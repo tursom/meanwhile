@@ -36,6 +36,23 @@ const names: Record<string, string> = {
   next: '后续',
   accounts: '账目',
   events: '事件',
+  noise_range: '声音范围',
+  smell_range: '气味范围',
+  environment: '环境',
+  parent: '所属场景',
+  body: '身体',
+  mind: '心理',
+  outfit: '穿戴',
+  skills: '技能',
+  knowledge: '知识',
+  intentions: '计划',
+  profile: '档案',
+  intimacy: '亲密',
+  promises: '约定',
+  impressions: '印象',
+  last_updated: '最近更新',
+  sound_transmission: '声音透过率',
+  smell_transmission: '气味透过率',
   summary: '摘要',
   participants: '参与者',
   witnesses: '目击者',
@@ -152,20 +169,14 @@ function NodeEditor({ schema, field, path, value, snapshot, onChange }: Required
   const keyName = path.at(-1) || '';
   const keys = Object.keys(s.properties || {}).filter((k) => !Object.hasOwn(value || {}, k));
   const free = s.patternProperties || s.additionalProperties !== false;
-  const target =
-    s['x-target'] ||
-    field['x-target'] ||
-    (['participants', 'witnesses', 'inventory'].includes(path.at(-2) || '')
-      ? path.at(-2) === 'inventory'
-        ? 'items'
-        : 'characters'
-      : path[0] === 'routes' && path.length > 2
-        ? 'scenes'
-        : '');
-  const refs = Object.keys(snapshot[target] || {});
-  const suggestions = Object.keys(
-    snapshot[keyName] || (['routes', 'perspectives', 'recall'].includes(keyName) ? snapshot.characters : {}) || {},
-  );
+  const targets = (target: unknown) => {
+    const parts = typeof target === 'string' ? [target] : Array.isArray(target) ? target : [];
+    if (!parts.length) return [];
+    const collection = parts.reduce((obj, k) => typeof k === 'string' && obj && Object.hasOwn(obj, k) ? obj[k] : undefined, snapshot);
+    return Object.keys(collection ?? {});
+  };
+  const refs = targets(s['x-target'] ?? field['x-target']);
+  const suggestions = targets(s['x-key-target'] ?? field['x-key-target']);
   const add = (k: string) => {
     if (!k || Object.hasOwn(value || {}, k)) return;
     const next = initial(schema, variants(schema, child(s, k))[0]);

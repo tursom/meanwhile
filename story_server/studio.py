@@ -9,6 +9,8 @@ import story
 import timeline as tree
 import views
 from type_modules import reflect
+from worldgraph import WorldGraph
+from .studio_catalog import Catalog, ObjectRef, catalog
 
 
 class Studio(BaseModel):
@@ -19,6 +21,7 @@ class Studio(BaseModel):
     version: str
     original_input: str | None = None
     snapshot: dict[str, Any]
+    catalog: Catalog
     turn_schema: dict[str, Any]
     author_schema: dict[str, Any]
     queries: list[str]
@@ -26,6 +29,26 @@ class Studio(BaseModel):
     perceptions: dict[str, Any]
     panel: list[dict[str, Any]]
     rendered: str
+
+
+class Vertex(ObjectRef):
+    type: str
+
+
+class Link(BaseModel):
+    source: str
+    target: str
+    type: str
+    enabled: bool
+    ref: str | None = None
+    path: list[str] | None = None
+
+
+class StudioGraph(BaseModel):
+    version: str
+    node: int
+    vertices: list[Vertex]
+    links: list[Link]
 
 
 class Preview(BaseModel):
@@ -68,7 +91,12 @@ def read(db, path, branch, args, queries):
     head = tree.position(db, branch)[1]
     node, original_input = story.turn_base(db, head, args.regenerate)
     view = tree.reader(db, node)
-    token = story.version(path, db, node, view.hot, args.regenerate, branch=branch)
+    token = story.view_version(path, db, node, view.hot, view, args.regenerate, branch=branch)
+    if args.command == 'studio_graph':
+        if token != args.version:
+            raise story.VersionConflict('工作台版本已变化，请重新读取')
+        graph = WorldGraph._from_validated(view.full())
+        return {'version': token, 'node': node, **graph.topology()}
     if args.draft is not None:
         story.check_turn(token, args.version, args.draft, original_input)
         state = view.full()
@@ -80,7 +108,7 @@ def read(db, path, branch, args, queries):
 
     state = view.full()
     result = dict(save=path.stem, branch=branch, node=node, step=state['step'], version=token,
-                  snapshot=state, rendered=views.render(state),
+                  snapshot=state, catalog=catalog(state), rendered=views.render(state),
                   turn_schema=view.rules.schema('turn'), author_schema=AuthorDraft.model_json_schema(),
                   queries=list(queries), types=reflect(state), panel=story.panel(state),
                   perceptions={who: story.observer_view(state, who, view) for who in state['characters']})

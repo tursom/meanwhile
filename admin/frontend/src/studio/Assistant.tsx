@@ -11,6 +11,7 @@ type Props = {
   draft: Draft;
   onDraft: (draft: Draft) => void;
   player?: boolean;
+  operations?: Draft;
 };
 type Answer = { version: string; draft?: Draft; report?: string };
 
@@ -20,15 +21,30 @@ const fields = {
   schedule: '场景安排', graph: '世界图',
 };
 
-export function Assistant(props: Props) {
-  // A change of branch, perspective or turn base also clears private instructions and results.
-  const scope = JSON.stringify([props.base, props.version, props.regenerate, !!props.player]);
-  return <AssistantPanel key={scope} {...props} />;
+function choices<T extends string>(labels: Record<T, string>, options: unknown): T[] {
+  return (Object.keys(labels) as T[]).filter(k => Array.isArray(options) && options.includes(k));
 }
 
-function AssistantPanel({ base, version, regenerate, draft, onDraft, player }: Props) {
-  const [mode, setMode] = useState<keyof typeof modes>(player ? 'full' : 'partial');
-  const [field, setField] = useState<keyof typeof fields>('narration');
+export function assistantOptions({ operations, player, draft }: Pick<Props, 'operations' | 'player' | 'draft'>) {
+  const spec = operations === undefined ? { enabled: true, modes: Object.keys(modes), fields: Object.keys(fields), maxInstruction: 4096 }
+    : operations?.assistant;
+  const available = choices(fields, spec?.fields).filter(key => !Object.hasOwn(draft, 'advance') || key === 'narration');
+  const allowed = choices(modes, spec?.modes).filter(key => (!player || key === 'full') && (key !== 'partial' || available.length));
+  return { modes: allowed, fields: available, max: spec?.maxInstruction,
+    enabled: spec?.enabled === true && Number.isSafeInteger(spec.maxInstruction) && spec.maxInstruction >= 0 && allowed.length > 0 };
+}
+
+export function Assistant(props: Props) {
+  const options = assistantOptions(props);
+  if (!options.enabled) return <small>AI 助手当前不可用，请手工录入草稿。</small>;
+  // A change of branch, perspective or turn base also clears private instructions and results.
+  const scope = JSON.stringify([props.base, props.version, props.regenerate, !!props.player, options]);
+  return <AssistantPanel key={scope} {...props} options={options} />;
+}
+
+function AssistantPanel({ base, version, regenerate, draft, onDraft, player, options }: Props & { options: ReturnType<typeof assistantOptions> }) {
+  const [mode, setMode] = useState(options.modes[0]);
+  const [field, setField] = useState(options.fields[0]);
   const [instruction, setInstruction] = useState('');
   const [answer, setAnswer] = useState<Answer>();
   const [delivered, setDelivered] = useState('');
@@ -52,7 +68,7 @@ function AssistantPanel({ base, version, regenerate, draft, onDraft, player }: P
   }, [source, mode, field, instruction]);
 
   async function send() {
-    if (!ready || active.current) return;
+    if (!ready || active.current || !options.modes.includes(mode) || (mode === 'partial' && !options.fields.includes(field))) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy(true);
@@ -89,16 +105,16 @@ function AssistantPanel({ base, version, regenerate, draft, onDraft, player }: P
     <div className="mw-assistant-row">
       <strong><Sparkles size={15} aria-hidden /> AI 助手</strong>
       {!player && <div className="mw-assistant-modes" role="group" aria-label="助手模式">
-        {(Object.keys(modes) as (keyof typeof modes)[]).map(key =>
+        {options.modes.map(key =>
           <button key={key} type="button" disabled={busy} aria-pressed={mode === key}
             onClick={() => setMode(key)}>{modes[key]}</button>)}
       </div>}
       {!player && mode === 'partial' && <select className="select" aria-label="补全字段" value={field}
         disabled={busy} onChange={e => setField(e.target.value as keyof typeof fields)}>
-        {Object.entries(fields).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        {options.fields.map(key => <option key={key} value={key}>{fields[key]}</option>)}
       </select>}
     </div>
-    <textarea className="textarea" aria-label="本次要求" rows={2} maxLength={4096} value={instruction}
+    <textarea className="textarea" aria-label="本次要求" rows={2} maxLength={options.max} value={instruction}
       placeholder={mode === 'check' ? '检查重点（可选）' : '本次要求（可选），如：放慢节奏，保留对话余地'}
       disabled={busy} onChange={e => setInstruction(e.target.value)} />
     <small>发送至服务器配置的模型：本次要求、整份草稿（含玩家原文）、本分支上下文（含人物私密档案、世界书、近期剧情与感知）及适用的导演任务。可能多次请求。不会自动写档。</small>

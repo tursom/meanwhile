@@ -15,6 +15,9 @@ from type_system.registry import Strict, Qualified
 ProfileField = Literal['pronoun', 'occupation', 'age_years', 'hair', 'eyes', 'languages', 'traits']
 Name = Annotated[str, Field(min_length=1, max_length=64)]
 Keys = Annotated[list[Name], Field(max_length=128)]
+SCENE_FIELDS = ('facilities', 'environment', 'details', 'menu')
+EVENT_LENGTH = 256
+KNOWLEDGE_LENGTH = 2000
 
 
 class Person(Strict):
@@ -24,7 +27,7 @@ class Person(Strict):
     body: Keys = []
     skills: Keys = []
     outfit: Keys = []
-    memories: dict[Name, Annotated[str, Field(min_length=1, max_length=2000)] | None] = Field(default_factory=dict, max_length=128)
+    memories: dict[Name, Annotated[str, Field(min_length=1, max_length=KNOWLEDGE_LENGTH)] | None] = Field(default_factory=dict, max_length=128)
     components: list[Qualified] = Field(default_factory=list, max_length=32)
     extensions: Keys = []
     position: bool = False
@@ -44,6 +47,18 @@ class Selection(Person):
 
 class Inspect(Strict):
     characters: list[Identifier] = Field(default_factory=list, max_length=15)
+
+
+def export_options():
+    schema = Selection.model_json_schema()['properties']
+    inspect_limit = Inspect.model_json_schema()['properties']['characters']['maxItems']
+    return {'format': 'character-export/1',
+            'groups': [k for k in Person.model_fields if k != 'snapshot' and schema[k].get('type') == 'array'],
+            'flags': [k for k in Selection.model_fields if k not in Person.model_fields and schema[k].get('type') == 'boolean'],
+            'snapshot': schema['snapshot']['items']['enum'], 'fields': schema['fields']['items']['enum'],
+            'sceneFields': list(SCENE_FIELDS), 'nameLength': schema['display_name']['anyOf'][0]['maxLength'],
+            'eventLength': EVENT_LENGTH, 'knowledgeLength': KNOWLEDGE_LENGTH,
+            'maxCharacters': min(schema['characters']['maxProperties'], inspect_limit)}
 
 
 def check(ok, message):
@@ -151,13 +166,13 @@ def relation_allowed(state, pair, actors):
 def inspect(state, recall, who, extra):
     actors = select(state['characters'], [who, *extra], 'characters')
     owners = scenes.owners(state)
-    return {'actors': {key: actor_options(state, recall, key) for key in actors},
+    return {'catalog': export_options(), 'actors': {key: actor_options(state, recall, key) for key in actors},
             'characters': {key: value['profile']['identity']['name'] for key, value in state['characters'].items()},
             'items': {key: {'name': value['name'], 'owner': owners.get(key), 'location': value.get('location'),
                             'components': candidates(state, 'item:' + key)} for key, value in state['items'].items()
                       if not value.get('lifecycle')},
             'scenes': {key: {'name': value['name'], 'parent': value.get('parent'),
-                             'fields': [f for f in ('facilities', 'environment', 'details', 'menu') if value.get(f)]}
+                             'fields': [f for f in SCENE_FIELDS if value.get(f)]}
                        for key, value in state['scenes'].items()},
             'passages': {key: {f: value[f] for f in ('a', 'b', 'door')} for key, value in state['passages'].items()},
             'relationships': {pair: rel['identity'] for pair, rel in state['relationships'].items()
@@ -224,7 +239,7 @@ def extract(manifest, state, recall, who, choice, uid):
             record['scene'] = rooms[opts['position']]
         for mem, before in select(opts['memories'], person.memories, key + '.memories').items():
             after = person.memories[mem]
-            value = text(before if after is None else after, 256 if mem.startswith('e') else 2000)
+            value = text(before if after is None else after, EVENT_LENGTH if mem.startswith('e') else KNOWLEDGE_LENGTH)
             record['memories' if mem.startswith('e') else 'knowledge'].append(value)
             if before != value:
                 changes.append({'character': key, 'before': before, 'after': value})
@@ -237,7 +252,7 @@ def extract(manifest, state, recall, who, choice, uid):
         if source.get('parent') in rooms:
             room['parent'] = rooms[source['parent']]
         for field in unique(fields, 'scenes.' + key):
-            check(field in ('facilities', 'details', 'environment', 'menu') and source.get(field), '场景字段无效')
+            check(field in SCENE_FIELDS and source.get(field), '场景字段无效')
             if field in ('facilities', 'details'):
                 mapping = {f: f'f{i}' for i, f in enumerate(source[field], 1)}
                 if field == 'facilities':

@@ -182,6 +182,18 @@ class ContractTest(unittest.TestCase):
             Draft202012Validator(schema).validate(value)
         self.assertFalse(Draft202012Validator(RULES.schema('turn')).is_valid(turn({'cash': 88})))
 
+    def test_studio_reference_targets(self):
+        schema = RULES.schema('turn')
+        routes = schema['properties']['routes']
+        self.assertEqual(routes['x-key-target'], 'characters')
+        self.assertEqual(next(iter(routes['patternProperties'].values()))['items']['x-target'], 'scenes')
+        graph = schema['$defs']['GraphEdits']['properties']
+        self.assertEqual(next(iter(graph['recall']['patternProperties'].values()))['x-target'], ['graph', 'events'])
+        ref = next(iter(graph['events']['patternProperties'].values()))['anyOf'][0]['$ref']
+        event = schema['$defs'][ref.split('/')[-1]]['properties']
+        for key in ('participants', 'witnesses'):
+            self.assertEqual(event[key]['items']['x-target'], 'characters')
+
     def test_optional_components_and_required_registry(self):
         data = deepcopy(self.start)
         person = data['characters']['anna']

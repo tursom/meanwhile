@@ -1,21 +1,21 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeftRight, ArrowRight, BookOpen, Box, ChevronLeft, ChevronRight, Eye, GitBranch,
-  MapPin, Network as NetworkIcon, Search, Users, Volume2,
+  MapPin, Network as NetworkIcon, RefreshCw, Search, Users, Volume2,
 } from 'lucide-react';
 import { api, request } from '../api';
 import type { SaveDetail, SaveNodeSummary } from '../types';
 import {
-  doorLabel, entries, graphFor, nameOf, same,
-  type AtlasProps, type GraphView, type Link, type Network, type RecordData, type Vertex,
+  checkGraph, doorLabel, entries, graphFocus, graphFor, graphUrl, nameOf, searchProjection,
+  type AtlasProps, type GraphResponse, type GraphView, type Link, type Network, type RecordData, type Vertex,
 } from './atlasGraph';
 import './atlas.css';
 
 export function Atlas(props: AtlasProps) {
   const { view, base, node } = props;
-  return <div className="atlas" key={JSON.stringify([props.save, props.branch, base, node, view])}>
-    {view === '视角' ? <Perspectives {...props} /> : view === '时间线' ? <Timeline {...props} />
-      : <GraphPanel {...props} view={view} />}
+  return <div className="atlas" key={JSON.stringify([props.save, props.branch, base, node, view, props.version, props.regenerate])}>
+    {view === '视角' ? <Perspectives perceptions={props.perceptions} /> : view === '时间线' ? <Timeline {...props} />
+      : <GraphPanel key={props.catalog?.format === 'studio/1' ? 'server' : 'legacy'} {...props} view={view} />}
   </div>;
 }
 
@@ -48,67 +48,90 @@ function Picker({ label, options, value, onChange }: {
 type GraphProps = AtlasProps & { view: GraphView };
 
 function GraphPanel(props: GraphProps) {
+  const { version, node } = props;
+  const url = graphUrl(props);
+  const [graph, setGraph] = useState<GraphResponse>();
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    request<GraphResponse>(url, { signal }).then(data => {
+      if (!signal.aborted) setGraph(checkGraph(data, version, node));
+    }).catch(err => { if (!signal.aborted) setError(String(err)); });
+    return () => controller.abort();
+  }, [url, version, node, retry]);
+  if (error) return <div className="alert alert-error at-row">无法读取世界图：{error}
+    <button className="btn btn-sm" onClick={() => { setError(''); setRetry(retry + 1); }}><RefreshCw size={14} />重试</button>
+  </div>;
+  if (url && !graph) return <Empty>读取世界图…</Empty>;
+  return <GraphContent {...props} topology={graph} />;
+}
+
+function GraphContent(props: GraphProps & { topology?: GraphResponse }) {
   const { snapshot: s, view, onSelect, selection } = props;
-  const network = useMemo(() => graphFor(s, view), [s, view]);
+  const network = useMemo(() => graphFor(s, view, props.topology), [s, view, props.topology]);
   const { vertices, links, residents } = network;
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState('');
-  const [picked, setPicked] = useState('');
+  const [relation, setRelation] = useState('');
   const all = [...vertices.values()];
-  const [group, id] = selection;
-  const selectedLink = links.find(l => same(selection, l.selection));
-  const person = group === 'characters' ? id : s.controlled_id;
-  const room = s.characters?.[person]?.spatial?.scene;
-  const last = vertices.get(picked);
-  const focus = (last && same(selection, last.selection) ? last : undefined)
-    ?? all.find(v => same(selection, v.selection))
-    ?? vertices.get(selectedLink?.source ?? '')
-    ?? (group === 'characters' ? vertices.get(`scene:${room}`) : undefined)
-    ?? last ?? vertices.get(`character:${person}`) ?? vertices.get(`scene:${room}`) ?? all[0];
-  if (!focus) return <Empty>此节点没有{view === '地图' ? '场景' : '图节点'}</Empty>;
-  const local = links.filter(l => l.source === focus.ref || l.target === focus.ref);
-  const options = all.filter(v => (!kind || v.kind === kind) && [v.ref, v.label, v.detail].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  const { focus, selectedLink } = graphFocus(network, selection, view);
+  const visible = relation ? { ...network, links: links.filter(l => l.type === relation) } : network;
+  const local = visible.links.filter(l => l.source === focus?.ref || l.target === focus?.ref);
+  const keyword = filter.trim().toLowerCase();
+  const options = all.filter(v => (!kind || v.type === kind) &&
+    [v.ref, v.label, v.kind, v.type, v.detail, ...v.path].join(' ').toLowerCase().includes(keyword));
   const choose = (ref: string) => {
     const v = vertices.get(ref);
     if (!v) return;
-    setPicked(ref);
     setFilter('');
     setKind('');
     onSelect(v.selection);
   };
-  const people = residents.get(focus.selection[1]) ?? [];
+  const people = focus ? residents.get(focus.selection[1]) ?? [] : [];
   const graph = s.graph;
-  const fact = focus.kind === '图节点' ? graph.nodes[focus.selection[1]] : focus.kind === '事件' ? graph.events[focus.selection[1]] : null;
+  const fact = focus?.selection[0] === 'graph.nodes' ? graph?.nodes?.[focus.selection[1]]
+    : focus?.selection[0] === 'graph.events' ? graph?.events?.[focus.selection[1]] : null;
+  const passages = new Set(links.filter(l => l.type === 'core.Passage').map(l => l.selection?.[1] ?? l.ref ?? l));
   return <>
     <div className="at-row">
       {view === '地图' ? <MapPin size={16} /> : view === '关系' ? <Users size={16} /> : <NetworkIcon size={16} />}
       <strong>{view === '地图' ? `${all.length} 个场景` : view === '关系' ? `${all.length} 位人物` : `${all.length} 个节点`}</strong>
-      <span className="at-muted">{view === '地图' ? `${entries(s.passages).length} 条通道` : `${links.length} 条${view === '关系' ? '有向关系' : '连接'}`}</span>
-      <span className="at-end at-muted">#{props.node}</span>
+      <span className="at-muted">{view === '地图' ? `${passages.size} 条通道` : `${visible.links.length} 条${view === '关系' ? '有向关系' : '连接'}`}</span>
+      <span className="at-end at-muted">#{props.node} · {props.topology ? '已提交基线' : '兼容视图，连接由快照推算'} · 草稿未入图</span>
     </div>
     <div className="at-row at-filter">
       {view === '世界图' && <select className="select" aria-label="节点类型" value={kind} onChange={e => setKind(e.target.value)}>
-        <option value="">全部类型</option>
-        {[...new Set(all.map(v => v.kind))].map(k => <option key={k}>{k}</option>)}
+        <option value="">全部节点类型</option>
+        {[...new Map(all.map(v => [v.type, v.kind]))].map(([type, label]) =>
+          <option key={type} value={type}>{label === type ? type : `${label} · ${type}`}</option>)}
+      </select>}
+      {view === '世界图' && <select className="select" aria-label="连接类型" value={relation} onChange={e => setRelation(e.target.value)}>
+        <option value="">全部连接类型</option>
+        {[...new Set(links.map(l => l.type))].map(type => <option key={type}>{type}</option>)}
       </select>}
       <input className="input" type="search" aria-label="查找节点" placeholder="名称、ID 或类型" value={filter} onChange={e => setFilter(e.target.value)} />
-      <select className="select" aria-label="图中心" value={filter || kind ? '' : focus.ref} onChange={e => choose(e.target.value)}>
-        {(filter || kind) && <option value="" disabled>{options.length} 个匹配</option>}
+      <select className="select" aria-label="图中心" value={filter || kind ? '' : focus?.ref ?? ''} onChange={e => choose(e.target.value)}>
+        {(filter || kind || !focus) && <option value="" disabled>{filter || kind ? `${options.length} 个匹配` : '选择图中心'}</option>}
         {options.map(v => <option key={v.ref} value={v.ref}>{v.label} · {v.ref}</option>)}
       </select>
     </div>
-    <Diagram key={focus.ref} network={network} focus={focus} selected={selectedLink} choose={choose} onSelect={onSelect} />
+    {!focus ? <Empty>{all.length ? '所选对象不在当前图中' : `当前基线没有${view === '地图' ? '场景' : '图节点'}`}</Empty> : <>
+    <Diagram key={focus.ref} network={visible} focus={focus} selected={selectedLink} choose={choose} onSelect={onSelect} />
     <div className="at-stack">
-      <div className="at-row"><strong>{focus.label}</strong><code>{focus.ref}</code><span className="badge badge-muted">{focus.kind}</span></div>
+      <div className="at-row"><strong>{focus.label}</strong><code>{focus.ref}</code><span className="badge badge-muted">{focus.kind}</span><code>{focus.type}</code></div>
       {focus.kind === '场景' && !!people.length && <div className="at-row">
         <Users size={15} />{people.map(who => <button key={who} className="btn btn-sm" onClick={() => onSelect(['characters', who])}>
           {nameOf(s.characters[who], who)}{s.controlled_id === who && ' · 受控'}</button>)}
       </div>}
       {fact && <Data value={fact} />}
-      {selectedLink?.selection?.[0] === 'graph.edges' && <Data value={graph.edges[selectedLink.selection[1]]} />}
-      <Connections key={focus.ref} network={network} links={local} choose={choose} selected={selectedLink} onSelect={onSelect} />
+      {selectedLink?.selection?.[0] === 'graph.edges' && <Data value={graph?.edges?.[selectedLink.selection[1]]} />}
+      <Connections key={JSON.stringify([focus.ref, relation, selection])} network={network} links={local} choose={choose} selected={selectedLink} onSelect={onSelect} />
     </div>
     {view !== '关系' && <QueryPanel {...props} network={network} focus={focus} choose={choose} />}
+    </>}
   </>;
 }
 
@@ -149,7 +172,7 @@ function Diagram({ network, focus, selected, choose, onSelect }: DiagramProps & 
     points.set(ref, { x: cx + Math.cos(angle) * (cx - w / 2 - 9), y: cy + Math.sin(angle) * (cy - 38) });
   });
   const shown = links.filter(l => points.has(l.source) && points.has(l.target));
-  const pairs = new Set(shown.map(l => `${l.source}>${l.target}`));
+  const lanes = new Map<string, number>();
   return <div className="at-plot">
     <div ref={canvas} className="at-canvas" style={{ height }}>
       <svg width="100%" height={height} aria-hidden="true">
@@ -159,12 +182,16 @@ function Diagram({ network, focus, selected, choose, onSelect }: DiagramProps & 
         {shown.map((l, i) => {
           const a = points.get(l.source)!, b = points.get(l.target)!;
           const dx = b.x - a.x, dy = b.y - a.y;
-          const offset = !l.passage && pairs.has(`${l.target}>${l.source}`) ? 9 / (Math.hypot(dx, dy) || 1) : 0;
+          const pair = JSON.stringify([l.source, l.target]);
+          const lane = lanes.get(pair) ?? 0;
+          lanes.set(pair, lane + 1);
+          const offset = (8 + lane * 13) / (Math.hypot(dx, dy) || 1);
           const x = (a.x + b.x) / 2 - dy * offset, y = (a.y + b.y) / 2 + dx * offset;
-          const d = a === b ? `M${a.x} ${a.y} c-60 -56 60 -56 0 0` : `M${a.x} ${a.y} L${x} ${y} L${b.x} ${b.y}`;
-          return <g key={i} className="at-arc" data-active={l === selected} data-off={!!l.disabled} data-door={l.passage}>
-            <title>{l.label}</title>
-            <path d={d} markerMid={l.passage ? undefined : `url(#${marker})`} />
+          const radius = 36 + lane * 9;
+          const d = a === b ? `M${a.x} ${a.y} q-${radius} -${radius} 0 -${radius} q${radius} 0 0 ${radius}` : `M${a.x} ${a.y} L${x} ${y} L${b.x} ${b.y}`;
+          return <g key={i} className="at-arc" data-active={l === selected} data-off={!l.enabled} data-door={l.passage}>
+            <title>{l.label} · {l.ref || l.type}</title>
+            <path d={d} markerMid={`url(#${marker})`} />
             {l.selection && <path className="at-hit" d={d} onClick={() => onSelect(l.selection!)} />}
           </g>;
         })}
@@ -180,23 +207,24 @@ function Diagram({ network, focus, selected, choose, onSelect }: DiagramProps & 
     </div>
     <div className="at-row at-legend">
       <span>{overview ? '全图' : `直接相邻 ${neighbors.size}`}</span>
-      {shown.some(l => l.passage) && <><span className="at-open">通行</span><span className="at-closed">关闭 / 上锁</span></>}
-      {shown.some(l => !l.passage) && <span><ArrowRight size={14} /> 有向连接</span>}
+      {shown.some(l => l.passage) && <span className="at-open">通道</span>}
+      {shown.some(l => !l.enabled) && <span className="at-closed">停用</span>}
+      {!!shown.length && <span><ArrowRight size={14} /> 有向连接</span>}
       <Pages page={current} pages={pages} change={setPage} />
     </div>
   </div>;
 }
 
 function Connections({ links, network, selected, choose, onSelect }: DiagramProps & { links: Link[] }) {
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(() => selected ? Math.max(0, Math.floor(links.indexOf(selected) / 8)) : 0);
   if (!links.length) return <Empty>暂无直接连接</Empty>;
   return <div>
     {links.slice(page * 8, page * 8 + 8).map((l, i) => {
       const entry = (ref: string) => <button className="at-text" title={ref} onClick={() => choose(ref)}>{network.vertices.get(ref)!.label}</button>;
-      const label = <>{l.disabled && !l.passage && '停用 · '}{l.label}</>;
+      const label = <>{!l.enabled && '停用 · '}{l.label}</>;
       return <div key={i} className="at-link" data-active={selected === l}>
-        {entry(l.source)}{l.passage ? <ArrowLeftRight size={14} /> : <ArrowRight size={14} />}{entry(l.target)}
-        {l.selection ? <button className="btn btn-sm" title={l.selection[1]} onClick={() => onSelect(l.selection!)}>{label}</button> : <span>{label}</span>}
+        {entry(l.source)}<ArrowRight size={14} />{entry(l.target)}
+        {l.selection ? <button className="btn btn-sm" title={l.ref || l.selection[1]} onClick={() => onSelect(l.selection!)}>{label}</button> : <span>{label}</span>}
       </div>;
     })}
     <Pages page={page} pages={Math.ceil(links.length / 8)} change={setPage} />
@@ -223,7 +251,7 @@ function QueryPanel({ network, focus, view, snapshot, base, node, choose }: Grap
   const source = options.find(v => v.ref === from)?.ref ?? options.find(v => v === focus)?.ref ?? options[0]?.ref ?? '';
   const target = options.find(v => v.ref === to)?.ref ?? options.find(v => v.ref !== source)?.ref ?? source;
   const args = ['--node', String(node), query];
-  if (query === 'memories') args.push(source.slice('character:'.length), '--limit', '50');
+  if (query === 'memories') args.push(network.vertices.get(source)?.selection[1] ?? '', '--limit', '50');
   else if (query === 'outcomes') args.push('--ref', source);
   else if (query !== 'effects') args.push(source);
   if (path) args.push(target);
@@ -326,26 +354,61 @@ function QueryRows({ query, data, network, choose }: Pick<DiagramProps, 'network
   </>;
 }
 
-function Perspectives({ snapshot, perceptions, selection, onSelect }: AtlasProps) {
-  const people = [...new Set([...Object.keys(snapshot.characters ?? {}), ...Object.keys(perceptions)])];
-  const [observer, setObserver] = useState<string>(snapshot.controlled_id);
-  const selected = selection[0] === 'characters' ? selection[1] : '';
-  useEffect(() => { if (selected) setObserver(selected); }, [selected]);
-  const who = people.includes(selected) ? selected : people.includes(observer) ? observer : people[0];
+function Perspectives({ perceptions }: Pick<AtlasProps, 'perceptions'>) {
+  const people = Object.keys(perceptions);
+  const [observer, setObserver] = useState(() => people.find(id => perceptions[id]?.evolution) ?? people[0]);
+  const who = people.includes(observer) ? observer : people[0];
   if (!who) return <Empty>暂无观察者</Empty>;
-  const local = perceptions[who];
   return <>
     <div className="at-row at-controls"><Eye size={16} /><strong>观察者</strong>
-      <select className="select" aria-label="观察者" value={who} onChange={e => onSelect(['characters', e.target.value])}>
-        {people.map(id => <option value={id} key={id}>{nameOf(snapshot.characters?.[id], id)} · {id}</option>)}
+      <select className="select" aria-label="观察者" value={who} onChange={e => setObserver(e.target.value)}>
+        {people.map(id => <option value={id} key={id}>{id}</option>)}
       </select>
     </div>
-    {!local ? <Empty>暂无感知记录</Empty> : local.error ? <div className="alert alert-error">{local.error}</div> : <>
-      <Room key={`local:${who}`} title="本地" room={local} onSelect={onSelect} />
-      {entries(local.sources).map(([source, room]) => <Room key={`${who}:${source}`} title={`授权来源 · ${source}`} room={room} onSelect={onSelect} />)}
-    </>}
-    {local?.cognition && <Memories key={who} records={local.cognition.memories} scope={local.cognition.scope} />}
+    {perceptions[who] ? <Projection key={who} local={perceptions[who]} /> : <Empty>暂无感知记录</Empty>}
   </>;
+}
+
+function Projection({ local }: { local: RecordData }) {
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const hits = useMemo(() => searchProjection(local, query), [local, query]);
+  const { sources, cognition, observer, error, ...room } = local;
+  return <>
+    <div className="at-row at-controls"><Search size={15} />
+      <input className="input" type="search" aria-label="搜索当前视角" placeholder="搜索当前视角" value={query}
+        onChange={e => { setQuery(e.target.value); setPage(0); }} />
+    </div>
+    {query.trim() ? <section className="at-stack" aria-live="polite">
+      <div className="at-row at-muted">当前视角 · {hits.length} 个匹配<Pages page={page} pages={Math.ceil(hits.length / 12)} change={setPage} /></div>
+      {hits.slice(page * 12, page * 12 + 12).map(({ path, value }) => <div className="at-result" key={JSON.stringify(path)}>
+        <code>{path.join(' / ')}</code><Data value={value} />
+      </div>)}
+    </section> : <>
+      {error && <div className="alert alert-error"><Data value={error} /></div>}
+      {!!Object.keys(room).length && <Room title={observer ? `本地 · ${observer}` : '本地'} room={room} />}
+      {entries(sources).map(([source, feed]) => <Room key={source} title={`授权来源 · ${source}`} room={feed} />)}
+      {cognition && <Cognition data={cognition} />}
+    </>}
+  </>;
+}
+
+function Cognition({ data }: { data: RecordData }) {
+  const { memories, scope, ...extra } = data;
+  return <>
+    {Array.isArray(memories) ? <Memories records={memories} scope={scope} />
+      : <section className="at-section"><strong>主观认知</strong><Data value={{ memories, scope }} /></section>}
+    <OtherFields fields={extra} />
+  </>;
+}
+
+function OtherFields({ fields }: { fields: RecordData }) {
+  const [open, setOpen] = useState(false);
+  const keys = Object.keys(fields);
+  if (!keys.length) return null;
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>其他感知字段 · {keys.length}</summary>{open && <Data value={fields} />}
+  </details>;
 }
 
 const roomLabels: Record<string, string> = {
@@ -353,40 +416,70 @@ const roomLabels: Record<string, string> = {
   extensions: '扩展', statuses: '状态', signals: '信号',
 };
 
-function Room({ room, title, onSelect }: { room: RecordData; title: string; onSelect: AtlasProps['onSelect'] }) {
+function Exits({ exits, native }: { exits: RecordData; native: boolean }) {
+  if (!entries(exits).length) return null;
+  return <div className="at-row">出口{entries(exits).map(([dest, exit]) => {
+    if (native && typeof exit?.door === 'string') {
+      const { passage, door, ...extra } = exit;
+      return <div key={dest} className="at-row"><span className="badge badge-muted">{dest} · {doorLabel(door)}</span>
+        <code>{passage}</code><OtherFields fields={extra} /></div>;
+    }
+    return <div key={dest} className="at-row"><code>{dest}</code>{typeof exit === 'string' ? exit : <Data value={exit} />}</div>;
+  })}</div>;
+}
+
+function Evolution({ data }: { data: RecordData }) {
+  const { space, layer, actor, facet, position, name, exits, clock, clocks, actions, pending, inbox, ...extra } = data;
+  return <div className="at-stack at-layer">
+    <div className="at-row"><strong>世界层</strong><code>{layer}</code><span className="badge badge-muted">{space}</span>
+      <span>当前形态</span><code>{facet}</code><code>{actor}</code></div>
+    {(position || name) && <div className="at-row"><MapPin size={15} /><strong>{name}</strong><code>{position}</code></div>}
+    <Exits exits={exits} native={false} />
+    {(clock || entries(clocks).length > 0) && <div className="at-row">时钟 <code>{clock}</code>
+      {entries(clocks).map(([key, value]) => <span key={key}>{key === clock ? '' : `${key} · `}{String(value)}</span>)}</div>}
+    {!!entries(inbox).length && <div><strong>消息</strong><Data value={inbox} /></div>}
+    {!!entries(pending).length && <div><strong>待决选择</strong><Data value={pending} /></div>}
+    {Array.isArray(actions) && <div className="at-row">可用行动{actions.length ? actions.map(action =>
+      <code className="badge badge-info" key={action}>{action}</code>) : ' · 无'}</div>}
+    <OtherFields fields={extra} />
+  </div>;
+}
+
+function Room({ room, title }: { room: RecordData; title: string }) {
+  const { evolution, scene, name, exits, people, items, details, heard, smelled, ...rest } = room;
+  const native = (evolution?.space ?? 'native') === 'native';
+  const extra = Object.fromEntries(entries(rest).filter(([key]) => !Object.hasOwn(roomLabels, key)));
   return <section className="at-stack at-section">
-    <div className="at-row"><MapPin size={15} />{room.scene
-      ? <button className="at-text" onClick={() => onSelect(['scenes', room.scene])}><strong>{room.name || room.scene}</strong></button>
-      : <strong>无本地场景</strong>}
-      <span className="badge badge-info">{title}</span>{room.name && <code>{room.scene}</code>}
+    <div className="at-row"><span className="badge badge-info">{title}</span>
+      {native && (scene || name) && <><MapPin size={15} /><strong>{name}</strong><code>{scene}</code></>}
     </div>
-    {entries(room.people).map(([id, pose]) => <div key={id} className="at-row"><Users size={14} /><code>{id}</code>{pose}</div>)}
-    {!!entries(room.items).length && <div className="at-row"><Box size={14} />{entries(room.items).map(([id, label]) =>
-      <button key={id} className="btn btn-sm" title={id} onClick={() => onSelect(['items', id])}>{label}</button>)}</div>}
-    {entries(room.details).map(([key, text]) => <div key={key}>{text}</div>)}
-    {room.heard?.map((text: string, i: number) => <div className="at-row" key={i}><Volume2 size={14} />听见 · {text}</div>)}
-    {room.smelled?.map((text: string, i: number) => <div key={i}>闻到 · {text}</div>)}
-    {!!entries(room.exits).length && <div className="at-row">出口{entries(room.exits).map(([dest, exit]) =>
-      <span className="badge badge-muted" key={dest} title={exit.passage}>{dest} · {doorLabel(exit.door)}</span>)}</div>}
+    {evolution && <Evolution data={native ? evolution : { position: scene, name, exits, ...evolution }} />}
+    {entries(people).map(([id, pose]) => <div key={id} className="at-row"><Users size={14} /><code>{id}</code>{typeof pose === 'string' ? pose : <Data value={pose} />}</div>)}
+    {entries(items).map(([id, label]) => <div key={id} className="at-row"><Box size={14} /><code>{id}</code>{typeof label === 'string' ? label : <Data value={label} />}</div>)}
+    {entries(details).map(([key, text]) => <div key={key}>{typeof text === 'string' ? text : <Data value={text} />}</div>)}
+    {heard?.map((text: string, i: number) => <div className="at-row" key={i}><Volume2 size={14} />听见 · {text}</div>)}
+    {smelled?.map((text: string, i: number) => <div key={i}>闻到 · {text}</div>)}
+    {native && <Exits exits={exits} native />}
     <div className="at-folds">{entries(roomLabels).map(([key, label]) => {
-      const value = room[key];
-      if (value == null || !Object.keys(value).length) return null;
+      const value = rest[key];
+      if (value == null || (typeof value === 'object' && !Object.keys(value).length)) return null;
       return <details key={key} open={key === 'signals' || key === 'environment'}><summary>{label}</summary><Data value={value} /></details>;
     })}</div>
+    <OtherFields fields={extra} />
   </section>;
 }
 
-function Memories({ records, scope }: { records: { event: string; role: string; summary: string }[]; scope?: RecordData }) {
+function Memories({ records, scope }: { records: RecordData[]; scope?: RecordData }) {
   const memories = [...records].reverse();
   const [page, setPage] = useState(0);
   return <section className="at-stack at-section">
     <div className="at-row"><BookOpen size={15} /><strong>个人记忆</strong><span className="at-muted">{memories.length} 条</span>
       <Pages page={page} pages={Math.ceil(memories.length / 10)} change={setPage} /></div>
     {!memories.length && <Empty>暂无个人记忆</Empty>}
-    {memories.slice(page * 10, page * 10 + 10).map((m, i) => <div key={i} className="at-row">
-      <span className="badge badge-accent">{m.role === 'core.Witnessed' ? '目击' : m.role === 'core.Participated' ? '参与' : '回忆'}</span>
-      <code>{m.event}</code>
-      <span>{m.summary}</span>
+    {memories.slice(page * 10, page * 10 + 10).map(({ role, event, summary, ...extra }, i) => <div key={i} className="at-row">
+      <span className="badge badge-accent">{role === 'core.Witnessed' ? '目击' : role === 'core.Participated' ? '参与' : role || '回忆'}</span>
+      <code>{event}</code>
+      <span>{summary}</span><OtherFields fields={extra} />
     </div>)}
     {!!entries(scope).length && <details><summary>主观认知</summary><Data value={scope} /></details>}
   </section>;

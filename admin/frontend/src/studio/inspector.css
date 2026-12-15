@@ -74,3 +74,9 @@
 .mi-inspector select:disabled { opacity: .58; }
 .mi-inspector textarea { resize: vertical; }
 .mi-inspector .mi-transfer { max-width: 52%; }
+.mi-pages { justify-content: end; }
+.mi-inspector summary { padding: 5px 0; }
+.mi-fields > summary { padding: 9px 0 2px; font-weight: 600; }
+.mi-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mi-inspector .sf-node { min-width: 0; }
+.mi-tree .mi-search { position: sticky; top: 0; z-index: 1; }

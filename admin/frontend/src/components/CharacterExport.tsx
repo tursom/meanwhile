@@ -14,6 +14,7 @@ type Person = {
   fields: Values; skills: Values; components: Values; body: Values; outfit: Values; extensions: Values;
 };
 type Options = {
+  catalog?: ExportCatalog;
   source_token: string; characters: Names; actors: Record<string, Person>; relationships: Names;
   items: Record<string, { name: string; owner?: string; location?: Values; components: Values }>;
   scenes: Record<string, { name: string; parent?: string; fields: string[] }>;
@@ -33,7 +34,25 @@ const titles: Names = {
   thermal_comfort: '冷热舒适度', hydration: '水分', hygiene: '卫生', facilities: '设施', environment: '环境',
   menu: '菜单', details: '细节', open: '开', closed: '关', locked: '锁定',
 };
-const groups = ['fields', 'body', 'skills', 'outfit', 'components', 'extensions'] as const;
+const knownGroups = ['fields', 'body', 'skills', 'outfit', 'components', 'extensions'] as const;
+type ExportCatalog = {
+  format: string; groups: string[]; flags: string[]; snapshot: string[]; fields: string[]; sceneFields: string[];
+  nameLength: number; eventLength: number; knowledgeLength: number; maxCharacters: number;
+};
+
+export function exportOptions(catalog?: ExportCatalog) {
+  const spec = catalog === undefined ? {
+    format: 'character-export/1', groups: [...knownGroups], flags: ['opening', 'standalone'], snapshot: ['height', 'weight'],
+    fields: ['pronoun', 'occupation', 'age_years', 'hair', 'eyes', 'languages', 'traits'],
+    sceneFields: ['facilities', 'environment', 'details', 'menu'], nameLength: 64, eventLength: 256, knowledgeLength: 2000, maxCharacters: 15,
+  } : catalog;
+  if (spec?.format !== 'character-export/1' || ![spec.groups, spec.flags, spec.snapshot, spec.fields, spec.sceneFields].every(Array.isArray)
+    || ![spec.nameLength, spec.eventLength, spec.knowledgeLength, spec.maxCharacters].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+  const groups = knownGroups.filter(key => spec.groups.includes(key));
+  const flags = ['opening', 'standalone'].filter(key => spec.flags.includes(key));
+  const split = (keys: string[]) => ({ snapshot: keys.filter(k => spec.snapshot.includes(k)), body: keys.filter(k => !spec.snapshot.includes(k)) });
+  return { ...spec, groups, flags, split };
+}
 const valueText = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 const post = <T,>(path: string, body: unknown, signal?: AbortSignal) =>
   request<T>(path, { method: 'POST', body: JSON.stringify(body), signal });
@@ -44,7 +63,7 @@ export function CharacterExport(props: Props) {
     <button type="button" className="btn btn-sm character-export-trigger" onClick={() => setOpen(true)}>
       <PackagePlus size={13} /> 导出角色
     </button>
-    {open && <ExportDialog {...props} close={() => setOpen(false)} />}
+    {open && <ExportDialog key={JSON.stringify(props)} {...props} close={() => setOpen(false)} />}
   </>;
 }
 
@@ -188,6 +207,7 @@ function OpeningDialog({ close, created, trial }: {
 function ExportDialog({ save, node, who, close }: Props & { close: () => void }) {
   const path = `/saves/${encodeURIComponent(save)}/nodes/${node}/characters/${encodeURIComponent(who)}/export`;
   const [info, setInfo] = useState<Options>();
+  const spec = exportOptions(info?.catalog);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [texts, setTexts] = useState<Names>({});
   const [plan, setPlan] = useState<Plan>();
@@ -205,7 +225,7 @@ function ExportDialog({ save, node, who, close }: Props & { close: () => void })
   }, [path]);
 
   async function changeCast(key: string, add: boolean) {
-    if (!info) return;
+    if (!info || !spec) return;
     setBusy(true); setError('');
     const characters = Object.keys(info.actors).filter(k => k !== who && k !== key);
     if (add) characters.push(key);
@@ -241,18 +261,17 @@ function ExportDialog({ save, node, who, close }: Props & { close: () => void })
       for (const room of [a, b]) if (!selected[`scene:${room}`]) external.add(`scene:${room}`);
     }
   }
-  function person(id: string, p: Person) {
-    const body = keys(`${id}:body`, p.body);
-    const baseline = (k: string) => k === 'height' || k === 'weight';
+  function person(id: string, p: Person, options: NonNullable<typeof spec>) {
+    const groups = Object.fromEntries(options.groups.map(group => [group, keys(`${id}:${group}`, p[group])
+      .filter(k => group !== 'fields' || options.fields.includes(k))]));
     return {
       display_name: (texts[`${id}:name`] ?? p.name).trim(),
-      ...Object.fromEntries(groups.map(group => [group, keys(`${id}:${group}`, p[group])])),
-      snapshot: body.filter(baseline), body: body.filter(k => !baseline(k)), position: !!selected[`${id}:position`],
+      ...groups, ...(groups.body ? options.split(groups.body) : {}), position: !!selected[`${id}:position`],
       memories: Object.fromEntries(keys(`${id}:memory`, p.memories).map(k => [k, texts[`${id}:memory:${k}`] ?? null])),
     };
   }
   async function submit() {
-    if (!info) return;
+    if (!info || !spec || busy) return;
     setBusy(true); setError('');
     try {
       if (plan) {
@@ -260,12 +279,12 @@ function ExportDialog({ save, node, who, close }: Props & { close: () => void })
         setDone(true);
       } else {
         setPlan(await post<Plan>(`${path}/preview`, {
-          source_token: info.source_token, ...person(who, info.actors[who]),
-          characters: Object.fromEntries(Object.entries(info.actors).filter(([id]) => id !== who).map(([id, p]) => [id, person(id, p)])),
+          source_token: info.source_token, ...person(who, info.actors[who], spec),
+          characters: Object.fromEntries(Object.entries(info.actors).filter(([id]) => id !== who).map(([id, p]) => [id, person(id, p, spec)])),
           items: Object.fromEntries(keys('item', info.items).map(k => [k, keys(`gear:${k}`, info.items[k].components)])),
-          scenes: Object.fromEntries(keys('scene', info.scenes).map(k => [k, info.scenes[k].fields.filter(f => selected[`room:${k}:${f}`])])),
+          scenes: Object.fromEntries(keys('scene', info.scenes).map(k => [k, info.scenes[k].fields.filter(f => spec.sceneFields.includes(f) && selected[`room:${k}:${f}`])])),
           passages: edges, relationships: links, external: [...external].filter(ref => selected[`slot:${ref}`]),
-          standalone: !!selected.standalone, opening: !!selected.opening,
+          ...Object.fromEntries(spec.flags.map(key => [key, !!selected[key]])),
         }));
       }
     } catch (ex) { setError((ex as Error).message); } finally { setBusy(false); }
@@ -290,18 +309,19 @@ function ExportDialog({ save, node, who, close }: Props & { close: () => void })
         <div>已排除：{plan.excluded.join('；')}。自由文本未自动脱敏，来源许可未核验。</div>
         <label><input type="checkbox" disabled={busy} checked={reviewed} onChange={e => setReviewed(e.target.checked)} />
           我已逐条核对文本、引用和清单，确认仅在本机新建私人包。</label>
-      </> : info ? <fieldset className="export-form" disabled={busy}>
+      </> : !spec ? <span role="alert">不支持当前导出选项版本。</span> : info ? <fieldset className="export-form" disabled={busy}>
         <div className="character-export-options">
           {Object.entries(info.characters).filter(([id]) => id !== who).map(([id, name]) => <label key={id}>
-            <input type="checkbox" checked={!!info.actors[id]} onChange={e => changeCast(id, e.target.checked)} />
+            <input type="checkbox" checked={!!info.actors[id]} disabled={!info.actors[id] && Object.keys(info.actors).length - 1 >= spec.maxCharacters}
+              onChange={e => changeCast(id, e.target.checked)} />
             加入 {name} · {id}
           </label>)}
         </div>
         {Object.entries(info.actors).map(([id, actor]) => <fieldset key={id}>
           <legend>{id} · 第 {actor.generation} 代</legend>
-          <label className="field">{id === who ? '显示名与包名' : '显示名'}{input(`${id}:name`, actor.name, `${id} 显示名`, 64)}</label>
-          {groups.map(g => {
-            const values = Object.entries(actor[g]).filter(([, v]) => v != null);
+          <label className="field">{id === who ? '显示名与包名' : '显示名'}{input(`${id}:name`, actor.name, `${id} 显示名`, spec.nameLength)}</label>
+          {spec.groups.map(g => {
+            const values = Object.entries(actor[g]).filter(([key, v]) => v != null && (g !== 'fields' || spec.fields.includes(key)));
             return values.length > 0 && <div className="export-line" key={g}><strong>{titles[g]}</strong>
               <div className="character-export-options">{values.map(([k, v]) => check(`${id}:${g}:${k}`, titles[k] ?? k, valueText(v)))}</div>
             </div>;
@@ -310,7 +330,7 @@ function ExportDialog({ save, node, who, close }: Props & { close: () => void })
           {!!Object.keys(actor.memories).length && <details><summary>本人记忆 · {Object.keys(actor.memories).length}</summary>
             {Object.entries(actor.memories).map(([k, text]) => <div className="export-line" key={k}>
               {check(`${id}:memory:${k}`, k.startsWith('e') ? '事件视角' : '本人知识', text)}
-              {selected[`${id}:memory:${k}`] && input(`${id}:memory:${k}`, text, `${id} 回忆 ${k}`, k.startsWith('e') ? 256 : 2000)}
+              {selected[`${id}:memory:${k}`] && input(`${id}:memory:${k}`, text, `${id} 回忆 ${k}`, k.startsWith('e') ? spec.eventLength : spec.knowledgeLength)}
             </div>)}
           </details>}
         </fieldset>)}
@@ -327,19 +347,19 @@ function ExportDialog({ save, node, who, close }: Props & { close: () => void })
           {Object.entries(info.scenes).map(([k, room]) => <div key={k} className="export-line">
             {check(`scene:${k}`, `${room.name} · ${k}`, room.parent && `上级 ${room.parent}`)}
             {selected[`scene:${k}`] && <div className="character-export-options">
-              {room.fields.map(f => check(`room:${k}:${f}`, titles[f]))}
+              {room.fields.filter(f => spec.sceneFields.includes(f)).map(f => check(`room:${k}:${f}`, titles[f] ?? f))}
             </div>}
           </div>)}
           {Object.entries(info.passages).map(([k, edge]) => check(`passage:${k}`, `${edge.a} ↔ ${edge.b}`, `${k} · ${titles[edge.door]}`))}
         </details>
         {[...external].map(ref => check(`slot:${ref}`, `外部绑定 ${ref}`, '目标开局必填'))}
-        <fieldset><legend>开局资源</legend>
-          {check('opening', '同时生成可装配开局', '选择群像、经历或场景时自动生成')}
-          {check('standalone', '另建独立故事起点', '无外部槽，初始控制首位角色')}
-        </fieldset>
+        {!!spec.flags.length && <fieldset><legend>开局资源</legend>
+          {spec.flags.includes('opening') && check('opening', '同时生成可装配开局', '选择群像、经历或场景时自动生成')}
+          {spec.flags.includes('standalone') && check('standalone', '另建独立故事起点', '无外部槽，初始控制首位角色')}
+        </fieldset>}
       </fieldset> : !error && <span role="status">正在读取节点…</span>}
       {error && <div role="alert" className="alert alert-error">{error}</div>}
-      {!done && info && <footer>
+      {!done && info && spec && <footer>
         {plan && <button type="button" className="btn" disabled={busy} onClick={() => {
           setPlan(undefined); setReviewed(false); setError('');
         }}><ArrowLeft size={14} /> 修改选择</button>}

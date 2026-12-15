@@ -7,13 +7,13 @@ import './author.css';
 type Row = Record<string, any>;
 type Options = Record<string, string>;
 type Edit = (value: Row) => void;
-type Props = { base: string; snapshot: Row; draft: Row; onDraft: Edit };
+type Props = { base: string; snapshot: Row; draft: Row; onDraft: Edit; operations?: Row };
 
 const operations: Options = {
   status: '添加状态', set: '设置属性', policy: '修改状态权限', remove_status: '解除状态',
   rule: '声明规则', remove_rule: '移除规则', lock: '锁定属性', unlock: '解除锁定',
   embody: '创建化身', capability: '调整能力与感知', control: '切换控制',
-  define: '声明本线类型', component: '挂载或编辑组件', mode: '创世模式',
+  define: '声明本线类型', install_types: '安装类型包', component: '挂载或编辑组件', mode: '创世模式',
 };
 const locks = { rule_only: '规则及创作者', author_only: '仅创作者', immutable: '冻结，须先解锁' };
 const policies = { normal: '普通剧情、规则及创作者', ...locks };
@@ -24,6 +24,7 @@ const triggers = { turn: '每个普通回合', every: '每隔一段时间', acti
 const comparisons = { eq: '等于', ne: '不等于', lt: '小于', le: '小于等于', gt: '大于', ge: '大于等于' };
 const conditions = { has_status: '存在状态', missing_status: '不存在状态', ...comparisons };
 const effects = { add: '整数增减', set: '设置属性', prevent_decrease: '防止下降', status: '授予状态', remove_status: '解除状态' };
+const stackingOptions = { reject: '拒绝', refresh: '刷新', stack: '叠加一层' };
 
 function object(value: any): value is Row {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -39,7 +40,53 @@ function omit(row: Row, ...keys: string[]) {
   return next;
 }
 
-function blank(op: string): Row {
+export function authorOptions(source?: Row) {
+  const legacy = source === undefined;
+  const spec = source?.author;
+  const schemas = spec?.operations;
+  const allowed = (labels: Options, keys: unknown) => Object.fromEntries(Object.entries(labels)
+    .filter(([key]) => legacy || list(keys).includes(key)));
+  const names = Object.keys(operations).filter(key => {
+    const fields = schemas?.[key]?.properties;
+    if (fields?.op?.const !== key) return false;
+    if (key === 'define') return fields.definitions?.type === 'object' && object(fields.definitions.properties);
+    if (key === 'install_types') return fields.packages?.type === 'array' && fields.packages.items?.type === 'string' &&
+      Number.isSafeInteger(fields.packages.maxItems) && fields.packages.maxItems > 0;
+    if (key === 'capability') return object(spec?.capabilities) && fields.add?.type === 'array' && fields.remove?.type === 'array';
+    return true;
+  });
+  const kinds = legacy ? omit(operations, 'install_types') as Options : allowed(operations, names);
+  const rule = schemas?.rule?.properties;
+  const variants = (field: Row) => Object.keys(list(field?.anyOf).find(s => s?.discriminator)?.discriminator.mapping ?? {});
+  const status = schemas?.status?.properties ?? schemas?.rule?.$defs?.Attach?.properties;
+  const max = (n: unknown, fallback: number) => legacy ? fallback : typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  const capabilities: Row = object(spec?.capabilities) ? spec.capabilities : {};
+  return {
+    legacy, kinds, schemas, capabilities,
+    triggers: allowed(triggers, variants(rule?.when)), effects: allowed(effects, variants(rule?.effect)),
+    conditions: allowed(conditions, Object.keys(rule?.conditions?.items?.discriminator?.mapping ?? {})),
+    locks: allowed(locks, schemas?.lock?.properties?.policy?.enum),
+    policies: allowed(policies, schemas?.policy?.properties?.policy?.enum),
+    statusPolicies: allowed(policies, status?.policy?.enum), audiences: allowed(audiences, status?.audience?.enum),
+    importance: allowed(importance, status?.importance?.enum), stacking: allowed(stackingOptions, status?.stacking?.enum),
+    maxOperations: max(spec?.maxOperations, 64), maxIntent: max(spec?.maxIntent, 2048),
+    maxConditions: max(rule?.conditions?.maxItems, 8), maxRoles: max(schemas?.rule?.$defs?._Action?.properties?.roles?.maxProperties, 16),
+    receipts: list(spec?.receipts).filter((t): t is string => typeof t === 'string'),
+  };
+}
+
+type Menu = ReturnType<typeof authorOptions>;
+
+function supported(row: Row, menu: Menu) {
+  if (!object(row) || typeof row.op !== 'string' || !Object.hasOwn(menu.kinds, row.op)) return false;
+  if (!menu.legacy && row.op === 'capability') return [...list(row.add), ...list(row.remove)].every(id =>
+    typeof id === 'string' && Object.hasOwn(menu.capabilities, id) && Array.isArray(menu.capabilities[id]?.requires));
+  if (row.op === 'rule') return (!row.when || Object.hasOwn(menu.triggers, row.when.kind)) &&
+    (!row.effect || Object.hasOwn(menu.effects, row.effect.op)) && list(row.conditions).every(c => Object.hasOwn(menu.conditions, c?.op));
+  return true;
+}
+
+function blank(op: string, menu?: Menu): Row {
   switch (op) {
     case 'mode': return { op, enabled: true };
     case 'status': return { op, id: '', target: 'world', label: '', value: true };
@@ -49,9 +96,10 @@ function blank(op: string): Row {
     case 'set': case 'add': return { op, target: '', field: '', value: op === 'add' ? 1 : 0 };
     case 'prevent_decrease': return { op, target: '', field: '' };
     case 'embody': return { op, id: '', target: '' };
-    case 'capability': case 'control': return { op, target: '' };
+    case 'capability': case 'control': return menu?.schemas?.[op]?.properties?.who ? { op, who: '' } : { op, target: '' };
     case 'component': return { op, target: '', component: '', values: {} };
     case 'define': return { op, definitions: {} };
+    case 'install_types': return { op, packages: [] };
     default: return { op, id: '' };
   }
 }
@@ -68,7 +116,7 @@ function Select({ label, value, options, change }: {
 }) {
   return <label className="au-field">{label}
     <select className="select" aria-label={label} value={value ?? ''} onChange={e => change(e.target.value)}>
-      {!Object.hasOwn(options, value) && <option value={value ?? ''}>{String(value ?? '请选择')}</option>}
+      {!Object.hasOwn(options, value) && <option disabled value={value ?? ''}>{String(value ?? '请选择')}</option>}
       {Object.entries(options).map(([id, title]) => <option key={id} value={id}>{title}</option>)}
     </select>
   </label>;
@@ -101,7 +149,7 @@ function Check({ label, checked, change }: { label: string; checked: boolean; ch
 }
 
 // Candidates only. Existence, generations and permissions are checked by the engine at preview.
-function catalog(snapshot: Row, before: Row[]) {
+function catalog(snapshot: Row, before: Row[], menu: Menu) {
   const refs: Options = { world: '世界' };
   const entities = new Map<string, Row>([['world', snapshot.world]]);
   const statuses: Record<string, Row> = { ...snapshot.author?.statuses };
@@ -110,7 +158,7 @@ function catalog(snapshot: Row, before: Row[]) {
   const characters = { ...snapshot.characters };
   let components = { ...snapshot.definitions?.components };
   for (const row of before) {
-    if (!object(row)) continue;
+    if (!supported(row, menu)) continue;
     const id = row.id;
     if (row.op === 'define') components = { ...components, ...row.definitions?.components };
     if (row.op === 'capability') {
@@ -146,7 +194,7 @@ function catalog(snapshot: Row, before: Row[]) {
   }
   const native = filter(/^(world$|(?:character|scene|passage|item|relationship|node|edge):)/);
   const statusIds = Object.fromEntries(Object.entries(statuses).map(([id, row]) => [id, row.label || id]));
-  return { snapshot, refs, entities, characters, statusIds, rules, locked, components, native,
+  return { snapshot, refs, entities, characters, statusIds, rules, locked, components, native, menu,
     slots: { ...native, ...filter(/^status:/) }, actors: filter(/^character:/), stable: filter(/^(?!(local|detail):)/) };
 }
 
@@ -219,41 +267,51 @@ function Status({ row, edit, ctx, rule = false }: EditorProps & { rule?: boolean
     <Text label="状态 ID" value={row.id} options={ctx.statusIds} max={48} change={id => edit({ ...row, id })} />
     <Text label="状态名称" value={row.label} max={32} change={label => edit({ ...row, label })} />
     <Text label="附着主体" value={row.target} options={rule ? ctx.stable : ctx.refs} change={target => edit({ ...row, target })} />
-    <Select label="重名处理" value={row.stacking ?? 'reject'} options={{ reject: '拒绝', refresh: '刷新', stack: '叠加一层' }}
+    <Select label="重名处理" value={row.stacking ?? 'reject'} options={ctx.menu.stacking}
       change={stacking => edit({ ...row, stacking })} />
     <Scalar row={row} edit={edit} />
     <Select label="期限" value={duration} options={{ permanent: '无固定期限', minutes: '游戏分钟', turns: '剧情回合' }}
       change={key => { const next = omit(row, 'minutes', 'turns'); edit(key === 'permanent' ? next : { ...next, [key]: 1 }); }} />
     {duration !== 'permanent' && <Integer label={duration === 'minutes' ? '持续分钟' : '持续回合'} min={1} value={row[duration]}
       change={n => edit({ ...row, [duration]: n ?? '' })} />}
-    <Select label="修改权" value={row.policy ?? 'author_only'} options={policies} change={policy => edit({ ...row, policy })} />
-    <Select label="可见性" value={row.audience ?? 'hidden'} options={audiences} change={audience => edit({ ...row, audience })} />
-    <Select label="重要性" value={row.importance ?? 'normal'} options={importance} change={v => edit({ ...row, importance: v })} />
+    <Select label="修改权" value={row.policy ?? 'author_only'} options={ctx.menu.statusPolicies} change={policy => edit({ ...row, policy })} />
+    <Select label="可见性" value={row.audience ?? 'hidden'} options={ctx.menu.audiences} change={audience => edit({ ...row, audience })} />
+    <Select label="重要性" value={row.importance ?? 'normal'} options={ctx.menu.importance} change={v => edit({ ...row, importance: v })} />
     <Text label="备注（叙述依据）" value={row.note} change={note => edit(note ? { ...row, note } : omit(row, 'note'))} />
   </>;
 }
 
+function trigger(kind: string, menu: Menu) {
+  const type = menu.legacy || menu.receipts.includes('economy.Paid') ? 'economy.Paid' : menu.receipts[0];
+  const defaults: Row = { turn: {}, every: { minutes: 10 }, action: { type }, event: { id: '' } };
+  return { kind, ...defaults[kind] };
+}
+
 function Trigger({ row, edit, ctx }: EditorProps) {
-  const defaults: Row = { turn: {}, every: { minutes: 10 }, action: { type: 'economy.Paid' }, event: { id: '' } };
-  const receipts = ['economy.Paid', ...Object.values<Row>(ctx.snapshot.rewrites?.transforms ?? {}).map(t => t.record?.type),
-    ...list(ctx.snapshot.turn?.outcomes).map(outcome => outcome.type)].filter(Boolean);
+  const receipts = ctx.menu.legacy ? ['economy.Paid', ...Object.values<Row>(ctx.snapshot.rewrites?.transforms ?? {}).map(t => t.record?.type),
+    ...list(ctx.snapshot.turn?.outcomes).map(outcome => outcome.type)].filter(Boolean) : ctx.menu.receipts;
+  const receiptNames = Object.fromEntries(receipts.map(t => [t, t]));
   return <>
-    <Select label="触发时机" options={triggers} value={row.kind} change={kind => edit({ kind, ...defaults[kind] })} />
+    <Select label="触发时机" options={ctx.menu.triggers} value={row.kind} change={kind => edit(trigger(kind, ctx.menu))} />
     {row.kind === 'every' && <Integer label="间隔分钟" min={1} value={row.minutes} change={minutes => edit({ ...row, minutes })} />}
     {row.kind === 'event' && <Text label="事件 ID" max={48} value={row.id} change={id => edit({ ...row, id })} />}
     {row.kind === 'action' && <>
-      <Text label="回执类型" value={row.type} options={Object.fromEntries(receipts.map(t => [t, t]))} change={type => edit({ ...row, type })} />
-      <div className="au-wide au-stack"><small>角色匹配 · {Object.keys(row.roles ?? {}).length} / 16</small>
-        <SchemaForm schema={{ type: 'object', propertyNames: { enum: ['actor', 'target', 'recipient'] },
+      {ctx.menu.legacy ? <Text label="回执类型" value={row.type} options={receiptNames} change={type => edit({ ...row, type })} />
+        : <Select label="回执类型" value={row.type} options={receiptNames} change={type => edit({ ...row, type })} />}
+      <div className="au-wide au-stack"><small>角色匹配 · {Object.keys(row.roles ?? {}).length} / {ctx.menu.maxRoles}</small>
+        <SchemaForm schema={{ type: 'object', propertyNames: ctx.menu.legacy ? { enum: ['actor', 'target', 'recipient'] } : {},
           additionalProperties: { type: 'string', 'x-target': 'roleRefs' } }}
           snapshot={{ ...ctx.snapshot, roleRefs: { ...omit(ctx.stable, ...Object.keys(ctx.statusIds).map(k => `status:${k}`)), external: '' } }}
-          value={row.roles ?? {}} onChange={roles => edit({ ...row, roles })} />
+          value={row.roles ?? {}} onChange={roles => { if (Object.keys(roles).length <= ctx.menu.maxRoles) edit({ ...row, roles }); }} />
       </div>
     </>}
   </>;
 }
 
 function Rule({ row, edit, ctx }: EditorProps) {
+  const menu = ctx.menu;
+  const firstTrigger = Object.keys(menu.triggers)[0], firstEffect = Object.keys(menu.effects)[0];
+  const firstCondition = Object.keys(menu.conditions)[0];
   const items = list(row.conditions);
   const executable = !!(row.when || row.effect || items.length);
   const effect = object(row.effect) ? row.effect : {};
@@ -262,17 +320,18 @@ function Rule({ row, edit, ctx }: EditorProps) {
     <Text label="规则 ID" value={row.id} max={48} change={id => edit({ ...row, id })} />
     <Text label="规则名称" value={row.label} max={32} change={label => edit(label ? { ...row, label } : omit(row, 'label'))} />
     {Object.hasOwn(ctx.rules, row.id) && <small className="au-wide au-warning">同 ID 将整体替换，清空余数与故障。</small>}
-    <Select label="规则类型" value={executable ? 'auto' : 'story'} options={{ story: '纯叙事', auto: '自动执行' }}
-      change={type => edit(type === 'auto' ? { ...omit(row, ...(!row.text ? ['text'] : [])), when: { kind: 'turn' }, effect: blank('add') }
+    <Select label="规则类型" value={executable ? 'auto' : 'story'} options={firstTrigger && firstEffect ? { story: '纯叙事', auto: '自动执行' } : { story: '纯叙事' }}
+      change={type => edit(type === 'auto' ? { ...omit(row, ...(!row.text ? ['text'] : [])), when: trigger(firstTrigger, menu), effect: blank(firstEffect) }
         : { ...omit(row, 'when', 'conditions', 'effect'), text: row.text ?? '' })} />
     <Text label={executable ? '叙事说明（可选）' : '叙事法则'} multiline value={row.text}
       change={text => edit(!text && executable ? omit(row, 'text') : { ...row, text })} />
     {executable && <>
       <Trigger ctx={ctx} row={row.when ?? {}} edit={when => edit({ ...row, when })} />
       <div className="au-wide au-bar au-divider">
-        <strong>条件 · 全部满足</strong><small>{items.length} / 8</small>
-        <button type="button" className="btn btn-sm" disabled={items.length >= 8}
-          onClick={() => edit({ ...row, conditions: [...items, blank('has_status')] })}><Plus size={14} />条件</button>
+        <strong>条件 · 全部满足</strong><small>{items.length} / {menu.maxConditions}</small>
+        <button type="button" className="btn btn-sm" disabled={!firstCondition || items.length >= menu.maxConditions}
+          onClick={() => edit({ ...row, conditions: [...items, Object.hasOwn(comparisons, firstCondition)
+            ? { ...blank('set'), op: firstCondition } : blank(firstCondition)] })}><Plus size={14} />条件</button>
       </div>
       {items.map((item, i) => {
         const condition = object(item) ? item : {};
@@ -284,7 +343,7 @@ function Rule({ row, edit, ctx }: EditorProps) {
           else replace({ ...condition, op, value: ['eq', 'ne'].includes(op) || typeof condition.value === 'number' ? condition.value : 0 });
         }
         return <div key={i} className="au-wide au-grid au-condition">
-          <div className="au-bar"><Select label={`条件 ${i + 1}`} value={condition.op} options={conditions} change={change} />
+          <div className="au-bar"><Select label={`条件 ${i + 1}`} value={condition.op} options={menu.conditions} change={change} />
             <button type="button" title="移除条件" className="btn btn-sm" onClick={() =>
               edit({ ...row, conditions: items.filter((_, j) => i !== j) })}><X size={14} /></button></div>
           {compare ? <Slot row={condition} edit={replace} ctx={ctx} />
@@ -292,7 +351,7 @@ function Rule({ row, edit, ctx }: EditorProps) {
         </div>;
       })}
       <div className="au-wide au-divider"><strong>执行效果</strong></div>
-      <Select label="效果类型" options={effects} value={effect.op} change={op => setEffect(op === 'status'
+      <Select label="效果类型" options={menu.effects} value={effect.op} change={op => setEffect(op === 'status'
         ? { ...blank(op), policy: 'rule_only', stacking: 'refresh' } : blank(op))} />
       {effect.op === 'status' ? <Status rule ctx={ctx} row={effect} edit={setEffect} />
         : effect.op === 'remove_status' ? <Text label="解除状态 ID" options={ctx.statusIds} value={effect.id} change={id => setEffect({ ...effect, id })} />
@@ -315,8 +374,9 @@ function Actor({ row, edit, ctx }: EditorProps) {
   const current = list(actor?.capabilities);
   const added = list(row.add), removed = list(row.remove);
   const available = ctx.snapshot.definitions?.stdlib;
-  const choices = new Set([...Object.keys(abilities).filter(id => !available || Object.hasOwn(available, id.split('.')[0])),
-    ...current, ...added, ...removed]);
+  const choices = ctx.menu.legacy ? new Set([...Object.keys(abilities).filter(id => !available || Object.hasOwn(available, id.split('.')[0])),
+    ...current, ...added, ...removed]) : new Set(Object.keys(ctx.menu.capabilities)
+      .filter(id => /^[a-z][a-z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*$/.test(id) && Array.isArray(ctx.menu.capabilities[id]?.requires)));
   const sources = row.sources ?? row.observation_sources;
   const network = 'perception.Network';
   const active = (id: string) => added.includes(id) || (current.includes(id) && !removed.includes(id));
@@ -337,14 +397,20 @@ function Actor({ row, edit, ctx }: EditorProps) {
   const sites = new Set([...Object.keys(ctx.characters).filter(id => id !== who &&
     list(ctx.characters[id]?.capabilities).includes('perception.Local')), ...list(sources)]);
   return <>
-    <Text label="人物实例" value={target} options={ctx.actors} hint="character:…" change={v => edit({ ...omit(row, 'who'), target: v })} />
+    <Text label="人物实例" value={target} options={ctx.actors} hint="character:…" change={v => edit({
+      ...omit(row, 'who', 'target'), [ctx.menu.schemas?.[row.op]?.properties?.who ? 'who' : 'target']: v })} />
     <small>当前受控：{String(ctx.snapshot.controlled_id ?? '无')}</small>
     {row.op === 'capability' && <>
       <div className="au-wide au-divider"><strong>调整后能力</strong></div>
       {[...choices].map(id => <Check key={id} label={`${added.includes(id) ? '＋' : removed.includes(id) ? '−' : ''}${abilities[id] ?? ''} ${id}`}
         checked={active(id)} change={enabled => toggle(id, enabled)} />)}
-      {active('perception.Local') && !active('spatial.Located') && <small className="au-wide au-warning">本地感知需要位置。</small>}
-      {active('anatomy.Hands') && !active('inventory.Carrier') && <small className="au-wide au-warning">双手需要背包。</small>}
+      {ctx.menu.legacy ? <>
+        {active('perception.Local') && !active('spatial.Located') && <small className="au-wide au-warning">本地感知需要位置。</small>}
+        {active('anatomy.Hands') && !active('inventory.Carrier') && <small className="au-wide au-warning">双手需要背包。</small>}
+      </> : [...choices].filter(active).map(id => {
+        const missing = list(ctx.menu.capabilities[id].requires).filter(k => typeof k === 'string' && !active(k));
+        return missing.length > 0 && <small key={id} className="au-wide au-warning">{id} 需要 {missing.join('、')}</small>;
+      })}
       {added.includes('spatial.Located') && <Text label="初始场景 ID" value={row.scene}
         options={Object.fromEntries(Object.entries<Row>(ctx.snapshot.scenes ?? {}).map(([id, s]) => [id, s.name]))}
         change={scene => edit({ ...row, scene })} />}
@@ -382,12 +448,12 @@ function Operation({ row, edit, ctx }: EditorProps) {
     case 'status': return <Status ctx={ctx} row={row} edit={edit} />;
     case 'set': return <Slot ctx={ctx} row={row} edit={edit} />;
     case 'policy': return <>{id('状态 ID', ctx.statusIds)}
-      <Select label="修改权" options={policies} value={row.policy} change={policy => edit({ ...row, policy })} /></>;
+      <Select label="修改权" options={ctx.menu.policies} value={row.policy} change={policy => edit({ ...row, policy })} /></>;
     case 'remove_status': return <>{id('状态 ID', ctx.statusIds)}<small>同时解除子状态。</small></>;
     case 'rule': return <Rule ctx={ctx} row={row} edit={edit} />;
     case 'remove_rule': return id('规则 ID', Object.fromEntries(Object.entries(ctx.rules).map(([k, r]) => [k, r.label || r.text || k])));
     case 'lock': return <>{id('锁 ID')}
-      <Select label="锁定权限" options={locks} value={row.policy} change={policy => edit({ ...row, policy })} />
+      <Select label="锁定权限" options={ctx.menu.locks} value={row.policy} change={policy => edit({ ...row, policy })} />
       <Slot ctx={ctx} row={row} edit={edit} /></>;
     case 'unlock': return id('锁 ID', Object.fromEntries(Object.entries(ctx.locked).map(([k, r]) => [k, `${r.target} · ${r.field}`])));
     case 'embody': return <>{id('新人物实例 ID')}
@@ -397,8 +463,14 @@ function Operation({ row, edit, ctx }: EditorProps) {
     case 'control': case 'capability': return <Actor row={row} ctx={ctx} edit={edit} />;
     case 'mode': return <Check label="开启本线创世模式" checked={!!row.enabled} change={enabled => edit({ ...row, enabled })} />;
     case 'define': return <div className="au-wide au-stack"><small>本线限定名 · local.*</small>
-      <SchemaForm schema={definitions} value={row.definitions ?? {}} snapshot={ctx.snapshot}
+      <SchemaForm schema={ctx.menu.legacy ? definitions : ctx.menu.schemas.define.properties.definitions} value={row.definitions ?? {}} snapshot={ctx.snapshot}
         onChange={value => edit({ ...row, definitions: value })} /></div>;
+    case 'install_types': {
+      const schema = ctx.menu.schemas.install_types.properties.packages;
+      return <div className="au-wide au-stack"><small>类型包命名空间 · 最多 {schema.maxItems} 个</small>
+        <SchemaForm schema={schema} value={row.packages ?? []} snapshot={ctx.snapshot}
+          onChange={packages => { if (packages.length <= schema.maxItems) edit({ ...row, packages }); }} /></div>;
+    }
     case 'component': {
       const fields = ctx.components[row.component]?.properties ?? {};
       const mounted = ctx.snapshot.components?.[row.target]?.[row.component];
@@ -415,13 +487,15 @@ function Operation({ row, edit, ctx }: EditorProps) {
         </div>}
       </>;
     }
-    default: return <div className="au-wide"><SchemaForm schema={dictionary({})} value={row} snapshot={ctx.snapshot} onChange={edit} /></div>;
+    default: return null;
   }
 }
 
-function DraftEditor({ draft, snapshot, onDraft }: Omit<Props, 'base'>) {
+function DraftEditor({ draft, snapshot, onDraft, operations: source }: Omit<Props, 'base'>) {
+  const menu = useMemo(() => authorOptions(source), [source]);
   const [selected, select] = useState(0);
-  const [kind, setKind] = useState('status');
+  const [requested, setKind] = useState('status');
+  const kind = Object.hasOwn(menu.kinds, requested) ? requested : Object.keys(menu.kinds)[0];
   const rows = list(draft.operations);
   const index = Math.min(selected, rows.length - 1);
   const row = rows[index];
@@ -433,22 +507,22 @@ function DraftEditor({ draft, snapshot, onDraft }: Omit<Props, 'base'>) {
     const bounds = container.getBoundingClientRect(), active = item.getBoundingClientRect();
     container.scrollTop += Math.min(0, active.top - bounds.top) || Math.max(0, active.bottom - bounds.bottom);
   }, [index]);
-  const ctx = useMemo(() => catalog(snapshot, rows.slice(0, index)), [snapshot, rows, index]);
-  const full = rows.length >= 64;
+  const ctx = useMemo(() => catalog(snapshot, rows.slice(0, index), menu), [snapshot, rows, index, menu]);
+  const full = !kind || rows.length >= menu.maxOperations;
   function update(next: Row[], at: number) {
     select(Math.max(0, at));
     onDraft({ ...draft, intent: draft.intent ?? '', operations: next });
   }
   function append(next: Row) {
-    if (!full) update([...rows, next], rows.length);
+    if (!full && supported(next, menu)) update([...rows, next], rows.length);
   }
   function move(to: number) {
     const next = [...rows];
     next.splice(to, 0, ...next.splice(index, 1));
     update(next, to);
   }
-  const existing = kind === 'rule' ? Object.entries<Row>(snapshot.author?.rules ?? {})
-    : kind === 'status' ? Object.entries<Row>(snapshot.author?.statuses ?? {}).filter(([, s]) => s.source === 'author') : [];
+  const existing = kind === 'rule' ? Object.entries<Row>(snapshot.author?.rules ?? {}).filter(([, r]) => supported({ ...r, op: 'rule' }, menu))
+    : kind === 'status' && menu.stacking.refresh ? Object.entries<Row>(snapshot.author?.statuses ?? {}).filter(([, s]) => s.source === 'author') : [];
   const reuseLabel = kind === 'rule' ? '从现有规则起草' : '从现有状态起草刷新';
   function reuse(id: string) {
     if (!id) return;
@@ -463,11 +537,11 @@ function DraftEditor({ draft, snapshot, onDraft }: Omit<Props, 'base'>) {
     append({ op: 'status', id, ...spec, stacking: 'refresh' });
   }
   return <div className="au-stack">
-    <Text label="创世意图" value={draft.intent} multiline hint="本批设定的目的" change={intent => onDraft({ ...draft, intent, operations: rows })} />
+    <Text label="创世意图" max={menu.maxIntent} value={draft.intent} multiline hint="本批设定的目的" change={intent => onDraft({ ...draft, intent, operations: rows })} />
     <div className="au-bar">
-      <Select label="新增操作" options={operations} value={kind} change={setKind} />
-      <button type="button" className="btn btn-sm btn-primary" disabled={full} onClick={() => append(blank(kind))}><Plus size={15} />添加</button>
-      <small>{rows.length} / 64</small>
+      {kind ? <Select label="新增操作" options={menu.kinds} value={kind} change={setKind} /> : <small>没有可用的创世操作</small>}
+      <button type="button" className="btn btn-sm btn-primary" disabled={full} onClick={() => append(blank(kind, menu))}><Plus size={15} />添加</button>
+      <small>{rows.length} / {menu.maxOperations}</small>
     </div>
     {existing.length > 0 && <select className="select" aria-label={reuseLabel} disabled={full} value="" onChange={e => reuse(e.target.value)}>
       <option value="">{reuseLabel}…</option>
@@ -482,12 +556,12 @@ function DraftEditor({ draft, snapshot, onDraft }: Omit<Props, 'base'>) {
         <strong>操作 {index + 1}</strong>
         <button type="button" className="btn btn-sm" title="上移" disabled={!index} onClick={() => move(index - 1)}><ArrowUp size={14} /></button>
         <button type="button" className="btn btn-sm" title="下移" disabled={index === rows.length - 1} onClick={() => move(index + 1)}><ArrowDown size={14} /></button>
-        <button type="button" className="btn btn-sm" title="复制操作" disabled={full} onClick={() => append(structuredClone(row))}><Copy size={14} /></button>
+        <button type="button" className="btn btn-sm" title="复制操作" disabled={full || !supported(row, menu)} onClick={() => append(structuredClone(row))}><Copy size={14} /></button>
         <button type="button" className="btn btn-sm btn-danger" title="删除操作" onClick={() => update(rows.filter((_, i) => index !== i), index)}><Trash2 size={14} /></button>
       </div>
-      {object(row) ? <div className="au-grid" key={`${index}:${row.op}`}>
+      {supported(row, menu) ? <div className="au-grid" key={`${index}:${row.op}`}>
         <Operation row={row} ctx={ctx} edit={value => update(rows.map((v, i) => index === i ? value : v), index)} />
-      </div> : <small role="alert">该操作不是对象，请在原始草稿中修正。</small>}
+      </div> : <><small role="alert">无法识别或不支持该操作，仅供查看。</small><pre>{JSON.stringify(row, null, 2)}</pre></>}
     </>}
   </div>;
 }
@@ -527,7 +601,7 @@ function HistoryView({ base }: { base: string }) {
   </div>;
 }
 
-export function Author({ base, snapshot, draft, onDraft }: Props) {
+export function Author({ base, snapshot, draft, onDraft, operations }: Props) {
   const [history, setHistory] = useState(false);
   return <div className="studio-author au-stack">
     <div className="au-bar">
@@ -535,7 +609,7 @@ export function Author({ base, snapshot, draft, onDraft }: Props) {
       <button type="button" className="nav-tab" aria-pressed={history} onClick={() => setHistory(true)}><History size={16} />创世历史</button>
       <span className={`badge ${snapshot.author?.mode ? 'badge-accent' : 'badge-muted'}`}>创世模式 · {snapshot.author?.mode ? '开' : '关'}</span>
     </div>
-    <div hidden={history}><DraftEditor key={base} draft={draft} snapshot={snapshot} onDraft={onDraft} /></div>
+    <div hidden={history}><DraftEditor key={base} draft={draft} snapshot={snapshot} onDraft={onDraft} operations={operations} /></div>
     {history && <HistoryView key={`${base}:${snapshot.step}`} base={base} />}
   </div>;
 }

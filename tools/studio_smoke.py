@@ -27,6 +27,8 @@ def main():
         story.ACTIVE = story.SLOTS / 'CURRENT'
         bridge.create_new_save('实验', 'herbalist')
         bridge.create_new_save('城市', 'tide', switch_to=False)
+        bridge.create_new_save('矿区', 'pilbara', seed=0, switch_to=False)
+        bridge.create_new_save('钟声', 'chime', seed=0, switch_to=False)
         sock.bind(('127.0.0.1', 0))
         server = uvicorn.Server(uvicorn.Config(create_app(), log_level='warning'))
         thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)

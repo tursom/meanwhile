@@ -123,11 +123,14 @@ class Adjust(Rule):
 Effect = Annotated[Signal | Adjust, Field(discriminator='kind')]
 
 
+EventMember = Annotated[Key, Field(json_schema_extra={'x-target': 'characters'})]
+
+
 class Event(Strict):
     summary: Text
-    participants: list[Key] = []
-    witnesses: list[Key] = []
-    perspectives: dict[Key, Text] = {}
+    participants: list[EventMember] = []
+    witnesses: list[EventMember] = []
+    perspectives: dict[Key, Text] = Field(default={}, json_schema_extra={'x-key-target': 'characters'})
 
     @model_validator(mode='after')
     def check_audience(self):
@@ -156,15 +159,16 @@ class GraphData(Strict):
 
 class GraphEdits(Strict):
     # Replace one declaration at a time. The merged graph must be valid as a whole.
-    events: dict[Key, Event | None] = {}
-    recall: dict[Key, Key] = Field(default_factory=dict, max_length=32)
+    events: dict[Key, Event | None] = Field(default={}, json_schema_extra={'x-key-target': ['graph', 'events']})
+    recall: dict[Key, Annotated[Key, Field(json_schema_extra={'x-target': ['graph', 'events']})]] = Field(
+        default_factory=dict, max_length=32, json_schema_extra={'x-key-target': 'characters'})
     # Only graph.* is editable here; the registry owns all other namespaces.
     node_types: dict[LocalKind, LocalNodeType | None] = Field(
         default_factory=dict, json_schema_extra={'additionalProperties': False})
     edge_types: dict[LocalKind, EdgeType | None] = Field(
         default_factory=dict, json_schema_extra={'additionalProperties': False})
-    nodes: dict[Key, Node | None] = {}
-    edges: dict[Key, Edge | None] = {}
+    nodes: dict[Key, Node | None] = Field(default={}, json_schema_extra={'x-key-target': ['graph', 'nodes']})
+    edges: dict[Key, Edge | None] = Field(default={}, json_schema_extra={'x-key-target': ['graph', 'edges']})
     projections: dict[Key, Projection | None] = {}
     rules: dict[Key, Effect | None] = {}
     property_edits: dict[PropertyRef, PropertyEdits] = Field(
@@ -279,6 +283,40 @@ def _changed(before, after):
         yield ('tracking',)
 
 
+def _vertices(state):
+    for group, prefix, kind in [('characters', 'character', 'core.Character'), ('scenes', 'scene', 'core.Scene'),
+                                ('items', 'item', 'core.Item')]:
+        for key in state[group]:
+            yield f'{prefix}:{key}', kind, [group, key]
+    for key, room in state['scenes'].items():
+        for fixture in room['facilities'] or {}:
+            yield f'facility:{key}:{fixture}', 'core.Facility', ['scenes', key, 'facilities', fixture]
+    for key in state['graph']['events']:
+        yield 'event:' + key, 'core.Event', ['graph', 'events', key]
+    for key, node in state['graph']['nodes'].items():
+        yield 'node:' + key, node['type'], ['graph', 'nodes', key]
+
+
+def _edge_object(kind, key):
+    if kind == 'core.Passage':
+        return {'ref': 'passage:' + key, 'type': kind, 'path': ['passages', key]}
+    if kind == 'core.Feelings':
+        return {'ref': 'relationship:' + key, 'type': kind, 'path': ['relationships', key]}
+    return {'ref': 'edge:' + key, 'type': kind, 'path': ['graph', 'edges', key]}
+
+
+def graph_objects(state):
+    """Snapshot identities, once per object, without constructing the multigraph."""
+    for ref, kind, path in _vertices(state):
+        yield {'ref': ref, 'type': kind, 'path': path}
+    for key in state['passages']:
+        yield _edge_object('core.Passage', key)
+    for key in state['relationships']:
+        yield _edge_object('core.Feelings', key)
+    for key, edge in state['graph']['edges'].items():
+        yield _edge_object(edge['type'], key)
+
+
 class WorldGraph:
     """One validated snapshot per instance. No public mutable handles to the index."""
 
@@ -311,16 +349,14 @@ class WorldGraph:
     def _index(self):
         import networkx as nx
         index = nx.MultiDiGraph()
+        for ref, kind, _ in _vertices(self._facts):
+            index.add_node(ref, type=kind)
         self._native(index, self._facts)
         self._custom(index)
         return nx.freeze(index)
 
     def _native(self, g, state):
         from observation import position
-        for group, prefix, kind in [('characters', 'character', 'core.Character'), ('scenes', 'scene', 'core.Scene'),
-                                    ('items', 'item', 'core.Item')]:
-            for key in state[group]:
-                g.add_node(f'{prefix}:{key}', type=kind)
         for key, person in state['characters'].items():
             who = f'character:{key}'
             room = position(person)
@@ -342,7 +378,6 @@ class WorldGraph:
                 g.add_edge('scene:' + key, 'scene:' + room['parent'], type='core.PartOf')
             for fixture in room['facilities'] or {}:
                 ref = f'facility:{key}:{fixture}'
-                g.add_node(ref, type='core.Facility')
                 g.add_edge(ref, 'scene:' + key, type='core.LocatedIn')
         for key, passage in state['passages'].items():
             a, b = 'scene:' + passage['a'], 'scene:' + passage['b']
@@ -352,7 +387,6 @@ class WorldGraph:
             a, b = key.split('->')
             g.add_edge('character:' + a, 'character:' + b, type='core.Feelings', id=key)
         for key, event in self._data['events'].items():
-            g.add_node('event:' + key, type='core.Event')
             for group, kind in [('participants', 'core.Participated'), ('witnesses', 'core.Witnessed')]:
                 for who in event[group]:
                     check(who in state['characters'], f'事件 {key} 引用未知人物 {who}')
@@ -372,7 +406,6 @@ class WorldGraph:
         edge_fields = _field_specs(definitions, edges)
         for key, node in data['nodes'].items():
             validate_fields(key, node, node_fields, self._facts)
-            g.add_node('node:' + key, type=node['type'])
         seen = set()
         for key, edge in data['edges'].items():
             a, b, kind = edge['source'], edge['target'], edge['type']
@@ -518,6 +551,26 @@ class WorldGraph:
         elif source.startswith('item:'):
             result['lifecycle'] = deepcopy(self._facts['items'][source[5:]]['lifecycle'])
         return result
+
+    def topology(self):
+        """Detached identities and directed arcs, including disabled and parallel edges."""
+        paths = {ref: path for ref, _, path in _vertices(self._facts)}
+        vertices = [{'ref': ref, 'type': data['type'], 'path': paths[ref]}
+                    for ref, data in self._index.nodes(data=True)]
+        links = []
+        for source, target, edge in self._index.edges(data=True):
+            kind = edge['type']
+            link = {'source': source, 'target': target, 'type': kind, 'enabled': True}
+            if 'id' in edge:
+                key = edge['id']
+                link.update(_edge_object(kind, key))
+                if kind == 'core.Passage':
+                    # Movement availability, not a sound or smell projection.
+                    link['enabled'] = self._facts['passages'][key]['door'] == 'open'
+                elif kind not in EDGES:
+                    link['enabled'] = self._data['edges'][key]['enabled']
+            links.append(link)
+        return {'vertices': vertices, 'links': links}
 
     def stats(self):
         rooms = self._facts['scenes']

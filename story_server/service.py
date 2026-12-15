@@ -59,7 +59,7 @@ class SQLiteRepository:
             path = self._path(save)
             with story.database(path) as db, db:
                 db.execute('BEGIN')
-                if args.command == 'studio':
+                if args.command in ('studio', 'studio_graph'):
                     return studio.read(db, path, branch, args, QUERIES)
                 if args.command == 'receipt':
                     story.tree.position(db, branch)
@@ -108,6 +108,10 @@ class Gameplay:
 
     def studio(self, save, branch, regenerate=False, *, draft=None, version=None):
         args = argparse.Namespace(command='studio', regenerate=regenerate, draft=draft, version=version)
+        return self._read(save, branch, args)
+
+    def studio_graph(self, save, branch, version, regenerate=False):
+        args = argparse.Namespace(command='studio_graph', regenerate=regenerate, version=version)
         return self._read(save, branch, args)
 
     def receipt(self, save, branch, request_id):

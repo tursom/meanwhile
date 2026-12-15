@@ -14,6 +14,7 @@ export type Context = {
   rendered: string;
   snapshot: Data;
   turn_schema: Data;
+  catalog?: Data;
   author_schema: Data;
   queries: string[];
   types: Data;
@@ -100,8 +101,41 @@ const graphQueries = [
   'preview --director',
 ];
 
+function parameters(spec?: Data): Data[] {
+  return Array.isArray(spec?.parameters) ? spec.parameters.filter((p: Data) => typeof p?.name === 'string') : [];
+}
+
+export function queryOptions(ctx: Pick<Context, 'catalog' | 'queries'>) {
+  const operations = ctx.catalog?.format === 'studio/1' ? ctx.catalog.operations : undefined;
+  const legacy = operations === undefined;
+  const specs = operations?.queries ?? {};
+  const commands = ctx.queries.filter(name => legacy || (Object.hasOwn(specs, name) && Array.isArray(specs[name]?.parameters)));
+  const graph = commands.includes('graph');
+  const sub = graph ? specs.graph?.subcommands : undefined;
+  const flags = (spec: Data) => parameters(spec).map(p => p.name);
+  const shortcuts = (cmd: string): string[] => {
+    if (legacy) return cmd === 'graph' ? graphQueries : [];
+    return Object.entries<Data>(specs[cmd]?.subcommands ?? {}).flatMap(([name, spec]) => {
+      if (!Array.isArray(spec?.parameters)) return [];
+      const required = parameters(spec).filter(p => p.required).map(p => p.name === 'source' ? 'world' : p.name);
+      const examples = [[name, ...required].join(' ')];
+      if (cmd === 'graph' && name === 'preview') {
+        for (const flag of ['--brief', '--director']) if (flags(spec).includes(flag)) examples.push(`${name} ${flag}`);
+      }
+      return examples;
+    });
+  };
+  const filters = ['--target', '--subject', '--event'].filter(f => graph && (legacy ||
+    (flags(specs.graph).includes('--node') && flags(sub?.simulation).includes(f))));
+  return { commands, shortcuts, filters, specs, legacy, director: graph && (legacy || flags(sub?.preview).includes('--director')),
+    regenerate: legacy || flags(sub?.preview).includes('--regenerate') };
+}
+
 export function Console({ base, ctx, draft, regenerate }: EditorProps) {
-  const [cmd, setCmd] = useState('context');
+  const options = queryOptions(ctx);
+  const [selected, setCmd] = useState('context');
+  const cmd = options.commands.includes(selected) || selected === 'schema' ? selected : 'context';
+  const shortcuts = options.shortcuts(cmd);
   const [args, setArgs] = useState('');
   const [result, setResult] = useState<unknown>();
   const [busy, setBusy] = useState(false);
@@ -118,7 +152,13 @@ export function Console({ base, ctx, draft, regenerate }: EditorProps) {
         const parts: string[] = args.trim().startsWith('[')
           ? JSON.parse(args)
           : args.trim().split(/\s+/).filter(Boolean);
-        const preview = cmd === 'graph' && parts.includes('preview');
+        if (!Array.isArray(parts) || parts.some(p => typeof p !== 'string')) throw Error('查询参数必须是字符串数组。');
+        const subcommand = parts.find((p, i) => !p.startsWith('-') && !['--node', '--tag', '--step'].includes(parts[i - 1]));
+        const preview = cmd === 'graph' && subcommand === 'preview';
+        if (preview && !options.legacy && (!options.specs.graph?.subcommands?.preview ||
+            (parts.includes('--director') && !options.director) || (regenerate && !options.regenerate))) {
+          throw Error('当前服务不支持此预演。');
+        }
         if (preview && regenerate && !parts.includes('--regenerate')) parts.push('--regenerate');
         const res = await request<Data>(`${base}/query`, {
           method: 'POST',
@@ -150,11 +190,16 @@ export function Console({ base, ctx, draft, regenerate }: EditorProps) {
           value={cmd}
           onChange={(e) => {
             setCmd(e.target.value);
-            setArgs(examples[e.target.value] || '');
+            const name = e.target.value;
+            const choices = options.shortcuts(name);
+            const example = examples[name] ?? '';
+            const supported = options.legacy || choices.includes(example) || (!choices.length &&
+              (!example.startsWith('--') || parameters(options.specs[name]).some(p => p.name === example.split(' ')[0])));
+            setArgs(supported ? example : choices[0] ?? '');
             setResult(undefined);
           }}
         >
-          {['context', ...ctx.queries, 'schema'].map((q) => (
+          {['context', ...options.commands, 'schema'].map((q) => (
             <option key={q}>{q}</option>
           ))}
         </select>
@@ -175,15 +220,19 @@ export function Console({ base, ctx, draft, regenerate }: EditorProps) {
           查询
         </button>
       </div>
-      {cmd === 'graph' && (
+      {shortcuts.length > 0 && (
         <div className="chip-list">
-          {graphQueries.map((s) => (
+          {shortcuts.map((s) => (
             <button className="btn btn-sm" key={s} onClick={() => setArgs(s)}>
               {s}
             </button>
           ))}
         </div>
       )}
+      {!options.legacy && options.commands.includes(cmd) && <small>
+        {[...parameters(options.specs[cmd]), ...parameters(options.specs[cmd]?.subcommands?.[args.trim().split(/\s+/)[0]])]
+          .map(p => `${p.name}${p.required ? ' *' : ''}${Array.isArray(p.choices) ? ` (${p.choices.join(' / ')})` : ''}`).join(' · ')}
+      </small>}
       {regenerate && <small>普通查询基于分支头，context 与回合预演基于父节点。</small>}
       {result !== undefined && <Json value={result} />}
     </div>
@@ -191,12 +240,16 @@ export function Console({ base, ctx, draft, regenerate }: EditorProps) {
 }
 
 export function Simulation({ ctx, draft, onDraft, base, regenerate }: EditorProps) {
-  const [filter, setFilter] = useState('--target');
-  const [ref, setRef] = useState('world');
+  const options = queryOptions(ctx);
+  const directorAvailable = options.director && (!regenerate || options.regenerate);
+  const [selected, setFilter] = useState(options.filters[0]);
+  const filter = options.filters.includes(selected) ? selected : options.filters[0];
+  const [ref, setRef] = useState(filter === '--target' ? 'world' : '');
   const [result, setResult] = useState<any>();
   const [busy, setBusy] = useState(false);
   const binding = JSON.stringify([draft.input, draft.minutes]);
   async function query(director: boolean) {
+    if (director ? !directorAvailable : !filter) return;
     setBusy(true);
     try {
       const response = await request<Data>(base + '/query', {
@@ -226,11 +279,11 @@ export function Simulation({ ctx, draft, onDraft, base, regenerate }: EditorProp
     <div className="st-stack">
       <div className="st-inline">
         <strong>世界分钟 {ctx.snapshot.world.elapsed_minutes}</strong>
-        <button className="btn btn-sm" disabled={busy} onClick={() => query(true)}>
+        {directorAvailable && <button className="btn btn-sm" disabled={busy} onClick={() => query(true)}>
           查看导演任务
-        </button>
+        </button>}
       </div>
-      <div className="st-inline">
+      {filter && <div className="st-inline">
         <select
           aria-label="模拟查询"
           className="select"
@@ -240,9 +293,9 @@ export function Simulation({ ctx, draft, onDraft, base, regenerate }: EditorProp
             setRef('');
           }}
         >
-          <option value="--target">宏观场与约束</option>
-          <option value="--subject">人物信念</option>
-          <option value="--event">因果事件</option>
+          {options.filters.map(key => <option value={key} key={key}>
+            {key === '--target' ? '宏观场与约束' : key === '--subject' ? '人物信念' : '因果事件'}
+          </option>)}
         </select>
         <input
           className="input"
@@ -256,8 +309,8 @@ export function Simulation({ ctx, draft, onDraft, base, regenerate }: EditorProp
           <Search size={14} />
           查询
         </button>
-      </div>
-      {tasks.map((task) => (
+      </div>}
+      {directorAvailable && tasks.map((task) => (
         <div className="st-inline" key={task.task_id}>
           <code>{task.task_id}</code>
           {['无事发生', '填写事件'].map((name, i) => (

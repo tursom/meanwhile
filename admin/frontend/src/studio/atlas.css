@@ -96,7 +96,15 @@
 .atlas .at-link[data-active="true"] { background: var(--accent-soft); }
 .atlas .at-link .at-text { color: var(--text); }
 .atlas .at-link .at-text:hover { color: var(--accent); }
+.atlas .at-link > *, .atlas .at-layer .badge { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
+.atlas .at-layer { border-left: 2px solid var(--info); padding-left: 12px; }
+.atlas .at-result {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px;
+  align-items: baseline;
+}
 .atlas .at-folds:empty { display: none; }
 .atlas summary { cursor: pointer; color: var(--text-muted); padding: 5px 0; }
 .atlas summary:hover { color: var(--accent); }
@@ -133,6 +141,7 @@
 .atlas [aria-expanded="false"] + .at-prose { color: var(--text-muted); }
 
 @container (max-width: 450px) {
+  .atlas .at-result { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .atlas .at-filter .select:last-child { flex-basis: 100%; }
   .atlas .at-vertex { padding-inline: 4px; }
   .atlas .at-legend { gap: 7px; }

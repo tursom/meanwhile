@@ -2,6 +2,7 @@ export type Data = Record<string, any>;
 export type Selection = [string, string];
 export interface InspectorProps {
   snapshot: Data;
+  catalog?: Data;
   types: any;
   schema: Data;
   draft: Data;
@@ -26,17 +27,20 @@ export function put(root: Data, path: string[], value: any): Data {
 }
 
 export function ownerOf([group, id]: Selection) {
-  return group === 'world' ? group : `${group.slice(0, -1)}:${id}`;
+  return group === 'world' ? group : `${group.replace(/^graph\./, '').slice(0, -1)}:${id}`;
 }
 
 export function subject(ref: string): Selection {
   if (ref === 'world') return ['world', ''];
   const split = ref.indexOf(':');
-  return [ref.slice(0, split) + 's', ref.slice(split + 1)];
+  const kind = ref.slice(0, split);
+  const prefix = ['node', 'edge', 'event'].includes(kind) ? 'graph.' : '';
+  return [`${prefix}${kind}s`, ref.slice(split + 1)];
 }
 
 export function objectPath([group, id]: Selection) {
-  return group === 'world' ? ['world'] : [group, id];
+  if (group === 'world') return ['world'];
+  return group.startsWith('graph.') ? ['graph', group.slice(6), id] : [group, id];
 }
 
 export function extensionPath(ref: string) {
@@ -47,13 +51,27 @@ export function extensionPath(ref: string) {
 export const nativeGroups = ['characters', 'scenes', 'passages', 'items', 'relationships'];
 export const doorNames: Record<string, string> = { open: '开启', closed: '关闭', locked: '上锁' };
 
-export function inspect({ snapshot, draft, schema, types }: InspectorProps) {
+export function inspect({ snapshot, draft, schema, types }: Pick<InspectorProps, 'snapshot' | 'draft' | 'schema' | 'types'>) {
   const changes = draft.changes ?? {};
   const entries: Data = types?.entries ?? {};
   const definition = (key: string): Data => entries[key]?.definition ?? {};
-  const ids = (group: string) => group === 'characters' ? keys(snapshot.characters) : keys({ ...snapshot[group], ...changes[group] });
+  // Only snapshot collections represent objects. Turn-only commands such as recall are not collections.
+  const graphGroups = keys(snapshot.graph).filter(key => {
+    const value = snapshot.graph[key];
+    return !key.includes('.') && value && typeof value === 'object' && !Array.isArray(value);
+  }).map(key => `graph.${key}`);
+  const outlineGroups = ['world', ...nativeGroups, ...graphGroups.filter(g => g !== 'graph.events'), 'extensions', 'components'];
+  if (graphGroups.includes('graph.events')) outlineGroups.splice(2, 0, 'graph.events');
+  function ids(group: string) {
+    if (group === 'characters') return keys(snapshot.characters);
+    if (group.startsWith('graph.')) {
+      const key = group.slice(6);
+      return keys({ ...snapshot.graph?.[key], ...draft.graph?.[key] });
+    }
+    return keys({ ...snapshot[group], ...changes[group] });
+  }
   const base = (group: string, id: string) => at(snapshot, objectPath([group, id]));
-  const edit = (group: string, id: string) => at(changes, objectPath([group, id]));
+  const edit = (group: string, id: string) => at(group.startsWith('graph.') ? draft : changes, objectPath([group, id]));
   const object = (group: string, id: string): Data => ({ ...base(group, id), ...edit(group, id) });
   const actor = (id: string) => object('characters', id);
   const people = keys(snapshot.characters);
@@ -115,8 +133,20 @@ export function inspect({ snapshot, draft, schema, types }: InspectorProps) {
     return put(next, ['changes', 'items', item, 'location'], recipient ? undefined : { scene: room, relation: 'at' });
   }
 
+  // Graph declarations replace the entire record; null marks a pending removal.
+  function graphRecord(group: string, id: string) {
+    const patch = edit(group, id);
+    const value = patch ?? base(group, id) ?? {};
+    const members = [...list(value.participants), ...list(value.witnesses)].filter(who => typeof who === 'string');
+    const label = String(value.summary || value.name || value.label || id);
+    const hint = patch === null ? '待移除' : String(value.type || value.kind || '');
+    const search = [ownerOf([group, id]), value.source, value.target, ...members, ...members.map(who => name('characters', who))];
+    return { label, hint, search, changed: patch !== undefined || own(draft.graph?.property_edits, ownerOf([group, id])) };
+  }
+
   function name(group: string, id: string): string {
     if (group === 'world') return snapshot.world_id ?? '世界';
+    if (group.startsWith('graph.')) return graphRecord(group, id).label;
     if (group === 'relationships') return id.split('->').map(who => name('characters', who)).join(' → ');
     const obj = object(group, id);
     if (group === 'passages' && obj.a && obj.b) return `${name('scenes', obj.a)} ↔ ${name('scenes', obj.b)}`;
@@ -135,7 +165,7 @@ export function inspect({ snapshot, draft, schema, types }: InspectorProps) {
 
   return { entries, definition, ids, base, edit, object, actor, people, rooms, items, route, here, carriers, wallets,
     social, payments, balance, inventory, hands, holders, roomOf, misplaced, transfer, name, ownerName, extensions, components,
-    extensionOwners, componentOwners, enabled };
+    extensionOwners, componentOwners, enabled, outlineGroups, graphRecord };
 }
 
 export type Model = ReturnType<typeof inspect>;

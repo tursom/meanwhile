@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Eye, Redo2, Undo2, Trash2, Check, PanelLeft, PanelRight } from 'lucide-react';
 import { ApiError, request } from '../api';
 import { Modal } from '../components/FormPrimitives';
 import { Atlas } from './Atlas';
 import { Inspector, Outline } from './Inspector';
+import { inspect } from './inspectorModel';
+import { buildIndex } from './objectIndex';
 import { Author } from './Author';
 import { Assistant } from './Assistant';
 import { Maintenance } from './Maintenance';
@@ -83,7 +85,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
   const verification = pending && verificationDraft(draft, pending);
   const dirty = draft !== initial || raw !== undefined || !!newBranch;
   const disabled = busy || stale || raw !== undefined || (player && !draft.narration);
-  useEffect(() => onGuard(busy || review ? 'busy' : dirty ? 'dirty' : null), [busy, dirty, review, onGuard]);
+  useLayoutEffect(() => onGuard(busy || review ? 'busy' : dirty ? 'dirty' : null), [busy, dirty, review, onGuard]);
   useEffect(() => {
     if (review && !review.unknown && !busy && (stale || review.result.version !== version || review.draft !== draft))
       setReview(undefined);
@@ -193,8 +195,15 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
     }
   }
   const ctxProps = { ctx, draft, onDraft: change, base, regenerate };
+  const catalog = ctx.catalog?.format === 'studio/1' ? ctx.catalog : undefined;
+  const index = useMemo(() => buildIndex(snapshot, catalog), [snapshot, catalog]);
+  const model = useMemo(() => inspect({ snapshot, schema: ctx.turn_schema, types: ctx.types, draft }),
+    [snapshot, ctx.turn_schema, ctx.types, draft]);
   const inspector = {
     snapshot,
+    index,
+    model,
+    catalog,
     types: ctx.types,
     schema: ctx.turn_schema,
     draft,
@@ -206,7 +215,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
     },
   };
   const sections: readonly View[] = author ? ['创世', '查询', 'JSON'] : player ? ['剧情'] : tabs;
-  const tools = !author && !player;
+  const tools = !author && !player && view !== '视角';
   const items = Object.keys(draft).filter((k) => !['input', 'minutes', 'narration'].includes(k));
   const interrupted = review?.result.report?.simulation?.status === 'interrupted';
   const prev = ctx.rendered;
@@ -311,8 +320,8 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                 )}
               </div>
             )}
-            {(player || view === 'AI 助手') && <Assistant {...ctxProps} version={version} player={player} />}
-            {view === '创世' && <Author base={base} snapshot={snapshot} draft={draft} onDraft={change} />}
+            {(player || view === 'AI 助手') && <Assistant {...ctxProps} version={version} player={player} operations={catalog?.operations} />}
+            {view === '创世' && <Author base={base} snapshot={snapshot} draft={draft} onDraft={change} operations={catalog?.operations} />}
             {view === '查询' && <Console {...ctxProps} />}
             {view === '操作' && <Operations {...ctxProps} />}
             {view === '模拟' && <Simulation {...ctxProps} />}
@@ -330,6 +339,9 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                     save={save}
                     branch={branch}
                     node={ctx.node}
+                    version={version}
+                    regenerate={regenerate}
+                    catalog={catalog}
                   />
                 ),
             )}

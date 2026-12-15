@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import ROOT
 from .service import Gameplay, SQLiteRepository, QUERIES
-from .studio import Preview, PreviewResult, Studio
+from .studio import Preview, PreviewResult, Studio, StudioGraph
 from .assistant import router as assistant_router
 from .maintenance import router as maintenance_router
 from .save_export import router as save_export_router
@@ -216,6 +216,12 @@ def create_app(repository=None):
     @api.get(BRANCH + '/studio', response_model=Studio, response_model_exclude_unset=True, tags=['studio'])
     def studio(name: str, branch: str, regenerate: bool = False):
         return game.studio(name, branch, regenerate)
+
+    @api.get(BRANCH + '/studio/graph', response_model=StudioGraph, response_model_exclude_unset=True,
+             tags=['studio'], responses={409: {'description': 'Conflict'}})
+    def studio_graph(name: str, branch: str, version: str = Query(pattern='^[0-9a-f]{16}$'),
+                     regenerate: bool = False):
+        return game.studio_graph(name, branch, version, regenerate)
 
     @api.get(BRANCH + '/studio/receipts/{request_id}', tags=['studio'])
     def receipt(name: str, branch: str, request_id: str):
