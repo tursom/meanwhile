@@ -1,0 +1,309 @@
+"""A trusted host binds one runtime to one verified plan and a live authority.
+
+The public API accepts local slot identifiers, never source symbols or raw frames.
+There are no model calls, filesystem access, save mutations or implicit dispatch.
+"""
+
+from copy import deepcopy
+from dataclasses import dataclass
+from threading import Lock
+from typing import Callable
+
+from compiler_v8 import canonical, verify
+from compiler_v8.expressions import evaluate
+from compiler_v8.verifier import TrustContext
+
+from . import metrics, projection, transforms
+
+
+@dataclass(frozen=True)
+class Access:
+    """Host-only snapshot. Route pairs must be live for both holders and condition."""
+    trust: TrustContext
+    read: frozenset[tuple[str, int]] = frozenset()
+    write: frozenset[tuple[str, int]] = frozenset()
+    routes: frozenset[tuple[str, str]] = frozenset()
+
+
+class Conflict(ValueError):
+    """The expected revision is stale."""
+
+
+class SemanticRequired(ValueError):
+    """An explicit semantic dependency stopped execution before publication."""
+
+    def __init__(self, task):
+        self.task = task
+        super().__init__('semantic judgment required')
+
+
+def _check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def _record(rows, name):
+    for row in rows:
+        if row['id'] == name:
+            return row
+    raise ValueError('unknown local identifier')
+
+
+def _copy_json(data):
+    return canonical.loads(canonical.canonical_bytes(data))
+
+
+def _assign(bp, fields, updates):
+    _check(type(updates) is dict, 'expected field map')
+    for name, value in updates.items():
+        slot = _record(bp['slots'], name)
+        valid = ((slot['kind'] == 'Integer' and type(value) is int and slot['min'] <= value <= slot['max'])
+                 or (slot['kind'] == 'Boolean' and type(value) is bool)
+                 or (slot['kind'] == 'Text' and type(value) is str and 1 <= len(value) <= 4096))
+        _check(valid, 'invalid local scalar assignment')
+        fields[name] = value
+
+
+def _initial(bp, seed):
+    _check(type(seed) is dict and seed.keys() <= {'fields', 'selections', 'holdings'}, 'invalid scope seed')
+    fields = {item['id']: item['value'] for item in bp['initial']}
+    _assign(bp, fields, seed.get('fields', {}))
+    selections = seed.get('selections', {})
+    _check(type(selections) is dict, 'expected local selections')
+    for key, selection in selections.items():
+        slot = _record(bp['slots'], key)
+        _check(slot['kind'] == 'Selector' and type(selection) is dict, 'invalid selection')
+    holdings = seed.get('holdings', {})
+    _check(type(holdings) is dict, 'expected holdings map')
+    for key, held in holdings.items():
+        arb = _record(bp['arbitrations'], key)
+        cap = _record(bp['metrics'], arb['capacity_metric'])['initial']
+        if arb['mode'] == 'single_focus_preempt':
+            _check(type(held) is int and 0 <= held <= cap, 'invalid focus')
+        else:
+            _check(arb['mode'] == 'multi_slot_preempt' and held == [], 'unsupported initial holdings')
+    state = metrics.initialize(bp)
+    metrics.values(bp, state, fields)
+    return dict(fields=fields, selections=selections, holdings=holdings, metrics=state, windows={})
+
+
+_COMMANDS = {
+    'assign': {'fields'}, 'advance': {'metric', 'delta'}, 'gauge': {'metric', 'value'},
+    'invoke': {'rule'}, 'window': {'arbitration', 'routes'}, 'share': {'arbitration', 'weights'},
+}
+
+
+class Runtime:
+    """One in-memory branch. Never hand the runtime or its trust provider to a model."""
+
+    def __init__(self, ir, authority: Callable[[], Access], *, initial=None):
+        self._authority = authority
+        self._ir = verify(ir, authority().trust)
+        meta = self._ir['meta_topology']
+        self._refs = {s['id']: (s['id'], s['gen']) for s in meta['scopes']}
+        self._plans = {s['id']: self._ir['scope_blueprints'][s['blueprint']] for s in meta['scopes']}
+        self._routes = meta['routes']
+        seeds = {} if initial is None else _copy_json(initial)
+        _check(type(seeds) is dict and seeds.keys() <= self._refs.keys(), 'invalid initial scope')
+        self._state = {s: _initial(bp, seeds.get(s, {})) for s, bp in self._plans.items()}
+        self._revision = 0
+        self._lock = Lock()
+
+    @property
+    def revision(self):
+        with self._lock:
+            return self._revision
+
+    def _authorize(self, scopes, routes=(), *, write=False):
+        access = self._authority()
+        verify(self._ir, access.trust)
+        for scope in scopes:
+            ref = self._refs.get(scope)
+            if not ref or ref not in access.read or (write and ref not in access.write):
+                raise PermissionError('scope access denied')
+        for i in routes:
+            _check(type(i) is int and 0 <= i < len(self._routes), 'invalid route')
+            route = self._routes[i]
+            if (route['out_grant'], route['in_grant']) not in access.routes:
+                raise PermissionError('route not active for this caller')
+        return access.trust.limits
+
+    def view(self, scope):
+        """Authorized local state at a single revision. No implicit rule execution."""
+        _check(type(scope) is str, 'invalid scope')
+        self._authorize([scope])
+        with self._lock:
+            state = self._state[scope]
+            revision = self._revision
+        view = deepcopy(state)
+        view['metrics'] = metrics.values(self._plans[scope], state['metrics'], state['fields'])
+        return dict(revision=revision, scope=scope, gen=self._refs[scope][1], **view)
+
+    def preview(self, commands):
+        return self._run(commands, None)
+
+    def commit(self, commands, *, expected_revision):
+        _check(type(expected_revision) is int and expected_revision >= 0, 'expected revision required')
+        return self._run(commands, expected_revision)
+
+    def _run(self, commands, expected):
+        commands = _copy_json(commands)
+        _check(type(commands) is list and 0 < len(commands) <= 256, 'invalid batch size')
+        scopes, routes = set(), set()
+        for op in commands:
+            _check(type(op) is dict and type(op.get('scope')) is str and type(op.get('op')) is str
+                   and op['op'] in _COMMANDS and op.keys() == _COMMANDS[op['op']] | {'scope', 'op'},
+                   'invalid command')
+            scopes.add(op['scope'])
+            if op['op'] == 'window':
+                ids = op['routes']
+                _check(type(ids) is list and ids and all(type(i) is int for i in ids)
+                       and len(set(ids)) == len(ids), 'invalid route selection')
+                routes.update(ids)
+        limits = self._authorize(scopes, routes, write=True)
+        with self._lock:
+            base = self._revision
+            if expected is not None and base != expected:
+                raise Conflict('stale revision')
+            working = self._state.copy()
+        for scope in scopes:
+            working[scope] = deepcopy(working[scope])
+        batch = _Batch(self, working, limits)
+        pending = None
+        try:
+            for command in commands:
+                batch.execute(command)
+        except SemanticRequired as exc:
+            pending = exc.task
+        for scope in scopes:
+            canonical.canonical_bytes(working[scope])
+        events = _copy_json(batch.events)
+        self._authorize(scopes, routes, write=True)
+        if expected is not None:
+            with self._lock:
+                if self._revision != base:
+                    raise Conflict('revision changed during evaluation')
+                if pending is not None:
+                    raise SemanticRequired(pending)
+                self._state = working
+                self._revision += 1
+        return dict(revision=base + int(expected is not None), published=expected is not None,
+                    pending=pending, events=events)
+
+
+class _Batch:
+    def __init__(self, runtime, state, limits):
+        self.runtime = runtime
+        self.state = state
+        self.events = []
+        self.remaining = min(65536, limits.get('max_cascade_steps', 4096))
+
+    def spend(self, n=1):
+        self.remaining -= n
+        _check(self.remaining >= 0, 'batch budget exceeded')
+
+    def execute(self, op):
+        self.spend()
+        sid, kind = op['scope'], op['op']
+        bp, local = self.runtime._plans[sid], self.state[sid]
+        state, fields = local['metrics'], local['fields']
+        if kind in ('advance', 'gauge'):
+            if kind == 'advance':
+                events = metrics.advance(bp, state, fields, op['metric'], op['delta'], budget=self.remaining)
+            else:
+                events = metrics.set_gauge(bp, state, fields, op['metric'], op['value'], budget=self.remaining)
+            for event in events:
+                self.fire(sid, event['trigger'], event['values'], at=event['at'])
+        elif kind == 'assign':
+            before = metrics.values(bp, state, fields)
+            _assign(bp, fields, op['fields'])
+            after = metrics.values(bp, state, fields)
+            self.transitions(sid, before, after)
+        elif kind == 'invoke':
+            rule = _record(bp['rules'], op['rule'])
+            _check(rule['trigger']['kind'] == 'explicit', 'only explicit rules can be invoked')
+            self.fire(sid, rule['trigger'], metrics.values(bp, state, fields), only=rule['id'])
+        else:
+            self.sample(sid, op)
+
+    def transitions(self, sid, before, after):
+        for metric in self.runtime._plans[sid]['metrics']:
+            key = metric['id']
+            if metric['kind'] != 'Derived' or not metric['states'] or key not in before:
+                continue
+            def position(value):
+                for i, (lo, hi, _) in enumerate(metric['states']):
+                    if lo <= value <= hi:
+                        return i
+                raise ValueError('unmapped metric state')
+            start, end = position(before[key]), position(after[key])
+            step = 1 if start < end else -1
+            for i in range(start, end, step):
+                trigger = {'kind': 'transition', 'metric': key, 'from': metric['states'][i][2],
+                           'to': metric['states'][i + step][2]}
+                self.fire(sid, trigger, after)
+
+    def sample(self, sid, op):
+        bp, local = self.runtime._plans[sid], self.state[sid]
+        key = op['arbitration']
+        arb = _record(bp['arbitrations'], key)
+        values = metrics.values(bp, local['metrics'], local['fields'])
+        if op['op'] == 'share':
+            _check(arb['mode'] == 'proportional_share', 'expected proportional arbitration')
+            weights = op['weights']
+            _check(type(weights) is list and 0 < len(weights) <= 256, 'invalid weight count')
+            self.spend(len(weights))
+            result = dict(shares=projection.share(values[arb['capacity_metric']], weights))
+        else:
+            _check(arb['mode'] in ('single_focus_preempt', 'multi_slot_preempt'), 'expected window arbitration')
+            self.spend(len(op['routes']))
+            candidates, targets = [], set()
+            for i in op['routes']:
+                route = self.runtime._routes[i]
+                _check(route['target'] == sid, 'route not bound to this scope')
+                inlet = _record(bp['slots'], route['inlet'])
+                _check('projection' in inlet, 'unbound inlet projection')
+                targets.add(inlet['projection'])
+                source = route['source']
+                source_bp, data = self.runtime._plans[source], self.state[source]
+                spec = deepcopy(_record(source_bp['projections'], route['projection']))
+                for bound in ('max_bytes', 'max_nodes'):
+                    dest = 'max_visited_nodes' if bound == 'max_nodes' else bound
+                    spec['limits'][dest] = min(spec['limits'][dest], route['limits'][bound])
+                # Only source-local values may participate in the eligibility guard.
+                src_values = metrics.values(source_bp, data['metrics'], data['fields'])
+                candidates.append((spec, data['fields'], src_values))
+            _check(len(targets) == 1, 'mixed receiving projections in one window')
+            held = local['holdings'].get(key, 0 if arb['mode'] == 'single_focus_preempt' else [])
+            result = projection.window(bp, key, values, held, candidates)
+            local['holdings'][key] = result['held']
+            accepted = result.get('accepted', result.get('samples', []))
+            if result.get('focus'):
+                accepted = [result['focus'], *accepted]
+            trigger = dict(kind='frame', projection=targets.pop())
+            for item in accepted:
+                self.fire(sid, trigger, values, frame=item['fields'])
+        local['windows'][key] = result
+        self.events.append(dict(scope=sid, arbitration=key, result=result))
+
+    def fire(self, sid, trigger, values, *, frame=None, only=None, at=None):
+        bp, local = self.runtime._plans[sid], self.state[sid]
+        for rule in bp['rules']:
+            if rule['trigger'] != trigger or (only is not None and rule['id'] != only):
+                continue
+            self.spend()
+            inputs = local['fields'] if frame is None else frame
+            if evaluate(rule['guard_ast'], inputs | values) is not True:
+                continue
+            for effect in rule['effects']:
+                self.spend()
+                if 'task' in effect:
+                    task = _record(bp['semantic_tasks'], effect['task'])
+                    raise SemanticRequired(dict(scope=sid, rule=rule['id'], task=task['id'],
+                                                execution=task['execution']))
+                transform = _record(bp['transforms'], effect['transform'])
+                key = transform['selector']
+                _check(key in local['selections'], 'unbound transform selection')
+                ref = dict(id=sid, gen=self.runtime._refs[sid][1])
+                local['selections'][key] = transforms.apply(transform, local['selections'][key], scope=ref)
+                self.events.append(dict(scope=sid, rule=rule['id'], transform=transform['id'], at=at))

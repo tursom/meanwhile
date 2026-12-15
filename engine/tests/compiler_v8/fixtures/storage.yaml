@@ -1,0 +1,4 @@
+api_version: story.assembly/1
+story: {id: storage, version: 0.1.0}
+imports: [{package: cognition.machine, version: 1.0.0}]
+entities: [{id: unit, preset: cognition.machine.storage_partition}]

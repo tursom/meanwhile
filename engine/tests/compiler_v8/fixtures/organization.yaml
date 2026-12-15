@@ -1,0 +1,60 @@
+api_version: package.manifest/1
+package: {id: organization.intelligence, version: 1.0.0}
+types:
+  - {id: Department, kind: Node}
+  - {id: Assigned, kind: Edge}
+  - {id: Contradicts, kind: Edge}
+  - {id: ExecutiveBrief, kind: Node}
+channels: [{id: submit}]
+contracts: [{id: Assessment, level: isolated}, {id: Summary, level: contextual}]
+audit_tags: [synthesized]
+slots:
+  - {id: clearance, kind: Integer, min: 0, max: 5}
+  - {id: priority, kind: Integer, min: 0, max: 100}
+  - {id: classified_source, kind: Integer, min: 0, max: 1000}
+  - {id: reports, kind: Selector}
+metrics:
+  - {id: fiscal_quarters, type: Counter, initial: 0}
+  - {id: investigator_slots, type: Gauge, min: 0, max: 10, initial: 10}
+  - {id: alert_level, type: Gauge, min: 0, max: 100, initial: 0}
+  - {id: threat_exposure, type: IntegratedCounter, axis: fiscal_quarters, source: alert_level,
+     weight_expr: 'clamp(alert_level, 0, 100)'}
+projections:
+  - id: redacted
+    direction: inbound
+    anonymize_unidentified: true
+    eligibility_expr: clearance <= 2
+    lod_levels: [{name: report, cost: 1, fields: [priority]}]
+arbitrations:
+  - {id: investigate, capacity_metric: investigator_slots, mode: multi_slot_preempt,
+     preempt_threshold: 80, score_expr: priority}
+transforms:
+  - {id: compare, op: Merge, selector: reports, policy: coexist_conflict, conflict_edge: Contradicts}
+  - {id: summarize, op: Collapse, selector: reports, mode: lossy_summary, target_type: ExecutiveBrief}
+semantic_tasks:
+  - id: cross_check
+    level: isolated
+    projection: redacted
+    reducer: compare
+    trigger: explicit_query_only
+    contract_ref: organization.intelligence.Assessment@1.0.0
+    audit_tags_allowed: [synthesized]
+    on_missing_host_cap: {mode: required}
+  - id: public_summary
+    level: contextual
+    projection: redacted
+    reducer: summarize
+    trigger: explicit_query_only
+    contract_ref: organization.intelligence.Summary@1.0.0
+    audit_tags_allowed: [synthesized]
+    on_missing_host_cap: {mode: required}
+presets:
+  classified_vault:
+    scope_kind: vault
+    capability_requests:
+      - {slot: geo_in, action: INGEST, projection: redacted}
+      - {slot: ops_in, action: INGEST, projection: redacted}
+    attach_metrics: [fiscal_quarters, investigator_slots, alert_level, threat_exposure]
+    attach_arbitrations: [investigate]
+    attach_transforms: [compare, summarize]
+    attach_tasks: [cross_check, public_summary]

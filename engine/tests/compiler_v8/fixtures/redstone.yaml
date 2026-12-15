@@ -1,0 +1,21 @@
+api_version: story.assembly/1
+story: {id: redstone_7, version: 0.1.0}
+imports:
+  - {package: mine, version: 1.0.0}
+  - {package: cognition.human, version: 1.0.0}
+world_scopes: [{id: reality, kind: mine.ObjectiveWorld}]
+entities:
+  - {id: miner_generic, preset: cognition.human.background_npc}
+  - id: mick
+    preset: cognition.human.full_agent_npc
+    overrides: {capture_threshold: 65, encoding_surprise: 80}
+    initial_priors:
+      - {kind: belief, text: 井下压差异常，矿区气氛紧张}
+      - {kind: entity_impression, name: 万斯, role: 地质主管, impression: 最近行事诡秘}
+wiring:
+  - channel: mine.vision_audio
+    from_scope: reality
+    to_entity_slots: [miner_generic.sensory_in, mick.sensory_in]
+    out_policy: cognition.human.human_sensory_in
+    valid_while_edge: mine.ConsciouslyInhabits
+    constraints: {max_depth: 2, max_nodes: 32, max_bytes: 8192, allow_cycle: false}
