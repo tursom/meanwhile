@@ -147,8 +147,11 @@ def execute(state: dict, action: dict) -> list[dict]:
     check(len(writes) <= 64, '原生动作效果过多')
     effects = [{'owner': ref, 'field': field, 'before': deepcopy(old.get(field)), 'after': deepcopy(value)}
                for ref, old, field, value in writes]
-    for _, record, field, value in writes:
+    for ref, record, field, value in writes:
         record[field] = value
+        if field == 'lifecycle':
+            # The staged copy shares tracking. Retire clocks only after all checks pass.
+            state['tracking']['stamps'].pop(ref, None)
     for room in touched:
         state['scenes'][room]['last_updated'] = state['world']['elapsed_minutes']
     return effects

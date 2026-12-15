@@ -1,0 +1,133 @@
+format: meanwhile.package/2
+id: kitchen
+package_id: 8cb0ff4e-a8e8-4806-93fa-5bcb3250e928
+version: 1.0.0
+requires:
+  building: 1.0.0
+  narrative: 1.0.0
+  reality: 1.0.0
+dependency_ids:
+  building: 78c2b43d-3fe8-478e-b151-afbb9d8b957b
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+  reality: eeccc5ba-76b0-40b6-854a-13b682d76041
+resources:
+- id: kitchen.Player
+  resource_id: 28237944-989d-5cfe-9e35-a8b414b80632
+  resource_version: 1.0.0
+  type: narrative.Character
+  data:
+    identity:
+      name: 住户
+    archetype: reality.Resident
+- id: kitchen.Map
+  resource_id: be6e4093-3184-5a24-a562-40700b577046
+  resource_version: 1.0.0
+  type: narrative.Map
+  data:
+    scenes:
+      kitchen:
+        name: 厨房
+        facilities:
+          counter: 厨房台面
+          tap: 可用的水龙头
+          outlet: 通电的插座
+        details:
+          brewer: 台面上有一台带透明水箱的咖啡机。
+      living_room:
+        name: 客厅
+        facilities:
+          table: 茶几
+          outlet: 通电的插座
+      outside:
+        name: 屋外
+    passages:
+      kitchen_living:
+        a: kitchen
+        b: living_room
+        door: open
+      kitchen_outside:
+        a: kitchen
+        b: outside
+        door: open
+- id: kitchen.World
+  resource_id: 7dbb4361-0c94-563c-9b05-e20a4e630f79
+  resource_version: 1.0.0
+  type: narrative.World
+  data:
+    slug: kitchen
+    name: 厨房里的第二杯
+    layout: kitchen.Map
+    lore: {}
+    stdlib:
+    - spatial
+    - perception
+    - inventory
+    - anatomy
+- id: kitchen.Story
+  resource_id: 03d9b478-3d1a-5411-a0af-84b72f976187
+  resource_version: 1.0.0
+  type: narrative.Story
+  data:
+    slug: kitchen
+    name: 厨房里的第二杯
+    world: kitchen.World
+    cast:
+      player: kitchen.Player
+    initial_control: player
+    default_start: 清晨
+    starts:
+      清晨:
+        scene: kitchen
+        clock: 08:00
+        characters:
+          player:
+            inventory:
+            - grounds
+        items:
+          grounds:
+            name: 咖啡粉
+          mat:
+            name: 杯垫
+            lifecycle:
+              policy: idle
+              minutes: 1440
+              action: demote
+              detail:
+                scene: kitchen
+                key: mat
+                text: 台面上有一块杯垫。
+            location:
+              scene: kitchen
+              relation: 'on'
+              anchor: counter
+        components:
+          item:grounds:
+            reality.Material:
+              kind: 咖啡粉
+              portions: 2
+- id: kitchen.Policy
+  resource_id: a0bbb642-f707-5deb-864a-c33be4487dde
+  resource_version: 1.0.0
+  type: building.Policy
+  data:
+    layout: kitchen.Map
+    scenes:
+      kitchen:
+        sources:
+          brewer:
+            name: 咖啡机
+            template: brewer
+            water_ml: 400
+            capacity_ml: 600
+            ambiguous: true
+      living_room: {}
+      outside: {}
+- id: kitchen.Binding
+  resource_id: d07c4542-a29d-5bd1-baca-732b9dae91a7
+  resource_version: 1.0.0
+  type: building.Binding
+  data:
+    story: kitchen.Story
+    preset: reality.Basic
+    contract: reality.Interaction
+    policy: kitchen.Policy

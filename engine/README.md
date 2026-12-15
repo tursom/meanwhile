@@ -73,6 +73,8 @@
 
 ## 世界图
 
+**[按需构建世界](WORLD_BUILDING.md#实际入口)**：`kitchen` 演示受管晋升、加工与跨会话定位。`context` 有【世界构建】时遵循当轮提示；`graph locate --version 版本 --name 名称` 补查。简单对白可直接提交；预演返回 `building.requests` 时按证据答复并复验。提交时将通过的原稿置于 `building/1` 外层 `draft`，复用 `replies` 并附最终 `building.ticket`，不把外层字段写进 `advance`。
+
 **v14 演化域**：世界或故事可声明 `domains` 和 `bindings`。以 [隔岸钟声](../content/chime/package.yaml) 为例，`context` 中有活动形态时检查其 `actions`、`exits`、`pending`。原生域日常推进仍用 `minutes`。独立域和形态动作使用互斥的 `advance`，不得附带 `minutes`、`changes` 或 `simulation`。先预演，再沿同档同分支提交一次，回应决定前不能继续等待。见[演化运行时](EVOLUTION.md)。
 
 **图变换**：用回合顶层 `actions` 按顺序请求动作，`turn.outcomes` 由引擎生成。完整或 `--brief` 预演均返回结果。`graph outcomes --ref character:anna --generation 1 --limit 5` 查本线指定代次的事实，`graph parts character:anna` 查当前部件。两者都是叙述者查询。见 [v13 执行接口](GRAPH_REWRITES.md#v13-执行接口) 和 [眼药水示例](../examples/eye-rewrites.yaml)。

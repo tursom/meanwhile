@@ -9,6 +9,7 @@ import { Assistant } from './Assistant';
 import { Maintenance } from './Maintenance';
 import { Console, Json, Operations, Simulation, type Context } from './Tools';
 import { fieldLabel } from './SchemaForm';
+import { reviewTurn, verificationDraft, type PendingSources } from './building';
 
 type Data = Record<string, any>;
 type Props = {
@@ -23,7 +24,10 @@ type Props = {
 const atlas = ['地图', '关系', '世界图', '视角', '时间线'] as const;
 const tabs = ['剧情', ...atlas, '操作', '模拟', 'AI 助手', '查询', 'JSON', '维护'] as const;
 type View = (typeof tabs)[number] | '创世';
-type Review = { result: Data; payload: string; unknown?: boolean };
+type Review = { result: Data; draft: Data } & (
+  | { pending: PendingSources; payload?: never; unknown?: false }
+  | { pending?: never; payload: string; unknown?: boolean }
+);
 
 // Render the engine's common text styles without interpreting story content as HTML.
 function Reading({ text }: { text: string }) {
@@ -75,9 +79,15 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
   const [checked, setChecked] = useState(false);
   const frozen = busy || review ? { inert: '' } : {};
   const draft = history[cursor];
+  const pending = review?.pending;
+  const verification = pending && verificationDraft(draft, pending);
   const dirty = draft !== initial || raw !== undefined || !!newBranch;
   const disabled = busy || stale || raw !== undefined || (player && !draft.narration);
   useEffect(() => onGuard(busy || review ? 'busy' : dirty ? 'dirty' : null), [busy, dirty, review, onGuard]);
+  useEffect(() => {
+    if (review && !review.unknown && !busy && (stale || review.result.version !== version || review.draft !== draft))
+      setReview(undefined);
+  }, [review, busy, stale, version, draft]);
   function change(d: Data) {
     if (review || busy) return;
     if (regenerate) d = { ...d, input: ctx.original_input };
@@ -109,7 +119,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
     }
   }
   async function preview() {
-    if (disabled) return;
+    if (disabled || (review && !verification)) return;
     setBusy(true);
     setError('');
     setApproved(false);
@@ -117,24 +127,33 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
     try {
       const result = await request<Data>(base + (author ? '/author/preview' : '/studio/preview'), {
         method: 'POST',
-        body: JSON.stringify(author ? { draft } : { draft, version, regenerate }),
+        body: JSON.stringify(author ? { draft } : { draft: verification ?? draft, version, regenerate }),
       });
-      if (version !== result.version) throw Error('版本已更改，请重新读取工作台');
+      if (version !== result.version) {
+        setReview(undefined);
+        throw Error('版本已更改，请重新读取工作台');
+      }
+      const next = reviewTurn(draft, author ? undefined : result.report?.building, pending);
+      if (next.pending) {
+        setReview({ result, draft, pending: next.pending });
+        return;
+      }
       const submission = author
         ? { draft, approval: result.approval }
-        : { turn: draft, regenerate: regenerate ? newBranch.trim() : undefined };
+        : { turn: next.turn, regenerate: regenerate ? newBranch.trim() : undefined };
       // getRandomValues also works on HTTP LAN origins where randomUUID is unavailable.
       const request_id = crypto.getRandomValues(new Uint32Array(4)).join('-');
       const payload = JSON.stringify({ ...submission, version, request_id });
-      setReview({ result, payload });
+      setReview({ result, draft, payload });
     } catch (e: any) {
+      if (e instanceof ApiError && e.status === 409) setReview(undefined);
       setError(e.message);
     } finally {
       setBusy(false);
     }
   }
   async function recover() {
-    if (!review) return;
+    if (!review?.unknown) return;
     setBusy(true);
     try {
       const { request_id } = JSON.parse(review.payload);
@@ -151,7 +170,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
     }
   }
   async function commit() {
-    if (!review || busy || (author && !approved)) return;
+    if (!review?.payload || busy || stale || (author && !approved)) return;
     setBusy(true);
     setError('');
     try {
@@ -460,6 +479,27 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                     时间推进在第 {review.result.report.simulation.actual_end_time} 分钟中断，原终点操作不会执行。
                   </div>
                 )}
+                {pending?.requests.map(({ task_id, question, projection, reply }) => (
+                  <div className="st-detail st-stack" key={task_id}>
+                    <strong>{question}</strong>
+                    <small>动作：{projection.action_id} · 执行者：{projection.actor} · 物品：{projection.item}</small>
+                    <div>来源：{projection.scene} / {projection.key}</div>
+                    <Json value={projection.text} />
+                    <label>
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={Object.hasOwn(pending.replies, task_id)}
+                        onChange={(e) => {
+                          const replies = { ...pending.replies, [task_id]: reply };
+                          if (!e.target.checked) delete replies[task_id];
+                          setReview({ result: review.result, draft, pending: { ...pending, replies } });
+                        }}
+                      />{' '}
+                      确认来源与 {projection.item} 相符
+                    </label>
+                  </div>
+                ))}
                 <Reading text={player ? review.result.player_rendered : review.result.rendered} />
                 {!player && (
                   <>
@@ -489,7 +529,12 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
               >
                 {review.unknown ? '返回核对分支' : '继续编辑'}
               </button>
-              {review.unknown && !checked ? (
+              {pending ? (
+                <button className="btn btn-primary" disabled={disabled || !verification} onClick={preview}>
+                  <Eye size={15} />
+                  {busy ? '复验中…' : '复验来源'}
+                </button>
+              ) : review.unknown && !checked ? (
                 <button className="btn btn-primary" disabled={busy} onClick={recover}>
                   核对回执
                 </button>

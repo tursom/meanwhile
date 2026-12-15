@@ -59,6 +59,7 @@ class Result(BaseModel):
     rendered: str | None = None
     mode: Literal['full', 'turn', 'delta'] | None = None
     cursor: str | None = None
+    building: dict[str, Any] | None = Field(None, exclude_if=lambda value: value is None)
     simulation: dict[str, Any] | None = None
     evolution: dict[str, Any] | None = Field(None, exclude_if=lambda value: value is None)
 
@@ -165,6 +166,10 @@ def create_app(repository=None):
     @api.exception_handler(story.VersionConflict)
     async def conflict(request, exc):
         return JSONResponse({'detail': str(exc)}, 409)
+
+    @api.exception_handler(story.building.PreviewRequired)
+    async def preview_required(request, exc):
+        return JSONResponse({'detail': str(exc), 'code': 'preview_required', 'written': False}, 409)
 
     @api.exception_handler(FileNotFoundError)
     async def missing(request, exc):

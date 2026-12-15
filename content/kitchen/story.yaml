@@ -1,0 +1,34 @@
+# engine/.venv/bin/python tools/compile_building.py content/kitchen/story.yaml --preview
+id: kitchen
+package_id: 8cb0ff4e-a8e8-4806-93fa-5bcb3250e928
+name: 厨房里的第二杯
+preset: reality.Basic
+start: kitchen
+places:
+  kitchen:
+    name: 厨房
+    facilities: {counter: 厨房台面, tap: 可用的水龙头, outlet: 通电的插座}
+    details: {brewer: 台面上有一台带透明水箱的咖啡机。}
+    sources:
+      brewer: {name: 咖啡机, template: brewer, water_ml: 400, capacity_ml: 600, ambiguous: true}
+  living_room:
+    name: 客厅
+    facilities: {table: 茶几, outlet: 通电的插座}
+  outside: {name: 屋外}
+passages:
+  kitchen_living: {a: kitchen, b: living_room, door: open}
+  kitchen_outside: {a: kitchen, b: outside, door: open}
+items:
+  grounds:
+    name: 咖啡粉
+    carried: true
+    material: {kind: 咖啡粉, portions: 2}
+  mat:
+    name: 杯垫
+    scene: kitchen
+    anchor: counter
+    lifecycle:
+      policy: idle
+      minutes: 1440
+      action: demote
+      detail: {scene: kitchen, key: mat, text: 台面上有一块杯垫。}

@@ -15,7 +15,8 @@ class Strict(BaseModel):
 
 
 Key = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_-]{0,47}$')]
-Detail = Annotated[str, Field(pattern=r'^[^\r\n\t]*\S[^\r\n\t]*$', max_length=160)]
+DETAIL_LENGTH = 160
+Detail = Annotated[str, Field(pattern=r'^[^\r\n\t]*\S[^\r\n\t]*$', max_length=DETAIL_LENGTH)]
 DETAIL_LIMIT = 24
 Details = Annotated[dict[Key, Detail], Field(max_length=DETAIL_LIMIT)]
 Positive = Annotated[int, Field(gt=0)]
@@ -54,6 +55,69 @@ class Residue(Strict):
     scene: Key
     key: Key
     text: Detail
+
+
+class Group(Strict):
+    name: str
+    text: Detail
+    count: Positive
+    revision: Positive
+
+    def render(self):
+        return f'{self.text}（剩余{self.count}件）'
+
+
+def _building(state):
+    config = state.get('resources', {}).get('building')
+    if not isinstance(config, dict) or config.get('enabled') is not True:
+        return None
+    if rt := state.get('evolution'):
+        from evolution import layer
+        if layer(rt)['space'] != 'native':
+            return None
+    return config
+
+
+def _write_group(state, scene, key, group, count):
+    # Keep the revision high-water mark even after the last member is gone.
+    building = state['resources'].setdefault('building', {})
+    groups = building.setdefault('groups', {})
+    slot = f'{scene}.{key}'
+    details = state['scenes'][scene]['details']
+    previous = groups.get(slot, {}).get('revision', 0)
+    revision = building['group_revision'] = max(building.get('group_revision', 0), previous) + 1
+    if count:
+        group.count, group.revision = count, revision
+        groups[slot] = group.model_dump()
+        details[key] = group.render()
+    else:
+        del groups[slot], details[key]
+
+
+def take_detail(state, scene, key, revision=None):
+    """Consume one public source on the caller's private snapshot; return its base text."""
+    room = state['scenes'].get(scene)
+    if not room or key not in room['details']:
+        raise ValueError('晋升背景不存在或已核销')
+    text = room['details'][key]
+    slot = f'{scene}.{key}'
+    groups = (state.get('resources', {}).get('building') or {}).get('groups', {})
+    if slot in groups:
+        if _building(state) is None:
+            raise ValueError('本档未启用集合晋升')
+        group = Group.model_validate(groups[slot])
+        if type(revision) is not int or revision != group.revision:
+            raise ValueError('集合修订号缺失或过期')
+        if text != group.render():
+            raise ValueError('集合背景与清单不一致')
+        text = group.text
+        _write_group(state, scene, key, group, group.count - 1)
+    else:
+        if revision is not None:
+            raise ValueError('没有可核销的集合清单')
+        del room['details'][key]
+    room['last_updated'] = state['world']['elapsed_minutes']
+    return text
 
 
 class EntityLife(Lifecycle):
@@ -114,6 +178,35 @@ def records(state):
             yield f'ext:{owner}:{key}', entries, key
 
 
+def public_placement(item, scene):
+    # Match ObserverContext: resolving a carrier/parent's room is not visibility.
+    loc = item.get('location') or {}
+    return (loc.get('scene') == scene and not loc.get('target') and
+            loc.get('relation') in ('at', 'on', 'near'))
+
+
+def invalidate_placements(items, moved, edits):
+    """Revoke inherited residues, including those attached to a moved landmark."""
+    if not moved:
+        return
+    children = defaultdict(list)
+    for key, item in items.items():
+        target = (item.get('location') or {}).get('target')
+        if target:
+            children[target].append(key)
+    stack = list(moved)
+    seen = set()
+    while stack:
+        key = stack.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        item = items[key]
+        if (item.get('lifecycle') or {}).get('detail') and 'lifecycle' not in edits.get(key, {}):
+            item['lifecycle'] = None  # Dropping just the detail would default to deletion.
+        stack.extend(children.get(key, ()))
+
+
 def sync(state):
     """Initialize imported/new facts and prune clocks of removed facts, including visitors."""
     clock = state['tracking']
@@ -123,9 +216,11 @@ def sync(state):
         life = entries[key].get('lifecycle')
         if not life or life['policy'] == 'permanent':
             continue
-        if life.get('detail') and life['detail']['scene'] not in state['scenes']:
-            raise ValueError(f'{ref} 降级场景不存在')
         stamp = clock['stamps'].get(ref)
+        if life.get('detail') and life['detail']['scene'] not in state['scenes']:
+            # A tracked legacy item can have a stale target. Defer it to the GC diagnostic.
+            if stamp is None or not ref.startswith('item:'):
+                raise ValueError(f'{ref} 降级场景不存在')
         if stamp is None:
             stamp = dict(created_turn=turn, created_minute=now, active_turn=turn, active_minute=now, ended=False)
         if not (stamp['created_turn'] <= stamp['active_turn'] <= turn and
@@ -299,6 +394,61 @@ def protected(state, candidates, positions=None, *, relations=None):
     return live & candidates
 
 
+def _reserve_member(building, slot, pending, current, name, text):
+    if slot in building.get('sources', {}):
+        return None
+    group = pending.get(slot)
+    groups = building.get('groups', {})
+    if group is None and slot in groups:
+        group = Group.model_validate(groups[slot])
+        if current != group.render():
+            return None
+    if group is None:
+        # Never infer a balance from legacy text, even an exact match.
+        if current is not None:
+            return None
+        group = Group(name=name, text=text, count=1, revision=1)
+    elif (group.name, group.text) == (name, text):
+        group = group.model_copy(update={'count': group.count + 1})
+    else:
+        return None
+    rendered = group.render()
+    if len(rendered) > DETAIL_LENGTH:
+        return None
+    pending[slot] = group
+    return rendered
+
+
+def _reserve_details(state, entities, kept):
+    """Reserve space optimistically. A second protection pass may still save members."""
+    building = _building(state)
+    groups = building.get('groups', {}) if building else {}
+    reserved, additions = {}, {}
+    for ref in sorted(entities.keys() - kept.keys()):
+        entries, key = entities[ref]
+        entry = entries[key]
+        life = entry['lifecycle']
+        detail = life['detail']
+        if not detail:
+            continue
+        scene, name, text = detail['scene'], detail['key'], detail['text']
+        slot = f'{scene}.{name}'
+        if scene not in reserved:
+            reserved[scene] = state['scenes'][scene]['details'].copy()
+        slots = reserved[scene]
+        if name not in slots and len(slots) >= DETAIL_LIMIT:
+            text = None
+        elif building is not None and ref.startswith('item:') and life['action'] == 'summarize':
+            text = _reserve_member(building, slot, additions, slots.get(name), entry['name'], text)
+        elif slot in groups or slot in additions or (name in slots and slots[name] != text):
+            text = None
+        if text is None:
+            kept[ref] = 'detail_conflict'
+        else:
+            slots[name] = text
+    return additions
+
+
 def collect(state, *, previous=None, request=None, plan=None):
     """Run on a private, validated snapshot. Never borrow roots from another branch."""
     reasons = dict(due(state)) if state['tracking']['stamps'] else {}
@@ -330,23 +480,13 @@ def collect(state, *, previous=None, request=None, plan=None):
         candidates.update(children)
     from scenes import item_rooms
     positions = item_rooms(state)
-    kept.update(dict.fromkeys(protected(state, candidates, positions, relations=relations), 'reference'))
-    # Reserve bounded detail slots before deleting anything. Refuse to overwrite
-    # a newer observation, and keep dependencies of deferred objects alive.
-    reserved = {}
-    for ref in sorted(entities.keys() - kept.keys()):
-        entries, key = entities[ref]
+    for ref, (entries, key) in entities.items():
         detail = entries[key]['lifecycle']['detail']
-        if not detail:
-            continue
-        room, name, text = detail['scene'], detail['key'], detail['text']
-        if room not in reserved:
-            reserved[room] = state['scenes'][room]['details'].copy()
-        slots = reserved[room]
-        if (name in slots and slots[name] != text) or (name not in slots and len(slots) >= DETAIL_LIMIT):
-            kept[ref] = 'detail_conflict'
-        else:
-            slots[name] = text
+        if ref.startswith('item:') and detail and (positions[key] != detail['scene'] or
+                                                   not public_placement(entries[key], detail['scene'])):
+            kept[ref] = 'detail_location'
+    kept.update(dict.fromkeys(protected(state, candidates - kept.keys(), positions, relations=relations), 'reference'))
+    additions = _reserve_details(state, entities, kept)
     if 'detail_conflict' in kept.values():
         remaining = candidates - kept.keys()
         kept.update(dict.fromkeys(protected(state, remaining, positions, relations=relations), 'reference'))
@@ -356,10 +496,14 @@ def collect(state, *, previous=None, request=None, plan=None):
     # 'near' is descriptive, not containment. Losing the landmark leaves the
     # surviving item in the same room, without a dangling placement reference.
     if any(ref.startswith('item:') for ref in dead):
+        detached = set()
         for key, item in state['items'].items():
             loc = item['location']
             if loc and loc['relation'] == 'near' and loc['target'] and 'item:' + loc['target'] in dead:
                 item['location'] = {'scene': positions[key], 'anchor': None, 'target': None, 'relation': 'at'}
+                detached.add(key)
+        invalidate_placements(state['items'], detached, {})
+    counts = defaultdict(int)
     for ref in sorted(dead):
         if ref in children:
             del state['graph']['nodes'][ref[5:]]
@@ -369,10 +513,18 @@ def collect(state, *, previous=None, request=None, plan=None):
         life = entries.pop(key)['lifecycle']
         detail = life['detail']
         if detail:
-            room = state['scenes'][detail['scene']]
-            room['details'][detail['key']] = detail['text']
+            scene, name = detail['scene'], detail['key']
+            room = state['scenes'][scene]
+            if f'{scene}.{name}' in additions:
+                counts[scene, name] += 1
+            else:
+                room['details'][name] = detail['text']
             room['last_updated'] = state['world']['elapsed_minutes']
         removed[ref] = reasons[ref] + ':' + life['action']
+    for (scene, name), count in counts.items():
+        slot = f'{scene}.{name}'
+        prior = state['resources']['building'].get('groups', {}).get(slot, {})
+        _write_group(state, scene, name, additions[slot], prior.get('count', 0) + count)
     edges = state['graph']['edges']
     for key, edge in list(edges.items()):
         if edge['source'] in dead or edge['target'] in dead:

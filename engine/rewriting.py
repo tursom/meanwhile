@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from action_contract import Action, Outcome
+import building_actions
 import generations
 
 
@@ -43,6 +44,8 @@ def _payment(state, action):
 
 def _dispatch(state, action):
     name = action['type']
+    if name in building_actions.actions:
+        return building_actions.execute(state, action)
     if name == 'economy.Pay':
         return _payment(state, action)
     if name in state['rewrites']['transforms']:
@@ -70,21 +73,24 @@ def _dispatch(state, action):
 
 
 def protected(state):
+    ledger = None
     if state['rewrites']['ledgers']:
         import transforms
-        return deepcopy(transforms.protected(state))
+        ledger = transforms.protected(state)
+    return ledger, building_actions.protected(state)
 
 
 def validate(state):
     config = state['rewrites']
+    building_actions.validate(state)
     if config['transforms'] or config['ledgers'] or config['quantities']:
         import transforms
         import composition
         import spatial_actions
         import domain_actions
         import stdlib
-        reserved = {'economy.Pay', *composition.actions, *spatial_actions.actions, *domain_actions.actions,
-                    *stdlib.actions(stdlib.pinned(state['definitions']))}
+        reserved = {'economy.Pay', *building_actions.actions, *composition.actions, *spatial_actions.actions,
+                    *domain_actions.actions, *stdlib.actions(stdlib.pinned(state['definitions']))}
         check(not reserved.intersection(config['transforms']), '不能覆盖内置变换')
         transforms.validate(state)
     scheduled = config['scheduled']
@@ -127,7 +133,11 @@ def _manual(request):
     for group in ('characters', 'items', 'scenes', 'passages', 'relationships'):
         for key, patch in request.changes.get(group, {}).items():
             for name in patch:
-                yield group[:-1] + ':' + key, name
+                if group == 'scenes' and name == 'details':
+                    for detail in patch[name].root:
+                        yield 'scene:' + key, 'details.' + detail
+                else:
+                    yield group[:-1] + ':' + key, name
     for who in request.routes:
         yield 'character:' + who, 'spatial'
 
@@ -186,28 +196,39 @@ class Plan:
         self.ids.add(key)
         self.reads.update(_dependencies(self.state, action))
         spec = self.state['rewrites']['transforms'].get(action['type'])
+        building = action['type'] in building_actions.actions
         structural = action['type'].startswith('composition.') or (
             spec and any('transfer' in change for change in spec['effects']))
         graph = self.state['graph']
         bound = generations.bind(self.state, action)
-        identities = dict(generations.identities(self.state)) if structural else None
+        creates = action['type'] in (building_actions.MATERIALIZE, building_actions.PROCESS)
+        identities = dict(generations.identities(self.state)) if structural or creates else None
         before = {k: graph[k].copy() for k in ('nodes', 'edges')} if structural else {}
         result = _dispatch(self.state, action)
-        if structural:
+        roles = action['roles']
+        if identities is not None:
             generations.advance(self.state, identities)
             if action['type'] == 'composition.Attach':
                 bound['part'] = self.state['generations'][action['roles']['part']]
+        if building:
+            self.reads.update(result['reads'])
+            if created := result.get('created'):
+                role, ref = created
+                roles = {**roles, role: ref}
+                bound[role] = self.state['generations'][ref]
+                result['captured'].update({role: ref, 'generation': bound[role]})
         writes = self.scheduled if key.startswith('@timer/') else self.writes
         writes.update(_structural_changes(before, graph))
         for effect in result['effects']:
             if 'owner' in effect and 'field' in effect:
                 writes.add((effect['owner'], effect['field']))
-        if action['type'] not in self.state['rewrites']['transforms']:
-            self.guard()
-        else:
-            self.balance = protected(self.state)
+        # A ledger transfer never authorizes a building edit, or vice versa.
+        ledger, stock = protected(self.state)
+        check(spec or ledger == self.balance[0], '受管存量只能通过守恒转移变更')
+        check(building or stock == self.balance[1], '受管物品只能通过构建动作变更')
+        self.balance = ledger, stock
         self.outcomes.append(Outcome(id=key, type=result.get('type', action['type']), at=at,
-                                     roles=action['roles'], generations=bound, params=action['params'],
+                                     roles=roles, generations=bound, params=action['params'],
                                      effects=deepcopy(result['effects']), captured=deepcopy(result.get('captured', {})))
                              .model_dump(mode='json'))
 
@@ -222,6 +243,7 @@ class Plan:
         self.guard()
         request, state = self.request, self.state
         now = state['world']['elapsed_minutes']
+        allocated = building_actions.reserve(state, request) if building_actions.enabled(state) else None
         if request.actions:
             manual = set(_manual(request))
             for action in request.actions:
@@ -231,6 +253,8 @@ class Plan:
                     check(actor.startswith('character:') and actor[10:] in state['characters'], '无效行动者')
                 check(not any((ref, '*') in manual for ref in roles.values()), '动作角色不能同时被整体替换')
                 self.record(action.model_dump(), at=now)
+        if allocated is not None:
+            building_actions.check_manual(state, request, allocated)
         if request.actions or self.scheduled:
             forbidden = self.auto | timer_writes | set(_manual(request))
             for owner, field in sorted(self.writes | self.scheduled | self.reads):

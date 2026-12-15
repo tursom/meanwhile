@@ -5,6 +5,7 @@ from functools import cached_property
 
 from copy import deepcopy
 
+import lifecycle
 from observation import ObserverContext, observation_sources, position
 from worldgraph import WorldGraph
 
@@ -193,7 +194,7 @@ def move(previous, state, routes, changes):
     sync_location(state)
 
 
-def relocate_items(previous, state, changes):
+def relocate_items(previous, state, changes, routes=()):
     # Movement precedes handoff. A carried container moves all its contents.
     for who, edits in changes.get('characters', {}).items():
         for field in ('inventory', 'hands', 'outfit'):
@@ -219,19 +220,33 @@ def relocate_items(previous, state, changes):
             check(here is not None, f'{key} 需要明确指定位置')
             item['location'] = {'scene': here, 'relation': 'at'}
     final = item_rooms(state, after)
+    moved = set()
     for key, room in original.items():
         check(room == final[key], f'{key} 不能跨场景取放，请先随身携带再移动')
         if room is None:
             check(before.get(key) == after.get(key) and
                   previous['items'][key].get('location') == state['items'][key].get('location'),
                   f'{key} 无位置，不能取放')
+        old = previous['items'][key].get('location') or {}
+        new = state['items'][key].get('location') or {}
+        if (before.get(key) != after.get(key) or before.get(key) in routes or
+                any(old.get(field) != new.get(field) for field in ('scene', 'target', 'anchor', 'relation'))):
+            moved.add(key)
+    edits = changes.get('items', {})
+    for key, edit in edits.items():
+        if 'lifecycle' in edit:
+            item = state['items'][key]
+            detail = (item.get('lifecycle') or {}).get('detail')
+            check(not detail or lifecycle.public_placement(item, detail['scene']),
+                  f'{key} 降级目标必须匹配物品最终所在的公开位置')
+    lifecycle.invalidate_placements(state['items'], moved, edits)
 
 
 def apply_native(previous, state, routes, changes):
     """Settle a staged native edit, without running or registering scene tasks."""
     touched = {where(state, who) for who in routes}
     move(previous, state, routes, changes)
-    relocate_items(previous, state, changes)
+    relocate_items(previous, state, changes, routes)
     for route in routes.values():
         touched.update(route)
     for key in changes.get('passages', {}):

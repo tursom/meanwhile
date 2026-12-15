@@ -140,6 +140,9 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
     if waiting:
         state = normalize(state)
         casting_engine.defer(state, waiting)
+    if 'resources' in state:
+        import building_catalog
+        building_catalog.initialize(state)
     return normalize(state)
 
 

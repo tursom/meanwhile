@@ -302,7 +302,7 @@ class SimulationPipeline:
         return store, draft, report
 
     def execute_turn(self, branch_name, target_time, timeline, generator=None, dry_run=False, *, turn=None,
-                     agent_version=None):
+                     agent_version=None, review=None):
         import timeline as tree
         from worldgraph import WorldGraph
         db = timeline
@@ -337,7 +337,8 @@ class SimulationPipeline:
                     db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0] != next_id):
                 raise ValueError('分支或存档已变化，请重新预演')
             chain = tree._chain(db, head)
-            node = tree._play(db, draft, branch_name, head, view.hot, len(chain) > 1, store)
+            node = tree._play(db, draft, branch_name, head, view.hot, len(chain) > 1, store,
+                              review=review, report=report)
             if node != next_id:
                 raise ValueError('节点编号冲突')
             root = tree.reader(db, node).root

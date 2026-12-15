@@ -404,11 +404,15 @@ class View:
                 pass
         return WorldGraph._from_validated(self.full()).commit(turn, count_turn=False)._facts
 
-    def commit(self, turn, *, simulation=None):
+    def commit(self, turn, *, simulation=None, review=None):
         """Return a validated hot manifest, or None if this turn needs global validation."""
         request = self.rules.turn.model_validate(turn)
         if self.hot.get('evolution') or self.hot['tracking']['stamps'] or request.end_scopes:
             return None  # Off-screen roots and overdue objects require the complete world.
+        if self.hot.get('resources', {}).get('building', {}).get('enabled') and (
+                not review or simulation or not review.local_candidate() or self.hot['timers'] or
+                next(self.items('@due/'), None)):
+            return None  # Generation, source and continuity checks need all existing item IDs.
         # Moving a carrier can cancel a future temperature/pose task anywhere.
         if request.routes and next(self.items('@due/'), None):
             return None
@@ -417,6 +421,8 @@ class View:
         except ValueError:
             return None
         dirty = set(world.dirty)
+        if review:
+            review.evaluate(before, world._facts, commit=True)
         # A newly bound timer can bring dormant actors into the working set. Expiry
         # alone is reconstructible from the original block and the new hot clock.
         after = world._facts

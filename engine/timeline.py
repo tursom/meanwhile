@@ -268,25 +268,34 @@ def window(db, node, observer=None, *, context=False):
 
 def play(db, turn, *, branch=None, report=None, agent_version=None):
     """Commit against the locked branch head, using a local slice when closed."""
+    from building_protocol import Review
     head = position(db, branch)[1]
     chain = _chain(db, head)
     hot = _materialize(chain)
+    review = Review.prepare(hot, turn, agent_version)
+    if review:
+        turn = review.draft
     if hot.get('$simulation') or (isinstance(turn, dict) and 'simulation' in turn):
         from simulation import SimulationPipeline
-        result = SimulationPipeline().execute_turn(branch, None, db, turn=turn, agent_version=agent_version)
+        result = SimulationPipeline().execute_turn(branch, None, db, turn=turn, agent_version=agent_version,
+                                                   review=review)
         if report is not None:
             report.update(result)
         return result['node']
-    return _play(db, turn, branch, head, hot, len(chain) > 1)
+    return _play(db, turn, branch, head, hot, len(chain) > 1, review=review)
 
 
-def _play(db, turn, branch, head, hot, is_delta, simulation=None):
+def _play(db, turn, branch, head, hot, is_delta, simulation=None, *, review=None, report=None):
     from state import advance
     view = blocks.View(db, hot)
-    result = view.commit(turn, simulation=simulation)
+    if hot.get('resources', {}).get('building', {}).get('enabled') and not review:
+        raise ValueError('世界构建回合须通过 timeline.play 提交')
+    result = view.commit(turn, simulation=simulation, review=review)
     if result is None:
         before = view.full()
         after = advance(before, turn)
+        if review:
+            review.evaluate(before, after, report, commit=True)
         if after['rewrites']['projections']:
             from action_projection import project_causal
             next_id = db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0]

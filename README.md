@@ -193,6 +193,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 - [Go 客户端说明](client/README.md)
 - [Story Engine Server v1 接口与部署](story_server/README.md)
 - [世界图与按需实体化](engine/GRAPH.md)
+- [按需构建世界：Agent 协作、现实世界预设与旧档升级](engine/WORLD_BUILDING.md)
 - [场外模拟与导演交互](engine/SIMULATION.md)
 - [Story Rules v2 与 Python SDK](engine/RULESETS.md)
 - [时间线与分块存储](engine/TIMELINE.md)

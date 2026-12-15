@@ -1,0 +1,63 @@
+format: meanwhile.package/2
+package_id: eeccc5ba-76b0-40b6-854a-13b682d76041
+id: reality
+version: 1.0.0
+requires: {building: 1.0.0}
+dependency_ids: {building: 78c2b43d-3fe8-478e-b151-afbb9d8b957b}
+resources:
+- id: reality.Types
+  resource_id: 444eceed-352f-4319-9794-23a0a1659d31
+  resource_version: 1.0.0
+  type: core.TypePackage
+  data:
+    ir: story.types/1
+    id: reality
+    version: 1.0.0
+    definitions:
+      properties:
+        reality.kind: {type: core.Text, label: 品类, audience: observable}
+        reality.portions: {type: std.Count, label: 剩余份数, unit: 份, audience: observable}
+        reality.water_ml: {type: std.Count, label: 剩余水量, unit: mL, audience: observable}
+        reality.capacity_ml: {type: std.Count, label: 储水容量, unit: mL, audience: observable}
+      components:
+        reality.Device:
+          properties: {kind: reality.kind}
+        reality.Material:
+          properties: {kind: reality.kind, portions: reality.portions}
+        reality.Reservoir:
+          properties: {water_ml: reality.water_ml, capacity_ml: reality.capacity_ml}
+- id: reality.Resident
+  resource_id: d7a2da82-0697-4816-986c-e458c09014fb
+  resource_version: 1.0.0
+  type: core.Archetype
+  data:
+    capabilities: [spatial.Located, perception.Local, inventory.Carrier, anatomy.Hands, anatomy.Pose, anatomy.Expression]
+- id: reality.Interaction
+  resource_id: 8ea8ee26-2c46-4418-8413-a2b304b1a058
+  resource_version: 1.0.0
+  type: building.Contract
+  data:
+    executor: native/1
+    projection: public_detail
+    trigger: ambiguous_or_strict
+    reply: source_matches
+    validator: match_source
+    diagnostic: source_mismatch
+    guidance: 实际操作时先核对已有实体和背景；按场景许可补全，指代不清时先核实，不代为补充库存。
+- id: reality.Basic
+  resource_id: 491d78af-61cc-484a-a2ed-77e29521d72d
+  resource_version: 1.0.0
+  type: building.Preset
+  data:
+    modules: [spatial, perception, inventory, anatomy]
+    actor: reality.Resident
+    contract: reality.Interaction
+    templates:
+      lamp: {kind: ordinary, name: 台灯}
+      umbrella: {kind: ordinary, name: 雨伞}
+      spoon: {kind: ordinary, name: 勺子}
+      cup: {kind: ordinary, name: 杯子}
+      mat: {kind: ordinary, name: 杯垫}
+      brewer: {kind: device, name: 咖啡机}
+    recipes:
+      brew: {water_ml: 200, ingredient: 咖啡粉, portions: 1, product: 咖啡}

@@ -1,0 +1,49 @@
+format: meanwhile.package/2
+package_id: 78c2b43d-3fe8-478e-b151-afbb9d8b957b
+id: building
+version: 1.0.0
+requires: {narrative: 1.0.0}
+dependency_ids: {narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700}
+resources:
+- id: building.Contract
+  resource_id: 7c943188-8165-4ce7-b4f0-5d9a33906880
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      executor: {type: text, required: true}
+      projection: {type: text, required: true}
+      trigger: {type: text, required: true}
+      reply: {type: text, required: true}
+      validator: {type: text, required: true}
+      diagnostic: {type: text, required: true}
+      guidance: {type: text, required: true}
+- id: building.Preset
+  resource_id: 5678cba3-ef46-4168-ad7a-13c6d558f68d
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      modules: {type: texts, required: true}
+      actor: {type: ref, target: core.Archetype, required: true}
+      contract: {type: ref, target: building.Contract, required: true}
+      templates: {type: object, default: {}}
+      recipes: {type: object, default: {}}
+- id: building.Policy
+  resource_id: 9750de81-9c50-4c14-b4b1-6e93f4dbc9bc
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      layout: {type: ref, target: narrative.Map, required: true}
+      scenes: {type: object, required: true}
+- id: building.Binding
+  resource_id: d45ec7d5-9e31-4514-8d65-d1570d1706d2
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      story: {type: ref, target: narrative.Story, required: true}
+      preset: {type: ref, target: building.Preset, required: true}
+      policy: {type: ref, target: building.Policy, required: true}
+      contract: {type: ref, target: building.Contract, required: true}
