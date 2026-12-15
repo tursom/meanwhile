@@ -285,7 +285,7 @@ python3 engine/story.py depart guest_anna --version 版本号
 
 两张卡的 `intimacy` 记录敏感度、偏好和沟通边界。`anatomy` 写整体生理基线，`organs` 按部位记录 `label`、`appearance`、`sensitivity`、`response`、`note`（键用小写英文标识符），`physiology` 写整体反应倾向，都属静态资料，不直接进入状态栏和 `panel`，也不代替存档里的临时状态。
 
-人物资源里的 `organs` 只是初始基线，不随剧情改写。临时变化写本线快照的 `characters.<人物>.intimacy.extensions`，键名用 `organ_<名称>`，后续沿同一路径写 `{"value": ...}`，解除时写 `null`。私密扩展的 `audience` 仅允许 `hidden` 或 `self`，不要复制到公开扩展，也不能占用核心字段名。`context` 只读取与存档 `origin` 匹配的 `by_origin` 回忆。卡片是叙述者资料，不等于对方已经知道。缺失的个人资料保持未定。成年亲密场景仅在双方均已明确成年且愿意的前提下展开；tursom 的具体年龄尚未设定。
+人物资源里的 `organs` 只是初始基线，不随剧情改写。临时变化写本线快照的 `characters.<人物>.intimacy.extensions`，键名用 `organ_<名称>`，后续沿同一路径写 `{"value": ...}`，解除时写 `null`。私密扩展的 `audience` 仅允许 `hidden` 或 `self`，不要复制到公开扩展，也不能占用核心字段名。`context` 只读取与存档 `origin` 匹配的 `by_origin` 回忆。卡片是叙述者资料，不等于对方已经知道。缺失的个人资料保持未定。tursom 的具体年龄尚未设定。
 
 每个人的 `characters.<人物>.intimacy` 独立保存，默认 `null`。`tension`（紧张度）、`physical_comfort`（身体舒适度）为 0 到 100 的整数；`willingness` 可为 `willing`、`unsure`、`unwilling`、`pause` 或 `null`。`willing` 下一步不自动继承；迟疑、暂停、拒绝应尊重，不能用爱恋值或身体反应代替明确意愿。场景结束后清空临时状态。当前受控人物的主观状态只按玩家明确表达填写。
 

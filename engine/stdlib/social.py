@@ -11,8 +11,7 @@ from .std import bindings, labelled_enum, meter, optional_fields, prop, struct
 
 
 INTIMACY = {
-    # 只有明确的 willing 在下一模拟回合清空。unsure、pause、unwilling 保留到
-    # 显式更新或清除；清空后的 None 也不表示同意。紧张度、舒适度和吸引力都不能代填。
+    # 只有明确的 willing 在下一模拟回合清空；其余值保留到显式更新或清除。
     'social.willingness': prop('social.Willingness', '意愿', 'self', lifecycle={
         'turns': 1, 'when': {'equals': 'willing'}, 'on_expire': 'clear',
     }),

@@ -255,8 +255,16 @@ def settle(state, calls, effects, *, initial=False, timed=()):
         for key in attached:
             _check(key in systems and actor in state['characters'], f'资源绑定无效：{actor}.{key}')
             for path in systems[key].fields.values():
-                props, field, spec = _slot(state, actor, path)
-                validate_value(spec, props.get(field))
+                try:
+                    props, field, spec = _slot(state, actor, path)
+                except ValueError:
+                    # Only a lost native capability is tolerated; a missing component is an error.
+                    if path.startswith('components.'):
+                        raise
+                    continue
+                value = props.get(field)
+                if value is not None:
+                    validate_value(spec, value)
     end = state['world']['elapsed_minutes']
     start = end - state['turn']['minutes']
     now = start

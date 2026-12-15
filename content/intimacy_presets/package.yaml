@@ -1,0 +1,167 @@
+id: intimacy_presets
+version: 1.0.0
+requires: {}
+resources:
+- id: intimacy_presets.Types
+  type: core.TypePackage
+  metadata:
+    name: 亲密预设
+    description: 面向角色的亲密关系相关组件初始数据预设。不自动作用于所有人物；通过 intimacy_presets.Male / intimacy_presets.Female / intimacy_presets.Neutral 原型或显式挂载组件启用。
+    tags:
+    - 规则
+  data:
+    ir: story.types/1
+    id: intimacy_presets
+    version: 1.0.0
+    requires:
+      sexuality: 1.0.0
+    definitions: {}
+    archetypes:
+      intimacy_presets.Female:
+        capabilities:
+        - anatomy.Expression
+        - anatomy.Hands
+        - anatomy.Pose
+        - biology.Body
+        - cognition.Memory
+        - cognition.Planner
+        - cognition.Skills
+        - economy.Wallet
+        - equipment.Wearable
+        - inventory.Carrier
+        - perception.Local
+        - psychology.Mind
+        - social.Intimacy
+        - social.Relations
+        - spatial.Located
+        components:
+          sexuality.Arousal:
+            arousal: 0
+            pleasure: 0
+            overstimulation: 0
+          sexuality.ArousalSigns:
+            flush: 0
+            sweat: 0
+            trembling: 0
+            vocalization: 0
+          sexuality.Chest:
+            engorgement: 0
+            sensitivity: 50
+          sexuality.Clitoris:
+            engorgement: 0
+            sensitivity: 50
+          sexuality.Climax:
+            phase: calm
+            orgasms: 0
+          sexuality.Mouth:
+            lubrication: dry
+            sensitivity: 50
+          sexuality.Anus:
+            tightness: tense
+            sensitivity: 50
+          sexuality.Recovery:
+            fatigue: 0
+            soreness: 0
+            cooldown: 0
+          sexuality.Vulva:
+            lubrication: dry
+            engorgement: 0
+            sensitivity: 50
+      intimacy_presets.Male:
+        capabilities:
+        - anatomy.Expression
+        - anatomy.Hands
+        - anatomy.Pose
+        - biology.Body
+        - cognition.Memory
+        - cognition.Planner
+        - cognition.Skills
+        - economy.Wallet
+        - equipment.Wearable
+        - inventory.Carrier
+        - perception.Local
+        - psychology.Mind
+        - social.Intimacy
+        - social.Relations
+        - spatial.Located
+        components:
+          sexuality.Arousal:
+            arousal: 0
+            pleasure: 0
+            overstimulation: 0
+          sexuality.ArousalSigns:
+            flush: 0
+            sweat: 0
+            trembling: 0
+            vocalization: 0
+          sexuality.Chest:
+            engorgement: 0
+            sensitivity: 50
+          sexuality.Climax:
+            phase: calm
+            orgasms: 0
+          sexuality.Mouth:
+            lubrication: dry
+            sensitivity: 50
+          sexuality.Anus:
+            tightness: tense
+            sensitivity: 50
+          sexuality.Recovery:
+            fatigue: 0
+            soreness: 0
+            cooldown: 0
+          sexuality.Erection:
+            state: flaccid
+            sensitivity: 50
+          sexuality.Penis:
+            girth: 30
+            engorgement: 0
+            urethral_opening: closed
+          sexuality.Scrotum:
+            length: 50
+            tension: 0
+            strain: 0
+            load: 0
+      intimacy_presets.Neutral:
+        capabilities:
+        - anatomy.Expression
+        - anatomy.Hands
+        - anatomy.Pose
+        - biology.Body
+        - cognition.Memory
+        - cognition.Planner
+        - cognition.Skills
+        - economy.Wallet
+        - equipment.Wearable
+        - inventory.Carrier
+        - perception.Local
+        - psychology.Mind
+        - social.Intimacy
+        - social.Relations
+        - spatial.Located
+        components:
+          sexuality.Arousal:
+            arousal: 0
+            pleasure: 0
+            overstimulation: 0
+          sexuality.ArousalSigns:
+            flush: 0
+            sweat: 0
+            trembling: 0
+            vocalization: 0
+          sexuality.Chest:
+            engorgement: 0
+            sensitivity: 50
+          sexuality.Climax:
+            phase: calm
+            orgasms: 0
+          sexuality.Mouth:
+            lubrication: dry
+            sensitivity: 50
+          sexuality.Anus:
+            tightness: tense
+            sensitivity: 50
+          sexuality.Recovery:
+            fatigue: 0
+            soreness: 0
+            cooldown: 0

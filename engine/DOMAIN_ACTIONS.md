@@ -99,7 +99,7 @@ actions:
 
 ## 亲密、性反应与设备
 
-以下动作由对应标准库模块声明（实现集中放在 [behavior.py](stdlib/behavior.py)），随模块选用自动可用；只校验组件状态、上下限和明确角色关系，不代替同意判断，也不自动替人物行动。角色引用按动作的 `roles` 绑定，涉及 `self` 组件时主体须已有对应组件或按动作要求首次挂载。模块另声明了少量无状态校验的声明式变换，如 `sexuality.Arouse` 与 `intimacy.SetConsentState`，通过 `rewrites.transforms` 合并到当前存档。
+以下动作由对应标准库模块声明（实现集中放在 [behavior.py](stdlib/behavior.py)），随模块选用自动可用；只校验组件状态、上下限和明确角色关系，不自动替人物行动。角色引用按动作的 `roles` 绑定，涉及 `self` 组件时主体须已有对应组件或按动作要求首次挂载。模块另声明了少量无状态校验的声明式变换，如 `sexuality.Arouse` 与 `intimacy.SetConsentState`，通过 `rewrites.transforms` 合并到当前存档。
 
 | 动作 | 条件与结果 |
 |---|---|
@@ -130,7 +130,7 @@ actions:
 | `exposure.DisplaceCoverage` / `RestoreCoverage` | `roles.owner` 有 `exposure.Coverage`；在 `worn` 与 `displaced` 之间转换，湿透、移除等其他状态不会被自动还原。 |
 | `exposure.WetCoverage` | `roles.owner` 有 `exposure.Coverage`；按 `increase` 增加 `wetness`，不得超过 100，达到 100 时记为 `soaked`。 |
 | `exposure.SetVisibleState` | `roles.owner` 挂载/更新 `exposure.VisibleState`；`bulge`、`outline`、`wet_patch`、`visible_device` 可全量或部分更新。 |
-| `play.StartEdgePlay` / `EndEdgePlay` | `roles.subject` 有 `play.EdgePlay`；仅从已声明启动、从运行/暂停结束，不自动确认同意或恢复。 |
+| `play.StartEdgePlay` / `EndEdgePlay` | `roles.subject` 有 `play.EdgePlay`；仅从已声明启动、从运行/暂停结束。 |
 | `play.SetSuspensionTension` | `roles.subject` 有运行中或紧急状态的 `play.Suspension`；设置变化的 `tension`，不得超过 100。 |
 
 这些动作只返回组件前后值，不写余额、图边、位置或结果历史；需要图关系、组合部件、守恒账本和定时结算的行为继续使用世界/故事声明的变换与约束。标准库模块启动时由 `stdlib.rewrites(selected_modules)` 合并声明式约束与变换，与世界的声明及故事的声明顺序依次合并；任意两层出现同名项会拒绝启动，避免静默覆盖。

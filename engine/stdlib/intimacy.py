@@ -1,4 +1,4 @@
-"""同意、边界、事后照护与权力交换。所有字段描述当事人自己的声明，不代替现实同意。"""
+"""同意、边界、事后照护与权力交换。"""
 
 from .declarations import StandardModule
 from . import behavior
@@ -23,7 +23,6 @@ def build(m):
     risk_agreement_state = m.define('RiskAgreementState', 'core.Enum',
                                     values=['draft', 'active', 'paused', 'ended'])
 
-    # 每个人自己的同意和边界分开记录；数值和身体反应不能代填这里的状态。
     consent_state = m.property('consent_state', consent, '同意状态', audience='self')
     scope = m.property('scope', 'core.Text', '同意范围/条件', audience='self')
     note = m.property('note', 'core.Text', '补充说明', audience='self', importance='low')

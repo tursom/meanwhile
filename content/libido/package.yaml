@@ -1,0 +1,121 @@
+id: libido
+version: 1.0.0
+requires: {}
+resources:
+- id: libido.Types
+  type: core.TypePackage
+  metadata:
+    name: 情欲类型
+    description: 情欲值、增速与发情状态，以及可挂载到人物、物品或组合部件上的 libido.Drive 组件。
+    tags:
+    - 规则
+    - 情欲
+  data:
+    ir: story.types/1
+    id: libido
+    version: 1.0.0
+    requires: {}
+    definitions:
+      types:
+        libido.Arousal:
+          base: std.Percentage
+          operations:
+          - set
+          - increase
+        libido.Rate:
+          base: core.Integer
+          min: 0
+          max: 1000
+        libido.HeatFlag:
+          base: core.Integer
+          min: 0
+          max: 1
+      properties:
+        libido.arousal:
+          type: libido.Arousal
+          label: 情欲值
+          audience: self
+          importance: normal
+          unit: '%'
+        libido.rate:
+          type: libido.Rate
+          label: 情欲增速
+          audience: self
+          importance: low
+          unit: 点/10分钟
+        libido.heat:
+          type: libido.HeatFlag
+          label: 发情状态
+          audience: self
+          importance: high
+      components:
+        libido.Drive:
+          properties:
+            arousal: libido.arousal
+            rate: libido.rate
+            heat: libido.heat
+- id: libido.Urge
+  type: core.System
+  metadata:
+    name: 情欲驱动
+    description: 为所有可扮演实体自动装配 libido.Drive 组件。情欲值每 10 分钟增加 rate 点，满 100 进入发情；未设置能力或原型选择器，人类与非人类角色均会装配。
+  data:
+    components:
+      libido.Drive:
+        arousal: 0
+        rate: 5
+        heat: 0
+    fields:
+      arousal: components.libido.Drive.arousal
+      rate: components.libido.Drive.rate
+      heat: components.libido.Drive.heat
+    defaults:
+      arousal: 0
+      rate: 5
+      heat: 0
+- id: libido.Tick
+  type: core.Rule
+  metadata:
+    name: 情欲累积
+  data:
+    system: libido.Urge
+    every: 10
+    effects:
+    - field: arousal
+      op: add
+      value: rate
+- id: libido.Overflow
+  type: core.Rule
+  metadata:
+    name: 强制发情
+  data:
+    system: libido.Urge
+    event: core.Changed
+    when:
+    - field: arousal
+      op: crosses_above
+      value: 99
+    effects:
+    - field: heat
+      op: set
+      value: 1
+    - emit: libido.Heat
+- id: libido.Release
+  type: core.Action
+  metadata:
+    name: 亲密释放
+    description: 通过亲密/性行为把情欲值与发情状态清零；情欲归零前可用。
+  data:
+    system: libido.Urge
+    when:
+    - field: arousal
+      op: gt
+      value: 0
+    effects:
+    - field: arousal
+      op: set
+      value: 0
+    - field: heat
+      op: set
+      value: 0
+    - emit: libido.Released

@@ -3,7 +3,7 @@ from . import behavior
 
 
 def build(m):
-    """成年人之间私密的性反应与身体状态。数据不代替同意，也不自动结算。"""
+    """私密的性反应与身体状态。数据不自动结算。"""
     phase = m.define('SexualPhase', 'core.Enum', values=['calm', 'aroused', 'edging', 'climax', 'afterglow'])
     erection = m.define('ErectionState', 'core.Enum', values=['flaccid', 'partial', 'erect', 'throbbing'])
     lubrication = m.define('Lubrication', 'core.Enum', values=['dry', 'damp', 'wet', 'slick'])
