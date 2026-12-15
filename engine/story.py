@@ -553,6 +553,9 @@ def author_command(db, path, args, node, branch, emit):
         raise VersionConflict('设定目标已变化，请重新预演')
     before = tree.load(db, node)
     after = authoring.apply(before, args.draft)
+    if after['definitions']['modules'].keys() != before['definitions']['modules'].keys():
+        import author_types
+        result['installed_types'] = author_types.added(before, after)
     diff = list(tree.diff(before, after))
     payload = json.dumps([path.name, name, node, token, args.draft, diff], sort_keys=True, allow_nan=False)
     approval = hashlib.sha256(payload.encode()).hexdigest()

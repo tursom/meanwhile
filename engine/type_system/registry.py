@@ -282,7 +282,8 @@ class TypeRegistry:
             if p.id in pinned and pinned[p.id] != p.version:
                 raise ValueError(f'标准库版本冲突：{p.id}')
             for name, version in p.requires.items():
-                actual = by_id[name].version if name in by_id else pinned.get(name)
+                actual = (by_id[name].version if name in by_id else
+                          self.data['modules'].get(name, {}).get('version', pinned.get(name)))
                 if actual != version:
                     raise ValueError(f'{p.id} 需要类型包 {name} {version}')
         staged = self._stage()

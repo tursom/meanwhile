@@ -16,6 +16,19 @@ class AuthorIntegration(IsolatedHTTP):
             {'op': 'status', 'target': 'world', 'id': 'clear', 'label': '晴朗', 'minutes': 2,
              'audience': 'public'}]}
 
+    def test_branch_type_install(self):
+        draft = {'intent': '安装魔力类型', 'operations': [{'op': 'install_types', 'packages': ['magic']}]}
+        preview = self.call(MAIN + '/author/preview', {'draft': draft})
+        self.assertIn('magic.Caster', preview['installed_types']['magic']['declarations'])
+        body = {'draft': draft, 'version': preview['version'], 'approval': preview['approval'], 'request_id': 'types'}
+        self.call(MAIN + '/author/apply', body, expected=403)
+        result = self.call(MAIN + '/author/apply', body, 'admin', replayed=False)
+        self.assertEqual(self.call(MAIN + '/author/apply', body, 'admin', replayed=True), result)
+        self.assertEqual(result['installed_types'], preview['installed_types'])
+        self.assertIn('magic.Caster', self.call(MAIN + '/query', {
+            'command': 'types', 'args': ['describe', 'magic.Caster']})['text'])
+        self.call(MAIN + '/author/preview', {'draft': draft}, expected=400)
+
     def test_real_preview_apply_history_and_normal_turns(self):
         self.call(SAVE + '/fork', {'branch': 'side'}, 'admin')
         ctx = self.call(MAIN + '/context')

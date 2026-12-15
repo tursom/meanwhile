@@ -226,6 +226,9 @@ def _operation(state, op):
         return author_rules.apply(state, op)
     if kind == 'status':
         return put_status(state, op, source='author')
+    if kind == 'install_types':
+        import author_types
+        return author_types.install(state, op)
     fields = {'mode': 'enabled', 'set': 'target field value', 'remove_status': 'id', 'policy': 'id policy',
               'lock': 'id target field policy', 'unlock': 'id', 'define': 'definitions',
               'component': 'target component values'}

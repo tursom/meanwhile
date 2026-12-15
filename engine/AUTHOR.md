@@ -45,6 +45,18 @@ client/story --save 主线 --branch main author history --limit 5
 - `{"op":"define","definitions":{...}}` 使用[本线类型声明](TYPES.md)；`{"op":"component","target":"item:suitcase","component":"local.Battery","values":{"charge":7}}` 挂载或编辑已注册组件，`values:null` 卸载。组件主体为世界、人物、物品、关系、场景、通道、图节点或边。组件仍遵守既有权限，需要保护某个标量时同时加锁。
 - `{"op":"mode","enabled":true}` 显式开启本线创世模式，传 `false` 关闭。`rule`、`remove_rule` 见[动态规则](AUTHOR_RULES.md)；`embody`、`capability`、`control` 见[化身与能力](AUTHOR_ACTORS.md)。
 
+## 存档中途安装类型包
+
+在管理台选择「存档 → 类型浏览 → 跟随分支头 → 安装类型包」，勾选后预览并确认。也可以通过上面的 `author preview` / `author apply` 流程提交：
+
+```json
+{"intent":"为当前分支注册魔力类型","operations":[{"op":"install_types","packages":["magic"]}]}
+```
+
+`packages` 填 `content/` 下的包名，不是原型或资源限定名。每次可选 1 至 32 个包。读取其中的 `core.TypePackage` 和 `core.Archetype`，按类型声明的 `requires` 递归解析依赖。已锁定的依赖按版本复用，不替换、不升级。直接重复安装、缺包、版本或类型冲突均拒绝整批。预览回执 `installed_types` 列出实际新增的包、版本和定义；预览后类型内容变化须重新确认。
+
+只注册定义和图类型，不改变任何人物、挂载组件、启用动作或自动规则，也不重跑开局。完整资源包仍在建档时选择。安装记录在 `resources.catalog.type_installs`，定义随该分支节点锁定。`types list`、`types describe magic.Caster` 可核对，`author history` 可追溯，撤销到安装前的节点即可回到旧目录。
+
 ## 时间线和效果
 
 设定节点增加 `step`，不增加 `tracking.turn`，不推时、不跑导演、不自动写角色记忆。当前分支创建的设定会沿后续节点继承，支持撤销和复制。若要改写过去，按玩家指定的历史节点先 `fork` 到新分支，核对新分支后再做设定；不改原历史，不自动重演中间剧情。需要剧情表现时由玩家另行要求，作为普通回合单独演绎。叙事法则不等于自动物理模拟。

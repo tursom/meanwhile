@@ -15,6 +15,7 @@ import type { SaveDetail, SaveNodeDetail, SaveNodeSummary, SaveSummary } from '.
 import { Modal } from './FormPrimitives';
 import { NewSaveDialog } from './NewSaveDialog';
 import { TypeBrowser } from './TypeBrowser';
+import { InstallTypes } from './InstallTypes';
 
 type InspectTab = 'summary' | 'outcomes' | 'characters' | 'relations' | 'perceptions' | 'types' | 'diff' | 'raw';
 
@@ -415,6 +416,13 @@ export function SavesPage({
                   </div>
                 </div>
 
+                {inspectTab === 'types' && !pinned && (
+                  <InstallTypes key={`${detail.name}:${detail.active_branch}:${detail.head_detail.version}`}
+                    detail={detail} onInstalled={() => {
+                      onNotify('类型包已安装');
+                      setSelection({ name: detail.name, list: true });
+                    }} />
+                )}
                 {inspectTab === 'types' && (
                   <TypeBrowser
                     key={detail.name}

@@ -124,6 +124,18 @@ export function subscribeEvents(onSync: () => void) {
 }
 
 export const api = {
+  typeInstall: (save: string, branch: string, packages: string[], confirmation?: {
+    version: string; approval: string; request_id: string;
+  }) => {
+    const path = `/saves/${encodeURIComponent(save)}/branches/${encodeURIComponent(branch)}/author`;
+    const draft = { intent: `安装类型包：${packages.join('、')}`, operations: [{ op: 'install_types', packages }] };
+    return request<{
+      save: string; branch: string; node: number; version: string; approval?: string;
+      installed_types: Record<string, { version: string; declarations: string[] }>;
+    }>(`${path}/${confirmation ? 'apply' : 'preview'}`, {
+      method: 'POST', body: JSON.stringify({ draft, ...confirmation }),
+    });
+  },
   listResources: (signal?: AbortSignal) => request<ResourceLibrary>('/resources', { signal }),
   validatePackage: (id: string, payload: PackageEdit) =>
     request<ValidationStatus>(`/resources/${encodeURIComponent(id)}/validate`, {

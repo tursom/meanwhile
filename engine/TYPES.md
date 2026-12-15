@@ -71,6 +71,8 @@ starts:
 
 ## 加载一个包
 
+已有存档可在「类型浏览」里预览并安装类型包，或使用创世操作 `{"op":"install_types","packages":["magic"]}`。只追加本分支的类型定义，不能替换已锁定的版本。见[存档中途安装类型包](AUTHOR.md#存档中途安装类型包)。
+
 运行 `PYTHONPATH=engine engine/.venv/bin/python examples/magic_types.py` 可从[可信作者代码](../examples/magic_types.py)生成 [magic.ir.json](../packages/magic.ir.json)。游戏只读 `packages/<ID>.ir.json`，不会导入作者代码。将 `type_packages: [magic]` 放在故事或世界顶层，再在起点下写：
 
 ```yaml

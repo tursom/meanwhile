@@ -4,8 +4,11 @@ import json
 from pathlib import Path
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 import authoring
+import resource_catalog
+import resource_runtime
 from projection import panel
 import scenes
 import state
@@ -105,6 +108,57 @@ class Authoring(unittest.TestCase):
         self.assertEqual(a['components']['passage:front']['local.Battery']['charge'], 5)
         self.assertNotIn('local.Battery', self.start['definitions']['components'])
 
+    def test_install_only_types_then_use_component(self):
+        before = play(self.start, 3)
+        op = {'op': 'install_types', 'packages': ['magic', 'investigation']}
+        after = authoring.apply(before, draft(op))
+        for key in ('world', 'characters', 'components', 'memory', 'tracking', 'rulesets'):
+            self.assertEqual(before[key], after[key])
+        self.assertEqual(before['resources']['bindings'], after['resources']['bindings'])
+        self.assertNotIn('investigation.Spot', after['resources']['catalog']['resources'])
+        self.assertIn('investigation.Investigator', after['definitions']['archetypes'])
+        self.assertIn('magic.Crystal', after['graph']['node_types'])
+        self.assertIn('magic.Channel', after['graph']['edge_types'])
+        self.assertNotIn('magic', before['definitions']['modules'])
+        self.assertEqual(resource_runtime.summary(after['resources'], [])['type_installs'],
+                         {'magic': '1.0.0', 'investigation': '1.0.0'})
+        action = {'op': 'component', 'target': 'character:tursom', 'component': 'magic.Caster',
+                  'values': {'mana': {'current': 25, 'capacity': 120}}}
+        combined = authoring.apply(before, draft(op, action))
+        self.assertEqual(combined['components']['character:tursom']['magic.Caster']['mana']['current'], 25)
+        for packages in ([], ['magic'], ['life'], ['../magic'], ['no_such_package'], ['human', 'magic'],
+                         ['demo'], ['magic_ui'], ['magic', 'magic'], ['investigation.Investigator']):
+            with self.subTest(packages=packages), self.assertRaises(ValueError):
+                authoring.apply(after, draft({'op': 'install_types', 'packages': packages}))
+        with self.assertRaises(ValueError):
+            play(before, install_types=['magic'])
+        with self.assertRaises(ValueError):
+            authoring.apply(before, draft(op, dict(action, target='character:missing')))
+        self.assertNotIn('magic', before['definitions']['modules'])
+
+    def test_type_dependency_closure_and_existing_pins(self):
+        version = '1.0.0'
+        def package(name, requires):
+            return {'id': name, 'version': version, 'resources': [
+                {'id': name + '.Types', 'type': 'core.TypePackage', 'data': {
+                    'ir': 'story.types/1', 'id': name, 'version': version, 'requires': requires,
+                    'definitions': {'types': {name + '.Level': {'base': 'core.Integer'}}}}}]}
+
+        load = resource_catalog.load
+        sources = {'addition': package('addition', {'base': version}), 'base': package('base', {})}
+        op = {'op': 'install_types', 'packages': ['addition']}
+        with patch.object(resource_catalog, 'load', side_effect=lambda names: load(names, overrides=sources)):
+            all_at_once = authoring.apply(self.start, draft(op))
+            base = authoring.apply(self.start, draft({'op': 'install_types', 'packages': ['base']}))
+            del sources['base']
+            sequential = authoring.apply(base, draft(op))
+            self.assertEqual(sequential['definitions'], all_at_once['definitions'])
+            self.assertIn('addition.Level', sequential['definitions']['types'])
+            sources['addition'] = package('addition', {'base': '2.0.0'})
+            with self.assertRaisesRegex(ValueError, '已锁定'):
+                authoring.apply(base, draft(op))
+            self.assertNotIn('addition', base['definitions']['modules'])
+
     def test_target_survives_collection_until_status_expires(self):
         s = play(self.start, changes={'items': {'token': {'name': '签', 'lifecycle': {
             'policy': 'temporary', 'turns': 1}}}})
@@ -138,6 +192,30 @@ class Timeline(unittest.TestCase):
         with self.db:
             story.execute(self.db, Path('test.sqlite'), args, branch=branch, emit=result.append)
         return json.loads(result[0])
+
+    def test_package_approval_and_branch_pin(self):
+        data = draft({'op': 'install_types', 'packages': ['magic']})
+        timeline.mark(self.db, 'side', self.root, branch=True, activate=False)
+        preview = self.request('preview', data)
+        self.assertIn('magic.Caster', preview['installed_types']['magic']['declarations'])
+        self.assertEqual(timeline.active(self.db)[1], self.root)
+        changed = resource_catalog.load(['magic'])
+        changed['resources']['magic.Types']['data']['definitions']['types']['magic.Mana']['capacity'] = 99
+        with patch.object(resource_catalog, 'load', return_value=changed), self.assertRaises(story.VersionConflict):
+            self.request('apply', data, preview)
+        self.assertEqual(timeline.active(self.db)[1], self.root)
+        done = self.request('apply', data, preview)
+        self.assertEqual(done['installed_types'], preview['installed_types'])
+        with patch.object(resource_catalog, 'load', side_effect=AssertionError('live lookup')):
+            new = timeline.load(self.db, done['node'])
+            self.assertEqual(new['definitions']['types']['magic.Mana']['capacity'], 120)
+            node = timeline.play(self.db, {'input': '观察', 'narration': '安静。', 'minutes': 1,
+                'graph': {'nodes': {'stone': {'type': 'magic.Crystal', 'properties': {'energy': 14}}}}})
+            self.assertIn('stone', timeline.load(self.db, node)['graph']['nodes'])
+            side = timeline.load(self.db, timeline.position(self.db, 'side')[1])
+            self.assertNotIn('magic', side['definitions']['modules'])
+            timeline.move(self.db, self.root)
+            self.assertNotIn('magic', timeline.load(self.db, timeline.active(self.db)[1])['definitions']['modules'])
 
     def test_preview_receipt_conflict_history_and_undo(self):
         data = draft(status(), {'op': 'embody', 'id': 'case', 'target': 'item:suitcase', 'control': True},
