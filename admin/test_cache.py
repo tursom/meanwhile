@@ -35,11 +35,9 @@ class CacheTest(PrivateAdminTestCase):
     def test_unchanged_requests_and_force(self):
         before = self.cached()
         (self.content / 'fantasy/draft.yaml').write_text('unfinished: [', encoding='utf-8')
-        with patch.object(bridge.contracts, 'source_digest', return_value=bridge.contracts.SOURCE_DIGEST) as digest:
-            bridge.get_overview()
-            bridge.story_creation_form('herbalist')
-            self.assertEqual(digest.call_count, 2)
-            self.assert_cache(before, reloaded=False)
+        bridge.get_overview()
+        bridge.story_creation_form('herbalist')
+        self.assert_cache(before, reloaded=False)
         bridge.refresh_engine_caches(force=True)
         after = self.assert_cache(before, reloaded=True)
         bridge.refresh_engine_caches()
@@ -160,18 +158,13 @@ class CacheTest(PrivateAdminTestCase):
         bridge.story_creation_form('herbalist')
         self.assert_cache(before, reloaded=True)
 
-    def test_rules_mismatch_repeatedly_blocks_requests_and_writes(self):
-        bridge.create_new_save('保留档', 'herbalist')
-        with patch.object(bridge.contracts, 'source_digest', return_value='changed'):
-            for force in (False, True, False):
-                with self.assertRaisesRegex(ValueError, '已变更.*重启'):
-                    bridge.refresh_engine_caches(force=force)
-            with self.assertRaisesRegex(ValueError, '重启'):
-                bridge.delete_save('保留档')
-        with patch.object(bridge.contracts, 'source_digest', side_effect=OSError('missing')):
-            with self.assertRaisesRegex(ValueError, '无法读取.*重启'):
-                bridge.list_saves()
-        self.assertTrue(bridge.get_save_detail('保留档')['active'])
+    def test_requests_and_forced_refresh_do_not_rescan_engine_sources(self):
+        with patch('contracts.source_digest') as digest:
+            bridge.refresh_engine_caches(force=True)
+            bridge.create_new_save('临时档', 'herbalist')
+            self.assertTrue(bridge.get_save_detail('临时档')['active'])
+            self.assertEqual(bridge.delete_save('临时档')['saves'], [])
+            digest.assert_not_called()
 
     def test_failed_replace_leaves_original_and_cache_intact(self):
         before = self.cached()

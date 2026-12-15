@@ -21,7 +21,6 @@ if str(ENGINE_DIR) not in sys.path:
 import archive  # noqa: E402
 import casting as casting_engine  # noqa: E402
 import casting_presets  # noqa: E402
-import contracts  # noqa: E402
 import creation  # noqa: E402
 import narrative  # noqa: E402
 import resource_catalog  # noqa: E402
@@ -57,15 +56,6 @@ def _stamp(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _check_rules() -> None:
-    try:
-        digest = contracts.source_digest()
-    except OSError as exc:
-        raise ValueError('无法读取类型规则源码，请检查文件并重启服务') from exc
-    if digest != contracts.SOURCE_DIGEST:
-        raise ValueError('类型规则源码已变更，请重启服务以加载新规则')
-
-
 def _files(root: Path, pattern: str, *, follow_symlinks: bool = True) -> dict[Path, tuple[int, ...]]:
     files = {}
     for path in root.glob(pattern):
@@ -79,7 +69,6 @@ def _files(root: Path, pattern: str, *, follow_symlinks: bool = True) -> dict[Pa
 
 
 def refresh_engine_caches(force: bool = False) -> None:
-    _check_rules()
     content = resource_catalog.ROOT
     current = {}
     for root in (content, resource_catalog.player_root(content)):
@@ -437,7 +426,6 @@ def control_save(name: str, who: str) -> dict[str, Any]:
 
 
 def delete_save(name: str) -> dict[str, Any]:
-    _check_rules()
     path = _slot_path(name)
     with slots_lock():
         active = _active_slot_name()
