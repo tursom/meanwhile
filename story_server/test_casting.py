@@ -61,6 +61,20 @@ class PresetStorage(unittest.TestCase):
             self.assertEqual(sum(pool.map(create, names * 2)), len(names))
         self.assertCountEqual(presets.list_presets(self.slots), names)
 
+    def test_concurrent_lock_creation_returns_enoent(self):
+        open_file = presets.files.open_file
+
+        def race(folder, name, flags):
+            if name == presets.LOCK and flags & os.O_CREAT:
+                # Another writer created the lock while macOS reported ENOENT.
+                (self.slots / name).touch(exist_ok=False)
+                raise FileNotFoundError(name)
+            return open_file(folder, name, flags)
+
+        with patch.object(presets.files, 'open_file', side_effect=race):
+            presets.save(self.slots, '朋友', FRIEND)
+        self.assertEqual(presets.list_presets(self.slots), {'朋友': FRIEND})
+
     def test_failed_replace_preserves_file_and_removes_temp(self):
         saved = presets.save(self.slots, '原版', FRIEND)
         before = set(self.slots.iterdir())

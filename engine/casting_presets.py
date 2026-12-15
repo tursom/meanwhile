@@ -112,7 +112,12 @@ def _edit(slots):
     # The CLI may already hold archive.locked(slots). Lock a separate, stable
     # inode, not the directory or the JSON file replaced on each write.
     with _directory(slots, create=True) as folder:
-        with os.fdopen(_open(folder, LOCK, os.O_RDWR | os.O_CREAT), 'r+b') as lock:
+        try:
+            fd = _open(folder, LOCK, os.O_RDWR | os.O_CREAT)
+        except FileNotFoundError:
+            # macOS can return ENOENT when another writer wins the O_CREAT race.
+            fd = _open(folder, LOCK, os.O_RDWR)
+        with os.fdopen(fd, 'r+b') as lock:
             files.lock_file(lock)
             presets = _read(folder)
             yield presets
