@@ -1,3 +1,6 @@
+import {accounts} from './accounts.js'
+import {community} from './community.js'
+
 const $ = id => document.getElementById(id)
 const main = $('main'), modal = $('modal')
 const ratings = {general: '全年龄', teen: '青少年', mature: '成人'}
@@ -77,35 +80,41 @@ async function api(url, body, method=body ? 'POST' : 'GET', token=secret) {
   return url.endsWith('/manifest') ? response.blob() : response.json()
 }
 
-function login() {
-  const value = input('访问令牌', {type:'password', required:true, autocomplete:'off'})
-  dialog('登录工坊', form('stack', async () => {
-    account = await api('/me', undefined, 'GET', value.value.trim())
-    secret = value.value.trim()
-    value.value = ''
-    modal.close()
-    navigate('browse')
-  }, field('站点令牌', value), muted(`站点 ${site.site_id}`), button('登录','key-round',null,'primary')))
-  value.focus()
+let identity, social
+const selection = new Map()
+
+async function signIn(token) {
+  account = await api('/me', undefined, 'GET', token)
+  secret = token
+  modal.close()
+  navigate('browse')
 }
+
+const ui = {api,el,div,stack,row,strip,muted,badge,field,input,select,button,tool,icon,form,dialog,modal,
+  notify,run,main,empty,date,coord,path,admin,navigate,openRelease,signIn, get account(){return account},
+  get site(){return site}}
 
 function navigate(key) {
   $('notice').hidden = true
   page = key
-  const views = {browse: ['资源目录','package',browse]}
+  const views = {browse: ['资源目录','package',browse], community:['社区','blocks',() => social.home()]}
   if (account && account.scope !== 'read') {
     views.publish = ['发布','cloud-upload',publish]
+    views.bundle = ['整合包','layers',bundle]
     views.mine = ['我的提交','history',mine]
   }
   if (admin() || account?.scope === 'owner') views.tokens = ['令牌','key-round',tokens]
   if (admin()) views.review = ['审核','shield-check',moderate]
   $('nav').replaceChildren(...Object.entries(views).map(([id, [label,glyph]]) =>
     button(label, glyph, () => navigate(id), key === id ? 'current' : '')))
-  $('account').replaceChildren(account ? button(account.namespace || scopes.admin, 'log-out', () => {
+  $('account').replaceChildren(account ? button(account.namespace || scopes.admin, 'log-out', async () => {
     if (!confirm('退出当前账号？')) return
-    secret = ''; account = null
-    navigate('browse')
-  }) : button('登录','key-round',login))
+    try { await identity.logout() }
+    finally {
+      secret = ''; account = null; selection.clear()
+      navigate('browse')
+    }
+  }) : button('登录','key-round',() => identity.login()))
   main.replaceChildren()
   if (site.private && !account) main.append(empty('私有工坊，请登录'))
   else run(null, views[key][2])
@@ -145,27 +154,47 @@ function withdraw(d, refresh) {
     refresh()
   }), 'danger')
 }
+async function openRelease(d) {
+  const section = stack(strip(button('资源目录','package',() => navigate('browse')),el('code','',coord(d))))
+  main.replaceChildren(section)
+  const release = await api(path(d))
+  if (section.isConnected) section.append(detail(release,() => openRelease(release)))
+}
+
 function detail(d, refresh) {
+  const toggle = button(selection.get(d.id) === coord(d) ? '移出整合包' : '加入整合包', 'layers', () => {
+    if (selection.get(d.id) === coord(d)) selection.delete(d.id)
+    else selection.set(d.id, coord(d))
+    toggle.querySelector('span').textContent = selection.has(d.id) ? '移出整合包' : '加入整合包'
+    notify(`整合包已选 ${selection.size} 项`)
+  })
   return stack(strip(el('h2','',d.title),status(d)), d.reason && el('p','danger',d.reason),
+    strip(row(d.kind === 'bundle' && badge('整合包','ok'),button('@' + d.namespace,null,() => social.author(d.namespace),'link')),
+      row(tool('复制坐标','copy',async () => { await navigator.clipboard.writeText(coord(d)); notify('已复制坐标') }),
+        tool('复制版本链接','arrow-right',async () => {
+          await navigator.clipboard.writeText(location.origin + '/#' + coord(d)); notify('已复制版本链接')
+        }))),
     row(d.installable && button('下载原文','download', () => download(d),'primary'),
       d.installable && button('查看原文','file-text',async () => {
         const raw = await (await api(path(d) + '/manifest')).text()
         dialog(coord(d),el('pre','',raw),true)
       }), account && tool('举报','flag', () => explain(`举报 ${coord(d)}`, reason => api('/reports',{...target(d),reason}))),
-      admin() && d.status !== 'withdrawn' && withdraw(d,refresh)), metadata(d))
+      d.installable && account && account.scope !== 'read' && toggle,
+      admin() && d.status !== 'withdrawn' && withdraw(d,refresh)), metadata(d),social.detail(d))
 }
 
 function browse() {
   const q = input('搜索包名、简介、标签或作者', {type:'search', maxLength:160})
   const ns = input('作者',{maxLength:64}), tag = input('标签',{maxLength:48})
   const rating = select('分级',{'':'全部分级', ...ratings})
+  const kind = select('类型',{'':'全部类型',package:'资源包',bundle:'整合包'})
   const list = div('list'), panel = el('aside','sheet'), count = muted(''), more = div('row')
   let seq = 0, selected, query, cursor
   async function search(append=false) {
     const ticket = ++seq
     if (!append) {
       query = new URLSearchParams()
-      for (const [key, control] of Object.entries({q,namespace:ns,tag,rating})) {
+      for (const [key, control] of Object.entries({q,namespace:ns,tag,rating,kind})) {
         if (control.value.trim()) query.set(key,control.value.trim())
       }
     }
@@ -182,8 +211,8 @@ function browse() {
       }
       const item = button(coord(d), null, pick, 'item')
       const shade = [...d.id].reduce((n,c) => n + c.charCodeAt(0),0) % 5
-      item.replaceChildren(div('glyph t' + shade,icon(d.title !== d.id ? 'book-open' : d.id.includes('human') ? 'blocks' : 'package')),
-        div('grow stack compact', row(el('strong','',d.title),badge(d.version),!d.installable && status(d)),
+      item.replaceChildren(div('glyph t' + shade,icon(d.kind === 'bundle' ? 'layers' : d.title !== d.id ? 'book-open' : d.id.includes('human') ? 'blocks' : 'package')),
+        div('grow stack compact', row(el('strong','',d.title),badge(d.version),d.kind === 'bundle' && badge('整合包','ok'),!d.installable && status(d)),
           el('code','muted',`${d.namespace}/${d.id}`), d.description && div('clip',d.description),
           row(muted(d.license),muted('·'),muted(ratings[d.rating]),...d.tags.slice(0,3).map(t => badge(t)))),
         el('small','size',size(d.size)))
@@ -195,8 +224,8 @@ function browse() {
     if (!list.children.length) list.append(empty(query.size ? '没有匹配的资源包' : '还没有发布的资源包'))
     more.replaceChildren(...(cursor ? [button('加载更多','plus', () => search(true))] : []))
   }
-  const filters = form('filters', () => search(),div('finder',icon('search'),q),ns,tag,rating,button('搜索','search',null,'primary'))
-  rating.onchange = () => filters.requestSubmit()
+  const filters = form('filters', () => search(),div('finder',icon('search'),q),ns,tag,kind,rating,button('搜索','search',null,'primary'))
+  rating.onchange = kind.onchange = () => filters.requestSubmit()
   const clear = tool('重置筛选','refresh-cw', () => { filters.reset(); return search() })
   main.append(stack(strip(el('h1','','资源目录'),account && account.scope !== 'read' ?
     button('发布资源包','cloud-upload', () => navigate('publish')) : badge(site.private ? '私有站点' : '公开站点','ok')),
@@ -224,9 +253,13 @@ async function binding(id, version) {
   return {id, element:stack(field(`${id}@${version}`,picker),hash,more), value:() => pins.get(picker.value)}
 }
 
-async function preview(meta, draft) {
+async function preview(meta, draft, fixedPins) {
   const bindings = []
-  for (const [id, version] of Object.entries(meta.requires)) bindings.push(await binding(id,version))
+  for (const [id, version] of Object.entries(meta.requires)) {
+    const pin = fixedPins?.get(id)
+    bindings.push(pin ? {id, value:() => pin, element:stack(el('strong','',coord({...pin,id})),el('code','hash',pin.sha256))}
+      : await binding(id,version))
+  }
   const bytes = new TextEncoder().encode(draft.raw)
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
   const hash = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('')
@@ -246,6 +279,7 @@ async function preview(meta, draft) {
       panel.querySelectorAll('select,input').forEach(control => control.disabled = true)
     }
     const result = await api('/submissions',submission)
+    if (draft.kind === 'bundle') selection.clear()
     modal.close()
     navigate('mine')
     notify(statuses[result.status])
@@ -257,23 +291,52 @@ async function preview(meta, draft) {
   dialog('核对发布内容',panel,true)
 }
 
-function publish() {
+function publish(isBundle=false) {
   const namespace = input('作者命名空间',{required:true,pattern:'[a-z][a-z0-9_]{0,63}',value:account.namespace || '',readOnly:!admin()})
-  const file = input('package.yaml',{type:'file',required:true,accept:'.yaml,.yml'})
+  const file = input('package.yaml',{type:'file',required:!isBundle,accept:'.yaml,.yml'})
   const license = input('例如 CC-BY-4.0',{required:true,maxLength:128})
   const rating = select('分级',ratings)
   const description = Object.assign(el('textarea',''),{rows:4,maxLength:4000})
+  const id = input('整合包 ID',{required:true,pattern:'[a-z][a-z0-9_]{0,63}'})
+  const version = input('整合包版本',{required:true,value:'1.0.0',maxLength:64})
+  const roots = Object.assign(el('textarea','mono'),{rows:5,required:true,placeholder:'alice/magic@1.0.0',
+    value:[...selection.values()].join('\n')})
   main.append(form('stack',async () => {
+    const fields = {namespace:namespace.value, license:license.value, rating:rating.value,
+      description:description.value, request_id:crypto.randomUUID()}
+    if (isBundle) {
+      const pins = new Map()
+      const lines = roots.value.split('\n').map(s => s.trim()).filter(Boolean)
+      if (!lines.length || lines.length > 63) throw new Error('请选择 1 到 63 个根包')
+      for (const line of lines) {
+        const key = parseCoordinate(line)
+        if (!key || key.id === id.value || pins.has(key.id)) throw new Error(`坐标无效或包名冲突：${line}`)
+        const d = await api(path(key))
+        if (!d.installable) throw new Error(`${line} 不可用`)
+        pins.set(key.id,{namespace:d.namespace,version:d.version,sha256:d.sha256})
+      }
+      const meta = {id:id.value,version:version.value,requires:Object.fromEntries([...pins].map(([k,v]) => [k,v.version])),resources:[]}
+      if (page === 'bundle') await preview(meta,{...fields,kind:'bundle',raw:JSON.stringify(meta,null,2)},pins)
+      return
+    }
     const source = file.files[0]
     if (source.size > 2*1024*1024) throw new Error('原文超过 2 MiB')
     const raw = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await source.arrayBuffer())
-    const draft = {namespace:namespace.value, license:license.value, rating:rating.value,
-      description:description.value, request_id:crypto.randomUUID(), raw}
+    const draft = {...fields,raw}
     const meta = await api('/submissions/inspect',{namespace:draft.namespace, raw})
     if (page === 'publish') await preview(meta,draft)
-  },el('h1','','发布资源包'), div('columns equal',field('作者',namespace),field('清单原文 · UTF-8',file),
+  },el('h1','',isBundle ? '发布整合包' : '发布资源包'),
+  isBundle && div('columns equal',field('整合包 ID',id),field('版本',version)),
+  div('columns equal',field('作者',namespace),isBundle ? field('根包坐标 · 每行一项',roots) : field('清单原文 · UTF-8',file),
     field('许可',license),field('分级',rating)),field('无剧透简介',description),
-  strip(muted(`目标站点 ${site.site_id}`),button('上传并预览','arrow-right',null,'primary'))))
+  strip(muted(`目标站点 ${site.site_id}`),button(isBundle ? '预览整合包' : '上传并预览','arrow-right',null,'primary'))))
+}
+
+function bundle() { publish(true) }
+
+function parseCoordinate(value) {
+  const m = /^([a-z][a-z0-9_]{0,63})\/([a-z][a-z0-9_]{0,63})@(\d+\.\d+\.\d+)$/.exec(value)
+  return m && {namespace:m[1],id:m[2],version:m[3]}
 }
 
 function paged(title,url,render,limit=20) {
@@ -345,6 +408,10 @@ async function moderate() {
 
 run(null, async () => {
   site = await api('/info')
+  identity = accounts(ui)
+  social = community(ui)
   $('site').append(muted('Meanwhile Workshop'), muted(site.require_review ? '审核后发布' : '直接发布'), el('code','',site.site_id))
-  navigate(page)
+  if (!await identity.resume()) navigate(page)
+  const linked = parseCoordinate(location.hash.slice(1))
+  if (linked && (!site.private || account)) await openRelease(linked)
 })

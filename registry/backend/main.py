@@ -1,6 +1,8 @@
 import os
 import re
 import time
+from heapq import nlargest
+from typing import Literal
 from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,9 +11,9 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from . import auth, moderation, publishing
+from . import accounts, auth, community, moderation, publishing
 from .auth import Name, reader
 from .db import Blob, Database, Release
 from .publishing import Rating, Version
@@ -34,6 +36,7 @@ async def lifespan(app):
     state.admin_hash = sha(os.getenv('REGISTRY_ADMIN_TOKEN', '').encode()) if os.getenv('REGISTRY_ADMIN_TOKEN') else None
     state.review = flag('REGISTRY_REQUIRE_REVIEW')
     state.private = flag('REGISTRY_PRIVATE')
+    accounts.configure(app)
     state.db = Database(os.getenv('REGISTRY_DATABASE_URL', f'sqlite:///{ROOT}/registry.sqlite3'))
     state.db.initialize()
     state.minute, state.counts = None, Counter()
@@ -45,6 +48,8 @@ async def lifespan(app):
 
 app = FastAPI(title='Meanwhile Workshop', lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(auth.router)
+app.include_router(accounts.router)
+app.include_router(community.router)
 app.include_router(publishing.router)
 app.include_router(moderation.router)
 
@@ -69,7 +74,7 @@ async def guard(request: Request, call_next):
     state.counts[key] += 1
     if state.counts[key] > (90 if write else 900):
         return JSONResponse({'detail': '请求过于频繁'}, 429, headers={'Retry-After': '60'})
-    if request.method == 'POST':
+    if request.method in ('POST', 'PUT', 'PATCH'):
         if request.headers.get('content-type', '').partition(';')[0].lower() != 'application/json':
             return JSONResponse({'detail': '只接受 JSON'}, 415)
         # Even when every character is JSON-escaped, allow 2 MiB decoded + metadata.
@@ -98,15 +103,38 @@ def info(request: Request):
             'require_review': state.review, 'private': state.private}
 
 
+def version_page(session, query, limit, cursor):
+    # Version components need not fit in a database integer. Stream just the
+    # matching package's keys, then fetch documents for the requested page.
+    def key(version):
+        return tuple(map(int, version.split('.')))
+
+    versions = query.with_only_columns(Release.id, Release.version).where(Release.status == 'published')
+    after = None
+    if cursor:
+        value = session.execute(versions.where(Release.id == int(cursor))).one_or_none()
+        if not value:
+            raise HTTPException(400, '版本游标已失效')
+        after = key(value.version)
+    keys = ((key(v), i) for i, v in session.execute(versions.execution_options(yield_per=128)))
+    batch = nlargest(limit + 1, (item for item in keys if not after or item[0] < after))
+    ids = [i for _, i in batch[:limit]]
+    found = {row.id: row.public() for row in session.scalars(query.where(Release.id.in_(ids),
+                                                                       Release.status == 'published'))}
+    return {'items': [found[i] for i in ids if i in found], 'next_cursor': str(ids[-1]) if len(batch) > limit else None}
+
+
 @app.get('/v1/packages', dependencies=[Depends(reader)])
 def packages(request: Request, q: str = Query('', max_length=160), tag: str = Query('', max_length=48),
              namespace: Name | None = None, id: Name | None = None, version: Version | None = None,
+             kind: Literal['package', 'bundle'] | None = None, sort: Literal['recent', 'version'] = 'recent',
              rating: Rating | None = None, cursor: str = '', limit: int = Query(20, ge=1, le=50)):
-    query = select(Release).order_by(Release.id.desc()).limit(limit + 1)
+    query = select(Release)
     if cursor:
         if not re.fullmatch('[1-9][0-9]{0,9}', cursor) or int(cursor) > 2147483647:
             raise HTTPException(400, '无效游标')
-        query = query.where(Release.id < int(cursor))
+        if sort == 'recent':
+            query = query.where(Release.id < int(cursor))
     for key, value in ((Release.namespace, namespace), (Release.name, id), (Release.version, version)):
         if value:
             query = query.where(key == value)
@@ -118,8 +146,14 @@ def packages(request: Request, q: str = Query('', max_length=160), tag: str = Qu
         query = query.where(Release.tags.contains('\n' + tag.casefold() + '\n', autoescape=True))
     if rating:
         query = query.where(Release.document['rating'].as_string() == rating)
+    if kind:
+        query = query.where(func.coalesce(Release.document['kind'].as_string(), 'package') == kind)
     with request.app.state.db.session() as s:
-        rows = list(s.scalars(query))
+        if sort == 'version':
+            if not namespace or not id:
+                raise HTTPException(400, '版本排序需要指定作者与包名')
+            return version_page(s, query, limit, cursor)
+        rows = list(s.scalars(query.order_by(Release.id.desc()).limit(limit + 1)))
         return {'items': [row.public() for row in rows[:limit]],
                 'next_cursor': str(rows[limit - 1].id) if len(rows) > limit else None}
 
@@ -135,7 +169,7 @@ def release(request: Request, namespace: Name, id: Name, version: Version):
 
 @app.get(PATH + '/manifest', dependencies=[Depends(reader)])
 def download(request: Request, namespace: Name, id: Name, version: Version):
-    with request.app.state.db.session() as s:
+    with request.app.state.db.session(write=True) as s:
         row = lookup(s, namespace, id, version)
         if not row:
             raise HTTPException(404, '版本不存在')
@@ -144,6 +178,7 @@ def download(request: Request, namespace: Name, id: Name, version: Version):
         raw = s.get(Blob, row.sha256).raw
         if sha(raw) != row.sha256:
             raise HTTPException(503, '站内原文损坏')
+        community.record_download(s, row)
         return Response(raw, media_type='application/yaml', headers={
             'ETag': f'"{row.sha256}"', 'Content-Disposition': 'attachment; filename="package.yaml"'})
 

@@ -109,23 +109,37 @@ HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。�
 
 `search 源别名 [关键词] [--cursor 游标]` 每次读取一页。首次省略游标，下一页沿用同一源和关键词，传入上一页的 `next_cursor`。
 
-`plan` 只生成计划。**`install` 指定的是完整目标根列表，不是新增项**。更新组合时，先查 `profiles`，将要保留的根和新增的根一起列出。每个根指定作者、包 ID 和精确版本。`rollback` 回滚组合，`remove` 移除整个组合；按需选择一条：
+`plan`、`import-preview`、`publish-preview` 和 `bundle-preview` 的文件输入都是单个 UTF-8 JSON 对象（最多 16 MiB），省略文件或写 `-` 时读标准输入。
+
+`plan` 只生成计划。**`install` 指定的是完整目标根列表，不是新增项**。更新组合时，先查 `profiles`，将要保留的根和新增的根一起列出。根包 `作者/包ID@精确版本` 默认使用指定的源；跨源时写 `源别名:作者/包ID@精确版本`。可重复使用 `--override 包ID=源别名` 为不同包指定源，同一包只能指定一次。`rollback` 回滚组合，`remove` 移除整个组合；按需选择一条：
 
 ```sh
-./story workshop plan install demo community alice/magic@1.0.0 bob/ui@2.0.1
+./story workshop plan install demo community alice/magic@1.0.0 extra:bob/ui@2.0.1 --override shared=extra
 ./story workshop plan rollback demo
 ./story workshop plan remove demo
 ```
 
-也可使用 `plan [JSON文件或 -]`。它和 `publish-preview` 都接受单个 UTF-8 JSON 对象（最多 16 MiB），省略文件或写 `-` 时读标准输入。以下等价于上面的安装计划：
+也可使用 `plan [JSON文件或 -]`，其中 `overrides` 是包 ID 到源别名的映射，仅用于 `install`。以下等价于上面的安装计划：
 
 ```sh
 ./story workshop plan <<'JSON'
-{"action":"install","profile_id":"demo","source":"community","roots":["alice/magic@1.0.0","bob/ui@2.0.1"]}
+{"action":"install","profile_id":"demo","source":"community","roots":["alice/magic@1.0.0","extra:bob/ui@2.0.1"],"overrides":{"shared":"extra"}}
 JSON
 ```
 
-核对目标组合、操作、源、根列表和解析出的依赖，**明确确认后**才单独执行 `./story workshop apply "$PLAN_ID"`，使用该计划返回的 `plan_id`（标准 UUID）。
+### 导出、导入与更新建议
+
+先用 `profiles` 查目标组合当前的 `lock_id`（64 位小写十六进制摘要，下文用 `$LOCK_ID` 表示）。`export` 和 `updates` 要求指定组合和锁，也可将第二个参数写为 `--lock-id "$LOCK_ID"`。
+
+```sh
+./story --json workshop export demo "$LOCK_ID" > demo.json
+./story workshop import-preview demo_copy demo.json
+./story workshop updates demo "$LOCK_ID"
+```
+
+`import-preview` 读取导出的文档本身，客户端将它与目标 `profile_id` 一起发送，返回 `action: install` 的计划。`updates` 只查询建议：`items` 对比 `current` 和 `latest`，**`roots` 是建议的完整根列表**，包含需要保留的根。核对后把整个 `roots` 数组用于 `plan install` 的根参数或 JSON 计划的 `roots` 字段，同时核对默认源和 `overrides`。
+
+对 `plan` 或 `import-preview`，核对目标组合、操作、源、根列表和解析出的依赖，**明确确认后**才单独执行 `./story workshop apply "$PLAN_ID"`，使用该计划返回的 `plan_id`（标准 UUID）。
 
 ### 发布预览与确认
 
@@ -139,9 +153,21 @@ JSON
 JSON
 ```
 
-`rating` 为 `general`、`teen` 或 `mature`。`bindings` 可省略，按依赖包 ID 指定作者；未指定的依赖默认与发布包同作者。核对将公开的完整原文 `raw`（包括注释和隐藏资料）、版本 `version`、许可、分级，以及 `requires` 中各依赖的 `namespace`、`version` 和 `sha256`。**明确确认后**才单独执行 `./story workshop publish-confirm "$PUBLISH_PLAN_ID"`，使用本次发布预览的 `plan_id`。
+单包发布可用 `bindings` 按依赖包 ID 指定作者；未指定的依赖默认与发布包同作者。整合包只能包含目标站点的包，跨站点组合请用 `export` 分享锁。对同站点组合，使用 `bundle-preview` 指定组合、当前锁和整合包的精确版本，不传 `bindings`：
 
-两种预览均不会自动确认。计划或发布内容变化后重新预览并确认。确认请求超时或断线时，先用 `./story workshop operation "$PLAN_ID"` 查询对应的组合或发布计划，不要盲目重发。
+```sh
+./story workshop bundle-preview <<JSON
+{
+  "source":"community", "profile_id":"local_suite", "lock_id":"$SUITE_LOCK_ID",
+  "namespace":"alice", "id":"suite", "version":"1.0.0",
+  "license":"MIT", "rating":"general", "description":"魔法整合包"
+}
+JSON
+```
+
+两种发布的 `rating` 均为 `general`、`teen` 或 `mature`。核对将公开的完整原文 `raw`（包括注释和隐藏资料）、版本 `version`、许可、分级，以及 `requires` 中各依赖的 `namespace`、`version` 和 `sha256`。**明确确认后**才单独执行 `./story workshop publish-confirm "$PUBLISH_PLAN_ID"`，使用本次发布预览的 `plan_id`。
+
+所有预览均不会自动确认。计划或发布内容变化后重新预览并确认。确认请求超时或断线时，先用 `./story workshop operation "$PLAN_ID"` 查询对应的组合或发布计划，不要盲目重发。
 
 ## 变换结果与部件
 

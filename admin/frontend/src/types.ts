@@ -45,6 +45,8 @@ export type ProfileLock = { profile_id: string; lock_id: string };
 export interface WorkshopProfile extends ProfileLock {
   source: string;
   roots: string[];
+  overrides?: Record<string, string>;
+  packages?: (WorkshopPackage & { source?: string })[];
   previous_lock_id: string | null;
 }
 export interface WorkshopProfiles {
@@ -53,31 +55,36 @@ export interface WorkshopProfiles {
 }
 
 type Rating = 'general' | 'teen' | 'mature';
-type WorkshopPackage = { namespace: string; id: string; version: string; size: number; rating: Rating };
+type WorkshopPackage = {
+  namespace: string; id: string; version: string; size: number; rating: Rating; kind?: 'package' | 'bundle';
+};
 export interface WorkshopSearch {
   items: (WorkshopPackage & { description: string; license: string })[];
   next_cursor: string | null;
 }
 export type PlanInput = { profile_id: string } & (
-  { action: 'install'; source: string; roots: string[] } | { action: 'rollback' | 'remove' }
+  { action: 'install'; source: string; roots: string[]; overrides?: Record<string, string> } | { action: 'rollback' | 'remove' }
 );
+export type ImportInput = { profile_id: string; document: Record<string, unknown> };
+export type WorkshopUpdates = { items: { current: string; latest: string }[]; roots: string[] };
 export interface WorkshopPlan {
   plan_id: string;
   action: PlanInput['action'];
   source: string;
   profile_id: string;
   roots: string[];
-  packages: (WorkshopPackage & { sha256: string; cached: boolean })[];
+  packages: (WorkshopPackage & { source?: string; sha256: string; cached: boolean })[];
 }
-export interface PublishInput {
+interface PublishFields {
   source: string;
   namespace: string;
   id: string;
   license: string;
   rating: Rating;
   description: string;
-  bindings?: Record<string, string>;
 }
+export type PublishInput = PublishFields & { bindings?: Record<string, string> };
+export type BundleInput = PublishFields & ProfileLock & { version: string };
 export interface PublishPreview {
   plan_id: string;
   raw: string;

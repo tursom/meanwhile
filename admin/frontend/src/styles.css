@@ -565,6 +565,9 @@ pre.json-pre {
 
 .workspace { overflow-wrap: anywhere; }
 .workshop-body { min-width: 0; border: 0; padding: 0; }
+.workshop .field, .workshop .input { min-width: 0; }
+.workshop-modes .btn { flex: 1 0 auto; justify-content: center; }
+.workshop-lock { padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .workshop .toolbar-right { justify-content: flex-end; }
 .workshop-columns { align-items: start; gap: 24px; }
 .workshop-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
@@ -646,6 +649,7 @@ pre.json-pre {
     border-bottom: 1px solid var(--border);
   }
   .resources-workspace .sidebar { max-height: max(330px, 44vh); }
+  .workshop .sidebar { max-height: max(242px, 32vh); }
   .resources-workspace .sidebar-header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .resources-workspace .sidebar-header .list-item-row { grid-column: 1 / -1; }
   .workspace .main-pane {

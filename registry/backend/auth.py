@@ -12,6 +12,7 @@ from .validation import sha
 
 router = APIRouter(prefix='/v1')
 Name = Annotated[str, StringConstraints(pattern=r'^[a-z][a-z0-9_]{0,63}$')]
+RESERVED = frozenset({'official', 'registry', 'admin', 'core'})
 
 
 class Body(BaseModel):
@@ -90,6 +91,15 @@ class Issue(Body):
     days: int = Field(default=30, ge=1, le=365)
 
 
+def issue_token(s, space, scope, seconds):
+    value = 'mw_' + secrets.token_urlsafe(32)
+    token = Token(digest=sha(value.encode()), user=space.owner, namespace=space.name,
+                  scope=scope, expires=int(time.time()) + seconds)
+    s.add(token)
+    s.flush()
+    return {'id': token.id, 'token': value, 'expires': token.expires}
+
+
 @router.post('/tokens')
 def issue(request: Request, actor: Actor, body: Issue):
     with request.app.state.db.session(write=True) as s:
@@ -99,7 +109,7 @@ def issue(request: Request, actor: Actor, body: Issue):
         if body.scope == 'owner' and actor.scope != 'admin':
             raise HTTPException(403, '仅管理员能签发所有者令牌')
         if not space:
-            if body.namespace in ('official', 'registry', 'admin', 'core'):
+            if body.namespace in RESERVED:
                 raise HTTPException(403, '保留命名空间')
             owner = User(issuer='invite', subject=body.namespace)
             s.add(owner)
@@ -109,13 +119,9 @@ def issue(request: Request, actor: Actor, body: Issue):
             s.flush()
         if space.owner == request.app.state.db.admin_id:
             raise HTTPException(403, '站点持有的命名空间不可转让')
-        value = 'mw_' + secrets.token_urlsafe(32)
-        token = Token(digest=sha(value.encode()), user=space.owner, namespace=space.name,
-                      scope=body.scope, expires=int(time.time()) + 86400 * body.days)
-        s.add(token)
-        s.flush()
-        s.add(Audit(user=actor.user, action='issue', target=f'{space.name}:{token.id}:{body.scope}'))
-        return {'id': token.id, 'token': value, 'expires': token.expires}
+        result = issue_token(s, space, body.scope, 86400 * body.days)
+        s.add(Audit(user=actor.user, action='issue', target=f"{space.name}:{result['id']}:{body.scope}"))
+        return result
 
 
 @router.get('/tokens')

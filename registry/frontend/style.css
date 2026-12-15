@@ -43,7 +43,8 @@ header { background: #152f2d; color: white; }
 .brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font: bold 22px Georgia, serif; color: white; }
 .brand img { width: 28px; }
 .brand span { font: 500 14px system-ui; color: #c5dcd4; border-left: 1px solid #54706b; padding-left: 12px; }
-nav { align-self: stretch; gap: 2px; }
+nav { align-self: stretch; gap: 2px; overflow-x: auto; }
+nav button { flex: none; }
 nav button, #account button { background: transparent; color: #d2e1db; border-color: transparent; white-space: nowrap; }
 nav button { border-radius: 0; height: 100%; border-bottom: 3px solid transparent; padding-top: 11px; }
 nav button:hover, #account button:hover,nav button.current { color: white; background: #23433d; border-color: transparent; }
@@ -59,7 +60,7 @@ footer { display: flex; flex-wrap: wrap; gap: 8px 20px; border-top: 1px solid va
 .compact { gap: 7px; }
 .columns { display: grid; align-items: start; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 36px; }
 .columns.equal { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-.filters { display: grid; grid-template-columns: minmax(0, 1fr) 160px 160px 130px auto; gap: 10px; }
+.filters { display: grid; grid-template-columns: minmax(0, 1fr) 130px 130px 112px 112px auto; gap: 10px; }
 .filters input,.filters select { font-size: 14px; }
 .finder { position: relative; }
 .finder img { position: absolute; left: 14px; top: 13px; }
@@ -96,11 +97,11 @@ dialog.wide { width: min(94%, 980px); }
 dialog::backdrop { background: #0d252660; }
 #notice { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--ink); color: white; border-radius: 6px; padding: 12px 18px; max-width: 90%; }
 [hidden] { display: none !important; }
-@media(max-width:1020px) {
+@media(max-width:1160px) {
   .wrap { padding-inline: 22px; }
   .bar { gap: 8px; }
   .brand span,nav img { display: none !important; }
-  .filters { grid-template-columns: 1fr 1fr 1fr auto; }
+  .filters { grid-template-columns: repeat(4,1fr) auto; }
   .finder { grid-column: 1/-1; }
   .columns { gap: 18px; grid-template-columns: 1fr 1fr; }
 }
@@ -114,6 +115,7 @@ dialog::backdrop { background: #0d252660; }
   nav button { flex: none; padding: 10px 9px; }
   .columns,.columns.equal { grid-template-columns: minmax(0,1fr); }
   .filters { grid-template-columns: 1fr 1fr; }
+  .filters button { grid-column: 1/-1; }
   .item { gap: 10px; padding: 14px 8px; }
   .glyph { width: 34px; height: 42px; }
   .sheet { padding: 16px; }

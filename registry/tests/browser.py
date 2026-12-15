@@ -46,6 +46,28 @@ def exercise(page, url):
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         if os.getenv('REGISTRY_SCREENSHOTS'):
             page.screenshot(path=ROOT / '.tmp' / f'catalog-{width}.png', full_page=True)
+    page.once('dialog', lambda dialog: dialog.accept())
+    page.locator('#account button').click()
+    page.locator('#account').get_by_text('登录').click()
+    page.get_by_text('注册', exact=True).click()
+    page.get_by_placeholder('作者命名空间').fill('curator')
+    for placeholder in ('密码', '确认密码'):
+        page.get_by_placeholder(placeholder, exact=True).fill('browser-only-demo-password')
+    page.get_by_text('注册并登录').click()
+    page.get_by_text('加入整合包', exact=True).click()
+    page.locator('nav').get_by_text('整合包').click()
+    page.get_by_placeholder('整合包 ID').fill('my_bundle')
+    page.get_by_placeholder('例如 CC-BY-4.0').fill('MIT')
+    page.get_by_text('预览整合包').click()
+    page.locator('[type=checkbox]').check()
+    page.get_by_text('提交审核').click()
+    page.locator('main').get_by_text('curator/my_bundle@1.0.0', exact=True).first.wait_for()
+    page.goto(url + '/#demo/sample@1.0.0')
+    page.reload()
+    page.get_by_text('下载原文').wait_for()
+    page.locator('nav').get_by_text('社区').click()
+    page.get_by_text('下载榜', exact=True).click()
+    page.locator('main').get_by_text('sample', exact=True).first.wait_for()
     assert not errors, errors
 
 
@@ -54,7 +76,7 @@ def main():
         sock.bind(('127.0.0.1', 0))
         url = f'http://127.0.0.1:{sock.getsockname()[1]}'
         env = {'REGISTRY_DATABASE_URL': f'sqlite:///{folder}/demo.sqlite',
-                   'REGISTRY_REQUIRE_REVIEW': '1', 'REGISTRY_ADMIN_TOKEN': 'browser-test'}
+                   'REGISTRY_OPEN_SIGNUP': '1', 'REGISTRY_REQUIRE_REVIEW': '1', 'REGISTRY_ADMIN_TOKEN': 'browser-test'}
         cmd = [sys.executable, '-B', '-m', 'uvicorn', 'registry.backend.main:app',
                '--fd', str(sock.fileno()), '--log-level', 'warning']
         with subprocess.Popen(cmd, env=env, cwd=ROOT.parent, pass_fds=[sock.fileno()]) as proc:

@@ -10,6 +10,8 @@ function fixture() {
   const pkg = { namespace: 'alice', id: 'magic', version: '1.0.0', license: 'MIT', rating: 'teen', size: 300 };
   const lock = { profile_id: '组合 A', lock_id: 'a'.repeat(64) };
   const roots = ['alice/magic@1.0.0', 'alice/story@1.0.0'];
+  const bundle = { ...pkg, kind: 'bundle', id: 'world' };
+  const path = `/workshop/profiles/${encodeURIComponent(lock.profile_id)}`;
   const story = { id: 's', name: '故事', validation: { valid: true }, default_start: 'intro', data: { starts: { intro: {} } } };
   let items = [];
   let plan;
@@ -21,16 +23,36 @@ function fixture() {
       case '/resources': return { validation: { valid: true }, resources: {}, manifests: {},
         packages: { magic: { version: '1.0.0', requires: { core: '1.0.0' } } } };
       case '/workshop/profiles': return { items, sources };
-      case '/workshop/search': return query.cursor ? { items: [{ ...pkg, id: 'story' }], next_cursor: null }
+      case '/workshop/search': return query.source === 'demo' ? { items: [bundle], next_cursor: null }
+        : query.cursor ? { items: [{ ...pkg, id: 'story' }], next_cursor: null }
         : { items: [{ ...pkg, description: '<em>纯文本</em>' }], next_cursor: 'a+b=' };
+      case `${path}/updates`: {
+        const [current, ...rest] = items[0].roots;
+        const latest = current.replace('1.0.0', '2.0.0');
+        return { items: current === latest ? [] : [{ current, latest }], roots: [latest, ...rest] };
+      }
+      case `${path}/export`: {
+        const { source, roots, overrides, packages } = items[0];
+        return { format: 'workshop.lock/1', source, roots, overrides, packages, registries: { demo: 'e'.repeat(64) } };
+      }
+      case '/workshop/import/preview':
+        plan = { ...body.document, action: 'install', profile_id: body.profile_id, plan_id: `import-${items.some((p) => p.profile_id === body.profile_id) ? 'update' : 'new'}` };
+        return plan;
       case '/workshop/plans':
         plan = { plan_id: `plan-${calls.length}`, source: 'community', roots, ...body,
-          packages: [{ ...pkg, sha256: 'b'.repeat(64), cached: false }] };
+          packages: [{ ...pkg, source: 'community', sha256: 'b'.repeat(64), cached: false }] };
+        if (plan.roots.some((root) => root.startsWith('demo:'))) {
+          plan.packages.push({ ...bundle, source: 'demo', sha256: 'd'.repeat(64), cached: true });
+        }
         return plan;
       case `/workshop/plans/${plan?.plan_id}/apply`:
-        items = plan.action === 'remove' ? [] : [{ ...lock, previous_lock_id: items[0]?.lock_id || null,
+        items = plan.action === 'remove' ? [] : [{ profile_id: plan.profile_id, previous_lock_id: items[0]?.lock_id || null,
+          overrides: plan.overrides, packages: plan.packages,
           source: plan.source, roots: plan.roots, lock_id: plan.roots[0] === roots[0] ? lock.lock_id : 'c'.repeat(64) }];
         return {};
+      case '/workshop/bundles/preview': return { plan_id: 'bundle', version: body.version, raw: 'resources: []',
+        requires: { magic: { namespace: 'alice', version: '1.0.0', sha256: 'b'.repeat(64) } } };
+      case '/workshop/publish/bundle/confirm': return { status: 'pending' };
       case '/workshop/publish/preview': return { plan_id: 'publish', raw: '# 公开原文\nsecret: text', version: '1.0.0',
         requires: { core: { namespace: body.bindings?.core || body.namespace, version: '1.0.0', sha256: 'd'.repeat(64) } } };
       case '/workshop/publish/publish/confirm': return { status: 'pending' };
@@ -143,11 +165,90 @@ async function run() {
     await create({});
     await click('创意工坊');
     await page.getByText(lock.profile_id, { exact: true }).click();
+    await click('发布整合包');
+    await page.getByLabel('整合包 ID').fill('world');
+    await page.getByLabel('整合包版本').fill('1.0.0');
+    await page.getByLabel('作者命名空间').fill('alice');
+    await page.getByLabel('许可证').fill('MIT');
+    await page.getByLabel('公开简介').fill('合集');
+    await click('发布预览');
+    await dialog.getByText('整合包清单', { exact: true }).waitFor();
+    await dialog.getByText('resources: []').waitFor();
+    assert.deepEqual(last('/workshop/bundles/preview').body, { ...lock, source: 'community', namespace: 'alice',
+      id: 'world', version: '1.0.0', license: 'MIT', rating: 'general', description: '合集' });
+    assert.equal(last('/workshop/publish/bundle/confirm'), undefined);
+    await click('确认发布');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(last('/workshop/publish/bundle/confirm').body, {});
+    await click('收起发布');
+    await page.getByLabel('搜索源').selectOption('demo');
+    await click('搜索');
+    await page.getByText('整合包', { exact: true }).waitFor();
+    await click('加入根包');
+    const mixed = [...roots, 'demo:alice/world@1.0.0'];
+    assert.equal(await editor.inputValue(), mixed.join('\n'));
+    const overrides = page.getByLabel(/依赖源 ·/);
+    await overrides.fill('core=demo\ncore=community');
+    assert.equal(await button('预览更新').isDisabled(), true);
+    await overrides.fill('core=demo');
+    await click('预览更新');
+    await dialog.getByText('来源 · demo').waitFor();
+    await dialog.getByText('整合包', { exact: true }).waitFor();
+    const install = { action: 'install', profile_id: lock.profile_id, source: 'community', roots: mixed, overrides: { core: 'demo' } };
+    assert.deepEqual(last('/workshop/plans').body, install);
+    await click('确认更新');
+    await page.getByText(/跨源组合不能发布/).waitFor();
+    assert.equal(await button('发布整合包').isDisabled(), true);
+    assert.equal(await overrides.inputValue(), 'core=demo');
     await page.setViewportSize({ width: 390, height: 844 });
+    const profilePath = `/workshop/profiles/${encodeURIComponent(lock.profile_id)}`;
+    const before = last('/workshop/plans');
+    await editor.fill('alice/draft@1.0.0');
+    await overrides.fill('');
+    await click('检查更新');
+    await page.getByText(`${roots[0]} → ${next[0]}`).waitFor();
+    assert.deepEqual(last(`${profilePath}/updates`).query, { lock_id: lock.lock_id });
+    assert.equal(last('/workshop/plans'), before);
+    await click('预览建议更新');
+    await button('确认更新').waitFor();
+    assert.deepEqual(last('/workshop/plans').body, { ...install, roots: [...next, mixed[2]] });
+    await click('取消');
+    assert.equal(await editor.inputValue(), 'alice/draft@1.0.0');
+    await click('预览建议更新');
+    await click('确认更新');
+    await click('检查更新');
+    await page.getByText('当前组合已是最新版本').waitFor();
+    const downloaded = page.waitForEvent('download');
+    await click('导出锁文件');
+    const file = await downloaded;
+    const buffer = await require('node:fs/promises').readFile(await file.path());
+    assert.deepEqual(last(`${profilePath}/export`).query, { lock_id: 'c'.repeat(64) });
+    const document = JSON.parse(buffer);
+    assert.equal(document.format, 'workshop.lock/1');
+    assert.deepEqual(document.roots, [...next, mixed[2]]);
+    await click('导入组合');
+    await page.getByLabel('目标组合 ID').fill(lock.profile_id);
+    await page.getByLabel('锁文件 JSON').fill('{');
+    await click('预览导入');
+    await page.getByText(/不是有效的 JSON/).waitFor();
+    assert.equal(last('/workshop/import/preview'), undefined);
+    await page.getByLabel('锁文件', { exact: true }).setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/json', buffer });
+    await click('预览导入');
+    await dialog.getByText('当前根包').waitFor();
+    await click('取消');
+    assert.equal(last('/workshop/plans/import-update/apply'), undefined);
+    await page.getByLabel('目标组合 ID').fill('新组合');
+    await click('预览导入');
+    await button('确认安装').waitFor();
+    assert.deepEqual(last('/workshop/import/preview').body, { profile_id: '新组合', document });
+    await click('确认安装');
+    await page.getByText('组合 · 新组合').waitFor();
+    assert.deepEqual(last('/workshop/plans/import-new/apply').body, {});
+    assert.equal(await page.locator('.workshop').evaluate((el) => el.scrollWidth <= el.clientWidth), true);
     await click('卸载');
     await button('确认卸载').waitFor();
     assert.equal(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
-    assert.deepEqual(last('/workshop/plans').body, { action: 'remove', profile_id: lock.profile_id });
+    assert.deepEqual(last('/workshop/plans').body, { action: 'remove', profile_id: '新组合' });
     await click('确认卸载');
     await click('发布本地包');
     await page.getByLabel('本地资源包').selectOption('magic');

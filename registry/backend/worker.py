@@ -48,7 +48,7 @@ def summarize(manifest):
     return {'title': title or manifest['id'], 'tags': tags, 'names': names}
 
 
-def validate(catalog, raw, requires=None, dependencies=None):
+def validate(catalog, raw, requires=None, dependencies=None, kind='package'):
     root = catalog.parse_manifest(raw)
     name, version = root['id'], root['version']
     if len(root.get('requires', {})) >= 64:
@@ -62,6 +62,8 @@ def validate(catalog, raw, requires=None, dependencies=None):
         raise ValueError('requires 必须逐一绑定清单声明的直接依赖和版本')
     if name in dependencies:
         raise ValueError(f'循环依赖或同名包冲突：{name}')
+    if kind == 'bundle' and (not requires or root['resources']):
+        raise ValueError('整合包必须引用至少一个根包，且不能包含自己的资源')
     manifests = {key: catalog.parse_manifest(value) for key, value in dependencies.items()}
     manifests[name] = root
     compiled = catalog.load_closed(manifests)

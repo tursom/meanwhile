@@ -1,0 +1,20 @@
+{
+	admin off
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 45s
+			write 90s
+			idle 90s
+		}
+	}
+}
+
+{$WORKSHOP_DOMAIN} {
+	header Strict-Transport-Security "max-age=2592000"
+	request_body {
+		max_size 14MB
+	}
+	encode zstd gzip
+	reverse_proxy registry:8000
+}

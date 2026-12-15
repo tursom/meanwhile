@@ -11,4 +11,4 @@ COPY registry/backend/ registry/backend/
 COPY registry/frontend/ registry/frontend/
 USER 10001:10001
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "registry.backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--limit-concurrency", "48"]
+CMD ["python", "-m", "uvicorn", "registry.backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log", "--limit-concurrency", "48"]

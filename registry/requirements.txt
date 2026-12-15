@@ -4,3 +4,7 @@ SQLAlchemy==2.0.59
 psycopg[binary]==3.3.10
 pydantic==2.14.4
 PyYAML==6.0.5
+argon2-cffi==25.1.0
+Authlib==1.9.11
+httpx2==2.18.1
+joserfc==1.8.0

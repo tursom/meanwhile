@@ -65,6 +65,7 @@ It was supposed to be a tavern.
 
 - [本机配置、临时双服务演示与使用说明](workshop/README.md)
 - [部署独立资源服务器与网站](registry/README.md)
+- [账号注册与 OIDC 登录](registry/ACCOUNTS.md) · [作者主页、社区互动与订阅](registry/COMMUNITY.md)
 
 ## 内容包与存档
 

@@ -1,7 +1,6 @@
 """Exact-version resolution and transactional local profiles. No server dependencies."""
 
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,61 +11,9 @@ from uuid import uuid4
 import resource_catalog
 import setting
 
-from .remote import MAX_BYTES, MAX_PACKAGES, Registry, Release
-
-
-class Conflict(ValueError):
-    pass
-
-
-def digest(raw):
-    return hashlib.sha256(raw).hexdigest()
-
-
-def serialize(obj):
-    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
-
-
-def registry(alias):
-    remote = Registry.sources().get(alias)
-    if not remote:
-        raise ValueError('请选择已配置的资源源')
-    return remote
-
-
-def resolve(remote, roots):
-    packages, paths, visiting = {}, {}, set()
-    total = 0
-
-    def visit(coordinate, via=(), expected=None):
-        nonlocal total
-        path = (*via, coordinate)
-        if coordinate in visiting:
-            raise ValueError('循环依赖：' + ' → '.join(path))
-        # Only known coordinates can take this shortcut. New ones are validated before I/O.
-        if coordinate in packages:
-            package = packages[coordinate]
-        else:
-            if len(packages) >= MAX_PACKAGES:
-                raise ValueError('组合不能超过 64 个包')
-            package = remote.release(coordinate)
-            if package.id in paths:
-                raise Conflict('同名包冲突：' + ' → '.join(paths[package.id]) + '；' + ' → '.join(path))
-            paths[package.id] = path
-            total += package.size
-            if total > 16 * 1024 * 1024:
-                raise ValueError('组合不能超过 16 MiB')
-            packages[coordinate] = package
-            visiting.add(coordinate)
-            for name, dep in sorted(package.requires.items()):
-                visit(f'{dep.namespace}/{name}@{dep.version}', path, dep.sha256)
-            visiting.remove(coordinate)
-        if expected and package.sha256 != expected:
-            raise Conflict('依赖摘要不符：' + ' → '.join(path))
-
-    for root in roots:
-        visit(root)
-    return [p.model_dump() for p in sorted(packages.values(), key=lambda p: p.id)]
+from .locks import (Conflict, SharedLock, digest, entries, reconnect, registries, registry,
+                    resolve, serialize, share, split_root)
+from .remote import MAX_BYTES, MAX_PACKAGES, Registry, Release, coordinate_parts
 
 
 def decode(package, raw):
@@ -116,7 +63,8 @@ class Manager:
         for row in self.db.execute('SELECT * FROM profiles WHERE current_id IS NOT NULL ORDER BY name'):
             lock = self.lock(row['current_id'])
             items.append(dict(profile_id=row['name'], lock_id=row['current_id'], previous_lock_id=row['previous_id'],
-                              source=lock['source'], roots=lock['roots'], packages=lock['packages']))
+                              source=lock['source'], roots=lock['roots'], overrides=lock.get('overrides', {}),
+                              packages=list(entries(lock))))
         return {'sources': sources, 'items': items}
 
     def profile(self, name):
@@ -127,11 +75,34 @@ class Manager:
         row = self.db.execute('SELECT raw FROM blobs WHERE sha=?', (sha,)).fetchone()
         return row[0] if row and digest(row[0]) == sha else None
 
-    def manifests(self, profile_id, lock_id):
+    def current_lock(self, profile_id, lock_id):
         if not lock_id or self.profile(profile_id)['current_id'] != lock_id:
             raise Conflict('组合版本已变化，请重新选择组合')
+        return self.lock(lock_id)
+
+    def export(self, profile_id, lock_id):
+        return share(self.current_lock(profile_id, lock_id)).model_dump()
+
+    def preview_import(self, profile_id, document):
+        shared = SharedLock.model_validate(document, extra='forbid')
+        return self.plan('install', profile_id, shared.source, shared.roots, shared.overrides, shared=shared)
+
+    def updates(self, profile_id, lock_id):
+        lock = self.current_lock(profile_id, lock_id)
+        remotes = reconnect(lock)
+        items, roots = [], []
+        for root in lock['roots']:
+            alias, coordinate = split_root(root, lock['source'])
+            version = remotes[alias].latest(coordinate)
+            latest = root.rsplit('@', 1)[0] + '@' + version
+            if latest != root:
+                items.append(dict(current=root, latest=latest))
+            roots.append(latest)
+        return dict(items=items, roots=roots)
+
+    def manifests(self, profile_id, lock_id):
         manifests = {}
-        for entry in self.lock(lock_id)['packages']:
+        for entry in self.current_lock(profile_id, lock_id)['packages']:
             package = Release.model_validate(entry)
             raw = self.blob(package.sha256)
             if raw is None:
@@ -153,27 +124,29 @@ class Manager:
             raise Conflict('预览已过期，请重新预览')
         return row
 
-    def plan(self, action, profile_id, source=None, roots=()):
+    def plan(self, action, profile_id, source=None, roots=(), overrides=None, *, shared=None):
         current = self.profile(profile_id)
         if action == 'install':
-            if not roots or len(set(roots)) != len(roots):
-                raise ValueError('请选择不重复的根包')
-            remote = registry(source)
-            identity = remote.identity()
-            if current['current_id'] and self.lock(current['current_id'])['registry'] != identity:
-                raise Conflict('组合已绑定其他站点，请另建组合')
-            lock = dict(format=1, source=source, registry=identity, roots=sorted(roots),
-                        packages=resolve(remote, sorted(roots)))
+            previous = self.lock(current['current_id']) if current['current_id'] else None
+            lock = resolve(source, roots, overrides or {}, previous, shared)
         elif action == 'rollback' and current['previous_id']:
             lock = self.lock(current['previous_id'])
         elif action == 'remove' and current['current_id']:
             lock = self.lock(current['current_id'])
         else:
             raise ValueError('没有可操作的组合或历史版本')
-        packages = [dict(p, cached=self.blob(p['sha256']) is not None) for p in lock['packages']]
+        packages = [dict(p, cached=self.blob(p['sha256']) is not None) for p in entries(lock)]
         data = dict(profile_id=profile_id, revision=current['revision'], action=action, lock=lock)
         return dict(plan_id=self.remember('profile', data), profile_id=profile_id, action=action,
-                    source=lock['source'], roots=lock['roots'], packages=packages, registry=lock['registry'])
+                    source=lock['source'], roots=lock['roots'], packages=packages, overrides=lock.get('overrides', {}),
+                    registry=registries(lock)[lock['source']], registries=registries(lock))
+
+    def prune(self):
+        self.db.execute('''DELETE FROM locks WHERE id NOT IN (
+            SELECT current_id FROM profiles WHERE current_id IS NOT NULL UNION
+            SELECT previous_id FROM profiles WHERE previous_id IS NOT NULL)''')
+        self.db.execute('''DELETE FROM blobs WHERE sha NOT IN (
+            SELECT json_extract(p.value, '$.sha256') FROM locks, json_each(locks.data, '$.packages') p)''')
 
     def apply(self, key):
         row = self.operation(key)
@@ -186,11 +159,10 @@ class Manager:
         new_id = None
         staged = {}
         if action != 'remove':
-            remote = registry(lock['source']) if action == 'install' else None
-            if remote and remote.identity() != lock['registry']:
-                raise Conflict('资源源已变化，请重新预览')
+            remotes = reconnect(lock) if action == 'install' else {}
             manifests = {}
-            for entry in lock['packages']:
+            for entry in entries(lock):
+                remote = remotes[entry['source']] if action == 'install' else None
                 package = Release.model_validate(entry)
                 if remote and remote.release(package.coordinate) != package:
                     raise Conflict('远程版本信息已变化，请重新预览')
@@ -199,8 +171,9 @@ class Manager:
                     if not remote:
                         raise Conflict('历史组合原文已损坏')
                     raw = remote.request(package.path + '/manifest', binary=True)
-                    staged[package.sha256] = raw
                 manifests[package.id] = decode(package, raw)
+                # Another profile can drop its last reference before our transaction starts.
+                staged[package.sha256] = raw
             with setting.use_manifests(manifests):
                 pass  # Activation validates all stories and their opening dependencies.
             encoded = serialize(lock)
@@ -217,10 +190,12 @@ class Manager:
             if new_id and previous == new_id:
                 previous = current['previous_id']
             if new_id:
-                self.db.executemany('INSERT OR REPLACE INTO blobs VALUES (?,?)', staged.items())
+                self.db.executemany('''INSERT INTO blobs VALUES (?,?) ON CONFLICT(sha)
+                    DO UPDATE SET raw=excluded.raw WHERE raw != excluded.raw''', staged.items())
                 self.db.execute('INSERT OR IGNORE INTO locks VALUES (?,?)', (new_id, encoded))
             self.db.execute('INSERT OR REPLACE INTO profiles VALUES (?,?,?,?)',
                             (name, new_id, previous, current['revision'] + 1))
+            self.prune()
             return self.finish(key, dict(status='applied', profile_id=name, action=action, lock_id=new_id))
 
     def finish(self, key, result):
@@ -250,7 +225,46 @@ class Manager:
         key = self.remember('publish', dict(source=source, registry=identity, revision=revision, id=id, fields=fields))
         return dict(plan_id=key, id=id, source=source, registry=identity, raw=raw, version=manifest['version'], **fields)
 
-    def publish(self, key, sources, revision):
+    def bundle_packages(self, remote, profile_id, lock_id, id):
+        lock = self.current_lock(profile_id, lock_id)
+        sites = registries(lock)
+        packages = {p['id']: Release.model_validate(p) for p in entries(lock)}
+        if id in packages:
+            raise Conflict('整合包 ID 不能与锁内包同名')
+        if len(packages) >= MAX_PACKAGES:
+            raise ValueError('包含整合包在内不能超过 64 个包')
+        origins = [sites[p['source']] for p in entries(lock)]
+        if any(site['url'] != remote.url for site in origins):
+            raise Conflict('整合包只能包含目标站点的包，跨源组合请导出分享锁')
+        identity = remote.identity()
+        if any(site != identity for site in origins):
+            raise Conflict('目标站点身份与组合锁不符')
+        for package in packages.values():
+            if remote.release(package.coordinate) != package:
+                raise Conflict(f'{package.coordinate} 与组合锁不一致')
+        if self.profile(profile_id)['current_id'] != lock_id:
+            raise Conflict('复核期间组合版本已变化，请重新预览')
+        deps = {}
+        for root in lock['roots']:
+            _, coordinate = split_root(root, lock['source'])
+            _, name, _ = coordinate_parts(coordinate)
+            deps[name] = packages[name].model_dump(include={'namespace', 'version', 'sha256'})
+        return identity, deps, sum(p.size for p in packages.values())
+
+    def preview_bundle(self, *, source, profile_id, lock_id, namespace, id, version, license, rating, description):
+        identity, deps, size = self.bundle_packages(registry(source), profile_id, lock_id, id)
+        requires = {name: dep['version'] for name, dep in deps.items()}
+        raw = serialize(dict(id=id, version=version, requires=requires, resources=[]))
+        resource_catalog.parse_manifest(raw)
+        if size + len(raw.encode()) > 16 * 1024 * 1024:
+            raise ValueError('包含整合包在内不能超过 16 MiB')
+        fields = dict(kind='bundle', namespace=namespace, license=license, description=description,
+                      rating=rating, requires=deps)
+        key = self.remember('publish', dict(source=source, registry=identity, profile_id=profile_id,
+                                            lock_id=lock_id, id=id, raw=raw, fields=fields))
+        return dict(plan_id=key, id=id, source=source, registry=identity, raw=raw, version=version, **fields)
+
+    def publish(self, key, snapshot):
         row = self.operation(key)
         if row['kind'] != 'publish':
             raise ValueError('计划类型不符')
@@ -258,7 +272,17 @@ class Manager:
             return json.loads(row['result'])
         data = json.loads(row['data'])
         remote = registry(data['source'])
-        if revision != data['revision'] or remote.identity() != data['registry']:
-            raise Conflict('本地资源或目标站点已变化，请重新预览')
-        result = remote.request('/submissions', dict(request_id=key, raw=sources[data['id']], **data['fields']))
+        if remote.url != data['registry']['url']:
+            raise Conflict('目标站点地址已变化，请重新预览')
+        if data['fields'].get('kind') == 'bundle':
+            identity, deps, _ = self.bundle_packages(remote, data['profile_id'], data['lock_id'], data['id'])
+            if identity != data['registry'] or deps != data['fields']['requires']:
+                raise Conflict('整合包依赖或目标站点已变化，请重新预览')
+            raw = data['raw']
+        else:
+            sources, revision = snapshot()
+            if revision != data['revision'] or remote.identity() != data['registry']:
+                raise Conflict('本地资源或目标站点已变化，请重新预览')
+            raw = sources[data['id']]
+        result = remote.request('/submissions', dict(request_id=key, raw=raw, **data['fields']))
         return self.finish(key, result)

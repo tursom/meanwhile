@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from engine import resource_catalog
-from registry.backend.db import Token
+from registry.backend.db import Release, Submission, Token
 from registry.backend.main import app
 
 ADMIN = {'Authorization': 'Bearer test-root'}
@@ -126,6 +126,41 @@ resources:
         assert client.get(PKG, params=params).json()['items'] == [doc]
     for params in [{'q': '%'}, {'tag': '药'}, {'rating': 'mature'}]:
         assert not client.get(PKG, params=params).json()['items']
+
+
+def test_upgrade_from_untyped_release(client):
+    body = draft()
+    original = post(client, body)
+    del original['release']['kind']
+    with app.state.db.session(write=True) as session:
+        row = session.get(Release, 1)
+        row.document = {k: v for k, v in row.document.items() if k != 'kind'}
+        session.get(Submission, 1).receipt = original
+    assert post(client, body) == original
+    assert client.get(PKG + '?kind=package').json()['items'] == [original['release']]
+    assert client.get(original['url'] + '/manifest').content == body['raw'].encode()
+
+
+def test_version_search_and_bundle(client):
+    entries = {}
+    for ver in ('1.10.0', '1.9.0', '1.2.0', '2.0.0'):
+        entries[ver] = post(client, draft('base', raw=f'id: base\nversion: {ver}\nresources: []'))['release']
+    client.post(DECIDE, headers=ADMIN, json={'action': 'withdraw', 'namespace': 'alice', 'id': 'base',
+                                            'version': '2.0.0', 'reason': '撤回'})
+    params = {'namespace': 'alice', 'id': 'base', 'sort': 'version', 'limit': 2}
+    page = client.get(PKG, params=params).json()
+    assert [row['version'] for row in page['items']] == ['1.10.0', '1.9.0']
+    page = client.get(PKG, params=dict(params, cursor=page['next_cursor'])).json()
+    assert page == {'items': [entries['1.2.0']], 'next_cursor': None}
+    assert client.get(PKG, params={'sort': 'version'}).status_code == 400
+    assert client.post(SUB, headers=ADMIN, json=draft(kind='bundle')).status_code == 422
+    candidate = draft('kit', namespace='curator', deps=[entries['1.10.0']], kind='bundle')
+    unexpected = candidate['raw'].replace('[]', '[{id: kit.Foo, type: core.System, data: {}}]')
+    assert client.post(SUB, headers=ADMIN, json=dict(candidate, raw=unexpected, request_id=str(uuid4()))).status_code == 422
+    doc = post(client, candidate)['release']
+    assert doc['kind'] == 'bundle'
+    assert client.get(PKG + '?kind=bundle').json()['items'] == [doc]
+    assert doc not in client.get(PKG + '?kind=package').json()['items']
 
 
 def test_auth(client):

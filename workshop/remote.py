@@ -21,17 +21,28 @@ Digest = Annotated[str, Field(pattern='^[a-f0-9]{64}$')]
 Rating = Literal['general', 'teen', 'mature']
 
 
+def coordinate_parts(coordinate):
+    match = re.fullmatch(f'({NAME})/({NAME})@({VERSION})', coordinate)
+    if not match or len(match[3]) > 64:
+        raise ValueError('包坐标应为作者/包名@精确版本')
+    return match.groups()
+
+
 class Dependency(BaseModel, strict=True):
     namespace: Name
     version: Version
     sha256: Digest
 
 
-class Release(Dependency):
+class PackagePin(Dependency):
     id: Name
+    kind: Literal['package', 'bundle'] = 'package'
     size: int = Field(gt=0, le=MAX_BYTES)
     digest: Digest
     requires: dict[Name, Dependency] = Field(max_length=MAX_PACKAGES)
+
+
+class Release(PackagePin):
     license: str = Field(max_length=256)
     rating: Rating
     description: str = Field(max_length=8192)
@@ -121,25 +132,36 @@ class Registry:
             raise RegistryError('缺少站点标识')
         return {'site_id': site, 'url': self.url}
 
-    def search(self, q, cursor):
-        params = {'q': q}
-        if cursor:
-            params['cursor'] = cursor
+    def _page(self, params):
         page = self.request('/packages?' + urlencode(params))
         if not isinstance(page.get('items'), list):
             raise RegistryError('搜索结果格式错误')
         try:
-            packages = [Release.model_validate(item).model_dump() for item in page['items']
-                        if isinstance(item, dict) and item.get('installable') is True]
+            packages = [Release.model_validate(item) for item in page['items']
+                        if isinstance(item, dict) and item.get('installable') is True
+                        and item.get('status', 'published') == 'published']
         except ValidationError as exc:
             raise RegistryError('搜索结果包含无效版本') from exc
-        return {'items': packages, 'next_cursor': page.get('next_cursor')}
+        return packages, page.get('next_cursor')
+
+    def search(self, q, cursor):
+        params = {'q': q}
+        if cursor:
+            params['cursor'] = cursor
+        packages, cursor = self._page(params)
+        return {'items': [p.model_dump() for p in packages], 'next_cursor': cursor}
+
+    def latest(self, coordinate):
+        namespace, name, current = coordinate_parts(coordinate)
+        # Version order is global; only the first page is needed, even with a next_cursor.
+        packages, _ = self._page({'namespace': namespace, 'id': name, 'sort': 'version'})
+        versions = [current]
+        versions.extend(p.version for p in packages if (p.namespace, p.id) == (namespace, name))
+        return max(versions, key=lambda v: tuple(map(int, v.split('.'))))
 
     def release(self, coordinate):
-        match = re.fullmatch(f'({NAME})/({NAME})@({VERSION})', coordinate)
-        if not match or len(match[3]) > 64:
-            raise ValueError('包坐标应为作者/包名@精确版本')
-        obj = self.request(f'/packages/{match[1]}/{match[2]}/versions/{match[3]}')
+        namespace, name, version = coordinate_parts(coordinate)
+        obj = self.request(f'/packages/{namespace}/{name}/versions/{version}')
         if obj.get('installable') is not True or obj.get('status') != 'published':
             raise RegistryError(f'{coordinate} 已下架或不可安装')
         try:

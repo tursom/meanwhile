@@ -1,0 +1,24 @@
+# Opt-in HTTPS deployment overlay. Never mount game content or credentials here.
+services:
+  registry:
+    environment:
+      REGISTRY_REQUIRE_REVIEW: '1'
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      WORKSHOP_DOMAIN: ${WORKSHOP_DOMAIN:?set WORKSHOP_DOMAIN to a DNS name}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - config:/config
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      registry:
+        condition: service_healthy
+volumes:
+  certificates:
+  config:

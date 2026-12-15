@@ -29,6 +29,7 @@ class Source(Body):
 
 class Draft(Source):
     request_id: str
+    kind: Literal['package', 'bundle'] = 'package'
     license: str = Field(min_length=1, max_length=128)
     rating: Rating
     description: str = Field(max_length=4000)
@@ -100,7 +101,7 @@ def prepare(db, body):
     meta = body.model_dump(exclude={'request_id', 'raw'})
     with db.session() as s:
         dependencies = closure(s, meta['requires'], len(raw))
-    result = validate(raw=body.raw, requires=meta['requires'], dependencies=dependencies)
+    result = validate(raw=body.raw, requires=meta['requires'], dependencies=dependencies, kind=body.kind)
     return {'format': 'workshop.release/1', 'size': len(raw), 'sha256': sha(raw), **meta, **result}
 
 
@@ -108,7 +109,9 @@ def prepare(db, body):
 def submit(request: Request, body: Draft, actor: Actor):
     actor.publish(body.namespace)
     state = request.app.state
-    fingerprint = sha(json.dumps(body.model_dump(), sort_keys=True, ensure_ascii=False).encode())
+    # Preserve idempotency for uploads received before kind was introduced.
+    payload = body.model_dump(exclude={'kind'} if body.kind == 'package' else set())
+    fingerprint = sha(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode())
     with state.db.session() as s:
         if old := previous(s, actor.user, body.request_id):
             return replay(old, fingerprint)

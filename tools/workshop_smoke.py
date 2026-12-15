@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import quote
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -43,7 +44,7 @@ def call(url, body=None):
 @contextmanager
 def registry(root, token):
     env = dict(PATH=os.environ['PATH'], REGISTRY_DATABASE_URL='sqlite:///' + str(root / 'registry.sqlite'),
-               REGISTRY_ADMIN_TOKEN=token, REGISTRY_REQUIRE_REVIEW='0')
+               REGISTRY_ADMIN_TOKEN=token, REGISTRY_REQUIRE_REVIEW='0', REGISTRY_OPEN_SIGNUP='1')
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         url = f'http://127.0.0.1:{sock.getsockname()[1]}'
@@ -107,10 +108,24 @@ def run(root, serve):
             assert len(plan['packages']) == 5
             receipt = call(base + '/plans/' + plan['plan_id'] + '/apply', {})
             selector = dict(profile_id=receipt['profile_id'], lock_id=receipt['lock_id'])
-            preview = call(api + '/stories/herbalist/casting/preview', selector)
-            call(api + '/saves/new', dict(name='demo', story_id='herbalist', seed=preview['seed'], **selector))
+            path = base + '/profiles/' + quote(selector['profile_id']) + '/'
+            document = call(path + 'export?lock_id=' + receipt['lock_id'])
+            assert call(path + 'updates?lock_id=' + receipt['lock_id'])['items'] == []
+            imported = call(base + '/import/preview', dict(profile_id='导入测试', document=document))
+            assert all(p['cached'] for p in imported['packages'])
+            call(base + '/plans/' + imported['plan_id'] + '/apply', {})
+            bundle = call(base + '/bundles/preview', dict(**selector, source='demo', namespace='demo', id='pine',
+                          version='1.0.0', license='Local demo only', rating='general', description='雾松谷整合包'))
+            result = call(base + '/publish/' + bundle['plan_id'] + '/confirm', {})
+            assert result['release']['kind'] == 'bundle'
+            install = call(base + '/plans', dict(action='install', profile_id='整合包测试', source='demo',
+                                                 roots=['demo/pine@1.0.0']))
+            receipt = call(base + '/plans/' + install['plan_id'] + '/apply', {})
+            locked = dict(profile_id=receipt['profile_id'], lock_id=receipt['lock_id'])
+            preview = call(api + '/stories/herbalist/casting/preview', locked)
+            call(api + '/saves/new', dict(name='demo', story_id='herbalist', seed=preview['seed'], **locked))
             call(api + '/saves/demo/branches/main/context')
-            print(f'5 个包已发布、安装并开局。资源站 {remote}/ 管理台 {url}/', flush=True)
+            print(f'5 个资源包与 1 个整合包已发布、安装并开局。资源站 {remote}/ 管理台 {url}/', flush=True)
             if serve:
                 signal.pause()
         finally:

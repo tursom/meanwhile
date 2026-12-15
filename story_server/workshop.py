@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 import json
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
@@ -10,27 +10,43 @@ from pydantic import BaseModel, Field
 
 import resource_library
 from workshop.manager import Conflict, database, registry
-from workshop.remote import MAX_PACKAGES, Name, Rating, RegistryError
+from workshop.remote import MAX_PACKAGES, Digest, Name, Rating, RegistryError, Version
 
 
 router = APIRouter(prefix='/workshop', tags=['workshop'])
+ProfileId = Annotated[str, Field(min_length=1, max_length=64, pattern=r'^[\w-][\w -]*$')]
 
 
 class Plan(BaseModel, extra='forbid'):
     action: Literal['install', 'rollback', 'remove']
-    profile_id: str = Field(min_length=1, max_length=64, pattern=r'^[\w-][\w -]*$')
+    profile_id: ProfileId
     source: Name | None = None
     roots: list[str] = Field(default_factory=list, max_length=MAX_PACKAGES)
+    overrides: dict[Name, Name] = Field(default_factory=dict, max_length=MAX_PACKAGES)
 
 
-class Publish(BaseModel, extra='forbid'):
+class ImportLock(BaseModel, extra='forbid'):
+    profile_id: ProfileId
+    document: dict
+
+
+class Publication(BaseModel, extra='forbid'):
     source: Name
     namespace: Name
     id: Name
     license: str = Field(min_length=1, max_length=128)
     rating: Rating
     description: str = Field(default='', max_length=4000)
+
+
+class Publish(Publication):
     bindings: dict[Name, Name] = Field(default_factory=dict, max_length=MAX_PACKAGES)
+
+
+class Bundle(Publication):
+    profile_id: ProfileId
+    lock_id: Digest
+    version: Version
 
 
 @contextmanager
@@ -51,6 +67,24 @@ def handling():
 def profiles():
     with handling(), database() as manager:
         return manager.profiles()
+
+
+@router.get('/profiles/{profile_id}/export')
+def export(profile_id: ProfileId, lock_id: Digest):
+    with handling(), database() as manager:
+        return manager.export(profile_id, lock_id)
+
+
+@router.post('/import/preview')
+def preview_import(body: ImportLock):
+    with handling(), database() as manager:
+        return manager.preview_import(body.profile_id, body.document)
+
+
+@router.get('/profiles/{profile_id}/updates')
+def updates(profile_id: ProfileId, lock_id: Digest):
+    with handling(), database() as manager:
+        return manager.updates(profile_id, lock_id)
 
 
 @router.get('/search')
@@ -84,7 +118,13 @@ def preview(body: Publish):
         return manager.preview_publish(*resource_library.source_snapshot(), **body.model_dump())
 
 
+@router.post('/bundles/preview')
+def preview_bundle(body: Bundle):
+    with handling(), database() as manager:
+        return manager.preview_bundle(**body.model_dump())
+
+
 @router.post('/publish/{plan_id}/confirm')
 def publish(plan_id: UUID):
     with handling(), database() as manager:
-        return manager.publish(str(plan_id), *resource_library.source_snapshot())
+        return manager.publish(str(plan_id), resource_library.source_snapshot)

@@ -1,8 +1,10 @@
 import type {
+  BundleInput,
   Casting,
   CastingCatalog,
   CastingPreview,
   CreationForm,
+  ImportInput,
   PackageEdit,
   PlanInput,
   ProfileLock,
@@ -17,6 +19,7 @@ import type {
   WorkshopPlan,
   WorkshopProfiles,
   WorkshopSearch,
+  WorkshopUpdates,
 } from './types';
 
 type TokenPrompt = (invalid: boolean) => Promise<string | null>;
@@ -150,6 +153,10 @@ function storyQuery(lock?: ProfileLock, start?: string, player?: string) {
   return query.size ? `?${query}` : '';
 }
 
+function workshopLockPath({ profile_id, lock_id }: ProfileLock, action: 'updates' | 'export') {
+  return `/workshop/profiles/${encodeURIComponent(profile_id)}/${action}?${new URLSearchParams({ lock_id })}`;
+}
+
 export const api = {
   typeInstall: (save: string, branch: string, packages: string[], confirmation?: {
     version: string; approval: string; request_id: string;
@@ -175,6 +182,13 @@ export const api = {
 
   // Workshop
   workshopProfiles: (signal?: AbortSignal) => request<WorkshopProfiles>('/workshop/profiles', { signal }),
+  workshopExport: (lock: ProfileLock, signal?: AbortSignal) =>
+    request<ImportInput['document']>(workshopLockPath(lock, 'export'), { signal }),
+  workshopUpdates: (lock: ProfileLock, signal?: AbortSignal) =>
+    request<WorkshopUpdates>(workshopLockPath(lock, 'updates'), { signal }),
+  previewImport: (input: ImportInput) => request<WorkshopPlan>('/workshop/import/preview', {
+    method: 'POST', body: JSON.stringify(input),
+  }),
   workshopSearch: (source: string, q: string, cursor: string, signal?: AbortSignal) =>
     request<WorkshopSearch>(`/workshop/search?${new URLSearchParams({ source, q, cursor })}`, { signal }),
   workshopPlan: (input: PlanInput) => request<WorkshopPlan>('/workshop/plans', {
@@ -184,6 +198,9 @@ export const api = {
     method: 'POST', body: '{}',
   }),
   previewPublish: (input: PublishInput) => request<PublishPreview>('/workshop/publish/preview', {
+    method: 'POST', body: JSON.stringify(input),
+  }),
+  previewBundle: (input: BundleInput) => request<PublishPreview>('/workshop/bundles/preview', {
     method: 'POST', body: JSON.stringify(input),
   }),
   confirmPublish: (id: string) => request<{ status: string }>(`/workshop/publish/${encodeURIComponent(id)}/confirm`, {

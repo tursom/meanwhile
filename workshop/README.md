@@ -12,11 +12,11 @@ registry/.venv/bin/python -m pip install -r registry/requirements.txt
 admin/.venv/bin/python -B tools/workshop_smoke.py --serve
 ```
 
-脚本启动两个仅监听回环地址的临时服务，自动复制《林间药铺》和其依赖，发布五个包，安装组合「雾松谷」并创建演示存档。打开终端输出的资源站浏览版本，或打开管理台 → 创意工坊 → 雾松谷 → 组合开局。临时管理台有演示站的发布权限，不要对外转发。按 Ctrl+C 退出并清理。去掉 `--serve` 即为自动联调测试。
+脚本启动两个仅监听回环地址的临时服务，自动复制《林间药铺》和其依赖，发布五个资源包和一个整合包，安装组合并创建演示存档。打开终端输出的资源站浏览版本，或打开管理台 → 创意工坊 → 雾松谷 → 组合开局。临时管理台有演示站的发布权限，不要对外转发。按 Ctrl+C 退出并清理。去掉 `--serve` 即为自动联调测试。本机 HTTP 测试可单独运行 `admin/.venv/bin/python -B -m unittest story_server.test_workshop`。
 
 ## 接入自己的资源站
 
-在启动 `./admin/start.sh` 的进程中配置下列环境变量。源别名由小写字母开头，允许小写字母、数字、下划线，最长 64 字符。只接受 HTTPS，回环开发地址允许 HTTP。可同时配置多个站点，但同一组合只使用一个站点。
+在启动 `./admin/start.sh` 的进程中配置下列环境变量。源别名由小写字母开头，允许小写字母、数字、下划线，最长 64 字符。只接受 HTTPS，回环开发地址允许 HTTP。一个组合可显式使用多个源；只连接本机配置的地址，不跟随重定向，不使用远端返回的 URL 或源别名来下载依赖。
 
 ```sh
 export STORY_REGISTRIES='{"community":"https://packages.example.org","dev":"http://127.0.0.1:8780"}'
@@ -32,13 +32,43 @@ export STORY_REGISTRY_TOKEN_COMMUNITY="$MY_PUBLISH_TOKEN"
 1. 创意工坊 → 新建组合，填组合名，选择源，搜索并添加根包，或手填 `作者/包名@精确版本`。每行一个，依赖自动解析。更新时提交的是**完整的目标根包列表**，没有列出的旧根包会移除。
 2. 预览确认将安装的版本、作者、下载与缓存情况。冲突时查看两条依赖路径，改用兼容的包或拆为不同组合。安装和更新联网复核可用性，不能用缓存绕过下架。
 3. 安装成功后选中组合 → 组合开局。只有故事包可以直接开局。人物卡、玩法等按实际选角装配，不是安装就全部启用。普通新建存档入口仍只使用 `content/`。
-4. 更新只影响新开局。上一版可离线回滚；卸载解除组合引用，不删除存档、不删除共享缓存。两者都需要预览确认。回滚不会联网获知新撤回。暂不自动清理缓存、不升级旧档、不支持跨站依赖。
+4. 更新只影响新开局。上一版可离线回滚，回滚不会联网获知新撤回。回滚和卸载都需要预览确认。每次成功变更后自动清理无引用的锁和原文，保留所有组合的当前版、上一版及其共享缓存。卸载解除该组合的两版引用，不删除存档。旧单源锁仍可离线使用、回滚和导出，无需重新安装。
+
+## 跨源、分享与更新
+
+以下接口均以 `/api/v1/workshop` 为前缀。示例 `POST /plans`：
+
+```json
+{
+  "action": "install", "profile_id": "雾松谷", "source": "community",
+  "roots": ["alice/fantasy@1.0.0", "dev:bob/extra@2.0.0"],
+  "overrides": {"life": "dev"}
+}
+```
+
+- 无前缀的根包用默认 `source`，带前缀的用指定别名。依赖默认随声明它的包走；`overrides` 对所有指向该包 ID 的依赖生效，不改根包。上例从 `dev` 取 `life`，作者、精确版本和原文 SHA-256 必须与每条依赖声明一致。不会自动换源。未使用的覆盖、同名异源、版本冲突或循环依赖会被拒绝。现有组合绑定默认站点，改换默认站点请新建组合。
+- `GET /profiles` 返回组合的 `source`、`roots`、`overrides`、`lock_id` 等；组合和计划的 `packages` 均标明 `source`。计划另列 `registries` 供核对。搜索和包信息的 `kind` 为 `package`（旧版本默认值）或 `bundle`。
+- `GET /profiles/{profile_id}/export?lock_id=...` 可离线导出 `workshop.lock/1` JSON。它只包含源别名、站点指纹（基址和站点 ID 的规范 JSON 的 SHA-256）、根包、覆盖及包坐标、种类、大小、双摘要与直接依赖。无令牌、URL、路径、简介或包原文。别名和作者坐标本身会公开。
+- `POST /import/preview` 传 `{"profile_id":"新组合","document":导出的JSON对象}`。接收方须独立核对站点地址并配置相同别名。未配置的别名会在联网前被拒绝。服务端比对站点指纹，重新解析整个依赖图并逐项核对分享锁；成功仅返回 `action: install` 计划。核对来源和版本后才调用 `POST /plans/{plan_id}/apply`。锁不是签名，勿盲目信任分享者。
+- `GET /profiles/{profile_id}/updates?lock_id=...` 按各根包所在站点、作者和包 ID 查询 `sort=version` 首屏（需站点支持全局版本排序）。按三段整数比较，不降级。`items` 仅列有更新的 `{current,latest}` 坐标，`roots` 是含未变根包的完整建议列表。不会独立升级传递依赖。沿用组合 `source`、`overrides`，将新 `roots` 交给 `POST /plans` 重新检查兼容性，再手动确认。导出、更新和整合包预览都要求当前锁，过时返回 409。
 
 ## 作者流程
 
 1. 先向站点申请作者命名空间与发布令牌。创意工坊 → 发布本地包，选择 `content/<id>/package.yaml`，填写许可、分级、说明。只共享有权分发的资料。**清单原文包含注释、隐藏资料和剧透**。
 2. 按依赖顺序发布，例如 `narrative` 在 `shared` 之前，`human`、`life`、`narrative`、`shared` 均先于 `fantasy`。默认绑定同作者，跨作者时明确指定直接依赖作者，必须与本地原文字节完全一致。不要自动代发其他作者的包。
 3. 预览只向远端查询站点信息和依赖元数据。核对原文、作者和摘要，再确认上传。站点开启审核时 `pending` 仅表示已提交。已发布版本不允许覆盖，更新请递增版本号。
+
+**发布整合包**：仅当锁内每个包都来自目标站点时，调用 `POST /bundles/preview`，例如：
+
+```json
+{
+  "source": "community", "profile_id": "雾松谷", "lock_id": "替换为当前锁的64位摘要",
+  "namespace": "bob", "id": "forest_set", "version": "1.0.0",
+  "license": "MIT", "rating": "general", "description": "我的精选组合"
+}
+```
+
+新 ID 不得与任何锁内包重名。预览与普通发布一样显示原文和绑定；生成的 JSON 清单只有 `id`、`version`、根包 ID 到版本的 `requires` 和空 `resources`，不读取创作目录或复制别人的资源。核对后用 `POST /publish/{plan_id}/confirm` 确认。提交元数据包含 `kind: bundle` 和每个根包的作者、精确版本、原文 SHA-256。跨源组合请分享锁文件。
 
 ## CLI 与 API
 

@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Eye, RefreshCw } from 'lucide-react';
 import { api } from '../api';
-import type { PublishInput, PublishPreview, ResourceLibrary } from '../types';
+import type { BundleInput, PublishInput, PublishPreview, ResourceLibrary, WorkshopProfile } from '../types';
 
-export function PublishForm({ source, onPreview }: {
+export function PublishForm({ source, profile, onPreview }: {
   source: string;
-  onPreview: (input: PublishInput) => void;
+  profile?: WorkshopProfile;
+  onPreview: (input: PublishInput | BundleInput) => void;
 }) {
   const [packages, setPackages] = useState<ResourceLibrary['packages']>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const [id, setId] = useState('');
+  const [version, setVersion] = useState('');
   const [namespace, setNamespace] = useState('');
   const [license, setLicense] = useState('');
   const [rating, setRating] = useState<PublishInput['rating']>('general');
@@ -18,38 +20,56 @@ export function PublishForm({ source, onPreview }: {
   const [bindings, setBindings] = useState<Record<string, string>>({});
 
   useEffect(() => {
+    if (profile) return;
     const controller = new AbortController();
     setError('');
     api.listResources(controller.signal).then((library) => {
       if (!controller.signal.aborted) setPackages(library.packages);
     }).catch((ex) => { if (!controller.signal.aborted) setError(ex.message); });
     return () => controller.abort();
-  }, [retry]);
+  }, [retry, profile]);
 
   if (error) return <div className="toolbar-left" role="alert">{error}
     <button type="button" className="btn btn-sm" onClick={() => setRetry(retry + 1)}><RefreshCw size={14} />重试</button>
   </div>;
-  if (!packages) return <span className="muted">正在读取本地资源包…</span>;
-  if (!Object.keys(packages).length) return <div className="empty-state">暂无本地资源包</div>;
+  if (!profile && !packages) return <span className="muted">正在读取本地资源包…</span>;
+  if (packages && !Object.keys(packages).length) return <div className="empty-state">暂无本地资源包</div>;
 
-  const dependencies = Object.entries(packages[id]?.requires ?? {});
+  const dependencies = Object.entries(packages?.[id]?.requires ?? {});
   return <form className="workshop-stack" onSubmit={(e) => {
     e.preventDefault();
+    const fields = { source, id: id.trim(), namespace: namespace.trim(), license: license.trim(), rating, description: description.trim() };
+    if (profile) {
+      onPreview({ ...fields, profile_id: profile.profile_id, lock_id: profile.lock_id, version: version.trim() });
+      return;
+    }
     const overrides = Object.entries(bindings).map(([dep, author]) => [dep, author.trim()]).filter(([, author]) => author);
-    onPreview({
-      source, id, namespace: namespace.trim(), license: license.trim(), rating, description: description.trim(),
-      bindings: overrides.length ? Object.fromEntries(overrides) : undefined,
-    });
+    onPreview({ ...fields, bindings: overrides.length ? Object.fromEntries(overrides) : undefined });
   }}>
+    {profile && <div className="field">
+      <strong>发布整合包 · {source}</strong>
+      <small className="muted">当前锁 · {profile.roots.length} 个根包，不含未安装的修改</small>
+      <div className="chip-list">{profile.roots.map((root) => <span key={root} className="chip mono">{root}</span>)}</div>
+    </div>}
     <div className="grid-2">
-      <div className="field">
+      {profile && <>
+        <div className="field">
+          <label htmlFor="bundle-id">整合包 ID</label>
+          <input className="input" id="bundle-id" required value={id} onChange={(e) => setId(e.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="bundle-version">整合包版本</label>
+          <input className="input" id="bundle-version" required placeholder="1.0.0" value={version} onChange={(e) => setVersion(e.target.value)} />
+        </div>
+      </>}
+      {packages && <div className="field">
         <label htmlFor="publish-package">本地资源包</label>
         <select className="select" id="publish-package" required value={id}
           onChange={(e) => { setId(e.target.value); setBindings({}); }}>
           <option value="">选择资源包</option>
           {Object.entries(packages).map(([name, pkg]) => <option key={name} value={name}>{name} · {pkg.version}</option>)}
         </select>
-      </div>
+      </div>}
       <div className="field">
         <label htmlFor="publish-namespace">作者命名空间</label>
         <input className="input" id="publish-namespace" required value={namespace} onChange={(e) => setNamespace(e.target.value)} />
@@ -80,16 +100,19 @@ export function PublishForm({ source, onPreview }: {
       </div>)}</div>
     </>}
     <div className="toolbar-right">
-      <button className="btn btn-primary" disabled={!id || !namespace.trim() || !license.trim()}><Eye size={14} />发布预览</button>
+      <button className="btn btn-primary" disabled={!id.trim() || (!!profile && !version.trim()) || !namespace.trim() || !license.trim()}>
+        <Eye size={14} />发布预览
+      </button>
     </div>
   </form>;
 }
 
-export function PublishDetails({ input, preview }: { input: PublishInput; preview: PublishPreview }) {
+export function PublishDetails({ input, preview }: { input: PublishInput | BundleInput; preview: PublishPreview }) {
   const dependencies = Object.entries(preview.requires);
   return <>
     <div className="field">
       <strong className="mono">{input.source} · {input.namespace}/{input.id}@{preview.version}</strong>
+      {'lock_id' in input && <small className="mono muted">整合包 · {input.profile_id} · 当前锁 {input.lock_id}</small>}
       <span className="muted">{input.license} · {input.rating}</span>
       <span>{input.description}</span>
     </div>
@@ -98,8 +121,10 @@ export function PublishDetails({ input, preview }: { input: PublishInput; previe
       <span>{item.namespace}/{dep}@{item.version}</span>
       <small className="mono muted">SHA-256 {item.sha256}</small>
     </div>)}
-    <strong>发布原文 · package.yaml</strong>
+    <strong>{'lock_id' in input ? '整合包清单' : '发布原文 · package.yaml'}</strong>
     <pre className="json-pre workshop-raw">{preview.raw}</pre>
-    <span className="casting-warning">完整原文将提交至「{input.source}」，包括注释、隐藏资料和剧情内容。请核对发布权限和敏感信息。</span>
+    <span className="casting-warning">{'lock_id' in input
+      ? `将向「${input.source}」提交生成的整合包清单，请核对依赖及发布权限。`
+      : `完整原文将提交至「${input.source}」，包括注释、隐藏资料和剧情内容。请核对发布权限和敏感信息。`}</span>
   </>;
 }
