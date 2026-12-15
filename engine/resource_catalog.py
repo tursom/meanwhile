@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1] / 'content'
 BUILTINS = frozenset({'core.ResourceType', 'core.System', 'core.Action', 'core.Rule',
-                      'core.Archetype', 'core.TypePackage', 'core.RuleSet'})
+                      'core.Archetype', 'core.TypePackage', 'core.RuleSet', 'core.GraphProgram'})
 _PACKAGE = r'[a-z][a-z0-9_]*'
 PackageId = Annotated[str, Field(pattern=rf'^{_PACKAGE}$')]
 ResourceId = Annotated[str, Field(pattern=rf'^{_PACKAGE}\.[A-Za-z][A-Za-z0-9_]*$')]

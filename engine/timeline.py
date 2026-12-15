@@ -14,7 +14,7 @@ from core import TYPES, VERSION
 from state import normalize, require
 
 
-DB_VERSION = 10
+DB_VERSION = 11
 INTERVAL = 20
 MARKER = '$timeline'
 DELTA = 'delta/1'
@@ -190,7 +190,7 @@ def _decode(row):
 
 
 _HOT_KEYS = (TYPES['core.Snapshot']['fields'].keys() - blocks.COLD) | {
-    blocks.ROOT, '$serial', '$custom', '$types'}
+    blocks.ROOT, '$serial', '$custom', '$types', 'evolution'}
 _FLAGS = {'$rulesets', '$simulation'}
 
 
@@ -198,7 +198,7 @@ def _frame(data, step):
     require(type(data.get('schema_version')) is int and data['schema_version'] == VERSION, '不支持的快照版本')
     resources = data.get('resources', {})
     require(_HOT_KEYS <= data.keys() <= _HOT_KEYS | _FLAGS | {'author', 'resources'} and
-            isinstance(data.get('author', {}), dict) and isinstance(resources, dict) and
+            isinstance(data.get('author', {}), dict) and isinstance(data.get('evolution'), dict) and isinstance(resources, dict) and
             resources.get('catalog') is None, '区块清单无效')
     cas.root_digest(data[blocks.ROOT])
     require(isinstance(data['$types'], str) and re.fullmatch('[0-9a-f]{64}', data['$types'])

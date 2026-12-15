@@ -47,7 +47,7 @@ class TimelineTest(unittest.TestCase):
         return states
 
     def test_schema_and_explicit_branch_revisions(self):
-        self.assertEqual(tree.DB_VERSION, 10)
+        self.assertEqual(tree.DB_VERSION, 11)
         self.assertEqual(self.db.execute('PRAGMA user_version').fetchone(), (tree.DB_VERSION,))
         self.assertEqual({r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
                          {'nodes', 'branches', 'tags', 'active', 'save_identity', 'cas_objects', 'summaries',
@@ -92,9 +92,9 @@ class TimelineTest(unittest.TestCase):
 
     def test_reject_invalid_hot_frames(self):
         hot = json.loads(self.raw(0))
-        self.assertEqual(hot['schema_version'], 13)
+        self.assertEqual(hot['schema_version'], 14)
         for key, value in [('schema_version', 8), ('schema_version', 9), ('schema_version', 10),
-                           ('schema_version', 11), ('schema_version', 12), ('schema_version', 13.0),
+                           ('schema_version', 11), ('schema_version', 12), ('schema_version', 13), ('schema_version', 14.0),
                            ('tracking', {**hot['tracking'], 'turn': True}),
                            ('tracking', {**hot['tracking'], 'turn': 1}),
                            ('$blocks', '0' * 64),

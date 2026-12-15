@@ -97,6 +97,22 @@ class AssistantTests(unittest.TestCase):
         self.assertIn('【各自感知】', data['context'])
         self.assertEqual(data['instruction'], '慢一点')
 
+    def test_advance_without_native_minutes(self):
+        bridge.create_new_save('dream', 'chime', switch_to=False)
+        start = assistant.game.context('dream', 'main', '', False)
+        sleep = {'input': '入睡', 'narration': '入睡', 'advance': {'event_only': True},
+                 'actions': [{'id': 'sleep', 'type': 'chime.Sleep', 'roles': {'actor': 'node:body'}}]}
+        saved, _ = assistant.game.commit('dream', 'main', start['version'], sleep, 'sleep', None)
+        draft = {'input': '等候', 'advance': {'clock': 'chime.Dream', 'ticks': 1}}
+        expected = dict(draft, narration='风吹过站台。')
+        for mode in ('full', 'partial'):
+            self.response.read.return_value = self.answer(expected if mode == 'full' else {'narration': expected['narration']})
+            body = assistant.Assist(version=saved['version'], mode=mode, draft=draft)
+            self.assertEqual(assistant._assist('dream', 'main', body)['draft'], expected)
+            prompt = json.loads(self.http.request.call_args.args[2])['messages'][1]['content']
+            self.assertNotIn('fixed_minutes', prompt)
+            self.assertNotIn('卧室', prompt)
+
     def test_keyless_local_model_never_uses_other_tokens(self):
         os.environ.update(STORY_ASSISTANT_BASE_URL='http://127.0.0.1:8080/v1', STORY_ASSISTANT_API_KEY='')
         with patch.object(assistant, 'HTTPConnection', return_value=self.http):

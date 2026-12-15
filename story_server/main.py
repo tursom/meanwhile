@@ -58,10 +58,12 @@ class Result(BaseModel):
     mode: Literal['full', 'turn', 'delta'] | None = None
     cursor: str | None = None
     simulation: dict[str, Any] | None = None
+    evolution: dict[str, Any] | None = Field(None, exclude_if=lambda value: value is None)
 
 
 class TurnResult(Result):
     outcomes: list[dict[str, Any]]
+    evolution_report: dict[str, Any] | None = None
 
 
 class AuthorResult(Result):

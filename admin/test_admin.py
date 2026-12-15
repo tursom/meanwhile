@@ -102,7 +102,7 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         self.assertTrue(detail['active'])
         self.assertEqual((detail['active_branch'], detail['head_node']), ('main', 0))
         snapshot = detail['head_detail']['snapshot']
-        self.assertEqual(snapshot['schema_version'], 13)
+        self.assertEqual(snapshot['schema_version'], 14)
         self.assertEqual(snapshot['generations']['character:traveler'], 1)
         self.assertEqual(snapshot['characters']['traveler']['profile']['identity']['name'], '小旅人')
         self.assertEqual(snapshot['resources']['seed'], 42)
@@ -197,7 +197,7 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         summaries.assert_not_called()
         iter_nodes.assert_not_called()
         load.assert_not_called()
-        self.assertEqual(bridge.tree.DB_VERSION, 10)
+        self.assertEqual(bridge.tree.DB_VERSION, 11)
         self.assertEqual((item['user_version'], item['head_node'], item['step']), (bridge.tree.DB_VERSION, 1, 1))
         self.assertEqual((item['node_count'], item['branch_count']), (3, 2))
         self.assertEqual(item['time_label'], bridge.engine_story.time_label(head))

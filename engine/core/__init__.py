@@ -2,5 +2,5 @@
 
 from . import characters, items, snapshot
 
-VERSION = 13
+VERSION = 14
 TYPES = {**characters.TYPES, **items.TYPES, **snapshot.TYPES}

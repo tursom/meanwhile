@@ -30,6 +30,8 @@ _SLUG = TypeAdapter(Identifier)
 
 
 class Presentation(Strict):
+    domains: dict[str, Any] = Field(default_factory=dict)
+    bindings: dict[Qualified, Qualified] = Field(default_factory=dict)
     content: list[Namespace] = Field(default_factory=list, max_length=64)
     rewrites: Rewrites = Field(default_factory=Rewrites)
     stdlib: list[Namespace] | None = Field(default=None, max_length=64)

@@ -21,7 +21,7 @@ from rule_ir import validate_bundle
 from property_types import GROUPS, Audience, Importance, Label, Unit
 import stdlib
 from stdlib.std import TYPES as STANDARD_TYPES
-from core import TYPES as CORE_TYPES
+from core import TYPES as CORE_TYPES, VERSION
 from type_system.capabilities import fields_for
 from type_system.expressions import is_optional, parse_type, unwrap_optional
 from type_system.registry import Alias, PropertyDefinition, Qualified
@@ -37,6 +37,7 @@ def source_digest():
                                       'action_contract.py', 'generations.py', 'relation_constraints.py', 'rewrite_index.py',
                                       'rewriting.py', 'transforms.py', 'transform_ledger.py', 'transform_units.py')]
     files.extend(root.glob('author*.py'))
+    files.extend(root.glob('evolution*.py'))
     for folder in ('type_system', 'core', 'stdlib'):
         files.extend((root / folder).rglob('*.py'))
     digest = hashlib.sha256()
@@ -51,6 +52,33 @@ SOURCE_DIGEST = source_digest()
 
 class Strict(BaseModel):
     model_config = ConfigDict(strict=True, extra='forbid', hide_input_in_errors=True)
+
+
+class Pulse(Strict):
+    clock: Qualified
+    ticks: int = Field(gt=0, le=10**15)
+
+
+class EventOnly(Strict):
+    event_only: Literal[True]
+
+    @field_validator('event_only', mode='before')
+    @classmethod
+    def boolean(cls, value):
+        if value is not True:
+            raise ValueError('event_only 必须为 true')
+        return value
+
+
+class TurnInput(Strict):
+    @model_validator(mode='before')
+    @classmethod
+    def duration(cls, raw):
+        if isinstance(raw, dict) and 'advance' in raw:
+            if set(raw) - {'input', 'narration', 'advance', 'actions'}:
+                raise ValueError('advance 不能混用 minutes 或原生编辑')
+            return {**raw, 'minutes': 0}
+        return raw
 
 
 class Actor(Strict):
@@ -132,7 +160,7 @@ class Definition(Strict):
 
 
 class Catalogue(Strict):
-    version: Literal[13]
+    version: Literal[VERSION]
     types: dict[Qualified, Definition]
     properties: dict[Qualified, PropertyDefinition]
 
@@ -383,6 +411,7 @@ class Contracts:
         payment = self.resolve('core.Payment')
         spatial = 'spatial' in modules
         operations = {'arrivals': (list[Nonblank] | MISSING, MISSING),
+                      'advance': (Pulse | EventOnly | MISSING, MISSING),
                       'routes': (dict[Nonblank, list[Nonblank]] if spatial else PRIMITIVES['core.EmptyMap'], {}),
                       'schedule': (list[self.resolve('spatial.Task')] if spatial else PRIMITIVES['core.EmptyList'], []),
                       'timers': (TimerEdits, {}), 'actions': (Actions, []),
@@ -396,9 +425,10 @@ class Contracts:
                                    invoke=(Invocations | MISSING, MISSING),
                                    narrative_blocks=(dict[str, str], {}),
                                    outcomes=(list[Outcome], []),
+                                   evolution_report=(dict[str, JsonValue] | MISSING, MISSING),
                                    payment_balances=(list[self.resolve('std.Money') | None], []),
                                    payments=list[payment], changes=dict[str, JsonValue], **operations)
-        self.turn = create_model('Turn', __base__=Strict, input=Nonblank, narration=Narration,
+        self.turn = create_model('Turn', __base__=TurnInput, input=Nonblank, narration=Narration,
                                  minutes=self.resolve('std.Count'), start_clock=(Clock | None, None),
                                  invoke=(Invocations, []),
                                  simulation=(SimulationEdits | None, None),
@@ -494,8 +524,8 @@ class Contracts:
             if patch:
                 return partial(name, fields)
             if name == 'core.Snapshot':
-                # Optional envelopes outside the pinned v13 type catalogue. Old snapshots
-                # must round-trip byte-for-byte without injecting an empty extension.
+                # Engine-owned state, never available through a turn's changes.
+                fields['evolution'] = (dict[str, JsonValue], ...)
                 fields['author'] = (AuthorState | MISSING, MISSING)
                 fields['resources'] = (dict[str, JsonValue] | MISSING, MISSING)
             return create_model(name, __base__=Actor if actor else Strict, **fields)
@@ -537,8 +567,13 @@ class Contracts:
 
     def schema(self, target):
         model = {'snapshot': self.snapshot, 'turn': self.turn}[target]
-        return {'$schema': 'https://json-schema.org/draft/2020-12/schema',
-                'x-version': self.version, **model.model_json_schema()}
+        schema = model.model_json_schema()
+        if target == 'turn':
+            schema['required'].remove('minutes')
+            pulse = ('input', 'narration', 'advance', 'actions')
+            schema['oneOf'] = [{'required': ['minutes'], 'not': {'required': ['advance']}},
+                               {'required': ['advance'], 'propertyNames': {'enum': list(pulse)}}]
+        return {'$schema': 'https://json-schema.org/draft/2020-12/schema', 'x-version': self.version, **schema}
 
 
 @lru_cache(maxsize=16)

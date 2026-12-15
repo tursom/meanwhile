@@ -25,7 +25,7 @@ class NativeContractTest(unittest.TestCase):
     def test_canonical_catalogue(self):
         raw = RULES.catalogue.model_dump(mode='json')
         self.assertEqual(set(raw), {'version', 'types', 'properties'})
-        self.assertEqual(raw['version'], 13)
+        self.assertEqual(raw['version'], 14)
         self.assertIs(RULES.types, RULES.catalogue.types)
         self.assertFalse(hasattr(RULES, 'namespaces'))
         self.assertEqual({key.split('.')[0] for key in raw['types']},
@@ -41,7 +41,7 @@ class NativeContractTest(unittest.TestCase):
         self.assertNotEqual(Contracts(raw).digest, RULES.digest)
         with self.assertRaises(ValueError):
             Contracts(json.dumps(raw).encode())
-        for version in (6, 7, 8, 9, 10, 11, 12):
+        for version in (6, 7, 8, 9, 10, 11, 12, 13):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 Contracts({**raw, 'version': version})
         raw['types']['Count'] = raw['types']['std.Count']

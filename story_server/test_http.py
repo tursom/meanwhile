@@ -265,6 +265,61 @@ class AuthorHTTP(IsolatedHTTP):
         self.assertEqual(self.execute.call_count, 3)
 
 
+class FacetHTTP(IsolatedHTTP):
+    def test_scoped_context_preview_and_commit(self):
+        bridge.create_new_save('测试档', 'chime', switch_to=False)
+        native = self.call(MAIN + '/context')
+        self.assertEqual(native['evolution']['facet'], 'body')
+        self.assertNotIn('钟楼', native['text'])
+
+        def submit(ctx, action, *, ticks=0, to=None, **extra):
+            actor = 'node:' + ctx['evolution']['facet']
+            advance = {'clock': 'chime.Dream', 'ticks': ticks} if ticks else {'event_only': True}
+            command = {'id': 'act', 'type': action, 'roles': {'actor': actor}}
+            if to:
+                command['params'] = {'to': to}
+            draft = {'input': 'PRIVATE', 'narration': 'PRIVATE', 'advance': advance, 'actions': [command], **extra}
+            if 'minutes' in draft:
+                del draft['advance']
+            preview = self.call(MAIN + '/query', {'command': 'graph', 'args': ['preview', '--brief'],
+                                                   'draft': draft, 'structured': True})['data']
+            committed = self.call(MAIN + '/turns', {'version': ctx['version'], 'turn': draft, 'request_id': action})
+            self.assertEqual(committed['evolution_report'], preview['evolution_report'])
+            self.assertEqual(committed['evolution'], preview['evolution'])
+            self.assertNotIn('PRIVATE', committed['rendered'])
+            return self.call(MAIN + '/context?since=' + ctx['cursor'])
+
+        asleep = submit(native, 'chime.Sleep')
+        self.assertEqual(asleep['mode'], 'full')
+        self.assertIn('车站', asleep['text'])
+        self.assertNotIn('卧室', asleep['text'])
+        self.assertNotIn('PRIVATE', asleep['text'])
+        tower = submit(asleep, 'chime.Walk', ticks=5, to='node:tower', narration='登上钟楼。')
+        self.assertEqual(tower['evolution']['position'], 'node:tower')
+        retry = self.call(MAIN + '/context?regenerate=true')
+        self.assertEqual(retry['evolution'], asleep['evolution'])
+        self.assertNotIn('卧室', retry['text'])
+        ring = submit(tower, 'chime.Ring', ticks=1, narration='铃响。')
+        self.assertNotIn('收音机', ring['text'])
+        stop = submit(ring, 'wait', ticks=20, actions=[])
+        self.assertEqual(stop['mode'], 'delta')
+        self.assertEqual(stop['evolution']['clocks'], {'chime.Dream': 8})
+        self.assertIn('潮水', stop['text'])
+        awake = submit(stop, 'chime.Wake')
+        self.assertEqual(awake['mode'], 'full')
+        self.assertIn('卧室', awake['text'])
+        for hidden in ('钟楼', '潮水', 'PRIVATE', 'chime.Dream'):
+            self.assertNotIn(hidden, awake['text'])
+        self.assertEqual(awake['evolution']['inbox'], [])
+        heard = submit(awake, 'listen', minutes=10, actions=[])
+        self.assertEqual(heard['evolution']['clocks'], {'chime.Real': 2})
+        message, = heard['evolution']['inbox']
+        self.assertEqual(set(message), {'type', 'message', 'at'})
+        self.assertIn('收音机', message['message'])
+        for hidden in ('钟楼', 'chime.Radio', 'sleeper', 'chime.Dream'):
+            self.assertNotIn(hidden, heard['text'])
+
+
 class StoryHTTP(IsolatedHTTP):
     def setUp(self):
         super().setUp()

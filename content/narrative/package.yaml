@@ -78,6 +78,10 @@ resources:
   type: core.ResourceType
   data:
     fields:
+      domains:
+        type: object
+      bindings:
+        type: object
       slug:
         type: text
         required: true
@@ -116,6 +120,10 @@ resources:
   type: core.ResourceType
   data:
     fields:
+      domains:
+        type: object
+      bindings:
+        type: object
       slug:
         type: text
         required: true

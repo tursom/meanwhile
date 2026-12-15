@@ -73,6 +73,8 @@
 
 ## 世界图
 
+**v14 演化域**：世界或故事可声明 `domains` 和 `bindings`。以 [隔岸钟声](../content/chime/package.yaml) 为例，`context` 中有活动形态时检查其 `actions`、`exits`、`pending`。原生域日常推进仍用 `minutes`。独立域和形态动作使用互斥的 `advance`，不得附带 `minutes`、`changes` 或 `simulation`。先预演，再沿同档同分支提交一次，回应决定前不能继续等待。见[演化运行时](EVOLUTION.md)。
+
 **图变换**：用回合顶层 `actions` 按顺序请求动作，`turn.outcomes` 由引擎生成。完整或 `--brief` 预演均返回结果。`graph outcomes --ref character:anna --generation 1 --limit 5` 查本线指定代次的事实，`graph parts character:anna` 查当前部件。两者都是叙述者查询。见 [v13 执行接口](GRAPH_REWRITES.md#v13-执行接口) 和 [眼药水示例](../examples/eye-rewrites.yaml)。
 
 **延时属性操作**：回合顶层 `timers` 可以定时设置或增减节点、边和已挂载组件的属性。无需地图，按游戏内分钟执行。用 `{"timers":{"charge":null}}` 取消待办。场景动作仍用 `schedule`。详见[延时属性操作](GRAPH.md#延时属性操作)。
@@ -318,6 +320,6 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 
 可复用玩法优先查 `types list`，再用[类型包、组件和分支声明](TYPES.md)。临时单体状态仍可使用带生命周期的 `extensions`。普通回合用顶层 `definitions` 声明 `local.*`，顶层 `components` 挂载或更新，不写入 `changes`。先做完整预演。未挂载原生能力时对应字段不存在，不能用 `null` 代替缺席或借普通回合新增。
 
-运行时只接受 SQLite `user_version=10`（`timeline.DB_VERSION`）和 v13 分块快照（`schema_version=13`）。即使快照同为 v13，旧版数据库也不兼容，冷热档均不提供迁移。请保留旧档，用原版本引擎读取；使用新版时按[资源清单格式](RESOURCE_FORMAT.md)准备内容并另建新档。不要直接改版本号。
+运行时只接受 SQLite `user_version=11` 和 `schema_version=14`。原 v13/10 存档请按[时间线迁移说明](TIMELINE.md)离线迁移并校验，不能只改版本号。格式迁移不自动安装新玩法。
 
 本工作区已安装 `.venv`，命令 `python3 story.py` 自动使用它。重建环境使用支持 `compression.zstd` 的 Python 3.14，在本目录运行 `python3 -m venv --copies .venv`，再运行 `.venv/bin/python -m pip install -r requirements-test.txt`（仅游玩可改用 `requirements.txt`）。测试：`.venv/bin/python -B -m unittest discover -v`。

@@ -306,6 +306,31 @@ func TestPreviewFile(t *testing.T) {
 	invoke(t, turn, "预演\n", append(append([]string{"graph"}, args...), "--file", "-")...)
 }
 
+func TestFacetContextAndAdvance(t *testing.T) {
+	const context = `{"text":"demo.Dream 5\n","evolution":{"facet":"sleeper","clocks":{"demo.Dream":5}},"version":"v1","node":1,"step":1,"branch":"main","save":"demo"}`
+	const turn = `{"input":"wait","narration":"bell","advance":{"clock":"demo.Dream","ticks":9007199254740991}}`
+	serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/context") {
+			io.WriteString(w, context)
+			return
+		}
+		key := "turn"
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			key = "draft"
+		}
+		var got map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || string(got[key]) != turn {
+			t.Errorf("unexpected %s: %s, %v", key, got, err)
+		}
+		io.WriteString(w, reply)
+	})
+	t.Setenv("STORY_SAVE", "demo")
+	invoke(t, "", context, "--json", "context")
+	invoke(t, "", "demo.Dream 5\n", "context")
+	invoke(t, turn, reply, "--json", "graph", "preview", "--brief")
+	invoke(t, turn, "已完成\n", "commit", "v1")
+}
+
 func TestRender(t *testing.T) {
 	const (
 		header   = "雨 天 v2 main #0 步 0\n"

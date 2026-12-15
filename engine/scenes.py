@@ -417,11 +417,18 @@ def _room_view(state, observer, here, world, links):
 
 def view(state, who, world=None):
     """Flat local perception plus one room view per explicitly authorized source ID."""
+    import evolution_view
+    facet = evolution_view.view(state, who)
+    if facet and facet['space'] != 'native':
+        return {'observer': who, 'scene': facet['position'], 'name': facet['name'],
+                'exits': facet['exits'], 'evolution': facet}
     observer = ObserverContext(state, who)
     world = world or WorldGraph._from_validated(state)
     links = graph(state)
     local = _room_view(state, observer, observer.scene, world, links)
     local['signals'] = world.perceive(who, observer.scene)
+    if facet:
+        local['evolution'] = facet
     if state.get('author', {}).get('statuses'):
         local['statuses'] = [{'owner': p.owner, 'label': p.label, 'value': value}
                              for p, _, value in observer.candidates() if p.key.startswith('status:')]

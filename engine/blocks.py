@@ -373,6 +373,8 @@ class View:
         return _validated(state, local=True)
 
     def window(self, observer=None, *, context=False):
+        if self.hot.get('evolution'):
+            return self.full()
         # Read-only windows don't run GC and may omit off-screen roots.
         try:
             state = self._slice(observer, context=context)
@@ -394,7 +396,7 @@ class View:
 
     def preview(self, turn, observer=None):
         request = self.rules.turn.model_validate(turn)
-        if not self.hot['tracking']['stamps']:
+        if not self.hot.get('evolution') and not self.hot['tracking']['stamps']:
             try:
                 _, world = self._local_turn(turn, request, observer, preview=True)
                 return world._facts
@@ -405,7 +407,7 @@ class View:
     def commit(self, turn, *, simulation=None):
         """Return a validated hot manifest, or None if this turn needs global validation."""
         request = self.rules.turn.model_validate(turn)
-        if self.hot['tracking']['stamps'] or request.end_scopes:
+        if self.hot.get('evolution') or self.hot['tracking']['stamps'] or request.end_scopes:
             return None  # Off-screen roots and overdue objects require the complete world.
         # Moving a carrier can cancel a future temperature/pose task anywhere.
         if request.routes and next(self.items('@due/'), None):

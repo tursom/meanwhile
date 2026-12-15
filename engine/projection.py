@@ -2,6 +2,7 @@
 
 from typing import get_args
 
+import evolution_view
 import setting
 from observation import ObserverContext
 from property_types import Importance
@@ -20,6 +21,9 @@ def _remote_names(observer):
 
 
 def turn_projection(state, graph=None):
+    local = evolution_view.view(state, state['controlled_id'])
+    if local and local['space'] != 'native':
+        return [local['actor']], {local['actor']: local['facet']}, {}
     observer = ObserverContext(state, state['controlled_id'])
     actors = ['character:' + key for key in sorted(observer.targets['characters'])]
     names = {owner: observer.names[owner] for owner in actors}
@@ -53,12 +57,30 @@ def format_value(prop, value, currency, brief, types):
     return style, text
 
 
+def facet_rows(local):
+    def row(key, label, value):
+        return {'owner': local['actor'], 'key': 'evolution.' + key, 'group': local['facet'],
+                'label': label, 'value': str(value), 'style': 'text', 'importance': 'high'}
+
+    if local['name']:
+        yield row('position', '地点', local['name'])
+    for clock, now in local['clocks'].items():
+        yield row('clock', clock, now)
+    for i, message in enumerate(local['inbox']):
+        yield row(f'inbox.{i}', '收到', message['message'])
+    for i, item in enumerate(local['pending']):
+        yield row(f'pending.{i}', '待决定', item['reason'] + '（' + '、'.join(item['choices']) + '）')
+
+
 def panel(state, *, observer=None, brief=False, graph=None):
     who = state['controlled_id'] if observer is None else observer
+    local = evolution_view.view(state, who)
+    rows = list(facet_rows(local)) if local else []
+    if local and local['space'] != 'native':
+        return rows
     scope = ObserverContext(state, who)
     remote = _remote_names(scope)
     currency = setting.pinned_world(state).currency
-    rows = []
     for prop, name, value in scope.candidates():
         if brief and prop.importance == 'low':
             continue

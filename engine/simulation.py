@@ -203,6 +203,10 @@ class _Window:
             self.beat(window.candidate_id, self.end, window)
 
 
+class InterruptedDraft(dict):
+    """Only the planner may include already-effective scene changes at a breakpoint."""
+
+
 class SimulationPipeline:
     MACRO_SKIP_THRESHOLD = 7 * 1440
 
@@ -212,6 +216,10 @@ class SimulationPipeline:
         store = Overlay(None, view.store, view.root)
         start, player = view.now, view.hot['controlled_id']
         target = start + request.minutes
+        if 'advance' in request.model_fields_set:
+            # Independent pulses never consume native tasks or director candidates.
+            return store, deepcopy(turn), {'status': 'dry_run_ok' if dry_run else 'committed',
+                'actual_end_time': start, 'target_time': start, 'reason': None, 'executed': [], 'director': {}}
         if target >= 10**18:
             raise ValueError('超出模拟时间范围')
         edits = request.simulation or SimulationEdits()
@@ -220,19 +228,40 @@ class SimulationPipeline:
             exchange = AgentExchange(agent_version, request.input, target, edits.director_replies)
         elif edits.director_replies:
             raise ValueError('导演答复需要与客户端预演相同的版本')
-        window = _Window(store, start, target, node_id, player, generator, dry_run, exchange)
+        stop = target
+        interruption = None
+        if view.hot.get('evolution'):
+            from evolution import native
+            forecast = native(deepcopy(view.hot['evolution']), request.minutes)
+            if forecast['interrupted']:
+                stop, interruption = forecast['actual_until'], forecast['reason']
+        window = _Window(store, start, stop, node_id, player, generator, dry_run, exchange)
         window.run()
+        if window.end == stop and interruption:
+            window.reason = interruption
         if exchange:
             exchange.finish(window.budget, dry_run)
         end = window.end
         if window.reason:
             # Nothing supplied for the requested endpoint is true at the breakpoint yet.
-            draft = {'input': request.input, 'narration': window.reason, 'minutes': end - start}
+            draft = InterruptedDraft(input=request.input, narration=window.reason, minutes=end - start)
             if request.start_clock is not None:
                 draft['start_clock'] = request.start_clock
         else:
             draft = deepcopy(turn)
             draft.pop('simulation', None)
+            if view.hot.get('evolution'):
+                # The closed graph cannot prove independence of a native backfill.
+                # Permit historical annotations, never new projections or recomputation.
+                for event in edits.events:
+                    at = event.get('valid_time', end)
+                    if type(at) is not int or at < end and (event.get('event_type') != 'note'
+                            or event.get('projections_spec') or event.get('causal_parents')):
+                        raise ValueError('无法证明历史补录不影响已结算事实，请从影响发生前分叉')
+                for field in edits.fields:
+                    at = field.get('valid_from', end)
+                    if type(at) is not int or at < end:
+                        raise ValueError('不能追溯修改已结算区间的宏观场，请从更早节点分叉')
             macro = MacroFieldEngine()
             for key, spec in edits.field_types.items():
                 macro.declare(store, key, spec)

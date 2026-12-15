@@ -90,6 +90,7 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         setting.overlay(components.setdefault(owner, {}), edits['components'])
     state = {
         'schema_version': VERSION, 'story_id': story_id, 'world_id': config.world,
+        'evolution': {},
         'tracking': lifecycle.Tracking().model_dump(),
         'timers': {},
         'controlled_id': controlled,
@@ -112,6 +113,10 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         resource_runtime.initialize(state, catalog, seed, setting.lore(config.world, catalog))
     type_modules.install_graph(state)
     scenes.seed(state, start, setting.world(config.world))
+    base = setting.world(config.world)
+    if base.domains or config.domains or base.bindings or config.bindings:
+        import evolution
+        state['evolution'] = evolution.initialize(state, base, config)
     if plan and plan.initial:
         # Patches refer to the same defaulted values returned by inspect, even for optional fields.
         state = normalize(state)
@@ -148,6 +153,9 @@ def switch_control(previous, who):
     require(who != old, '已经在控制该人物')
     state = deepcopy(previous)
     state['controlled_id'] = who
+    if state['evolution']:
+        import evolution
+        evolution.control(state['evolution'], who)
     scenes.sync_location(state)
     state['pending'] = [event for event in state['pending'] if not (
         event['task']['kind'] == 'pose' and event['task']['target'] == who)]
@@ -173,6 +181,9 @@ def _validated(state, *, local=False, writes=None):
             type_modules.validate_property(result, owner, field, entry['value'])
     people = result['characters']
     config = setting.pinned_story(result)
+    if result['evolution']:
+        import evolution
+        evolution.check_state(result)
     require(result['world_id'] == config.world and result['origin'] in config.starts, '世界或起点不匹配')
     narrative.validate(result)
     visitors = result['visitors']
@@ -297,9 +308,30 @@ def _advance(graph, turn, *, local=False, count_turn=True):
     require('simulation' not in request.model_fields_set, '模拟变更须通过时间线提交或预演')
     state = deepcopy(previous)
     state['step'] += 1
+    if 'advance' in request.model_fields_set:
+        import evolution
+        require(bool(state['evolution']), '本世界未配置独立演化域')
+        state['turn'] = evolution.play(state, request)
+        if 'resources' in state:
+            state['resources']['events'] = []
+        narrative.settle(state, views.blocks_for_turn(state, request))
+        return _validated(state), {}, []
+    domain_report = None
+    if state['evolution']:
+        import evolution
+        from simulation import InterruptedDraft
+        domain_report = evolution.native(state['evolution'], request.minutes)
+        if domain_report['interrupted'] and not isinstance(turn, InterruptedDraft):
+            draft = {'input': request.input, 'minutes': domain_report['actual_until'] - domain_report['from'],
+                     'narration': domain_report['reason']}
+            if request.start_clock is not None:
+                draft['start_clock'] = request.start_clock
+            request = for_registry(previous['definitions']).turn.model_validate(draft)
     state['tracking']['turn'] += int(count_turn)
     state['turn'] = {'payments': [], 'changes': {}, 'routes': {}, 'schedule': [],
                      **request.model_dump(mode='json', exclude_unset=True)}
+    if domain_report is not None:
+        state['turn']['evolution_report'] = domain_report
     changes = request.changes
     for who, edit in changes.get('characters', {}).items():
         require(who in state['characters'], '人物未登记')

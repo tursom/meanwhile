@@ -80,7 +80,9 @@ python3 engine/story.py card shared.anna           # 查人物资源
 python3 engine/story.py form --story old-town --start 初遇 --player shared.tursom
 ```
 
-`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。当前存档要求 SQLite `user_version=10` 和快照 `schema_version=13`，旧库请保留并用原版本读取。
+`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。当前存档要求 SQLite `user_version=11` 和快照 `schema_version=14`。升级前先阅读 [v13 存档迁移与验证](engine/TIMELINE.md)。
+
+**正交世界**：新故事「隔岸钟声」的短名是 `chime`。见[演化域运行时](engine/EVOLUTION.md)、[图程序](engine/EVOLUTION_PROGRAM.md)、[竞争与持续动作](engine/EVOLUTION_JOBS.md)及[演化程序升级](engine/EVOLUTION_UPGRADE.md)。存档格式升级不会替换旧故事锁定的世界法则。
 
 ## 引擎能做什么
 

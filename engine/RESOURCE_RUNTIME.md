@@ -62,4 +62,4 @@ resources:
 
 ## 迁移
 
-SQLite `user_version=10`。`tools/convert_content.py` 和 `tools/migrate_resources.py` 只针对本次已核对的旧项目，不能当作通用升级器。前者从独立备份输出到空目录；后者在目录锁内校验备份、旧库、当前档和每个时间线节点，默认只试迁，`--publish` 才逐库原子替换。它拒绝未覆盖的旧格式、冷档、访客、场外模拟与意外变动；仅特定单根 v3 存档使用旧 Git 修订的只读时间线。禁止用修改版本号代替转换。正常开档读档不加载转换工具。
+当前格式为 SQLite 11、快照 v14。由 SQLite 10、快照 v13 升级时使用[专用迁移工具](TIMELINE.md)，已启用的图程序更换版本见[规则升级](EVOLUTION_UPGRADE.md)。`tools/convert_content.py` 和 `tools/migrate_resources.py` 是历史工具，不能用于当前格式。禁止用修改版本号代替转换。正常开档读档不加载转换工具。

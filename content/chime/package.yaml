@@ -1,0 +1,113 @@
+id: chime
+version: 1.0.0
+requires: {narrative: 1.0.0}
+resources:
+- id: chime.Burn
+  type: core.GraphProgram
+  data:
+    ir: story.graph/1
+    select: {lamp: chime.Lamp}
+    clock: chime.Dream
+    trigger: tick
+    evolution: {field: lamp.fuel, op: linear, rate: -1, minimum: 0}
+    thresholds:
+    - {crosses_down: 0, emit: chime.Extinguished}
+- id: chime.Remember
+  type: core.GraphProgram
+  data:
+    ir: story.graph/1
+    select: {mind: chime.Mind}
+    clock: chime.Dream
+    trigger: {event: chime.BellRung}
+    changes: [{field: mind.bells, op: add, value: 1}]
+- id: chime.Traveler
+  type: narrative.Character
+  data:
+    identity: {name: 旅人}
+- id: chime.Map
+  type: narrative.Map
+  data:
+    scenes:
+      room:
+        name: 卧室
+        facilities: {radio: 一台调到空频的收音机}
+- id: chime.World
+  type: narrative.World
+  data:
+    slug: chime
+    name: 雾岸
+    layout: chime.Map
+    lore: {}
+    stdlib: [spatial, perception]
+    archetypes:
+      world.Sleeper:
+        capabilities: [spatial.Located, perception.Local]
+    default_archetype: world.Sleeper
+    domains:
+      active: body
+      programs: [chime.Burn, chime.Remember]
+      clocks:
+        chime.Real: {kind: native, unit: 分钟}
+        chime.Dream: {kind: independent, unit: 刻}
+      layers:
+        chime.Body: {clock: chime.Real, space: native}
+        chime.Sleep:
+          clock: chime.Dream
+          space: graph
+          places: [chime.Place]
+          movement: {edges: [chime.Path], direction: both}
+      graph:
+        nodes:
+          lamp: {type: chime.Lamp, layer: chime.Sleep, properties: {fuel: 15}}
+          mind: {type: chime.Mind, layer: chime.Sleep, properties: {bells: 0}}
+          station: {type: chime.Place, layer: chime.Sleep, properties: {name: 车站}}
+          tower: {type: chime.Place, layer: chime.Sleep, properties: {name: 钟楼}}
+          pier: {type: chime.Place, layer: chime.Sleep, properties: {name: 码头}}
+        edges:
+          stairs: {type: chime.Path, source: 'node:station', target: 'node:tower'}
+          ramp: {type: chime.Path, source: 'node:tower', target: 'node:pier'}
+      facets:
+        body: {actor: 'character:traveler', layer: chime.Body}
+        sleeper: {actor: 'character:traveler', layer: chime.Sleep, position: 'node:station'}
+      actions:
+        chime.Sleep: {facet: body, switch: sleeper}
+        chime.Wake: {facet: sleeper, switch: body}
+        chime.Stay: {facet: sleeper}
+        chime.Listen: {facet: body, emit: chime.Listened}
+        chime.Walk: {facet: sleeper, move: true, duration: 1}
+        chime.Ring: {facet: sleeper, at: 'node:tower', emit: chime.BellRung, duration: 1}
+      jobs:
+        resources:
+          chime.Tools: {kind: tool, clock: chime.Dream, layer: chime.Sleep, materials: 20, policy: deny_all}
+        actions:
+          chime.Repair: {op: start, resource: chime.Tools, facet: sleeper, duration: 10, cost: 1, emit: chime.Repaired, release_on_pause: true, refund_unused: true}
+          chime.Pause: {op: pause, resource: chime.Tools, facet: sleeper}
+          chime.Resume: {op: resume, resource: chime.Tools, facet: sleeper}
+          chime.Cancel: {op: cancel, resource: chime.Tools, facet: sleeper}
+      bridges:
+        chime.Radio:
+          from: sleeper
+          to: body
+          'on': chime.BellRung
+          delay: 2
+          emit: chime.Chime
+          message: 收音机里响了一声。仔细听听吗？
+          decision: true
+          choices: [chime.Listen]
+      schedule:
+      - {at: 8, to: sleeper, emit: chime.Tide, message: 潮水翻上站台。醒来还是留下？, decision: true, choices: [chime.Wake, chime.Stay]}
+      - {at: 103, to: body, emit: chime.Knock, message: 门外响起敲门声。}
+- id: chime.Story
+  type: narrative.Story
+  data:
+    slug: chime
+    name: 隔岸钟声
+    world: chime.World
+    initial_control: traveler
+    cast: {traveler: chime.Traveler}
+    default_start: 入夜
+    starts:
+      入夜:
+        scene: room
+        clock: '22:00'
+        next: 床边的收音机只有沙沙声。窗外很安静。

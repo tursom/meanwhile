@@ -798,7 +798,7 @@ class StoryTest(unittest.TestCase):
         self.commit(token, changes={'characters': {'anna': {'body': {'stamina': {'current': {'increase': 1}}}}}})
         self.assertIn('61/100点', self.cli('panel', '--as', 'anna', '--brief'))
         self.assertIn('60/100点', self.cli('panel', '--as', 'anna', '--step', '0'))
-        self.assertEqual(self.snapshot()['schema_version'], 13)
+        self.assertEqual(self.snapshot()['schema_version'], 14)
 
 
 if __name__ == '__main__':

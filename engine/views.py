@@ -3,6 +3,7 @@
 import re
 from typing import get_args
 
+import evolution_view
 import narrative
 import projection
 import setting
@@ -143,6 +144,20 @@ class Markdown:
 
 
 def render(state, *, body=True, graph=None):
+    local = evolution_view.view(state, state['controlled_id'])
+    extra = ''
+    if local:
+        report = evolution_view.report(state, local)
+        body = body and not (report.get('switch') or report.get('interrupted') or report.get('status') == 'interrupted')
+        extra = _quote('  \n'.join(f"{_inline(row['label'])}：{_inline(row['value'])}"
+                                  for row in projection.facet_rows(local)))
+        if local['space'] != 'native':
+            # Native widgets, speaker names and payment references are outside this facet.
+            turn = state['turn']
+            prose = narrative.plain(turn['narration']) if body and (turn.get('advance') or report) else ''
+            return _join('ui.Column', [prose, extra])
     renderer = Markdown(state, graph, body)
     text = renderer.widget(renderer.registry.turn, renderer.me)
+    if extra:
+        text = _join('ui.Column', [text, extra])
     return '【创世模式】\n' + text if state.get('author', {}).get('mode') else text

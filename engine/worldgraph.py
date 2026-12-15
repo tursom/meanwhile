@@ -266,7 +266,7 @@ def _changed(before, after):
         for key in left.keys() | right.keys():
             if left.get(key) != right.get(key):
                 yield ('graph', group, key)
-    for name in ('world', 'pending', 'memory', 'controlled_id'):
+    for name in ('world', 'pending', 'memory', 'controlled_id', 'evolution'):
         if before[name] != after[name]:
             yield (name,)
     left, right = before['tracking']['expiry'], after['tracking']['expiry']

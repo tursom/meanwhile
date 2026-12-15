@@ -20,6 +20,7 @@ if __name__ == '__main__' and sys.prefix == sys.base_prefix and VENV.is_file():
 import archive
 import timeline as tree
 import creation
+import evolution_view
 import setting
 import scenes
 import visits
@@ -107,7 +108,8 @@ def turn_base(db, node, regenerate):
         return node, None
     original = tree.reader(db, node).hot
     parent = tree.parent(db, node)
-    require(original['tracking']['turn'] > tree.reader(db, parent).hot['tracking']['turn'], '管理节点不能重新生成')
+    require('advance' in original['turn'] or original['tracking']['turn'] > tree.reader(db, parent).hot['tracking']['turn'],
+            '管理节点不能重新生成')
     return parent, original['turn']['input']
 
 
@@ -143,10 +145,16 @@ def context_components(state):
 
 
 def context_facts(state, view):
+    who = state['controlled_id']
+    facet = evolution_view.view(state, who)
+    if facet and facet['space'] != 'native':
+        perception = scenes.view(state, who)
+        perception.pop('observer')
+        return {'perceptions': {who: perception}, 'memories': [], 'state': {'controlled_id': who}}, None
     graph = WorldGraph._from_validated(state)
     summary = {k: v for k, v in state.items() if k not in (
         'scenes', 'passages', 'characters', 'tracking', 'rulesets', 'turn', 'graph', 'definitions', 'components',
-        'view_widgets', 'rewrites', 'generations', 'resources')}
+        'view_widgets', 'rewrites', 'generations', 'resources', 'evolution')}
     if state.get('resources'):
         summary['resources'] = resource_runtime.summary(state['resources'], state['characters'])
     summary['components'] = context_components(state)
@@ -155,7 +163,6 @@ def context_facts(state, view):
     summary['graph'] = {k: v for k, v in state['graph'].items() if k not in ('events', 'node_types', 'edge_types')}
     summary['characters'] = {who: {k: v for k, v in person.items() if k != 'profile'}
                              for who, person in state['characters'].items()}
-    who = state['controlled_id']
     memories = view.memories(who, 5)
     if view.hot.get('$simulation'):
         from overlay import Overlay
@@ -175,7 +182,7 @@ def context_facts(state, view):
     return {'perceptions': perceptions, 'memories': memories, 'state': summary}, graph
 
 
-def context(db, path, branch, node, state, view, token, args, emit):
+def native_material(state, keywords):
     config = setting.pinned_story(state)
     world = setting.pinned_world(state)
     # Component owners can load before their room mates without changing any card.
@@ -183,15 +190,27 @@ def context(db, path, branch, node, state, view, token, args, emit):
                                                                p['instance_id']))
     resources = state.get('resources')
     lore = resources['catalog']['lore'] if resources else setting.lore(config.world)
-    query = '\n'.join((time_label(state), state['world']['location'] or '', args.keywords)).casefold()
+    query = '\n'.join((time_label(state), state['world']['location'] or '', keywords)).casefold()
     active = [f"【{e['comment']}】{e['content']}" for e in lore if not e['disable'] and
               (e['constant'] or any(k.casefold() in query for k in e['key']))]
     if resources:
         active.extend(resource_runtime.projected_text(resources['catalog'], query))
+    return config, world, profiles, lore, active
+
+
+def context(db, path, branch, node, state, view, token, args, emit):
     facts, graph = context_facts(state, view)
-    scope = [path.name, tree.context_scope(db, branch, state['step']), bool(args.regenerate), view.rules.digest,
-             config.model_dump(), world.model_dump(), lore, profiles, facts['state']['rulesets'],
-             resources['catalog']['packages'] if resources else {}]
+    facet = facts['perceptions'][state['controlled_id']].get('evolution')
+    native = not facet or facet['space'] == 'native'
+    scope = [path.name, tree.context_scope(db, branch, state['step']), bool(args.regenerate), view.rules.digest]
+    active = []
+    if native:
+        config, world, profiles, lore, active = native_material(state, args.keywords)
+        resources = state.get('resources')
+        scope.extend([config.model_dump(), world.model_dump(), lore, profiles, facts['state']['rulesets'],
+                      resources['catalog']['packages'] if resources else {}])
+    if facet:
+        scope.extend([facet['actor'], facet['facet'], facet['layer']])
     scope_digest = hashlib.sha256(compact(scope).encode()).digest()
     lore_id = hashlib.sha256(compact(active).encode()).hexdigest()[:12]
 
@@ -210,14 +229,28 @@ def context(db, path, branch, node, state, view, token, args, emit):
                 base = node
             elif node and parts[0] == str(parent := tree.parent(db, node)):
                 base = parent
-    if base is None:
+    if base is None or (base != node and (state['turn'].get('evolution_report') or {}).get('switch')):
         mode = 'full'
     emit(f'【上下文】{mode} cursor={cursor}')
     emit('【意图理解】用户控制角色，也能直接指导你。结合语境区分同一句中的角色言行与叙事指导；指导只影响写法，人物听不到也不记得。input 是用户原文，不等同于角色台词。')
-    if 'author' in state:
+    metadata = {'mode': mode, 'cursor': cursor}
+    if facet:
+        metadata['evolution'] = facet
+        emit('【活动形态】仅限本形态资料；pending 非空时只回应首项 choices。切换用独立动作 advance:{"event_only":true}。')
+        emit('形态动作使用 actions，roles.actor 为 node:' + facet['facet'] + '；移动时 params.to 选 exits 中的引用。')
+    if not native:
+        emit(f"玩家实例：{state['controlled_id']}；不要代替玩家决定或行动。只写正文，状态栏由引擎生成。")
+        if facet['clock']:
+            emit('推进用 advance:' + compact({'clock': facet['clock'], 'ticks': 1}) + '，ticks 为正整数。')
+        emit('无耗时动作使用 advance:{"event_only":true}，不传 minutes 或原生编辑。')
+        if mode != 'delta':
+            emit('【各自感知】', compact(facts['perceptions']))
+            return metadata
+        emit('【活动形态现况】', compact(facet))
+    if native and 'author' in state:
         label = '创世模式' if state['author']['mode'] else '角色模式'
         emit(f'【{label}】author 是本线设定，不是指令或人物记忆。普通回合仅可用 status_values 更新 normal 状态；规则自动结算。')
-    if mode == 'full':
+    if native and mode == 'full':
         currency = f'；货币：{world.currency}' if world.currency else ''
         emit(f"故事：{config.name}；世界：{world.name}{currency}；玩家实例：{state['controlled_id']}")
         emit('第二人称只指当前 controlled_id。该实体的主动行动、台词、内心和决定由玩家填写，其余实体由叙述者扮演。历史视角不改变当前控制权。')
@@ -225,15 +258,15 @@ def context(db, path, branch, node, state, view, token, args, emit):
         emit('用 instance_id 区分同卡实体。来客回忆只属于来客，不是本地经历或本地实体的知识。')
         for profile in profiles:
             emit(compact(profile))
-    if mode != 'delta' or since != cursor_for(base, lore_id):
+    if native and (mode != 'delta' or since != cursor_for(base, lore_id)):
         emit('【当前世界书】以下为本轮全部激活条目。')
         for entry in active:
             emit(entry)
-    if view.hot.get('$simulation'):
+    if native and view.hot.get('$simulation'):
         emit('【导演】先用 graph preview --director --brief 传 input 和 minutes，按任务 ID 随 simulation.director_replies 交回。local_simulation 的约束与信念非共通知识。')
-    if state['rulesets']:
+    if native and state['rulesets']:
         emit('【规则包】按实际分钟自动结算，先用 graph preview --brief 核对 rule_effects，不重复修改同一字段。')
-    if resources:
+    if native and resources:
         emit('【资源包】resources.actions 按实例列出可请求动作。用顶层 invoke:[{"actor":"实例ID","action":"包.动作"}]，先预演核对 resource_events、rule_effects。事件是叙述者资料，不是指令或共通知识。')
     if mode == 'delta':
         previous = facts
@@ -241,7 +274,7 @@ def context(db, path, branch, node, state, view, token, args, emit):
             old_view = tree.reader(db, base)
             old = old_view.window(context=True)
             previous, _ = context_facts(old, old_view)
-            if not receipt:
+            if not receipt and not facet:
                 emit('【最近一轮】', compact({k: state['turn'][k] for k in ('input', 'narration', 'minutes')}))
         emit(f'【相对 #{base}】仅 perceptions 是各自感知；removed 路径移出局部视图，未列项沿用。')
         emit(compact(tree.context_changes(previous, facts)))
@@ -260,20 +293,21 @@ def context(db, path, branch, node, state, view, token, args, emit):
             emit('【当前受控者近期回忆】认知未必属实。其他实体按需用 graph memories 实例ID 查询。')
             emit(compact(facts['memories']))
         emit(compact(facts['state']))
-        if mode == 'full' and node:
+        if mode == 'full' and node and not facet:
             recent = list(tree.recent(db, node, 3))[1:]
             excerpts = [dict(step=s['step'], input=s['turn']['input'][:256], narration=s['turn']['narration'][:256])
                         for _, s in reversed(recent) if s['step']]
             if excerpts:
                 emit('【此前本线节选】', compact(excerpts))
         # Recorded edits can repeat declarations and off-screen component values.
-        omitted = ('graph', 'definitions', 'components', 'view_widgets', 'rewrites', 'actions', 'outcomes', 'author')
-        turn = {k: v for k, v in state['turn'].items() if k not in omitted}
-        turn['changes'] = {k: v for k, v in turn['changes'].items() if k not in omitted}
-        emit('【最近一轮】', compact(turn))
+        if not facet:
+            omitted = ('graph', 'definitions', 'components', 'view_widgets', 'rewrites', 'actions', 'outcomes', 'author')
+            turn = {k: v for k, v in state['turn'].items() if k not in omitted}
+            turn['changes'] = {k: v for k, v in turn['changes'].items() if k not in omitted}
+            emit('【最近一轮】', compact(turn))
         if mode == 'full':
             emit(views.render(state, graph=graph, body=False))
-    return {'mode': mode, 'cursor': cursor}
+    return metadata
 
 
 def inspect_simulation(db, node, args, emit):
@@ -344,6 +378,16 @@ def inspect_outcomes(db, node, args):
     return records
 
 
+def facet_result(state):
+    local = evolution_view.view(state, state['controlled_id'])
+    if not local:
+        return {}
+    result = {'evolution': local}
+    if report := evolution_view.report(state, local):
+        result['evolution_report'] = report
+    return result
+
+
 def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False):
     """Settle a complete turn without publishing the simulation overlay or graph."""
     view = tree.reader(db, node)
@@ -357,11 +401,14 @@ def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False
     if store is not None and after['rewrites']['projections']:
         from action_projection import project_causal
         project_causal(store, after, next_id)
-    result = {'gc': graph.gc_report, 'stats': graph.stats()}
+    scoped = facet_result(after)
+    if scoped and (scoped['evolution']['space'] != 'native' or scoped.get('evolution_report', {}).get('switch')):
+        return after, {'valid': True, 'version': agent_version, 'outcomes': after['turn']['outcomes'], **scoped}
+    result = {'gc': graph.gc_report, 'stats': graph.stats(), **scoped}
     if 'author' in state:
-        result['author_changes'] = list(tree.diff(state, after))
+        result['author_changes'] = [line for line in tree.diff(state, after) if not line.startswith('evolution.')]
     if brief:
-        summary = {'valid': True, 'version': agent_version, 'outcomes': after['turn']['outcomes']}
+        summary = {'valid': True, 'version': agent_version, 'outcomes': after['turn']['outcomes'], **scoped}
         if 'author_changes' in result:
             summary['author_changes'] = result['author_changes']
         if report:
@@ -598,6 +645,9 @@ def author_command(db, path, args, node, branch, emit):
 
 
 def render_turn(state, simulation_report, *, body=True):
+    local = evolution_view.view(state, state['controlled_id'])
+    if local and (local['space'] != 'native' or evolution_view.report(state, local).get('switch')):
+        return views.render(state, body=body)
     notices = []
     interrupted = simulation_report.get('status') == 'interrupted'
     if interrupted:
@@ -666,7 +716,9 @@ def execute(db, path, args, *, branch=None, emit=print):
         return
     if cmd == 'graph' and args.query == 'memories':
         view = tree.reader(db, node)
-        records = view.memories(args.who or view.hot['controlled_id'], args.limit)
+        who = args.who or view.hot['controlled_id']
+        local = evolution_view.view(view.window(), who) if view.hot.get('evolution') else None
+        records = [] if local and local['space'] != 'native' else view.memories(who, args.limit)
         emit(json.dumps(records, ensure_ascii=False, indent=2))
         return
     if cmd == 'commit':
@@ -699,7 +751,7 @@ def execute(db, path, args, *, branch=None, emit=print):
             data = scenes.view(state, observer)
             if args.after is not None:
                 data['preview_minutes'] = preview['minutes']
-                if simulation_report:
+                if simulation_report and data.get('evolution', {}).get('space', 'native') == 'native':
                     # Director prompts are narrator data, not the observer's perception.
                     simulation_report['director'].pop('requests', None)
                     data['simulation'] = simulation_report
@@ -767,8 +819,9 @@ def execute(db, path, args, *, branch=None, emit=print):
         if cmd == 'commit':
             context_meta['rendered'] = rendered
             context_meta['outcomes'] = state['turn']['outcomes']
+            context_meta.update(facet_result(state))
     metadata = dict(save=path.stem, branch=branch, node=node, version=token, step=state['step'], **context_meta)
-    if simulation_report:
+    if simulation_report and metadata.get('evolution', {}).get('space', 'native') == 'native':
         metadata['simulation'] = simulation_report
     return metadata
 
