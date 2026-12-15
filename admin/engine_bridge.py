@@ -19,6 +19,8 @@ if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
 import archive  # noqa: E402
+import casting as casting_engine  # noqa: E402
+import casting_presets  # noqa: E402
 import contracts  # noqa: E402
 import creation  # noqa: E402
 import narrative  # noqa: E402
@@ -131,6 +133,38 @@ def story_creation_form(story_id: str, start: str | None = None, player: str | N
     refresh_engine_caches()
     config = setting.story(story_id)
     return creation.questionnaire(config, start or config.default_start, player)
+
+
+def casting_options(story_id: str, start: str | None = None) -> dict:
+    refresh_engine_caches()
+    return casting_engine.options(story_id, start=start)
+
+
+def _resolve_casting(casting: dict | None, preset: str | None) -> dict | None:
+    if preset is not None:
+        if casting is not None:
+            raise ValueError('casting 和 preset 不能同时指定')
+        return casting_presets.get(engine_story.SLOTS, preset)
+    return None if casting is None else casting_engine.validate(casting)
+
+
+def preview_casting(story_id: str, start=None, player=None, answers=None, seed=None, casting=None, preset=None,
+                    *, inspect: bool = False) -> dict:
+    refresh_engine_caches()
+    return casting_engine.preview(story_id, start=start, player=player, answers=answers, seed=seed,
+                                  casting=_resolve_casting(casting, preset), inspect=inspect)
+
+
+def list_casting_presets() -> dict:
+    return casting_presets.list_presets(engine_story.SLOTS)
+
+
+def save_casting_preset(name: str, casting: dict, overwrite: bool = False) -> dict:
+    return casting_presets.save(engine_story.SLOTS, name, casting, overwrite)
+
+
+def delete_casting_preset(name: str) -> dict:
+    return casting_presets.delete(engine_story.SLOTS, name)
 
 
 # ---------------------------------------------------------------------------
@@ -312,15 +346,19 @@ def create_new_save(
     seed: int | None = None,
     switch_to: bool = True,
     control: str | None = None,
+    casting: dict | None = None,
+    preset: str | None = None,
 ) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
+    resolved = _resolve_casting(casting, preset)
     with slots_lock():
         if switch_to:
             archive.regular(engine_story.ACTIVE)
         ns = type('Args', (), {
             'command': 'new', 'name': name, 'story': story_id,
             'start': start, 'player': player, 'answers': answers or {}, 'seed': seed, 'control': control,
+            'casting': resolved,
         })()
         engine_story.create(path, ns)
         if switch_to:

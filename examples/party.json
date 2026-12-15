@@ -1,0 +1,7 @@
+{
+  "add": {
+    "artist": {"card": "residents.baizhi", "adaptation": "custom", "occupation": "画师", "relation": "邻居"},
+    "baker": {"card": "residents.sutao", "adaptation": "custom", "occupation": "面点师", "arrival": "natural"}
+  },
+  "relationships": {"baker->artist": "一起长大的朋友"}
+}

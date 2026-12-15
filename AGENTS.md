@@ -25,3 +25,9 @@
 多实体的持久关系、共享事件和传播规则见 `engine/GRAPH.md`。按需用 `graph memories 人物ID` 查询其所知；不要给每位在场者生成相同的主观摘要。新规则先用 `graph preview` 试算，最终随单步 `commit` 提交。历史节点必须经 `timeline` 还原，勿直接将数据库列当成快照。冷归档见 `engine/ARCHIVE.md`，只在用户要求时执行归档，读档无需手工解压。
 
 用户要求新开局时，优先通过常驻服务管理接口 `GET /api/v1/stories/{故事短名}/form`（离线或无管理权限时执行 `python3 engine/story.py form --story 故事短名`，有指定起点、人物资源时加 `start`/`--start`、`player`/`--player`）获取问卷，按 `engine/README.md` 的创角流程用 `ask_user` 一次收集未提供的可填项。用户明确要求默认开局则跳过可选项；已有答案不重问。创角完成前不要调用 `POST /api/v1/saves/new` 或执行 `new`，不得改共享资源或原存档。仅讨论、开发或预览问卷时不要弹出表单或开档。
+
+开局选角见 `engine/CASTING.md`。按玩家自然语言查 `GET /api/v1/stories/{故事短名}/casting` 和按需查 `/api/v1/casting-presets`，离线用 `casting options`、`preset list`。未指定阵容沿用默认；有选角要求时将必要澄清和创角问题合并。角色适配由当前 Agent 按目标世界整理为 `casting` 草稿，不带入旧档经历。用管理接口 `/casting/preview` 或离线 `casting preview` 核对，展示自拟的身份/关系变化和警告，用 `ask_user` 确认需玩家决定的内容。按预览同稿、同 seed 建档。仅明确要求才保存、覆盖或删除预设。回合中检查 `resources.waiting`：定时出场自动结算，剧情触发和自然出场由叙述者按本线事实用回合顶层 `arrivals` 请求，先预演；候场不代表在场或已知。
+
+新建档可扮演任一实例（`casting.control`），或用全库角色卡替换创角位（`casting.replace`，不同时传 `player`）。以玩家指定的控制对象为准，问卷仍针对故事创角位。建档前用户指定的实体初值用 `casting.initial`，必要时预览传 `inspect:true` 或 `--inspect` 核对可编辑字段，不外泄私密数据。只对新建档有效，不得借此改已有档。
+
+建档加载额外资源包时核对 `casting` 选项的 `packages`，指定 `casting.packages`（离线也可重复 `--package`），预览核对实际依赖、类型和初值；跨世界装包不代表另一故事的人物或经历自动加入本线。

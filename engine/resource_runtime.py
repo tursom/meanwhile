@@ -233,7 +233,10 @@ def projected_text(catalog, query):
 def summary(runtime, actors):
     catalog = runtime['catalog']
     calls = {key: data['system'] for key, data in _entries(catalog, 'core.Action')}
-    return {'packages': {k: p['version'] for k, p in catalog['packages'].items()},
+    staged = {who: {**entry['plan'], 'name': entry['person']['profile']['identity']['name'],
+                    'scene': entry['person']['spatial']['scene']} for who, entry in runtime.get('waiting', {}).items()}
+    return {**({'waiting': staged} if staged else {}),
+            'packages': {k: p['version'] for k, p in catalog['packages'].items()},
             'actions': {actor: [key for key, system in calls.items() if system in bindings]
                         for actor, bindings in runtime['bindings'].items() if actor in actors},
             'events': [e for e in runtime['events'] if e['actor'] in actors]}

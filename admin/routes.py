@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 import engine_bridge as bridge
 import resource_library
@@ -22,13 +22,28 @@ class PackageEditBody(BaseModel, extra='forbid'):
     create: bool = False
 
 
-class CreateSaveBody(BaseModel):
-    name: str
-    story_id: str
+class CastingInput(BaseModel, extra='forbid'):
     start: str | None = None
     player: str | None = None
     answers: dict[str, Any] = {}
     seed: int | None = None
+    casting: dict[str, Any] | None = None
+    preset: str | None = None
+
+
+class CastingPreviewBody(CastingInput):
+    inspect: StrictBool = False
+
+
+class CastingPresetBody(BaseModel, extra='forbid'):
+    name: str
+    casting: dict[str, Any]
+    overwrite: StrictBool = False
+
+
+class CreateSaveBody(CastingInput):
+    name: str
+    story_id: str
     switch_to: bool = True
     control: str | None = None
 
@@ -54,7 +69,7 @@ def _guard(fn, *args, **kwargs):
             return fn(*args, **kwargs)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except resource_library.RevisionConflict as exc:
+    except (resource_library.RevisionConflict, bridge.casting_presets.PresetConflict) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -90,6 +105,31 @@ def api_story_form(story_id: str, start: str | None = None, player: str | None =
     return _guard(bridge.story_creation_form, story_id, start, player)
 
 
+@app.get('/stories/{story_id}/casting')
+def api_casting_options(story_id: str, start: str | None = None):
+    return _guard(bridge.casting_options, story_id, start)
+
+
+@app.post('/stories/{story_id}/casting/preview')
+def api_preview_casting(story_id: str, body: CastingPreviewBody):
+    return _guard(bridge.preview_casting, story_id, **body.model_dump())
+
+
+@app.get('/casting-presets')
+def api_list_casting_presets():
+    return {'presets': _guard(bridge.list_casting_presets)}
+
+
+@app.post('/casting-presets')
+def api_save_casting_preset(body: CastingPresetBody):
+    return {'presets': _guard(bridge.save_casting_preset, **body.model_dump())}
+
+
+@app.delete('/casting-presets/{name}')
+def api_delete_casting_preset(name: str):
+    return {'presets': _guard(bridge.delete_casting_preset, name)}
+
+
 # ---------------------------------------------------------------------------
 # Saves & Storylines
 # ---------------------------------------------------------------------------
@@ -101,17 +141,7 @@ def api_list_saves():
 
 @app.post('/saves/new')
 def api_create_save(body: CreateSaveBody):
-    return _guard(
-        bridge.create_new_save,
-        body.name,
-        body.story_id,
-        body.start,
-        body.player,
-        body.answers,
-        body.seed,
-        body.switch_to,
-        body.control,
-    )
+    return _guard(bridge.create_new_save, **body.model_dump())
 
 
 @app.get('/saves/{name}')

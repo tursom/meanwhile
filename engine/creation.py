@@ -148,14 +148,19 @@ def resolve(rules, answers, seed, definitions):
     return values
 
 
-def build(config, origin, template, answers, seed, *, definitions=None, catalog=None):
+def build(config, origin, template, answers, seed, *, definitions=None, catalog=None, cast_card=None):
     """Return a validated card and a small allowlisted set of initial state edits."""
-    card = setting.player_template(config, template, catalog=catalog)
+    card = cast_card if cast_card is not None else setting.player_template(config, template, catalog=catalog)
     if definitions is None:
         definitions = setting.type_definitions(config)
     rules = contracts.for_registry(definitions)
     declared = fields(config, origin, definitions=definitions)
     active = available_fields(config, card, declared, definitions)
+    if cast_card is not None:
+        # Authored defaults describe the original role, not the replacement's identity.
+        active = {key: rule.model_copy(update={'default': None})
+                  if rule.mode in ('default', 'optional') and not rule.field.startswith(('components.', 'state.'))
+                  else rule for key, rule in active.items()}
     values = resolve(active, answers, seed, definitions)
     data = card.model_dump(exclude_unset=True)
     state = {'extensions': {}}

@@ -137,6 +137,8 @@ resources:
         required: true
       cast_archetypes:
         type: object
+      cast_rules:
+        type: object
       creation:
         type: object
       starts:

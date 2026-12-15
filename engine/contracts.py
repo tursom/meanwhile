@@ -382,7 +382,8 @@ class Contracts:
         self.building = set()
         payment = self.resolve('core.Payment')
         spatial = 'spatial' in modules
-        operations = {'routes': (dict[Nonblank, list[Nonblank]] if spatial else PRIMITIVES['core.EmptyMap'], {}),
+        operations = {'arrivals': (list[Nonblank] | MISSING, MISSING),
+                      'routes': (dict[Nonblank, list[Nonblank]] if spatial else PRIMITIVES['core.EmptyMap'], {}),
                       'schedule': (list[self.resolve('spatial.Task')] if spatial else PRIMITIVES['core.EmptyList'], []),
                       'timers': (TimerEdits, {}), 'actions': (Actions, []),
                       'status_values': (dict[Key, StatusValue | None], {}),

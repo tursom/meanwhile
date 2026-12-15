@@ -12,13 +12,14 @@ from type_system.values import reference_target
 
 def arrive(previous, source, node, args):
     state = deepcopy(previous)
-    home = setting.story(source['story_id'])
+    home = setting.pinned_story(source)
     source_player, target_player = source['controlled_id'], state['controlled_id']
     who, alias = args.who, args.alias
-    require(who in home.cast and who != source_player, '只能邀请来源节点未由玩家控制的原生实体')
+    require(who in home.cast and who in source['characters'] and who != source_player,
+            '只能邀请来源节点已出场且未由玩家控制的原生实体')
     require(not composition.parts(source, 'character:' + who), '暂不支持携带组合部件跨档来访')
     require(re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', alias) and alias != 'external', '访客 ID 无效')
-    require(alias not in state['characters'], '实例 ID 已被占用')
+    require(alias not in state['characters'] and alias not in setting.pinned_story(state).cast, '实例 ID 已被占用')
     require(args.mode == 'travel' or not (args.item or args.memories or args.relationship),
             '携带记忆、关系或物品需选择 travel')
     person = source['characters'][who]
@@ -62,6 +63,9 @@ def arrive(previous, source, node, args):
         state['items'][imported] = item
         guest['inventory'].append(imported)
     state['characters'][alias] = guest
+    if 'casting' in source.get('resources', {}).get('catalog', {}):
+        state['resources'].setdefault('visitor_cast', {})[alias] = {
+            'world': home.world, 'story': source['story_id'], 'instance': who, 'card': card['id']}
     state['visitors'][alias] = {
         'card': card['id'], 'mode': args.mode, 'source_slot': args.source, 'source_node': node,
         'source_story': source['story_id'], 'source_world': home.world, 'source_instance': who,
@@ -78,6 +82,7 @@ def depart(previous, alias):
     require(alias != state['controlled_id'], '请先切换控制，再让该访客离场')
     require(not composition.parts(state, 'character:' + alias), '请先迁出或删除访客的组合部件')
     del state['visitors'][alias]
+    state.get('resources', {}).get('visitor_cast', {}).pop(alias, None)
     guest = state['characters'].pop(alias)
     leaving = set(guest.get('inventory', ()))
     while True:

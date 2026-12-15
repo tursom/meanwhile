@@ -67,9 +67,9 @@ class IsolatedHTTP(unittest.TestCase):
             time.sleep(.01)
         self.fail('server did not start')
 
-    def call(self, path, body=None, token='game', expected=200, *, replayed=None):
+    def call(self, path, body=None, token='game', expected=200, *, replayed=None, method=None):
         data = json.dumps(body).encode() if body is not None else None
-        req = Request(self.url + path, data, {'Content-Type': 'application/json'})
+        req = Request(self.url + path, data, {'Content-Type': 'application/json'}, method=method)
         if token is not None:
             req.add_header('Authorization', 'Bearer ' + token)
         try:

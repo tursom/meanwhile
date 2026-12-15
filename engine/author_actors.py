@@ -7,7 +7,7 @@ from pydantic import AliasChoices, Field, MISSING, TypeAdapter
 from author_contract import AuthorState, Text
 from contracts import Strict, for_registry
 import scenes
-from setting import Identifier, story
+from setting import Identifier, pinned_story
 from state import character, require
 from type_system.capabilities import fields_for, seed
 from type_system.registry import Qualified
@@ -57,7 +57,7 @@ def validate(state):
         return
     from authoring import exists
 
-    reserved = story(state['story_id']).cast.keys() | state['visitors'].keys() | {'external'}
+    reserved = pinned_story(state).cast.keys() | state['visitors'].keys() | {'external'}
     require(not avatars.keys() & reserved, '化身不能占用原生人物、访客或保留 ID')
     bound = [ref for ref in avatars.values() if ref is not None]
     require(len(set(bound)) == len(bound), '同一实体不能重复绑定化身')

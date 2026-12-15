@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import time
+from secrets import randbits
 import re
 
 from core import VERSION
@@ -14,6 +15,8 @@ import stdlib
 import scenes
 import timers
 import creation
+import casting as casting_engine
+import opening
 import worldgraph
 import rules_runtime
 import resource_runtime
@@ -40,14 +43,25 @@ def character(profile, *, archetype='core.Entity', capabilities=()):
             **seed_capabilities(profile, capabilities)}
 
 
-def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=None, seed=None, control=None):
+def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=None, seed=None, control=None, casting=None):
     config = setting.story(story_id)
     origin = origin or config.default_start
     require(origin in config.starts, f'本故事没有起点：{origin}')
+    plan = casting_engine.Casting.model_validate(casting) if casting is not None and casting != {} else None
+    if plan and plan.packages:
+        config = config.model_copy(update={'content': list(dict.fromkeys([*config.content, *plan.packages]))})
     catalog = setting.content(config)
     definitions = setting.type_definitions(config, catalog=catalog)
+    selected, waiting = {}, {}
+    if plan:
+        if seed is None:
+            seed = randbits(53)
+        config, selected, waiting = casting_engine.prepare(config, origin, catalog, definitions, plan, seed, control)
+        if control is None:
+            control = plan.control
+    require(not (template and config.initial_control in selected), '创角卡和选角替换不能同时指定创角位')
     card, edits = creation.build(config, origin, template, {} if answers is None else answers, seed,
-                                 definitions=definitions, catalog=catalog)
+                                 definitions=definitions, catalog=catalog, cast_card=selected.get(config.initial_control))
     start = config.starts[origin]
     controlled = config.initial_control if control is None else control
     require(controlled in config.cast, f'未知人物：{controlled}')
@@ -55,7 +69,9 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
     components = deepcopy(start.components)
     people = {}
     for instance, card_id in config.cast.items():
-        base = card if instance == config.initial_control else setting.cast_card(config, card_id, catalog=catalog)
+        base = card if instance == config.initial_control else selected.get(instance)
+        if base is None:
+            base = setting.cast_card(config, card_id, catalog=catalog)
         name, spec = setting.archetype(config, instance, base, definitions)
         person = character(setting.freeze_profile(base, story_id, origin), archetype=name, capabilities=spec.capabilities)
         initial_values = start.characters.get(instance, {})
@@ -96,7 +112,19 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         resource_runtime.initialize(state, catalog, seed, setting.lore(config.world, catalog))
     type_modules.install_graph(state)
     scenes.seed(state)
+    if plan and plan.initial:
+        # Patches refer to the same defaulted values returned by inspect, even for optional fields.
+        state = normalize(state)
+        opening.apply(state, plan.initial)
+        scenes.sync_location(state)
+        state['generations'] = {}
+        resource_runtime.settle(state, [], [])
+    if state.get('resources'):
+        casting_engine.interpolate(state)
     views.ViewRegistry(state, config=config)
+    if waiting:
+        state = normalize(state)
+        casting_engine.defer(state, waiting)
     return normalize(state)
 
 
@@ -148,13 +176,20 @@ def _validated(state, *, local=False, writes=None):
     require(result['world_id'] == config.world and result['origin'] in config.starts, '世界或起点不匹配')
     narrative.validate(result)
     visitors = result['visitors']
-    expected = config.cast.keys() | visitors.keys() | result.get('author', {}).get('avatars', {}).keys()
+    waiting = result.get('resources', {}).get('waiting', {})
+    require(waiting.keys() <= config.cast.keys() and not waiting.keys() & people.keys(), '候场人物与本档不匹配')
+    expected = (config.cast.keys() - waiting.keys()) | visitors.keys() | result.get('author', {}).get('avatars', {}).keys()
     require(not config.cast.keys() & visitors.keys() and
             (people.keys() <= expected if local else people.keys() == expected), '存档与出场人物不匹配')
     for instance, visit in visitors.items():
-        source = setting.story(visit['source_story'])
-        require(source.world == visit['source_world'] and visit['source_instance'] in source.cast
-                and people[instance]['profile']['id'] == visit['card'] and instance != 'external', '访客来源无效')
+        pinned = result.get('resources', {}).get('visitor_cast', {}).get(instance)
+        if pinned:
+            require(pinned == {'world': visit['source_world'], 'story': visit['source_story'],
+                               'instance': visit['source_instance'], 'card': visit['card']}, '访客选角来源无效')
+        else:
+            source = setting.story(visit['source_story'])
+            require(source.world == visit['source_world'] and visit['source_instance'] in source.cast, '访客来源无效')
+        require(people[instance]['profile']['id'] == visit['card'] and instance != 'external', '访客来源无效')
     location = result['world']['location']
     require(location is None or location.strip(), '地点不能为空')
     owned = set()
@@ -332,6 +367,8 @@ def _advance(graph, turn, *, local=False, count_turn=True):
         require(not request.status_values, '本线没有可编辑的创世状态')
     plan.guard()
     narrative.settle(state, views.blocks_for_turn(state, request))
+    if state.get('resources', {}).get('waiting') or 'arrivals' in state['turn']:
+        casting_engine.arrive(state, state['turn'].get('arrivals', []))
     writes = {}
     for owner, field in computed:
         writes.setdefault(owner, set()).add(field)

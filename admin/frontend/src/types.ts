@@ -147,3 +147,47 @@ export interface CreationForm {
     options: { label: string; value: string }[] }[];
   controls: Record<string, FormControl>;
 }
+
+export interface CastingCatalog {
+  packages: Record<string, { version: string; requires: Record<string, string>; included: boolean; types: string[] }>;
+  cards: Record<string, { name: string; occupation?: string | null; age_years?: number | null }>;
+  slots: Record<string, { card: string; name: string; required: boolean; min_age?: number | null; max_age?: number | null }>;
+  scenes: Record<string, string>;
+  initial_control: string;
+}
+
+export interface CastingEntry {
+  card?: string;
+  pool?: string[];
+  adaptation?: 'original' | 'role' | 'custom';
+  name?: string;
+  occupation?: string;
+  scene?: string;
+  relation?: string;
+  arrival?: 'immediate' | 'delayed' | 'trigger' | 'natural';
+  after?: number;
+  trigger?: string;
+  supplement?: string;
+}
+
+export interface Casting {
+  packages?: string[];
+  control?: string;
+  replace?: Record<string, CastingEntry>;
+  add?: Record<string, CastingEntry>;
+  remove?: string[];
+  relationships?: Record<string, string>;
+  initial?: Record<string, unknown>;
+}
+
+export interface CastingPreview {
+  packages: Record<string, string>;
+  controlled_id: string;
+  cast: Record<string, {
+    name: string; card: string; occupation: string | null; scene: string | null; age_years: number | null;
+    arrival: Pick<CastingEntry, 'arrival' | 'after' | 'trigger'>;
+  }>;
+  warnings: string[];
+  seed: number;
+  initial?: Record<string, unknown>;
+}

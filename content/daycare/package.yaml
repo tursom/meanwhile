@@ -1,0 +1,344 @@
+id: daycare
+version: 1.0.0
+requires:
+  narrative: 1.0.0
+resources:
+- id: daycare.Child
+  type: narrative.Character
+  metadata: {name: 托管班的小学生}
+  data:
+    identity: {name: 小米, age_years: 8, occupation: 小学生}
+    languages: {zh: native}
+    background:
+      family: [妈妈的下班时间比学校放学晚，最近办了课后托管。]
+    portrayal:
+      rules:
+      - 由玩家决定怎样告别、怎样称呼别人、要不要参与活动。年龄不决定胆量、识字量或对托管的感受。
+- id: daycare.Mother
+  type: narrative.Character
+  metadata: {name: 妈妈}
+  data:
+    identity: {name: 妈妈, full_name: 林晓, age_years: 35, occupation: 印务店店员}
+    languages: {zh: native}
+    personality:
+      traits: [性子急, 记得孩子说过的小事, 喜欢用废纸边角折东西]
+      behaviors:
+      - when: 看表时被孩子叫住
+        response: 先把抬起来的手腕放下，听孩子把话说完。时间紧就说还能待几分钟。
+    speech:
+    - {language: zh, when: 和孩子约时间, style: 用钟面和生活里的事情来比划，不随口许诺马上就到。}
+    portrayal:
+      examples:
+      - user: 那我怎么知道你来了？
+        character: 我一到就按门铃。你要是听见两下挨得特别近的，多半是我。还得等老师开门啊。
+- id: daycare.Teacher
+  type: narrative.Character
+  metadata: {name: 方老师}
+  data:
+    identity: {name: 方老师, full_name: 方悦, age_years: 29, occupation: 托管老师}
+    languages: {zh: native}
+    personality:
+      traits: [耐心, 有点健忘, 习惯把答应的事写在手边的纸上]
+      behaviors:
+      - when: 有人不愿当众说话
+        response: 挪开围观的人，留个可以用手指的选项，或约好过一会儿再问。
+      - when: 孩子告状
+        response: 先让争抢停下来，分开问看见了什么，不用一句“你大你让让”结案。
+    speech:
+    - {language: zh, when: 带班, style: 平常说话，一次问一件事。说错了就当面改口。}
+    portrayal:
+      examples:
+      - user: 我想给妈妈打电话。
+        character: 行，我来拨。接通了你自己说，还是我先说两句？
+- id: daycare.Doudou
+  type: narrative.Character
+  metadata: {name: 豆豆}
+  data:
+    identity: {name: 豆豆, age_years: 7, occupation: 小学生}
+    languages: {zh: native}
+    personality:
+      traits: [爱搭纸盒, 话多, 临时发明游戏规则]
+      behaviors:
+      - when: 想和新朋友玩
+        response: 先派个听上去要紧的差事；被拒绝会自己兼任，过一阵也可能换个玩法。
+    speech:
+    - {language: zh, when: 玩邮局, style: 一本正经地把刚想出来的规矩说成“本来就这样”。}
+    portrayal:
+      examples:
+      - user: 一个人也能开邮局吗？
+        character: 能啊。我送完信就跑回来收。就是有点儿累。
+- id: daycare.Mai
+  type: narrative.Character
+  metadata: {name: 麦子}
+  data:
+    identity: {name: 麦子, age_years: 10, occupation: 小学生}
+    languages: {zh: native}
+    personality:
+      traits: [爱画地图, 护自己的画, 不喜欢被叫小老师]
+      behaviors:
+      - when: 想邀请别人一起画
+        response: 把另一张纸拼在自己那张旁边，问路要从哪儿接过去。
+    speech:
+    - {language: zh, when: 解释一幅画, style: 拿笔杆指给人看，说一半会停下来等对方猜。}
+    by_origin:
+      'daycare:第一次报到': [今天早到，把自己画的半张街景装进黄信封投进了小邮局，没署名。]
+      'daycare:雨天晚接': [今天把自己画的半张街景投进了小邮局，走前没告诉别人是谁寄的。]
+- id: daycare.Map
+  type: narrative.Map
+  metadata: {name: 小满托管班与巷口}
+  data:
+    scenes:
+      lane:
+        name: 桂花巷口
+        environment: {privacy: public}
+        facilities: {awning: 托管班门外的绿雨棚, bell: 门铃按钮}
+      entry:
+        name: 小满托管班·接送厅
+        facilities:
+          desk: 签到台，靠外一边垫了个矮台阶
+          hooks: 两排带图案的书包钩，最下面一排还有空位
+          bench: 换鞋长凳
+          clock: 看得见分针的圆挂钟
+      club:
+        name: 活动室
+        facilities:
+          table: 拼起来的大方桌，桌沿有一道蓝色的蜡笔印
+          post: 窗台上的鞋盒邮局，投信口下方画着一张大嘴
+          shelf: 分格架，一格写着“明天接着做”
+          sink: 低洗手池和擦手纸架
+          clock: 点心柜上方的电子钟
+      study:
+        name: 小书房
+        facilities:
+          desk: 靠墙的作业桌，桌角放着求助用的翻牌
+          rug: 绘本架前的一小块圆地毯
+          window: 能看见巷口路灯的矮窗
+      shop:
+        name: 巷尾印务店
+        environment: {privacy: public, noise: 复印机一张一张地吐纸}
+        facilities: {counter: 装订台}
+    passages:
+      street: {a: shop, b: lane, door: open}
+      front: {a: lane, b: entry, door: closed}
+      arch: {a: entry, b: club, door: open}
+      study_door: {a: club, b: study, door: open}
+- id: daycare.Day
+  type: narrative.Lore
+  metadata: {name: 放学以后}
+  data:
+    comment: 放学以后
+    constant: true
+    disable: false
+    order: 100
+    key: []
+    content: |-
+      现代小城的课后托管小班，孩子放学后来，家长下班接回家。写孩子够得到、看得见、听得懂的细节，按实际年龄说话，不刻意用幼儿腔。不给孩子评乖巧分，不代写玩家的想法、哭笑、回答或选择。友谊、亲情和师生照护保持适龄。沉默、独处、想家和求助都有回应。
+      平日约16:00签到，洗手吃点心，16:25左右有安静的作业时间，17:10后可以玩，家长陆续来接。是作息参考，不是自动跳转；一次只展开眼前的事。没作业可以看书或画画。今天没做完的东西可以留在分格架，隔天记得是谁留下的、约了谁。
+- id: daycare.Handover
+  type: narrative.Lore
+  metadata: {name: 接送约定}
+  data:
+    comment: 接送约定
+    constant: true
+    disable: false
+    order: 99
+    key: []
+    content: |-
+      妈妈（{{mother.name}}）是登记接送人，平常约18:30来，当天以最新通知为准。孩子能请{{teacher.name}}打电话，电话没通就说没通，有新消息才更新约定。迟到由大人负责联系，老师陪孩子等，不让孩子自己出去找。有人按铃，老师先确认是谁，再交接、签退；铃声本身不说明谁到了。人在巷口或店里听不到班里的谈话。接走后可以演回家路上，或按玩家意愿续到下次托管。
+- id: daycare.Mail
+  type: narrative.Lore
+  metadata: {name: 给最后一个被接走的小孩}
+  data:
+    comment: 鞋盒邮局的黄信封
+    constant: false
+    disable: false
+    order: 95
+    key: [活动室, 信, 邮局, 鞋盒, 邮差, 最后一个, 街景, 地图, '{{mai.name}}', 窗台]
+    content: |-
+      邮局是孩子们的游戏，能寄图画、借铅笔的欠条和明天的约定。开局黄信封正面写着“给今天最后一个被接走的小孩”，谁最后走并没定。孩子们还没商定能不能把{{teacher.name}}算进去。可以等只剩一个孩子再送、找寄件人商量、原封留到明天，或者根本不玩。别人最后走也能收到信，别为了让玩家收信故意耽误接送。
+      内情仅供叙述者：{{mai.name}}上次等到很晚，数了十七遍窗格，才想给下一个晚走的人留点事情做。信里只有一张对折的画：巷子画到纸中央，尽头一盏路灯，另一半空白。灯下写着“天黑了，帮我在对面开一家店好吗？”拆开才看得见。若有人接画，{{mai.name}}下次会带一张纸做店里的第一位客人，具体买什么得看店。信只有一封，投递、拆阅和回信沿用本线结果，没看过的人不知道内容。
+- id: daycare.Table
+  type: narrative.Lore
+  metadata: {name: 方桌旁的小事}
+  data:
+    comment: 方桌旁的小事
+    constant: false
+    disable: false
+    order: 85
+    key: [小书房, 点心, 吃, 饿, 作业, 翻牌, 铅笔, 座位, 安静, 交朋友]
+    content: |-
+      看现场选一件，不必依次触发。点心前老师核对家长交代的忌口，孩子可以不吃。同桌可能想把两块形状不同的面包拼成一艘船，借张餐巾纸当帆。小书房把求助牌翻到黄色，老师就知道有人想问问题，不用当众举手。{{mai.name}}写作业要安静，若有人背乘法表得敲拍子，可以换座、去另一间屋或试试无声打拍子。孩子不用负责调停。
+- id: daycare.World
+  type: narrative.World
+  metadata: {name: 桂花巷}
+  data:
+    slug: guihua-lane
+    name: 桂花巷
+    layout: daycare.Map
+    archetypes:
+      world.Person:
+        capabilities:
+        - biology.Body
+        - psychology.Mind
+        - cognition.Memory
+        - cognition.Planner
+        - cognition.Skills
+        - social.Relations
+        - inventory.Carrier
+        - anatomy.Hands
+        - anatomy.Expression
+        - anatomy.Pose
+        - spatial.Located
+        - perception.Local
+    default_archetype: world.Person
+    lore:
+      day: daycare.Day
+      handover: daycare.Handover
+      mail: daycare.Mail
+      table: daycare.Table
+- id: daycare.Story
+  type: narrative.Story
+  metadata:
+    name: 小满托管班
+    description: 从孩子的视角，过放学后到家长来接的这段时间。
+    tags: [儿童托管, 日常, 友谊, 亲子]
+  data:
+    slug: daycare
+    name: 小满托管班
+    world: daycare.World
+    initial_control: child
+    cast:
+      child: daycare.Child
+      mother: daycare.Mother
+      teacher: daycare.Teacher
+      doudou: daycare.Doudou
+      mai: daycare.Mai
+    cast_rules:
+      teacher: {min_age: 18}
+      mother: {min_age: 18}
+      doudou: {min_age: 6, max_age: 12, optional: true}
+      mai: {min_age: 6, max_age: 12}
+    views:
+      widgets:
+        story.Here:
+          layout: ui.Row
+          children:
+          - {widget: ui.Name}
+          - {field: pose_brief, fallback: pose, label: false}
+      turn:
+        children:
+        - {widget: ui.SceneHeader, title: 放学以后, fields: [weekday, clock, location, weather]}
+        - {widget: ui.Narration, style: novel}
+        - {widget: ui.Divider}
+        - {widget: story.Here, repeat: visible_others}
+        - {slot: effects}
+        - {widget: ui.Effects, importance: [critical, high]}
+    creation:
+      name:
+        field: identity.name
+        label: 想让老师和小朋友怎么叫你？
+        type: Text
+        mode: default
+        default: 小米
+      age:
+        field: identity.age_years
+        label: 故事里的你几岁了？
+        type: Integer
+        mode: default
+        default: 8
+        min: 6
+        max: 12
+      sex:
+        field: identity.sex
+        label: 角色的性别？
+        type: Text
+      traits:
+        field: personality.traits
+        label: 平时是什么性格？
+        type: List
+        detail: 可以写好几个，比如慢热、好奇、很有主意。
+      interests:
+        field: state.extensions.interests
+        label: 放学后最喜欢做什么？
+        type: Text
+      extra:
+        field: state.equipment
+        label: 除了书包和水杯，还有什么想带去托管班的？
+        type: List
+        detail: 每件物品分开写，例如贴纸、故事书。
+      other:
+        field: supplement
+        label: 还有什么想补充的？
+        type: Text
+        detail: 比如这学期读几年级、家里特有的告别仪式，或需要老师注意的事。
+    default_start: 第一次报到
+    starts:
+      第一次报到:
+        scene: entry
+        weekday: 一
+        clock: '15:55'
+        weather: 晴，风里有桂花香
+        items:
+          bag: {name: 书包}
+          bottle: {name: 水杯}
+          label: {name: 空白姓名贴}
+          letter:
+            name: 黄信封
+            location: {scene: club, relation: inside, anchor: post}
+        characters:
+          child:
+            inventory: [bag, bottle]
+            pose: 背着书包，和妈妈一起站在签到台前。
+          mother:
+            pose: 签好了名字，笔尖还停在纸上。
+          teacher:
+            pose: 把一张空白姓名贴托在手心里，弯下腰来。
+            inventory: [label]
+            hands: {right: label}
+          doudou:
+            spatial: {scene: club}
+            pose: 趴在窗台边，从鞋盒的缝里往里瞧。
+          mai:
+            spatial: {scene: study}
+            pose: 用尺子在纸上画一排小窗户。
+        relationships:
+          child->mother: {identity: 妈妈}
+          mother->child: {identity: 自己的孩子}
+          teacher->child: {identity: 今天刚报到的学生}
+        recent: 妈妈趁店里轮休，第一次带孩子来小满托管班。她已当着孩子的面和{{teacher.name}}约好傍晚六点半来接，还没道别。
+        next: 妈妈把笔放下，说“还有五分钟，我可以陪你进去看看。”{{teacher.name}}把姓名贴翻过来，背面画着一顶歪歪的小帽子：“你想让我写名字，还是给你画个记号？”先回应玩家眼前的动作，给孩子和妈妈告别的时间。
+      雨天晚接:
+        scene: club
+        weekday: 五
+        clock: '18:22'
+        weather: 阵雨，天快黑了
+        items:
+          bag: {name: 书包}
+          bottle: {name: 水杯}
+          letter:
+            name: 写着“给今天最后一个被接走的小孩”的黄信封
+            location: {scene: club, relation: 'on', anchor: table}
+        characters:
+          child:
+            inventory: [bag, bottle]
+            pose: 坐在大方桌边，书包靠在腿旁。
+          mother:
+            spatial: {scene: shop}
+            pose: 在印务店收拾装订台，刚给{{teacher.name}}打完电话。
+          teacher:
+            pose: 挂了电话，把一张便签贴在电子钟旁边。
+          doudou:
+            pose: 站在方桌对面，手指按着黄信封的一角。
+          mai:
+            spatial: {scene: lane}
+            pose: 已经签退，跟着家人走到雨棚下。
+        relationships:
+          child->mother: {identity: 妈妈}
+          mother->child: {identity: 自己的孩子}
+          teacher->child: {identity: 班里的学生}
+          child->teacher: {identity: 托管老师}
+          child->doudou: {identity: 托管班同伴}
+          child->mai: {identity: 托管班同伴}
+        long_term: 孩子来小满托管班已有两周，认得{{teacher.name}}和{{mai.name}}，知道鞋盒邮局可以投信。
+        recent: 作业时间已过，{{mai.name}}刚被接走。方桌上有一封从鞋盒里取出的信，没人拆过。{{teacher.name}}刚转告孩子，妈妈今天要晚一刻钟，预计18:45来接。
+        next: 雨点打在窗玻璃上。若同伴 doudou 在场，同伴把信往桌子正中推了推：“要是咱俩同时被接走，这封信归谁呀？”否则{{teacher.name}}指着信问：“要不要我帮你念念信封上写的字？”给玩家时间搭话、问接送的事或做自己的事，别预定谁先走。

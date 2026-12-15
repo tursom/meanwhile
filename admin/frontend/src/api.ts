@@ -1,4 +1,7 @@
 import type {
+  Casting,
+  CastingCatalog,
+  CastingPreview,
   CreationForm,
   PackageEdit,
   ResourceLibrary,
@@ -10,6 +13,7 @@ import type {
 } from './types';
 
 type TokenPrompt = (invalid: boolean) => Promise<string | null>;
+type Presets = { presets: Record<string, Casting> };
 
 let promptToken: TokenPrompt | undefined;
 let token: string | null = '';
@@ -139,6 +143,23 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<CreationForm>(`/stories/${encodeURIComponent(id)}/form${suffix}`, { signal });
   },
+  castingCatalog: (id: string, start: string, signal?: AbortSignal) => {
+    const query = start ? `?${new URLSearchParams({ start })}` : '';
+    return request<CastingCatalog>(`/stories/${encodeURIComponent(id)}/casting${query}`, { signal });
+  },
+  previewCasting: (id: string, payload: {
+    start?: string; player?: string; answers?: Record<string, unknown>; seed?: number; casting: Casting;
+    inspect?: true;
+  }, signal?: AbortSignal) => request<CastingPreview>(`/stories/${encodeURIComponent(id)}/casting/preview`, {
+    method: 'POST', body: JSON.stringify(payload), signal,
+  }),
+  castingPresets: (signal?: AbortSignal) => request<Presets>('/casting-presets', { signal }),
+  saveCastingPreset: (name: string, casting: Casting, overwrite?: boolean) => request<Presets>('/casting-presets', {
+    method: 'POST', body: JSON.stringify({ name, casting, overwrite }),
+  }),
+  deleteCastingPreset: (name: string) => request<Presets>(`/casting-presets/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  }),
 
   // Saves & Storylines
   listSaves: (signal?: AbortSignal) => request<{ active_slot: string | null; saves: SaveSummary[] }>('/saves', { signal }),
@@ -157,6 +178,7 @@ export const api = {
     control?: string;
     answers?: Record<string, any>;
     seed?: number | null;
+    casting?: Casting;
     switch_to?: boolean;
   }) => request<SaveDetail>('/saves/new', { method: 'POST', body: JSON.stringify(payload) }),
   switchSave: (name: string) =>

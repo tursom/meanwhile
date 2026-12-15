@@ -567,6 +567,7 @@ pre.json-pre {
 .saves-workspace .list-item-row { width: 100%; }
 .saves-workspace .list-item-row .badge { flex-shrink: 0; }
 .new-save .toolbar-right { justify-content: flex-end; }
+.new-save .field .btn { white-space: nowrap; flex-shrink: 0; }
 .new-save .field label { color: var(--text); font-size: 13px; }
 .resources-workspace .chip-list { align-items: center; }
 .new-save, .resource-editor {
@@ -579,6 +580,41 @@ pre.json-pre {
   border: 0;
 }
 .new-save .field, .resource-editor .field { min-width: 0; }
+
+.casting { border-block: 1px solid var(--border); min-width: 0; }
+.casting summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
+.casting summary::marker, .casting-warning { color: var(--accent); }
+.casting summary .badge { margin-left: 6px; }
+.casting-body, .casting-row, .casting-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 12px;
+}
+.casting-row {
+  border-left: 2px solid var(--border-strong);
+  padding: 0 0 0 10px;
+  gap: 6px;
+}
+.casting-row label, .casting-row summary { font-size: 13px; color: var(--text-muted); }
+.casting-row summary { font-weight: 400; padding: 2px 0; }
+.casting-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 142px), 1fr)); padding: 6px 0; }
+.casting-fields label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; font-size: 12px; }
+.casting-fields :is(.input, .select) { color: var(--text); }
+@media (min-width: 760px) {
+  .casting-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.casting .toolbar-left :is(.input, .select) { flex: 1 1 130px; min-width: 0; }
+.casting :is(.select, .input) { font-size: 13px; padding: 6px 8px; }
+.casting .chip { max-width: 100%; }
+.casting .chip button { display: flex; }
+.casting input[type=checkbox] { accent-color: var(--accent); vertical-align: middle; }
+.casting fieldset.casting-body { min-width: 0; margin: 0; padding: 0; border: 0; }
+.initial-editor { border-top: 1px solid var(--border); min-width: 0; }
+.initial-editor .textarea { font-size: 13px; tab-size: 2; }
+.initial-editor .textarea[aria-invalid=true] { border-color: var(--danger); }
+.initial-editor label { font-size: 13px; }
+.initial-editor .toolbar-left label ~ .btn { margin-left: auto; }
 
 @media (max-width: 680px) {
   .topbar { padding: 8px 12px; gap: 8px; }

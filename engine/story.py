@@ -80,8 +80,11 @@ def create(path, args):
     with database(path, 'rwc') as db, db:
         tree.schema(db)
         if args.command == 'new':
+            # Admin calls create directly: never treat its data as local paths or stdin.
+            config = getattr(args, 'casting', None)
+            require(config is None or isinstance(config, dict), '选角配置必须是 JSON 对象')
             state = initial(args.start, args.story, template=args.player, answers=args.answers,
-                            seed=args.seed, control=args.control)
+                            seed=args.seed, control=args.control, casting=config)
             tree.start(db, state)
         else:
             with database(current()) as source:
@@ -407,6 +410,28 @@ def inspect_tree(db, args, *, branch=None, emit=print):
 
 def run(args, *, emit=print):
     cmd = args.command
+    if cmd == 'casting':
+        import casting
+
+        if args.query == 'options':
+            result = casting.options(args.story, start=args.start)
+        else:
+            result = casting.preview(args.story, start=args.start, player=args.player, answers=args.answers,
+                                     seed=args.seed, casting=args.casting, inspect=args.inspect)
+        emit(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    if cmd == 'preset':
+        import casting_presets
+
+        if args.action == 'list':
+            emit(json.dumps(casting_presets.list_presets(SLOTS), ensure_ascii=False, indent=2))
+        elif args.action == 'save':
+            casting_presets.save(SLOTS, args.name, args.casting, overwrite=args.overwrite)
+            emit('已保存选角预设：', args.name)
+        elif args.action == 'delete':
+            casting_presets.delete(SLOTS, args.name)
+            emit('已删除选角预设：', args.name)
+        return
     if cmd == 'resources':
         catalog = resource_catalog.load(args.ids or None)
         resource_runtime.validate(catalog)
@@ -751,6 +776,36 @@ def command_parser(parser_type=argparse.ArgumentParser):
     commands.add_parser('stories')
     commands.add_parser('cast')
 
+    def story_options(sub, *, player=True):
+        sub.add_argument('--story', default=setting.DEFAULT)
+        sub.add_argument('--start')
+        if player:
+            sub.add_argument('--player', help='创角人物资源限定 ID，默认使用故事指定的人物')
+
+    casting_help = '选角 JSON 文件，- 表示标准输入'
+
+    def creation_options(sub):
+        story_options(sub)
+        sub.add_argument('--answers', help='创角 JSON 文件，- 表示标准输入，不能与 --casting - 同用')
+        sub.add_argument('--seed', type=int, help='随机创角种子')
+        sub.add_argument('--package', dest='packages', action='append', help='额外装配资源包，可重复')
+        source = sub.add_mutually_exclusive_group()
+        source.add_argument('--casting', metavar='FILE', help=casting_help)
+        source.add_argument('--preset', metavar='NAME', help='使用已保存的选角预设')
+
+    casting = commands.add_parser('casting', help='查询或预览开局选角').add_subparsers(dest='query', required=True)
+    story_options(casting.add_parser('options', help='列出可选人物和角色', allow_abbrev=False), player=False)
+    preview = casting.add_parser('preview', help='预览选角，不建档', allow_abbrev=False)
+    creation_options(preview)
+    preview.add_argument('--inspect', action='store_true', help='显示所有可编辑初值，可能包含角色隐私')
+    presets = commands.add_parser('preset', help='管理选角预设').add_subparsers(dest='action', required=True)
+    presets.add_parser('list', help='列出预设名称和选角配置')
+    save = presets.add_parser('save', help='保存选角配置', allow_abbrev=False)
+    save.add_argument('name')
+    save.add_argument('--casting', metavar='FILE', required=True, help=casting_help)
+    save.add_argument('--overwrite', action='store_true', help='允许覆盖同名预设')
+    presets.add_parser('delete', help='删除指定预设').add_argument('name')
+
     def inspections(command):
         sub = commands.add_parser(command)
         sub.add_argument('--slot', dest='name')
@@ -812,16 +867,13 @@ def command_parser(parser_type=argparse.ArgumentParser):
     depart.add_argument('--version', required=True)
     for cmd in ('new', 'copy', 'fork', 'switch', 'show', 'history', 'checkout', 'tag', 'panel', 'scene', 'map', 'form', 'player'):
         sub = commands.add_parser(cmd)
-        if cmd in ('form', 'new'):
-            sub.add_argument('--story', default=setting.DEFAULT)
-            sub.add_argument('--start')
-            sub.add_argument('--player', help='创角预设 ID，默认使用故事指定的预设')
         if cmd == 'form':
+            story_options(sub)
             continue
         if cmd == 'new':
+            sub.allow_abbrev = False
+            creation_options(sub)
             sub.add_argument('--control', help='从第 0 步接管指定实体实例')
-            sub.add_argument('--answers', help='创角 JSON 文件，- 表示标准输入')
-            sub.add_argument('--seed', type=int, help='随机创角种子')
         if cmd in ('scene', 'panel'):
             sub.add_argument('--as', dest='observer')
         if cmd == 'panel':
@@ -859,15 +911,69 @@ def command_parser(parser_type=argparse.ArgumentParser):
     return parser
 
 
+def read_creation_json(source, label):
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f'重复字段：{key[:80]!r}')
+            obj[key] = value
+        return obj
+
+    limit = 1024 * 1024
+    if source == '-':
+        raw = getattr(sys.stdin, 'buffer', sys.stdin).read(limit + 1)
+    else:
+        with Path(source).open('rb') as stream:
+            raw = stream.read(limit + 1)
+    if isinstance(raw, str):
+        raw = raw.encode('utf-8')
+    require(len(raw) <= limit, f'{label}不能超过 1 MiB')
+    try:
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
+        # Reject non-finite numbers (including exponent overflow) and unpaired surrogates.
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode('utf-8')
+    except RecursionError as exc:
+        raise ValueError(f'{label} JSON 嵌套过深') from exc
+    except ValueError as exc:
+        raise ValueError(f'{label} JSON 无效：{exc}') from exc
+    require(isinstance(data, dict), f'{label}必须是 JSON 对象')
+    return data
+
+
+def load_creation_inputs(args):
+    require(not (args.answers == args.casting == '-'), '--answers 和 --casting 不能同时使用标准输入')
+    if args.answers is not None:
+        args.answers = read_creation_json(args.answers, '创角答案')
+    if args.preset is not None:
+        import casting_presets
+
+        presets = casting_presets.list_presets(SLOTS)
+        require(args.preset in presets, f'选角预设不存在：{args.preset!r}')
+        args.casting = presets[args.preset]
+    elif args.casting is not None:
+        args.casting = read_creation_json(args.casting, '选角配置')
+    if args.packages:
+        import casting
+
+        config = casting.validate(args.casting or {})
+        config['packages'] = list(dict.fromkeys([*config.get('packages', []), *args.packages]))
+        args.casting = config
+
+
 def main():
     args = command_parser().parse_args()
     if args.command == 'author' and args.action != 'history':
         args.draft = json.loads(sys.stdin.read() if args.draft == '-' else Path(args.draft).read_text(encoding='utf-8'))
     if args.command == 'graph' and args.query == 'preview':
         args.draft = json.load(sys.stdin)
-    if args.command == 'new' and args.answers is not None:
-        args.answers = json.loads(sys.stdin.read() if args.answers == '-' else Path(args.answers).read_text(encoding='utf-8'))
-        require(isinstance(args.answers, dict), '创角答案必须是 JSON 对象')
+    # Presets manage their own lock. Resolve them before entering the save transaction.
+    if args.command == 'new' or (args.command == 'casting' and args.query == 'preview'):
+        load_creation_inputs(args)
+    if args.command == 'preset' and args.action == 'save':
+        args.casting = read_creation_json(args.casting, '选角配置')
+    if args.command in ('casting', 'preset'):
+        return run(args)
     if args.command == 'commit':
         args.turn = json.loads(sys.stdin.read() if args.draft == '-' else Path(args.draft).read_text(encoding='utf-8'))
     with archive.locked(SLOTS):

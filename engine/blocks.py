@@ -295,6 +295,7 @@ class View:
             runtime = state['resources']
             require(isinstance(runtime.get('catalog'), dict) and 'bindings' in runtime, '资源目录不完整')
             if request is not None:
+                require(not runtime.get('waiting'), '候场结算需要完整名单与房间')
                 required.update(actor for actor, systems in runtime['bindings'].items() if systems)
         for owner in state['components']:
             if owner.startswith('character:'):

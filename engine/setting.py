@@ -111,6 +111,12 @@ class Start(Strict):
     next: str = ''
 
 
+class CastRule(Strict):
+    optional: bool = False
+    min_age: int | None = Field(default=None, ge=1)
+    max_age: int | None = Field(default=None, ge=1)
+
+
 class Story(Presentation):
     name: Nonblank
     definitions: dict[str, Any] = {}
@@ -120,6 +126,7 @@ class Story(Presentation):
     initial_control: Identifier
     cast: dict[Identifier, Identifier | Qualified]
     cast_archetypes: dict[Identifier, Qualified] = {}
+    cast_rules: dict[Identifier, CastRule] = {}
     creation: dict[Identifier, CreationField] = {}
     default_start: Nonblank
     starts: dict[Nonblank, Start]
@@ -130,6 +137,11 @@ class Story(Presentation):
             raise ValueError('原型指定了未知实例')
         if self.initial_control not in self.cast:
             raise ValueError('创角实例 initial_control 必须在 cast 中')
+        for who, rule in self.cast_rules.items():
+            if who not in self.cast or who == self.initial_control:
+                raise ValueError(f'无效的 NPC 选角位：{who}')
+            if rule.min_age and rule.max_age and rule.min_age > rule.max_age:
+                raise ValueError(f'选角年龄范围无效：{who}')
         for name, start in self.starts.items():
             for pair in start.relationships:
                 parties = pair.split('->')
@@ -193,6 +205,8 @@ def world(world_id):
 
 def pinned_story(state):
     catalog = state.get('resources', {}).get('catalog')
+    if isinstance(catalog, dict) and 'casting' in catalog:
+        return Story.model_validate(catalog['casting']['story'])
     if isinstance(catalog, dict) and 'resources' in catalog and _index('Story', catalog):
         return resolve_story(state['story_id'], catalog)
     return story(state['story_id'])

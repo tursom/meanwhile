@@ -19,7 +19,7 @@ CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
 
 ```sh
 go -C client test ./...
-admin/.venv/bin/python -B -m unittest story_server.test_http
+admin/.venv/bin/python -B -m unittest story_server.test_http story_server.test_casting
 admin/.venv/bin/python -B -m unittest discover -s admin
 engine/.venv/bin/python -B -m unittest discover -s engine
 ```
@@ -52,7 +52,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 ## 资源、故事与存档
 
-以下路径以 `/api/v1` 为前缀。游戏令牌可以列档，其余操作需要管理权限。世界、故事、人物、地图和世界书条目都在 `content/<package>/package.yaml` 中声明，统一经资源接口编辑。故事接口只提供查询和创角问卷。
+以下路径以 `/api/v1` 为前缀。游戏令牌可以列档，其余操作需要管理权限。世界、故事、人物、地图和世界书条目都在 `content/<package>/package.yaml` 中声明，统一经资源接口编辑。故事查询、创角问卷和选角预览不修改资源或存档。
 
 | 接口 | 用途 |
 |---|---|
@@ -61,13 +61,36 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 | `PUT /resources/{package_id}` | 校验并保存已有包，返回更新后的资源库 |
 | `GET /stories` | 返回 `items`，含故事短名 `id`、世界、默认起点、配置和校验结果 |
 | `GET /stories/{story_id}/form` | 按故事短名查询问卷，可传 `start`、`player`，不建档 |
-| `GET /saves`、`POST /saves/new` | 列档、建档；建档必填 `name`、`story_id`，可传 `start`、`player`、`answers`、`seed`、`switch_to`、`control` |
+| `GET /stories/{story_id}/casting?start=…` | 选角选项：人物卡 `cards`、角色位 `slots`、创角实例 `initial_control`、场景 `scenes`；可省略起点 |
+| `POST /stories/{story_id}/casting/preview` | 只读预览；请求体可传 `start`、`player`、`answers`、`seed`、`casting` 或 `preset`，默认传 `{}` |
+| `GET /casting-presets`、`POST /casting-presets`、`DELETE /casting-presets/{name}` | 列出、保存、删除本机选角预设，均返回 `{"presets":{"预设名":选角配置}}` |
+| `GET /saves`、`POST /saves/new` | 列档、建档；建档必填 `name`、`story_id`，可传上述预览参数及 `switch_to`、`control` |
 | `GET /saves/{name}`、`GET /saves/{name}/nodes/{node_id}`、`GET /saves/{name}/diff?left=7&right=8` | 读取存档详情、节点或差异 |
 | `POST /saves/{name}/…`、`DELETE /saves/{name}` | 分别用 `switch`、`checkout`、`fork`、`tag`、`undo`、`copy`、`control` 管理进度；删除整档不可撤销 |
 
 资源校验和保存使用相同请求体：传入 `GET /resources` 返回的 `revision`，再二选一提交整份 YAML 字符串 `raw` 或单个完整 `resource` 对象。新增单个资源时附 `create: true`。编辑以原始声明为准，不把继承和默认值展开后的结果写回。全库版本冲突返回 409，保留草稿并重新读取、核对。`revision` 不是存档回合的 `version`。详见[资源清单格式](../engine/RESOURCE_FORMAT.md)。
 
 例如 `GET /api/v1/stories/old-town/form?start=初遇&player=shared.tursom`。`player` 取问卷 `templates` 中的人物资源限定 ID，范围限于故事包及其依赖，默认取 `cast[initial_control]`。建档沿用问卷的故事短名、起点和人物资源；另传 `control: "anna"` 才指定初始接管实例，问卷仍应用于创角实例 `tursom`。见[创角流程](../engine/README.md#新开局与角色创建)。
+
+### 选角与本机预设
+
+预览和建档都可直接传 `casting` 对象，或用 `preset` 字符串指定本机预设名。两者同时指定返回 400；都不传则沿用故事原班人物。`casting` 不接受文件路径。预览返回 `cast`（按实例 ID 索引，含 `name`、`card` 和可为 `null` 的 `occupation`、`scene`、`age_years`）、`warnings` 字符串数组和整数 `seed`。要复现随机结果，建档时带回预览的 `seed`，保持故事、起点、创角参数、选角内容和资源一致。预设在每次请求时读取，预览不会锁定预设。
+
+例如，依次请求 `POST /casting-presets`、`POST /stories/daycare/casting/preview`、`POST /saves/new`，让 `shared.anna` 扮演 `teacher`，建档后不切换当前档：
+
+```jsonl
+{"name":"替班","casting":{"replace":{"teacher":{"card":"shared.anna"}}}}
+{"preset":"替班","seed":42}
+{"name":"雨后","story_id":"daycare","preset":"替班","seed":42,"switch_to":false}
+```
+
+`casting` 的字段均可省略：`replace` 和 `add` 按实例 ID 映射到选角条目，`remove` 是实例 ID 数组，`relationships` 用有方向的 `a->b` 映射到关系描述。条目用 `card`（人物资源限定 ID）或 `pool`（不重复的候选 ID 数组）二选一，可传 `adaptation`（`original`、`role`、`custom`）、`name`、`occupation`、`scene`、`relation`、`supplement`。追加人物可指定 `arrival`：默认 `immediate`，`delayed` 需正整数分钟 `after`，`trigger` 需条件文本 `trigger`，也可用 `natural`。例如 `{"casting":{"add":{"friend":{"card":"shared.anna"}}}}`。
+
+`casting.control` 指定玩家实例，可替换原创角位或扮演新增人物。预览返回 `controlled_id`。`casting.initial` 传开局数据改动。只在预览请求顶层加 `"inspect":true` 才返回可编辑的 `initial`，含档案私密信息；不可作为建档参数。见[自由选角与初值](../engine/CASTING.md)。
+
+`casting.packages` 为额外加载的本机资源包 ID 列表，如 `["magic_ui","demo"]`。选角查询的 `packages` 给出本机可选包、版本、依赖和故事自带项。预览返回实际装配的包名到版本的映射，含自动解析的间接依赖。
+
+预设与 CLI 共用本机 `saves/casting-presets.json`，独立于存档；写入使用独立文件锁和原子替换，文件上限 4 MiB。保存时提交 `name` 和 `casting`，同名返回 409，确认覆盖再加 `"overwrite":true`。名称限 1 至 48 个字，可用文字、数字、下划线、短横线和内部空格，删除时按单个 URL 路径段编码。引用或删除不存在的预设返回 404。保存只校验配置结构，跨故事复用前请按目标故事预览，核对实例、卡片和场景是否适用。覆盖或删除预设不会改变已有档。
 
 ## 创世权
 

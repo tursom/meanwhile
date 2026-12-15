@@ -142,7 +142,7 @@ def create_app(repository=None):
         response.headers['Cache-Control'] = 'no-store'
         durations.append((time.monotonic() - begin) * 1000)
         if (request.method in ('POST', 'PUT', 'DELETE') and 200 <= response.status_code < 300
-                and not path.endswith(('/query', '/validate', '/simulate', '/author/preview'))
+                and not path.endswith(('/query', '/validate', '/simulate', '/author/preview', '/casting/preview'))
                 and response.headers.get('Idempotency-Replayed') != 'true'):
             for signal in subscribers:
                 signal.set()
