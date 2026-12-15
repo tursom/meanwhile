@@ -72,7 +72,8 @@ def _read(root: int | Path, path: Path, snapshot: _Snapshot, *, player: bool) ->
             continue
         with _directory(name, root) as folder:
             try:
-                if not stat.S_ISREG(files.info(folder, MANIFEST).st_mode):
+                manifest_info = files.info(folder, MANIFEST)
+                if not stat.S_ISREG(manifest_info.st_mode):
                     raise ValueError(f'{name}/{MANIFEST} 必须是普通文件')
                 fd = files.open_file(folder, MANIFEST, os.O_RDONLY)
             except FileNotFoundError:
@@ -81,6 +82,8 @@ def _read(root: int | Path, path: Path, snapshot: _Snapshot, *, player: bool) ->
                 raise ValueError(f'{name}/{MANIFEST} 不可读取或为符号链接') from exc
             with os.fdopen(fd, 'rb') as stream:
                 info = os.fstat(fd)
+                if not os.path.samestat(manifest_info, info):
+                    raise RevisionConflict('读取期间清单已被替换，请刷新后重试')
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError(f'{name}/{MANIFEST} 必须是独立的普通文件')
                 namespace = resource_catalog.workspace_namespace(name, player=player)
@@ -88,7 +91,8 @@ def _read(root: int | Path, path: Path, snapshot: _Snapshot, *, player: bool) ->
                     raise ValueError(f'重复的资源包：{name}')
                 snapshot.sources[name] = _Source(stream.read().decode('utf-8'), namespace)
                 snapshot.identities[path / name] = _identity(files.info(folder))
-                snapshot.identities[path / name / MANIFEST] = _identity(info)
+                # Compare lstat with lstat: Windows fstat may report different timestamp precision.
+                snapshot.identities[path / name / MANIFEST] = _identity(manifest_info)
 
 
 def _snapshot(parent: int | Path) -> _Snapshot:

@@ -315,6 +315,20 @@ class ResourceLibraryTest(unittest.TestCase):
         self.assertEqual(self.forest.read_text(), 'other')
         self.assertEqual(list(self.forest.parent.iterdir()), [self.forest])
 
+    def test_replacement_between_stat_and_open_is_rejected(self):
+        replacement = self.tmp / 'replacement'
+        replacement.write_bytes(self.base.read_bytes())
+        open_file = library.files.open_file
+
+        def swapped(folder, name, flags):
+            if name == library.MANIFEST and replacement.exists():
+                replacement.replace(self.base)
+            return open_file(folder, name, flags)
+
+        with patch.object(library.files, 'open_file', side_effect=swapped), self.assertRaises(HTTPException) as caught:
+            routes.api_resources()
+        self.assertEqual(caught.exception.status_code, 409)
+
     def test_player_manifest_replaced_with_identical_bytes_during_validation(self):
         self.create_forest()
         original = self.forest.read_text()
