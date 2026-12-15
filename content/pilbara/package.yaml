@@ -1,0 +1,1425 @@
+id: pilbara
+version: 1.0.0
+requires:
+  narrative: 1.0.0
+  investigation: 1.0.0
+resources:
+- id: pilbara.Types
+  type: core.TypePackage
+  metadata:
+    name: 皮尔巴拉调查类型包
+  data:
+    ir: story.types/1
+    id: pilbara
+    version: 1.0.0
+    requires:
+      investigation: 1.0.0
+    definitions:
+      types:
+        pilbara.Skill:
+          base: std.Percentage
+        pilbara.Drift:
+          base: std.Percentage
+        pilbara.Integrity:
+          base: std.Percentage
+        pilbara.Pressure:
+          base: core.Integer
+          min: -50
+          max: 50
+      properties:
+        pilbara.listen:
+          type: pilbara.Skill
+          label: 聆听
+          audience: self
+          importance: high
+        pilbara.geology:
+          type: pilbara.Skill
+          label: 地质与工程
+          audience: self
+          importance: normal
+        pilbara.mythos:
+          type: pilbara.Skill
+          label: 克苏鲁神话
+          audience: self
+          importance: high
+        pilbara.drift:
+          type: pilbara.Drift
+          label: 错时感
+          audience: self
+          importance: high
+        pilbara.seal_integrity:
+          type: pilbara.Integrity
+          label: 玄武岩封印完整度
+          audience: observable
+          importance: critical
+        pilbara.pressure_anomaly:
+          type: pilbara.Pressure
+          label: 井下异常压差
+          audience: observable
+          importance: high
+          unit: hPa
+      components:
+        pilbara.Sheet:
+          properties:
+            listen: pilbara.listen
+            geology: pilbara.geology
+            mythos: pilbara.mythos
+            drift: pilbara.drift
+      nodes:
+        pilbara.BasaltSeal:
+          properties:
+            integrity: pilbara.seal_integrity
+            pressure: pilbara.pressure_anomaly
+- id: pilbara.Investigator
+  type: core.Archetype
+  metadata:
+    name: 皮尔巴拉调查员
+  data:
+    capabilities:
+    - biology.Body
+    - psychology.Mind
+    - cognition.Memory
+    - cognition.Planner
+    - cognition.Skills
+    - social.Relations
+    - inventory.Carrier
+    - equipment.Wearable
+    - anatomy.Hands
+    - anatomy.Expression
+    - anatomy.Pose
+    - spatial.Located
+    - perception.Local
+    components:
+      investigation.Sheet:
+        sanity: 65
+        spot: 55
+      pilbara.Sheet:
+        listen: 50
+        geology: 45
+        mythos: 0
+        drift: 0
+- id: pilbara.Checks
+  type: core.System
+  metadata:
+    name: 井下无风检定系统
+  data:
+    archetype: pilbara.Investigator
+    fields:
+      sanity: components.investigation.Sheet.sanity
+      spot: components.investigation.Sheet.spot
+      listen: components.pilbara.Sheet.listen
+      geology: components.pilbara.Sheet.geology
+      mythos: components.pilbara.Sheet.mythos
+      drift: components.pilbara.Sheet.drift
+      hydration: body.hydration
+      stress: mind.stress
+    defaults:
+      hydration: 72
+      stress: 15
+- id: pilbara.Spot
+  type: core.Action
+  metadata:
+    name: 侦查检定
+  data:
+    system: pilbara.Checks
+    effects:
+    - sides: 100
+      target: spot
+      success: pilbara.Found
+      failure: pilbara.Missed
+- id: pilbara.Listen
+  type: core.Action
+  metadata:
+    name: 聆听检定
+  data:
+    system: pilbara.Checks
+    effects:
+    - sides: 100
+      target: listen
+      success: pilbara.Heard
+      failure: pilbara.Unheard
+- id: pilbara.Geology
+  type: core.Action
+  metadata:
+    name: 地质与工程检定
+  data:
+    system: pilbara.Checks
+    effects:
+    - sides: 100
+      target: geology
+      success: pilbara.Analyzed
+      failure: pilbara.Baffled
+- id: pilbara.SanityMinor
+  type: core.Action
+  metadata:
+    name: 轻度理智检定
+  data:
+    system: pilbara.Checks
+    effects:
+    - sides: 100
+      target: sanity
+      success: pilbara.Steady
+      failure: pilbara.Shaken
+- id: pilbara.SanityMajor
+  type: core.Action
+  metadata:
+    name: 重度理智检定
+  data:
+    system: pilbara.Checks
+    effects:
+    - sides: 100
+      target: sanity
+      success: pilbara.Steady
+      failure: pilbara.Shattered
+- id: pilbara.Hydrate
+  type: core.Action
+  metadata:
+    name: 饮水降温
+  data:
+    system: pilbara.Checks
+    when:
+    - field: hydration
+      op: lt
+      value: 100
+    effects:
+    - field: hydration
+      op: add
+      value: 25
+    - emit: pilbara.Hydrated
+- id: pilbara.Calm
+  type: core.Action
+  metadata:
+    name: 定神休整
+  data:
+    system: pilbara.Checks
+    when:
+    - field: stress
+      op: gt
+      value: 0
+    effects:
+    - field: stress
+      op: add
+      value: -15
+    - emit: pilbara.Calmed
+- id: pilbara.LossMinor
+  type: core.Rule
+  data:
+    system: pilbara.Checks
+    event: pilbara.Shaken
+    effects:
+    - field: sanity
+      op: add
+      value: -3
+    - field: stress
+      op: add
+      value: 12
+- id: pilbara.LossMajor
+  type: core.Rule
+  data:
+    system: pilbara.Checks
+    event: pilbara.Shattered
+    effects:
+    - field: sanity
+      op: add
+      value: -8
+    - field: stress
+      op: add
+      value: 25
+    - field: drift
+      op: add
+      value: 10
+- id: pilbara.DriftFlashback
+  type: core.Rule
+  data:
+    system: pilbara.Checks
+    event: core.Changed
+    when:
+    - field: drift
+      op: crosses_above
+      value: 40
+    effects:
+    - emit: pilbara.YithianFlashback
+- id: pilbara.DehydrationCycle
+  type: core.Rule
+  data:
+    system: pilbara.Checks
+    every: 30
+    when:
+    - field: hydration
+      op: gt
+      value: 0
+    effects:
+    - field: hydration
+      op: add
+      value: -3
+- id: pilbara.DehydrationAlert
+  type: core.Rule
+  data:
+    system: pilbara.Checks
+    event: core.Changed
+    when:
+    - field: hydration
+      op: crosses_below
+      value: 30
+    effects:
+    - emit: pilbara.Dehydrated
+- id: pilbara.survival
+  type: core.RuleSet
+  metadata:
+    name: 皮尔巴拉热浪与封印规则
+  data:
+    ir: story.rules/2
+    id: pilbara.survival
+    version: 1.0.0
+    requires: {}
+    rules:
+    - id: ac_recovery
+      'on': time_elapsed
+      select: core.Character
+      effects:
+      - field: body.stamina
+        op: adjust
+        when:
+          op: and
+          args:
+          - op: eq
+            args:
+            - get: person.posture
+            - lying
+          - op: le
+            args:
+            - get: room.temperature
+            - 28
+        value:
+          get: event.minutes
+      - field: mind.stress
+        op: adjust
+        when:
+          op: and
+          args:
+          - op: eq
+            args:
+            - get: person.posture
+            - lying
+          - op: le
+            args:
+            - get: room.temperature
+            - 28
+        value:
+          op: sub
+          args:
+          - 0
+          - op: min
+            args:
+            - get: event.minutes
+            - 5
+    - id: desert_heat
+      'on': time_elapsed
+      select: core.Character
+      effects:
+      - field: body.stamina
+        op: adjust
+        when:
+          op: ge
+          args:
+          - get: room.temperature
+          - 36
+        value:
+          op: sub
+          args:
+          - 0
+          - op: min
+            args:
+            - get: event.minutes
+            - 3
+    - id: seal_suction
+      'on': time_elapsed
+      select:
+        kind: node
+        type: pilbara.BasaltSeal
+      effects:
+      - field: pressure
+        op: adjust
+        when:
+          op: and
+          args:
+          - op: lt
+            args:
+            - get: properties.integrity
+            - 70
+          - op: gt
+            args:
+            - get: properties.pressure
+            - -45
+        value: -1
+- id: pilbara.Clue
+  type: core.ResourceType
+  metadata:
+    name: 矿区调查线索
+  data:
+    fields:
+      text:
+        type: text
+        label: 叙述者线索
+        required: true
+      keywords:
+        type: texts
+        label: 关键词
+        required: true
+      location_hint:
+        type: text
+        label: 出现位置
+      san_trigger:
+        type: text
+        label: 理智检定建议
+    projection:
+      text: text
+      keywords: keywords
+      priority: 85
+- id: pilbara.ClueDrillLog
+  type: pilbara.Clue
+  metadata:
+    name: 7号深井异常钻探日志
+  data:
+    keywords:
+    - 钻井
+    - 7号井
+    - 800米
+    - 日志
+    - 遥测
+    - 钻头
+    location_hint: 调度与通讯室 / 主钻探平台控制室
+    san_trigger: 无（工程检定可发现数据被人工篡改过）
+    text: 事故前 72 小时，7号地热深井在 798.4 米处钻穿花岗岩基岩，钻压骤降为零，仿佛下方存在高度至少 40 米的地下空腔。更反常的是，地质主管阿里斯·万斯博士早在穿透前一周就手动修改了钻孔偏斜角，让钻头精确指向这片未标注空腔的边缘。
+- id: pilbara.ClueBasaltCore
+  type: pilbara.Clue
+  metadata:
+    name: 黑色玄武岩岩芯（08-B）
+  data:
+    keywords:
+    - 岩芯
+    - 样本
+    - 玄武岩
+    - 08-B
+    - 样本箱
+    location_hint: 岩芯样本库（带锁钢制样本箱）
+    san_trigger: pilbara.SanityMinor（近距离触碰或显微镜检出非人类蚀刻几何体）
+    text: 样本编号 08-B 并非普通火山玄武岩，其表面呈不自然的微弧抛光面，蚀刻着由点阵与五重对称折线构成的未知刻痕。在 32°C 的样本库里，它依然保持 11°C 左右的冰凉触感，且用钢针敲击时几乎不产生任何回响。
+- id: pilbara.ClueEmptyBoots
+  type: pilbara.Clue
+  metadata:
+    name: 7号井口的空工装靴与压痕
+  data:
+    keywords:
+    - 工装靴
+    - 靴子
+    - 汤米
+    - 失踪
+    - 脚印
+    - 压痕
+    location_hint: 主钻探平台（7号深井口）
+    san_trigger: pilbara.SanityMinor
+    text: 失踪钻工汤米·布莱克留下的钢头工装靴还系着鞋带，但靴筒内空无一物，连袜子都不见了——就像穿鞋的人在一瞬间被某种竖直向上的强负压抽离，或被从内部直接碾成粉尘后吸走。靴子周围直径一米半的红土板结凹陷，表面没有任何足迹通向别处。
+- id: pilbara.ClueVanceNotes
+  type: pilbara.Clue
+  metadata:
+    name: 万斯博士的镜像反写笔记
+  data:
+    keywords:
+    - 万斯
+    - 笔记本
+    - 反写
+    - 镜面
+    - 铝热剂
+    - 炸药
+    location_hint: 岩芯样本库 / 万斯博士随身公文包
+    san_trigger: pilbara.SanityMinor（认出其中夹杂的锥形结构草图与跨纪元时间坐标）
+    text: 笔记前大半本是严谨的澳大利亚地热报告，但从十一天前那一页起，笔迹突然切换成工整却冷硬的左手镜像反写英语。内容反复测算着“7号竖井爆破坍塌当量”与“30吨高能铝热剂熔封玄武岩盖板的可行性”，页边还用三倍于常人精密度的线条画着一只顶着三枚器官与巨螯的锥体。
+- id: pilbara.ClueNoWindWhistle
+  type: pilbara.Clue
+  metadata:
+    name: 通风管道中的无风哨声
+  data:
+    keywords:
+    - 哨声
+    - 风声
+    - 管道
+    - 通风口
+    - 气旋
+    - 声谱
+    location_hint: 空调宿舍走廊 / 调度与通讯室声学记录仪
+    san_trigger: pilbara.SanityMinor
+    text: 克洛伊录下的频谱显示，每当夜间地表风速降至 0 m/s、气旋前锋尚未抵达时，宿舍金属风道和7号竖井口会同步传出 18Hz 至 340Hz 的复合哨音——酷似穿过无数细孔的干风。但风速计叶片纹丝不动，只有气压传感器录到了短促而反常的负压脉冲。
+- id: pilbara.CluePnakotusVault
+  type: pilbara.Clue
+  metadata:
+    name: 地下800米·纳克特斯外缘封印腔
+  data:
+    keywords:
+    - 地下
+    - 800米
+    - 裂隙
+    - 活板门
+    - 纳克特斯
+    - 水螅
+    - 飞天水螅
+    - 伊斯
+    location_hint: 地下800米·玄武岩裂隙腔
+    san_trigger: pilbara.SanityMajor（目睹半透明风涡般掠过的无形触腕或非欧几里得玄武岩六角封门）
+    text: 钻头砸碎了上古玄武岩封印穹顶边缘的一块角石。地底腔室没有自然岩壁，而是由十数吨重的巨型黑石嵌合而成的走廊起点——它是远古“纳克特斯”外围封锁塔的残余节点。一块刻满点阵符文的六边形玄武岩活板门已出现蛛网裂纹，缝隙间正有看不见的冰冷“风涡”渗出。
+- id: pilbara.Map
+  type: narrative.Map
+  metadata:
+    name: 红石7号矿区地图
+  data:
+    scenes:
+      mine_site:
+        name: 西澳皮尔巴拉·红石7号地热勘探区
+      helipad:
+        name: 停机坪与红土跑道
+        parent: mine_site
+        environment:
+          temperature: 41
+          humidity: 18
+          lighting: 刺眼的西澳烈日下，西北天际已压上一堵铅灰色的气旋云墙
+          privacy: public
+          noise: 螺旋桨远去的轰鸣很快被干燥的沙砾擦响替代
+          noise_range: 2
+        facilities:
+          windsock: 褪色的橙白风向袋，此刻几乎垂死般贴在铁杆上
+          drums: 一排滚烫的航空煤油铁桶
+      camp_yard:
+        name: 营地碎石广场
+        parent: mine_site
+        environment:
+          temperature: 40
+          humidity: 19
+          lighting: 几盏高杆卤素探照灯在热浪里泛着白光
+          privacy: public
+          noise: 柴油发电机的低沉震动声连成一片
+          noise_range: 2
+        facilities:
+          hilux: 沾满铁锈色红土的四驱皮卡（Toyota Hilux）
+          tank: 5000升隔热饮用水塔
+          dish: 指向低轨道卫星的白色抛物面天线
+      barracks:
+        name: 铁皮空调宿舍走廊
+        parent: mine_site
+        environment:
+          temperature: 24
+          humidity: 35
+          lighting: 冷白日光灯管偶尔轻微闪烁
+          privacy: shared
+          noise: 分体空调压缩机嗡嗡作响，金属通风口隐约有些发震
+          noise_range: 1
+        facilities:
+          lockers: 贴着安全警示牌的铁皮更衣柜
+          noticeboard: 排班表和热带气旋“达莉亚”预警传真
+          vents: 走廊顶部的镀锌铁皮通风栅格
+      infirmary:
+        name: 医务与急救室
+        parent: mine_site
+        environment:
+          temperature: 23
+          humidity: 38
+          lighting: 柔和的吸顶灯
+          privacy: private
+          smell: 消毒水与薄荷油膏的气味
+          smell_range: 1
+        facilities:
+          bed: 带折叠护栏的急救观察床
+          fridge: 存放生理盐水、冰袋与地西泮注射液的医用冷柜
+          logbook: 摊在桌面上的营地就诊登记簿
+      comms_office:
+        name: 调度与通讯室
+        parent: mine_site
+        environment:
+          temperature: 24
+          humidity: 34
+          lighting: 多块液晶监控屏泛着冷蓝色荧光
+          privacy: shared
+          noise: VHF 无线电台传出断续的静电底噪
+          noise_range: 1
+        facilities:
+          radio: 甚高频无线电与卫星通讯台
+          radar: 实时显示“达莉亚”气旋路径的气象雷达屏
+          telemetry: 7号井深层钻探遥测与地震声学终端
+      core_shed:
+        name: 岩芯样本库
+        parent: mine_site
+        environment:
+          temperature: 32
+          humidity: 22
+          lighting: 金属棚顶的半透明采光板透进暗红昏光
+          privacy: shared
+          smell: 干裂岩石粉尘和机油味
+          smell_range: 1
+        facilities:
+          racks: 排满编号水泥岩芯箱的重型钢货架
+          microscope: 偏光地质显微镜与切磨工作台
+          crate_08b: 贴着“VANCE - DO NOT OPEN”封条的铅衬钢制样本箱（#08-B）
+      rig_platform:
+        name: 主钻探平台（7号深井口）
+        parent: mine_site
+        environment:
+          temperature: 39
+          humidity: 20
+          lighting: 40米高的钢制井架投下蛛网般的阴影
+          privacy: public
+          noise: 井口防喷器上方一片死寂，只有钢缆偶尔发出一声绷紧的脆响
+          noise_range: 2
+        facilities:
+          derrick: 停机的液压深井钻塔
+          wellhead: 直径近两米的7号主井口，盖着半开的厚钢格栅
+          cabin: 铁皮钻台操作室与工业炸药/铝热剂锁柜
+      shaft_cage:
+        name: 矿井提升罐笼
+        parent: mine_site
+        environment:
+          temperature: 34
+          humidity: 25
+          lighting: 一盏橙黄色频闪应急灯
+          privacy: shared
+        facilities:
+          winch_panel: 罐笼升降控制盒与深度计
+          intercom: 直通地面调度室的有线防爆对讲机
+      sub_vault:
+        name: 地下800米·玄武岩裂隙腔
+        parent: mine_site
+        environment:
+          temperature: 11
+          humidity: 12
+          lighting: 伸手不见五指的绝对黑暗，头灯光束仿佛被石壁吸去了一半
+          privacy: private
+          noise: 空气静止得像凝固了，却不时有极低频的无风哨声擦过耳膜
+          noise_range: 1
+          smell: 臭氧与远古冷石的腥冷气息
+          smell_range: 1
+        facilities:
+          drill_wreck: 卡在岩缝里被扭断成螺旋状的钨钢钻头残骸
+          trapdoor: 嵌在黑曜石般玄武岩地面上的六边形巨型活板门，边角已裂开一道黑缝
+          reliefs: 墙面上以非人类几何比例雕凿的点阵与锥形符号浮雕
+    passages:
+      pad_to_yard: {a: helipad, b: camp_yard, door: open}
+      yard_to_barracks: {a: camp_yard, b: barracks, door: closed}
+      barracks_to_infirmary: {a: barracks, b: infirmary, door: closed}
+      yard_to_comms: {a: camp_yard, b: comms_office, door: closed}
+      yard_to_rig: {a: camp_yard, b: rig_platform, door: open}
+      rig_to_core: {a: rig_platform, b: core_shed, door: closed}
+      rig_to_cage: {a: rig_platform, b: shaft_cage, door: closed}
+      cage_to_vault: {a: shaft_cage, b: sub_vault, door: locked}
+- id: pilbara.LoreSetting
+  type: narrative.Lore
+  metadata:
+    name: 皮尔巴拉与气旋孤岛
+  data:
+    comment: 西澳皮尔巴拉红土矿区背景
+    constant: true
+    disable: false
+    order: 100
+    key: []
+    content: |-
+      本作为克苏鲁的呼唤（CoC 7e 风格）现代调查生存团，舞台在西澳大利亚皮尔巴拉（Pilbara）边缘、紧邻大沙沙漠（Great Sandy Desert）的一座偏远地热与深层勘探营地“红石7号”（Redstone-7）。
+      热带气旋“达莉亚”（Cyclone Dahlia）正在逼近西北海岸。在接下来的至少 72 小时内，直升机无法降落，唯一的红土便道将被暴洪冲毁，卫星通讯也会随电离层和暴雨断断续续。营地电力依靠柴油发电机与空调维持；室外白天 39–41°C，必须注意补水与体力。
+      作为叙述者（KP），请用干热、金属锈蚀、极度孤立且逐渐窒息的现实质感描写细节；不要提前剧透神话生物名称，不要替玩家决定行动、内心反应或投骰结果。当需要检定时，在草稿中使用 `invoke` 请求 `pilbara.Spot`、`pilbara.Listen`、`pilbara.Geology`、`pilbara.SanityMinor` 或 `pilbara.SanityMajor`，先用 `graph preview --brief` 核对结果再写出相应描写。
+- id: pilbara.LoreYith
+  type: narrative.Lore
+  metadata:
+    name: 伊斯之伟大种族与万斯博士
+  data:
+    comment: 伟大种族暗线与错时机制
+    constant: true
+    disable: false
+    order: 95
+    key: []
+    content: |-
+      【仅限叙述者掌握的幕后真相】
+      大沙沙漠与皮尔巴拉地底沉睡着三亿年前“伊斯之伟大种族”（Great Race of Yith）的图书馆城市“纳克特斯”（Pnakotus）外围哨塔与封印节点。
+      十一天前，真正的地质主管阿里斯·万斯博士的意识被投射到了远古时期，取而代之的是一名来自纳克特斯末期的“伊斯旅人”档案官。它占据万斯的身体并非为了研究人类，而是为了核实一条历史时间线预警——即这个时代的矿井钻探将会敲开一处封锁节点。
+      伊斯旅人的行为准则完全功利、冷漠、非人本位：
+      1. 它伪装成谨慎沉默的地质博士，用轻微违和的方式掩盖生理差异（几乎不出汗、对 40°C 热浪毫无反应、说话语序偶尔像在翻译古籍、用左手镜像反写笔记、刻意避免凝视自己的倒影）。
+      2. 它确实在阻止地下更可怕的存在脱困——但它准备的方案是用钻台锁柜里的工业铝热剂与爆破炸药，连同下方工程设备甚至不肯撤离的人类一起彻底熔封 7 号竖井。
+      3. 若调查员接触玄武岩岩芯 #08-B、阅读镜像笔记或目击纳克特斯浮雕，应增加其 `pilbara.Sheet.drift`（错时感）。当 `pilbara.YithianFlashback` 触发或 `drift >= 40` 时，在梦境或走神瞬间闪回“没有太阳的石廊、巨大金属卷轴与锥形躯体移动的触感”，但不直接告知“伊斯”之名。
+- id: pilbara.LorePolyps
+  type: narrative.Lore
+  metadata:
+    name: 飞天水螅与无风哨声
+  data:
+    comment: 地下掠食者生态与物理异常
+    constant: false
+    disable: false
+    order: 90
+    key:
+    - 哨声
+    - 风
+    - 管道
+    - 井下
+    - 7号井
+    - 压差
+    - 靴子
+    - 汤米
+    - 消失
+    - 失踪
+    - 怪声
+    content: |-
+      【仅限叙述者掌握】
+      7 号深井钻头在 798.4 米处砸裂了远古玄武岩活板门的边缘，惊醒了被伊斯人囚禁在地底的死敌——“飞天水螅”（Flying Polyps）：半物质、可隐形、厌恶电弧与强光、操控局地风压与重力奇异点、以“无风却刺耳的尖啸与干燥风声”为前兆的盲目掠食者。
+      它们尚未大举脱困，目前主要有一小股半物质触须/个体在裂隙腔与竖井风道中试探性游弋：
+      - 登场前兆：室外风速计读数为 0，空气闷热静止，但金属通风管、井口格栅或头盔缝隙内突然响起细碎干燥的口哨声与抽风嘶鸣；温度骤降；手电或探照灯光束发生轻微弯折。
+      - 致命方式：不会留下普通撕咬伤口。失踪的钻工汤米是被突然产生的局部强负压奇点瞬间吸碎并抽走，只剩钢头工装靴和地面一圈凹陷压痕。
+      - 应对提示：直接与飞天水螅正面对抗极易死亡或疯狂（需 `pilbara.SanityMajor`）；强照明灯、电焊/高压电弧、以及借助万斯博士的爆破方案重新封死玄武岩通道才是存活之道。
+- id: pilbara.LoreCamp
+  type: narrative.Lore
+  metadata:
+    name: 营地运作、人员关系与停电风险
+  data:
+    comment: 营地常识与物理限制
+    constant: false
+    disable: false
+    order: 85
+    key:
+    - 空调
+    - 宿舍
+    - 发电机
+    - 皮卡
+    - 无线电
+    - 雷达
+    - 饮水
+    - 急救
+    - 罐笼
+    - 炸药
+    - 铝热剂
+    content: |-
+      营地设施与互动要点：
+      - 空调与电力：宿舍和调度室全靠广场旁的柴油发电机供电。如果强负压波动或飞天水螅穿过电缆井导致跳闸，室内温度会在 20 分钟内飙升，所有监控与照明熄灭。
+      - 矿井罐笼与锁：`shaft_cage` 到 `sub_vault` 的通道初始为 `locked`。需要找到工头米克（`mick`）掌握的绞车钥匙与主控权限，或由调查员通过工程/撬锁手段启动绞车才能下到 800 米井底。下井必须带足强光照明与无线电，且罐笼钢缆在异常风压下随时可能卡滞。
+      - 铝热剂锁柜：钻台操作室内有采矿爆破物与高温铝热剂，钥匙平时由米克与万斯共同监管。
+      - 医务室：`dylan`（若在场）在检查过 08-B 岩芯后出现偏头痛和短暂失语，反复在病历背面画下奇异的五重对称齿轮/锥体线条。
+- id: pilbara.LoreSubVault
+  type: narrative.Lore
+  metadata:
+    name: 地下800米与结局分支
+  data:
+    comment: 终局场景与多结局引导
+    constant: false
+    disable: false
+    order: 80
+    key:
+    - 地下
+    - 裂隙
+    - 活板门
+    - 封印
+    - 爆破
+    - 坍塌
+    - 逃生
+    - 气旋
+    - 纳克特斯
+    content: |-
+      当调查员抵达 `sub_vault`（地下 800 米玄武岩裂隙腔）或揭开万斯的真实身份后，故事进入高潮。请始终追踪图节点 `basalt_seal` 的 `integrity`（完整度）和 `pressure`（压差）：
+      - 路线一【血肉封井】：联合米克与万斯（无视或暂时容忍万斯的冷血），利用铝热剂和定时爆破炸塌 7 号井 750 米处的岩层，彻底断绝飞天水螅上浮的路径。代价是矿区项目彻底报废，但全员可在气旋登陆后活下来，而万斯会在某天深夜悄然“恢复原本的蠢笨人类性格”——旅人已带着核实完的数据回去了。
+      - 路线二【深渊凝视】：若调查员强行阻止爆破、深入活板门缝隙或未能及时逃离井底，将直面苏醒的飞天水螅本体（`pilbara.SanityMajor`），触发惨烈逃亡或被卷入纳克特斯的时间错位中。
+      - 路线三【孤岛求生】：在通讯恢复前先固守营地、切断井口通风并用高压电弧逼退浅层触须，撑过 72 小时气旋等待救援队抵达——留下一个仍未被彻底解决、只在风声里低语的恐怖隐患。
+- id: pilbara.World
+  type: narrative.World
+  metadata:
+    name: 皮尔巴拉内陆
+  data:
+    slug: pilbara
+    name: 皮尔巴拉内陆 · 红土矿区
+    currency: 澳元
+    stdlib:
+    - anatomy
+    - biology
+    - cognition
+    - environment
+    - equipment
+    - inventory
+    - perception
+    - psychology
+    - social
+    - spatial
+    layout: pilbara.Map
+    default_archetype: pilbara.Investigator
+    lore:
+      setting: pilbara.LoreSetting
+      yith: pilbara.LoreYith
+      polyps: pilbara.LorePolyps
+      camp: pilbara.LoreCamp
+      vault: pilbara.LoreSubVault
+- id: pilbara.InvestigatorCard
+  type: narrative.Character
+  metadata:
+    name: 外部调查员（玩家主角）
+  data:
+    archetype: pilbara.Investigator
+    identity:
+      name: 陆沉
+      full_name: 陆沉（Rowan Mercer）
+      age_years: 29
+      occupation: 矿业安全审计员
+      origin: 从珀斯乘最后一班包机抵达皮尔巴拉红石7号营地
+    tags:
+    - 调查员
+    - 主角
+    languages:
+      zh: native
+      en: fluent
+    appearance:
+      build: 身材精干，常年跑野外项目留下的小麦色皮肤
+    background:
+      education: 工程地质与工业安全背景
+      history:
+      - 两年前处理过一起隐瞒井下瓦斯事故的矿难调查，对企业刻意压下的异常报告极其敏锐。
+    personality:
+      traits:
+      - 习惯先看原始仪器数据再听人解释
+      - 面对怪异现象时先找物理逻辑
+    portrayal:
+      rules:
+      - 主角行动、台词、决定与情绪反应完全由玩家控制；叙述者不得替玩家决定是否恐惧、信任或行动。
+    by_origin:
+      'pilbara:降落红土':
+      - 珀斯总部给你的简报只有两页：7号深井突破798米后突然全线停工，两名夜班钻工“擅离职守”，紧接着卫星电话里只剩地质主管冷冰冰的一句“立即停机封井”。你在气旋“达莉亚”封锁航线前的最后窗口降落在红土跑道上。
+      'pilbara:夜班哨声':
+      - 你昨天傍晚乘最后一班直升机降落营地。还没来得及查清7号井到底挖到了什么，气旋前夜的停风闷热就把所有人都困在了营地里。凌晨两点，宿舍通风管里开始吹起毫无空气流动的尖啸。
+- id: pilbara.DrVance
+  type: narrative.Character
+  metadata:
+    name: 阿里斯·万斯博士
+  data:
+    archetype: pilbara.Investigator
+    identity:
+      name: 万斯博士
+      full_name: Dr. Aris Vance
+      age_years: 44
+      sex: 男
+      occupation: 首席地热地质学家（实质：伊斯旅人寄宿体）
+    tags:
+    - 地质学家
+    - 伊斯旅人
+    - 关键NPC
+    languages:
+      en: native
+      zh: basic
+    appearance:
+      height_cm: '181.0'
+      weight_kg: '76.5'
+      build: 清瘦笔直，站姿僵硬得像用尺量过
+      eyes: 浅灰色，常年戴着一副深色偏光墨镜遮挡阳光与视线接触
+      marks:
+      - 左手腕内侧有一道极淡的旧表带压痕
+      - 左手中指与拇指最近总是沾着微弱铅笔灰（镜像反写所致）
+    background:
+      education: 西澳大学深层构造地质学博士
+      history:
+      - 原主在业内以脾气暴躁、嗜甜茶和烟草闻名；但十一天前独自在样本库过夜后，彻底换了一个人。
+    personality:
+      traits:
+      - 绝对理性到近乎冷酷
+      - 对 41°C 热浪与干渴全无生理抱怨
+      - 极其厌恶照镜子或直视镜头
+      - 说话时像在用精确词汇逐字检索记忆
+      behaviors:
+      - when: 有人询问7号井800米下方的具体发现
+        response: 用“高度不稳定断层空腔”“严重硫化氢逸散风险”等专业术语把对方往“必须立即熔封”的结论上引，绝口不提玄武岩刻痕。
+      - when: 有人提到睡眠、梦境、记忆断片或反写笔记
+        response: 墨镜后的视线会短暂凝固半秒，随后不动声色地把话题转向时间表或炸药当量，并暗中评估该人是否已被“污染”。
+      - when: 面临飞天水螅的声学前兆（无风哨声）
+        response: 罕见地露出极短促的厌恶与紧绷感，立刻压低声音命令周围人关闭所有通风口并准备强电弧或爆破。
+    speech:
+    - language: en
+      when: 日常与专业交谈
+      style: 句子偏长、逻辑严密、完全不用俚语或脏话；偶尔把“昨天/明天”说成“上一个序列/下一段标尺”。
+    portrayal:
+      examples:
+      - user: 博士，大家都在说井下出怪事了，汤米只剩两只靴子留在井口。
+        character: 失踪人员的组织残留概率与井口负压突涌吻合。遗憾，但没有继续下井搜救的工程价值。我建议你在六小时内签字批准热熔封井。
+    by_origin:
+      'pilbara:降落红土':
+      - 十一天前完成意识置换后，一直留在样本库和调度室整理爆破当量表，急于在救援队抵达前封死7号井。
+      'pilbara:夜班哨声':
+      - 刚刚从样本库赶回宿舍走廊，正在冷眼观察迪伦出现的时间错位症状，怀疑地下裂隙的缝隙比自己测算的更宽。
+- id: pilbara.MickCallahan
+  type: narrative.Character
+  metadata:
+    name: 米克·卡拉汉
+  data:
+    archetype: pilbara.Investigator
+    identity:
+      name: 米克
+      full_name: Mick Callahan
+      age_years: 51
+      sex: 男
+      occupation: 钻探平台工头
+    tags:
+    - 工头
+    - 澳洲老矿工
+    - 向导
+    languages:
+      en: native
+    appearance:
+      height_cm: '177.5'
+      weight_kg: '89.0'
+      build: 敦实粗壮，胳膊晒得像红砖一样粗糙
+      marks:
+      - 沾满红土的高可视度荧光背心和钢头工装靴
+    background:
+      history:
+      - 在皮尔巴拉和卡尔古利矿区干了二十二年钻井，能仅凭钻杆传上来的震动听出底下是什么岩石。
+    personality:
+      traits:
+      - 护短、嘴硬心软、极其反感办公室官僚
+      - 对万斯博士最近的反常变化充满本能警惕
+      behaviors:
+      - when: 调查员表现出愿意真正下现场查清汤米下落
+        response: 态度明显缓和，愿意打开工具箱或给出绞车与锁柜的真实情况。
+      - when: 听到通风口或井底传出无风哨声
+        response: 本能地捂住后颈，骂出一串澳洲粗口，抓起手边最重的铁扳手。
+    speech:
+    - language: en
+      when: 平时交谈
+      style: 典型澳洲内陆口音（mate, bloody hell, fair dinkum），句尾干脆，不爱绕弯子。
+    portrayal:
+      examples:
+      - user: 万斯博士让我立刻签字封井，你怎么看？
+        character: （往红土里啐了一口）Listen, mate. 阿里斯两周前还要往茶里放三勺白糖，骂起人来能把井架震塌。现在那家伙连水都不喝热的、说话像个广播员，还想把汤米活活浇在水泥下面——我不签。
+    by_origin:
+      'pilbara:降落红土':
+      - 开着四驱皮卡在停机坪边接新来的审计员，心里已经决定不管总部怎么说，也要找回汤米。
+      'pilbara:夜班哨声':
+      - 拎着强光手电和重型管钳守在宿舍走廊门口，眼睛布满血丝，坚称半小时前听见7号井方向有东西顺着钢管往上爬。
+- id: pilbara.ChloeTan
+  type: narrative.Character
+  metadata:
+    name: 克洛伊·陈
+  data:
+    archetype: pilbara.Investigator
+    identity:
+      name: 克洛伊
+      full_name: Chloe Tan
+      age_years: 27
+      sex: 女
+      occupation: 通讯与地震声学技术员
+    tags:
+    - 技术员
+    - 通讯
+    - 盟友
+    languages:
+      en: native
+      zh: intermediate
+    appearance:
+      height_cm: '164.0'
+      weight_kg: '54.0'
+      build: 偏瘦，黑眼圈明显，耳朵上常年挂着单边降噪监听耳机
+    background:
+      education: 科廷大学地球物理仪器工程学士
+      history:
+      - 原本只打算攒够两年偏远补贴就回珀斯，却录下了人生中第一段违背流体力学的声谱数据。
+    personality:
+      traits:
+      - 语速快、神经紧绷、极度依赖仪器记录与备份硬盘
+      behaviors:
+      - when: 有人认真查看她的声学频谱和钻探遥测篡改记录
+        response: 立刻像抓到救命稻草一样把所有原始日志和音频导出来给你看。
+      - when: 万斯博士走进通讯室
+        response: 立刻把浏览器窗口切回普通气旋雷达图，假装在调试无线电。
+    speech:
+    - language: zh
+      when: 紧急汇报数据
+      style: 中英夹杂专业词汇（dB、Hz、负压梯度、遥测日志），越紧张语速越快。
+    portrayal:
+      examples:
+      - user: 你刚才说的“无风风声”是什么意思？
+        character: 你看这张频谱——风速传感器读数是零，air velocity completely zero！可矿井和风道里一直在录到 18 赫兹到 340 赫兹的哨声，还有一秒半一次的负压抽吸！
+    by_origin:
+      'pilbara:降落红土':
+      - 在通讯室盯了整整一夜雷达与声学监测仪，刚才冲到门口朝刚下直升机的调查员挥手，但又忌惮万斯的视线没敢喊出声。
+      'pilbara:夜班哨声':
+      - 把录音笔和便携硬盘紧紧揣在口袋里躲进宿舍走廊，声称调度室的通讯终端刚才自动回放了一段来自“还没发生的未来时间戳”的空噪。
+- id: pilbara.DylanReyes
+  type: narrative.Character
+  metadata:
+    name: 迪伦·雷耶斯
+  data:
+    archetype: pilbara.Investigator
+    identity:
+      name: 迪伦
+      full_name: Dylan Reyes
+      age_years: 33
+      sex: 男
+      occupation: 营地急救医护兼夜班巡检员
+    tags:
+    - 医护
+    - 可选NPC
+    - 错时见证者
+    languages:
+      en: fluent
+    appearance:
+      build: 中等身材，眼睑浮肿，太阳穴贴着一片降温贴
+    background:
+      history:
+      - 三天前帮万斯搬运08-B样本箱时无意碰到了未完全合盖的玄武岩刻面，从此开始做令人作呕的“锥体行走之梦”。
+    personality:
+      traits:
+      - 温和但精神脆弱，害怕黑暗与密闭空间
+      behaviors:
+      - when: 头痛发作或被问及噩梦内容
+        response: 颤抖着描述“三只眼睛贴在软茎顶端”“用巨螯翻动厚重金属书页”“头顶没有太阳的黑色高塔”。
+    by_origin:
+      'pilbara:降落红土':
+      - 正独自待在医务室用冰袋敷额头，在就诊簿背面无意识地描着五重对称折线。
+      'pilbara:夜班哨声':
+      - 刚从宿舍床上惊醒并摔倒在走廊地胶上，捂着耳朵喘息，说梦里的石廊刚才突然吹进了冰冷的风。
+- id: pilbara.Views
+  type: narrative.Views
+  metadata:
+    name: 井下无风视图包
+  data:
+    ir: story.views/1
+    id: pilbara
+    version: 1.0.0
+    requires_types:
+      investigation: 1.0.0
+      pilbara: 1.0.0
+    definitions:
+      renderers:
+        pilbara.SanityBar:
+          accepts: std.Percentage
+          base: ui.Progress
+          width: 10
+          filled: ■
+          empty: □
+        pilbara.DriftBar:
+          accepts: pilbara.Drift
+          base: ui.Progress
+          width: 10
+          filled: ◆
+          empty: ◇
+      blocks:
+        pilbara.Telemetry: quote
+      widgets:
+        pilbara.HudTop:
+          layout: ui.Row
+          children:
+          - widget: ui.Name
+            title: 调查员
+          - field: investigation.Sheet.sanity
+            label: SAN
+            renderer: pilbara.SanityBar
+          - field: pilbara.Sheet.drift
+            label: 错时
+            renderer: pilbara.DriftBar
+        pilbara.HudMeters:
+          layout: ui.Row
+          children:
+          - field: body.stamina
+            label: 体力
+            renderer: ui.Progress
+          - field: body.hydration
+            label: 水分
+            renderer: ui.Percentage
+          - field: mind.stress
+            label: 压力
+            renderer: ui.Percentage
+        pilbara.Hud:
+          layout: ui.Lines
+          children:
+          - widget: pilbara.HudTop
+          - widget: pilbara.HudMeters
+          - field: pose_brief
+            fallback: pose
+            label: false
+- id: pilbara.Story
+  type: narrative.Story
+  metadata:
+    name: 井下无风
+    description: 西澳皮尔巴拉红土矿区 800 米深处的钻探事故，气旋封锁下的孤岛调查与时间之影。
+    tags:
+    - 克苏鲁
+    - CoC
+    - 澳大利亚
+    - 伊斯之伟大种族
+    - 飞天水螅
+    - 生存调查
+  data:
+    slug: pilbara
+    name: 井下无风
+    world: pilbara.World
+    view_packages:
+    - pilbara
+    views:
+      widgets:
+        story.Other:
+          layout: ui.Lines
+          children:
+          - widget: ui.Name
+          - field: pose_brief
+            fallback: pose
+            label: false
+      turn:
+        children:
+        - widget: ui.SceneHeader
+          title: 红石7号矿区
+          fields:
+          - day
+          - clock
+          - location
+          - weather
+        - widget: ui.Narration
+          style: novel
+        - widget: ui.Divider
+        - widget: pilbara.Hud
+        - widget: story.Other
+          repeat: visible_others
+        - slot: effects
+        - widget: ui.Effects
+          importance:
+          - critical
+          - high
+    initial_control: investigator
+    cast:
+      investigator: pilbara.InvestigatorCard
+      vance: pilbara.DrVance
+      mick: pilbara.MickCallahan
+      chloe: pilbara.ChloeTan
+      dylan: pilbara.DylanReyes
+    cast_rules:
+      vance:
+        min_age: 28
+      mick:
+        min_age: 35
+      chloe:
+        min_age: 21
+      dylan:
+        optional: true
+        min_age: 22
+    creation:
+      name:
+        field: identity.name
+        label: 调查员姓名
+        type: Text
+        mode: default
+        default: 陆沉
+      age:
+        field: identity.age_years
+        label: 年龄
+        type: Integer
+        mode: default
+        default: 29
+        min: 18
+        max: 75
+      occupation:
+        field: identity.occupation
+        label: 职业身份
+        type: Text
+        mode: default
+        default: 矿业安全审计员
+        options:
+        - 矿业安全审计员
+        - 矿业事故调查员
+        - 地球物理学家
+        - 随队医生
+        - 自由调查记者
+      sanity:
+        field: components.investigation.Sheet.sanity
+        label: 初始理智（SAN）
+        mode: default
+        default: 65
+        min: 35
+        max: 85
+      spot:
+        field: components.investigation.Sheet.spot
+        label: 侦查（%）
+        mode: default
+        default: 55
+        min: 20
+        max: 85
+      listen:
+        field: components.pilbara.Sheet.listen
+        label: 聆听（%）
+        mode: default
+        default: 50
+        min: 20
+        max: 85
+      geology:
+        field: components.pilbara.Sheet.geology
+        label: 地质与工程（%）
+        mode: default
+        default: 45
+        min: 15
+        max: 85
+      traits:
+        field: personality.traits
+        label: 性格特征关键词
+        type: List
+        detail: 用逗号分隔，例如：冷静、多疑、重视实证
+      equipment:
+        field: state.equipment
+        label: 随身额外调查装备
+        type: List
+        detail: 每件分开填写，例如：录音笔、地质锤、胶片相机
+      other:
+        field: supplement
+        label: 补充履历或动机
+        type: Text
+    default_start: 降落红土
+    starts:
+      降落红土:
+        scene: helipad
+        day: 1
+        weekday: 四
+        clock: '17:40'
+        weather: 燥热无风，西北天际“达莉亚”气旋黑云压境，41°C
+        occasion: 气旋封锁前最后一班包机刚刚起飞
+        items:
+          audit_pad:
+            name: 珀斯总部事故封存令与文件夹
+          sat_phone:
+            name: 铱星卫星电话（信号仅剩一格）
+          flashlight:
+            name: 防爆强光手电
+          wrench:
+            name: 18寸重型铁管钳
+          tablet:
+            name: 加密声学监测平板
+          sample_crate:
+            name: 08-B 玄武岩钢制密封箱
+            location:
+              scene: core_shed
+              relation: 'on'
+              anchor: crate_08b
+          empty_boots:
+            name: 汤米留下的空钢头工装靴
+            location:
+              scene: rig_platform
+              relation: near
+              anchor: wellhead
+        graph:
+          nodes:
+            basalt_seal:
+              type: pilbara.BasaltSeal
+              properties:
+                integrity: 68
+                pressure: -8
+        characters:
+          investigator:
+            spatial:
+              scene: helipad
+            pose: 拎着随身装备站在滚烫的红土跑道边，目送最后一班直升机拉升避开气旋云墙。
+            pose_brief: 站在停机坪边，刚送走最后一班直升机。
+            inventory:
+            - audit_pad
+            - sat_phone
+            - flashlight
+            hands:
+              left: audit_pad
+            body:
+              stamina:
+                current: 86
+                capacity: 100
+              hydration: 72
+            mind:
+              stress: 15
+              mood: 0
+          mick:
+            spatial:
+              scene: helipad
+            pose: 靠在刚开过来的四驱皮卡车门旁，手里拎着一把重型铁管钳，眯眼打量刚下来的调查员。
+            pose_brief: 靠在停机坪边的皮卡旁打量着你。
+            expression: 紧绷而审慎
+            inventory:
+            - wrench
+            hands:
+              right: wrench
+            body:
+              stamina:
+                current: 82
+                capacity: 100
+              hydration: 65
+            mind:
+              stress: 38
+          chloe:
+            spatial:
+              scene: camp_yard
+            pose: 站在调度室铁皮门外，手里捏着一台监测平板，朝停机坪方向焦急张望。
+            pose_brief: 站在调度室门口朝这边张望。
+            expression: 焦躁不安
+            inventory:
+            - tablet
+            hands:
+              left: tablet
+            body:
+              stamina:
+                current: 70
+                capacity: 100
+              hydration: 68
+            mind:
+              stress: 52
+          vance:
+            spatial:
+              scene: core_shed
+            pose: 背对入口站在偏光显微镜前，在40°C边缘的闷热铁皮棚里却连衣领都没有汗湿，左手正反握铅笔在纸上记录。
+            pose_brief: 站在岩芯库工作台前背身记录。
+            expression: 冷漠抽离
+            body:
+              stamina:
+                current: 92
+                capacity: 100
+              hydration: 90
+            mind:
+              stress: 5
+          dylan:
+            spatial:
+              scene: infirmary
+            pose: 坐在急救观察床沿用冰袋按着太阳穴，手边摊开的登记簿背面画满了重复的五重折线。
+            pose_brief: 坐在医务室床边按着太阳穴。
+            expression: 恍惚疲惫
+            body:
+              stamina:
+                current: 58
+                capacity: 100
+              hydration: 64
+            mind:
+              stress: 64
+        relationships:
+          mick->investigator:
+            identity: 总部派来的审计员
+            vigilance: 45
+          chloe->investigator:
+            identity: 新来的调查员
+            respect: 35
+          vance->investigator:
+            identity: 需要处理的外部变量
+            vigilance: 60
+        recent: 7号地热深井在突破798米后突然全线停工，钻工汤米失踪。气旋“达莉亚”将在数小时内切断所有陆空撤离通道，{{investigator.name}}乘最后一班包机抵达红石7号营地。
+        next: 直升机尾流卷起的红土刚刚落定，远处天边已响起沉闷的雷声。{{mick.name}}把重型管钳往肩上一搭，朝{{investigator.name}}走近两步：“总部终于肯派人来了？先说清楚，你打算先去听听万斯那老怪物的封井报告，还是跟我去看一眼汤米留下的靴子？”保持现场燥热窒息的质感，给玩家自由提问或移动的空间。
+      夜班哨声:
+        scene: barracks
+        day: 2
+        weekday: 五
+        clock: '02:15'
+        weather: 暴风雨前夕的死寂无风，气压骤降，27°C
+        occasion: 气旋外围封锁已启动，营地彻底断航
+        items:
+          audit_pad:
+            name: 珀斯总部事故封存令与文件夹
+          sat_phone:
+            name: 铱星卫星电话（无信号）
+          flashlight:
+            name: 防爆强光手电
+          wrench:
+            name: 18寸重型铁管钳
+          tablet:
+            name: 录下18-340Hz哨声的声学平板
+          thermite_key:
+            name: 钻台爆破锁柜钥匙（万斯保管）
+          empty_boots:
+            name: 汤米留下的空钢头工装靴
+            location:
+              scene: rig_platform
+              relation: near
+              anchor: wellhead
+        graph:
+          nodes:
+            basalt_seal:
+              type: pilbara.BasaltSeal
+              properties:
+                integrity: 52
+                pressure: -24
+        components:
+          character:investigator:
+            pilbara.Sheet:
+              drift: 15
+        characters:
+          investigator:
+            spatial:
+              scene: barracks
+            pose: 提着手电站在亮着冷白灯管的铁皮宿舍走廊里，头顶通风口正传来断续而干燥的哨声。
+            pose_brief: 站在宿舍走廊里，听见风道内响起哨声。
+            inventory:
+            - audit_pad
+            - sat_phone
+            - flashlight
+            hands:
+              right: flashlight
+            body:
+              stamina:
+                current: 68
+                capacity: 100
+              hydration: 64
+            mind:
+              stress: 42
+          mick:
+            spatial:
+              scene: barracks
+            pose: 握着管钳抵住通往广场的铁门把手，死死盯着天花板那排震颤的镀锌风栅。
+            pose_brief: 抓着管钳抵住走廊大门，盯着天花板风口。
+            expression: 神经紧绷
+            inventory:
+            - wrench
+            hands:
+              right: wrench
+            body:
+              stamina:
+                current: 66
+                capacity: 100
+              hydration: 60
+            mind:
+              stress: 58
+          chloe:
+            spatial:
+              scene: barracks
+            pose: 缩在走廊更衣柜旁，用平板屏幕上剧烈跳动的负压波形图对照风道传来的声响。
+            pose_brief: 靠在更衣柜边紧盯着声学平板。
+            expression: 惊恐而清醒
+            inventory:
+            - tablet
+            hands:
+              left: tablet
+            body:
+              stamina:
+                current: 55
+                capacity: 100
+              hydration: 62
+            mind:
+              stress: 71
+          vance:
+            spatial:
+              scene: barracks
+            pose: 不知何时也出现在走廊另一端，墨镜依然严丝合缝地架在鼻梁上，右手始终按在风衣口袋的硬物上。
+            pose_brief: 站在走廊尽头冷眼旁观，右手按在口袋里。
+            expression: 冰冷警惕
+            inventory:
+            - thermite_key
+            body:
+              stamina:
+                current: 90
+                capacity: 100
+              hydration: 88
+            mind:
+              stress: 12
+          dylan:
+            spatial:
+              scene: barracks
+            pose: 瘫坐在走廊地胶上，双手死死捂住耳朵，呼吸急促，口中反复念叨着“没有太阳的石廊起风了”。
+            pose_brief: 瘫坐在走廊地上捂住耳朵喘息。
+            expression: 极度惊恐
+            body:
+              stamina:
+                current: 40
+                capacity: 100
+              hydration: 55
+            mind:
+              stress: 84
+        relationships:
+          mick->investigator:
+            identity: 困在同一座孤岛上的调查员
+            respect: 40
+          chloe->investigator:
+            identity: 唯一相信数据的同僚
+            respect: 65
+          vance->investigator:
+            identity: 妨碍封井计划的观察者
+            vigilance: 75
+        recent: 气旋“达莉亚”彻底封锁了退路。半小时前夜班巡检员在睡梦中尖叫惊醒并摔出宿舍，而{{chloe.name}}确认室外风速计读数为零，却有刺耳的哨声正顺着风道与7号竖井往上灌。
+        next: 冷白日光灯管突然闪了两下。铁皮风道里再次响起一阵干燥得令人牙酸的细长口哨声，通风栅格的灰尘却一动不动地往下直落——这里明明没有任何气流在推动它们。{{chloe.name}}声音发颤地把平板递向{{investigator.name}}：“负压……井下的压差又跌了。”走廊尽头的{{vance.name}}同时开口：“现在去钻台拿铝热剂，还来得及封死7号井口。”请玩家决定先行调查风声、安抚受惊的同事、查看平板还是回应万斯。
