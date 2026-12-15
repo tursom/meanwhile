@@ -276,6 +276,16 @@ def context(db, path, branch, node, state, view, token, args, emit):
     emit(f'【上下文】{mode} cursor={cursor}')
     emit('【意图理解】用户控制角色，也能直接指导你。结合语境区分同一句中的角色言行与叙事指导；指导只影响写法，人物听不到也不记得。input 是用户原文，不等同于角色台词。')
     metadata = {'mode': mode, 'cursor': cursor}
+    if native:
+        measurements = {key: {'roles': plan['roles'], 'params': plan.get('params', {})}
+                        for key, plan in state['rewrites']['transforms'].items() if plan.get('compute')}
+        if measurements:
+            metadata['measurements'] = measurements
+            emit('【现场推演】先从动作和现场确定边界条件，用 graph preview --brief 预演 actions。'
+                 '读 outcomes 的 captured、effects 后再写可感知现象；预测不等于观察，缺条件不编读数。'
+                 '同参数完整复验，核对结果后只提交一次。')
+            if mode == 'full':
+                emit('【计算动作】', compact(measurements))
     if native and building.binding(state):
         metadata['building'] = building.guide(state)
         emit('【世界构建】实际操作先查已有实体与背景；不确定用 graph locate --version 版本 --name 名称。纯对话可直接提交。')

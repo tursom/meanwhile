@@ -136,6 +136,55 @@ class AssistantTests(unittest.TestCase):
         self.assertNotIn('Authorization', self.http.request.call_args.args[3])
         self.assertNotIn('unrelated-platform', str(self.http.request.call_args))
 
+    def test_measure_before_narrating_unplanned_experiment(self):
+        bridge.create_new_save('rain', 'automatic-door', switch_to=False)
+        ctx = assistant.game.context('rain', 'main', '', False)
+        self.assertIn('world.Intercept', ctx['measurements'])
+        original = '接收器在前方12格，以速度1远离。打出波长1.25和1.5的两个脉冲，观察40刻。'
+        body = assistant.Assist(version=ctx['version'], draft={'input': original})
+        actions = [dict(id=key, type='world.Intercept', roles={'actor': 'character:passenger'},
+                        params=dict(distance='12', velocity='1', wavelength=wavelength))
+                   for key, wavelength in [('first', '1.25'), ('second', '1.5')]]
+        narration = '记录纸上，三十六刻那一栏多了一道划痕。另一行仍旧空着。'
+
+        def simulate(_):
+            messages = json.loads(self.http.request.call_args.args[2])['messages']
+            data = json.loads(messages[1]['content'])
+            self.assertEqual(data['draft']['input'], original)
+            if 'engine_measurements' not in data:
+                self.assertIn('world.Intercept', data['measurements'])
+                return self.answer(dict(minutes=0, actions=actions))
+            first, second = data['engine_measurements']
+            self.assertEqual(first['action'], 'world.Intercept')
+            self.assertEqual(first['captured']['delay'], '36')
+            self.assertEqual(second['captured']['arrives'], '0')
+            self.assertEqual(data['fixed_minutes'], 0)
+            return self.answer(dict(minutes=0, narration=narration))
+
+        self.response.read.side_effect = simulate
+        draft = assistant._assist('rain', 'main', body)['draft']
+        self.assertEqual(self.http.request.call_count, 2)
+        self.assertEqual(draft, dict(input=original, minutes=0, narration=narration, actions=actions))
+        self.assertEqual(assistant.game.context('rain', 'main', '', False)['version'], ctx['version'])
+        self.assertIsNone(story.active_name())
+
+    def test_measurement_guardrails(self):
+        bridge.create_new_save('rain', 'automatic-door', switch_to=False)
+        ctx = assistant.game.context('rain', 'main', '', False)
+        body = assistant.Assist(version=ctx['version'], draft={'input': '看看钟差。'})
+        measure = dict(id='check', type='world.Interval', roles={'actor': 'character:passenger'},
+                       params=dict(dt='3', dx='4', dy='0', dz='0'))
+        self.response.read.side_effect = [self.answer(dict(minutes=0, actions=[measure])),
+                                          self.answer(dict(minutes=0, narration='随便写。', actions=[]))]
+        with self.assertRaises(assistant.HTTPException) as rejected:
+            assistant._assist('rain', 'main', body)
+        self.assertEqual(rejected.exception.status_code, 502)
+        self.response.read.side_effect = [self.answer(dict(minutes=0, actions=[dict(measure, type='economy.Pay')]))]
+        with self.assertRaises(assistant.HTTPException) as rejected:
+            assistant._assist('rain', 'main', body)
+        self.assertEqual(rejected.exception.status_code, 502)
+        self.assertEqual(ctx['version'], assistant.game.context('rain', 'main', '', False)['version'])
+
     def test_partial_and_review_do_not_replace_other_fields(self):
         self.response.read.return_value = self.answer({'changes': {'memory': {'next': '等雨停'}}})
         result = self.post(mode='partial', field='changes')

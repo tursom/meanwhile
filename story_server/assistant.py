@@ -57,6 +57,15 @@ changes 示例：{"characters":{"实例ID":{"pose":"站在门边"}},"memory":{"n
 DIRECTOR = '''如有 tasks，另在 simulation.director_replies 对象中逐一按 task_id 作答，无事发生显式填 null，
 否则填 {"events":[{"event_id":"唯一ID","facts":{"summary":"局部事实"}}]}，限 1 至 8 条。
 遵守 time、window 和约束；不得包含玩家行为、交易、changes 或新候选，不重复登记，不向玩家泄露场外内容。'''
+MEASURE = '''先判断现场发生什么，包括玩家没有明确提问、但动作会引起的可见变化。
+只返回 {"minutes":非负整数,"actions":[{"id":"唯一小写标识","type":"清单内动作","roles":{},"params":{}}]}。
+仅用 measurements 中已声明的计算动作和实际在场的操作者。操作条件来自本线、器材与本次明确动作，不能由希望看到的答案倒推。
+可组合多项计算，分别模拟不同光路或运动段。不要提前执行下一步操作、编造精度或让假设改变现场。
+若只是对话、只有定性依据或缺少必要参数，actions 为空数组。不要写正文或结果。'''
+OBSERVE = '''engine_measurements 是本次现场推演的后台事实，含条件、计算结果和实际变化。不得修改、重复执行或手填自动结算字段。
+从结果推演光路、接触、先后、强弱等，结合遮挡、经过时间、仪器分辨率、观察者位置和感知限制写具体体验。
+未到达的信号、未拆封的读数、旁人私有感受不能直接出现。无仪器只写感官差异。不要替角色得出世界观结论。
+无可用数值时按已知规律推演定性趋势，条件不足保留未知。正文不出现计算接口、内部字段或无依据的数字。'''
 BAD_OUTPUT = '模型未返回有效的普通回合数据，请调整要求或手工录入。'
 DISABLED = 'AI 助手未配置，请手工录入草稿。'
 SECRET = re.compile(r'(?i)\bbearer\s+\S+|\bsk-[\w-]{12,}|(?:api[_-]?key|authorization|password|access[_-]?token|'
@@ -153,6 +162,15 @@ def _check(preview, draft):
     return '引擎预演通过。'
 
 
+def _measurements(report, actions, catalog):
+    # Timer outcomes can be unrelated to the requested measurements.
+    selected = {a['id']: a['type'] for a in actions if a['type'] in catalog}
+    readings = [dict(row, action=selected[row['id']]) for row in report.get('outcomes', []) if row['id'] in selected]
+    if len(readings) != len(selected):
+        raise HTTPException(502, '本轮测量未完成，请核对操作时机。')
+    return readings
+
+
 def _assist(name, branch, body):
     model = Model()
     draft = body.draft
@@ -165,14 +183,17 @@ def _assist(name, branch, body):
     def context():
         return _version(game.context(name, branch, original[:8192], body.regenerate, mode='full'), body)
 
-    def preview(turn, *, director=False):
+    def report(turn, *, director=False):
         args = ['preview', '--brief']
         if director:
             args.append('--director')
         if body.regenerate:
             args.append('--regenerate')
-        report = game.query(name, branch, 'graph', args, turn)
-        result = _version(json.loads(report['text']), body)
+        response = game.query(name, branch, 'graph', args, turn)
+        return _version(json.loads(response['text']), body)
+
+    def preview(turn, *, director=False):
+        result = report(turn, director=director)
         return result.get('simulation') or result.get('evolution_report', {})
 
     # Do not forward the slot/branch/version line or the context cursor.
@@ -186,10 +207,20 @@ def _assist(name, branch, body):
     full = body.mode == 'full'
     minutes = draft.get('minutes', 0)
     has_director = not scoped and '【导演】' in text
-    if body.regenerate and full and has_director:
+    measurements = current.get('measurements') if not scoped else None
+    planned = draft.get('actions', [])
+    if body.regenerate and full and (has_director or measurements):
         # The director dry run checks exact original input, including multiline text.
         preview({'input': original, 'minutes': 0}, director=True)
-    if full and has_director:
+    if full and measurements and not planned:
+        plan = model.ask(MEASURE, {**data, 'measurements': measurements})
+        minutes, planned = plan.get('minutes'), plan.get('actions')
+        if (plan.keys() != {'minutes', 'actions'} or type(minutes) is not int or minutes < 0
+                or not isinstance(planned, list) or len(planned) > 32
+                or any(not isinstance(a, dict) or not isinstance(a.get('type'), str)
+                       or a['type'] not in measurements for a in planned)):
+            raise HTTPException(502, BAD_OUTPUT)
+    elif full and has_director:
         plan = model.ask('只估计本回合经过的非负整数分钟，返回 {"minutes":整数}。', data)
         minutes = plan.get('minutes')
         if plan.keys() != {'minutes'} or type(minutes) is not int or minutes < 0:
@@ -199,11 +230,17 @@ def _assist(name, branch, body):
     simulation = {} if scoped else preview({'input': original, 'minutes': minutes}, director=True)
     tasks = simulation.get('director', {}).get('requests', [])
     interrupted = simulation.get('status') == 'interrupted'
-    if not scoped and (not full or has_director or tasks or interrupted):
+    if not scoped and (not full or has_director or tasks or interrupted or measurements):
         data['fixed_minutes'] = minutes
     data['tasks'] = tasks
     if interrupted:
         data['interruption'] = simulation['reason']
+
+    readings = None
+    if measurements and not interrupted and planned and body.mode != 'check':
+        probe = {'input': original, 'minutes': minutes, 'narration': '[现场推演]', 'actions': planned}
+        readings = _measurements(report(probe), planned, measurements)
+        data['engine_measurements'] = readings
 
     if body.mode == 'check':
         data['engine_check'] = _check(preview, draft)
@@ -227,6 +264,10 @@ def _assist(name, branch, body):
         data['tasks'] = [t for t in tasks if t['task_id'] not in existing]
         task = (f'仅按要求补全 {body.field} 字段，保留其中已有事实。直接返回只含 {body.field} 的 JSON 对象，'
                 '用完整字段值替换该字段。不要返回其他字段，除非要回答导演任务。')
+    if measurements and not interrupted:
+        task += '\n' + OBSERVE
+        if full:
+            task += '\n计算动作已由引擎保留，返回时省略 actions。'
     result = model.ask(task if scoped else task + '\n' + DIRECTOR, data)
     if full:
         if (result.keys() - TURN or result.get('input', original) != original
@@ -234,6 +275,11 @@ def _assist(name, branch, body):
                 or 'fixed_minutes' in data and result.get('minutes') != minutes):
             raise HTTPException(502, BAD_OUTPUT)
         candidate = {**result, 'input': original}
+        if measurements and not interrupted:
+            if 'actions' in result and result['actions'] != planned:
+                raise HTTPException(502, '推演后动作发生变化，请重新生成。')
+            if planned:
+                candidate['actions'] = planned
     else:
         if body.field not in result or result.keys() - {body.field, 'simulation'}:
             raise HTTPException(502, BAD_OUTPUT)
@@ -259,7 +305,10 @@ def _assist(name, branch, body):
         validation = candidate.copy() if scoped else {'minutes': minutes, **candidate}
         if body.field != 'narration' and not validation.get('narration'):
             validation['narration'] = '[仅校验局部草稿]'
-    final = preview(validation).get('director', {})
+    verified = report(validation)
+    if readings is not None and _measurements(verified, planned, measurements) != readings:
+        raise HTTPException(502, '完整草稿与现场推演不一致，请重新生成。')
+    final = (verified.get('simulation') or verified.get('evolution_report', {})).get('director', {})
     if final.get('requests') or final.get('discarded'):
         raise HTTPException(502, '导演答复未通过预演，请重新生成。')
     return {'version': body.version, 'draft': candidate}

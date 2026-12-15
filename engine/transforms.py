@@ -9,6 +9,7 @@ from action_contract import Action, Rewrites, Strict
 from composition import HAS_PART, SLOT_FIELD
 from domains.lifecycle import Key
 from transform_ledger import Books, checked, kind_of, protected, transfer_balance
+from transform_math import Calculation, Formula, Guard, Program
 from transform_units import Unit, from_ticks, number, to_ticks
 from type_system.graph import EDGE_SIGNATURES, edge_types, node_types
 from type_system.registry import Alias, Qualified, Scalar
@@ -60,7 +61,7 @@ class Write(Strict):
     component: Qualified | None = None
     field: Key
     op: Literal['set', 'increase', 'decrease']
-    value: Scalar | Param | Product
+    value: Scalar | Param | Product | Formula
 
 
 class Move(Strict):
@@ -80,6 +81,7 @@ class Transform(Strict):
     roles: dict[Alias, Qualified] = Field(min_length=1, max_length=16)
     params: dict[Alias, Qualified] = Field(default_factory=dict, max_length=32)
     require: list[Require] = Field(default_factory=list, max_length=64)
+    compute: list[Calculation | Guard] = Field(default_factory=list, max_length=48)
     effects: list[Move | Edit] = Field(max_length=64)
     record: Record
 
@@ -239,17 +241,25 @@ def _link(state, books, raw):
         check(key in bindings and field in _fields(graph, bindings[key]), f'捕获属性未绑定：{path}')
     check(len(plan.effects) + sum(isinstance(e, Move) for e in plan.effects) <= 64, '动作编辑数量超限')
     owners = plan.roles | bindings
+    program = None
+    if plan.compute or any(isinstance(e, Edit) and isinstance(e.write.value, Formula) for e in plan.effects):
+        inputs = {key for key, spec in params.items() if spec['type'] in (*INTEGERS, 'Decimal')
+                  and plan.params[key] not in books.quantity_types}
+        program = Program(plan.compute, inputs)
     for effect in plan.effects:
         if isinstance(effect, Move):
             _link_transfer(books, plan, effect.transfer, params)
         else:
             edit = effect.write
             spec = _write_spec(state, books, plan, owners, edit)
-            if edit.op == 'set':
+            if isinstance(edit.value, Formula):
+                check(edit.op == 'set' and spec['type'] in INTEGERS, '公式只支持整数属性赋值')
+                program.bind(edit.value.formula)
+            elif edit.op == 'set':
                 _scalar(edit.value, params, spec, state)
             else:
                 _integer(edit.value, params)
-    return plan, params, owners
+    return plan, params, owners, program
 
 
 def validate(state):
@@ -291,7 +301,7 @@ def _match(state, plan, roles, params):
     return bindings, captured
 
 
-def _write(state, edit, spec, refs, params, pending):
+def _write(state, edit, spec, refs, params, pending, program):
     owner = refs[edit.owner]
     slot = owner, edit.component, edit.field
     check(slot not in pending, '同一动作不能重复写入同一属性')
@@ -302,7 +312,8 @@ def _write(state, edit, spec, refs, params, pending):
         props = state['graph'][prefix + 's'][key]['properties']
     check(edit.field in props, '写入目标属性不存在或组件未挂载')
     before = props[edit.field]
-    value = _eval(edit.value, params)
+    value = (program.write(edit.value.formula, before) if isinstance(edit.value, Formula)
+             else _eval(edit.value, params))
     if edit.op != 'set':
         delta = checked(value, positive=True)
         value = adjust_value(spec, before, delta if edit.op == 'increase' else -delta, clamp=False)
@@ -347,7 +358,7 @@ def execute(state, action):
     raw = library.get('transforms', {}).get(request.type)
     check(raw is not None, f'未声明变换：{request.type}')
     books = Books(state, library.get('ledgers', {}))
-    plan, specs, owners = _link(state, books, raw)
+    plan, specs, owners, program = _link(state, books, raw)
     roles, params = request.roles, request.params
     check(roles.keys() == plan.roles.keys() and params.keys() == specs.keys(), '变换角色或参数不完整或多余')
     for key, ref in roles.items():
@@ -355,6 +366,8 @@ def execute(state, action):
     for key, spec in specs.items():
         validate_value(spec, params[key], state=state)
     bindings, captured = _match(state, plan, roles, params)
+    if program is not None:
+        program.run(params, captured)
     refs = roles | bindings
     effects = [None] * len(plan.effects)
     writes, balances, claimed = {}, {}, set()
@@ -371,7 +384,7 @@ def execute(state, action):
         else:
             edit = effect.write
             spec = _write_spec(state, books, plan, owners, edit)
-            effects[index] = _write(state, edit, spec, refs, params, writes)
+            effects[index] = _write(state, edit, spec, refs, params, writes, program)
     if balances:
         books.settle(balances)
     for (_, _, field), (props, value) in writes.items():

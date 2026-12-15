@@ -1,0 +1,656 @@
+format: meanwhile.package/2
+id: nightbus
+package_id: d51d969f-c9d0-455a-963d-591b26733d73
+version: 1.0.0
+requires: {narrative: 1.0.0}
+dependency_ids: {narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700}
+resources:
+  - id: nightbus.Passenger
+    resource_id: 86aa0c85-9f27-472f-aab4-b38aa160e86f
+    resource_version: 1.0.0
+    type: narrative.Character
+    data:
+      identity: {name: 乘客, origin: 县城}
+      background:
+        history: [雨夜，搭上了开往山顶天文台的末班车。]
+  - id: nightbus.Attendant
+    resource_id: ff3ad79b-41cf-438a-a73e-24e37a58a7fd
+    resource_version: 1.0.0
+    type: narrative.Character
+    data:
+      identity: {name: 护士, occupation: 夜班照护员}
+      portrayal:
+        scenario: 弥安写了床头纸条。自报姓名后用弥安称呼。照顾病人很有经验，但对乘客的家乡所知甚少。
+        rules:
+          - 先问人舒不舒服，允许对方拒绝帮助。对方想查证就腾出地方，递纸和笔；不替人作答。
+          - 不知道乘客上车前的约定和手势的含义。把听懂的地球习惯画下来，会画错，也肯擦掉重画。
+  - id: nightbus.Rider
+    resource_id: b0933a76-eed0-4f99-924c-4557746da6e6
+    resource_version: 1.0.0
+    type: narrative.Character
+    data:
+      identity: {name: 后排乘客, age_years: 22}
+      portrayal:
+        scenario: 许澄。背着双肩包上车，坐在最后一排。相信下一班车回县城，让陈师傅答应亲口报站。明早说好替姐姐送孩子上学。
+        rules:
+          - 认得司机报站前清嗓的习惯。想把一碗汤给他留着。反复用指尖描窗台的三道水印。
+          - 昨晚见过门开启，却害怕复验。只承认自己验证过的那件事。愿意保管别人的封签。
+  - id: nightbus.Driver
+    resource_id: 43597512-2b1a-4037-937a-094ee054e35f
+    resource_version: 1.0.0
+    type: narrative.Character
+    data:
+      identity: {name: 陈师傅, occupation: 夜班车司机}
+      portrayal:
+        scenario: 陈泊，家住江北路，车牌末位九。开口报站先清嗓，惯于用玩笑替乘客解围。他最早醒来，独自核过三夜的名单和班表。
+        rules:
+          - 问名字立即说真名。记得把脚抬起来让一块钱滚过去，后面一直没响。
+          - 误认过车，给许澄许了回家的承诺。现在想让他亲自查验，愿意认错和陪他等，不肯再报假站名。
+  - id: nightbus.Map
+    resource_id: 3abd2df9-06b1-47bf-ae8d-c0000972d253
+    resource_version: 1.0.0
+    type: narrative.Map
+    data:
+      scenes:
+        ward:
+          name: 醒来室
+          environment: {lighting: 墙脚一圈暖光, smell: 很淡的雨后泥土气味}
+          facilities:
+            bed: 铺着碎花床单的矮床
+            table: 床边矮桌
+            latch: 白色移门，门框窄槽里垂着一只小环
+            speaker: 墙上小小的广播口
+          details:
+            window: 浅黄窗帘外一片漆黑，听不见雨声。
+        hall:
+          name: 东厅
+          facilities: {sill: 留着三道水印的窗台, rack: 靠墙的碗架, desk: 点名桌}
+        nursery:
+          name: 育苗室
+          facilities: {rail: 可交换位置的苗盘滑轨, hood: 成排的灯罩和两只计数器, board: 交班板}
+          details: {leaves: 桌上有一盘泛着淡绿的幼苗。}
+        skylight:
+          name: 天窗台
+          facilities: {slit: 可调的观测缝, bench: 两套可互换的接收器, lamp: 可移动的备用标灯}
+        gallery:
+          name: 传声管廊
+          facilities: {tube: 沿墙伸向两头的传声管, shelf: 挂着交接本的木架}
+        platform:
+          name: 西侧车台
+          facilities: {tube: 传声管口, desk: 值班桌, ramp: 延伸至暗处的坡道, board: 班次牌}
+        yard:
+          name: 验车场
+          facilities: {bench: 一排可以拆换的钟, track: 带距离刻度的直轨, seal: 封签台}
+      passages:
+        sliding: {a: ward, b: hall, door: closed}
+        greenhouse: {a: hall, b: nursery, door: open}
+        steps: {a: nursery, b: skylight, door: open}
+        corridor: {a: hall, b: gallery, door: open}
+        west: {a: gallery, b: platform, door: open}
+        overlook: {a: skylight, b: platform, door: open}
+        inspection: {a: platform, b: yard, door: open}
+  - id: nightbus.World
+    resource_id: a6277f68-b087-4a00-9837-e9e050c145f7
+    resource_version: 1.0.0
+    type: narrative.World
+    data:
+      name: 山间夜班站
+      slug: nightbus
+      layout: nightbus.Map
+      stdlib: [cognition, spatial, perception, inventory, anatomy]
+      default_archetype: world.Traveler
+      archetypes:
+        world.Traveler:
+          capabilities: [cognition.Memory, cognition.Skills, spatial.Located, perception.Local, inventory.Carrier, anatomy.Hands, anatomy.Pose]
+          components:
+            world.Notebook: {body: 未记录, surroundings: 未记录, journey: 未记录}
+      definitions:
+        types:
+          world.Reading: {base: core.Integer, min: 0}
+          world.Scalar: {base: core.Decimal, places: 12}
+        properties:
+          world.bodyNotes: {type: core.Text, label: 身体记录, audience: hidden}
+          world.surroundings: {type: core.Text, label: 环境记录, audience: hidden}
+          world.journey: {type: core.Text, label: 归途记录, audience: hidden}
+          world.stock: {type: world.Reading, label: 备用盘养分, audience: hidden}
+          world.cycles: {type: world.Reading, label: 观测周期数, audience: hidden}
+          world.distance: {type: std.Count, label: 标灯距离, audience: hidden}
+          world.violet: {type: std.Count, label: 紫带延迟（六分之一刻）, audience: hidden}
+          world.green: {type: std.Count, label: 绿带延迟（六分之一刻）, audience: hidden}
+          world.red: {type: std.Count, label: 红带延迟（六分之一刻）, audience: hidden}
+        components:
+          world.Notebook:
+            properties: {body: world.bodyNotes, surroundings: world.surroundings, journey: world.journey}
+          world.Tray:
+            properties: {stock: world.stock, cycles: world.cycles}
+          world.Track:
+            properties: {runs: world.cycles}
+          world.Receiver:
+            properties: {distance: world.distance, violet: world.violet, green: world.green, red: world.red}
+      rewrites:
+        transforms:
+          # 交班板的三个光口只是一次标定。养分单位是教具刻度，不是总能量。
+          world.Expose:
+            roles: {actor: core.Character, room: core.Scene}
+            params: {incoming: std.Count, outgoing: std.Count}
+            require: [{edge: {type: core.LocatedIn, source: actor, target: room}}]
+            compute:
+              - {name: net, expr: 'outgoing - incoming'}
+              - {name: gain, expr: 'floor(max(net, 0)/3) - floor(max(-net, 0)/6)'}
+            effects:
+              - write: {owner: room, component: world.Tray, field: cycles, op: increase, value: 1}
+              - write: {owner: room, component: world.Tray, field: stock, op: set, value: {formula: 'max(0, current + gain)'}}
+            record: {type: world.CropReading}
+          # 三个窄带的 (κ/νmax)²。读数以 1/6 刻计；连续谱用 Wave。
+          world.Pulse:
+            roles: {actor: core.Character, room: core.Scene}
+            params: {distance: std.Positive}
+            require: [{edge: {type: core.LocatedIn, source: actor, target: room}}]
+            compute:
+              - {name: kv2, expr: '9/10'}
+              - {name: kg2, expr: '4/5'}
+              - {name: kr2, expr: '1/2'}
+              - {name: violet, expr: 'distance*sqrt((1-kv2)/kv2)'}
+              - {name: green, expr: 'distance*sqrt((1-kg2)/kg2)'}
+              - {name: red, expr: 'distance*sqrt((1-kr2)/kr2)'}
+            effects:
+              - write: {owner: room, component: world.Receiver, field: distance, op: set, value: {param: distance}}
+              - write: {owner: room, component: world.Receiver, field: violet, op: set, value: {formula: 'round(6*violet)'}}
+              - write: {owner: room, component: world.Receiver, field: green, op: set, value: {formula: 'round(6*green)'}}
+              - write: {owner: room, component: world.Receiver, field: red, op: set, value: {formula: 'round(6*red)'}}
+            record: {type: world.PulseReading}
+          world.ClockRun:
+            roles: {actor: core.Character, room: core.Scene}
+            require: [{edge: {type: core.LocatedIn, source: actor, target: room}}]
+            params: {duration: world.Scalar, distance: world.Scalar}
+            compute:
+              - {check: 'duration > 0 and distance >= 0'}
+              - {name: leg, expr: 'sqrt(duration*duration + distance*distance)'}
+              - {name: station, expr: '2*duration'}
+              - {name: vehicle, expr: '2*leg'}
+            effects:
+              - write: {owner: room, component: world.Track, field: runs, op: increase, value: 1}
+            record: {type: world.ClockReading}
+          # 四维正定度规；不要求 dt 非零，亦不把各个物体的时间轴等同于站钟。
+          world.Interval:
+            roles: {actor: core.Character}
+            params: {dt: world.Scalar, dx: world.Scalar, dy: world.Scalar, dz: world.Scalar}
+            compute:
+              - {name: space2, expr: 'dx*dx + dy*dy + dz*dz'}
+              - {name: proper, expr: 'sqrt(dt*dt + space2)'}
+            effects: []
+            record: {type: world.IntervalReading}
+          world.Frame:
+            roles: {actor: core.Character}
+            params: {angle: world.Scalar, dt: world.Scalar, dx: world.Scalar}
+            compute:
+              - {name: cosine, expr: 'cos(angle)'}
+              - {name: sine, expr: 'sin(angle)'}
+              - {name: time, expr: 'dt*cosine + dx*sine'}
+              - {name: space, expr: 'dx*cosine - dt*sine'}
+            effects: []
+            record: {type: world.FrameReading}
+          # A(s)=A0+s·u，B(t)=B0+t·v，d=B0−A0。非平行直线的最近点。
+          world.Encounter:
+            roles: {actor: core.Character}
+            params:
+              dt: world.Scalar
+              dx: world.Scalar
+              dy: world.Scalar
+              dz: world.Scalar
+              ut: world.Scalar
+              ux: world.Scalar
+              uy: world.Scalar
+              uz: world.Scalar
+              vt: world.Scalar
+              vx: world.Scalar
+              vy: world.Scalar
+              vz: world.Scalar
+            compute:
+              - {name: uu, expr: 'ut*ut+ux*ux+uy*uy+uz*uz'}
+              - {name: vv, expr: 'vt*vt+vx*vx+vy*vy+vz*vz'}
+              - {name: uv, expr: 'ut*vt+ux*vx+uy*vy+uz*vz'}
+              - {name: du, expr: 'dt*ut+dx*ux+dy*uy+dz*uz'}
+              - {name: dv, expr: 'dt*vt+dx*vx+dy*vy+dz*vz'}
+              - {name: det, expr: 'uu*vv-uv*uv'}
+              - {check: 'det > 0'}
+              - {name: a, expr: 'du*vv-dv*uv'}
+              - {name: b, expr: 'du*uv-dv*uu'}
+              - {name: time_a, expr: 'a*sqrt(uu)/det'}
+              - {name: time_b, expr: 'b*sqrt(vv)/det'}
+              - {name: rt, expr: '(dt*det-a*ut+b*vt)/det'}
+              - {name: rx, expr: '(dx*det-a*ux+b*vx)/det'}
+              - {name: ry, expr: '(dy*det-a*uy+b*vy)/det'}
+              - {name: rz, expr: '(dz*det-a*uz+b*vz)/det'}
+              - {name: miss, expr: 'sqrt(rt*rt+rx*rx+ry*ry+rz*rz)'}
+              - {name: future_hit, expr: 'choose(miss == 0 and a >= 0 and b >= 0, 1, 0)'}
+            effects: []
+            record: {type: world.ClosestApproach}
+          world.Accelerate:
+            roles: {actor: core.Character}
+            params: {acceleration: world.Scalar, proper: world.Scalar}
+            compute:
+              - {check: 'proper >= 0'}
+              - {name: angle, expr: 'acceleration*proper'}
+              - {name: ut, expr: 'cos(angle)'}
+              - {name: ux, expr: 'sin(angle)'}
+              - {name: dt, expr: 'choose(acceleration == 0, proper, ux/acceleration)'}
+              - {name: dx, expr: 'choose(acceleration == 0, 0, 2*sin(angle/2)*sin(angle/2)/acceleration)'}
+            effects: []
+            record: {type: world.ArcReading}
+          world.Momentum:
+            roles: {actor: core.Character}
+            params: {mass: world.Scalar, vx: world.Scalar, vy: world.Scalar, vz: world.Scalar}
+            compute:
+              - {check: 'mass > 0'}
+              - {name: speed2, expr: 'vx*vx + vy*vy + vz*vz'}
+              - {name: rate, expr: 'sqrt(1 + speed2)'}
+              - {name: energy, expr: 'mass/rate'}
+              - {name: px, expr: 'vx*energy'}
+              - {name: py, expr: 'vy*energy'}
+              - {name: pz, expr: 'vz*energy'}
+              - {name: kinetic, expr: 'mass*speed2/(rate*(rate+1))'}
+            effects: []
+            record: {type: world.MomentumReading}
+          # 已知总四动量时二体末态的圆截面。沿总四动量和任一垂直轴分解。
+          world.Collision:
+            roles: {actor: core.Character}
+            params: {energy: world.Scalar, px: world.Scalar, py: world.Scalar, pz: world.Scalar, m1: world.Scalar, m2: world.Scalar}
+            compute:
+              - {name: total2, expr: 'energy*energy + px*px + py*py + pz*pz'}
+              - {check: 'm1 > 0 and m2 > 0 and total2 > 0'}
+              - {name: lo, expr: '(m1-m2)*(m1-m2)'}
+              - {name: hi, expr: '(m1+m2)*(m1+m2)'}
+              - {check: 'lo <= total2 and total2 <= hi'}
+              - {name: parallel1, expr: '(total2 + m1*m1 - m2*m2)/(2*sqrt(total2))'}
+              - {name: parallel2, expr: 'sqrt(total2)-parallel1'}
+              - {name: transverse, expr: 'sqrt((hi-total2)*(total2-lo)/(4*total2))'}
+            effects: []
+            record: {type: world.CollisionReading}
+          # 本地单位 νmax = 1。静止点接收，传播方向取正；observer 是观察者沿传播方向的速度。
+          world.Wave:
+            roles: {actor: core.Character}
+            params: {wavelength: world.Scalar, distance: world.Scalar, emitted: world.Scalar, observer: world.Scalar}
+            compute:
+              - {check: 'wavelength >= 1 and distance >= 0'}
+              - {name: kappa, expr: '1/wavelength'}
+              - {name: inverse_speed, expr: 'sqrt((wavelength-1)*(wavelength+1))'}
+              - {name: frequency, expr: 'inverse_speed*kappa'}
+              - {name: phase_speed, expr: '-inverse_speed'}
+              - {name: arrival, expr: 'emitted + distance*inverse_speed'}
+              - {name: frame_norm, expr: 'sqrt(1+observer*observer)'}
+              - {name: observed_time, expr: '(frequency+observer*kappa)/frame_norm'}
+              - {name: observed_space, expr: '(kappa-observer*frequency)/frame_norm'}
+              - {name: observed_frequency, expr: 'abs(observed_time)'}
+            effects: []
+            record: {type: world.SpectrumReading}
+          # 任意入射角。传播矢量与四维偏振矢量正交；三个独立偏振。
+          world.Optics:
+            roles: {actor: core.Character}
+            params: {kx: world.Scalar, ky: world.Scalar, kz: world.Scalar, observer: world.Scalar, at: world.Scalar, ax: world.Scalar, ay: world.Scalar, az: world.Scalar}
+            compute:
+              - {name: spatial2, expr: 'kx*kx+ky*ky+kz*kz'}
+              - {check: 'spatial2 <= 1'}
+              - {name: nu, expr: 'sqrt(1-spatial2)'}
+              - {name: normal, expr: 'at*nu + ax*kx + ay*ky + az*kz'}
+              - {name: pt, expr: 'at-normal*nu'}
+              - {name: px, expr: 'ax-normal*kx'}
+              - {name: py, expr: 'ay-normal*ky'}
+              - {name: pz, expr: 'az-normal*kz'}
+              - {name: norm, expr: 'sqrt(1+observer*observer)'}
+              - {name: observed_time, expr: '(nu+observer*kx)/norm'}
+              - {name: observed_x, expr: '(kx-observer*nu)/norm'}
+              - {name: observed_k, expr: 'sqrt(observed_x*observed_x+ky*ky+kz*kz)'}
+            effects: []
+            record: {type: world.OpticsReading}
+          world.Intercept:
+            roles: {actor: core.Character}
+            params: {wavelength: world.Scalar, distance: world.Scalar, velocity: world.Scalar}
+            compute:
+              - {check: 'wavelength >= 1 and distance > 0'}
+              - {name: slope, expr: 'sqrt((wavelength-1)*(wavelength+1))'}
+              - {name: closing, expr: '1-velocity*slope'}
+              - {name: arrives, expr: 'choose(closing > 0, 1, 0)'}
+              - {name: position, expr: 'choose(arrives == 1, distance/closing, -1)'}
+              - {name: delay, expr: 'choose(arrives == 1, position*slope, -1)'}
+              - {name: proper, expr: 'choose(arrives == 1, delay*sqrt(1+velocity*velocity), -1)'}
+            effects: []
+            record: {type: world.Meeting}
+          # 真空静止点电荷，ωm=2πνmax；电场取径向正方向，未加齐次场。
+          world.Charge:
+            roles: {actor: core.Character}
+            params: {charge: world.Scalar, radius: world.Scalar}
+            compute:
+              - {check: 'radius > 0'}
+              - {name: phase, expr: '2*pi*radius'}
+              - {name: potential, expr: '-charge*cos(phase)/(4*pi*radius)'}
+              - {name: field, expr: '-charge*(cos(phase)+phase*sin(phase))/(4*pi*radius*radius)'}
+            effects: []
+            record: {type: world.StaticField}
+          # 初始静止，给定初始质量和发射光子的谱线，四动量守恒决定反冲。
+          world.Emit:
+            roles: {actor: core.Character}
+            params: {mass: world.Scalar, wavelength: world.Scalar}
+            compute:
+              - {check: 'mass > 0 and wavelength >= 1'}
+              - {name: momentum, expr: '1/wavelength'}
+              - {name: photon, expr: 'sqrt((wavelength-1)*(wavelength+1))/wavelength'}
+              - {check: 'mass > photon'}
+              - {name: remaining, expr: 'mass-photon'}
+              - {name: recoil, expr: '-momentum'}
+              - {name: final_mass, expr: 'sqrt(remaining*remaining + recoil*recoil)'}
+              - {name: kinetic, expr: 'recoil*recoil/(final_mass+remaining)'}
+            effects: []
+            record: {type: world.Recoil}
+          world.Absorb:
+            roles: {actor: core.Character}
+            params: {mass: world.Scalar, wavelength: world.Scalar}
+            compute:
+              - {check: 'mass > 0 and wavelength >= 1'}
+              - {name: momentum, expr: '1/wavelength'}
+              - {name: photon, expr: 'sqrt((wavelength-1)*(wavelength+1))/wavelength'}
+              - {name: energy, expr: 'mass+photon'}
+              - {name: final_mass, expr: 'sqrt(energy*energy+momentum*momentum)'}
+              - {name: kinetic, expr: 'momentum*momentum/(final_mass+energy)'}
+            effects: []
+            record: {type: world.Absorption}
+          # 单粒子薄能壳的态密度正比 E√(m²−E²)，β=∂logΩ/∂E。β=0 不除零。
+          world.Thermal:
+            roles: {actor: core.Character}
+            params: {mass: world.Scalar, speed: world.Scalar, other_beta: world.Scalar}
+            compute:
+              - {check: 'mass > 0 and speed > 0'}
+              - {name: energy, expr: 'mass/sqrt(1+speed*speed)'}
+              - {name: density, expr: 'energy*energy*speed'}
+              - {name: entropy, expr: 'ln(density)'}
+              - {name: beta, expr: '(speed*speed-1)/(speed*speed*energy)'}
+              - {name: entropy_gradient, expr: 'other_beta-beta'}
+            effects: []
+            record: {type: world.Equilibrium}
+          world.Cavity:
+            roles: {actor: core.Character}
+            params: {frequency: world.Scalar, beta: world.Scalar}
+            compute:
+              - {check: 'frequency > 0 and frequency <= 1 and beta > 0'}
+              - {name: x, expr: 'beta*frequency'}
+              - {name: occupation, expr: '1/(exp(x)-1)'}
+              - {name: modes, expr: '12*pi*frequency*sqrt(1-frequency*frequency)'}
+              - {name: spectral_energy, expr: 'modes*frequency*occupation'}
+            effects: []
+            record: {type: world.Radiation}
+          # 球对称静态真空度规；赤道面，G=1，Λ=0，r 在源外。
+          world.Gravity:
+            roles: {actor: core.Character}
+            params: {mass: world.Scalar, radius: world.Scalar, dt: world.Scalar, dr: world.Scalar, dphi: world.Scalar, far_frequency: world.Scalar}
+            compute:
+              - {check: 'mass >= 0 and radius > 0 and far_frequency >= 0 and far_frequency <= 1'}
+              - {name: metric, expr: '1+2*mass/radius'}
+              - {name: rate, expr: 'sqrt(metric)'}
+              - {name: proper, expr: 'sqrt(metric*dt*dt+dr*dr/metric+radius*radius*dphi*dphi)'}
+              - {name: local_frequency, expr: 'far_frequency/rate'}
+              - {name: spatial_frequency, expr: 'sqrt(1-local_frequency*local_frequency)'}
+              - {name: circular_speed, expr: 'sqrt(mass/(radius+2*mass))'}
+              - {name: escape_speed, expr: 'sqrt(2*mass/radius)'}
+            effects: []
+            record: {type: world.GravitationalReading}
+          world.Orbit:
+            roles: {actor: core.Character}
+            params: {mass: world.Scalar, radius: world.Scalar, energy: world.Scalar, angular: world.Scalar, cosmological: world.Scalar}
+            compute:
+              - {check: 'mass >= 0 and radius > 0'}
+              - {name: r2, expr: 'radius*radius'}
+              - {name: metric, expr: '1+2*mass/radius-cosmological*r2/3'}
+              - {check: 'metric > 0'}
+              - {name: radial2, expr: '(1-angular*angular/r2)*metric-energy*energy'}
+              - {check: 'radial2 >= 0'}
+              - {name: radial_magnitude, expr: 'sqrt(radial2)'}
+              - {name: radial_acceleration, expr: 'angular*angular*(radius+3*mass)/(r2*r2)-mass/r2-cosmological*radius/3'}
+              - {name: time_rate, expr: 'energy/metric'}
+              - {name: angular_rate, expr: 'angular/r2'}
+            effects: []
+            record: {type: world.OrbitReading}
+          # 自由粒子的平面波，h=1，选正时间支。允许能量为零的极限。
+          world.MatterWave:
+            roles: {actor: core.Character}
+            params: {mass: world.Scalar, px: world.Scalar, py: world.Scalar, pz: world.Scalar, x: world.Scalar, y: world.Scalar, z: world.Scalar, time: world.Scalar}
+            compute:
+              - {name: p2, expr: 'px*px+py*py+pz*pz'}
+              - {check: 'mass > 0 and p2 <= mass*mass'}
+              - {name: frequency, expr: 'sqrt(mass*mass-p2)'}
+              - {name: phase, expr: '2*pi*(px*x+py*y+pz*z+frequency*time)'}
+              - {name: real, expr: 'cos(phase)'}
+              - {name: imaginary, expr: 'sin(phase)'}
+            effects: []
+            record: {type: world.Amplitude}
+          # 近距等质量二体的类氢近似；只检验单光子能隙，不能据此断言稳定。
+          world.Levels:
+            roles: {actor: core.Character}
+            params: {mass: world.Scalar, alpha: world.Scalar, lower: std.Positive, upper: std.Positive}
+            compute:
+              - {check: 'mass > 0 and alpha > 0 and upper > lower'}
+              - {name: ground, expr: '-mass*alpha*alpha/4'}
+              - {name: low, expr: 'ground/(lower*lower)'}
+              - {name: high, expr: 'ground/(upper*upper)'}
+              - {name: gap, expr: 'high-low'}
+              - {name: single_photon_margin, expr: '1-gap'}
+            effects: []
+            record: {type: world.LevelReading}
+      lore:
+        night: nightbus.Night
+        measurements: nightbus.Measurements
+        phenomena: nightbus.Phenomena
+        door: nightbus.Door
+        plants: nightbus.Plants
+        sky: nightbus.Sky
+        voice: nightbus.Voice
+        clocks: nightbus.Clocks
+        departure: nightbus.Departure
+  - id: nightbus.Story
+    resource_id: cf644191-75cc-4682-a7b5-8173d0c2c5fa
+    resource_version: 1.0.0
+    type: narrative.Story
+    metadata:
+      name: 劳驾，开一下门
+      description: 雨夜，23:40 开往山顶天文台的末班车。事故之后，有个人失踪了。
+      tags: [单人, 悬疑, 短篇]
+    data:
+      slug: automatic-door
+      name: 劳驾，开一下门
+      world: nightbus.World
+      cast: {passenger: nightbus.Passenger, attendant: nightbus.Attendant, rider: nightbus.Rider, driver: nightbus.Driver}
+      initial_control: passenger
+      creation:
+        name:
+          field: identity.name
+          label: 你叫什么名字？
+          type: Text
+          detail: 陈师傅点名时，得知道该喊谁。
+        familiar:
+          field: state.skills
+          label: 你平时最拿手的事是什么？
+          detail: 选一件做过许多遍的事，比如照顾夜班病人、修理门窗、拍夜景、给学生讲课。也可以自拟。
+          type: List
+        promise:
+          field: state.extensions.promise
+          label: 你答应回去以后替谁做什么？
+          type: Text
+        gesture:
+          field: state.extensions.gesture
+          label: 隔着车窗听不见声音时，你习惯用什么小动作告诉别人「我在」？
+          type: Text
+      default_start: 雨夜末班车
+      starts:
+        雨夜末班车:
+          scene: ward
+          characters:
+            passenger:
+              spatial: {anchor: bed}
+              pose: 刚在矮床上睁开眼睛。
+            attendant:
+              spatial: {scene: ward, anchor: latch}
+              inventory: [linen]
+              pose: 抱着干床单，给门让出位置。
+            rider:
+              spatial: {scene: hall, anchor: sill}
+              pose: 用指尖一遍遍描着窗台上的水印。
+            driver:
+              spatial: {scene: platform, anchor: tube}
+              pose: 在管口旁核对名单。
+          components:
+            scene:yard:
+              world.Track: {runs: 0}
+            scene:nursery:
+              world.Tray: {stock: 20, cycles: 0}
+            scene:skylight:
+              world.Receiver: {distance: 0, violet: 0, green: 0, red: 0}
+          items:
+            note: {name: 折起的纸条, location: {scene: ward, relation: 'on', anchor: bed}}
+            soup_a: {name: 带柄的温汤碗（左）, location: {scene: ward, relation: 'on', anchor: table}}
+            soup_b: {name: 带柄的温汤碗（右）, location: {scene: ward, relation: 'on', anchor: table}}
+            linen: {name: 一摞干床单}
+            slip: {name: 一张旧纸, location: {scene: ward, relation: near, anchor: latch}}
+            log: {name: 交接本, location: {scene: gallery, relation: 'on', anchor: shelf}}
+            register: {name: 值班簿, location: {scene: platform, relation: 'on', anchor: desk}}
+            form: {name: 接车登记表, location: {scene: platform, relation: 'on', anchor: desk}}
+            mirror: {name: 反光盖板, location: {scene: nursery, relation: near, anchor: rail}}
+            grid: {name: 开孔盖板, location: {scene: nursery, relation: near, anchor: rail}}
+            receipt: {name: 空车验收单, location: {scene: yard, relation: 'on', anchor: bench}}
+          long_term: 雨夜，23:40，县城开往山顶天文台的末班车。车里只有陈师傅、后排的年轻人和你。陈师傅清清嗓子：「过了山，天就晴了。」隧道里一枚硬币沿过道滚过他的鞋。他抬了抬脚。你一直在等它撞上前壁的声音。
+          recent: 再睁眼时，碎花床单，帘外全黑。床头纸条：「同车者在东厅。请带两碗温汤过去。车来之前，请找到司机。有人一直在等他。」墙那边像是车站广播，先咳了一声。「醒了的，麻烦到东厅点个名。别急着找行李。我还在找我自己的。」
+          next: 矮桌上两碗温汤有股很淡的雨后泥土味。护士抱着干床单往旁边让了让。「劳驾，开一下门。小环往上勾。」汤还在桌上，门还关着。等乘客决定。
+  # 主持人本。改编自 examples/orthogonal/automatic-door，含谜底，随本线冻结。
+  - id: nightbus.Night
+    resource_id: 81e627d2-f2ee-4d8a-9074-a79fa71da696
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 1
+      constant: true
+      disable: false
+      key: []
+      comment: 夜班须知（幕后）
+      content: |-
+        给玩家的介绍只有「事故之后，有个人失踪了」。任务是找到陈师傅，弄清下一班车去哪，自己决定上不上。首场从记忆里的硬币切到醒来室，停在请人开门处；已经听过开场就接玩家动作。不要报幕、预告反转、主动点出原作或把桌外讨论塞进角色记忆。可暂停、略过身体细节。调查不掷骰，不设提问倒计时。允许绕路、提前猜中及随时向墙上广播提问；广播是西侧车台陈泊的实时传声管，他会听见管口的话，不能看见房内。问名字直答。
+        幕后：真实的地球末班车通过隧道时，三个人的意识和记忆经短暂接触来到格雷格·伊根《正交》宇宙的山间接收站，在此成形。没有物质过来。地球端生死未知。接触带来语言理解，本地文字可读。弥安照护过来客，不能重开通道。本站、接触和认知保护是本剧原创。
+        「旧屋」把陌生感官套进地球经验：先说看上去、听起来像什么，再留下一条解释不了的实感。不造人、伪造台词或篡改数量、触序、相对位置、字迹、选择和重复读数。镜面和照片仍由同一双眼解释；描边、计数、触摸可互证。原手机没来。理论与直觉可同时存在。无开关，不强迫遗忘或怀疑自己。
+        甲·值班记录：第一眼像什么｜去掉名词能重复测到什么｜两种预测｜复验。问原始现象免费给，想看清就直接描述。复验后让当事人决定以后是否直述这一处，脸和身体分开。每人的 world.Notebook 按 body、surroundings、journey 分栏，只在本人验证或明确选择时通过 components 追加事实与直述范围，保留旧条目。纸上预测与读数按实际经历存档，不靠旁人发现解锁。不要显示幕后组件。各人所知、证据、意愿分开。
+        调查可并行。只在取得时展示相应交班记录，预测空格不预填。天窗台和验车场刻度互不换算，也不是游戏分钟。进场时按地点激活相应条目；车台能直接查簿、验车或等下一班车，不设解谜门槛。
+  - id: nightbus.Measurements
+    resource_id: d761bae7-167e-4364-966e-b55383cceed0
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 8
+      constant: true
+      disable: false
+      key: []
+      comment: 实验索引（仅幕后）
+      content: |-
+        物理量用本档 rewrites.transforms 在 actions 中预演，读 outcomes.captured 实测结果后同稿结算；无可用仪器时不向玩家发放后台数值。例 {"id":"ray","type":"world.Wave","roles":{"actor":"character:passenger"},"params":{"wavelength":"1.25","distance":"12","emitted":"20","observer":"0"}}。除当地三件教具外下列计算只需实际 actor；不消耗物件、不自动移动或传播消息。缺参数先查已知测量和装置，不凭空填数据。超出模型、缺边界条件或预演失败时保留未知，不编读数。
+        单位：时间、空间同尺度，νmax=h=kB=1，角度为弧度。以下动作前缀 world.，参数按名传十进制字符串（最多12位小数）；标灯整距离、光口计数、能级序数用整数。传感器只在本地操作，见分场条目 Pulse、ClockRun、Expose。
+        Interval(dt,dx,dy,dz) 算各段固有时；Frame(angle,dt,dx) 转时间轴；Accelerate(acceleration,proper) 从静止匀固有加速；Encounter(dt,dx,dy,dz,ut,ux,uy,uz,vt,vx,vy,vz) 非平行直线，d 为 B 起点减 A 起点。未来相交须 future_hit=1，且双方都到了各自 time_a/time_b，不能提前交换消息。Momentum(mass,vx,vy,vz) 算总能量、三动量、动能；Collision(energy,px,py,pz,m1,m2) 给定总四动量与两末态质量，算允许分解，不决定散射方向。
+        Wave(wavelength,distance,emitted,observer) 静止接收点到达时刻，observer 沿光行方向为正，只用于另算频移。群速为时间斜率 inverse_speed 的倒数；为零的斜率是瞬达。负 observed_time 表示相对于观察者反向，不能直接当普通来光。Intercept(wavelength,distance,velocity) 算运动接收器追交，arrives=0 时无未来交点，忽略三个 -1 占位，只能说截至观察时未收到。Optics(kx,ky,kz,observer,at,ax,ay,az) 沿 x 换系并把试探偏振投到传播矢量的正交补上。Charge(charge,radius) 静止点电荷。
+        日常动作也推演，不要求玩家说「做实验」。先找现场的发出者、路径、遮挡、接收者和观察窗口，再看实际改变了哪一项。对同一事件按观察者分别判断；眼前正在发生的事和传到眼睛的信号可能不同步。无仪器时以先后、相对位置、接触、色迹等表达，别把模型单位当秒或人眼分辨率。人物的比喻最后才加，不能改掉物理证据。保留可复验的布置和仍在途的信号，条件变了分段重算。若玩家只陈述猜想，不能替他操作仪器。
+        Emit 或 Absorb(mass,wavelength) 由初始静止、单光子求末态所需质量和反冲，不保证跃迁存在。Thermal(mass,speed,other_beta) 单粒子薄壳，entropy_gradient 正表示向另一系统交出总能量有利；Cavity(frequency,beta) 正温大腔。Gravity(mass,radius,dt,dr,dphi,far_frequency) 球对称源外赤道面局部微元；Orbit(mass,radius,energy,angular,cosmological) 单位质量轨道局部导数。MatterWave(mass,px,py,pz,x,y,z,time) 自由波；Levels(mass,alpha,lower,upper) 近距等质量二体近似，不外推到复杂物质。
+  - id: nightbus.Phenomena
+    resource_id: 293ba069-e35c-4664-880b-1262409942c4
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 9
+      constant: true
+      disable: false
+      key: []
+      comment: 从规律到感官（幕后）
+      content: |-
+        无读数也按因果顺序推演。先区分哪些东西变了、哪些还在延续。现象只出现在角色实际关注、感官足以分辨的位置，不为展示设定给每个场景添异象。
+        真空同一路径：κ=1/λ，κ²+ν²=1，群速 κ/ν；短波比长波先到。开灯和遮断各有传播延迟。突然挡住光源不能抹掉已经越过遮挡面的光；对每段光路，从观察时刻减去对应色带的飞行时间，检查当时是否放行。短波先消失，余下的光相对偏长波；只有同时存在多色、介质合适、时差可分辨时才见色变。单色不凭空拉成彩虹。移动光源的各色像来自不同发射位置，转动玻璃不能消去星迹。换观察者要重算，追上某一色带不等于追上全部。
+        运动：每段固有时为四维路径长度；同起止事件，绕行的钟可比直达的钟多走。返回原地不抵消经历。低速差异是速度的二阶小量，通常不可察觉。分清钟实际走过的时间与光送来的表盘像。引力源附近的静钟相对于远处走快，向内传播的光波长缩短，时间频率反而降低。
+        物质：E²+|p|²=m²，动能为 m−E。向外辐射带走总能量，物质可以积累可用能量；吸收有相反趋势。不能仅凭发光就断言温度或收成，须看光谱、净流量和能量去向。常见低速物质的负热力学温度不等于摸起来冰冷，热接触时动能仍倾向从快粒子流向慢粒子。若材质、转换效率或传播介质未知，只给有依据的相对变化。声音和触摸不套真空光速。
+  - id: nightbus.Door
+    resource_id: 61d5ee19-3dcb-4f30-a2c7-dc005da3aecb
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 2
+      constant: false
+      disable: false
+      key: [醒来室, 东厅, 碗, 开门, 小环, 压痕, 手势, 上车前]
+      comment: 两碗汤
+      content: |-
+        乘客联只用本人答案。照顾夜班病人：替后排年轻人保管过晕车袋；修理门窗：提醒司机前门夹了半截红塑料绳，他剪掉了露出的部分；拍夜景：司机问拍星星要不要让相机跟着天转；讲课：有人借笔在车票上演算。其他经历按实处理。约定与「我在」手势见本人 promise、gesture，未选择具体动作就留白。
+        允许不端、先放下或请弥安代劳。若双手端着又试着开门，门开了，像自动门，小环从指腹涩涩地滑过去，汤面轻晃。左右握柄都没松，另有一处触觉。双碗照常记 inventory 和 hands；侧面可临时伸出的手勾环后慢慢收回，不凭空腾掉握碗的手。旁观像有人搭手；弥安也可同时端汤、记账和拉凳，触点连到同一个人。实际开门才将 sliding 改为 open。
+        乙·门边旧压痕纸（陈泊所留，绝非玩家动作）：四拍，左柄 ●●●●，右柄 ●●●●，小环 ·●●·。三个触点相距均超一手跨度，门闩藏在窄槽里，面板不会自动开门。纸角歪歪扭扭一只碗，「我试过。」
+        单人可请弥安出去，自装空白纸，预写两勾间隔，按自选节拍重试，照实际握持和勾环逐行画新迹，松开处留白。也可折纸压角盲摸，或双手不动打「我在」手势，让同伴先认动作。许澄：「昨晚我也知道。睡醒了，它看着又像自动的了。」他想留汤给司机，是否等汤凉交给乘客。
+  - id: nightbus.Plants
+    resource_id: 083b61c1-6837-45c1-af5f-4f62f95d06bc
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 3
+      constant: false
+      disable: false
+      key: [东厅, 育苗室, 幼苗, 关灯, 苗盘, 光口]
+      comment: 关灯的请求
+      content: |-
+        弥安有空时拜托：「我得陪他一会儿。那盘苗今晚还没吃上饭。能不能帮我把上头的亮东西挪开？」像夜间温室。手放中间，向下的掌心亮，向上的手背暗。搬盘，亮斑跟着走。直看时叶缘逐次发光，上面是通往星空的光口。亮灯下叶缘收拢。
+        丙·交班板：同批、等时，同水温养料。光口｜外入｜叶出｜养分。暗天敞开 0｜18｜20→26；回光镜 15｜16｜20→20；亮灯 21｜8｜20→18。盖板可换，遮标签交换位置后仍随光口。仅此教具一轮的数据，不以一株苗证明整个宇宙。
+        备用盘从20开始，移动本身不结算。每完整周期以实际入出计数用 actions，例 {"id":"crop","type":"world.Expose","roles":{"actor":"character:passenger","room":"scene:nursery"},"params":{"incoming":0,"outgoing":18}}。actor 取现场实际操作者。预演按 world.Tray 连续读数，不重复手改。每净出3计一份养分、每净入6消耗一份，零为下限，仅为这台教具的拟合标定，不是普适生物规律。弥安想知道地球庄稼为什么要见太阳：「那你们夜里得给整座山点灯吗？」听完翻回画稿，擦掉箭头重画。
+  - id: nightbus.Sky
+    resource_id: 77aa692a-c99b-47f2-b10b-1ef16a46f7a5
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 4
+      constant: false
+      disable: false
+      key: [天窗台, 标灯, 星光, 色散, 接收器, 真空]
+      comment: 观测缝
+      content: |-
+        星星拖出不同方向的彩线，起初像玻璃没擦净。开缝、转透明片、换眼仍贴着各自的星。两套接收器可交换，时间差随距离，不跟仪器。
+        丁·天窗接收台：固定标灯，同一闸片让三个窄带同时发出同一缺口，站外真空直达。地点｜距离｜发出｜紫到｜绿到｜红到。山口 6｜0｜2｜3｜6；西台 12｜0｜4｜6｜12；车场 18｜20｜26｜？｜？。紫带已到，短、短、长、短。让人先封存预测，再读绿带，红带等自选见证人。未观测不填答案。
+        盲测只发玩家指定图案。整数距离用 actions 预演 {"id":"flash","type":"world.Pulse","roles":{"actor":"character:passenger","room":"scene:skylight"},"params":{"distance":9}}。captured 的 violet、green、red 是各自延迟，再加发出时刻。world.Receiver 存六倍延迟。按实到顺序给读数，换距离前保留前次记录。测试刻度不按分钟扣。
+  - id: nightbus.Voice
+    resource_id: 18dba0a7-8008-4153-9da4-26209c78b2ca
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 5
+      constant: false
+      disable: false
+      key: [传声管廊, 广播, 咳嗽, 喇叭, 陈师傅, 司机, 交接本, 西侧车台]
+      comment: 广播在等你答话
+      content: |-
+        初听像录音。陈泊可即时回答临时问题，重复任意数字或约定节拍。另一端有呼吸，音色陌生，笑前停顿却熟悉。问隧道：「我把脚抬起来，等着那一块钱滚过去。后面一直没响。」循管廊就能找到他。若早早认出，他请乘客替他跑育苗室和验车场，免得自己第二次失踪。
+        己·交接本里的两种笔迹，翻到才读。第一种：「我家住在江北路，车牌最后一位是九。我叫陈泊。今天第三次说这句话时，墙上的喇叭答应了我。我顺着管子走过去，才发现我刚才一直在叫那个人『喇叭』。」
+        第二种（弥安）：「他让我把一只手放在纸上，自己沿边画。画到一半，他说他不舒服。我停了。他说不是让我停，是让我把另外几只也放上来，免得他一会儿又要从头数。」
+        第一种：「我问她，能不能记住我以前的样子。她说没见过，怕记错。我们商量了一下，先记住名字。」
+  - id: nightbus.Clocks
+    resource_id: 165eeb32-01f8-4c79-a785-62e2a9d4350b
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 6
+      constant: false
+      disable: false
+      key: [验车场, 车钟, 站钟, 验收单, 对钟, 封签, 试车]
+      comment: 空车回站
+      content: |-
+        戊·空车验收单：站钟车钟同地归零，直线匀速原路返回，不停留，忽略调头。每程站钟｜单程距离｜重逢站钟｜重逢车钟。一 4｜3｜8｜10；二 12｜5｜24｜26；三待发 8｜6｜预计16｜？。背面铅笔批注：画三个直角三角形，量斜边。距离是配套单位。
+        初看像标签贴反。第二次已交换钟。第三趟让玩家选钟、刻记号、选封签，可请许澄保管。按实际条件预演 {"id":"run","type":"world.ClockRun","roles":{"actor":"character:passenger","room":"scene:yard"},"params":{"duration":"8","distance":"6"}}。回站并列开封才读 captured 的 station、vehicle。非对称各段逐一用 world.Interval 算，再累加，不能先抵消位移。若玩家提出正定时空，欢迎设计会给出相反预言的实验。
+  - id: nightbus.Departure
+    resource_id: 77ae407c-0c0d-4c21-a66d-a959e1d7c8b9
+    resource_version: 1.0.0
+    type: narrative.Lore
+    data:
+      order: 7
+      constant: false
+      disable: false
+      key: [西侧车台, 值班簿, 接收簿, 接车, 班表, 回家, 报站, 终点, 合住圃, 返程, 留站]
+      comment: 谁来报站
+      content: |-
+        西侧车台的接收簿始终可查。先请乘客回忆最后一秒，再照读：「入站：同批记忆记录三份。随行物质量：零。本站成形床用量：三。没有交通工具入站。共同记录：一条凿穿山的路；在水里来回摆动的两根黑杆；一枚滚动的小圆片。末段各观察位置不同。出站：原通道闭合。返程记录：无。」
+        各自的陌生轮廓旁标着「我在」的习惯动作，弥安不知其含义。未具体选择时用车上小事的个人视角。床底托片能合上压痕。此时可解释来历和旧屋。实验支持当地规律，记录和见证支持穿越经历，都不能证明地球端生死。若问是不是复制品，弥安：「你告诉我你叫什么，我就把那个名字写在这里。」
+        到车时陈泊把留的汤带给许澄，没有汤就归还空碗。许澄挥手：「你看，还是那辆。你看前门，夹绳子的地方。」像来时的车，却没车牌；直看是贴坡道滑行的矮舱，软窝能展开。「师傅，报一下站吧。你报了，我就敢上了。」陈泊的手搁在传声管边。停下，等乘客。
+        庚·接车登记：目的地山背的合住圃，往返每夜一趟。留站有床有饭，明夜仍可选。没有通往原出发地的已知班次。名字｜希望别人怎样描述眼前的事｜今晚去哪儿｜明晚来找谁。背面：「独自来的人，可以先填最后一栏。」班表始终照实，车务员会纠正错报。各人独立决定。
+        许澄被逼着听物理会捂住窗上倒影，只问明晚还有没有车。可以让他自己查验、抓着行李架打手势，或替他收一张给姐姐的请假条。知道真实终点和回站时间才肯上车；若有人陪，更想再等一晚。仍误会就留下。上车看见整面没有玻璃的星空，田里的绿点一排排亮起；留下拿到簿子空白页，可研究或休息。按选择分别收尾，记得回扣乘客的约定。末尾门另一边有人说「劳驾，开一下门。」这次两边都腾得出手，留给玩家回答。

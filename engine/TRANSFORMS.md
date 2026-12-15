@@ -97,6 +97,22 @@ effects:
 
 `owner` 是角色名或匹配到的边绑定名。只能写已有自定义节点、普通边的已声明属性，或指定已挂载的 `component` 和属性别名；示例第二行需要先挂载 `care.Meter`。原生字段、组合边和存量边不可写。`op` 为 `set/increase/decrease`，遵守注册类型的操作权限、范围和引用约束，不截断。`set` 接受标量常量、参数或整数乘积；增减量同 `ticks`。返回 `{owner,field,op,before,after}`，这里 `owner` 是实例引用，组件字段为 `组件限定名.属性别名`。
 
+### 本地数值计算
+
+可在变换中声明 `compute`，最多 48 步。每步为 `{name: 变量, expr: 表达式}` 或 `{check: 条件}`。变量只能引用先前步骤、非账本数量的整数或 Decimal 动作参数以及 `pi`。`check` 必须返回布尔值；不成立、越界、缺参或运算无定义均拒绝整个动作。数值全部进入 `outcomes[].captured`（十进制字符串，供叙述者核验）。不会自动把结果放进人物记忆或公开视图。
+
+```yaml
+compute:
+  - {check: 'x >= 0 and y >= 0'}
+  - {name: length, expr: 'sqrt(x*x + y*y)'}
+effects:
+  - write: {owner: room, component: world.Meter, field: total, op: set, value: {formula: 'current+round(length)'}}
+```
+
+`formula` 只可用于 `set` 已声明的整数属性，额外可读目标属性的前态 `current`，结果须为有符号 64 位整数且满足属性契约。不开放其他字段读取、跨属性路径、循环、脚本或账本转移。`compute` 仅接收声明时锁定的公式，动作请求只能给值。公式不能修改绑定、同轮其他动作或直接发事件。
+
+每式最长 512 字符，树深至多 24；使用整数常量，分数写 `1/2`，支持 `+ - * /`、比较、`and or not`、`choose(条件,真值,假值)`（只求选中分支）、`min max abs floor ceil round sqrt exp ln sin cos`。角度为弧度且绝对值不超过 10¹²。运算用 40 位有效十进制数字，指数范围 −96 至 96，回执保留 24 位有效数字，舍入为就近取偶。中间量未按回执精度重新取整。有限精度不保证近奇异问题的相对误差；依赖精确边界的实验应显式约束范围。此语法不扩展 v8 IR 的精确有理运算。
+
 ### 账本与精确转移
 
 - `quantity` 是已注册的 Integer/Bounded 值类型限定名，绑定可选的 `rewrites.quantities` 条目。无条目时用类型 ID 区分存量，只接受 `ticks`。`relations` 列出专用边类型，每种只能归属一个账本。边必须 `unique`、目标类型统一、每个来源类型只对应一种边；唯一字段 `property`（默认 `amount`）必须为该类型、`hidden`、无期限。建议用 `operations: []` 关闭普通写权限。资产类型不能兼作容器类型。

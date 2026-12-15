@@ -57,6 +57,8 @@ def _tokens(source, path):
 
 
 class _Parser:
+    arity = _ARITY
+
     def __init__(self, source, slots, metrics, params, path):
         self.slots, self.metrics, self.params = slots, metrics, params
         self.path = path
@@ -86,11 +88,11 @@ class _Parser:
         return {key: local}
 
     def call(self, name, depth):
-        if name not in _ARITY:
+        if name not in self.arity:
             _fail(self.path, err.E_INVALID_SCHEMA, 'unknown expression operation')
         self.take('(')
         args = []
-        for i in range(_ARITY[name]):
+        for i in range(self.arity[name]):
             if i:
                 self.take(',')
             args.append(self.expression(depth + 1))
@@ -185,16 +187,27 @@ def _check(node, path, depth=0, *, fields=None):
     return bool if op in _LOGICAL or op in _COMPARISONS else int
 
 
-def _syntax(source, *, slots, metrics, params, path):
+def _syntax(source, *, slots, metrics, params, path, parser_type=_Parser):
     if any(type(table) is not dict for table in (slots, metrics, params)):
         _fail(path, err.E_INVALID_SCHEMA, 'expected symbol tables')
     if type(source) is not str:
         return _literal(source, path)
-    parser = _Parser(source, slots, metrics, params, path)
+    parser = parser_type(source, slots, metrics, params, path)
     node = parser.expression()
     if parser.current:
         _fail(path, err.E_INVALID_SCHEMA, 'unexpected trailing token')
     return node
+
+
+class _FormulaParser(_Parser):
+    arity = {'sqrt': 1, 'abs': 1, 'sin': 1, 'cos': 1, 'exp': 1, 'ln': 1,
+             'floor': 1, 'ceil': 1, 'round': 1, 'min': 2, 'max': 2, 'choose': 3}
+
+
+def formula_syntax(source, names):
+    """Share the bounded lexer/parser only. This is not v8 IR."""
+    return _syntax(source, slots={key: key for key in names}, metrics={}, params={},
+                   path='/formula', parser_type=_FormulaParser)
 
 
 def parse(source: str | int | bool, *, slots: dict[str, str], metrics: dict[str, str],
