@@ -1,6 +1,9 @@
 import sqlite3
 import unittest
+from copy import deepcopy
+from unittest.mock import patch
 
+from domains import evolution
 import state
 import story
 import timeline
@@ -68,6 +71,38 @@ class EvolutionTest(unittest.TestCase):
         self.play(pulse('Wake'))
         other = self.play(wait(3))
         self.assertEqual([m['type'] for m in other['evolution']['inbox']['body']], ['chime.Knock'])
+
+    def test_bridge_rechecks_both_grants_before_delivery(self):
+        self.ring()
+        node = timeline.active(self.db)[1]
+        before = timeline.load(self.db, node)
+        for action in ('PROJECT_OUT', 'INGEST'):
+            binding = evolution._bind(before['evolution'])
+            grants = binding.authority.export()['grants']
+            binding.authority.revoke(next(k for k, g in grants.items() if g['action'] == action))
+            with self.subTest(action=action), patch.object(evolution, '_bind', return_value=binding), \
+                    self.assertRaises(PermissionError):
+                timeline.play(self.db, wait(3))
+            self.assertEqual(timeline.active(self.db)[1], node)
+            self.assertEqual(timeline.load(self.db, node), before)
+        self.assertTrue(self.play(wait(3))['turn']['evolution_report']['interrupted'])
+
+    def test_bridge_payload_and_reciprocal_route(self):
+        self.ring()
+        rt = timeline.load(self.db, timeline.active(self.db)[1])['evolution']
+        rt['bridges']['chime.Return'] = {**rt['bridges']['chime.Radio'], 'from': 'body', 'to': 'sleeper',
+                                        'on': 'chime.Listened', 'decision': False, 'choices': []}
+        rt['bridges']['chime.Second'] = dict(rt['bridges']['chime.Return'], emit='chime.Second')
+        domain = evolution._bind(rt)
+        domain.signal('chime.Return', rt['bridges']['chime.Return'])
+        domain.signal('chime.Second', rt['bridges']['chime.Second'])
+        with self.assertRaises(ValueError):
+            domain.signal('chime.Radio', rt['bridges']['chime.Radio'])
+        forged = deepcopy(rt)
+        next(t for t in forged['queue'] if t['bridge'])['message'] = 'not a projected signal'
+        with self.assertRaisesRegex(ValueError, '通道'):
+            evolution.native(forged, 3)
+        self.assertEqual(evolution.native(rt, 3)['actual_until'], 102)
 
     def test_simulation_and_clock_stop_together(self):
         self.play(wait(0, simulation={'schedule': [

@@ -5,7 +5,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from author_contract import Draft as AuthorDraft
-import scenes
 import story
 import timeline as tree
 import views
@@ -84,7 +83,7 @@ def read(db, path, branch, args, queries):
                   snapshot=state, rendered=views.render(state),
                   turn_schema=view.rules.schema('turn'), author_schema=AuthorDraft.model_json_schema(),
                   queries=list(queries), types=reflect(state), panel=story.panel(state),
-                  perceptions={who: scenes.view(state, who) for who in state['characters']})
+                  perceptions={who: story.observer_view(state, who, view) for who in state['characters']})
     if args.regenerate:
         result['original_input'] = original_input
     return result

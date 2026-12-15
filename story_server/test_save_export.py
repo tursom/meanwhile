@@ -335,9 +335,9 @@ class ExportHTTP(IsolatedHTTP):
 
     def test_no_event_or_relationship_fallback_after_generation_reuse(self):
         self.rich_source()
-        _, snap, _ = save_export._read(('测试档', 1, 'teacher'))
+        _, snap, recall = save_export._read(('测试档', 1, 'teacher'))
         snap['generations']['character:teacher'] += 1
-        info = save_export.graph.inspect(snap, 'teacher', [])
+        info = save_export.graph.inspect(snap, recall, 'teacher', [])
         self.assertEqual(info['relationships'], {})
         self.assertNotIn('door open', info['actors']['teacher']['memories'].values())
 

@@ -144,13 +144,59 @@ class BlocksTest(unittest.TestCase):
                                                      'perspectives': {'tursom': '看错了'}}}}))
         self.play(turn(graph={'events': {'visit_1': None}}))
         reader = tree.reader(self.db, 2)
-        self.assertEqual(reader.memories('anna'), [])
+        self.assertEqual([r['summary'] for r in reader.memories('anna')], ['旅行 0', '旅行 1'])
         self.assertEqual(reader.memories('tursom')[0]['summary'], '看错了')
         self.assertEqual(len(tree.reader(self.db, 0).memories('anna')), 2)
         with closing(sqlite3.connect(':memory:')) as other:
             tree.schema(other)
             tree.export(self.db, other, 2)
             self.assertEqual(tree.load(other, 2), self.expected)
+            self.assertEqual(tree.reader(other, 2).cognition('anna'), reader.cognition('anna'))
+
+    def test_subject_rehearsal_is_explicit_and_branch_local(self):
+        self.start(large_world(1))
+        self.play(turn(graph={'events': {'visit_0': None}}))
+        view = tree.reader(self.db, 1)
+        self.assertFalse(list(view.items('@memory/')))
+        self.assertFalse(list(view.items('events/')))
+        key, original = next(view.items('@scope/actors/anna/'))
+        draft = turn(graph={'recall': {'anna': 'visit_0'}})
+        before = self.db.total_changes
+        view.preview(draft)
+        self.assertNotIn('epistemic_source', str(view.cognition('anna')))
+        self.assertEqual(before, self.db.total_changes)
+        result = tree.reader(self.db, self.play(draft))
+        self.assertGreater(result.get(key)['stability'], original['stability'])
+        self.assertEqual(view.get(key), original)
+        with self.db:
+            tree.mark(self.db, 'other', 1, branch=True)
+        with self.assertRaises(ValueError), self.db:
+            tree.play(self.db, turn(graph={'recall': {'tursom': 'visit_0'}}))
+        self.assertEqual(tree.active(self.db)[1], 1)
+        repeated = tree.play(self.db, turn(graph={'events': {
+            'visit_0': {'summary': '标签复用', 'participants': ['anna']}}}))
+        with self.assertRaises(ValueError):
+            tree.reader(self.db, repeated).preview(draft)
+        self.assertEqual(tree.reader(self.db, repeated).get(key), original)
+
+    def test_expired_account_cannot_be_reconstructed_by_objective_lookup(self):
+        self.start(large_world(1))
+        view = tree.reader(self.db, 0)
+        view.now = 600 * 1440
+        self.assertEqual(view.memories('anna'), [])
+        self.assertIsNotNone(view.get('events/visit_0'))
+        with self.assertRaises(ValueError):
+            view.memories('anna/1', 1)
+
+    def test_another_perspective_change_does_not_refresh_experience(self):
+        self.start(large_world(1))
+        key, original = next(tree.reader(self.db, 0).items('@scope/actors/anna/'))
+        node = tree.play(self.db, turn(graph={'events': {'visit_0': {
+            'summary': '旅行 0', 'participants': ['anna'], 'witnesses': ['tursom'],
+            'perspectives': {'tursom': '只听见脚步声'}}}}))
+        view = tree.reader(self.db, node)
+        self.assertEqual(original, view.get(key))
+        self.assertEqual(view.memories('tursom')[0]['summary'], '只听见脚步声')
 
     def test_reject_unpartitioned_entry_without_writes(self):
         data = state.initial()

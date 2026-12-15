@@ -14,9 +14,9 @@ import json
 import re
 
 import blocks
-from lifecycle import public_placement
+from domains.lifecycle import public_placement
 from observation import local_scene, position
-import property_lifecycle
+from domains import property_lifecycle
 from properties import properties
 import timeline
 from type_system.values import reference_target

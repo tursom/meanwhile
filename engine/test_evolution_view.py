@@ -5,8 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import evolution
-import evolution_view
+from domains import evolution, evolution_view
 import projection
 import scenes
 import story
@@ -55,6 +54,7 @@ class EvolutionViewTest(unittest.TestCase):
         self.assertIsNone(evolution_view.view(self.state, 'anna'))
         self.rt['jobs'] = {'actions': {
             'demo.Roll': {'layer': 'demo.Sleep', 'clock': 'demo.Night'},
+            'demo.Foreign': {'layer': 'demo.Sleep', 'clock': 'demo.Night', 'facet': 'rival'},
             'demo.Auto': {'layer': 'demo.Sleep', 'clock': 'demo.Night', 'automatic': True},
             'demo.Other': {'layer': 'demo.Body', 'clock': 'demo.Day'}}}
         self.rt['inbox'] = {'body': [{'type': 'demo.Sound', 'message': 'PRIVATE', 'at': 0}],
@@ -70,6 +70,29 @@ class EvolutionViewTest(unittest.TestCase):
             self.assertIn('Bell', views.render(self.state))
             self.assertEqual(self.state, before)
 
+    def test_control_only_selects_me_and_cannot_borrow_other_inbox(self):
+        self.rt['facets']['rival'] = dict(actor='character:anna', layer='demo.Sleep', position='node:tower')
+        self.rt['inbox']['sleeper'] = [dict(type='demo.Secret', at=0, message='private')]
+        evolution.control(self.rt, 'anna')
+        self.assertIsNone(evolution_view.view(self.state, 'anna'))
+        self.state['controlled_id'] = 'anna'
+        local = evolution_view.view(self.state, 'anna')
+        self.assertEqual((local['facet'], local['inbox'], local['actions']), ('rival', [], []))
+        self.assertIsNone(evolution_view.view(self.state, self.who))
+        evolution.control(self.rt, self.who)
+        self.assertEqual(self.rt['active'], 'body')
+
+    def test_private_labels_stale_exits_and_wrong_owner(self):
+        graph = self.rt['graph']
+        graph['node_types']['demo.Room'] = {'fields': {'name': {'audience': 'private'}}}
+        graph['nodes']['tower']['generation'] = 2
+        graph['edges']['a']['target_generation'] = 1
+        local = evolution_view.view(self.state, self.who)
+        self.assertEqual((local['name'], local['exits']), ('node:start', {}))
+        self.rt['owners']['start'] = 'demo.Day'
+        with self.assertRaisesRegex(ValueError, '归属'):
+            evolution._bind(self.rt)
+
     def test_clockless(self):
         self.rt['layers']['demo.Sleep'] = {'space': 'abstract'}
         self.rt['facets']['sleeper']['position'] = 'native'
@@ -80,7 +103,7 @@ class EvolutionViewTest(unittest.TestCase):
 
     def context(self, state, node, since=None, previous=None):
         reader = Mock(hot={'$simulation': True}, rules=SimpleNamespace(digest='rules'))
-        reader.memories.return_value = ['NATIVE']
+        reader.cognition.return_value = {'memories': ['NATIVE'], 'scope': {'actor': self.who}}
         reader.window.return_value = previous
         if state['evolution']['active'] == 'body':
             reader.hot = {}
@@ -93,7 +116,7 @@ class EvolutionViewTest(unittest.TestCase):
             result = story.context(None, Path('test.sqlite'), 'main', node, state, reader, 'version', args,
                                    lambda *parts: lines.append(' '.join(parts)))
         if state['evolution']['active'] == 'sleeper':
-            reader.memories.assert_not_called()
+            reader.cognition.assert_not_called()
         return result, '\n'.join(lines)
 
     def test_context_delta_and_switch(self):

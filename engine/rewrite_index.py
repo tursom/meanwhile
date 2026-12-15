@@ -1,7 +1,7 @@
 """Root-local accelerators. Values are fact IDs, never copies of mutable properties."""
 
 import composition
-import property_lifecycle
+from domains import property_lifecycle
 from worldgraph import EDGE_LIMIT, NODE_LIMIT, check
 
 

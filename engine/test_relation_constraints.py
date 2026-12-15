@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from contracts import for_registry
-import lifecycle
+from domains import lifecycle
 import relation_constraints as rc
 import setting
 from test_solo import install_eye_rewrites

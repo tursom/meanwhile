@@ -4,42 +4,41 @@
 
 ## 磁盘格式
 
-- 运行时只支持 SQLite `PRAGMA user_version=11`（`timeline.DB_VERSION`）和 `schema_version=14` 的 CAS 快照。两个版本分别校验，任一不符即拒绝。普通读写不升级、不补表，也不把未分块的完整快照当成关键帧。仅 v13/10 可用下述离线工具迁移。
+- 运行时只支持 SQLite `PRAGMA user_version=12`（`timeline.DB_VERSION`）和 `schema_version=14` 的 CAS 快照。打开作用域时校验 `@scope/manifest`。普通读写不升级、不补表。以下工具只转换 SQLite 11、快照 14 的正式存档；含试验性 `v8_*` 配对表的数据库会被拒绝。
 - `evolution` 是必需的热状态对象，未启用独立演化时为 `{}`。旧回合不补 `turn.advance`，不重放输入、触发规则或推进时钟。
 - `generations` 固定本线各实例 ID 的最后代次，含已删除的 ID；不是实体存在性索引。回执保存实际角色代次，定时任务固定相关实例代次，按各节点的热帧和增量还原。
 - `nodes(id,parent_id,step,snapshot)` 的第 0 步、每 20 步以及分叉点是关键帧。关键帧存热状态和 `$blocks` 根摘要。控制权、时间、当前回合、全局记忆等在热状态中。其他节点存热状态的差异。因此关键帧完整可寻址，但不会重复嵌入全部人物、场景和历史事件。
 - 热帧必须有非空 CAS 根、类型注册表摘要 `$types`、模拟回合 `tracking.turn`、登记序号 `$serial` 和自定义图标记 `$custom`。定义和启用的规则包存入对象池；`$rulesets`、`$simulation` 分别标记已启用的规则包和场外模拟。读取定义时核对 `$types`。
 - `$timeline: delta/1` 封套含 `parent`、`patch`、`result`、`sha256`。补丁中未出现的键保持，`[]` 删除，`[value]` 整体替换（包括 `[null]`），对象递归。列表整体替换。按父链最多读一个关键帧和 19 个增量。核对父链、步号、封套与最终热状态的 SHA-256，不重跑剧情、交易或规则。关键帧自身无独立签名；校验针对意外损坏，不是认证。
 - `cas_objects` 是内容寻址对象池。`cas.py` 以 SHA-256 区分索引节点与值，使用可持久化有序树，按键的哈希确定优先级。改变少量键只新建必要路径，旧版本仍引用原根。索引只含键和摘要；值单独编码，大对象压缩有收益时用 Zstd。每次读取对象都校验内容。每个 Store 的读取缓存有上限，不跨回滚复用。
-- `blocks.py` 分开存储静态档案、动态人物、物品、场景、通道、关系、访客、图声明和事件。`@who`、`@item`、`@door`、`@rel` 提供空间和关系查询。`@memory` 按人物和登记序号倒序取最近事件，再解析该人的主观覆盖。`@order` 保留事件登记顺序。`@due` 按绝对游戏分钟和登记次序稳定排序，支持同分钟多任务。
+- `blocks.py` 分开存储静态档案、动态人物、物品、场景、通道、关系、访客、图声明和事件。`@who`、`@item`、`@door`、`@rel` 提供空间和关系查询。`@order` 保留事件登记顺序。`@due` 按绝对游戏分钟和登记次序稳定排序，支持同分钟多任务。
+- `@scope/actors/<实例>/<代次>/episodes/<登记序号>` 保存该主体获准的独立经历。`runtime/game.py` 只在事件变化时编码，查询不再沿 `@memory` 反查原事件。`scope/program/` 保存显式装配的制品、作用域内容、元图和执行队列。它们和世界共用同一 `$blocks` 根、分支头及事务，`full()` 不返回私有区。
 - `summaries` 必须为每个节点保存一条派生摘要，正文与输入各至多 256 字符。`list`、`history` 和管理端列表/节点树直接读取摘要，缺失时报错。管理端详情仍会完整读取当前头一次。历史节点多时，返回整棵树仍需遍历摘要。
 
 ## 离线迁移
 
-[migrate_v14.py](../tools/migrate_v14.py) 默认只接受整批 v13 快照、SQLite 10 的独立存档。不要手改版本号。先停用所有读写端（包括常驻进程、管理台和外部 SQLite 连接），保持离线直到核验完成。使用新版工作区和 Python 3.14，文件系统要求同[冷归档](ARCHIVE.md)。预留整批原件副本、升级副本、独立备份，以及单档解压和事务日志空间。备份含完整私有数据，不要提交到仓库。
+[migrate_scopes.py](../tools/migrate_scopes.py) 只接受整批 v14/11 独立存档。不要手改版本号。先停用所有读写端（包括常驻进程、管理台和外部 SQLite 连接），保持离线直到核验完成。使用新版工作区和 Python 3.14，文件系统要求同[冷归档](ARCHIVE.md)。预留整批原件副本、升级副本、独立备份，以及单档解压和事务日志空间。备份含完整私有数据，不要提交到仓库。
 
 在仓库根目录用 Bash 逐步运行，**每步成功后再执行下一步**。以实际全部档名替换示例，不带路径或后缀。`--saves 目录` 可改用隔离副本，默认 `saves/`。备份目录必须在存档目录外，父目录存在，目标尚不存在。
 
 ```bash
 slots=(甲 乙)
-backup="$HOME/story-backup-v13-$(date +%Y%m%d-%H%M%S)"
-migrate() { PYTHONPATH=engine engine/.venv/bin/python -B tools/migrate_v14.py "$@" "${slots[@]}"; }
+backup="$HOME/story-backup-scopes-$(date +%Y%m%d-%H%M%S)"
+migrate() { PYTHONPATH=engine engine/.venv/bin/python -B tools/migrate_scopes.py "$@" "${slots[@]}"; }
 migrate
 migrate --apply --backup "$backup"
 migrate --verify --backup "$backup"
 ```
 
-Windows PowerShell 在仓库根目录设置 `$env:PYTHONPATH='engine'`，用 `& '.\admin\.venv\Scripts\python.exe' -X utf8 -B tools\migrate_v14.py` 代替上述 `migrate`，每次在末尾附上全部档名，例如 `'甲' '乙'`。备份目录用独立的新路径。
+Windows PowerShell 在仓库根目录设置 `$env:PYTHONPATH='engine'`，用 `& '.\admin\.venv\Scripts\python.exe' -X utf8 -B tools\migrate_scopes.py` 代替上述 `migrate`，每次在末尾附上全部档名，例如 `'甲' '乙'`。备份目录用独立的新路径。
 
 - 默认只在私有临时目录试迁移。三种模式都使用 `archive.locked` 的目录锁，核对完整清单，拒绝链接、同名双格式、旁文件、WAL 格式和错误的 `CURRENT`。`--apply` 另取热库 SQLite 独占事务，Windows 发布前按冷归档的流程切换到独占读写保护。旧冷档直接校验并解到临时库，发布仍为 `.sqlite.zst`。
-- 按节点 ID 逐一检查父链、步数、旧增量封套和还原摘要，包括撤销后不在分支头祖先链上的节点。在数据库副本更新热关键帧的版本和 `evolution={}`，保留原增量补丁，重算 `result` 和 `sha256`。不重打包 CAS、不重装资源、不创建迁移节点或分支。这是存储升级，不是[规则升级](ORTHOGONAL_WORLDS.md#72-资源包升级与故障修复)。
+- 逐节点检查父链、步数、旧增量封套和还原摘要，包括撤销后不在分支头祖先链上的节点。按实际父节点继承主观记录，按当时的受众和个人视角导入新增经历，不解析输入、正文或全局摘要。重算 CAS 路径和热帧增量，不重装资源、不创建迁移节点或分支。
 - 每档用新运行时完整还原所有节点，核对拓扑、热状态、根、可达 CAS 对象、摘要、SQLite 完整性与外键。逐行比对整个对象池（含不可达对象）、身份、分支、修订号、标签和请求回执。`--apply` 全批通过后，先逐字节备份原格式文件和已有的 `CURRENT`，回读校验并同步，再按原文件名逐档原子替换。不会改写 `CURRENT`、旧 `.bak` 或其他非存档文件。
 - `--verify` 将现档与升级前备份逐档对照，不发布。**恢复游戏之前执行**：新回合、切档、增删分支或改变归档状态都会使精确比对失败。核验通过后只启用新版进程并重读上下文；保留独立备份。
 - 多档替换不是单个原子事务。发布出错会尝试恢复已替换的原件；强杀、断电或恢复失败可能留下混合版本和含明文的临时文件。遇错保持停机，先保全现场和日志，核对备份是否完整，不要盲目重试。回退时在隔离目录用升级前整批备份（包括原有 `CURRENT`）和旧版引擎核验后再整体恢复；若已有新写入，先单独保留，回退不会合并这些进度。
 
-**好感度量表迁移**：将旧 `social.Affection` 从 ±150 改为 ±100 时，给上面的试迁、发布、核验三条 `migrate` 命令都加 `--affection`。此模式允许输入 v13/10 和 v14/11，输出 v14/11。按每个节点的实际关系值处理：小于 -100 或大于 100 的截到边界，其余不变。通过 CAS 新建类型与必要的关系记录，重算根和增量摘要，逐项比对所有可达记录；保留原始资源目录、历史操作及请求回执，不对旧文本做替换。仅格式升级的默认模式不转换旧量表。
-
-临时库回归：`PYTHONPATH=engine engine/.venv/bin/python -B -m unittest test_migrate_v14 test_timeline test_archive`。
+更早版本的转换要求在对应历史版本中先完成。临时库回归：`PYTHONPATH=engine engine/.venv/bin/python -B -m unittest test_migrate_scopes test_timeline test_archive`。
 
 ## 开档锁定的资源
 

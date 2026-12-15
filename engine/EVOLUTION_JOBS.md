@@ -1,6 +1,6 @@
 # Evolution jobs
 
-`evolution_jobs.py` implements a bounded subset of [Orthogonal Worlds](ORTHOGONAL_WORLDS.md)
+`domains/evolution_jobs.py` implements a bounded subset of [Orthogonal Worlds](ORTHOGONAL_WORLDS.md)
 sections 5.2, 5.4.1 and 5.7. It owns only `runtime['jobs']`. It needs no database,
 service, package code or mutable random stream. Run the standalone tests from the root:
 

@@ -2,7 +2,7 @@
 
 from typing import get_args
 
-import evolution_view
+from domains import evolution_view
 import setting
 from observation import ObserverContext
 from property_types import Importance

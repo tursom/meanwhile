@@ -231,7 +231,7 @@ class SimulationPipeline:
         stop = target
         interruption = None
         if view.hot.get('evolution'):
-            from evolution import native
+            from domains.evolution import native
             forecast = native(deepcopy(view.hot['evolution']), request.minutes)
             if forecast['interrupted']:
                 stop, interruption = forecast['actual_until'], forecast['reason']
@@ -326,6 +326,8 @@ class SimulationPipeline:
         if dry_run:
             from action_projection import project_causal
             settled = WorldGraph._from_validated(view.full()).commit(draft)
+            from runtime.game import rehearsal
+            rehearsal(view, settled._facts)
             project_causal(store, settled._facts, next_id)
             return {**report, 'preview': draft}
         owns_transaction = not db.in_transaction

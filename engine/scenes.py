@@ -5,7 +5,7 @@ from functools import cached_property
 
 from copy import deepcopy
 
-import lifecycle
+from domains import lifecycle
 from observation import ObserverContext, observation_sources, position
 from worldgraph import WorldGraph
 
@@ -432,7 +432,7 @@ def _room_view(state, observer, here, world, links):
 
 def view(state, who, world=None):
     """Flat local perception plus one room view per explicitly authorized source ID."""
-    import evolution_view
+    from domains import evolution_view
     facet = evolution_view.view(state, who)
     if facet and facet['space'] != 'native':
         return {'observer': who, 'scene': facet['position'], 'name': facet['name'],

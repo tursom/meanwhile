@@ -6,7 +6,7 @@ import {
 import { api, request } from '../api';
 import type { SaveDetail, SaveNodeSummary } from '../types';
 import {
-  doorLabel, entries, graphFor, memoriesOf, nameOf, same,
+  doorLabel, entries, graphFor, nameOf, same,
   type AtlasProps, type GraphView, type Link, type Network, type RecordData, type Vertex,
 } from './atlasGraph';
 import './atlas.css';
@@ -309,9 +309,7 @@ function QueryRows({ query, data, network, choose }: Pick<DiagramProps, 'network
       rows.push({ ref: edge.target ?? edge.source, label: edge.target ? '出' : '入', text: text.filter(Boolean).join(' · ') });
     }
   } else if (query === 'memories' && Array.isArray(data)) {
-    for (const event of [...data].reverse()) {
-      rows.push({ ref: `event:${event.event}`, label: event.role === 'core.Witnessed' ? '目击' : '参与', text: event.summary });
-    }
+    return <Memories records={data} />;
   } else if (query === 'effects' && Array.isArray(data)) {
     for (const effect of data) {
       rows.push({ ref: effect.target, label: effect.rule, text: effect.message ?? `${effect.field} · ${effect.per_minute}/分` });
@@ -346,7 +344,7 @@ function Perspectives({ snapshot, perceptions, selection, onSelect }: AtlasProps
       <Room key={`local:${who}`} title="本地" room={local} onSelect={onSelect} />
       {entries(local.sources).map(([source, room]) => <Room key={`${who}:${source}`} title={`授权来源 · ${source}`} room={room} onSelect={onSelect} />)}
     </>}
-    <Memories key={who} who={who} snapshot={snapshot} onSelect={onSelect} />
+    {local?.cognition && <Memories key={who} records={local.cognition.memories} scope={local.cognition.scope} />}
   </>;
 }
 
@@ -378,18 +376,19 @@ function Room({ room, title, onSelect }: { room: RecordData; title: string; onSe
   </section>;
 }
 
-function Memories({ snapshot, who, onSelect }: { snapshot: RecordData; who: string; onSelect: AtlasProps['onSelect'] }) {
-  const memories = memoriesOf(snapshot, who);
+function Memories({ records, scope }: { records: { event: string; role: string; summary: string }[]; scope?: RecordData }) {
+  const memories = [...records].reverse();
   const [page, setPage] = useState(0);
   return <section className="at-stack at-section">
     <div className="at-row"><BookOpen size={15} /><strong>个人记忆</strong><span className="at-muted">{memories.length} 条</span>
       <Pages page={page} pages={Math.ceil(memories.length / 10)} change={setPage} /></div>
-    {!memories.length && <Empty>尚无参与或目击记录</Empty>}
-    {memories.slice(page * 10, page * 10 + 10).map(m => <div key={m.id}>
-      <div className="at-row"><span className="badge badge-accent">{m.role}</span>
-        <button className="at-text" onClick={() => onSelect(['graph.events', m.id])}>{m.id}</button></div>
-      {m.summary}
+    {!memories.length && <Empty>暂无个人记忆</Empty>}
+    {memories.slice(page * 10, page * 10 + 10).map((m, i) => <div key={i} className="at-row">
+      <span className="badge badge-accent">{m.role === 'core.Witnessed' ? '目击' : m.role === 'core.Participated' ? '参与' : '回忆'}</span>
+      <code>{m.event}</code>
+      <span>{m.summary}</span>
     </div>)}
+    {!!entries(scope).length && <details><summary>主观认知</summary><Data value={scope} /></details>}
   </section>;
 }
 

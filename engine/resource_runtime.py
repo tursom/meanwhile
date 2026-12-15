@@ -8,13 +8,12 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
-import rule_ir
-import rules_runtime
+from domains import rulebook, rules as story_rules
 from type_system.registry import Alias, Archetype, Package, Qualified, Strict
 from type_system.values import adjust_value, capabilities, resolve_value, validate_value
 
 
-Number = Annotated[int, Field(ge=-rule_ir.LIMIT, le=rule_ir.LIMIT)]
+Number = Annotated[int, Field(ge=-rulebook.LIMIT, le=rulebook.LIMIT)]
 
 
 class System(Strict):
@@ -106,7 +105,7 @@ def type_packages(catalog):
 def rulesets(catalog):
     packs = []
     for key, pack in _entries(catalog, 'core.RuleSet'):
-        rule_ir.validate_pack(pack)
+        rulebook.validate_pack(pack)
         _check(pack['id'].partition('.')[0] == key.partition('.')[0], f'{key} 规则包命名空间错误')
         packs.append(pack)
     return packs
@@ -121,10 +120,10 @@ def _compile(catalog):
         for path in spec.fields.values():
             if path.startswith('components.'):
                 component, _, field = path[11:].rpartition('.')
-                rule_ir.graph_selector('component', component)
-                rule_ir.property_key(field, component=True)
+                rulebook.graph_selector('component', component)
+                rulebook.property_key(field, component=True)
             else:
-                rule_ir.native_path(path)
+                rulebook.native_path(path)
     for key, behavior in {**actions, **rules}.items():
         namespace = key.partition('.')[0]
         allowed = {namespace, *catalog['packages'][namespace]['requires']}
@@ -172,7 +171,7 @@ def _slot(state, actor, path):
         _check(props is not None and prop, f'{actor} 缺少组件属性 {path}')
         spec = resolve_value(definitions, definitions['properties'][prop]['type'])
     else:
-        spec = rules_runtime._native_spec(definitions, path, True)
+        spec = story_rules.native_spec(definitions, path, True)
         *prefix, key = path.split('.')
         props = state['characters'][actor]
         for name in prefix:
@@ -286,7 +285,7 @@ def settle(state, calls, effects, *, initial=False, timed=()):
             if due <= end:
                 heappush(timers, (due, key))
     queue = deque()
-    budget = rule_ir.MAX_GRAPH_WORK
+    budget = rulebook.MAX_GRAPH_WORK
     edits = state['turn'].get('changes', {}).get('characters', {})
     before = {(e['actor'], e['field']) for e in effects}
 
@@ -316,7 +315,7 @@ def settle(state, calls, effects, *, initial=False, timed=()):
                 ok = path == fields[test.field] and (new < threshold <= old if test.op == 'crosses_below'
                                                      else old <= threshold < new)
             else:
-                ok = rules_runtime._OPS[test.op](read(test.field), threshold)
+                ok = story_rules.compare(test.op, read(test.field), threshold)
             if not ok:
                 _check(isinstance(program, Rule), f'{actor} 不满足动作条件：{name}')
                 return
@@ -339,7 +338,7 @@ def settle(state, calls, effects, *, initial=False, timed=()):
                 patch = state['turn'].get('components', {}).get(owner, {})
                 conflict = comp in patch and (not isinstance(patch[comp], dict) or alias in patch[comp])
             else:
-                conflict = rules_runtime._conflicts(edits.get(actor, {}), field)
+                conflict = story_rules.conflicts(edits.get(actor, {}), field)
             if isinstance(program, Rule) and program.every and (owner, field) in timed:
                 # An installed clock already advanced this slot over the same interval.
                 continue
@@ -352,9 +351,9 @@ def settle(state, calls, effects, *, initial=False, timed=()):
                 _check('set' in capabilities(spec), f'{path} 不允许赋值')
                 new = {**old, 'current': value} if isinstance(old, dict) else value
                 validate_value(spec, new)
-            rules_runtime._checked(_scalar(new))
+            story_rules.checked(_scalar(new))
             if old != new:
-                _check(len(effects) < rule_ir.MAX_GRAPH_CHANGES, '资源变更数量超限')
+                _check(len(effects) < rulebook.MAX_GRAPH_CHANGES, '资源变更数量超限')
                 props[key] = new
                 effects.append(dict(actor=owner, field=field, before=_scalar(old), after=_scalar(new)))
                 queue.append((actor, 'core.Changed', (path, _scalar(old), _scalar(new))))

@@ -1,6 +1,6 @@
 # Agent 运行时、分级调度与隔离推演规格
 
-**状态：核心架构规格。** `ar/1.0` 已有[宿主适配器](runtime_v8/host.py)和[持久调度器](runtime_v8/persistent.py)，不是现有客户端命令或已部署的沙盒。现行 [building/1](WORLD_BUILDING.md) 的主持核对不能证明模型上下文已隔离。实际接入与限制见[运行指南](runtime_v8/README.md)。
+**状态：核心架构规格。** `ar/1.0` 已有[宿主适配器](runtime/host.py)和[持久调度器](runtime/persistent.py)，不是现有客户端命令或已部署的沙盒。现行 [building/1](WORLD_BUILDING.md) 的主持核对不能证明模型上下文已隔离。实际接入与限制见[运行指南](runtime/GUIDE.md)。
 
 领域样例见[认知参考规格](COGNITION.md)，授权和原子发布见[作用域图规格](SCOPED_GRAPH.md)，筛选、计算与背压见[图传播与演化规格](GRAPH_COMPUTATION.md)。资源包声明何时需要语义判断、允许哪些输入和结果、如何归约；可信宿主负责实际派发。包不能执行脚本、选择任意工具或直接调用模型。
 

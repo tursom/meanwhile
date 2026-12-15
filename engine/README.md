@@ -322,7 +322,7 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 
 可复用玩法优先查 `types list`，再用[类型包、组件和分支声明](TYPES.md)。临时单体状态仍可使用带生命周期的 `extensions`。普通回合用顶层 `definitions` 声明 `local.*`，顶层 `components` 挂载或更新，不写入 `changes`。先做完整预演。未挂载原生能力时对应字段不存在，不能用 `null` 代替缺席或借普通回合新增。
 
-运行时只接受 SQLite `user_version=11` 和 `schema_version=14`。原 v13/10 存档请按[时间线迁移说明](TIMELINE.md)离线迁移并校验，不能只改版本号。格式迁移不自动安装新玩法。
+运行时只接受 SQLite `user_version=12` 和 `schema_version=14`。原 v14/11 存档请按[时间线迁移说明](TIMELINE.md)离线迁移并校验，不能只改版本号。角色经历已独立存储，普通读档不运行历史叙事或补写角色判断。
 
 ## Windows 离线 CLI
 

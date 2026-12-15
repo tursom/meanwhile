@@ -5,7 +5,7 @@ import unittest
 
 import domain_actions
 import rewriting
-from rule_ir import LIMIT
+from domains.rulebook import LIMIT
 import stdlib
 import transforms
 import type_modules

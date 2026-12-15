@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import rule_ir
+from domains import rulebook
 from story_sdk import RuleSet, Character, Scene, Event, Node, Edge, Component
 
 
@@ -176,7 +176,7 @@ class StorySDKTest(unittest.TestCase):
             path = Path(tmp) / 'nested' / 'pack.json'
             first = rules.compile(path)
             data = path.read_bytes()
-            self.assertEqual(rule_ir.parse(data), first)
+            self.assertEqual(rulebook.parse(data), first)
             first['requires'].clear()
             first['rules'].clear()
             second = rules.compile(str(path))
@@ -192,13 +192,13 @@ class StorySDKTest(unittest.TestCase):
 
         validated = self.rules.compile()
         validated['version'] = '1.0.1'
-        with TemporaryDirectory() as tmp, patch.object(rule_ir, 'validate_pack', return_value=validated) as check:
+        with TemporaryDirectory() as tmp, patch.object(rulebook, 'validate_pack', return_value=validated) as check:
             path = Path(tmp) / 'pack.json'
             self.assertIs(self.rules.compile(path), validated)
             check.assert_called_once()
             self.assertEqual(check.call_args.args[0]['version'], '1.0.0')
             data = path.read_bytes()
-        self.assertEqual(rule_ir.parse(data), validated)
+        self.assertEqual(rulebook.parse(data), validated)
 
     def test_validation_failure_does_not_write(self):
         @self.rules.on(Event.TimeElapsed)

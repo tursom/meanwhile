@@ -128,11 +128,3 @@ export function graphFor(s: RecordData, view: GraphView) {
 }
 
 export type Network = ReturnType<typeof graphFor>;
-
-export function memoriesOf(snapshot: RecordData, who: string) {
-  return entries(snapshot.graph?.events).flatMap(([id, event]) => {
-    const role = event.participants?.includes(who) ? '参与' : event.witnesses?.includes(who) ? '目击' : '';
-    if (!role) return [];
-    return [{ id, role, summary: event.perspectives?.[who] ?? event.summary }];
-  }).reverse();
-}

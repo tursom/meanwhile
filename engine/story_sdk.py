@@ -8,10 +8,10 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
-import json
 from pathlib import Path
 
-import rule_ir
+from compiler import canonical
+from domains import rulebook
 
 __all__ = ['RuleSet', 'Character', 'Scene', 'Event', 'Node', 'Edge', 'Component']
 
@@ -67,7 +67,7 @@ class _Ref(_Symbol):
     def __getattr__(self, name):
         self._ctx._check_active()
         path = f'{self._path}.{name}'
-        if path in rule_ir.READS:
+        if path in rulebook.READS:
             return _Expr(self._ctx, {'get': path})
         raise AttributeError(f'unknown field: {path}')
 
@@ -75,7 +75,7 @@ class _Ref(_Symbol):
         self._ctx._check_active()
         if self._path != 'person':
             raise ValueError('only Character has native property paths')
-        return _NativeTarget(self._ctx, {'get': 'person.' + rule_ir.native_path(path)})
+        return _NativeTarget(self._ctx, {'get': 'person.' + rulebook.native_path(path)})
 
     def follow(self, relation, target):
         self._ctx._check_active()
@@ -92,7 +92,7 @@ class _GraphRef(_Symbol):
 
     def prop(self, name):
         self._ctx._check_active()
-        key = rule_ir.property_key(name, component=self._ctx._selected['kind'] == 'component')
+        key = rulebook.property_key(name, component=self._ctx._selected['kind'] == 'component')
         return _Target(self._ctx, {'get': 'properties.' + key})
 
 
@@ -197,9 +197,9 @@ class _Context:
     def select(self, entity):
         self._check_active()
         if entity is Character:
-            selection = rule_ir.CHARACTER
+            selection = rulebook.CHARACTER
         elif type(entity) in _SELECTORS:
-            selection = rule_ir.graph_selector(_SELECTORS[type(entity)], entity.type)
+            selection = rulebook.graph_selector(_SELECTORS[type(entity)], entity.type)
         else:
             raise ValueError('expected Character, Node(type), Edge(type) or Component(type)')
         if self._selected is not None and self._selected != selection:
@@ -234,7 +234,7 @@ class RuleSet:
     """Register rules in declaration order; each compile builds a fresh pack."""
 
     def __init__(self, id, version, requires=None):
-        self._id = rule_ir.identifier(id)
+        self._id = rulebook.identifier(id)
         self._version = version
         self._requires = {} if requires is None else deepcopy(requires)
         self._rules = {}
@@ -246,7 +246,7 @@ class RuleSet:
 
         def register(fn):
             name = fn.__name__ if id is None else id
-            rule_ir.identifier(name)
+            rulebook.identifier(name)
             if name in self._rules:
                 raise ValueError(f'duplicate rule id: {name}')
             self._rules[name] = (event, fn)
@@ -255,17 +255,16 @@ class RuleSet:
         return register
 
     def compile(self, path=None):
-        """Validate before creating any output. Only the validated IR is written."""
+        """Compile before writing. Only portable source, never host bindings, leaves the SDK."""
         rules = [_Context()._build(name, event, fn)
                  for name, (event, fn) in self._rules.items()]
-        raw = {'ir': rule_ir.IR, 'id': self._id, 'version': self._version,
+        raw = {'ir': rulebook.IR, 'id': self._id, 'version': self._version,
                'requires': deepcopy(self._requires), 'rules': rules}
-        pack = rule_ir.validate_pack(raw)
+        pack = rulebook.validate_pack(raw)
         if path is not None:
             output = Path(path)
-            text = json.dumps(pack, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-            data = (text + '\n').encode('utf-8')
-            if len(data) > rule_ir.MAX_BYTES:
+            data = canonical.canonical_bytes(pack) + b'\n'
+            if len(data) > rulebook.MAX_BYTES:
                 raise ValueError('compiled rule pack exceeds the IR file size limit')
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(data)

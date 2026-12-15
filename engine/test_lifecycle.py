@@ -62,6 +62,17 @@ class LifetimeTest(unittest.TestCase):
         self.assertIn('tea', advance(promoted, turn(500))['items'])
         self.assertFalse(promoted['tracking']['stamps'])
 
+    def test_expiring_reference_and_touch_on_both_deadlines(self):
+        items = {key: tea(dict(IDLE, policy=policy)) for key, policy in [('a', 'temporary'), ('b', 'idle')]}
+        ref = {'type': 'core.ItemRef', 'label': '线索', 'value': 'a', 'remaining_minutes': 20}
+        first = WorldGraph(self.start).commit(turn(changes={'items': items, 'world': {'extensions': {'clue': ref}}}))
+        second = first.commit(turn(19))
+        last = second.commit(turn(1, touch=['item:a', 'item:b']))
+        self.assertNotIn('clue', last.snapshot['world']['extensions'])
+        self.assertEqual(last.gc_report['removed']['item:a'], 'turns:delete')
+        self.assertIn('b', last.snapshot['items'])
+        self.assertEqual(last.commit(turn(20)).gc_report['removed']['item:b'], 'minutes:delete')
+
     def test_countdown_does_not_refresh_and_near_does_not_retain(self):
         warm = {'type': 'core.Boolean', 'label': '温热', 'value': True, 'remaining_minutes': 30}
         first = advance(self.start, turn(changes={'items': {

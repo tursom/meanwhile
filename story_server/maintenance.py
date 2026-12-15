@@ -137,10 +137,10 @@ def _arrive(previous, path, body):
         raise ValueError('请从另一个存档邀请')
     with story.database(origin) as db, db:
         db.execute('BEGIN')
-        state = tree.load(db, body.source_node)
-        if story.version(origin, db, body.source_node, state, branch=body.source_branch) != body.source_version:
+        view = tree.reader(db, body.source_node)
+        if story.version(origin, db, body.source_node, view.hot, branch=body.source_branch) != body.source_version:
             raise story.VersionConflict('来源已变化，请重新读取来源节点并确认')
-        return visits.arrive(previous, state, body.source_node, body)
+        return story.arrive(previous, view, body.source_node, body)
 
 
 def _change_cast(name, branch, body):

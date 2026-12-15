@@ -5,9 +5,9 @@ import unittest
 from unittest.mock import patch
 
 if __package__:
-    from . import evolution_jobs as jobs
+    from .domains import evolution_jobs as jobs
 else:
-    import evolution_jobs as jobs
+    from domains import evolution_jobs as jobs
 
 
 D, R = 'demo.Dream', 'demo.Real'

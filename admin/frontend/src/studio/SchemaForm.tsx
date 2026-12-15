@@ -30,7 +30,7 @@ const names: Record<string, string> = {
   end_scopes: '结束作用域',
   arrivals: '候场入场',
   view_widgets: '视图组件',
-  memory: '记忆',
+  memory: '叙述者摘要',
   long_term: '长期',
   recent: '近期',
   next: '后续',
@@ -40,6 +40,7 @@ const names: Record<string, string> = {
   participants: '参与者',
   witnesses: '目击者',
   perspectives: '个人视角',
+  recall: '回想（人物 → 记忆标签）',
   node_types: '节点类型',
   edge_types: '边类型',
   nodes: '节点',
@@ -163,7 +164,7 @@ function NodeEditor({ schema, field, path, value, snapshot, onChange }: Required
         : '');
   const refs = Object.keys(snapshot[target] || {});
   const suggestions = Object.keys(
-    snapshot[keyName] || (['routes', 'perspectives'].includes(keyName) ? snapshot.characters : {}) || {},
+    snapshot[keyName] || (['routes', 'perspectives', 'recall'].includes(keyName) ? snapshot.characters : {}) || {},
   );
   const add = (k: string) => {
     if (!k || Object.hasOwn(value || {}, k)) return;

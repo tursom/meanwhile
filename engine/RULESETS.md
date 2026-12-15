@@ -1,22 +1,23 @@
-# Story Rules v2
+# 通用规则：从故事包到局部增量
 
-故事可以选用一组规则，缺省为空。`story.rules/2` 是创作工具和引擎之间的 JSON 契约。Python SDK 只是第一个生成器，运行时不导入 SDK，不执行包内脚本。规则包可按类型结算自定义图属性；需要沿投影传播时仍用 `graph.rules`。同一实例的同一属性不要交给两套规则重复结算。
+故事可以选用一组规则，缺省为空。`core.RuleSet` 资源的 `data` 使用唯一的源码格式 `story.rules/2`。Python SDK 是源码生成器，运行时不导入 SDK，不执行包内脚本。规则包可按类型结算自定义图属性；需要沿投影传播时仍用 `graph.rules`。同一实例的同一属性不要交给两套规则重复结算。
 
-引擎只接受 `story.rules/2`。旧版外部包需重新编译后用于新档，仅改 `ir` 不够。`ctx.select(Character)` 编译为 `"select":"core.Character"`，不接受旧的 `"Character"`。SDK 的 `follow` 使用 `core.LocatedIn`，装饰器覆盖规则名只用 `id`，不再接受 `rule_id`。
+`ctx.select(Character)` 生成 `"select":"core.Character"`。SDK 的 `follow` 使用 `core.LocatedIn`，装饰器覆盖规则名用 `id`。包里不能提供编译器内部槽位、程序、预算或写权限。
 
 ## 从示例开始
 
 在项目根目录：
 
 ```sh
-python3 examples/rest.py                      # 重新生成示例包，只运行可信的作者代码
+python3 examples/rest.py                      # 打印示例包，只运行可信的作者代码
 python3 engine/story.py rulesets demo.rest    # 校验文件、依赖，打印版本和内容摘要
 python3 engine/story.py schema ruleset        # JSON Schema Draft 2020-12
 ```
 
-[示例源码](../examples/rest.py) 编译为 [demo.rest.ir.json](../rulesets/demo.rest.ir.json)。第三方包只需分发 IR，不要直接运行不可信的构建脚本。把下面一行放在自建 `stories/<故事>.yaml` 顶层（与 `world` 同级），然后按 [README](README.md) 的创角流程开新档：
+[示例源码](../examples/rest.py) 生成的 `demo.rest` 见 [demo 包](../content/demo/package.yaml)。在故事的 `narrative.Story.data` 中通过 `content` 装配包，保留已有包和依赖；`rulesets` 可列出必须装配的规则 ID。例如：
 
 ```yaml
+content: [demo]
 rulesets: [demo.rest]
 ```
 
@@ -28,11 +29,11 @@ rulesets: [demo.rest]
 
 `rule_effects` 是本轮实际变动列表，每项含 `actor`、`field`、`before`、`after`。仅供叙述者核对，不自动成为角色知识。提交只传正常草稿，引擎重新计算，不接受客户端回传效果或修改规则包。重复手改本轮已自动改变的字段会拒绝整步。
 
-开档时只读 `rulesets/<包ID>.ir.json` 普通文件，校验后一并写入存档的内容寻址对象池。`context` 展示摘要，`show --json` 的 `snapshot.rulesets` 可查原始包。替换或移除外部 IR 不影响旧档、分支、复制档；仍需故事和世界配置。旧档不会自动启用新规则。服务端升级后需重启故事服务以加载新契约。
+开档时从[资源目录](RESOURCE_RUNTIME.md)收集装配包及其依赖中的所有 `core.RuleSet`，按共享资源身份去重。`rulesets` 不会额外加载文件，也不是过滤器。`context` 展示摘要，`show --json` 的 `snapshot.rulesets` 可查锁定源码。v14 的 `rulesets` 和 `resources.catalog.resources[资源ID].data` 保持原结构，不存局部计划或绑定。更换外部规则资源不重写旧档、分支和复制档的规则。
 
 ## 编写规则
 
-作者脚本可用 `PYTHONPATH=engine python3 my_rules.py` 运行；SDK 和 [IR 校验器](rule_ir.py) 仅依赖标准库。以下示例沿原生 `core.LocatedIn` 查询步前所在房间，读取环境温度：
+作者脚本可用 `PYTHONPATH=engine python3 my_rules.py` 运行；SDK 和[领域编译前端](domains/rulebook.py)仅依赖标准库。以下示例沿原生 `core.LocatedIn` 查询步前所在房间，读取环境温度：
 
 ```python
 from story_sdk import RuleSet, Character, Scene, Event
@@ -46,12 +47,12 @@ def cold(ctx):
     with ctx.when(room.temperature < 0):
         person.prop('body.thermal_comfort').decrease(ctx.minutes)
 
-rules.compile('rulesets/demo.weather.ir.json')
+data = rules.compile()  # 放入 demo 包中 demo.weather 资源的 data
 ```
 
-`compile()` 不传路径时返回 JSON 对象。普通函数、循环和常量在构建时执行，运行时条件用 `with ctx.when(...)`，嵌套表示逻辑与。对符号值使用 `& | ~`、`ctx.min`、`ctx.max`，不能用 Python 的 `if`、`and`、`or` 或链式比较。`adjust` 和 `increase` 传入有符号增量，`decrease(x)` 编译为 `0 - x`。默认用函数名作规则 ID，可用 `@rules.on(Event.TimeElapsed, id='cold')` 覆盖。
+`compile()` 先编译检查，再返回可分发的 JSON 对象；传路径时还会把该对象写成规范 JSON，供构建工具使用。普通函数、循环和常量在构建时执行，运行时条件用 `with ctx.when(...)`，嵌套表示逻辑与。对符号值使用 `& | ~`、`ctx.min`、`ctx.max`，不能用 Python 的 `if`、`and`、`or` 或链式比较。`adjust` 和 `increase` 传入有符号增量，`decrease(x)` 编译为 `0 - x`。默认用函数名作规则 ID，可用 `@rules.on(Event.TimeElapsed, id='cold')` 覆盖。
 
-依赖不自动查找：上例需同时声明 `rulesets: [demo.weather, demo.rest]`，校验时也要列出全部包。`requires` 是 ID 到精确版本的映射，不决定执行顺序。重复包、包内重复规则、缺依赖、版本不匹配、循环依赖一律拒绝。
+`requires` 是规则 ID 到精确版本的映射，不决定执行顺序，也不替代资源包依赖。上例要求 `demo.weather` 与 `demo.rest` 都已装配。重复包、包内重复规则、缺依赖、版本不匹配、循环依赖一律拒绝。
 
 ## 人物原生属性
 
@@ -126,11 +127,15 @@ pack = rules.compile()
 
 IR 使用 `select: {"kind":"component","type":"local.Caster"}`、`get: "properties.mana"`、`field: "mana"`。组件类型必须带命名空间，别名匹配 `^[a-z][a-z0-9_]{0,47}$`。若 `character:anna` 的 `mana` 为 18，5 分钟后的效果为 `{"actor":"character:anna","field":"local.Caster.mana","before":18,"after":20}`。同一主体的不同组件即使别名相同也各自结算。
 
-[示例类型包](../packages/magic.ir.json)的 `Component('magic.Caster')` 也可按类型选择。`mana` 是带 `current`、`capacity` 的 `std.Resource`，表达式、增减及回执均针对 `current`，上限取实例 `capacity`，规则不能改写容量。
+[示例类型包](../content/magic/package.yaml)的 `Component('magic.Caster')` 也可按类型选择。`mana` 是带 `current`、`capacity` 的 `std.Resource`，表达式、增减及回执均针对 `current`，上限取实例 `capacity`，规则不能改写容量。
 
 图和组件选择器每个步前匹配实例结算一次。未声明类型不匹配，新增类型和实例从后续回合生效。只能读取 `event.minutes` 和自身 `properties.<键>`，不跟随端点、不读写所有者或边的结构字段。
 
 ## 统一结算
+
+1. [领域前端](domains/rulebook.py)校验包和依赖，按选择器合并跨包的读集、写集、开销和效果。`get` 只能解析到本地槽位。姿势与字符串只允许同类型判等，降为局部符号码；已知但未列出的姿势和未知姿势不同。
+2. [增量编译器](compiler/adjustments.py)把条件和增量分别降为单赋值块，用 [compiler.expressions](compiler/expressions.py) 检查每个操作及结果类型。`le/ge/ne` 分别降为 `lte/gte/not(eq)`。每一步使用局部输入或更早的临时结果，便于在中间运算处检查溢出。
+3. [领域绑定](domains/rules.py)按步前注册表和图声明解析权限，逐实例生成局部输入。[增量执行器](runtime/adjustments.py)只接收已编译效果和局部值，调用共用表达式求值器和 [sum 归约器](runtime/reducers.py)，不读取故事源码、人物或图。领域层检查冲突并暂存全部结果，最后一次性回写。
 
 - 按当前快照 `definitions` 解析属性。读值要求 `numeric`，写目标还要求 `additive`（同时支持 `increase` 和 `decrease`）；只读整数可作输入。条件为假也检查字段声明与能力。未绑定的字段、布尔值、十进制字符串和复合值不能参与整数运算。
 - 同一实例同一字段跨包合计增量后加到步前值，按类型上下限截断一次，结果超出安全整数范围则拒绝整步。效果按人物、节点、边、组件分组，组内按实例或主体、组件 ID、字段名排序，只列实际变化。不要手动重复写入或移除已结算的目标。
@@ -138,9 +143,9 @@ IR 使用 `select: {"kind":"component","type":"local.Caster"}`、`get: "properti
 
 ## 其他 SDK 和后端的契约
 
-结构以 `schema ruleset` 为准；静态类型、引用、资源限制及下列语义也必须验证。[参考执行器](rules_runtime.py) 的 `settle(state, minutes, edits)` 操作已校验的快照或局部视图，`edits` 为本轮 `changes.characters`。使用 [v2 一致性向量](../examples/rules-v2.vectors.json) 时，按 `stdlib` 构造注册表，用各例的 `person`、`minutes` 整项替换同名默认值，比较单人的效果字段到变更后值的映射或溢出错误。
+结构以 `schema ruleset` 为准；静态类型、引用、资源限制及下列语义也必须验证。[领域入口](domains/rules.py) 的 `settle(state, minutes, edits)` 操作已校验的快照或局部视图，`edits` 为本轮 `changes.characters`。使用 [v2 一致性向量](../examples/rules-v2.vectors.json) 时，按 `stdlib` 构造注册表，用各例的 `person`、`minutes` 整项替换同名默认值，比较单人的效果字段到变更后值的映射或溢出错误。
 
-- UTF-8 JSON，无重复键，单文件不超过 131072 字节。包名和规则名为小写点分标识符，版本为 `x.y.z`。摘要为按对象键升序、无多余空白、保留数组顺序的紧凑 JSON 的 SHA-256，不包含末尾换行。字符串只允许 ASCII，转义遵循 Python `json.dumps(..., ensure_ascii=True, sort_keys=True, separators=(',', ':'))`。摘要用于识别内容，不是来源认证。
+- UTF-8 JSON，无重复键，单文件不超过 131072 字节。包名和规则名为小写点分标识符，版本为 `x.y.z`。摘要使用 [compiler.canonical](compiler/canonical.py) 规范字节的 SHA-256：对象键升序、无多余空白、保留数组顺序、不包含末尾换行。摘要用于识别内容，不是来源认证。
 - 每档最多 16 包，每包 1 至 32 条规则、共 2048 个表达式节点，每条规则 1 至 8 个效果。`when` 和 `value` 分别从深度 1 开始，最大 16 层。字面量、`get` 和运算各算一个节点。
 - 唯一触发器 `time_elapsed`，零分钟及管理操作不触发。按模拟实际终点计算 `event.minutes`，不按计划时长。`core.Character` 遍历全部人物实例（含访客，不含场景 `locals`）。每个实例读同一份步前事实，先结算规则，再应用本轮显式变更和路线。
 - `core.Character` 的 `get` 允许 `event.minutes`、`person.posture`、`room.temperature`、`room.humidity`、`person.<原生属性路径>` 和 `person.<资源属性路径>.capacity`。`person.posture` 为字符串，其余为整数。

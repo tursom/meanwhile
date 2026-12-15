@@ -11,13 +11,13 @@ from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, JsonValue, M
 from typing_extensions import TypedDict
 
 from worldgraph import GraphData, GraphEdits, Transmission
-from lifecycle import DetailEdits, Details, EntityLife, Key, Lifecycle, Tracking
+from domains.lifecycle import DetailEdits, Details, EntityLife, Key, Lifecycle, Tracking
 from timers import PendingTimers, TimerEdits
 from action_contract import Actions, Generation, Outcome, Rewrites
 from author_contract import AuthorState, Value as StatusValue
 from narrative import Narration, RecordedNarration
 from simulation import SimulationEdits
-from rule_ir import validate_bundle
+from domains.rulebook import validate_bundle
 from property_types import GROUPS, Audience, Importance, Label, Unit
 import stdlib
 from stdlib.std import TYPES as STANDARD_TYPES
@@ -33,11 +33,13 @@ def source_digest():
     """Fingerprint on-disk type system sources independently of the loaded IR."""
     root = Path(__file__).resolve().parent
     files = [root / name for name in ('contracts.py', 'property_types.py', 'properties.py', 'worldgraph.py',
-                                      'type_modules.py', 'observation.py', 'property_lifecycle.py', 'lifecycle.py', 'timers.py',
+                                      'type_modules.py', 'observation.py', 'timers.py',
+                                      'domains/property_lifecycle.py', 'domains/lifecycle.py', 'runtime/lifecycle.py',
                                       'action_contract.py', 'generations.py', 'relation_constraints.py', 'rewrite_index.py',
                                       'rewriting.py', 'transforms.py', 'transform_ledger.py', 'transform_units.py')]
     files.extend(root.glob('author*.py'))
-    files.extend(root.glob('evolution*.py'))
+    for folder in ('compiler', 'runtime', 'domains'):
+        files.extend((root / folder).glob('evolution*.py'))
     for folder in ('type_system', 'core', 'stdlib'):
         files.extend((root / folder).rglob('*.py'))
     digest = hashlib.sha256()

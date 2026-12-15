@@ -181,7 +181,7 @@ function Options({ source, candidate, run }: { source: Source; candidate: Candid
 
   function invite() {
     const { source: name, source_branch, source_node, source_version } = source;
-    const transfer = travel ? ['身体、穿着和技能', memories && '记忆与摘要', relationship && '对受控者的关系',
+    const transfer = travel ? ['身体、穿着和技能', memories && '个人知识与回忆', relationship && '对受控者的关系',
       ...items].filter(Boolean).join('、') : '仅人物档案';
     run('visit', `确定从「${name}」#${source_node} 邀请 ${candidate.name}（${candidate.id}）为 ${alias}？\n携带：${transfer}`, {
       source: name, source_branch, source_node, source_version, who: candidate.id, alias,
@@ -201,7 +201,7 @@ function Options({ source, candidate, run }: { source: Source; candidate: Candid
     </div>
     {travel && <>
       <div className="toolbar-left">
-        <label><input type="checkbox" checked={memories} onChange={e => setMemories(e.target.checked)} /> 知识、记忆与来源摘要</label>
+        <label><input type="checkbox" checked={memories} onChange={e => setMemories(e.target.checked)} /> 个人知识、起点回忆和最近 100 条主观记忆</label>
         <label><input type="checkbox" checked={relationship} onChange={e => setRelationship(e.target.checked)} /> 对受控者的单向关系</label>
       </div>
       {candidate.items.length > 0 && <div className="toolbar-left">

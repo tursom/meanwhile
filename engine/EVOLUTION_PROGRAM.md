@@ -1,13 +1,19 @@
 # Graph programs: `story.graph/1`
 
-`evolution_program.py` evaluates the node-property part of [Orthogonal Worlds](ORTHOGONAL_WORLDS.md).
+`compiler/evolution.py` lowers pinned declarations into local effects. `runtime/evolution.py`
+settles them through the kernel's named `program` command, scalar evaluator, reducers and Counter.
+`compiler/evolution_scopes.py` assembles the clock scopes and delayed signal ports. The host
+binds a turn-local session, checks both channel rights at send and delivery, and records only
+the locked message in the native queue. No grant, projection ticket or kernel handle is saved.
 The two design examples work as written with a `clock` on the tick rule. This document specifies
 the additional declaration shapes used for queries, merge policies and reactions. No callbacks,
 package imports, background scheduler, save access or dependency on the story CLI.
 
-## Adapter contract
+## Trusted host contract
 
 ```python
+from runtime.evolution import validate, derive, advance
+
 validate(programs, bindings, graph)                 # None or ValueError
 outputs = derive(programs, bindings, scoped_graph)   # {bare_node_id: {qualified_slot: value}}
 events = advance(runtime, graph, clock, until, reference=False)

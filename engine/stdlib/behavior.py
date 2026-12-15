@@ -1,6 +1,6 @@
 """标准库动作实现：只生成组件编辑，由调用方统一校验、提交和记录前后值。"""
 
-from rule_ir import LIMIT
+from domains.rulebook import LIMIT
 
 
 CONSENT = 'intimacy.Consent'

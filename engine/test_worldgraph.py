@@ -151,9 +151,14 @@ class WorldGraphTest(unittest.TestCase):
                'perspectives': {'keeper': '以为是药方'}}
         two = {'summary': '收起信', 'participants': ['traveler']}
         world = WorldGraph(self.start).commit(turn({'events': {'letter': one, 'hide': two}}))
-        self.assertEqual(world.memories('keeper'), [{'event': 'letter', 'role': 'core.Witnessed', 'summary': '以为是药方'}])
-        self.assertEqual([m['summary'] for m in world.memories('traveler')], ['一封信落在门口', '收起信'])
-        self.assertEqual(len(world.memories('traveler', limit=1)), 1)
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        timeline.schema(db)
+        timeline.start(db, self.start)
+        reader = timeline.reader(db, timeline.play(db, turn({'events': {'letter': one, 'hide': two}})))
+        self.assertEqual(reader.memories('keeper'), [{'event': 'letter', 'role': 'core.Witnessed', 'summary': '以为是药方'}])
+        self.assertEqual([m['summary'] for m in reader.memories('traveler')], ['一封信落在门口', '收起信'])
+        self.assertEqual(len(reader.memories('traveler', limit=1)), 1)
         self.assertEqual(world.snapshot['graph']['events']['hide']['perspectives'], {})
         for invalid in ({'witnesses': ['ghost']}, {'witnesses': ['traveler']},
                         {'perspectives': {'keeper': '猜测'}}, {'perspectives': {'traveler': '收起信'}}):

@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from lifecycle import DETAIL_LIMIT, Detail, Key
+from domains.lifecycle import DETAIL_LIMIT, Detail, Key
 from type_system.registry import Qualified, Strict
 
 
@@ -102,7 +102,7 @@ def resource(entries, key, expected):
 
 def _check_native(state, preset):
     if rt := state.get('evolution'):
-        from evolution import layer
+        from domains.evolution import layer
         if layer(rt)['space'] != 'native':
             raise ValueError('native/1 不能绑定非原生活动域')
     definitions = state['definitions']

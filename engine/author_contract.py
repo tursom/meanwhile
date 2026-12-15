@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
-from lifecycle import Key, Positive, Strict
+from domains.lifecycle import Key, Positive, Strict
 from property_types import Audience, Importance, Label
 
 

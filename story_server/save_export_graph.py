@@ -99,19 +99,15 @@ def select(options, keys, path):
     return {k: options[k] for k in keys}
 
 
-def memories(state, who):
+def memories(state, recall, who):
     actor = state['characters'][who]
     if 'cognition.Memory' not in actor['capabilities']:
         return {}
     result = {f'k{i}': v for i, v in enumerate(actor['knowledge'])}
     origin = origin_key(state['story_id'], state['origin'])
     result.update({f'o{i}': v for i, v in enumerate((actor['profile'].get('by_origin') or {}).get(origin, []))})
-    # Old events carry IDs but not participant generations. Never infer continuity after reuse.
-    if state['generations']['character:' + who] == 1:
-        for event in state['graph']['events'].values():
-            if who in event['participants'] or who in event['witnesses']:
-                view = event['perspectives'].get(who, event['summary'])
-                result[f'e{len(result)}'] = view
+    for summary in recall.get((who, state['generations']['character:' + who]), ()):
+        result[f'e{len(result)}'] = summary
     return result
 
 
@@ -126,7 +122,7 @@ def candidates(state, owner):
     return result
 
 
-def actor_options(state, who):
+def actor_options(state, recall, who):
     actor = state['characters'][who]
     card = actor['profile']
     body = {k: v for k, v in (actor.get('body') or {}).items() if k in portable.BODY and v is not None
@@ -141,7 +137,7 @@ def actor_options(state, who):
             'fields': {**{k: card['identity'].get(k) for k in ('pronoun', 'occupation', 'age_years')},
                        **{k: (card.get('appearance') or {}).get(k) for k in ('hair', 'eyes')},
                        'languages': card.get('languages'), 'traits': (card.get('personality') or {}).get('traits')},
-            'body': body, 'memories': memories(state, who), 'outfit': actor.get('outfit', {}),
+            'body': body, 'memories': memories(state, recall, who), 'outfit': actor.get('outfit', {}),
             'skills': {f's{i}': v for i, v in enumerate(actor.get('skills', []))},
             'components': candidates(state, 'character:' + who), 'extensions': extensions,
             'position': (actor.get('spatial') or {}).get('scene')}
@@ -152,10 +148,10 @@ def relation_allowed(state, pair, actors):
     return a in actors and all(state['generations']['character:' + k] == 1 for k in (a, b))
 
 
-def inspect(state, who, extra):
+def inspect(state, recall, who, extra):
     actors = select(state['characters'], [who, *extra], 'characters')
     owners = scenes.owners(state)
-    return {'actors': {key: actor_options(state, key) for key in actors},
+    return {'actors': {key: actor_options(state, recall, key) for key in actors},
             'characters': {key: value['profile']['identity']['name'] for key, value in state['characters'].items()},
             'items': {key: {'name': value['name'], 'owner': owners.get(key), 'location': value.get('location'),
                             'components': candidates(state, 'item:' + key)} for key, value in state['items'].items()
@@ -175,7 +171,7 @@ def resource(manifest, suffix, kind, data, uid=None):
     return name
 
 
-def extract(manifest, state, who, choice, uid):
+def extract(manifest, state, recall, who, choice, uid):
     actors = select(state['characters'], [who, *choice.characters], 'characters')
     choices = {who: choice, **choice.characters}
     cards = {}
@@ -217,7 +213,7 @@ def extract(manifest, state, who, choice, uid):
 
     people, changes = {}, []
     for key, person in choices.items():
-        opts = actor_options(state, key)
+        opts = actor_options(state, recall, key)
         body = select(opts['body'], [*person.body, *person.snapshot], key + '.body')
         record = {'body': body, 'skills': list(select(opts['skills'], person.skills, key + '.skills').values()),
                   'outfit': select(opts['outfit'], person.outfit, key + '.outfit'),

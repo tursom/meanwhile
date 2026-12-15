@@ -1,13 +1,13 @@
 # 演化程序显式升级（A32）
 
-`evolution_upgrade.py` 是本地管理工具，实现[迁移约定 §7.2](ORTHOGONAL_WORLDS.md#72-资源包升级与故障修复)中状态可原样保留的子集。它不修改清单、不改变数据库格式，也不在读档或正常推进时自动运行。需要当前格式、有锁定资源目录且启用了图程序的存档。
+`domains/evolution_upgrade.py` 是本地管理工具，实现[迁移约定 §7.2](ORTHOGONAL_WORLDS.md#72-资源包升级与故障修复)中状态可原样保留的子集。它不修改清单、不改变数据库格式，也不在读档或正常推进时自动运行。需要当前格式、有锁定资源目录且启用了图程序的存档。
 
 ## 操作
 
 先准备兼容的本地 `content/<包名>/package.yaml` 新版本。在仓库根目录执行，下面的档名和分支名仅为示例：
 
 ```bash
-engine/.venv/bin/python -B engine/evolution_upgrade.py preview \
+PYTHONPATH=engine engine/.venv/bin/python -B -m domains.evolution_upgrade preview \
   --save fixture --branch main --target repaired
 ```
 
@@ -16,7 +16,7 @@ engine/.venv/bin/python -B engine/evolution_upgrade.py preview \
 预演返回一份管理用 JSON。核对 `parent`、`version`、`changes` 中的包版本及摘要、程序原文与绑定差异、`clocks`、`deliveries`（含普通定时投递）及 `activities`。这些信息不属于角色知识。确认未来行为变化可接受后，把本次 `digest` 的完整 64 位十六进制值传给同一目标：
 
 ```bash
-engine/.venv/bin/python -B engine/evolution_upgrade.py apply \
+PYTHONPATH=engine engine/.venv/bin/python -B -m domains.evolution_upgrade apply \
   --save fixture --branch main --target repaired \
   --approved-digest '<人工核准的 digest>'
 ```

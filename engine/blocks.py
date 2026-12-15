@@ -4,8 +4,9 @@ from functools import cached_property
 from itertools import islice
 
 import cas
-from lifecycle import Clock
-import property_lifecycle
+from runtime import game
+from domains.lifecycle import Clock
+from domains import property_lifecycle
 import rewrite_index
 import scenes
 import setting
@@ -68,21 +69,15 @@ def _records(state, dirty=None):
     return records
 
 
-def _event_index(seq, event):
-    yield f'@order/{seq:020}'
-    for who in event['witnesses'] + event['participants']:
-        yield f'@memory/{who}/{seq:020}'
-
-
 def _queue_key(due, seq):
     # Decimal length keeps the ordering valid even for very large time jumps.
     return f'@due/{len(str(due)):05}/{due}/{seq:020}'
 
 
-def _put_event(edits, key, seq, event):
+def _put_event(edits, state, key, seq, event, previous=None):
     edits['events/' + key] = [seq, event]
-    for index in _event_index(seq, event):
-        edits[index] = key
+    edits[f'@order/{seq:020}'] = key
+    game.capture(edits, state, key, seq, event, previous=previous)
 
 
 def _hot(state, root, serial, custom):
@@ -105,9 +100,10 @@ def _custom(state):
 
 def pack(db, state):
     edits = _records(state)
+    edits[game.MANIFEST] = game.FORMAT
     serial = 0
     for key, event in state['graph']['events'].items():
-        _put_event(edits, key, serial, event)
+        _put_event(edits, state, key, serial, event)
         serial += 1
     for task in state['pending']:
         edits[_queue_key(task['due'], serial)] = task
@@ -122,6 +118,7 @@ class View:
         self.hot = hot
         self.store = cas.Store(db)
         self.root = hot[ROOT]
+        require(self.get(game.MANIFEST) == game.FORMAT, '作用域清单无效或尚未离线迁移')
         self.now = hot['world']['elapsed_minutes']
 
     def get(self, key):
@@ -195,13 +192,12 @@ class View:
         return rewrite_index.parts(self, parent_ref)
 
     def memories(self, who, limit=10):
-        require(self.get('characters/' + who) is not None and 1 <= limit <= 100, '人物或回忆数量无效')
-        records = []
-        for _, key in islice(self.items(f'@memory/{who}/', True), limit):
-            event = self.get('events/' + key)[1]
-            records.append({'event': key, 'role': 'core.Participated' if who in event['participants'] else 'core.Witnessed',
-                            'summary': event['perspectives'].get(who, event['summary'])})
-        return records[::-1]
+        return game.memories(self, who, limit)
+
+    def cognition(self, who, limit=10):
+        records = self.memories(who, limit)
+        return {'scope': {'actor': who, 'generation': self.hot['generations']['character:' + who]},
+                'memories': records}
 
     def _rooms(self, state, rooms, radius):
         # Adjacent rooms contribute environment/doors only, not their contents.
@@ -285,7 +281,7 @@ class View:
         library = state['rewrites']
         require(not library['constraints'] and not (request and library['projections']), '约束或结果投影需要完整拓扑')
         if request:
-            require(not request.definitions and not request.graph.model_fields_set - {'events', 'property_edits'},
+            require(not request.definitions and not request.graph.model_fields_set - {'events', 'property_edits', 'recall'},
                     '图结构编辑需要完整拓扑')
         if request and request.schedule and next(self.items('@due/'), None):
             raise ValueError('登记场景任务需要检查尚未到期的全部时段')
@@ -329,6 +325,7 @@ class View:
                 required.update(config.cast)
                 required.update(path.split('/', 1)[1] for path, _ in self.items('visitors/'))
             required.update(edits.get('characters', {}))
+            required.update(request.graph.recall)
             for payment in request.payments:
                 required.update({getattr(payment, 'from'), payment.to} - {'external'})
             for pair in edits.get('relationships', {}):
@@ -399,10 +396,13 @@ class View:
         if not self.hot.get('evolution') and not self.hot['tracking']['stamps']:
             try:
                 _, world = self._local_turn(turn, request, observer, preview=True)
+                game.rehearsal(self, world._facts)
                 return world._facts
             except ValueError:
                 pass
-        return WorldGraph._from_validated(self.full()).commit(turn, count_turn=False)._facts
+        after = WorldGraph._from_validated(self.full()).commit(turn, count_turn=False)._facts
+        game.rehearsal(self, after)
+        return after
 
     def commit(self, turn, *, simulation=None, review=None):
         """Return a validated hot manifest, or None if this turn needs global validation."""
@@ -452,6 +452,8 @@ class View:
         local = dirty is not None
         old, new = _records(before, dirty), _records(after, dirty)
         edits = {k: None for k in old.keys() - new.keys()}
+        if after['tracking']['turn'] > self.hot['tracking']['turn']:
+            edits.update(game.rehearsal(self, after))
         # CAS compares exact JSON bytes for the opaque catalog (True == 1 in Python).
         edits.update({k: v for k, v in new.items() if k == RESOURCE_CATALOG or k not in old or old[k] != v})
         if local and (sizes := rewrite_index.counts_after(self, before, after)):
@@ -463,13 +465,12 @@ class View:
             if events.get(key) != prior[key]:
                 seq = self.get('events/' + key)[0]
                 edits['events/' + key] = None
-                for index in _event_index(seq, prior[key]):
-                    edits[index] = None
+                edits[f'@order/{seq:020}'] = None
                 if key in events:
-                    _put_event(edits, key, seq, events[key])
+                    _put_event(edits, after, key, seq, events[key], prior[key])
         for key, event in events.items():
             if key not in prior:
-                _put_event(edits, key, serial, event)
+                _put_event(edits, after, key, serial, event)
                 serial += 1
         if before['pending'] != after['pending']:
             for path, _ in islice(self.items('@due/'), len(before['pending'])):

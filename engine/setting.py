@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, TypeAdapter, model_validator
 
-import rule_ir
+from domains import rulebook
 import resource_catalog
 import resource_runtime
 import stdlib
@@ -128,8 +128,8 @@ class Story(Presentation):
     name: Nonblank
     definitions: dict[str, Any] = {}
     world: Identifier
-    rulesets: list[Annotated[str, Field(pattern=rule_ir.ID, max_length=64)]] = Field(
-        default_factory=list, max_length=rule_ir.MAX_PACKS)
+    rulesets: list[Annotated[str, Field(pattern=rulebook.ID, max_length=64)]] = Field(
+        default_factory=list, max_length=rulebook.MAX_PACKS)
     initial_control: Identifier
     cast: dict[Identifier, Identifier | Qualified]
     cast_archetypes: dict[Identifier, Qualified] = {}
@@ -280,11 +280,11 @@ def view_packages(config, catalog=None):
 
 def load_rulesets(names, *, catalog=None):
     if catalog is None:
-        catalog = load_catalog([rule_ir.identifier(name).partition('.')[0] for name in names])
+        catalog = load_catalog([rulebook.identifier(name).partition('.')[0] for name in names])
     packs = resource_runtime.rulesets(catalog)
     if set(names) - {p['id'] for p in packs}:
         raise ValueError('引用了未装配的规则包')
-    return rule_ir.validate_bundle(packs)
+    return rulebook.validate_bundle(packs)
 
 
 def selected_modules(config):

@@ -10,8 +10,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import composition
-import lifecycle
-from lifecycle import EdgeLife, EntityLife, Key
+from domains import lifecycle
+from domains.lifecycle import EdgeLife, EntityLife, Key
 from property_types import Importance, Audience, Label, Unit
 from type_system.graph import EDGES, NODES, edge_types, node_types
 from type_system.registry import PropertyLife, Qualified
@@ -157,6 +157,7 @@ class GraphData(Strict):
 class GraphEdits(Strict):
     # Replace one declaration at a time. The merged graph must be valid as a whole.
     events: dict[Key, Event | None] = {}
+    recall: dict[Key, Key] = Field(default_factory=dict, max_length=32)
     # Only graph.* is editable here; the registry owns all other namespaces.
     node_types: dict[LocalKind, LocalNodeType | None] = Field(
         default_factory=dict, json_schema_extra={'additionalProperties': False})
@@ -171,6 +172,7 @@ class GraphEdits(Strict):
 
     @model_validator(mode='after')
     def check_conflicts(self):
+        check(not set(self.recall.values()).intersection(self.events), '不能同时修改事件并回忆它')
         for ref in self.property_edits:
             prefix, key = ref.split(':')
             check(key not in getattr(self, prefix + 's'), f'{ref} 不能同时整体声明和修改属性')
@@ -203,7 +205,7 @@ class GraphEdits(Strict):
                     if field in fields and value != old['properties'][field]:
                         spec = resolve_value(definitions, fields[field]['type'])
                         check('set' in capabilities(spec), f'{group}:{key}.{field} 不允许直接赋值')
-        for group in self.model_fields_set - {'property_edits'}:
+        for group in self.model_fields_set - {'property_edits', 'recall'}:
             entries = data[group]
             for key, value in getattr(self, group).items():
                 if value is None:
@@ -302,13 +304,8 @@ class WorldGraph:
         return deepcopy(self._facts)
 
     def commit(self, mutation, *, local=False, count_turn=True):
-        from state import _advance
-        state, report, effects = _advance(self, mutation, local=local, count_turn=count_turn)
-        new = self._from_validated(state)
-        new.gc_report = report
-        new.rule_effects = effects
-        new.dirty = frozenset(_changed(self._facts, new._facts))
-        return new
+        from runtime.turn import execute
+        return execute(self, mutation, local=local, count_turn=count_turn)
 
     @cached_property
     def _index(self):
@@ -532,17 +529,21 @@ class WorldGraph:
         return {**counts, 'items': len(self._facts['items']), 'limits': limits,
                 'tracked': len(self._facts['tracking']['stamps']), 'warnings': sorted(warnings)}
 
-    def memories(self, who, limit=10):
+    def memories(self, who, limit=10, *, scope):
+        """Project authorized newest-first records. World events are not memory."""
+        from domains.experience import project
+
         check(who in self._facts['characters'] and 1 <= limit <= 100, '人物或回忆数量无效')
+        clock = lifecycle.Clock.read(self._facts)
         records = []
-        for _, ref, edge in self._index.out_edges('character:' + who, data=True):
-            if edge['type'] not in ('core.Witnessed', 'core.Participated'):
+        for record in scope:
+            if record['subject'] != who:
                 continue
-            key = ref.removeprefix('event:')
-            event = self._data['events'][key]
-            records.append({'event': key, 'role': edge['type'],
-                            'summary': event['perspectives'].get(who, event['summary'])})
-        return records[-limit:]
+            if (view := project(record, turn=clock.turn, minute=clock.minute)) is not None:
+                records.append(view)
+                if len(records) == limit:
+                    break
+        return records[::-1]
 
     @cached_property
     def _signals(self):

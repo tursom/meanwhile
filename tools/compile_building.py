@@ -20,7 +20,7 @@ from pydantic import Field
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
 
 import building_catalog as building
-from lifecycle import Detail, Details, EntityLife, Key
+from domains.lifecycle import Detail, Details, EntityLife, Key
 import resource_catalog as resources
 import scenes
 import setting

@@ -6,7 +6,7 @@ from pydantic import Field, model_validator
 
 import generations
 from action_contract import Action, Generation, Ref
-from lifecycle import Key, Positive, Strict
+from domains.lifecycle import Key, Positive, Strict
 from type_system.registry import Qualified
 from type_system.values import capabilities, reference_target, resolve_value, validate_value
 

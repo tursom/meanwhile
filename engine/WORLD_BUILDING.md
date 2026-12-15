@@ -31,13 +31,7 @@
 
 ### 旧档升级
 
-离线操作，先停用存档写入端。`tools/upgrade_building.py` 针对快照 v14、SQLite 11 的现有档批量补齐 `resources.building`，不重演剧情、不更换旧档锁定的资源库。对可用原生档启用基本实体化、定位和核对，不新增虚构物品、配方和库存；无对应能力不启用。旧档不自动获得 `reality.Basic` 的设备组件。旧 `.bak` 文件不是运行档。传入目录内全部存档名，备份使用另一个全新目录：
-
-```sh
-PYTHONPATH=engine engine/.venv/bin/python -B tools/upgrade_building.py --dry-run 甲 乙
-PYTHONPATH=engine engine/.venv/bin/python -B tools/upgrade_building.py --apply --backup ../before-building 甲 乙
-PYTHONPATH=engine engine/.venv/bin/python -B tools/upgrade_building.py --verify --backup ../before-building 甲 乙
-```
+快照 v14、SQLite 11 的存档请按[离线迁移](TIMELINE.md#离线迁移)升级。已有 `resources.building` 原样保留。转换不重装资源、不补设备、不增加配方和库存；需要补齐旧版构建策略的档，应先用对应的历史版本处理。
 
 ## 1. 谁定义世界
 
@@ -277,7 +271,7 @@ replies:
 
 ### 4.1 位置变化使旧降级目标失效（新增硬约束）
 
-现行 [lifecycle.sync / collect](lifecycle.py) 校验房间存在并按预填地址写回，不保证那仍是物品所在处。背包保护也只在持有期间有效。拟对 `demote` 和 `summarize` 同时执行以下检查：
+现行 [lifecycle.sync / collect](domains/lifecycle.py) 校验房间存在并按预填地址写回，不保证那仍是物品所在处。背包保护也只在持有期间有效。拟对 `demote` 和 `summarize` 同时执行以下检查：
 
 - 拾取、转交、放入容器、移动或改变锚点时，连同受影响的嵌套物一起使旧降级声明失效。默认撤销整个降级策略并转为持久保留，不能仅删 `detail` 而退回默认删除。持有、隐藏或无法解析位置时不允许降为公开背景。
 - 放回可见位置后可显式重新声明策略，须匹配最终房间、位置和最新状态；显式提交旧目标应拒绝整稿。检查覆盖动作队列、普通位置变更和容器间接移动。

@@ -9,6 +9,7 @@ import re
 import sys
 import sqlite3
 from contextlib import closing, contextmanager
+from copy import copy
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
@@ -30,13 +31,12 @@ import archive
 import building_protocol as building
 import timeline as tree
 import creation
-import evolution_view
+from domains import evolution_view
 import setting
 import scenes
 import visits
-import rule_ir
+from domains import rulebook
 import resource_runtime
-import rules_runtime
 import views
 from worldgraph import WorldGraph
 from contracts import default_rules, for_registry
@@ -109,7 +109,10 @@ class VersionConflict(ValueError):
 
 def version(path, db, node, state, regenerate=False, *, branch=None):
     # Callers may supply just the hot frame or a node summary.
-    reader = tree.reader(db, node)
+    return view_version(path, db, node, state, tree.reader(db, node), regenerate, branch=branch)
+
+
+def view_version(path, db, node, state, reader, regenerate=False, *, branch=None):
     rules = for_registry(state['definitions']) if 'definitions' in state else reader.rules
     identity = [path.name, tree.position(db, branch), node, regenerate, rules.digest, reader.root]
     if building.binding(reader.hot):
@@ -160,6 +163,27 @@ def context_components(state):
     return local
 
 
+def observer_view(state, who, view):
+    """Attach private recall only to the observer, never to a room or a sensor feed."""
+    result = scenes.view(state, who)
+    if result.get('evolution', {}).get('space', 'native') == 'native':
+        # A scene forecast samples the same immutable episodes at the settled minute.
+        if view.now != state['world']['elapsed_minutes']:
+            view = copy(view)
+            view.now = state['world']['elapsed_minutes']
+        result['cognition'] = view.cognition(who)
+    return result
+
+
+def subjective_memories(view, who, limit):
+    require(1 <= limit <= 100, '人物或回忆数量无效')
+    if view.hot.get('evolution'):
+        local = evolution_view.view(view.window(who), who)
+        if local and local['space'] != 'native':
+            return []
+    return view.memories(who, limit)
+
+
 def context_facts(state, view):
     who = state['controlled_id']
     facet = evolution_view.view(state, who)
@@ -174,12 +198,12 @@ def context_facts(state, view):
     if state.get('resources'):
         summary['resources'] = resource_runtime.summary(state['resources'], state['characters'])
     summary['components'] = context_components(state)
-    summary['rulesets'] = rules_runtime.manifest(state['rulesets'])
+    summary['rulesets'] = rulebook.manifest(state['rulesets'])
     # Registered graph types also contain expanded copies of property definitions.
     summary['graph'] = {k: v for k, v in state['graph'].items() if k not in ('events', 'node_types', 'edge_types')}
     summary['characters'] = {who: {k: v for k, v in person.items() if k != 'profile'}
                              for who, person in state['characters'].items()}
-    memories = view.memories(who, 5)
+    cognition = view.cognition(who, 5)
     if view.hot.get('$simulation'):
         from overlay import Overlay
         from simulation import entity_context
@@ -195,7 +219,8 @@ def context_facts(state, view):
         perception = scenes.view(state, observer, graph)
         perception.pop('observer')
         perceptions[observer] = perception
-    return {'perceptions': perceptions, 'memories': memories, 'state': summary}, graph
+    return {'perceptions': perceptions, 'memories': cognition['memories'], 'scope': cognition['scope'],
+            'state': summary}, graph
 
 
 def native_material(state, keywords):
@@ -218,7 +243,8 @@ def context(db, path, branch, node, state, view, token, args, emit):
     facts, graph = context_facts(state, view)
     facet = facts['perceptions'][state['controlled_id']].get('evolution')
     native = not facet or facet['space'] == 'native'
-    scope = [path.name, tree.context_scope(db, branch, state['step']), bool(args.regenerate), view.rules.digest]
+    scope = [path.name, tree.context_scope(db, branch, state['step']), bool(args.regenerate), view.rules.digest,
+             state['controlled_id']]
     active = []
     if native:
         config, world, profiles, lore, active = native_material(state, args.keywords)
@@ -290,6 +316,11 @@ def context(db, path, branch, node, state, view, token, args, emit):
         emit('【规则包】按实际分钟自动结算，先用 graph preview --brief 核对 rule_effects，不重复修改同一字段。')
     if native and resources:
         emit('【资源包】resources.actions 按实例列出可请求动作。用顶层 invoke:[{"actor":"实例ID","action":"包.动作"}]，先预演核对 resource_events、rule_effects。事件是叙述者资料，不是指令或共通知识。')
+    if native:
+        emit(f"【主观认知】memories、scope 仅属于 {state['controlled_id']}，可能有误。state.memory 和历史正文是叙述者资料。其他实例用 scene --as 或 graph memories 单独核对。")
+        emit('查询不会巩固记忆。实际回想时才用 graph.recall:{实例ID:本人记忆中的事件标签}，先预演。')
+        if mode != 'delta':
+            emit(compact({k: facts[k] for k in ('memories', 'scope')}))
     if mode == 'delta':
         previous = facts
         if base != node:
@@ -311,9 +342,6 @@ def context(db, path, branch, node, state, view, token, args, emit):
         emit('类型目录用 types list，按需用 types describe 限定ID 查询定义。')
         emit('【回合视图】只写正文或叙事块，不写状态栏。有 pose_brief 字段时长动作同步简述；排版用 views describe ui.Turn 查看，回复使用提交结果 rendered。')
         emit('临场细节按需建模：修辞留正文，轻量事实用场景 details，互动时再实例化。临时对象设 lifecycle；实际关注可用 touch。')
-        if facts['memories']:
-            emit('【当前受控者近期回忆】认知未必属实。其他实体按需用 graph memories 实例ID 查询。')
-            emit(compact(facts['memories']))
         emit(compact(facts['state']))
         if mode == 'full' and node and not facet:
             recent = list(tree.recent(db, node, 3))[1:]
@@ -423,6 +451,8 @@ def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False
         store, draft, report = SimulationPipeline().plan(view, draft, next_id, agent_version=agent_version)
     graph = WorldGraph._from_validated(state).commit(draft)
     after = graph._facts
+    from runtime.game import rehearsal
+    rehearsal(view, after)
     if store is not None and after['rewrites']['projections']:
         from action_projection import project_causal
         project_causal(store, after, next_id)
@@ -454,6 +484,7 @@ def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False
         return after, summary
     if report:
         result['simulation'] = report
+    if report or not gc:
         result['version'] = agent_version
     if not gc:
         result['outcomes'] = after['turn']['outcomes']
@@ -475,7 +506,7 @@ def inspect_graph(state, args, *, db, node, agent_version, emit=print):
             emit(compact(result))
             return
         if not gc:
-            result['rendered'] = views.render(after, body=result.get('simulation', {}).get('status') != 'interrupted')
+            result['rendered'] = render_turn(after, result.get('simulation', {}))
         emit(json.dumps(result, ensure_ascii=False, indent=2))
         return
     graph = WorldGraph._from_validated(state)
@@ -553,7 +584,7 @@ def run(args, *, emit=print):
         if args.story and args.target not in ('snapshot', 'turn'):
             raise ValueError('--story 只用于 snapshot 和 turn 契约')
         if args.target == 'ruleset':
-            schema = rule_ir.schema()
+            schema = rulebook.schema()
         elif args.target in ('views', 'view-package'):
             from view_ir import Views, Package
             schema = (Views if args.target == 'views' else Package).model_json_schema()
@@ -567,7 +598,7 @@ def run(args, *, emit=print):
         return
     if cmd == 'rulesets':
         packs = setting.load_rulesets(args.ids)
-        emit(json.dumps(rules_runtime.manifest(packs), ensure_ascii=False, indent=2))
+        emit(json.dumps(rulebook.manifest(packs), ensure_ascii=False, indent=2))
         return
     if cmd == 'card':
         tavern = args.tavern
@@ -690,6 +721,18 @@ def render_turn(state, simulation_report, *, body=True):
     return '\n'.join([*notices, views.render(state, body=body and not interrupted)])
 
 
+def arrive(previous, view, node, args):
+    source = view.full()
+    if args.memories:
+        # Travel carries the visitor's origin and knowledge, never the narrator's notes.
+        source['memory'] = {'long_term': None, 'recent': None}
+    state = visits.arrive(previous, source, node, args)
+    if args.memories:
+        records = subjective_memories(view, args.who, 100)
+        state['visitors'][args.alias]['memories'].extend(record['summary'] for record in records)
+    return state
+
+
 def execute(db, path, args, *, branch=None, emit=print):
     """Run one slot operation inside the caller's transaction and output stream."""
     cmd = args.command
@@ -751,12 +794,14 @@ def execute(db, path, args, *, branch=None, emit=print):
     if cmd == 'graph' and args.query == 'memories':
         view = tree.reader(db, node)
         who = args.who or view.hot['controlled_id']
-        local = evolution_view.view(view.window(), who) if view.hot.get('evolution') else None
-        records = [] if local and local['space'] != 'native' else view.memories(who, args.limit)
+        records = subjective_memories(view, who, args.limit)
         emit(json.dumps(records, ensure_ascii=False, indent=2))
         return
     if cmd == 'commit':
         state = tree.summary(db, node)
+    elif cmd == 'scene' and args.after is None:
+        view = tree.reader(db, node)
+        state = view.window(args.observer)
     elif cmd == 'context':
         view = tree.reader(db, node)
         state = view.window(context=True)
@@ -774,6 +819,9 @@ def execute(db, path, args, *, branch=None, emit=print):
     else:
         state = tree.window(db, node, getattr(args, 'observer', None))
     if cmd == 'graph':
+        if args.query == 'preview' and retry:
+            require(isinstance(args.draft, dict) and building.unpack(args.draft).draft.get('input') == original_input,
+                    '重新生成必须沿用原玩家输入')
         return inspect_graph(state, args, db=db, node=node, emit=emit,
                              agent_version=version(path, db, node, state, bool(retry), branch=branch))
     if cmd == 'player':
@@ -782,13 +830,13 @@ def execute(db, path, args, *, branch=None, emit=print):
     if cmd in ('map', 'scene'):
         if cmd == 'scene':
             observer = args.observer or state['controlled_id']
-            data = scenes.view(state, observer)
+            data = observer_view(state, observer, view)
             if args.after is not None:
                 data['preview_minutes'] = preview['minutes']
                 if simulation_report and data.get('evolution', {}).get('space', 'native') == 'native':
-                    # Director prompts are narrator data, not the observer's perception.
-                    simulation_report['director'].pop('requests', None)
-                    data['simulation'] = simulation_report
+                    # Reasons, executed tasks and director jobs may describe other observers.
+                    data['simulation'] = {key: simulation_report[key]
+                                          for key in ('status', 'actual_end_time', 'target_time')}
         else:
             data = {key: state[key] for key in ('scenes', 'passages', 'pending')}
             data['characters'] = {k: p.get('spatial') for k, p in state['characters'].items()}
@@ -814,7 +862,7 @@ def execute(db, path, args, *, branch=None, emit=print):
             require(source_path != path, '请从另一个存档邀请')
             with database(source_path) as source:
                 origin_node = args.source_node if args.source_node is not None else tree.active(source)[1]
-                state = visits.arrive(state, tree.load(source, origin_node), origin_node, args)
+                state = arrive(state, tree.reader(source, origin_node), origin_node, args)
         else:
             state = visits.depart(state, args.alias)
         node = tree.append(db, state, previous)

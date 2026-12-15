@@ -5,7 +5,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-import evolution_program as ep
+from compiler import expressions
+from runtime import evolution as ep, programs as kernel_programs
 
 
 CLOCK = 'demo.Dream'
@@ -58,6 +59,51 @@ def props(g, key='a'):
 
 
 class GraphProgramTest(unittest.TestCase):
+    def test_kernel_dispatch_lowering_and_private_scope(self):
+        g = graph(a=node(n=3, opaque={'decimal': 1.25}), b=node(n=5))
+        rt = runtime(g, Add=tick(when=op('le', get('x.n'), 3), changes=[change(2, 'add')]))
+        rt['owners']['b'] = OTHER
+        with patch.object(kernel_programs, 'execute', wraps=kernel_programs.execute) as dispatch, \
+                patch.object(expressions, 'evaluate', wraps=expressions.evaluate) as scalar:
+            ep.advance(rt, g, CLOCK, 4)
+        dispatch.assert_called_once()
+        self.assertEqual(dispatch.call_args.args[3]['op'], 'evolution')
+        self.assertEqual(scalar.call_args.args[0]['op'], 'lte')
+        self.assertEqual(props(g), {'n': 5, 'opaque': {'decimal': 1.25}})
+        self.assertEqual(props(g, 'b')['n'], 5)
+        self.assertEqual(rt['times'], {CLOCK: 4, OTHER: 100})
+        self.assertFalse(rt.keys() & {'grants', 'authority', 'selections', 'metrics'})
+
+    def test_revoke_during_program_cannot_publish(self):
+        g = graph(a=node(n=3))
+        rt = runtime(g, Burn=tick(evolution=flow(-1)))
+        domain = ep.Domain(rt, CLOCK)
+        before = deepcopy((rt, g))
+        execute = kernel_programs.execute
+
+        def revoke(*args):
+            result = execute(*args)
+            domain.authority.freeze(domain.sid)
+            return result
+
+        with patch.object(kernel_programs, 'execute', revoke), self.assertRaises(PermissionError):
+            domain.settle(rt, g, until=2)
+        self.assertEqual((rt, g), before)
+
+    def test_existing_fraction_and_queued_event_roundtrip(self):
+        g = graph(a=node(n=5))
+        rt = runtime(g, Burn=tick(evolution=flow('-1/3')),
+                     Hear=tick(trigger={'event': 'demo.Bell'}, emit='demo.Heard'))
+        saved = '["demo.Burn","a",0,"n",-1]'
+        rt['program_remainders'] = {CLOCK: {saved: [2, 3]}, OTHER: {'untouched': [1, 2]}}
+        rt['program_pending'] = {CLOCK: [dict(id='old', source='node:a', type='demo.Bell', generation=0,
+                                              clock=CLOCK, at=1)]}
+        events = ep.advance(rt, g, CLOCK, 1)
+        self.assertEqual(events[1]['parents'], ['old'])
+        self.assertEqual(props(g)['n'], 4)
+        self.assertNotIn('program_pending', rt)
+        self.assertEqual(rt['program_remainders'], {OTHER: {'untouched': [1, 2]}})
+
     def test_design_providers_and_generation(self):
         g = graph(bell=node('matter.Body', baseMass=2), a=node('mind.Subject'), b=node('mind.Subject'))
         slot = 'matter.effectiveMass'

@@ -62,7 +62,7 @@ class Plan:
     written: bool = False
 
 
-def _read(target):
+def _read(target, extra=()):
     name, node, who = target
     path = bridge._slot_path(name)
     try:
@@ -73,12 +73,17 @@ def _read(target):
             identity, = db.execute('SELECT id FROM save_identity').fetchone()
             if not identity:
                 raise ValueError('缺少存档标识')
-            state = bridge.tree.load(db, node)
+            view = bridge.tree.reader(db, node)
+            state = view.full()
             if who not in state['characters']:
                 raise HTTPException(404, '该节点没有此角色')
-            # Includes the frozen resources and generation, not the moving branch head.
-            return ((identity, bridge.tree._digest(state)), state,
-                    state['generations']['character:' + who])
+            actors = graph.select(state['characters'], [who, *extra], 'characters')
+            # Bind the source token to the private projection too, independent of which actors were selected.
+            origin = identity, bridge.tree._digest([state, view.root])
+            recall = {(key, state['generations']['character:' + key]):
+                      [m['summary'] for m in bridge.engine_story.subjective_memories(view, key, 100)]
+                      for key, actor in actors.items() if 'cognition.Memory' in actor['capabilities']}
+            return origin, state, recall
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         # Never expose raw validation errors from a private snapshot.
         raise HTTPException(400, '无法核验存档或还原指定节点') from exc
@@ -153,7 +158,7 @@ def _trial(manifest, deps, data, standalone, capabilities):
     manifest['resources'].extend(draft['resources'][-3:])
 
 
-def _candidate(workspace, state, who, choice, package_id, resource_id):
+def _candidate(workspace, state, recall, who, choice, package_id, resource_id):
     key = resource_catalog.player_id(package_id)
     if key in workspace.sources:
         raise HTTPException(409, '目标包已存在，请重新预览')
@@ -173,7 +178,7 @@ def _candidate(workspace, state, who, choice, package_id, resource_id):
         'dependency_ids': {'narrative': narrative['package_id']},
         'resources': [],
     }
-    data, report = graph.extract(manifest, state, who, choice, resource_id)
+    data, report = graph.extract(manifest, state, recall, who, choice, resource_id)
     manifest['name'] = manifest['resources'][0]['data']['identity']['name'].strip()
     deps = _dependencies(workspace, manifest, data)
     if data:
@@ -203,7 +208,7 @@ def _candidate(workspace, state, who, choice, package_id, resource_id):
 def _verified(plan):
     with bridge.slots_lock():
         try:
-            origin, state, _ = _read(plan.target)
+            origin, state, recall = _read(plan.target, plan.selection.characters)
         except HTTPException as exc:
             raise HTTPException(409, '来源已不可核验，请重新预览') from exc
         if plan.origin != origin:
@@ -211,7 +216,7 @@ def _verified(plan):
         try:
             with library._workspace() as (parent, workspace):
                 workspace.check_revision(plan.revision)
-                key, source, digest, report = _candidate(workspace, state, plan.target[2], plan.selection,
+                key, source, digest, report = _candidate(workspace, state, recall, plan.target[2], plan.selection,
                                                          plan.package_id, plan.resource_id)
                 if digest != plan.digest or plan.expires <= time.monotonic():
                     raise HTTPException(409, '预览已变化或过期，请重新预览')
@@ -235,21 +240,22 @@ def router():
     @api.post('/options')
     def options(name: str, node: Node, who: str, body: Inspect, response: Response):
         with engine_lock, bridge.slots_lock():
-            origin, state, _ = _read((name, node, who))
+            origin, state, recall = _read((name, node, who), body.characters)
             response.headers['Cache-Control'] = 'no-store'
-            return {**graph.inspect(state, who, body.characters), 'source_token': _token(origin)}
+            return {**graph.inspect(state, recall, who, body.characters), 'source_token': _token(origin)}
 
     @api.post('/preview')
     def preview(name: str, node: Node, who: str, body: Selection, response: Response):
         target = (name, node, who)
         with engine_lock, bridge.slots_lock():
-            origin, state, generation = _read(target)
+            origin, state, recall = _read(target, body.characters)
+            generation = state['generations']['character:' + who]
             response.headers['Cache-Control'] = 'no-store'
             if body.source_token and body.source_token != _token(origin):
                 raise HTTPException(409, '来源已变化，请重新选择')
             package_id, resource_id = str(uuid4()), str(uuid4())
             with library._workspace() as (_, workspace):
-                key, source, digest, report = _candidate(workspace, state, who, body, package_id, resource_id)
+                key, source, digest, report = _candidate(workspace, state, recall, who, body, package_id, resource_id)
                 revision = library._revision(workspace.sources)
             now = time.monotonic()
             while plans and (len(plans) >= MAX_PLANS or next(iter(plans.values())).expires <= now):

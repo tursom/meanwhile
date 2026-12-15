@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import archive
-import evolution_upgrade as upgrade
+from domains import evolution_upgrade as upgrade
 import resource_catalog
 import setting
 import state

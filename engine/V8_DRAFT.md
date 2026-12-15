@@ -314,29 +314,29 @@ wiring:
 
 ```text
 engine/
-├── compiler_v8/
+├── compiler/
 │   ├── verifier.py    独立 JSON IR 入口，仅依赖协议常量、基础数据编码和受信上下文接口
 │   ├── schema.py      两种作者清单的封闭类型与参数校验
 │   ├── expander.py    预设展开、覆盖和源位置映射
 │   ├── resolver.py    多段符号表、精确导入与依赖闭包
 │   ├── checker.py     量纲、授权匹配、守恒、预算与模态检查
 │   └── lowering.py    局部槽位、规范计划、锁文件和制品
-└── tests/compiler_v8/ 三领域夹具、手写 IR、反例、换名与参考求值
+└── tests/compiler/ 三领域夹具、手写 IR、反例、换名与参考求值
 ```
 
-先用手写最小 IR 与篡改对照实现 `verifier.py`，再由 `schema.py` 接收作者清单，逐阶段接通展开和编译。包初始化不得间接导入编译前端。四组验收全部通过、诊断可定位且无领域特判后再冻结 v8。冻结前不接入正式回合、不更换现行协议、不迁移存档。
+先用手写最小 IR 与篡改对照实现 `verifier.py`，再由 `schema.py` 接收作者清单，逐阶段接通展开和编译。包初始化不得间接导入编译前端。IR 协议冻结和存储升级分别验证，不能依据数据库版本推断宿主授权。
 
 ## 7. 当前原型的使用与限制
 
-在仓库根目录使用引擎的 Python 3.14 环境。编译主入口见 [lowering.py](compiler_v8/lowering.py)，外部绑定见 [checker.py](compiler_v8/checker.py)，独立验证仍只需 `compiler_v8` 的四个基础模块。可执行的完整样例是[红石七号](tests/compiler_v8/fixtures/redstone.yaml)、[机器存储](tests/compiler_v8/fixtures/storage.yaml)和[部门上报](tests/compiler_v8/fixtures/reports.yaml)，各自的依赖清单及批准夹具见[集成测试](tests/compiler_v8/test_compilation.py)。
+在仓库根目录使用引擎的 Python 3.14 环境。编译主入口见 [lowering.py](compiler/lowering.py)，外部绑定见 [checker.py](compiler/checker.py)，独立验证仍只需 `compiler` 的四个基础模块。可执行的完整样例是[红石七号](tests/compiler/fixtures/redstone.yaml)、[机器存储](tests/compiler/fixtures/storage.yaml)和[部门上报](tests/compiler/fixtures/reports.yaml)，各自的依赖清单及批准夹具见[集成测试](tests/compiler/test_compilation.py)。
 
 ```bash
-engine/.venv/bin/python -B -m unittest discover -s engine/tests/compiler_v8 -t engine -v
+engine/.venv/bin/python -B -m unittest discover -s engine/tests/compiler -t engine -v
 ```
 
 ```python
-from compiler_v8 import verify
-from compiler_v8.lowering import prepare, compile_story
+from compiler import verify
+from compiler.lowering import prepare, compile_story
 
 # assembly 是清单字典或 YAML 文本/字节，packages 是同类包清单的可迭代对象。
 candidate = prepare(assembly, packages, bindings=bindings)
@@ -349,14 +349,14 @@ checked = verify(candidate.ir, trust_context)
 
 当前档位支持标量、私有文本先验和受限局部结果槽。`semantic_tasks` 每项只能选择变换 `reducer` 或 `append_to` 之一。后者降为 `reducer: {append_to: 槽位}`，目标必须是不可直接投影的 `Journal`。机器的 `storage_partition` 只做确定性封装，`with_estimates` 在显式请求时另行声明隔离插值，结果只可追加到估计槽，不能替换原采样。两者均不依赖主持解释原始字节。
 
-**尚未冻结。** 内存中的 Level 0 执行入口见 §8。持久作用域、图程序、完整主观状态、分级宿主与原生时间线见[运行指南](runtime_v8/README.md)。当前实现为显式装配的 Python API，未取代现行客户端的默认回合。编译器保守验证量纲和取值区间，不做隐式单位换算。
+**IR 尚未冻结。** 内存中的 Level 0 执行入口见 §8。正式回合使用 `runtime.turn` 和主体作用域；图程序和隔离任务仍需受信宿主装配，见[运行指南](runtime/GUIDE.md)。编译器保守验证量纲和取值区间，不做隐式单位换算。
 
 ## 8. Level 0 内存运行时
 
-[Runtime](runtime_v8/runtime.py) 接收编译制品、受信的 `authority()` 回调和可选的 `initial` 初态。只处理单一内存分支，不打开存档。`Access` 提供实时 `TrustContext`、可读写的 `(scope, gen)` 集合和当前有效的 `(out_grant, in_grant)` 集合。宿主须检查实际持有者、挂载条件和撤权后再返回这些集合；角色、模型和作者清单都不能自行构造批准。宿主必须在权限更新与发布之间提供同步，原型的版本锁只保护本地状态。
+[Runtime](runtime/runtime.py) 接收编译制品、受信的 `authority()` 回调和可选的 `initial` 初态。只处理单一内存分支，不打开存档。`Access` 提供实时 `TrustContext`、可读写的 `(scope, gen)` 集合和当前有效的 `(out_grant, in_grant)` 集合。宿主须检查实际持有者、挂载条件和撤权后再返回这些集合；角色、模型和作者清单都不能自行构造批准。宿主必须在权限更新与发布之间提供同步，原型的版本锁只保护本地状态。
 
 ```python
-from runtime_v8 import Runtime, SemanticRequired
+from runtime import Runtime, SemanticRequired
 
 runtime = Runtime(checked, authority, initial=initial)
 trial = runtime.preview(commands)
@@ -369,11 +369,11 @@ if trial['pending'] is None:
 | 指令 `op` | 除 `scope` 外的参数 | 行为 |
 |---|---|---|
 | `assign` | `fields` | 对本域已声明标量进行有界写入，复核派生状态跃迁；不能写选择集或审计槽 |
-| `advance` / `gauge` | `metric` 与 `delta` / `value` | [度量求值](runtime_v8/metrics.py)按精确时点触发断点或滞回规则；非单调行为有界回退 |
-| `window` | `arbitration, routes` | 用已批准路由的索引从源域状态取帧；仅[准入并获分配](runtime_v8/projection.py)的 fields 能触发接收域帧规则。当前要求编译后两端字段布局一致 |
+| `advance` / `gauge` | `metric` 与 `delta` / `value` | [度量求值](runtime/metrics.py)按精确时点触发断点或滞回规则；非单调行为有界回退 |
+| `window` | `arbitration, routes` | 用已批准路由的索引从源域状态取帧；仅[准入并获分配](runtime/projection.py)的 fields 能触发接收域帧规则。当前要求编译后两端字段布局一致 |
 | `share` | `arbitration, weights` | 按当前容量做最大余数分配 |
 | `invoke` | `rule` | 只允许显式规则；不能点名执行自动触发器或裸变换 |
 
-规则可触发[有损归约、无损封装与恢复、冲突保留](runtime_v8/transforms.py)。摘要和印象由受信初态给出，归约只移除细节，不能恢复丢失的内容。封装比较包含元数据的实际大小；占用百分比仍由宿主提供，不以预计压缩率伪造新值。
+规则可触发[有损归约、无损封装与恢复、冲突保留](runtime/transforms.py)。摘要和印象由受信初态给出，归约只移除细节，不能恢复丢失的内容。封装比较包含元数据的实际大小；占用百分比仍由宿主提供，不以预计压缩率伪造新值。
 
-只读、预演和失败批次不改变修订。提交前重验授权和基线；并发写入者中只有一个能发布。需要语义判断时，预演返回首个 `pending`，正式调用抛 `SemanticRequired`，整批不发布、不签发令牌、不调用模型。这里没有异步待办、历史撤销、跨分支恢复或存档迁移。运行实例及命令见[三领域事务测试](tests/compiler_v8/test_runtime.py)。
+只读、预演和失败批次不改变修订。提交前重验授权和基线；并发写入者中只有一个能发布。需要语义判断时，预演返回首个 `pending`，正式调用抛 `SemanticRequired`，整批不发布、不签发令牌、不调用模型。这里没有异步待办、历史撤销、跨分支恢复或存档迁移。运行实例及命令见[三领域事务测试](tests/compiler/test_runtime.py)。

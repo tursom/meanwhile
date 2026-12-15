@@ -9,7 +9,7 @@ import json
 
 from pydantic import TypeAdapter
 
-import lifecycle
+from domains import lifecycle
 from transform_units import checked
 
 

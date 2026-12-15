@@ -8,10 +8,8 @@ import re
 from core import VERSION
 from contracts import (for_registry, Decrease, Extension, ExtensionEdits, Increase, RegisteredExtension,
                        SetImportance, SetLife, SetValue)
-import lifecycle
-import property_lifecycle
+from domains import lifecycle, property_lifecycle
 import setting
-import stdlib
 import scenes
 import timers
 import creation
@@ -19,7 +17,6 @@ import casting as casting_engine
 import opening
 import portable
 import worldgraph
-import rules_runtime
 import resource_runtime
 import rewriting
 import composition
@@ -27,7 +24,6 @@ import generations
 import type_modules
 import narrative
 import views
-from type_system.registry import TypeRegistry
 from type_system.capabilities import seed as seed_capabilities
 
 
@@ -125,7 +121,7 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         resource_runtime.settle(state, [], [])
     base = setting.world(config.world)
     if base.domains or config.domains or base.bindings or config.bindings:
-        import evolution
+        from domains import evolution
         state['evolution'] = evolution.initialize(state, base, config)
     if plan and plan.initial:
         # Patches refer to the same defaulted values returned by inspect, even for optional fields.
@@ -167,7 +163,7 @@ def switch_control(previous, who):
     state = deepcopy(previous)
     state['controlled_id'] = who
     if state['evolution']:
-        import evolution
+        from domains import evolution
         evolution.control(state['evolution'], who)
     scenes.sync_location(state)
     state['pending'] = [event for event in state['pending'] if not (
@@ -195,7 +191,7 @@ def _validated(state, *, local=False, writes=None):
     people = result['characters']
     config = setting.pinned_story(result)
     if result['evolution']:
-        import evolution
+        from domains import evolution
         evolution.check_state(result)
     require(result['world_id'] == config.world and result['origin'] in config.starts, '世界或起点不匹配')
     narrative.validate(result)
@@ -313,117 +309,3 @@ def tick(world, minutes, clock):
 
 def advance(previous, turn, *, count_turn=True):
     return worldgraph.WorldGraph._from_validated(previous).commit(turn, count_turn=count_turn)._facts
-
-
-def _advance(graph, turn, *, local=False, count_turn=True):
-    previous = graph._facts
-    request = for_registry(previous['definitions']).turn.model_validate(turn)
-    require('simulation' not in request.model_fields_set, '模拟变更须通过时间线提交或预演')
-    state = deepcopy(previous)
-    state['step'] += 1
-    if 'advance' in request.model_fields_set:
-        import evolution
-        require(bool(state['evolution']), '本世界未配置独立演化域')
-        state['turn'] = evolution.play(state, request)
-        if 'resources' in state:
-            state['resources']['events'] = []
-        narrative.settle(state, views.blocks_for_turn(state, request))
-        return _validated(state), {}, []
-    domain_report = None
-    if state['evolution']:
-        import evolution
-        from simulation import InterruptedDraft
-        domain_report = evolution.native(state['evolution'], request.minutes)
-        if domain_report['interrupted'] and not isinstance(turn, InterruptedDraft):
-            draft = {'input': request.input, 'minutes': domain_report['actual_until'] - domain_report['from'],
-                     'narration': domain_report['reason']}
-            if request.start_clock is not None:
-                draft['start_clock'] = request.start_clock
-            request = for_registry(previous['definitions']).turn.model_validate(draft)
-    state['tracking']['turn'] += int(count_turn)
-    state['turn'] = {'payments': [], 'changes': {}, 'routes': {}, 'schedule': [],
-                     **request.model_dump(mode='json', exclude_unset=True)}
-    if domain_report is not None:
-        state['turn']['evolution_report'] = domain_report
-    changes = request.changes
-    for who, edit in changes.get('characters', {}).items():
-        require(who in state['characters'], '人物未登记')
-        invalid = edit.keys() - state['characters'][who].keys()
-        require(not invalid, f'{who} 未挂载对应能力：{sorted(invalid)}')
-    world = state['world']
-    property_lifecycle.expire(state, lifecycle.Clock(state['tracking']['turn'], world['elapsed_minutes'] + request.minutes))
-    effects = rules_runtime.settle(state, request.minutes, changes.get('characters', {}))
-    computed = worldgraph.settle(graph, state, request.minutes)
-    for effect in effects:
-        owner, field = effect['actor'], effect['field']
-        if owner.startswith(('node:', 'edge:')):
-            kind, key = owner.split(':')
-            require((owner, field) not in computed and key not in getattr(request.graph, kind + 's')
-                    and field not in request.graph.property_edits.get(owner, {}),
-                    f'{owner}.{field} 已由规则包结算，不能重复修改')
-    tick(world, request.minutes, request.start_clock)
-    plan = rewriting.Plan(state, request, computed, effects)
-    require(plan.balance == rewriting.protected(previous), '规则和期限不能改写受管存量')
-    timed = timers.settle(state, request, computed, effects, run_action=plan.run_action)
-    computed.update(timed)
-    computed.update(plan.finish(timed))
-    identities = dict(generations.identities(state))
-    baseline = deepcopy(state) if request.actions else previous
-    scene = changes.get('world', {})
-    if 'weekday' in scene:
-        require(world['weekday'] is None and scene['weekday'] in list(WEEK), '星期仅可初始化一次')
-    people = state['characters']
-    if request.definitions:
-        TypeRegistry(state['definitions']).declare(request.definitions)
-        type_modules.install_graph(state)
-    patch(state, changes, state['definitions'])
-    scenes.finish(baseline, state, changes)
-    for who, person in people.items():
-        edit = changes.get('characters', {}).get(who, {})
-        if 'pose' in person and 'pose_brief' not in edit and ('pose' in edit or person['pose'] != previous['characters'][who]['pose']):
-            person['pose_brief'] = None
-    request.graph._apply(state['graph'], state['definitions'])
-    type_modules.remove_orphans(state)
-    type_modules.apply_components(state, request.components, effects)
-    standard_clock = stdlib.settle_time(state, request.minutes, effects)
-    computed.update(standard_clock)
-    resource_runtime.settle(state, state['turn'].get('invoke', []), effects, timed=standard_clock)
-    computed.update(stdlib.settle_time(state, 0))
-    composition.finish(previous, state, request)
-    if state['rewrites']['constraints']:
-        import relation_constraints
-        relation_constraints.finish(previous, state, request, plan=plan)
-    generations.advance(state, identities)
-    timers.finish(previous, state, request.timers)
-    for key, widget in request.view_widgets.items():
-        require(key not in state['view_widgets'], f'临场视图不能重复定义：{key}')
-        state['view_widgets'][key] = widget.model_dump(exclude_defaults=True)
-    if state['rewrites']['projections']:
-        import action_projection
-        old_events = set(state['graph']['events'])
-        action_projection.project(state)
-        for key in state['graph']['events'].keys() - old_events:
-            ref = 'event:' + key
-            state['generations'][ref] = state['generations'].get(ref, 0) + 1
-    if 'author' in state:
-        import authoring
-        computed.update(authoring.settle(previous, state, request.status_values))
-    else:
-        require(not request.status_values, '本线没有可编辑的创世状态')
-    plan.guard()
-    narrative.settle(state, views.blocks_for_turn(state, request))
-    if state.get('resources', {}).get('waiting') or 'arrivals' in state['turn']:
-        casting_engine.arrive(state, state['turn'].get('arrivals', []))
-    writes = {}
-    for owner, field in computed:
-        writes.setdefault(owner, set()).add(field)
-    for effect in effects:
-        writes.setdefault(effect['actor'], set()).add(effect['field'])
-    state = _validated(state, local=local, writes=writes)
-    lifecycle.update(previous, state, request)
-    if state['tracking']['stamps']:
-        # Don't allow a sweep to hide invalid edits, even on expiring objects.
-        worldgraph.WorldGraph._from_validated(state)
-    report = lifecycle.collect(state, previous=previous, request=request, plan=plan)
-    require(plan.balance == rewriting.protected(state), '回收不能丢失受管存量')
-    return (_validated(state, local=local) if report['removed'] else state), report, effects

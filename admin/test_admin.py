@@ -202,7 +202,7 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         summaries.assert_not_called()
         iter_nodes.assert_not_called()
         load.assert_not_called()
-        self.assertEqual(bridge.tree.DB_VERSION, 11)
+        self.assertEqual(bridge.tree.DB_VERSION, 12)
         self.assertEqual((item['user_version'], item['head_node'], item['step']), (bridge.tree.DB_VERSION, 1, 1))
         self.assertEqual((item['node_count'], item['branch_count']), (3, 2))
         self.assertEqual(item['time_label'], bridge.engine_story.time_label(head))
@@ -213,7 +213,7 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         with (
             patch.object(bridge.tree, 'summaries', wraps=bridge.tree.summaries) as summaries,
             patch.object(bridge.tree, 'iter_nodes') as iter_nodes,
-            patch.object(bridge.tree, 'load', wraps=bridge.tree.load) as load,
+            patch.object(bridge.tree, 'reader', wraps=bridge.tree.reader) as load,
         ):
             detail = bridge.get_save_detail('摘要测试')
         summaries.assert_called_once()

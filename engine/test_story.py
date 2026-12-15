@@ -23,7 +23,7 @@ class StoryTest(unittest.TestCase):
         engine.mkdir()
         for path in source.glob('*.py'):
             shutil.copy(path, engine)
-        for package in ('type_system', 'core', 'stdlib'):
+        for package in ('type_system', 'core', 'stdlib', 'compiler', 'domains', 'runtime'):
             shutil.copytree(source / package, engine / package, ignore=shutil.ignore_patterns('__pycache__'))
         shutil.copytree(source.parent / 'content', self.root / 'content')
         self.cli('new', '原档')

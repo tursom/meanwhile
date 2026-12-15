@@ -3,7 +3,7 @@
 from copy import deepcopy
 import unittest
 
-import lifecycle
+from domains import lifecycle
 import scenes
 from state import advance, initial, normalize
 from test_lifecycle import turn

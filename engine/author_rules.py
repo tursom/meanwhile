@@ -7,7 +7,7 @@ from pydantic import Field, TypeAdapter, model_validator
 
 from action_contract import Generation, Ref
 from author_contract import Attach, Text, Value
-from lifecycle import Key, Strict
+from domains.lifecycle import Key, Strict
 from property_types import Label
 from type_system.registry import Alias, Qualified
 

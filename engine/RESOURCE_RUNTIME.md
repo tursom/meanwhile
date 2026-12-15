@@ -72,4 +72,4 @@ resources:
 
 ## 迁移
 
-当前格式为 SQLite 11、快照 v14。由 SQLite 10、快照 v13 升级时使用[专用迁移工具](TIMELINE.md)，已启用的图程序更换版本见[规则升级](EVOLUTION_UPGRADE.md)。`tools/convert_content.py` 和 `tools/migrate_resources.py` 是历史工具，不能用于当前格式。禁止用修改版本号代替转换。正常开档读档不加载转换工具。
+当前格式为 SQLite 12、快照 v14。由 SQLite 11、快照 v14 升级时使用[专用迁移工具](TIMELINE.md)，已启用的图程序更换版本见[规则升级](EVOLUTION_UPGRADE.md)。禁止用修改版本号代替转换。正常开档读档不加载转换工具。

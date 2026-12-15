@@ -9,7 +9,7 @@ from pydantic import Field, TypeAdapter, model_validator
 
 import composition
 from action_contract import Strict
-from lifecycle import Key
+from domains.lifecycle import Key
 from transform_ledger import Ledger
 from type_system.graph import EDGES, node_types
 from type_system.registry import Qualified

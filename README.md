@@ -88,7 +88,7 @@ python3 engine/story.py card shared.anna           # 查人物资源
 python3 engine/story.py form --story old-town --start 初遇 --player shared.tursom
 ```
 
-`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。当前存档要求 SQLite `user_version=11` 和快照 `schema_version=14`。升级前先阅读 [v13 存档迁移与验证](engine/TIMELINE.md)。
+`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。当前存档要求 SQLite `user_version=12` 和快照 `schema_version=14`。原 SQLite 11 存档必须先[离线迁移并验证](engine/TIMELINE.md#离线迁移)。
 
 **正交世界**：新故事「隔岸钟声」的短名是 `chime`。见[演化域运行时](engine/EVOLUTION.md)、[图程序](engine/EVOLUTION_PROGRAM.md)、[竞争与持续动作](engine/EVOLUTION_JOBS.md)及[演化程序升级](engine/EVOLUTION_UPGRADE.md)。存档格式升级不会替换旧故事锁定的世界法则。
 
@@ -199,7 +199,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 - [图传播、有界竞争、演化度量与惰性求值（设计规格）](engine/GRAPH_COMPUTATION.md)
 - [Agent 运行时、分级调度与隔离推演（设计规格）](engine/AGENT_RUNTIME.md)
 - [v8-draft 声明式编译器与运行时 IR 契约（原型草案）](engine/V8_DRAFT.md)
-- [v8 运行指南：持久作用域、认知、语义任务与原生时间线](engine/runtime_v8/README.md)
+- [v8 运行指南：持久作用域、认知、语义任务与原生时间线](engine/runtime/GUIDE.md)
 - [场外模拟与导演交互](engine/SIMULATION.md)
 - [Story Rules v2 与 Python SDK](engine/RULESETS.md)
 - [时间线与分块存储](engine/TIMELINE.md)

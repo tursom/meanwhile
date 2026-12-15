@@ -25,7 +25,6 @@ import contracts  # noqa: E402
 import creation  # noqa: E402
 import narrative  # noqa: E402
 import resource_catalog  # noqa: E402
-import scenes  # noqa: E402
 import setting  # noqa: E402
 import state as engine_state  # noqa: E402
 import story as engine_story  # noqa: E402
@@ -225,18 +224,19 @@ def _node_summaries(db: sqlite3.Connection) -> tuple[str, int, list[dict[str, An
 
 def _build_node_detail(path: Path, db: sqlite3.Connection, node_id: int) -> dict[str, Any]:
     branch, _, _ = tree.active(db)
-    snap = tree.load(db, node_id)
+    view = tree.reader(db, node_id)
+    snap = view.full()
     panel_items = engine_story.panel(snap)
 
     perceptions = {}
     for who in snap.get('characters', {}):
         try:
-            perceptions[who] = scenes.view(snap, who)
+            perceptions[who] = engine_story.observer_view(snap, who, view)
         except Exception as exc:
             perceptions[who] = {'error': str(exc)}
 
     try:
-        version_token = engine_story.version(path, db, node_id, snap)
+        version_token = engine_story.view_version(path, db, node_id, snap, view)
     except Exception:
         version_token = None
 

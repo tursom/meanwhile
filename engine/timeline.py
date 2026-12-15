@@ -14,7 +14,7 @@ from core import TYPES, VERSION
 from state import normalize, require
 
 
-DB_VERSION = 11
+DB_VERSION = 12
 INTERVAL = 20
 MARKER = '$timeline'
 DELTA = 'delta/1'
@@ -396,28 +396,6 @@ def _forward(db, rows):
 def iter_nodes(db):
     for row, state in _forward(db, db.execute(_ROWS + 'ORDER BY n.id')):
         yield row[0], row[1], row[2], _expand(db, state)
-
-
-def rebuild(source, dest, snapshots):
-    """Offline import into a fresh database, retaining the complete node topology."""
-    schema(dest)
-    expected = list(source.execute('SELECT id,parent_id,step FROM nodes ORDER BY id'))
-    for meta, (node, parent_id, step, snapshot) in zip(expected, snapshots, strict=True):
-        require(meta == (node, parent_id, step), '导入节点拓扑不匹配')
-        state = normalize(snapshot)
-        frame = _frame(blocks.pack(dest, state), step)
-        dest.execute('INSERT INTO nodes VALUES (?,?,?,?)', (*meta, _json(frame)))
-        _summarize(dest, node, frame)
-        require(_digest(load(dest, node)) == _digest(state), f'迁移节点 {node} 回读不一致')
-    for table, columns in [('branches', 'name,head'), ('tags', 'name,node'), ('active', 'singleton,branch,revision'),
-                           ('branch_revisions', 'branch,revision'), ('turn_receipts', 'request_id,digest,result')]:
-        sql = f'SELECT {columns} FROM {table} ORDER BY 1'
-        rows = list(source.execute(sql))
-        args = ','.join('?' for _ in columns.split(','))
-        dest.executemany(f'INSERT INTO {table}({columns}) VALUES ({args})', rows)
-        require(list(dest.execute(sql)) == rows, f'迁移元数据不一致：{table}')
-    identity, = source.execute('SELECT id FROM save_identity').fetchall()
-    dest.execute('UPDATE save_identity SET id=?', identity)
 
 
 def export(source, dest, node):

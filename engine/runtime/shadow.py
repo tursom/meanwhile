@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from threading import Lock
 import time
 
-from compiler_v8 import canonical
+from compiler import canonical
 
 
 def _ms(value):

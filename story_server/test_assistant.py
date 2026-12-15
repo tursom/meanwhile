@@ -97,6 +97,21 @@ class AssistantTests(unittest.TestCase):
         self.assertIn('【各自感知】', data['context'])
         self.assertEqual(data['instruction'], '慢一点')
 
+    def test_assistant_receives_only_controlled_recall_after_event_removal(self):
+        event = {'summary': 'OBJECTIVE_ONLY', 'participants': ['traveler'], 'witnesses': ['keeper'],
+                 'perspectives': {'traveler': 'TRAVELER_ONLY', 'keeper': 'KEEPER_ONLY'}}
+        for request, record in [('add', event), ('remove', None)]:
+            draft = dict(TURN, graph={'events': {'letter': record}})
+            result, _ = assistant.game.commit('scratch', 'main', self.version, draft, request, None)
+            self.version = result['version']
+        self.response.read.return_value = self.answer(TURN)
+        self.post()
+        payload = json.loads(self.http.request.call_args.args[2])
+        context = json.loads(payload['messages'][1]['content'])['context']
+        self.assertIn('TRAVELER_ONLY', context)
+        for private in ('OBJECTIVE_ONLY', 'KEEPER_ONLY', 'last_strengthened', 'epistemic_source'):
+            self.assertNotIn(private, context)
+
     def test_advance_without_native_minutes(self):
         bridge.create_new_save('dream', 'chime', switch_to=False)
         start = assistant.game.context('dream', 'main', '', False)

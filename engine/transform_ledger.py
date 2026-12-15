@@ -7,7 +7,7 @@ from pydantic import Field
 
 from action_contract import Ref, Strict
 from composition import HAS_PART
-from lifecycle import Key
+from domains.lifecycle import Key
 from transform_units import MAX, checked, quantities
 from type_system.graph import node_types
 from type_system.registry import Qualified, digest

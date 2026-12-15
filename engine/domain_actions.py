@@ -4,7 +4,7 @@ from copy import deepcopy
 from functools import partial
 
 from action_contract import Action
-from rule_ir import LIMIT
+from domains.rulebook import LIMIT
 import type_modules
 
 

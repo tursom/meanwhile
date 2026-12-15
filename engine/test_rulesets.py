@@ -8,8 +8,9 @@ from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
 
-import rule_ir
-import rules_runtime
+from compiler import expressions
+from domains import rulebook, rules
+from runtime import adjustments, reducers
 import setting
 import state
 import timeline as tree
@@ -44,7 +45,7 @@ def magic():
 
 
 def graph_pack():
-    return {'ir': rule_ir.IR, 'id': 'magic', 'version': '1.0.0', 'requires': {}, 'rules': [
+    return {'ir': rulebook.IR, 'id': 'magic', 'version': '1.0.0', 'requires': {}, 'rules': [
         {'id': 'charge', 'on': 'time_elapsed', 'select': {'kind': 'node', 'type': 'graph.Crystal'}, 'effects': [
             {'op': 'adjust', 'field': 'energy', 'when': {'op': 'lt', 'args': [{'get': 'properties.energy'}, 100]},
              'value': {'op': 'mul', 'args': [{'get': 'properties.rate'}, {'get': 'event.minutes'}]}}]},
@@ -60,13 +61,13 @@ class RuleTest(unittest.TestCase):
 
     def test_vectors(self):
         vectors = json.loads((setting.ROOT / 'examples/rules-v2.vectors.json').read_text())
-        schema = rule_ir.schema()
+        schema = rulebook.schema()
         Draft202012Validator.check_schema(schema)
         packs = setting.load_rulesets(vectors['packages'])
         for pack in packs:
             Draft202012Validator(schema).validate(pack)
             self.assertEqual(pack['ir'], vectors['ir'])
-        self.assertEqual(rules_runtime.manifest(packs), vectors['manifest'])
+        self.assertEqual(rulebook.manifest(packs), vectors['manifest'])
         definitions = type_modules.builtin_definitions(stdlib=vectors['stdlib'])
         for case in vectors['cases']:
             person = deepcopy(case.get('person', vectors['person']))
@@ -75,43 +76,119 @@ class RuleTest(unittest.TestCase):
             with self.subTest(case=case):
                 if 'error' in case:
                     with self.assertRaisesRegex(ValueError, '溢出'):
-                        rules_runtime.settle(data, minutes, {})
+                        rules.settle(data, minutes, {})
                 else:
-                    effects = rules_runtime.settle(data, minutes, {})
+                    effects = rules.settle(data, minutes, {})
                     self.assertEqual({e['field']: e['after'] for e in effects}, case['changes'])
+
+    def test_compiled_program_is_local_detached_and_uses_shared_scalars(self):
+        effect = self.pack['rules'][0]['effects'][0]
+        effect['when']['op'] = 'ne'
+        other = deepcopy(self.pack)
+        other['id'] = 'other'
+        other['rules'][0]['effects'][0].update(when=True, value=-3)
+        selection, = rulebook.compile_bundle([self.pack, other])
+        self.assertEqual(selection.writes, {'body.stamina'})
+        first, second = selection.effects
+        self.assertEqual(first.target, second.target)
+        self.assertEqual([s['op'] for s in first.guard.steps], ['eq', 'not'])
+        self.assertEqual(first.guard.steps[0]['args'],
+                         [{'field': selection.inputs['person.posture']}, selection.symbols['lying']])
+        effect.clear()
+        frame = {selection.inputs['event.minutes']: 5, selection.inputs['person.posture']: 0, first.target: 60}
+        before = frame.copy()
+        with patch.object(expressions, 'evaluate', wraps=expressions.evaluate) as evaluate, \
+                patch.object(reducers, 'reduce_values', wraps=reducers.reduce_values) as reduce:
+            result = adjustments.contributions(tuple(selection.effects), frame, check=rules.checked)
+        self.assertEqual(frame, before)
+        self.assertEqual(result, {first.target: 7})
+        self.assertEqual([call.args[0]['op'] for call in evaluate.call_args_list], ['eq', 'not', 'mul'])
+        reduce.assert_called_once_with('sum', [10, -3])
+
+    def test_unknown_is_strict_but_guard_and_target_gate_delta(self):
+        data = self.start()
+        effect = self.pack['rules'][0]['effects'][0]
+        overflow = {'op': 'add', 'args': [rulebook.LIMIT, 1]}
+        effect.update(when=False, value={'op': 'sub', 'args': [overflow, 1]})
+        self.assertEqual(rules.settle(data, 1, {}), [])
+        effect['when'] = True
+        for person in data['characters'].values():
+            person['body']['stamina']['current'] = None
+        self.assertEqual(rules.settle(data, 1, {}), [])
+        anna = data['characters']['anna']
+        anna['body']['stamina']['current'] = 60
+        with self.assertRaisesRegex(ValueError, '溢出'):
+            rules.settle(data, 1, {})
+        anna['body']['health'] = None
+        effect['value'] = {'op': 'add', 'args': [{'get': 'person.body.health'}, overflow]}
+        with self.assertRaisesRegex(ValueError, '溢出'):
+            rules.settle(data, 1, {})
+        effect.update(when={'op': 'or', 'args': [True, {'op': 'eq', 'args': [{'get': 'person.body.health'}, 0]}]},
+                      value=1)
+        self.assertEqual(rules.settle(data, 1, {}), [])
+        self.assertEqual(stamina(data), 60)
+
+    def test_story_pack_temperature_and_seal_boundaries(self):
+        for story, warm, extreme, loss in [('aoxue', 18, 0, 2), ('pilbara', 28, 36, 3)]:
+            with self.subTest(story=story):
+                data = state.initial(story_id=story, seed=1)
+                actor = data['controlled_id']
+                person = data['characters'][actor]
+                person['posture'] = 'lying'
+                person['body']['stamina']['current'] = 60
+                person['mind']['stress'] = 20
+                scene = data['scenes'][person['spatial']['scene']]
+                scene['environment'] = {'temperature': warm}
+                if story == 'pilbara':
+                    seal = data['graph']['nodes']['basalt_seal']['properties']
+                    seal.update(integrity=69, pressure=-44)
+                effects = rules.settle(data, 7, {})
+                self.assertEqual({e['field']: e['after'] for e in effects if e['actor'] == actor},
+                                 {'body.stamina': 67, 'mind.stress': 15})
+                if story == 'pilbara':
+                    self.assertEqual(seal['pressure'], -45)
+                scene['environment']['temperature'] = extreme
+                rules.settle(data, 7, {})
+                self.assertEqual(person['body']['stamina']['current'], 67 - loss)
+                self.assertEqual(person['mind']['stress'], 15)
+                if story == 'pilbara':
+                    self.assertEqual(seal['pressure'], -45)
 
     def test_invalid_ir(self):
         expr = 1
-        for _ in range(rule_ir.MAX_DEPTH):
+        for _ in range(rulebook.MAX_DEPTH):
             expr = {'op': 'add', 'args': [expr, 1]}
         for bad in [{'field': 'body.stamina.current'}, {'field': 'body.stamina.capacity'}, {'op': 'python'},
                     {'value': {'get': 'person.body.stamina.current'}}, {'when': 1}, {'value': True},
-                    {'value': 1.0}, {'value': expr}, {'value': rule_ir.LIMIT + 1},
+                    {'value': 1.0}, {'value': expr}, {'value': rulebook.LIMIT + 1},
                     {'value': {'op': 'mul', 'args': [True, 2]}}, {'when': {'op': 'lt', 'args': [1]}},
-                    {'when': {'op': 'eq', 'args': [True, 1]}}, {'script': 'pass'}]:
+                    {'when': {'op': 'eq', 'args': [True, 1]}}, {'script': 'pass'},
+                    {'when': {'op': 'eq', 'args': [{'get': 'person.posture'}, 1]}},
+                    {'value': {'op': 'add', 'args': ['lying', 1]}}, {'value': {'field': 'p0'}},
+                    {'when': {'op': 'lte', 'args': [1, 2]}}, {'value': {'op': 'div', 'args': [4, 2]}}]:
             pack = deepcopy(self.pack)
             pack['rules'][0]['effects'][0].update(bad)
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                rule_ir.validate_pack(pack)
+                rulebook.validate_pack(pack)
         for bad in [{'id': '../outside'}, {'rules': self.pack['rules'] * 2}]:
             with self.assertRaises(ValueError):
-                rule_ir.validate_pack({**self.pack, **bad})
-        with self.assertRaisesRegex(ValueError, '重复'):
-            rule_ir.parse(b'{"ir":1,"ir":2}')
+                rulebook.validate_pack({**self.pack, **bad})
+        with self.assertRaisesRegex(ValueError, 'duplicate JSON object key'):
+            rulebook.parse(b'{"ir":1,"ir":2}')
         with self.assertRaises(ValueError):
             setting.load_rulesets(['../test'])
 
     def test_graph_ir_boundaries(self):
-        self.assertEqual(rule_ir.NATIVE_TYPES, NODES | EDGES)
-        schema = Draft202012Validator(rule_ir.schema())
+        self.assertEqual(rulebook.NATIVE_TYPES, NODES | EDGES)
+        schema = Draft202012Validator(rulebook.schema())
         for bad in [{**self.pack, 'ir': 'story.rules/1'},
                     {**self.pack, 'rules': [{**self.pack['rules'][0], 'select': 'Character'}]}]:
             self.assertFalse(schema.is_valid(bad))
             with self.assertRaises(ValueError):
-                rule_ir.validate_pack(bad)
+                rulebook.validate_pack(bad)
         pack = graph_pack()
         schema.validate(pack)
-        self.assertEqual(rule_ir.parse(json.dumps(pack).encode()), pack)
+        self.assertEqual(rulebook.parse(json.dumps(pack).encode()), pack)
         for bad in ['Node', {}, {'kind': 'node'}, {'kind': 'item', 'type': 'graph.Crystal'},
                     {'kind': 'node', 'type': 'Crystal'}, {'kind': 'edge', 'type': 'Charge'},
                     {'kind': 'edge', 'type': '*'}, {'kind': 'node', 'type': 'graph.Crystal', 'id': 'gem'},
@@ -121,7 +198,7 @@ class RuleTest(unittest.TestCase):
             with self.subTest(select=bad):
                 self.assertFalse(schema.is_valid(data))
                 with self.assertRaises(ValueError):
-                    rule_ir.validate_pack(data)
+                    rulebook.validate_pack(data)
         for bad in [{'field': 'body.satiety'}, {'field': 'properties.energy'}, {'field': '../cost'},
                     {'op': 'set'}, {'value': {'get': 'person.body.satiety'}}, {'value': {'get': 'room.humidity'}},
                     {'value': {'get': 'source'}}, {'value': {'get': 'properties.x.y'}}]:
@@ -130,24 +207,24 @@ class RuleTest(unittest.TestCase):
             with self.subTest(effect=bad):
                 self.assertFalse(schema.is_valid(data))
                 with self.assertRaises(ValueError):
-                    rule_ir.validate_pack(data)
+                    rulebook.validate_pack(data)
         self.pack['rules'][0]['effects'][0]['value'] = {'get': 'properties.energy'}
         self.assertFalse(schema.is_valid(self.pack))
         with self.assertRaises(ValueError):
-            rule_ir.validate_pack(self.pack)
+            rulebook.validate_pack(self.pack)
 
     def test_character_paths_and_schema(self):
-        schema = Draft202012Validator(rule_ir.schema())
+        schema = Draft202012Validator(rulebook.schema())
         effect = self.pack['rules'][0]['effects'][0]
         effect.update(field='body.health', value={'get': 'person.body.stamina.capacity'})
-        schema.validate(rule_ir.validate_pack(self.pack))
+        schema.validate(rulebook.validate_pack(self.pack))
         for field in ('body.stamina.current', 'body.stamina.capacity', 'posture', 'body..health',
                       'body.health.extra-value', '__class__', 'a.' * 8 + 'b'):
             effect['field'] = field
             with self.subTest(field=field):
                 self.assertFalse(schema.is_valid(self.pack))
                 with self.assertRaises(ValueError):
-                    rule_ir.validate_pack(self.pack)
+                    rulebook.validate_pack(self.pack)
 
     def test_native_scalars_and_resources_share_pre_turn_values(self):
         data = self.start()
@@ -179,9 +256,9 @@ class RuleTest(unittest.TestCase):
             data = {'definitions': type_modules.builtin_definitions(stdlib=modules), 'rulesets': [self.pack],
                     'graph': {}, 'characters': {'one': person}}
             with self.subTest(modules=modules):
-                with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 11), self.assertRaisesRegex(ValueError, '计算量'):
-                    rules_runtime.settle(data, 1, {})
-                self.assertEqual(rules_runtime.settle(data, 1, {}), [
+                with patch.object(rules, 'MAX_GRAPH_WORK', 11), self.assertRaisesRegex(ValueError, '计算量'):
+                    rules.settle(data, 1, {})
+                self.assertEqual(rules.settle(data, 1, {}), [
                     {'actor': 'one', 'field': 'mind.stress', 'before': 40, 'after': 38}])
                 self.assertEqual(person, {'mind': {'stress': 38}, 'capabilities': ['psychology.Mind']})
 
@@ -201,12 +278,12 @@ class RuleTest(unittest.TestCase):
                   'two': {'charge': {'current': None, 'capacity': 17}, 'score': 0}}
         data = {'definitions': definitions, 'rulesets': [self.pack], 'graph': {}, 'characters': people}
         before = deepcopy(people)
-        for invalid in ({'current': True}, {'current': 18}, {'capacity': 2}, {'capacity': rule_ir.LIMIT + 1}):
+        for invalid in ({'current': True}, {'current': 18}, {'capacity': 2}, {'capacity': rulebook.LIMIT + 1}):
             with self.subTest(invalid=invalid), patch.dict(people['two']['charge'], invalid):
                 with self.assertRaises(ValueError):
-                    rules_runtime.settle(data, 1, {})
+                    rules.settle(data, 1, {})
             self.assertEqual(people, before)
-        self.assertEqual(rules_runtime.settle(data, 1, {}), [
+        self.assertEqual(rules.settle(data, 1, {}), [
             {'actor': 'one', 'field': 'charge', 'before': 5, 'after': 3},
             {'actor': 'one', 'field': 'score', 'before': 0, 'after': 12},
             {'actor': 'two', 'field': 'score', 'before': 0, 'after': 16}])
@@ -219,11 +296,11 @@ class RuleTest(unittest.TestCase):
                       'body.nonexistent', 'extensions.energy', 'intimacy.willingness', 'spatial.scene'):
             effect.update(field=field, when=False, value=1)
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
-                rules_runtime.settle(data, 5, {})
+                rules.settle(data, 5, {})
         for field in ('body.health.capacity', 'body.height', 'profile.identity', 'pose', 'extensions.energy'):
             effect.update(field='body.health', when=False, value={'get': 'person.' + field})
             with self.subTest(read=field), self.assertRaisesRegex(ValueError, field):
-                rules_runtime.settle(data, 5, {})
+                rules.settle(data, 5, {})
         effect.update(field='body.stamina', when=True, value=1)
         for group, name, edits in [('structs', 'core.Character', {'readonly': ['body']}),
                                    ('structs', 'biology.Body', {'readonly': ['stamina']}),
@@ -232,7 +309,7 @@ class RuleTest(unittest.TestCase):
                                    ('types', 'biology.Stamina', {'operations': ['increase']})]:
             with self.subTest(name=name, edits=edits), patch.dict(data['definitions'][group][name], edits):
                 with self.assertRaisesRegex(ValueError, '只读|增减'):
-                    rules_runtime.settle(data, 5, {})
+                    rules.settle(data, 5, {})
         self.assertEqual(stamina(data), 60)
 
     def test_native_conflicts_include_ancestor_and_resource_capacity(self):
@@ -272,7 +349,7 @@ class RuleTest(unittest.TestCase):
         for packs in ([extra, graph_pack()], [graph_pack(), extra]):
             snapshot = graph.snapshot
             snapshot['rulesets'] = packs
-            effects = rules_runtime.settle(snapshot, 5, {})
+            effects = rules.settle(snapshot, 5, {})
             self.assertEqual(effects[0]['after'], 97)  # 95 + 10 - 8, not 100 - 8.
 
     def test_graph_write_conflict(self):
@@ -321,22 +398,22 @@ class RuleTest(unittest.TestCase):
                 effect['when'] = False
                 effect.update({'value': {'get': 'properties.' + field}} if read else {'field': field})
                 with self.subTest(field=field, read=read), self.assertRaisesRegex(ValueError, rf'\.{field}\b'):
-                    rules_runtime.settle(bad, 5, {})
+                    rules.settle(bad, 5, {})
                 self.assertEqual(stamina(bad), 60)
-        for old in (True, 1.0, None, rule_ir.LIMIT + 1, -rule_ir.LIMIT):
+        for old in (True, 1.0, None, rulebook.LIMIT + 1, -rulebook.LIMIT):
             bad = deepcopy(data)
             bad['graph']['edges']['link']['properties']['power'] = old
             with self.subTest(old=old), self.assertRaises(ValueError):
-                rules_runtime.settle(bad, 5, {})
+                rules.settle(bad, 5, {})
             self.assertEqual(bad['graph']['nodes']['gem']['properties']['energy'], 95)
         before = deepcopy(data)
         # 6 nodes per person (including inactive), 6 for the node and 6 for the edge.
         for limit, value in [('MAX_GRAPH_WORK', 23), ('MAX_GRAPH_CHANGES', 3)]:
-            with patch.object(rules_runtime, limit, value), self.assertRaisesRegex(ValueError, '超限'):
-                rules_runtime.settle(data, 5, {})
+            with patch.object(rules, limit, value), self.assertRaisesRegex(ValueError, '超限'):
+                rules.settle(data, 5, {})
             self.assertEqual(data, before)
-        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 24):
-            self.assertEqual(len(rules_runtime.settle(data, 5, {})), 4)
+        with patch.object(rules, 'MAX_GRAPH_WORK', 24):
+            self.assertEqual(len(rules.settle(data, 5, {})), 4)
 
     def test_graph_budget_counts_each_match_even_when_inactive(self):
         graph = magic()
@@ -344,10 +421,10 @@ class RuleTest(unittest.TestCase):
         graph['nodes']['full']['properties']['energy'] = 100
         graph['edges']['link']['enabled'] = False
         data = {**self.start(), 'graph': graph, 'rulesets': [graph_pack()]}
-        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 17), self.assertRaisesRegex(ValueError, '计算量'):
-            rules_runtime.settle(data, 5, {})
-        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 18):
-            effects = rules_runtime.settle(data, 5, {})
+        with patch.object(rules, 'MAX_GRAPH_WORK', 17), self.assertRaisesRegex(ValueError, '计算量'):
+            rules.settle(data, 5, {})
+        with patch.object(rules, 'MAX_GRAPH_WORK', 18):
+            effects = rules.settle(data, 5, {})
         self.assertEqual([e['actor'] for e in effects], ['node:gem', 'edge:link', 'edge:link'])
         self.assertIs(graph['edges']['link']['enabled'], False)
 
@@ -357,7 +434,7 @@ class RuleTest(unittest.TestCase):
         rule = pack['rules'][0]
         rule['select'] = {'kind': 'component', 'type': 'local.Caster'}
         rule['effects'][0].update(field='mana', when=True)
-        schema = Draft202012Validator(rule_ir.schema())
+        schema = Draft202012Validator(rulebook.schema())
         schema.validate(pack)
         definitions = {
             'types': {'local.Charge': {'base': 'core.Integer', 'max': 12},
@@ -382,12 +459,12 @@ class RuleTest(unittest.TestCase):
             world.commit(turn(components=components))
         rule['effects'][0].update(field='rate', when=False)
         with self.assertRaisesRegex(ValueError, '增减'):
-            rules_runtime.settle({**world.snapshot, 'rulesets': [pack]}, 1, {})
+            rules.settle({**world.snapshot, 'rulesets': [pack]}, 1, {})
         for bad in ('local.power', 'bad-key'):
             rule['effects'][0]['field'] = bad
             self.assertFalse(schema.is_valid(pack))
             with self.assertRaises(ValueError):
-                rule_ir.validate_pack(pack)
+                rulebook.validate_pack(pack)
 
     def test_qualified_graph_and_component_share_budget(self):
         graph = magic()
@@ -404,10 +481,10 @@ class RuleTest(unittest.TestCase):
         }, 'magic')
         data = state.normalize(data)
         before = deepcopy(data)
-        with patch.object(rules_runtime, 'MAX_GRAPH_WORK', 11), self.assertRaisesRegex(ValueError, '计算量'):
-            rules_runtime.settle(data, 5, {})
+        with patch.object(rules, 'MAX_GRAPH_WORK', 11), self.assertRaisesRegex(ValueError, '计算量'):
+            rules.settle(data, 5, {})
         self.assertEqual(data, before)
-        self.assertEqual(rules_runtime.settle(data, 5, {}), [
+        self.assertEqual(rules.settle(data, 5, {}), [
             {'actor': 'node:gem', 'field': 'energy', 'before': 95, 'after': 99},
             {'actor': 'node:gem', 'field': 'magic.Caster.energy', 'before': 1, 'after': 11}])
 
@@ -432,7 +509,7 @@ class RuleTest(unittest.TestCase):
         for packs in [[other], [self.pack] * 2, [other, {**self.pack, 'version': '2.0.0'}],
                       [other, {**self.pack, 'requires': {'cold': '1.0.0'}}]]:
             with self.assertRaises(ValueError):
-                rule_ir.validate_bundle(packs)
+                rulebook.validate_bundle(packs)
         data = self.start()
         room = data['characters']['anna']['spatial']['scene']
         data['scenes'][room]['environment'] = {'temperature': -5}

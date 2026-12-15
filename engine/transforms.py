@@ -7,7 +7,7 @@ from pydantic import Field
 
 from action_contract import Action, Rewrites, Strict
 from composition import HAS_PART, SLOT_FIELD
-from lifecycle import Key
+from domains.lifecycle import Key
 from transform_ledger import Books, checked, kind_of, protected, transfer_balance
 from transform_units import Unit, from_ticks, number, to_ticks
 from type_system.graph import EDGE_SIGNATURES, edge_types, node_types
