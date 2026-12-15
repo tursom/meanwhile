@@ -1,5 +1,6 @@
 """Real TCP requests against disposable slots; never select a live save."""
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -38,6 +39,39 @@ class ListenerConfig(unittest.TestCase):
             os.environ.update(STORY_HOST='localhost', STORY_PORT='2345')
             start()
             self.assertEqual((run.call_args.kwargs['host'], run.call_args.kwargs['port']), ('localhost', 2345))
+
+
+class EarlyRejection(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        with patch.dict(os.environ, STORY_TOKEN='game', STORY_ADMIN_TOKEN='admin', STORY_AUTHOR_TOKEN=''):
+            self.app = create_app()
+
+    async def post(self, path, headers, receive):
+        scope = {'type': 'http', 'method': 'POST', 'path': path, 'headers': [(b'connection', b'close'), *headers]}
+        send = AsyncMock()
+        await self.app(scope, receive, send)
+        return send.await_args_list[0].args[0]['status']
+
+    async def test_short_connection_drains_small_body_before_rejection(self):
+        for path, token, status in [('/api/v1/saves/test/branches/main/author/apply', b'game', 403),
+                                    ('/api/v1/saves/new', b'bad', 401), ('/api/saves/new', b'game', 404)]:
+            with self.subTest(status=status):
+                headers = [(b'content-length', b'2'), (b'authorization', b'Bearer ' + token)]
+                receive = AsyncMock(side_effect=[{'type': 'http.request', 'body': b'{', 'more_body': True},
+                                                 {'type': 'http.request', 'body': b'}'}])
+                self.assertEqual(await self.post(path, headers, receive), status)
+                self.assertEqual(receive.await_count, 2)
+
+    async def test_rejection_does_not_wait_for_uploads(self):
+        for headers in ([(b'content-length', b'65537')], [(b'transfer-encoding', b'chunked')],
+                        [(b'content-length', b'2'), (b'expect', b'100-continue')]):
+            with self.subTest(headers=headers):
+                receive = AsyncMock(side_effect=AssertionError('unexpected body read'))
+                self.assertEqual(await self.post('/api/v1/saves/new', headers, receive), 401)
+
+        async with asyncio.timeout(2):
+            status = await self.post('/api/v1/saves/new', [(b'content-length', b'2')], asyncio.Event().wait)
+        self.assertEqual(status, 401)
 
 
 class IsolatedHTTP(unittest.TestCase):

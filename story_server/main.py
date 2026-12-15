@@ -98,13 +98,30 @@ GAME = re.compile(r'/api/v1/saves/[^/]+/branches/[^/]+/(context|turns|query)')
 AUTHOR = re.compile(r'/api/v1/saves/[^/]+/branches/[^/]+/author/(preview|apply|history)')
 
 
+async def reject(request: Request, status: int, detail: str):
+    # Closing with unread bytes can reset TCP before the client reads the error.
+    # Discard small in-flight bodies without inviting or waiting on uploads.
+    headers = request.headers
+    length = headers.get('content-length', '')
+    if ('expect' not in headers and 'transfer-encoding' not in headers
+            and re.fullmatch('[0-9]{1,5}', length) and 0 < int(length) <= 65536):
+        try:
+            async with asyncio.timeout(0.25):
+                while (await request.receive()).get('more_body', False):
+                    pass
+        except TimeoutError:
+            pass
+    return JSONResponse({'detail': detail}, status)
+
+
 def api_namespace(app):
     """Reject unversioned paths before CORS preflight, authentication and SPA fallback."""
     async def dispatch(scope, receive, send):
         if scope['type'] == 'http':
             path = scope['path']
             if (path == '/api' or path.startswith('/api/')) and not path.startswith('/api/v1/'):
-                return await JSONResponse({'detail': 'API endpoint not found'}, 404)(scope, receive, send)
+                response = await reject(Request(scope, receive), 404, 'API endpoint not found')
+                return await response(scope, receive, send)
         await app(scope, receive, send)
 
     return dispatch
@@ -135,19 +152,19 @@ def create_app(repository=None):
 
             gameplay, admin, author = matches(token), matches(admin_token), matches(author_token)
             if not (gameplay or admin or author):
-                return JSONResponse({'detail': '需要有效的访问令牌'}, 401)
+                return await reject(request, 401, '需要有效的访问令牌')
             if route := AUTHOR.fullmatch(path):
                 # Legacy admin fallback and shared secrets never grant author writes.
                 if route[1] == 'apply' and gameplay:
-                    return JSONResponse({'detail': '需要独立的创世或管理员令牌'}, 403)
+                    return await reject(request, 403, '需要独立的创世或管理员令牌')
             elif not admin and not (gameplay and (GAME.fullmatch(path) or
                                                   (path == '/api/v1/saves' and request.method == 'GET'))):
-                return JSONResponse({'detail': '没有此接口的访问权限'}, 403)
+                return await reject(request, 403, '没有此接口的访问权限')
         else:
             origin = request.headers.get('origin')
             if (request.url.hostname not in LOCAL or not request.client or request.client.host not in LOCAL
                     or (origin and origin not in DEV and origin != str(request.base_url).rstrip('/'))):
-                return JSONResponse({'detail': '无令牌模式仅限本机访问'}, 403)
+                return await reject(request, 403, '无令牌模式仅限本机访问')
         begin = time.monotonic()
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
