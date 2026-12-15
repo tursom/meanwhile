@@ -58,7 +58,7 @@ TYPES = {
         **optional_fields(INTIMACY),
     }, properties=bindings(INTIMACY)),
     # thresholds 是展示区间的下界，不是自动变更关系身份的触发器。
-    'social.Affection': meter(-150, 150, thresholds={-150: '负向', 0: '中性', 1: '正向', 150: '满值'}),
+    'social.Affection': meter(-100, 100, thresholds={-100: '负向', 0: '中性', 1: '正向', 100: '满值'}),
     'social.Relationship': struct({
         'extensions': 'core.Extensions',
         # 身份、印象和承诺保留故事中的措辞，不由量表生成，也不自动安排履约任务。

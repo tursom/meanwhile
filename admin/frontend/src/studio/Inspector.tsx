@@ -348,9 +348,12 @@ function Native({ group, id }: { group: string; id: string }) {
     case 'relationships': return <Section title="单向关系">
       <div className="mi-row"><Link to={['characters', id.split('->')[0]]} /><ArrowRight size={14} /><Link to={['characters', id.split('->')[1]]} /></div>
       <Input field="identity" label="关系身份" required />
-      <div className="mi-grid">{['affection', 'trust', 'familiarity', 'closeness'].map((field, index) =>
-        <Input key={field} field={field} label={m.definition(`social.${field}`).label ?? ['好感', '信任', '熟悉度', '亲近感'][index]}
-          numeric min={index ? 0 : -150} max={index ? 100 : 150} />)}</div>
+      <div className="mi-grid">{['affection', 'trust', 'familiarity', 'closeness'].map((field, index) => {
+        const prop = m.definition(`social.${field}`);
+        const spec = m.definition(prop.type);
+        return <Input key={field} field={field} label={prop.label ?? ['好感', '信任', '熟悉度', '亲近感'][index]}
+          numeric min={spec.min ?? (field === 'affection' ? -100 : 0)} max={spec.max ?? 100} />;
+      })}</div>
     </Section>;
   }
 }

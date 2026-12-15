@@ -91,6 +91,33 @@ class MigrationTest(unittest.TestCase):
         self.names.append('new')
         return cold
 
+    def test_affection_old_scale_and_branch_history(self):
+        with closing(sqlite3.connect(self.hot)) as db, db:
+            tree.schema(db)
+            root = state.initial('初遇', seed=42)
+            tree.start(db, root)
+            root['definitions']['types']['social.Affection'].update(
+                min=-150, max=150, thresholds={'-150': '负向', '0': '中性', '1': '正向', '150': '满值'})
+            root['relationships']['anna->tursom']['affection'] = 150
+            base = tree.blocks.pack(db, root)
+            tree._promote(db, 0, base)
+            tree.mark(db, 'side', 0, branch=True)
+            root['turn'] = {**root['turn'], 'narration': '历史回合。'}
+            for branch, value in [('main', -130), ('side', 85)]:
+                root['step'] = 1
+                root['relationships']['anna->tursom']['affection'] = value
+                tree._append(db, 0, base, tree.blocks.pack(db, root), False, branch=branch)
+        original = files(self.folder)
+        migration.run(self.folder, self.names, affection=True)
+        self.assertEqual(files(self.folder), original)
+        migration.run(self.folder, self.names, affection=True, apply=True, backup=self.backup)
+        self.assertEqual(files(self.backup), original)
+        migration.run(self.folder, self.names, affection=True, checking=True, backup=self.backup)
+        with closing(sqlite3.connect(self.hot)) as db:
+            self.assertEqual([s['relationships']['anna->tursom']['affection'] for *_, s in tree.iter_nodes(db)],
+                             [100, -100, 85])
+            self.assertEqual(tree.active(db)[:2], ('side', 2))
+
     def test_historical_nodes_and_cold_round_trip(self):
         expected, frames = legacy(self.hot, fork=True)
         cold = self.cold()

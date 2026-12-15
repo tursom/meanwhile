@@ -36,8 +36,8 @@ class NativeContractTest(unittest.TestCase):
         self.assertIn('profile', RULES.resolve('core.Character').model_fields)
         copy = Contracts(json.loads(json.dumps(raw, sort_keys=True)))
         self.assertEqual(copy.digest, RULES.digest)
-        self.assertEqual(copy.types['social.Affection'].thresholds[150], '满值')
-        raw['types']['social.Affection']['thresholds']['150'] = '最高'
+        self.assertEqual(copy.types['social.Affection'].thresholds[100], '满值')
+        raw['types']['social.Affection']['thresholds']['100'] = '最高'
         self.assertNotEqual(Contracts(raw).digest, RULES.digest)
         with self.assertRaises(ValueError):
             Contracts(json.dumps(raw).encode())
@@ -215,9 +215,16 @@ class ContractTest(unittest.TestCase):
         ]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 advance(self.start, turn(bad))
-        for value in (-151, 151, False, 1.5):
+        for value in (-101, 101, False, 1.5):
             with self.assertRaises(ValueError):
                 advance(self.start, turn({}, relationships={'anna->tursom': {'affection': value}}))
+
+    def test_affection_limits(self):
+        for value, op in ((-100, 'decrease'), (100, 'increase')):
+            result = advance(self.start, turn({}, relationships={'anna->tursom': {'affection': value}}))
+            self.assertEqual(result['relationships']['anna->tursom']['affection'], value)
+            with self.assertRaises(ValueError):
+                advance(result, turn({}, relationships={'anna->tursom': {'affection': {op: 1}}}))
 
     def test_reference_and_delta(self):
         request = turn({'posture': 'standing', 'gaze': None, 'gaze_scene': '窗外',
