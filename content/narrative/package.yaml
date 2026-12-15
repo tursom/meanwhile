@@ -1,7 +1,11 @@
+format: meanwhile.package/2
+package_id: ed34749b-10b2-5235-a3de-e3ac8c7cd700
 id: narrative
 version: 1.0.0
 resources:
 - id: narrative.Character
+  resource_id: 7950af7f-134a-5229-b890-3a7df4ade1e9
+  resource_version: 1.0.0
   type: core.ResourceType
   data:
     fields:
@@ -33,6 +37,8 @@ resources:
   metadata:
     name: 人物
 - id: narrative.Map
+  resource_id: 109abb62-3721-562c-ab24-01401ce2a84f
+  resource_version: 1.0.0
   type: core.ResourceType
   data:
     fields:
@@ -43,6 +49,8 @@ resources:
   metadata:
     name: 场景与通道
 - id: narrative.Lore
+  resource_id: 120df80f-2e48-5719-b49a-39566cda0982
+  resource_version: 1.0.0
   type: core.ResourceType
   data:
     fields:
@@ -75,6 +83,8 @@ resources:
   metadata:
     name: 世界书条目
 - id: narrative.World
+  resource_id: 8193e40b-11ad-5387-a018-1f9093cd0e00
+  resource_version: 1.0.0
   type: core.ResourceType
   data:
     fields:
@@ -117,6 +127,8 @@ resources:
   metadata:
     name: 世界
 - id: narrative.Story
+  resource_id: 5e410ab1-afa4-532c-8975-283a3a825a5f
+  resource_version: 1.0.0
   type: core.ResourceType
   data:
     fields:
@@ -169,6 +181,8 @@ resources:
   metadata:
     name: 故事
 - id: narrative.Views
+  resource_id: 96d5eb56-81c5-514d-94a6-20d8ec35fb4a
+  resource_version: 1.0.0
   type: core.ResourceType
   data:
     fields:

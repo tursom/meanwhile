@@ -7,11 +7,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import quote, urlencode
+from uuid import uuid4
 
 from story_server.test_http import IsolatedHTTP
 import resource_catalog
 import resource_library
 from workshop.manager import database, digest, serialize
+from workshop.locks import release_digest
 from workshop.remote import Registry
 
 
@@ -24,7 +26,7 @@ LIFE = '/packages/official/life/versions/1.0.0'
 PROFILE = BASE + '/profiles/' + quote('药铺')
 
 
-class WorkshopHTTP(IsolatedHTTP):
+class WorkshopFixture(IsolatedHTTP):
     def setUp(self):
         super().setUp()
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -51,9 +53,18 @@ class WorkshopHTTP(IsolatedHTTP):
         requires = {k: dict(version=v, namespace='official',
                             sha256=self.entries[f'/packages/official/{k}/versions/{v}']['sha256'])
                     for k, v in manifest.get('requires', {}).items()}
-        self.entries[path] = dict(id=name, namespace=owner, version=version, size=len(raw), sha256=digest(raw),
+        self.entries[path] = dict(format='meanwhile.release/2', package_id=manifest['package_id'],
+                                  provides=resource_catalog.provides(manifest), id=name, namespace=owner,
+                                  version=version, size=len(raw), sha256=digest(raw),
                                   digest=digest(serialize(manifest).encode()), requires=requires, license='MIT',
                                   rating='general', description='', installable=True, status='published')
+        children = {k: self.entries[f'/packages/official/{k}/versions/{v}']['release_digest']
+                    for k, v in manifest.get('requires', {}).items()}
+        self.entries[path]['release_digest'] = release_digest(self.entries[path], children)
+
+    def add_empty(self, name, version, package_id):
+        self.add(serialize(dict(format='meanwhile.package/2', id=name, package_id=package_id,
+                                version=version, resources=[])).encode())
 
     def remote(self, remote, path, body=None, *, binary=False):
         self.requests.append((remote.url, remote.token, path))
@@ -78,6 +89,8 @@ class WorkshopHTTP(IsolatedHTTP):
                     version='1.2.3', license='MIT', rating='general', description='精选')
         return self.call(BASE + '/bundles/preview', data, 'admin', expected)
 
+
+class WorkshopHTTP(WorkshopFixture):
     def test_cross_source_resolution_only_uses_local_aliases(self):
         self.entries[FANTASY]['requires']['human'].update(source='demo', url='https://invalid.example')
         roots = ['mirror:' + ROOT]
@@ -96,7 +109,13 @@ class WorkshopHTTP(IsolatedHTTP):
         profile = self.call(BASE + '/profiles', token='admin')['items'][0]
         self.assertEqual(profile['overrides'], overrides)
         self.bundle(result['lock_id'], 409)
+        mirrored = self.plan([ROOT, 'mirror:official/life@1.0.0'])
+        self.assertEqual(len(mirrored['packages']), 5)
+        self.mirror[LIFE] = dict(self.entries[LIFE], license='changed')
+        self.apply(mirrored, 409)
         self.plan([ROOT, 'mirror:official/life@1.0.0'], expected=409)
+        self.mirror.clear()
+        self.apply(mirrored)
 
     def test_mirror_must_match_binding_and_stay_pinned(self):
         for change, status in [({'sha256': '0' * 64}, 409), ({'namespace': 'bob'}, 502), ({'version': '1.1.0'}, 502)]:
@@ -112,11 +131,59 @@ class WorkshopHTTP(IsolatedHTTP):
         self.apply(pending, 409)
         self.assertEqual(self.call(BASE + '/profiles', token='admin')['items'], [])
 
+    def test_release_requires_v2_identity_and_valid_provisions(self):
+        release = self.entries[FANTASY]
+        item = release['provides'][0]
+        invalid = [dict(format='workshop.release/1'), dict(package_id='A' * 8 + release['package_id'][8:]),
+                   dict(provides=[item, item]), dict(provides=[item, dict(item, id='fantasy.Other')])]
+        for field, value in [('id', 'other.Map'), ('resource_id', 'invalid'), ('resource_version', '01.0.0'),
+                             ('coexistence', 'unknown'), ('definition_digest', 'bad')]:
+            invalid.append(dict(provides=[dict(item, **{field: value})]))
+        for changes in invalid:
+            with self.subTest(changes=changes), patch.dict(release, changes):
+                self.plan(expected=502)
+        for key in ('format', 'package_id', 'provides'):
+            with self.subTest(missing=key), patch.dict(release):
+                del release[key]
+                self.plan(expected=502)
+                self.entries['/packages?q='] = dict(items=[release])
+                self.call(BASE + '/search?source=demo', token='admin', expected=502)
+
+    def test_identity_conflicts_across_names_and_sources(self):
+        uid = self.entries[LIFE]['package_id']
+        for version in ('1.0.0', '2.0.0'):
+            self.add_empty('extra', version, uid)
+            root = 'mirror:official/extra@' + version
+            detail = self.plan([ROOT, root], expected=409)['detail']
+            self.assertIn('life@1.0.0', detail)
+            self.assertIn(root, detail)
+        self.apply(self.plan())
+        for field in ('sha256', 'digest', 'release_digest'):
+            with self.subTest(field=field), patch.dict(self.entries[FANTASY], {field: '0' * 64}):
+                self.plan(expected=409)
+
+    def test_install_checks_identity_against_manifest_even_when_cached(self):
+        self.apply(self.plan())
+        release = self.entries[FANTASY]
+        for changes in (dict(package_id=str(uuid4())), dict(provides=[])):
+            with self.subTest(changes=changes), patch.dict(release, changes):
+                self.plan(profile='other', expected=409)
+                children = {k: self.entries[f'/packages/official/{k}/versions/{v["version"]}']['release_digest']
+                            for k, v in release['requires'].items()}
+                release['release_digest'] = release_digest(release, children)
+                self.apply(self.plan(profile='other'), 409)
+        self.assertEqual(len(self.call(BASE + '/profiles', token='admin')['items']), 1)
+
     def test_share_and_verify_closed_graph(self):
         self.entries[FANTASY]['description'] = 'private text'
         initial = self.apply(self.plan(overrides={'life': 'mirror'}))
         path = PROFILE + '/export?lock_id=' + initial['lock_id']
         doc = self.call(path, token='admin')
+        self.assertEqual(doc['format'], 'meanwhile.lock/2')
+        for pin in doc['packages']:
+            release = self.entries[f"/packages/{pin['namespace']}/{pin['id']}/versions/{pin['version']}"]
+            for field in ('format', 'package_id', 'provides'):
+                self.assertEqual(pin[field], release[field])
         for word in ('secret', 'http', 'private text', 'resources', 'raw', os.environ['STORY_WORKSHOP_HOME']):
             self.assertNotIn(word, serialize(doc))
 
@@ -128,6 +195,8 @@ class WorkshopHTTP(IsolatedHTTP):
             self.assertEqual(self.call(path, token='admin'), doc)
             preview(doc, 400)
         preview(dict(doc, url='https://untrusted.invalid'), 400)
+        legacy = preview(dict(doc, format='workshop.lock/1'), 400)
+        self.assertIn('旧版', legacy['detail'])
         self.assertEqual(self.requests, [])
         self.sites[MIRROR] = 'changed'
         preview(doc, 409)
@@ -139,13 +208,19 @@ class WorkshopHTTP(IsolatedHTTP):
         tampered = deepcopy(doc)
         tampered['packages'][0]['sha256'] = '0' * 64
         preview(tampered, 409)
+        tampered = deepcopy(doc)
+        tampered['packages'][0]['package_id'] = str(uuid4())
+        preview(tampered, 409)
+        tampered = deepcopy(doc)
+        tampered['packages'][0]['provides'][0]['definition_digest'] = '0' * 64
+        preview(tampered, 409)
         plan = preview(doc)
         self.assertEqual(plan['action'], 'install')
         self.assertEqual(len(self.call(BASE + '/profiles', token='admin')['items']), 1)
         self.assertEqual(self.apply(plan)['lock_id'], initial['lock_id'])
 
     def test_updates_only_suggest_complete_roots_and_search_kind(self):
-        self.add(b'id: extra\nversion: 1.0.0\nresources: []\n')
+        self.add_empty('extra', '1.0.0', str(uuid4()))
         other = 'official/extra@1.0.0'
         current, latest = 'mirror:' + ROOT, 'mirror:alice/fantasy@1.10.0'
         initial = self.apply(self.plan([current, other]))
@@ -158,6 +233,8 @@ class WorkshopHTTP(IsolatedHTTP):
         self.entries['/packages?q='] = page
         search = self.call(BASE + '/search?source=demo', token='admin')
         self.assertEqual([p['kind'] for p in search['items']], ['package', 'bundle', 'package'])
+        self.assertEqual(search['items'][0]['package_id'], release['package_id'])
+        self.assertEqual(search['items'][0]['provides'], release['provides'])
         result = self.call(PROFILE + '/updates?lock_id=' + initial['lock_id'], token='admin')
         self.assertEqual(result, dict(items=[dict(current=current, latest=latest)], roots=[latest, other]))
         self.assertEqual(self.call(BASE + '/profiles', token='admin')['items'][0]['lock_id'], initial['lock_id'])
@@ -168,8 +245,12 @@ class WorkshopHTTP(IsolatedHTTP):
         with patch.object(resource_library, 'source_snapshot', side_effect=AssertionError('unexpected local read')):
             plan = self.bundle(initial['lock_id'])
             self.assertEqual(self.sent, [])
-            self.assertEqual(resource_catalog.parse_manifest(plan['raw']), dict(
-                id='selection', version='1.2.3', requires=dict(fantasy='1.0.0', life='1.0.0'), resources=[]))
+            manifest = resource_catalog.parse_manifest(plan['raw'])
+            self.assertNotIn(manifest['package_id'], {p['package_id'] for p in self.entries.values()})
+            self.assertEqual(manifest, dict(
+                format='meanwhile.package/2', package_id=manifest['package_id'],
+                id='selection', version='1.2.3', requires=dict(fantasy='1.0.0', life='1.0.0'), resources=[],
+                dependency_ids={self.entries[p]['id']: self.entries[p]['package_id'] for p in (FANTASY, LIFE)}))
             path = BASE + '/publish/' + plan['plan_id'] + '/confirm'
             self.call(path, {}, 'admin')
             self.call(path, {}, 'admin')
@@ -181,6 +262,7 @@ class WorkshopHTTP(IsolatedHTTP):
                                            for k in ('namespace', 'sha256', 'version')} for p in (FANTASY, LIFE)})
         self.assertNotIn('shared.anna', serialize(body))
         pending = self.bundle(initial['lock_id'])
+        self.assertEqual(pending['raw'], plan['raw'])
         self.apply(self.plan())
         self.call(BASE + '/publish/' + pending['plan_id'] + '/confirm', {}, 'admin', 409)
         self.assertEqual(len(self.sent), 1)
@@ -228,7 +310,7 @@ class WorkshopHTTP(IsolatedHTTP):
         first, stale = self.plan(), self.plan()
         initial = self.apply(first)
         self.apply(stale, 409)
-        self.add(b'id: life\nversion: 2.0.0\nresources: []\n')
+        self.add_empty('life', '2.0.0', self.entries[LIFE]['package_id'])
         two = 'official/life@2.0.0'
         self.assertIn('life@1.0.0', self.plan((ROOT, two), expected=409)['detail'])
         plan = self.plan((two,))
@@ -246,24 +328,27 @@ class WorkshopHTTP(IsolatedHTTP):
         self.apply(pending, 502)
         self.plan(expected=502)
 
-    def test_legacy_lock_offline_rollback_preserves_id(self):
+    def test_old_locks_are_not_silently_upgraded(self):
         first = self.apply(self.plan())
+        self.requests.clear()
         with database() as manager:
-            packages = manager.lock(first['lock_id'])['packages']
-            for package in packages:
-                del package['source'], package['kind']
-            legacy = serialize(dict(format=1, source='demo', registry=dict(site_id='local', url=DEMO),
-                                    roots=[ROOT], packages=packages))
-            old_id = digest(legacy.encode())
-            manager.db.execute('INSERT INTO locks VALUES (?,?)', (old_id, legacy))
-            manager.db.execute('UPDATE profiles SET current_id=?', (old_id,))
-        doc = self.call(PROFILE + '/export?lock_id=' + old_id, token='admin')
-        self.assertTrue(all(p['source'] == 'demo' and p['kind'] == 'package' for p in doc['packages']))
-        self.apply(self.plan(['official/life@1.0.0']))
-        os.environ['STORY_REGISTRIES'] = '{}'
-        self.assertEqual(self.apply(self.plan((), 'rollback'))['lock_id'], old_id)
-        with database() as manager:
-            self.assertIn('fantasy', manager.manifests('药铺', old_id))
+            lock = manager.lock(first['lock_id'])
+            self.assertEqual(lock['format'], 3)
+            for package in lock['packages']:
+                del package['format'], package['package_id'], package['provides']
+            for version in (2, 1):
+                if version == 1:
+                    lock['registry'] = lock.pop('registries')['demo']
+                    for package in lock['packages']:
+                        del package['source'], package['kind']
+                legacy = serialize(dict(lock, format=version))
+                old_id = digest(legacy.encode())
+                manager.db.execute('INSERT INTO locks VALUES (?,?)', (old_id, legacy))
+                manager.db.execute('UPDATE profiles SET current_id=?', (old_id,))
+                error = self.call(PROFILE + '/export?lock_id=' + old_id, token='admin', expected=409)
+                self.assertIn('旧版', error['detail'])
+                self.plan(expected=409)
+        self.assertEqual(self.requests, [])
 
     def test_prune_keeps_previous_and_other_profiles(self):
         def counts():
@@ -274,7 +359,7 @@ class WorkshopHTTP(IsolatedHTTP):
         self.apply(self.plan(['official/life@1.0.0'], profile='other'))
         versions = []
         for version in ('2.0.0', '3.0.0'):
-            self.add(f'id: life\nversion: {version}\nresources: []\n'.encode())
+            self.add_empty('life', version, self.entries[LIFE]['package_id'])
             versions.append(self.apply(self.plan(['official/life@' + version]))['lock_id'])
         self.assertEqual(counts(), (3, 3))
         self.requests.clear()
@@ -290,6 +375,8 @@ class WorkshopHTTP(IsolatedHTTP):
                     bindings=dict.fromkeys(('human', 'life', 'shared', 'narrative'), 'official'))
         local = {key.split('/')[3]: raw.decode() for key, raw in self.raw.items()}
         with patch.object(resource_library, 'source_snapshot', return_value=(local, 'v1')):
+            with patch.dict(self.entries[LIFE], package_id=str(uuid4())):
+                self.call(BASE + '/publish/preview', data, 'admin', 409)
             p = self.call(BASE + '/publish/preview', data, 'admin')
             path = BASE + '/publish/' + p['plan_id'] + '/confirm'
             with patch.object(resource_library, 'source_snapshot', return_value=(local, 'v2')):

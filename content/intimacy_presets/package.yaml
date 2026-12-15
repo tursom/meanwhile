@@ -1,8 +1,12 @@
+format: meanwhile.package/2
+package_id: 38b4208d-1779-5594-947f-ad0d9c732ff9
 id: intimacy_presets
 version: 1.0.0
 requires: {}
 resources:
 - id: intimacy_presets.Types
+  resource_id: bda116ce-a194-561b-a9e6-afd8cd4275f9
+  resource_version: 1.0.0
   type: core.TypePackage
   metadata:
     name: 亲密预设

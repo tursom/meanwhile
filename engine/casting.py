@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 
 from contracts import Nonblank, Strict
 import opening
+import portable
 from profiles import Card
 from resource_catalog import PackageId
 import setting
@@ -45,6 +46,7 @@ class Entry(Strict):
 
 
 class Casting(Strict):
+    openings: dict[portable.Prefix, portable.Mount] = Field(default_factory=dict, max_length=8)
     packages: list[PackageId] = Field(default_factory=list, max_length=128)
     initial: opening.Patch = Field(default_factory=dict)
     control: Identifier | None = None
@@ -96,6 +98,7 @@ def options(story_id, start=None):
                                        if name.partition('.')[0] == key})}
                 for key, p in library['packages'].items()}
     return {'cards': cards, 'slots': slots, 'initial_control': config.initial_control, 'packages': packages,
+            'openings': portable.options(library),
             'scenes': {key: room['name'] for key, room in rooms.items()}}
 
 
@@ -256,6 +259,12 @@ def preview(story_id, start=None, player=None, answers=None, seed=None, casting=
     result = {'cast': cast, 'warnings': runtime['catalog'].get('casting', {}).get('warnings', []), 'seed': seed,
               'packages': {name: p['version'] for name, p in runtime['catalog']['packages'].items()},
               'controlled_id': snap['controlled_id']}
+    if plan := runtime['catalog'].get('casting', {}).get('openings'):
+        result['openings'] = {}
+        for prefix, report in plan.items():
+            growth = {who: {k: snap['components']['character:' + who][k] for k in names}
+                      for who, names in report['growth_fields'].items()}
+            result['openings'][prefix] = {**report, 'growth': growth}
     if inspect:
         result['initial'] = opening.editable(snap)
     return result

@@ -51,8 +51,9 @@ def lookup(session, namespace, name, version):
 
 
 def pinned(session, name, pin):
+    from .policy import is_visible
     row = lookup(session, pin['namespace'], name, pin['version'])
-    if not row or row.status != 'published':
+    if not row or not is_visible(session, row):
         raise HTTPException(422, f'依赖未发布或不可安装：{pin["namespace"]}/{name}@{pin["version"]}')
     if row.sha256 != pin['sha256']:
         raise HTTPException(422, f'依赖原文摘要不符：{name}')

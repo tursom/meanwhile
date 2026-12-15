@@ -1,9 +1,15 @@
+format: meanwhile.package/2
+package_id: d4b6e9d8-ab9c-597c-8346-f9cb82063bfe
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
 id: homecare
 version: 1.0.0
 requires:
   narrative: 1.0.0
 resources:
 - id: homecare.Host
+  resource_id: cbff1449-5331-5d5d-92cc-1e309619d44f
+  resource_version: 1.0.0
   type: narrative.Character
   metadata: {name: 独居的屋主}
   data:
@@ -12,6 +18,8 @@ resources:
     background:
       history: [一个人住在榆树里的一套一居室，平日里的时间和空间都由自己安排。]
 - id: homecare.Parent
+  resource_id: b437bcfa-a0fd-5823-9760-3219c2dc342d
+  resource_version: 1.0.0
   type: narrative.Character
   metadata: {name: 周宁}
   data:
@@ -31,6 +39,8 @@ resources:
       - user: 我这儿只有大人的拖鞋。
         character: 穿袜子就行。对了，别信她说自己在家也能穿鞋上沙发，我可没答应过。
 - id: homecare.Child
+  resource_id: 7c903295-ab8f-59b7-98b7-942b1b177b3b
+  resource_version: 1.0.0
   type: narrative.Character
   metadata: {name: 果果}
   data:
@@ -50,6 +60,8 @@ resources:
       - user: 这只纸箱你想拿来做什么？
         character: 先借我一面墙行吗？我要看看它能不能靠墙站住。能站住我再告诉你。
 - id: homecare.Younger
+  resource_id: 096b7e5c-5d7d-5eab-a62d-eaa624b8a472
+  resource_version: 1.0.0
   type: narrative.Character
   metadata: {name: 小满}
   data:
@@ -65,6 +77,8 @@ resources:
     speech:
     - {language: zh, when: 想加入游戏, style: 先模仿一段音效，接着问这算不算也有自己的角色。}
 - id: homecare.Neighbor
+  resource_id: 2630057f-3956-56e5-8ee5-3dcc9efa534b
+  resource_version: 1.0.0
   type: narrative.Character
   metadata: {name: 许澄}
   data:
@@ -78,6 +92,8 @@ resources:
     speech:
     - {language: zh, when: 有不同意见, style: 会先说清自己不想做什么，再提一个具体的替代办法。}
 - id: homecare.Father
+  resource_id: 6bd9324b-97c6-5fa1-b23d-a59f002c04a4
+  resource_version: 1.0.0
   type: narrative.Character
   metadata: {name: 许朝阳}
   data:
@@ -88,6 +104,8 @@ resources:
     speech:
     - {language: zh, when: 交代接送, style: 把几点出发、几点能到分开说，行程有变就打电话。}
 - id: homecare.Map
+  resource_id: 7e1fd9fb-60cd-5e82-97e1-89c86c7edf17
+  resource_version: 1.0.0
   type: narrative.Map
   metadata: {name: 榆树里的一居室}
   data:
@@ -144,6 +162,8 @@ resources:
       neighbor_door: {a: landing, b: nextdoor, door: closed}
       crosswalk: {a: street, b: garage, door: open}
 - id: homecare.Home
+  resource_id: 5b3241e7-c7e8-5232-a49c-0f5b2118c3ef
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata: {name: 临时帮朋友照看孩子}
   data:
@@ -156,6 +176,8 @@ resources:
       {{host.name}}是独居的成年人。朋友或邻居临时有事，会把孩子送到{{host.name}}家里，请屋主代为照看几个小时。具体来了谁以本次交接和现场为准，其他家庭成员不会自动来访。这里是屋主平时生活的私人住宅，家里的规矩由屋主决定。没有固定课程、收费或长期寄住约定。
       默认从屋主身边写起。按当前控制对象的所见所闻叙述，只让其他人主动说话和行动。换视角不改变谁是主人、谁来做客。屋主可以继续手头的事、提条件或改变安排；孩子也会拒绝、自己找事做或想联系家长。相处按实际年龄和熟悉程度展开，尊重隐私，照护保持适龄。
 - id: homecare.Pickup
+  resource_id: bab5724a-3ab0-5525-a7c4-87837a78616f
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata: {name: 说好几点来接}
   data:
@@ -168,6 +190,8 @@ resources:
       送孩子来的家长与屋主有彼此的联系方式。交接时可以聊上次吃饭、忌口、孩子带了什么、几点回来；没说过的事不要当成双方都知道。家长离开后看不见屋里的事，来电和消息只传达实际说过的内容。逐家核对接回人、时间和随身物品，改时间需要商量。家长回来按铃，见面交接后只结束对应孩子的托付。屋主的接送备忘随实际约定更新，接走后清掉对应一条。
       一次展开眼前的一件事，不直接跳到接走。下次再来可以记得一只放错位置的杯子、一件没做完的东西或一条说好的家规，但下一次托付要另约。
 - id: homecare.Box
+  resource_id: 79feeb67-da9c-57b4-b269-ddc27522b7e8
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata: {name: 一只空纸箱}
   data:
@@ -179,6 +203,8 @@ resources:
     content: |-
       窗边的纸箱原本装着一盏台灯。{{child.name}}看中正面那个方方的开口，想做一台纸电视，让妈妈回来时能看一场只有一分钟的节目。得先问纸箱还要不要、哪里可以铺开画。屋主忙时，孩子可以先画节目单；如果不借纸箱，换个游戏或安静待着也可以。只在合适时提起，别默认已经答应、动手或做好了。
 - id: homecare.Together
+  resource_id: e7701b81-6e79-5ff8-b0ee-35b19c8a21c0
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata: {name: 有人想玩，有人想静一静}
   data:
@@ -191,6 +217,8 @@ resources:
       只有多个孩子实际在场时才展开同伴互动。孩子可以一起玩，也可以各做各的。先回应屋主正在关注的人，其他人手里的事情仍在继续，不必每人轮流接一句话。别把照看小孩的责任交给年长的孩子。
       如果玩起纸电视，一个人画画、一个人配音也能开播。有人不想露脸，可以只画字幕，也可以不参加。要是有人先被接走，没做完的道具带走还是留下、下次要不要接着玩，让孩子们自己商量。
 - id: homecare.World
+  resource_id: 252a361e-0173-5b54-9c9e-d1156b6a7bd2
+  resource_version: 1.0.0
   type: narrative.World
   metadata: {name: 榆树里}
   data:
@@ -216,6 +244,8 @@ resources:
         - perception.Local
     lore: {home: homecare.Home, pickup: homecare.Pickup, box: homecare.Box, together: homecare.Together}
 - id: homecare.Story
+  resource_id: 5d0624e1-103f-59c0-b099-f9df4259215e
+  resource_version: 1.0.0
   type: narrative.Story
   metadata:
     name: 居家托管

@@ -7,6 +7,8 @@ import unittest
 import yaml
 from pathlib import Path
 
+from test_package_fixtures import resource
+
 
 class StoryTest(unittest.TestCase):
     def setUp(self):
@@ -162,10 +164,8 @@ class StoryTest(unittest.TestCase):
 
     def test_creation_policy_and_alternate_template(self):
         story = self.package('saint_petersburg')
-        story['resources'].append({
-            'id': 'saint_petersburg.Alternate', 'type': 'narrative.Character',
-            'extends': 'shared.tursom', 'data': {'identity': {'name': '明'}},
-        })
+        story['resources'].append(resource('saint_petersburg.Alternate', 'narrative.Character',
+                                           {'identity': {'name': '明'}}, extends='shared.tursom'))
         rules = self.resource(story, 'saint_petersburg.Story')
         rules['creation'].update({
             'major': {'field': 'identity.major', 'label': '专业', 'type': 'Text', 'mode': 'required'},
@@ -223,7 +223,9 @@ class StoryTest(unittest.TestCase):
     def test_pinned_rules_without_sdk(self):
         (self.root / 'engine/story_sdk.py').unlink()
         story = self.package('saint_petersburg')
-        story['requires']['demo'] = self.package('demo')['version']
+        demo = self.package('demo')
+        story['requires']['demo'] = demo['version']
+        story['dependency_ids']['demo'] = demo['package_id']
         config = self.resource(story, 'saint_petersburg.Story')
         config['starts']['初遇']['characters']['anna']['posture'] = 'lying'
         self.write_package(story)

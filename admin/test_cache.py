@@ -1,5 +1,6 @@
 """Request-boundary cache tests against private content manifests."""
 
+import json
 import os
 from pathlib import Path
 import sys
@@ -77,6 +78,41 @@ class CacheTest(PrivateAdminTestCase):
         self.assertIn('herbalist', [s['id'] for s in bridge.list_stories()])
         self.assert_cache(before, reloaded=True)
 
+    def test_player_story_refresh_and_frozen_save(self):
+        self.cached()
+        view = resource_library.list_resources()
+        forests = {}
+        players = self.base / 'player_content'
+        for _ in range(2):
+            view = resource_library.create_package(view['revision'], '森林故事')
+            key = view['created_package']
+            draft = view['manifests'][key]['data']
+            forests[key] = draft['package_id']
+            draft['requires'] = dict.fromkeys(('narrative', 'fantasy', 'shared'), '1.0.0')
+            draft['resources'].append({
+                'id': f'{key}.Story', 'type': 'narrative.Story',
+                'data': {'name': '森林', 'slug': key, 'world': 'fantasy.World', 'cast': {'traveler': 'shared.tursom'},
+                         'initial_control': 'traveler', 'default_start': '开篇', 'starts': {'开篇': {'scene': 'porch'}}},
+            })
+            view = resource_library.edit_package(key, view['revision'], raw=json.dumps(draft), save=True)
+        forest_a, forest_b = forests
+        stories = {s['id']: s['name'] for s in bridge.list_stories()}
+        self.assertEqual({stories[key] for key in forests}, {'森林'})
+        original = bridge.create_new_save('私有档', forest_b)['head_detail']['snapshot']
+        packages = original['resources']['catalog']['packages']
+        self.assertEqual(packages.keys() & forests.keys(), {forest_b})
+        self.assertEqual(packages[forest_b]['package_id'], forests[forest_b])
+        path = players / forest_b / 'package.yaml'
+        path.write_text(path.read_text(encoding='utf-8').replace('森林', '密林'), encoding='utf-8')
+        stories = {s['id']: s['name'] for s in bridge.list_stories()}
+        self.assertEqual(stories[forest_b], '密林')
+        self.assertEqual(stories[forest_a], '森林')
+        path.unlink()
+        self.assertEqual({s['id'] for s in bridge.list_stories()} & forests.keys(), {forest_a})
+        saved = bridge.get_save_node('私有档', 0)['snapshot']
+        self.assertEqual(setting.pinned_story(saved).name, '森林')
+        self.assertEqual(saved, original)
+
     def test_dependency_edit_updates_templates_and_rejects_stale_revision(self):
         before = self.cached()
         view = resource_library.list_resources()
@@ -114,7 +150,7 @@ class CacheTest(PrivateAdminTestCase):
         before = self.cached()
         path = self.content / 'fantasy/package.yaml'
         original = path.read_text(encoding='utf-8')
-        path.write_text('id: other\nversion: 1.0.0\nresources: []\n', encoding='utf-8')
+        path.write_text(original.replace('id: fantasy\n', 'id: other\n', 1), encoding='utf-8')
         for request in (bridge.get_overview, bridge.list_stories):
             with self.subTest(request=request), self.assertRaises(ValueError):
                 request()

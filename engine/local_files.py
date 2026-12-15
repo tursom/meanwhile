@@ -58,6 +58,20 @@ def info(folder, name=None):
     return os.fstat(folder) if name is None else os.stat(name, dir_fd=folder, follow_symlinks=False)
 
 
+def mkdir(folder, name):
+    if os.name == 'nt':
+        (folder / name).mkdir(mode=0o700)
+    else:
+        os.mkdir(name, mode=0o700, dir_fd=folder)
+
+
+def rmdir(folder, name):
+    if os.name == 'nt':
+        (folder / name).rmdir()
+    else:
+        os.rmdir(name, dir_fd=folder)
+
+
 def open_file(folder, name, flags):
     if os.name == 'nt':
         return win_files.open_file(folder / name, flags)
@@ -69,6 +83,15 @@ def replace(folder, tmp, name):
         os.replace(folder / tmp, folder / name)
     else:
         os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+
+
+def publish_new(folder, tmp, name):
+    """Publish a complete file without replacing a concurrently created destination."""
+    if os.name == 'nt':
+        os.rename(folder / tmp, folder / name)  # Windows rename never overwrites.
+    else:
+        os.link(tmp, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+        os.unlink(tmp, dir_fd=folder)
 
 
 def unlink(folder, name):

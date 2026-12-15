@@ -1,7 +1,11 @@
+format: meanwhile.package/2
+package_id: d328adee-9c98-585f-b5b1-210135f71925
 id: magic
 version: 1.0.0
 resources:
 - id: magic.Types
+  resource_id: 70bb7326-3c10-549c-9831-737355deefa0
+  resource_version: 1.0.0
   type: core.TypePackage
   data:
     definitions:

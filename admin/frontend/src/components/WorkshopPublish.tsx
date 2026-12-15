@@ -1,7 +1,65 @@
 import { useEffect, useState } from 'react';
-import { Eye, RefreshCw } from 'lucide-react';
+import { Download, Eye, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import type { BundleInput, PublishInput, PublishPreview, ResourceLibrary, WorkshopProfile } from '../types';
+import { publicKey, SecurityDetails } from './WorkshopSecurity';
+
+function download(name: string, body: string, type: string) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([body], { type }));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Only forward public fields of meanwhile.attestation/1. Signatures, scope and
+// authority are verified by the server; never forward the file or parser errors.
+function publicEnvelope(value: unknown): value is Record<string, unknown> {
+  const signature = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]{86}$/.test(v);
+  const key = (v: unknown) => typeof v === 'string' && publicKey.test(v);
+  if (!object(value) || !object(value.statement) || !signature(value.signature)
+    || !Object.keys(value).every((k) => ['statement', 'signature', 'cosignatures'].includes(k))
+    || ('cosignatures' in value && !(Array.isArray(value.cosignatures) && value.cosignatures.every(signature)))) return false;
+  const s = value.statement;
+  if (s.format !== 'meanwhile.attestation/1' || !key(s.issuer) || !key(s.key_id)) return false;
+  return Object.entries(s).every(([field, v]) => {
+    switch (field) {
+      case 'format': case 'issuer': case 'key_id': return true;
+      case 'type': return typeof v === 'string' && /^[a-z_]+$/.test(v);
+      case 'result': return v === 'approved' || v === 'rejected';
+      case 'subject': case 'policy': {
+        const fields = field === 'subject' ? ['package_id', 'version', 'release_digest'] : ['id', 'jurisdiction', 'version'];
+        return object(v) && Object.entries(v).every(([k, text]) => fields.includes(k) && typeof text === 'string');
+      }
+      case 'expires_at': return v === null || Number.isSafeInteger(v);
+      case 'issued_at': case 'until': case 'sequence': case 'threshold': return Number.isSafeInteger(v);
+      case 'new_key': case 'delegate': return key(v);
+      case 'cosigners': case 'keys': return Array.isArray(v) && v.every(key);
+      case 'target': case 'previous': return typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
+      case 'package_id': return typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v);
+      default: return false;
+    }
+  });
+}
+
+export async function readAttestations(file: File) {
+  if (file.size > 1024 * 1024) throw new Error('声明文件过大');
+  let data: unknown;
+  try {
+    data = JSON.parse(await file.text());
+  } catch {
+    throw new Error('只能上传公开声明 JSON，禁止上传私钥。');
+  }
+  const list: unknown[] = Array.isArray(data) ? data : [data];
+  if (!list.length || list.length > 128 || !list.every(publicEnvelope) || /private[ _-]*key|私钥/i.test(JSON.stringify(list))) {
+    throw new Error('仅接受公开签名声明对象或数组，禁止上传私钥或附加字段。');
+  }
+  return list;
+}
 
 export function PublishForm({ source, profile, onPreview }: {
   source: string;
@@ -107,8 +165,15 @@ export function PublishForm({ source, profile, onPreview }: {
   </form>;
 }
 
-export function PublishDetails({ input, preview }: { input: PublishInput | BundleInput; preview: PublishPreview }) {
+export function PublishDetails({ input, preview, disabled, onAttest, fileError }: {
+  input: PublishInput | BundleInput;
+  preview: PublishPreview;
+  disabled: boolean;
+  onAttest: (file: File) => void;
+  fileError?: string;
+}) {
   const dependencies = Object.entries(preview.requires);
+  const { release, security } = preview;
   return <>
     <div className="field">
       <strong className="mono">{input.source} · {input.namespace}/{input.id}@{preview.version}</strong>
@@ -123,6 +188,32 @@ export function PublishDetails({ input, preview }: { input: PublishInput | Bundl
     </div>)}
     <strong>{'lock_id' in input ? '整合包清单' : '发布原文 · package.yaml'}</strong>
     <pre className="json-pre workshop-raw">{preview.raw}</pre>
+    {release && <section className="workshop-stack workshop-signing">
+      <div className="toolbar-left">
+        <strong>离线签名</strong>
+        <button type="button" className="btn btn-sm" onClick={() => download('release.json', JSON.stringify(release, null, 2), 'application/json')}>
+          <Download size={14} />下载 release.json
+        </button>
+        <button type="button" className="btn btn-sm" onClick={() => download('package.yaml', preview.raw, 'application/yaml')}>
+          <Download size={14} />下载原文
+        </button>
+      </div>
+      <div className="field">
+        <small className="mono muted">原文 SHA-256 {release.sha256} · {release.size} 字节</small>
+        <SecurityDetails pkg={{ ...release, security }} />
+      </div>
+      {security ? <small role="status">公开声明已附加，请核对后确认发布。</small> : <div className="field">
+        <label htmlFor="publish-attestations">上传公开声明 JSON（可选）</label>
+        <small className="casting-warning">私钥仅用于离线签名，切勿上传。选择文件后将提交声明对象或数组进行核验；不选文件可直接无签名发布。</small>
+        <input id="publish-attestations" className="input" type="file" accept=".json,application/json" disabled={disabled}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) onAttest(file);
+          }} />
+        {fileError && <small className="casting-warning" role="alert">{fileError} 请重新选择文件。</small>}
+      </div>}
+    </section>}
     <span className="casting-warning">{'lock_id' in input
       ? `将向「${input.source}」提交生成的整合包清单，请核对依赖及发布权限。`
       : `完整原文将提交至「${input.source}」，包括注释、隐藏资料和剧情内容。请核对发布权限和敏感信息。`}</span>

@@ -16,6 +16,7 @@ import state
 import story
 import timeline
 from test_evolution import pulse, wait
+from test_package_fixtures import resource
 
 
 def data(manifests, name):
@@ -130,7 +131,7 @@ class UpgradeTest(unittest.TestCase):
 
     def test_rebind_only_and_dynamic_guard(self):
         for name, n in [('Light', 1), ('Heavy', 3)]:
-            self.old['chime']['resources'].append(dict(id='chime.' + name, type='core.GraphProgram',
+            self.old['chime']['resources'].append(resource('chime.' + name, 'core.GraphProgram',
                 data=dict(ir='story.graph/1', select={'lamp': 'chime.Lamp'}, derive={'chime.Weight': n})))
         world = data(self.old, 'World')
         world['bindings'] = {'chime.Weight': 'chime.Light'}
@@ -157,7 +158,7 @@ class UpgradeTest(unittest.TestCase):
         for manifests in (self.old, self.new):
             data(manifests, 'Burn')['evolution']['rate'] = -1
             data(manifests, 'World')['bindings'] = {'chime.Level': 'chime.Gauge'}
-            manifests['chime']['resources'].append(dict(id='chime.Gauge', type='core.GraphProgram',
+            manifests['chime']['resources'].append(resource('chime.Gauge', 'core.GraphProgram',
                 data=dict(ir='story.graph/1', select={'lamp': 'chime.Lamp'},
                           derive={'chime.Level': {'get': 'lamp.fuel'}})))
         self.start()

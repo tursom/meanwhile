@@ -1,7 +1,13 @@
+format: meanwhile.package/2
+package_id: dbe14009-f5b9-5d6c-861c-252276c5d930
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
 id: shared
 version: 1.0.0
 resources:
 - id: shared.anna
+  resource_id: 93003e5f-7e1d-524b-b68f-91b0a7592a95
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -158,6 +164,8 @@ resources:
   metadata:
     name: 安娜
 - id: shared.tursom
+  resource_id: 4e35bc20-6343-52f9-8a7d-b26f76a7cc81
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:

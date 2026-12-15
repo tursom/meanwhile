@@ -1,7 +1,13 @@
+format: meanwhile.package/2
+package_id: b67f1ec8-50d3-5edb-84e8-b93f5a5bc1bb
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
 id: coast
 version: 1.0.0
 resources:
 - id: coast.station
+  resource_id: 44ca20ec-e04e-5213-b11e-95d7946fa83b
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     identity:
@@ -10,6 +16,8 @@ resources:
   metadata:
     name: 观测站
 - id: coast.civic
+  resource_id: a7e66614-08ab-5d0c-8019-ce8e40b85f6b
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     identity:

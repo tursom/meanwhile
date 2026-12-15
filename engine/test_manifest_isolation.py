@@ -11,7 +11,7 @@ import creation
 import resource_catalog
 import setting
 import state
-from test_solo import manifest_for
+from test_package_fixtures import manifest, manifest_for, resource
 from test_visits import invite
 import timeline
 
@@ -26,13 +26,10 @@ def combination(version):
     data['harbor.World']['name'] = '世界' + version
     data['harbor.Map']['scenes']['studio']['name'] = '影室' + version
     data['harbor.Photographer']['identity']['name'] = '搭档' + version
-    manifests['guests'] = {'id': 'guests', 'version': version, 'requires': {'narrative': '1.0.0'}, 'resources': [
-        {'id': 'guests.Actor', 'type': 'narrative.Character', 'data': {
-            'identity': {'name': '来客' + version}, 'archetype': 'investigation.Investigator'}},
-    ]}
-    manifests['bonus'] = {'id': 'bonus', 'version': version, 'resources': [
-        {'id': 'bonus.Extra', 'type': 'core.System', 'data': {}},
-    ]}
+    actor = resource('guests.Actor', 'narrative.Character', {
+        'identity': {'name': '来客' + version}, 'archetype': 'investigation.Investigator'})
+    manifests['guests'] = manifest('guests', actor, version=version, builtins=('narrative',))
+    manifests['bonus'] = manifest('bonus', resource('bonus.Extra', 'core.System', {}), version=version)
     return manifests
 
 
@@ -150,7 +147,7 @@ class ManifestIsolation(unittest.TestCase):
                 if edits:
                     entry['data'].update(edits)
                 else:
-                    resources.append(dict(entry, id='harbor.Duplicate'))
+                    resources.append(resource('harbor.Duplicate', entry['type'], deepcopy(entry['data'])))
                 with self.subTest(name=name, edits=edits), self.assertRaises(ValueError), setting.use_manifests(bad):
                     self.fail('invalid combination was accepted')
                 self.assertEqual(setting.world('harbor').name, '世界1.1.0')

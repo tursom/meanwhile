@@ -11,9 +11,20 @@ from uuid import uuid4
 import resource_catalog
 import setting
 
-from .locks import (Conflict, SharedLock, digest, entries, reconnect, registries, registry,
-                    resolve, serialize, share, split_root)
+from .locks import (Conflict, SharedLock, check_format, digest, entries, reconnect, registries, registry,
+                    release_digest, resolve, serialize, share, split_root)
 from .remote import MAX_BYTES, MAX_PACKAGES, Registry, Release, coordinate_parts
+from . import local, swarm, transfer, trust
+
+
+def publication(manifest, raw, license, requires):
+    if not all(requires.values()):
+        raise Conflict('依赖缺少发行摘要')
+    doc = dict(format='meanwhile.release/2', package_id=manifest['package_id'], version=manifest['version'],
+               sha256=digest(raw.encode()), size=len(raw.encode()), provides=resource_catalog.provides(manifest),
+               license=license, requires=requires)
+    doc['release_digest'] = release_digest(doc, requires)
+    return doc
 
 
 def decode(package, raw):
@@ -21,6 +32,7 @@ def decode(package, raw):
         raise Conflict(f'{package.coordinate} 原文摘要或大小不符')
     manifest = resource_catalog.parse_manifest(raw.decode('utf-8'))
     if (manifest['id'] != package.id or manifest['version'] != package.version
+            or manifest['package_id'] != package.package_id or resource_catalog.provides(manifest) != package.provides
             or manifest.get('requires', {}) != {k: v.version for k, v in package.requires.items()}
             or digest(serialize(manifest).encode()) != package.digest):
         raise Conflict(f'{package.coordinate} 清单与锁定信息不符')
@@ -41,7 +53,9 @@ def database():
                                                  revision INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, created INTEGER NOT NULL, kind TEXT NOT NULL,
                                               data TEXT, result TEXT);
+            CREATE TABLE IF NOT EXISTS bundles (name TEXT PRIMARY KEY, package_id TEXT UNIQUE NOT NULL);
         ''')
+        db.executescript(trust.SCHEMA)
         yield Manager(db)
     finally:
         db.close()
@@ -55,7 +69,9 @@ class Manager:
         record = self.db.execute('SELECT data FROM locks WHERE id=?', (key,)).fetchone()
         if not record or digest(record[0].encode()) != key:
             raise Conflict('本地组合锁不存在或已损坏')
-        return json.loads(record[0])
+        lock = json.loads(record[0])
+        check_format(lock)
+        return lock
 
     def profiles(self):
         sources = [{'name': k, 'url': v.url} for k, v in Registry.sources().items()]
@@ -64,8 +80,38 @@ class Manager:
             lock = self.lock(row['current_id'])
             items.append(dict(profile_id=row['name'], lock_id=row['current_id'], previous_lock_id=row['previous_id'],
                               source=lock['source'], roots=lock['roots'], overrides=lock.get('overrides', {}),
-                              packages=list(entries(lock))))
+                              peer_enabled=swarm.configured(), packages=self.display_packages(lock)))
         return {'sources': sources, 'items': items}
+
+    def display_packages(self, lock):
+        origins = {p['sha256']: p for remote in lock.get('remote_locks', []) for p in entries(remote)}
+        result = []
+        for p in entries(lock):
+            source = origins.get(p['sha256'], p)
+            info = trust.security(self.db, source)
+            result.append(dict(p, security=info, release_digest=source.get('release_digest')))
+        return result
+
+    def repair(self, profile_id, lock_id):
+        lock = self.current_lock(profile_id, lock_id)
+        if lock['source'] == '@local' or not swarm.configured():
+            raise Conflict('仅可从显式配置的节点修复已安装的远程组合')
+        staged, manifests = {}, {}
+        for entry in entries(lock):
+            package = Release.model_validate(entry)
+            raw = self.blob(package.sha256)
+            if raw is None:
+                raw = swarm.fetch(entry)
+                staged[package.sha256] = raw
+            manifests[package.id] = decode(package, raw)
+        with setting.use_manifests(manifests):
+            pass
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            self.current_lock(profile_id, lock_id)
+            trust.enforce(self.db, lock)
+            self.db.executemany('INSERT OR REPLACE INTO blobs VALUES(?,?)', staged.items())
+        return dict(status='repaired', lock_id=lock_id, restored=len(staged))
 
     def profile(self, name):
         row = self.db.execute('SELECT * FROM profiles WHERE name=?', (name,)).fetchone()
@@ -101,14 +147,15 @@ class Manager:
         return dict(items=items, roots=roots)
 
     def manifests(self, profile_id, lock_id):
+        lock = self.current_lock(profile_id, lock_id)
         manifests = {}
-        for entry in self.current_lock(profile_id, lock_id)['packages']:
+        for entry in entries(lock):
             package = Release.model_validate(entry)
             raw = self.blob(package.sha256)
             if raw is None:
                 raise Conflict(f'{package.coordinate} 本地缓存缺失或损坏，请重新安装')
             manifests[package.id] = decode(package, raw)
-        return manifests
+        return local.restore(lock, manifests) if lock['source'] == '@local' else manifests
 
     def remember(self, kind, data):
         now, key = int(time.time()), str(uuid4())
@@ -135,11 +182,12 @@ class Manager:
             lock = self.lock(current['current_id'])
         else:
             raise ValueError('没有可操作的组合或历史版本')
-        packages = [dict(p, cached=self.blob(p['sha256']) is not None) for p in entries(lock)]
+        packages = [dict(p, cached=self.blob(p['sha256']) is not None) for p in self.display_packages(lock)]
         data = dict(profile_id=profile_id, revision=current['revision'], action=action, lock=lock)
+        sites = {} if lock['source'] in ('@local', '@peer') else registries(lock)
         return dict(plan_id=self.remember('profile', data), profile_id=profile_id, action=action,
                     source=lock['source'], roots=lock['roots'], packages=packages, overrides=lock.get('overrides', {}),
-                    registry=registries(lock)[lock['source']], registries=registries(lock))
+                    registry=sites.get(lock['source']), registries=sites)
 
     def prune(self):
         self.db.execute('''DELETE FROM locks WHERE id NOT IN (
@@ -148,7 +196,7 @@ class Manager:
         self.db.execute('''DELETE FROM blobs WHERE sha NOT IN (
             SELECT json_extract(p.value, '$.sha256') FROM locks, json_each(locks.data, '$.packages') p)''')
 
-    def apply(self, key):
+    def apply(self, key, snapshot=None):
         row = self.operation(key)
         if row['kind'] != 'profile':
             raise ValueError('计划类型不符')
@@ -159,7 +207,17 @@ class Manager:
         new_id = None
         staged = {}
         if action != 'remove':
+            if data.get('workspace_revision') and (not snapshot or snapshot()[1] != data['workspace_revision']):
+                raise Conflict('本地资源库已变化，请重新预览')
             remotes = reconnect(lock) if action == 'install' else {}
+            if action == 'local' and data.get('remote_locks'):
+                from .imports import recheck
+                recheck(data)
+            if action == 'install':
+                for entry in lock.get('mirrors', []):
+                    mirror = Release.model_validate(entry)
+                    if remotes[entry['source']].release(mirror.coordinate) != mirror:
+                        raise Conflict('镜像版本信息已变化，请重新预览')
             manifests = {}
             for entry in entries(lock):
                 remote = remotes[entry['source']] if action == 'install' else None
@@ -167,6 +225,10 @@ class Manager:
                 if remote and remote.release(package.coordinate) != package:
                     raise Conflict('远程版本信息已变化，请重新预览')
                 raw = self.blob(package.sha256)
+                if raw is None and action == 'local':
+                    raw = data['sources'][package.sha256].encode()
+                if raw is None and action == 'transfer':
+                    raw = transfer.fetch(data, entry)
                 if raw is None:
                     if not remote:
                         raise Conflict('历史组合原文已损坏')
@@ -174,6 +236,8 @@ class Manager:
                 manifests[package.id] = decode(package, raw)
                 # Another profile can drop its last reference before our transaction starts.
                 staged[package.sha256] = raw
+            if lock['source'] == '@local':
+                manifests = local.restore(lock, manifests)
             with setting.use_manifests(manifests):
                 pass  # Activation validates all stories and their opening dependencies.
             encoded = serialize(lock)
@@ -190,6 +254,7 @@ class Manager:
             if new_id and previous == new_id:
                 previous = current['previous_id']
             if new_id:
+                trust.enforce(self.db, lock)
                 self.db.executemany('''INSERT INTO blobs VALUES (?,?) ON CONFLICT(sha)
                     DO UPDATE SET raw=excluded.raw WHERE raw != excluded.raw''', staged.items())
                 self.db.execute('INSERT OR IGNORE INTO locks VALUES (?,?)', (new_id, encoded))
@@ -214,16 +279,22 @@ class Manager:
             raise ValueError('包名或依赖绑定与清单不一致')
         remote = registry(source)
         identity = remote.identity()
-        deps = {}
+        deps, pins = {}, {}
         for dep, version in requires.items():
             author = bindings.get(dep, namespace)
             release = remote.release(f'{author}/{dep}@{version}')
+            if release.package_id != manifest['dependency_ids'][dep]:
+                raise Conflict(f'本地依赖 {dep} 与站点的包身份不一致')
             if dep not in sources or digest(sources[dep].encode()) != release.sha256:
                 raise Conflict(f'本地依赖 {dep} 与已发布版本不一致')
             deps[dep] = dict(namespace=author, version=version, sha256=release.sha256)
+            pins[dep] = release.release_digest
+        doc = publication(manifest, raw, license, pins)
         fields = dict(namespace=namespace, license=license, description=description, rating=rating, requires=deps)
-        key = self.remember('publish', dict(source=source, registry=identity, revision=revision, id=id, fields=fields))
-        return dict(plan_id=key, id=id, source=source, registry=identity, raw=raw, version=manifest['version'], **fields)
+        key = self.remember('publish', dict(source=source, registry=identity, revision=revision, id=id, fields=fields,
+                                            release=doc))
+        return dict(plan_id=key, id=id, source=source, registry=identity, raw=raw, version=manifest['version'],
+                    release=doc, **fields)
 
     def bundle_packages(self, remote, profile_id, lock_id, id):
         lock = self.current_lock(profile_id, lock_id)
@@ -254,15 +325,31 @@ class Manager:
     def preview_bundle(self, *, source, profile_id, lock_id, namespace, id, version, license, rating, description):
         identity, deps, size = self.bundle_packages(registry(source), profile_id, lock_id, id)
         requires = {name: dep['version'] for name, dep in deps.items()}
-        raw = serialize(dict(id=id, version=version, requires=requires, resources=[]))
-        resource_catalog.parse_manifest(raw)
+        packages = {p['id']: p['package_id'] for p in entries(self.current_lock(profile_id, lock_id))}
+        # Like player drafts, a local bundle retains its identity across versions and mirrors.
+        self.db.execute('INSERT INTO bundles VALUES (?,?) ON CONFLICT(name) DO NOTHING', (id, str(uuid4())))
+        uid = self.db.execute('SELECT package_id FROM bundles WHERE name=?', (id,)).fetchone()[0]
+        raw = serialize(dict(format=resource_catalog.FORMAT, package_id=uid, id=id, version=version,
+                             requires=requires, dependency_ids={k: packages[k] for k in requires}, resources=[]))
+        manifest = resource_catalog.parse_manifest(raw)
+        pins = {p['id']: p['release_digest'] for p in entries(self.current_lock(profile_id, lock_id)) if p['id'] in deps}
+        doc = publication(manifest, raw, license, pins)
         if size + len(raw.encode()) > 16 * 1024 * 1024:
             raise ValueError('包含整合包在内不能超过 16 MiB')
         fields = dict(kind='bundle', namespace=namespace, license=license, description=description,
                       rating=rating, requires=deps)
         key = self.remember('publish', dict(source=source, registry=identity, profile_id=profile_id,
-                                            lock_id=lock_id, id=id, raw=raw, fields=fields))
-        return dict(plan_id=key, id=id, source=source, registry=identity, raw=raw, version=version, **fields)
+                                            lock_id=lock_id, id=id, raw=raw, fields=fields, release=doc))
+        return dict(plan_id=key, id=id, source=source, registry=identity, raw=raw, version=version, release=doc, **fields)
+
+    def attach(self, key, attestations):
+        row = self.operation(key)
+        if row['kind'] != 'publish' or row['result']:
+            raise Conflict('只能向未发布的预览附加签名')
+        data = json.loads(row['data'])
+        info = trust.security(self.db, dict(data['release'], attestations=attestations))
+        data['fields']['attestations'] = attestations
+        return dict(plan_id=self.remember('publish', data), security=info)
 
     def publish(self, key, snapshot):
         row = self.operation(key)
@@ -284,5 +371,9 @@ class Manager:
             if revision != data['revision'] or remote.identity() != data['registry']:
                 raise Conflict('本地资源或目标站点已变化，请重新预览')
             raw = sources[data['id']]
+        for dep, pin in data['fields']['requires'].items():
+            current = remote.release(f"{pin['namespace']}/{dep}@{pin['version']}")
+            if current.sha256 != pin['sha256'] or current.release_digest != data['release']['requires'][dep]:
+                raise Conflict('发布依赖已变化，请重新预览')
         result = remote.request('/submissions', dict(request_id=key, raw=raw, **data['fields']))
         return self.finish(key, result)

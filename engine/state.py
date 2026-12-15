@@ -17,6 +17,7 @@ import timers
 import creation
 import casting as casting_engine
 import opening
+import portable
 import worldgraph
 import rules_runtime
 import resource_runtime
@@ -52,11 +53,17 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         config = config.model_copy(update={'content': list(dict.fromkeys([*config.content, *plan.packages]))})
     catalog = setting.content(config)
     definitions = setting.type_definitions(config, catalog=catalog)
-    selected, waiting = {}, {}
+    portable.check_story(story_id, catalog, definitions)
+    selected, waiting, mounts = {}, {}, []
     if plan:
+        requested = plan
+        if plan.openings:
+            plan, mounts = portable.expand(plan, casting_engine.Entry)
         if seed is None:
             seed = randbits(53)
         config, selected, waiting = casting_engine.prepare(config, origin, catalog, definitions, plan, seed, control)
+        if mounts:
+            catalog['casting']['plan'] = requested.model_dump(exclude_defaults=True)
         if control is None:
             control = plan.control
     require(not (template and config.initial_control in selected), '创角卡和选角替换不能同时指定创角位')
@@ -113,6 +120,9 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         resource_runtime.initialize(state, catalog, seed, setting.lore(config.world, catalog))
     type_modules.install_graph(state)
     scenes.seed(state, start, setting.world(config.world))
+    if mounts:
+        portable.assemble(state, mounts, waiting)
+        resource_runtime.settle(state, [], [])
     base = setting.world(config.world)
     if base.domains or config.domains or base.bindings or config.bindings:
         import evolution

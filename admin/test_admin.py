@@ -106,7 +106,12 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         self.assertEqual(snapshot['generations']['character:traveler'], 1)
         self.assertEqual(snapshot['characters']['traveler']['profile']['identity']['name'], '小旅人')
         self.assertEqual(snapshot['resources']['seed'], 42)
-        self.assertIn('fantasy.Story', snapshot['resources']['catalog']['resources'])
+        catalog = snapshot['resources']['catalog']
+        source = resource_library.list_resources()['manifests']['fantasy']['data']
+        self.assertEqual(catalog['packages']['fantasy']['package_id'], source['package_id'])
+        story = next(item for item in source['resources'] if item['id'] == 'fantasy.Story')
+        for field in ('resource_id', 'resource_version'):
+            self.assertEqual(catalog['resources']['fantasy.Story'][field], story[field])
 
         switched = bridge.control_save('测试档', 'keeper')
         self.assertEqual(switched['head_detail']['snapshot']['controlled_id'], 'keeper')

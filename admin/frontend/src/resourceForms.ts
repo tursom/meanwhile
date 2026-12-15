@@ -1,4 +1,16 @@
-import type { Resource, ResourceLibrary, ResourceSchema } from './types';
+import type { Resource, ResourceDraft, ResourceLibrary, ResourceManifest, ResourceSchema } from './types';
+
+export function packageName(id: string, { data }: ResourceManifest) {
+  return typeof data?.name === 'string' && data.name.trim() ? data.name : id;
+}
+
+export function playerPackageDraft(input: string) {
+  const name = input.trim();
+  const error = input && !name ? '请输入包名'
+    : Array.from(name).length > 64 ? '包名不能超过 64 个字符'
+    : /[\p{C}\p{Z}]/u.test(name.replaceAll(' ', '')) ? '包名只能包含可见字符和普通空格' : '';
+  return { name, error, valid: !!name && !error };
+}
 
 export function visibleResources(library: ResourceLibrary, pkg: string) {
   const allowed = new Set([pkg, ...Object.keys(library.packages[pkg]?.requires ?? {})]);
@@ -20,11 +32,11 @@ export function fieldGroups(schema: ResourceSchema) {
   return groups;
 }
 
-export function newResource(pkg: string, type: string, schema: ResourceSchema): Resource {
+export function newResource(pkg: string, type: string, schema: ResourceSchema): ResourceDraft {
   const data = Object.fromEntries(Object.entries(schema.fields)
     .filter(([, field]) => field.default !== undefined)
     .map(([key, field]) => [key, field.default]));
-  return { id: `${pkg}.`, type, data };
+  return { id: `${pkg}.`, resource_version: '1.0.0', type, data };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -32,7 +44,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 // Keep unfinished JSON text in the draft; never submit a previous valid value.
-export function prepareResource(draft: Resource, schema: ResourceSchema): Resource {
+export function prepareResource(draft: ResourceDraft, schema: ResourceSchema): ResourceDraft {
   const data = { ...draft.data };
   for (const [key, field] of Object.entries(schema.fields)) {
     let value = data[key];

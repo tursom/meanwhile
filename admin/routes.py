@@ -18,6 +18,11 @@ from workshop.manager import Conflict, database
 app = APIRouter()
 
 
+class PackageCreateBody(BaseModel, extra='forbid'):
+    revision: str
+    name: str
+
+
 class PackageEditBody(BaseModel, extra='forbid'):
     revision: str
     raw: str | None = None
@@ -94,6 +99,11 @@ def api_overview():
 @app.get('/resources')
 def api_resources():
     return _guard(resource_library.list_resources)
+
+
+@app.post('/resources')
+def api_create_package(body: PackageCreateBody):
+    return _guard(resource_library.create_package, body.revision, body.name)
 
 
 @app.get('/catalog/inspect')

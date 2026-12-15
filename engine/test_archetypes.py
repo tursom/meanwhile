@@ -7,6 +7,7 @@ from unittest.mock import patch
 import scenes
 import setting
 import state
+from test_package_fixtures import manifest, resource
 from test_solo import install_story
 import timeline
 from type_modules import reflect
@@ -22,15 +23,13 @@ def empty_story(case, slug, modules=None, **packages):
              'initial_control': 'hub', 'default_start': 'start', 'starts': {'start': {}}}
     if modules is not None:
         story['stdlib'] = modules
-    return install_story(case, slug, {
-        'id': 'empty', 'version': '1.0.0', 'requires': dict.fromkeys(['narrative', 'coast', *packages], '1.0.0'),
-        'resources': [
-            {'id': 'empty.Map', 'type': 'narrative.Map', 'data': {}},
-            {'id': 'empty.World', 'type': 'narrative.World', 'data': {
-                'name': '空域', 'slug': 'empty', 'layout': 'empty.Map', 'lore': {}, 'stdlib': ['social']}},
-            {'id': 'empty.Story', 'type': 'narrative.Story', 'data': story},
-        ],
-    }, **packages)
+    package = manifest('empty',
+        resource('empty.Map', 'narrative.Map', {}),
+        resource('empty.World', 'narrative.World', {
+            'name': '空域', 'slug': 'empty', 'layout': 'empty.Map', 'lore': {}, 'stdlib': ['social']}),
+        resource('empty.Story', 'narrative.Story', story),
+        builtins=('narrative', 'coast'), requires=dict.fromkeys(packages, '1.0.0'))
+    return install_story(case, slug, package, **packages)
 
 
 class ArchetypesTest(unittest.TestCase):
@@ -84,12 +83,10 @@ class ArchetypesTest(unittest.TestCase):
     def test_package_actor_and_pinned_defaults(self):
         package = Module('union', '1.0.0')
         power = package.property('power', 'std.Percentage', '储备')
-        resource = package.component('Grid', reserve=power)
-        actor = package.archetype('State', capabilities=['economy.Wallet'], components={resource: {'reserve': 12}})
-        config = empty_story(self, 'signal', ['economy'], union={
-            'id': 'union', 'version': '1.0.0',
-            'resources': [{'id': 'union.Types', 'type': 'core.TypePackage', 'data': package.compile()}],
-        })
+        grid = package.component('Grid', reserve=power)
+        actor = package.archetype('State', capabilities=['economy.Wallet'], components={grid: {'reserve': 12}})
+        union = manifest('union', resource('union.Types', 'core.TypePackage', package.compile()))
+        config = empty_story(self, 'signal', ['economy'], union=union)
         config.default_archetype = actor
         data = state.initial(story_id='signal')
         timeline.start(self.db, data)
@@ -99,7 +96,7 @@ class ArchetypesTest(unittest.TestCase):
             node = timeline.play(self.db, turn(payments=[{'from': 'external', 'to': 'hub', 'amount': 5, 'reason': '税收'}]))
             result = timeline.load(self.db, node)
         self.assertEqual(result['characters']['hub']['cash'], 5)
-        self.assertEqual(reflect(result)['entries']['union.State']['definition']['components'][resource]['reserve'], 12)
+        self.assertEqual(reflect(result)['entries']['union.State']['definition']['components'][grid]['reserve'], 12)
 
     def test_reject_invalid_declarations(self):
         for caps in (['biology.Unknown'], ['anatomy.Hands'], ['perception.Local'], ['economy.Wallet'] * 2):

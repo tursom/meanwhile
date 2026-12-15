@@ -149,7 +149,7 @@ creation:
 
 ## 世界、故事与串门
 
-内容统一声明在 `content/<package>/package.yaml`。包用 `requires` 声明直接依赖及精确版本，`resources` 列出资源。见[清单格式](RESOURCE_FORMAT.md)、[叙事资源类型](../content/narrative/package.yaml)和[资源运行时](RESOURCE_RUNTIME.md)。
+内置包在 `content/<package>/package.yaml`，玩家创作目录 `player_content/` 默认由 Git 忽略。v2 包用 `requires` 和 `dependency_ids` 声明直接依赖的精确版本和 UUID，资源另有独立 UUID 与版本。见[清单格式](RESOURCE_FORMAT.md)、[叙事资源类型](../content/narrative/package.yaml)和[资源运行时](RESOURCE_RUNTIME.md)。
 
 - [旧城区](../content/saint_petersburg/package.yaml)的 `saint_petersburg.Story`（`narrative.Story`）以 `data.world` 引用 `saint_petersburg.World`。故事和世界的 `data.slug` 分别是 `old-town` 和 `saint-petersburg`，仍用于快照 `story_id`、`world_id`。命令 `--story` 用故事短名。人物 `by_origin` 键用 `故事短名:起点`，如 `old-town:春节`。不要按相同的起点名共享回忆。
 - `narrative.World` 通过 `layout` 引用 `narrative.Map`，通过 `lore` 引用 `narrative.Lore` 条目。世界的 `overrides` 以人物资源限定 ID 为键，嵌套对象合并，列表和语言表整体替换；不能改人物 ID 和版本。

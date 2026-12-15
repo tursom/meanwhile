@@ -5,6 +5,9 @@ export type ValidationStatus = {
 
 export interface Resource {
   id: string;
+  resource_id: string;
+  resource_version: string;
+  coexistence?: 'parallel' | 'singleton';
   type: string;
   metadata?: { name?: string; description?: string; tags?: string[] };
   extends?: string;
@@ -27,9 +30,31 @@ export interface ResourceSchema {
   editor?: { title: string; fields: string[] }[];
 }
 
+// New resources have a qualified runtime id, but no UUID until the server saves them.
+export type ResourceDraft = Omit<Resource, 'resource_id'> & { resource_id?: string };
+
+export type ResourceManifest = (
+  { origin: 'builtin'; namespace: null } | { origin: 'player'; namespace: string }
+) & {
+  raw: string;
+  data: {
+    format: 'meanwhile.package/2';
+    package_id: string;
+    name?: string;
+    id: string;
+    version: string;
+    requires: Record<string, string>;
+    dependency_ids: Record<string, string>;
+    resources: Resource[];
+  } | null;
+};
+
 export interface ResourceLibrary {
-  packages: Record<string, { version: string; requires: Record<string, string>; digest: string }>;
-  manifests: Record<string, { raw: string; data: { id: string; resources: Resource[] } | null }>;
+  packages: Record<string, {
+    package_id: string; name?: string; version: string; requires: Record<string, string>;
+    dependency_ids: Record<string, string>; digest: string;
+  }>;
+  manifests: Record<string, ResourceManifest>;
   resources: Record<string, Resource>;
   references: Record<string, string[]>;
   referenced_by: Record<string, string[]>;
@@ -38,12 +63,13 @@ export interface ResourceLibrary {
 }
 
 export type PackageEdit = { revision: string } & (
-  { raw: string } | { resource: Resource; create: boolean }
+  { raw: string } | { resource: ResourceDraft; create: boolean }
 );
 
 export type ProfileLock = { profile_id: string; lock_id: string };
 export interface WorkshopProfile extends ProfileLock {
   source: string;
+  peer_enabled?: boolean;
   roots: string[];
   overrides?: Record<string, string>;
   packages?: (WorkshopPackage & { source?: string })[];
@@ -55,8 +81,32 @@ export interface WorkshopProfiles {
 }
 
 type Rating = 'general' | 'teen' | 'mature';
+export interface WorkshopSecurity {
+  status: 'unsigned' | 'untrusted' | 'trusted' | 'blocked';
+  pinned: string | null;
+  signers: { issuer: string; key_id: string; authorized: boolean }[];
+  reviews: {
+    issuer: string; result: string; active: boolean;
+    policy: { id: string; jurisdiction: string; version: string };
+  }[];
+  reason?: string | null;
+}
+export interface WorkshopRelease {
+  format: string;
+  package_id: string;
+  version: string;
+  sha256: string;
+  size: number;
+  provides: (Pick<Resource, 'id' | 'resource_id' | 'resource_version' | 'coexistence'> & { definition_digest: string })[];
+  license: string;
+  requires: Record<string, string>;
+  release_digest: string;
+}
 type WorkshopPackage = {
   namespace: string; id: string; version: string; size: number; rating: Rating; kind?: 'package' | 'bundle';
+  package_id?: string;
+  release_digest?: string | null;
+  security?: WorkshopSecurity;
 };
 export interface WorkshopSearch {
   items: (WorkshopPackage & { description: string; license: string })[];
@@ -65,11 +115,11 @@ export interface WorkshopSearch {
 export type PlanInput = { profile_id: string } & (
   { action: 'install'; source: string; roots: string[]; overrides?: Record<string, string> } | { action: 'rollback' | 'remove' }
 );
-export type ImportInput = { profile_id: string; document: Record<string, unknown> };
+export type ImportInput = { profile_id: string; document: Record<string, unknown>; mirror?: string };
 export type WorkshopUpdates = { items: { current: string; latest: string }[]; roots: string[] };
 export interface WorkshopPlan {
   plan_id: string;
-  action: PlanInput['action'];
+  action: PlanInput['action'] | 'transfer';
   source: string;
   profile_id: string;
   roots: string[];
@@ -87,6 +137,8 @@ export type PublishInput = PublishFields & { bindings?: Record<string, string> }
 export type BundleInput = PublishFields & ProfileLock & { version: string };
 export interface PublishPreview {
   plan_id: string;
+  release?: WorkshopRelease;
+  security?: WorkshopSecurity;
   raw: string;
   requires: Record<string, { namespace: string; version: string; sha256: string }>;
   version: string;

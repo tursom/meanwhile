@@ -11,6 +11,7 @@ import creation
 import resource_catalog
 import setting
 import state
+from test_package_fixtures import manifest, manifest_for, resource
 import timeline
 
 
@@ -44,22 +45,20 @@ def install_story(case, slug, manifest, **packages):
     return config
 
 
-def manifest_for(name):
-    return yaml.safe_load((resource_catalog.ROOT / name / 'package.yaml').read_text(encoding='utf-8'))
-
-
 def edit_story(case, slug, **packages):
     name, = setting.story(slug).content
     return install_story(case, slug, manifest_for(name), **packages)
 
 
+def install_eye_rewrites(case, examples):
+    example = yaml.safe_load((examples / 'eye-rewrites.yaml').read_text(encoding='utf-8'))
+    return install_story(case, 'eye-rewrites', example)
+
+
 class SoloTest(unittest.TestCase):
     def install(self, slug, data):
-        install_story(self, slug, {
-            'id': 'solo', 'version': '1.0.0', 'requires': {'narrative': '1.0.0', 'fantasy': '1.0.0', 'shared': '1.0.0'},
-            'resources': [{'id': 'solo.Story', 'type': 'narrative.Story',
-                           'data': {**data, 'slug': slug, 'world': 'fantasy.World'}}],
-        })
+        story = resource('solo.Story', 'narrative.Story', {**data, 'slug': slug, 'world': 'fantasy.World'})
+        install_story(self, slug, manifest('solo', story, builtins=('narrative', 'fantasy', 'shared')))
 
     def test_form_round_trip(self):
         config = setting.Story.model_validate(solo())

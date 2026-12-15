@@ -12,6 +12,7 @@ import resource_runtime
 import setting
 import state
 import story
+from test_package_fixtures import manifest, resource
 import timeline
 
 
@@ -37,10 +38,9 @@ def events(snapshot):
 
 
 def demo_catalog(*entries):
-    manifest = {'id': 'demo', 'version': '1.0.0', 'requires': {'life': '1.0.0'},
-                'resources': [dict(id='demo.' + key, type='core.' + kind, data=data)
-                              for key, kind, data in entries]}
-    return resource_catalog.load(['harbor', 'demo'], overrides={'demo': manifest})
+    resources = [resource('demo.' + key, 'core.' + kind, data) for key, kind, data in entries]
+    demo = manifest('demo', *resources, builtins=('life',))
+    return resource_catalog.load(['harbor', 'demo'], overrides={'demo': demo})
 
 
 def demo_start(*entries):

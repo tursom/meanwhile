@@ -91,6 +91,13 @@ footer { display: flex; flex-wrap: wrap; gap: 8px 20px; border-top: 1px solid va
 .empty { padding: 60px 12px; display: grid; justify-items: center; text-align: center; color: var(--muted); gap: 12px; }
 .empty img { width: 44px; height: 44px; opacity: .4; }
 .hash { font-size: 12px; word-break: break-all; }
+.policy-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(165px,100%),1fr)); gap: 10px; }
+.policy-bytes,.policy-values,.policy-term { display: grid; gap: 8px; align-items: center; }
+.policy-bytes { grid-template-columns: 1fr 85px; }
+.policy-values { grid-template-columns: 110px 1fr; }
+.policy-term { grid-template-columns: 1fr 2fr auto; }
+.policy-term > :last-child { grid-column: 1/-1; }
+@media(min-width:761px) { .policy-jump { display: none; } }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 22px; }
 dialog { width: min(92%, 520px); padding: 26px; border: 0; border-radius: 8px; color: var(--ink); }
 dialog.wide { width: min(94%, 980px); }
@@ -122,4 +129,7 @@ dialog::backdrop { background: #0d252660; }
   .sheet:empty { display: none; }
   .item .size { display: none; }
   dialog { padding: 18px; }
+  .policy-term { grid-template-columns: 1fr auto; }
+  .policy-term > button { grid-area: 1 / 2; }
+  .policy-values { grid-column: 1/-1; grid-template-columns: 1fr; }
 }

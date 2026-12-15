@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libseccomp2 \
 COPY registry/requirements.txt registry/requirements.txt
 RUN pip install --no-cache-dir -r registry/requirements.txt
 COPY engine/resource_catalog.py engine/
+COPY workshop/attest.py workshop/
 COPY registry/__init__.py registry/
 COPY registry/backend/ registry/backend/
 COPY registry/frontend/ registry/frontend/

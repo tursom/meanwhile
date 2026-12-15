@@ -1,3 +1,9 @@
+format: meanwhile.package/2
+package_id: b9a9dc95-414a-5360-8c33-81db94090e64
+dependency_ids:
+  life: 9fd9cbaf-6439-5417-baa2-0b88e6b3f0ef
+  investigation: 9f1ee4a0-9c55-5a46-8d50-2b9cc74ec36e
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
 id: harbor
 version: 1.0.0
 requires:
@@ -6,6 +12,8 @@ requires:
   narrative: 1.0.0
 resources:
 - id: harbor.Person
+  resource_id: e03f5e23-23db-5af9-b1ec-fa960ae51c10
+  resource_version: 1.0.0
   type: core.ResourceType
   metadata:
     name: 雾港人物
@@ -31,6 +39,8 @@ resources:
       fields:
       - supplement
 - id: harbor.Reporter
+  resource_id: 66ece17b-af83-54e0-bcce-6c1326f801d0
+  resource_version: 1.0.0
   type: harbor.Person
   metadata:
     name: 许砚
@@ -43,6 +53,8 @@ resources:
       occupation: 记者
     archetype: investigation.Investigator
 - id: harbor.Photographer
+  resource_id: 3bb62918-0ad9-5302-97a6-611bdb0d49a0
+  resource_version: 1.0.0
   type: harbor.Person
   extends: harbor.Reporter
   metadata:
@@ -56,6 +68,8 @@ resources:
       occupation: 摄影师
     supplement: 每张底片都按拍摄顺序编号。
 - id: harbor.Clue
+  resource_id: eab05988-15bf-5ca5-85b7-b39956cefb6a
+  resource_version: 1.0.0
   type: core.ResourceType
   metadata:
     name: 调查线索
@@ -78,6 +92,8 @@ resources:
       keywords: keywords
       priority: 80
 - id: harbor.Negative
+  resource_id: bff4aa0d-16d7-50c5-b747-bacad537f665
+  resource_version: 1.0.0
   type: harbor.Clue
   metadata:
     name: 错位的底片
@@ -88,6 +104,8 @@ resources:
     - 暗房
     text: 第七张底片的编号是从背面刻上去的，字迹与其余几张相反。只有仔细检查才能发现。
 - id: harbor.Map
+  resource_id: f8f6f3c5-d4d0-5c48-a84f-76e5a58be93f
+  resource_version: 1.0.0
   type: narrative.Map
   data:
     scenes:
@@ -100,6 +118,8 @@ resources:
   metadata:
     name: 雾港地图
 - id: harbor.World
+  resource_id: d66c03f4-3bbf-55f9-b2fe-a406f92332e7
+  resource_version: 1.0.0
   type: narrative.World
   data:
     name: 雾港
@@ -109,6 +129,8 @@ resources:
   metadata:
     name: 雾港
 - id: harbor.Story
+  resource_id: 74376a0f-c2a5-52be-9000-b5f66f261433
+  resource_version: 1.0.0
   type: narrative.Story
   data:
     name: 雾港来信

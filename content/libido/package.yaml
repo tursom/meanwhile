@@ -1,8 +1,12 @@
+format: meanwhile.package/2
+package_id: 40c47bcb-6071-5523-bb0a-244e4a781733
 id: libido
 version: 1.0.0
 requires: {}
 resources:
 - id: libido.Types
+  resource_id: 39a96283-8ae8-5d1f-86d3-2897cf80bb6b
+  resource_version: 1.0.0
   type: core.TypePackage
   metadata:
     name: 情欲类型
@@ -55,6 +59,8 @@ resources:
             rate: libido.rate
             heat: libido.heat
 - id: libido.Urge
+  resource_id: 0f8f5917-28fe-537d-875e-7e03ac3756f1
+  resource_version: 1.0.0
   type: core.System
   metadata:
     name: 情欲驱动
@@ -74,6 +80,8 @@ resources:
       rate: 5
       heat: 0
 - id: libido.Tick
+  resource_id: 5591682f-d0a7-5593-9a8d-7620221c0b45
+  resource_version: 1.0.0
   type: core.Rule
   metadata:
     name: 情欲累积
@@ -85,6 +93,8 @@ resources:
       op: add
       value: rate
 - id: libido.Overflow
+  resource_id: 0b2b4c58-462b-596d-a1f2-9ffd11994a3b
+  resource_version: 1.0.0
   type: core.Rule
   metadata:
     name: 强制发情
@@ -101,6 +111,8 @@ resources:
       value: 1
     - emit: libido.Heat
 - id: libido.Release
+  resource_id: e79acbdf-7cb1-5183-9f85-ebd8ebce1950
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 亲密释放

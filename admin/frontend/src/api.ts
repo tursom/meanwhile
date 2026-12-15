@@ -19,6 +19,7 @@ import type {
   WorkshopPlan,
   WorkshopProfiles,
   WorkshopSearch,
+  WorkshopSecurity,
   WorkshopUpdates,
 } from './types';
 
@@ -153,7 +154,7 @@ function storyQuery(lock?: ProfileLock, start?: string, player?: string) {
   return query.size ? `?${query}` : '';
 }
 
-function workshopLockPath({ profile_id, lock_id }: ProfileLock, action: 'updates' | 'export') {
+function workshopLockPath({ profile_id, lock_id }: ProfileLock, action: 'updates' | 'export' | 'repair' | 'transfer') {
   return `/workshop/profiles/${encodeURIComponent(profile_id)}/${action}?${new URLSearchParams({ lock_id })}`;
 }
 
@@ -171,6 +172,10 @@ export const api = {
     });
   },
   listResources: (signal?: AbortSignal) => request<ResourceLibrary>('/resources', { signal }),
+  createPackage: ({ revision, name }: { revision: string; name: string }) =>
+    request<ResourceLibrary & { created_package: string }>('/resources', {
+      method: 'POST', body: JSON.stringify({ revision, name }),
+    }),
   validatePackage: (id: string, payload: PackageEdit) =>
     request<ValidationStatus>(`/resources/${encodeURIComponent(id)}/validate`, {
       method: 'POST', body: JSON.stringify(payload),
@@ -182,11 +187,18 @@ export const api = {
 
   // Workshop
   workshopProfiles: (signal?: AbortSignal) => request<WorkshopProfiles>('/workshop/profiles', { signal }),
-  workshopExport: (lock: ProfileLock, signal?: AbortSignal) =>
-    request<ImportInput['document']>(workshopLockPath(lock, 'export'), { signal }),
+  workshopExport: (lock: ProfileLock, signal?: AbortSignal, action: 'export' | 'transfer' = 'export') =>
+    request<ImportInput['document']>(workshopLockPath(lock, action), { signal }),
   workshopUpdates: (lock: ProfileLock, signal?: AbortSignal) =>
     request<WorkshopUpdates>(workshopLockPath(lock, 'updates'), { signal }),
-  previewImport: (input: ImportInput) => request<WorkshopPlan>('/workshop/import/preview', {
+  repairWorkshop: (lock: ProfileLock) => request<{ restored?: number }>(workshopLockPath(lock, 'repair'), {
+    method: 'POST', body: JSON.stringify({ confirm: true }),
+  }),
+  trustWorkshop: (package_id: string, issuer: string, basis: string) => request<unknown>('/workshop/trust', {
+    method: 'POST', body: JSON.stringify({ package_id, issuer, confirm: true, basis }),
+  }),
+  previewImport: (input: ImportInput) => request<WorkshopPlan>(input.document.format === 'meanwhile.transfer/1'
+    ? '/workshop/transfer/preview' : '/workshop/import/preview', {
     method: 'POST', body: JSON.stringify(input),
   }),
   workshopSearch: (source: string, q: string, cursor: string, signal?: AbortSignal) =>
@@ -203,6 +215,10 @@ export const api = {
   previewBundle: (input: BundleInput) => request<PublishPreview>('/workshop/bundles/preview', {
     method: 'POST', body: JSON.stringify(input),
   }),
+  attestPublish: (id: string, attestations: Record<string, unknown>[]) =>
+    request<{ plan_id: string; security: WorkshopSecurity }>(`/workshop/publish/${encodeURIComponent(id)}/attest`, {
+      method: 'POST', body: JSON.stringify({ attestations }),
+    }),
   confirmPublish: (id: string) => request<{ status: string }>(`/workshop/publish/${encodeURIComponent(id)}/confirm`, {
     method: 'POST', body: '{}',
   }),

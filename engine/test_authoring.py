@@ -13,6 +13,7 @@ from projection import panel
 import scenes
 import state
 import story
+from test_package_fixtures import manifest, resource
 import timeline
 
 
@@ -139,10 +140,10 @@ class Authoring(unittest.TestCase):
     def test_type_dependency_closure_and_existing_pins(self):
         version = '1.0.0'
         def package(name, requires):
-            return {'id': name, 'version': version, 'resources': [
-                {'id': name + '.Types', 'type': 'core.TypePackage', 'data': {
-                    'ir': 'story.types/1', 'id': name, 'version': version, 'requires': requires,
-                    'definitions': {'types': {name + '.Level': {'base': 'core.Integer'}}}}}]}
+            types = resource(name + '.Types', 'core.TypePackage', {
+                'ir': 'story.types/1', 'id': name, 'version': version, 'requires': requires,
+                'definitions': {'types': {name + '.Level': {'base': 'core.Integer'}}}})
+            return manifest(name, types, version=version)
 
         load = resource_catalog.load
         sources = {'addition': package('addition', {'base': version}), 'base': package('base', {})}

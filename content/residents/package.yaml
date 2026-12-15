@@ -1,7 +1,13 @@
+format: meanwhile.package/2
+package_id: 22096558-3164-5743-b1af-748f7051d503
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
 id: residents
 version: 1.0.0
 resources:
 - id: residents.ali
+  resource_id: 7f347202-280b-55bc-b4b6-de2eb47283e9
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -80,6 +86,8 @@ resources:
   metadata:
     name: 阿梨
 - id: residents.baizhi
+  resource_id: 64cc8777-622b-580f-b929-0fa2f9ef4cd0
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -152,6 +160,8 @@ resources:
   metadata:
     name: 白栀
 - id: residents.lian
+  resource_id: dccac6a1-32e1-58d0-8350-a39f360629a4
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -383,6 +393,8 @@ resources:
   metadata:
     name: 涟
 - id: residents.ningshuangxue
+  resource_id: 48be4e2f-79d2-58ef-857c-9f34dcf0d583
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -504,6 +516,8 @@ resources:
   metadata:
     name: 宁霜雪
 - id: residents.qiaomi
+  resource_id: de5a3709-f1f6-58a6-9ba6-5a9fff4cc1ff
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -577,6 +591,8 @@ resources:
   metadata:
     name: 乔弥
 - id: residents.shenyan
+  resource_id: 816f4016-3eb0-5a11-bc66-335bbe3fe207
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -656,6 +672,8 @@ resources:
   metadata:
     name: 沈砚
 - id: residents.sutao
+  resource_id: 585a2519-5cdf-5578-b240-2fec2b3c5e90
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -730,6 +748,8 @@ resources:
   metadata:
     name: 苏桃
 - id: residents.tiaotiao
+  resource_id: c007c0c0-637f-58d6-94e7-d839b7d5c18f
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -805,6 +825,8 @@ resources:
   metadata:
     name: 跳跳
 - id: residents.xiaoman
+  resource_id: e9e3b80e-22f9-5d1a-8805-401c62d25091
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -900,6 +922,8 @@ resources:
   metadata:
     name: 小满
 - id: residents.xingyao
+  resource_id: d23258c1-de54-5c2a-b678-3d2afd2c8647
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -976,6 +1000,8 @@ resources:
   metadata:
     name: 星遥
 - id: residents.zhiyu
+  resource_id: 6c9c6eec-0299-577e-8176-5f366ef084c0
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:
@@ -1054,6 +1080,8 @@ resources:
   metadata:
     name: 知雨
 - id: residents.lodger
+  resource_id: 0beac9ab-6d0e-5abc-a654-ebc38b9bd888
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     tags:

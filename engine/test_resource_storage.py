@@ -10,8 +10,10 @@ from jsonschema import Draft202012Validator
 
 import blocks
 from contracts import default_rules
+import resource_catalog
 import state
 import story
+from test_package_fixtures import manifest, resource
 import timeline
 
 
@@ -97,10 +99,11 @@ class ResourceStorage(unittest.TestCase):
     def test_resource_bindings_keep_actor_slice_without_remote_history(self):
         root = state.initial()
         root['graph']['events']['remote'] = {'summary': 'Off screen', 'participants': ['anna']}
-        catalog = {'packages': {'demo': {'version': '1.0.0', 'requires': {}}}, 'lore': [], 'references': {},
-                   'resources': {'demo.System': {'type': 'core.System', 'data': {}},
-                                 CALL['action']: {'type': 'core.Action', 'data': {
-                                     'system': 'demo.System', 'effects': [{'emit': 'demo.Seen'}]}}}}
+        system = resource('demo.System', 'core.System', {})
+        action = resource(CALL['action'], 'core.Action', {
+            'system': 'demo.System', 'effects': [{'emit': 'demo.Seen'}]})
+        catalog = resource_catalog.load_closed({'demo': manifest('demo', system, action)})
+        catalog['lore'] = []
         root['resources'] = {'catalog': catalog, 'seed': 1, 'serial': 0, 'actors': {}, 'events': [], 'clock': 0,
                              'bindings': {who: ['demo.System'] for who in root['characters']}}
         root = state.normalize(root)

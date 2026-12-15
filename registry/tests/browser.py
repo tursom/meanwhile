@@ -1,5 +1,6 @@
 """Optional real-browser smoke test, run from the repository root."""
 
+import json
 import os
 import socket
 import subprocess
@@ -24,7 +25,8 @@ def exercise(page, url):
     page.locator('dialog button[type=submit]').click()
     page.get_by_role('button', name='发布资源包').click()
     page.get_by_placeholder('作者命名空间').fill('demo')
-    raw = b'# test\r\nid: sample\r\nversion: 1.0.0\r\nresources: []\r\n'
+    raw = (b'# test\r\nformat: meanwhile.package/2\r\npackage_id: 0f3d872c-a35b-4bd8-83b3-bca51ae27543\r\n'
+           b'id: sample\r\nversion: 1.0.0\r\nresources: []\r\n')
     page.locator('[type=file]').set_input_files({'name': 'package.yaml', 'mimeType': 'text/plain', 'buffer': raw})
     page.get_by_placeholder('例如 CC-BY-4.0').fill('MIT')
     page.locator('textarea').fill('测试 <img src=x>')
@@ -59,6 +61,9 @@ def exercise(page, url):
     page.get_by_placeholder('整合包 ID').fill('my_bundle')
     page.get_by_placeholder('例如 CC-BY-4.0').fill('MIT')
     page.get_by_text('预览整合包').click()
+    preview = json.loads(page.locator('dialog pre').last.inner_text())
+    assert preview['format'] == 'meanwhile.package/2'
+    assert preview['dependency_ids'] == {'sample': '0f3d872c-a35b-4bd8-83b3-bca51ae27543'}
     page.locator('[type=checkbox]').check()
     page.get_by_text('提交审核').click()
     page.locator('main').get_by_text('curator/my_bundle@1.0.0', exact=True).first.wait_for()

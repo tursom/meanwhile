@@ -8,6 +8,7 @@ import resource_catalog
 import setting
 from state import initial, advance
 from story_sdk import RuleSet, Component, Event
+from test_package_fixtures import manifest, resource
 import timeline as tree
 from type_modules import reflect
 from type_system.sdk import Module
@@ -151,8 +152,8 @@ class TestModules(unittest.TestCase):
             for module in modules:
                 data = module.compile()
                 key = data['id']
-                manifests[key] = dict(id=key, version=data['version'], requires=data['requires'], resources=[
-                    dict(id=key + '.Types', type='core.TypePackage', data=data)])
+                types = resource(key + '.Types', 'core.TypePackage', data)
+                manifests[key] = manifest(key, types, version=data['version'], requires=data['requires'])
             catalog = resource_catalog.load(['saint_petersburg', *manifests], overrides=manifests)
             return setting.type_definitions(setting.story('old-town'), catalog=catalog)
 

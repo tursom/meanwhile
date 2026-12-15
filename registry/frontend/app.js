@@ -1,5 +1,7 @@
 import {accounts} from './accounts.js'
 import {community} from './community.js'
+import {policy} from './policy.js'
+import {reviews} from './reviews.js'
 
 const $ = id => document.getElementById(id)
 const main = $('main'), modal = $('modal')
@@ -72,7 +74,9 @@ function dialog(title, content, wide=false) {
 async function api(url, body, method=body ? 'POST' : 'GET', token=secret) {
   const headers = token ? {Authorization: `Bearer ${token}`} : {}
   if (body) headers['Content-Type'] = 'application/json'
-  const response = await fetch('/v1' + url, {method, body: JSON.stringify(body), headers, redirect:'error', credentials:'omit'})
+  // Pre-encoded policy JSON must reach the server's duplicate-key validator intact.
+  const response = await fetch('/v1' + url, {method, body: typeof body === 'string' ? body : JSON.stringify(body),
+    headers, redirect:'error', credentials:'omit'})
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
     throw new Error(data.detail || `HTTP ${response.status}`)
@@ -104,7 +108,10 @@ function navigate(key) {
     views.mine = ['我的提交','history',mine]
   }
   if (admin() || account?.scope === 'owner') views.tokens = ['令牌','key-round',tokens]
-  if (admin()) views.review = ['审核','shield-check',moderate]
+  if (admin()) {
+    views.review = ['审核','shield-check',moderate]
+    views.policy = ['站点策略','file-text',() => policy(ui)]
+  }
   $('nav').replaceChildren(...Object.entries(views).map(([id, [label,glyph]]) =>
     button(label, glyph, () => navigate(id), key === id ? 'current' : '')))
   $('account').replaceChildren(account ? button(account.namespace || scopes.admin, 'log-out', async () => {
@@ -128,8 +135,8 @@ function metadata(d) {
     d.tags.length > 0 && row(...d.tags.map(tag => badge(tag))),
     div('line stack compact', el('h3','',`直接依赖 · ${pins.length}`), pins.map(([id,pin]) =>
       el('details','', el('summary','mono', coord({...pin,id})), el('code','hash',pin.sha256)))),
-    ...[['SHA-256',d.sha256], ['引擎摘要', d.digest]].map(([key, hash]) =>
-      div('stack compact',strip(muted(key),copy(hash)),el('code','hash',hash))))
+    ...[['SHA-256',d.sha256], ['引擎摘要', d.digest], ['发行摘要',d.release_digest]].filter(([,v]) => v).map(([key, hash]) =>
+      div('stack compact',strip(muted(key),copy(hash)),el('code','hash',hash))),reviews(ui,d,explain))
 }
 
 async function download(d) {
@@ -162,6 +169,7 @@ async function openRelease(d) {
 }
 
 function detail(d, refresh) {
+  if (!d.id) return stack(status(d), muted(d.reason))
   const toggle = button(selection.get(d.id) === coord(d) ? '移出整合包' : '加入整合包', 'layers', () => {
     if (selection.get(d.id) === coord(d)) selection.delete(d.id)
     else selection.set(d.id, coord(d))
@@ -169,7 +177,7 @@ function detail(d, refresh) {
     notify(`整合包已选 ${selection.size} 项`)
   })
   return stack(strip(el('h2','',d.title),status(d)), d.reason && el('p','danger',d.reason),
-    strip(row(d.kind === 'bundle' && badge('整合包','ok'),button('@' + d.namespace,null,() => social.author(d.namespace),'link')),
+    strip(row(d.kind === 'bundle' && badge('整合包','ok'),muted('上传空间'),button('@' + d.namespace,null,() => social.author(d.namespace),'link')),
       row(tool('复制坐标','copy',async () => { await navigator.clipboard.writeText(coord(d)); notify('已复制坐标') }),
         tool('复制版本链接','arrow-right',async () => {
           await navigator.clipboard.writeText(location.origin + '/#' + coord(d)); notify('已复制版本链接')
@@ -184,8 +192,8 @@ function detail(d, refresh) {
 }
 
 function browse() {
-  const q = input('搜索包名、简介、标签或作者', {type:'search', maxLength:160})
-  const ns = input('作者',{maxLength:64}), tag = input('标签',{maxLength:48})
+  const q = input('搜索包名、简介、标签或上传空间', {type:'search', maxLength:160})
+  const ns = input('上传空间',{maxLength:64}), tag = input('标签',{maxLength:48})
   const rating = select('分级',{'':'全部分级', ...ratings})
   const kind = select('类型',{'':'全部类型',package:'资源包',bundle:'整合包'})
   const list = div('list'), panel = el('aside','sheet'), count = muted(''), more = div('row')
@@ -272,11 +280,14 @@ async function preview(meta, draft, fixedPins) {
       stack(el('h3','',`本次原文 ${meta.version}`),el('pre','',draft.raw)))
   }
   const agree = input('确认公开', {type:'checkbox',required:true})
+  const attestations = Object.assign(el('textarea','mono'),{rows:3,placeholder:'[]'})
   let submission
   const panel = form('stack', async () => {
     if (!submission) {
-      submission = {...draft, requires:Object.fromEntries(bindings.map(b => [b.id,b.value()]))}
-      panel.querySelectorAll('select,input').forEach(control => control.disabled = true)
+      const values = JSON.parse(attestations.value.trim() || '[]')
+      if (!Array.isArray(values)) throw new Error('随稿声明应为 JSON 数组')
+      submission = {...draft, requires:Object.fromEntries(bindings.map(b => [b.id,b.value()])),attestations:values}
+      panel.querySelectorAll('select,input,textarea').forEach(control => control.disabled = true)
     }
     const result = await api('/submissions',submission)
     if (draft.kind === 'bundle') selection.clear()
@@ -286,12 +297,14 @@ async function preview(meta, draft, fixedPins) {
   }, el('code','',coord({...meta, namespace:draft.namespace})),
   row(badge(draft.license), badge(ratings[draft.rating]), muted(size(bytes.length))),
   el('p','text',draft.description),el('code','hash',`SHA-256 · ${hash}`),source,
-  bindings.map(b => b.element), field('我有权发布此包，并确认公开完整原文（包括注释、隐藏资料和剧情谜底）', agree),
+  bindings.map(b => b.element),field('随稿签名声明 · 可选，公开 JSON 数组，不含私钥',attestations),
+  field('我有权发布此包，并确认公开完整原文（包括注释、隐藏资料和剧情谜底）', agree),
   muted(`请求 ${draft.request_id}`),button(site.require_review ? '提交审核' : '确认发布','cloud-upload',null,'primary'))
   dialog('核对发布内容',panel,true)
 }
 
 function publish(isBundle=false) {
+  const bundleIds = new Map()
   const namespace = input('作者命名空间',{required:true,pattern:'[a-z][a-z0-9_]{0,63}',value:account.namespace || '',readOnly:!admin()})
   const file = input('package.yaml',{type:'file',required:!isBundle,accept:'.yaml,.yml'})
   const license = input('例如 CC-BY-4.0',{required:true,maxLength:128})
@@ -306,6 +319,7 @@ function publish(isBundle=false) {
       description:description.value, request_id:crypto.randomUUID()}
     if (isBundle) {
       const pins = new Map()
+      const dependency_ids = {}
       const lines = roots.value.split('\n').map(s => s.trim()).filter(Boolean)
       if (!lines.length || lines.length > 63) throw new Error('请选择 1 到 63 个根包')
       for (const line of lines) {
@@ -313,9 +327,18 @@ function publish(isBundle=false) {
         if (!key || key.id === id.value || pins.has(key.id)) throw new Error(`坐标无效或包名冲突：${line}`)
         const d = await api(path(key))
         if (!d.installable) throw new Error(`${line} 不可用`)
+        dependency_ids[key.id] = d.package_id
         pins.set(key.id,{namespace:d.namespace,version:d.version,sha256:d.sha256})
       }
-      const meta = {id:id.value,version:version.value,requires:Object.fromEntries([...pins].map(([k,v]) => [k,v.version])),resources:[]}
+      const name = id.value
+      const slot = `${fields.namespace}/${name}`
+      if (!bundleIds.has(slot)) {
+        const previous = (await api(`/packages?namespace=${fields.namespace}&id=${name}&limit=1`)).items[0]
+        if (previous && previous.kind !== 'bundle') throw new Error('该名称已用于普通资源包')
+        bundleIds.set(slot, previous?.package_id || crypto.randomUUID())
+      }
+      const meta = {format:'meanwhile.package/2',package_id:bundleIds.get(slot),id:name,version:version.value,
+        dependency_ids,requires:Object.fromEntries([...pins].map(([k,v]) => [k,v.version])),resources:[]}
       if (page === 'bundle') await preview(meta,{...fields,kind:'bundle',raw:JSON.stringify(meta,null,2)},pins)
       return
     }
@@ -327,7 +350,7 @@ function publish(isBundle=false) {
     if (page === 'publish') await preview(meta,draft)
   },el('h1','',isBundle ? '发布整合包' : '发布资源包'),
   isBundle && div('columns equal',field('整合包 ID',id),field('版本',version)),
-  div('columns equal',field('作者',namespace),isBundle ? field('根包坐标 · 每行一项',roots) : field('清单原文 · UTF-8',file),
+  div('columns equal',field('上传空间',namespace),isBundle ? field('根包坐标 · 每行一项',roots) : field('清单原文 · UTF-8',file),
     field('许可',license),field('分级',rating)),field('无剧透简介',description),
   strip(muted(`目标站点 ${site.site_id}`),button(isBundle ? '预览整合包' : '上传并预览','arrow-right',null,'primary'))))
 }
@@ -365,7 +388,7 @@ function tokens() {
     const data = await api('/tokens',{namespace:ns.value, scope:scope.value, days:Number(days.value)})
     navigate('tokens')
     dialog('新令牌 · 仅显示一次',stack(el('code','',data.token),copy(data.token)))
-  },el('h2','','签发令牌'),field('作者',ns),field('权限',scope),field('有效天数',days),button('签发','plus',null,'primary'))
+  },el('h2','','签发令牌'),field('上传空间',ns),field('权限',scope),field('有效天数',days),button('签发','plus',null,'primary'))
   const list = paged('访问令牌','/tokens',t => div('entry stack compact',
     strip(row(el('strong','',t.namespace),badge(scopes[t.scope]),muted(`#${t.id}`)),
       t.revoked ? muted('已撤销') : tool('撤销','trash-2',async () => {
@@ -384,9 +407,18 @@ async function reviewDraft(submission_id) {
     modal.close()
     navigate('review')
   }
-  dialog(`审核 #${submission_id}`,stack(metadata(item.release),el('pre','',item.raw),
+  dialog(`审核 #${submission_id}`,stack(muted(`上传账号 #${item.user}`),metadata(item.release),el('pre','',item.raw),
     strip(button('驳回','x', () => explain('驳回原因',reason => decide('reject',reason)),'danger'),
       button('批准发布','check', () => decide('approve'),'primary'))),true)
+}
+async function rereview(id) {
+  const item = await api(`/moderation/rereviews/${id}`)
+  dialog('复审发行物',stack(metadata(item.release),el('pre','',item.raw),
+    strip(withdraw(item.release,() => navigate('review')),button('复审通过并重新签署','check',() =>
+      explain('复审依据',async reason => {
+        await api('/moderation/decisions',{action:'rereview',...target(item.release),target:item.fingerprint,reason})
+        navigate('review')
+      }),'primary'))),true)
 }
 async function moderate() {
   const pending = div(''), reports = div('')
@@ -394,7 +426,9 @@ async function moderate() {
     stack(el('h2','','未处理举报'),reports)),paged('操作记录','/moderation/audit',log => div('entry stack compact',
     strip(row(badge(log.action),el('code','',log.target)),muted(`账号 #${log.user} · ${date(log.created)}`)),log.reason),50)))
   const queue = await api('/moderation/queue')
-  if (!queue.submissions.length) pending.append(empty('暂无待审稿件'))
+  for (const item of queue.rereviews) pending.append(div('entry stack compact',
+    strip(el('strong','',coord(item.release)),button('复审','shield-check',() => rereview(item.release_id))),badge('审核已失效','alert')))
+  if (!queue.submissions.length && !queue.rereviews.length) pending.append(empty('暂无待审稿件'))
   for (const item of queue.submissions) pending.append(div('entry stack compact',
     strip(el('strong','',coord(item.release)),button('审阅','file-text',() => reviewDraft(item.submission_id))),muted(date(item.created))))
   if (!queue.reports.length) reports.append(empty('暂无举报'))

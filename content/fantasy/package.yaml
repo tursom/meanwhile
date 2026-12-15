@@ -1,7 +1,16 @@
+format: meanwhile.package/2
+package_id: c87d78ba-5c6c-582c-b086-81315e3b93cc
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+  human: 8a8fd7bf-49d7-5f91-a6da-e23699b2411f
+  life: 9fd9cbaf-6439-5417-baa2-0b88e6b3f0ef
+  shared: dbe14009-f5b9-5d6c-861c-252276c5d930
 id: fantasy
 version: 1.0.0
 resources:
 - id: fantasy.Map
+  resource_id: 75c12386-a9a7-5172-8af9-ed8210152bc5
+  resource_version: 1.0.0
   type: narrative.Map
   data:
     scenes:
@@ -36,6 +45,8 @@ resources:
   metadata:
     name: 雾松谷地图
 - id: fantasy.Lore0
+  resource_id: f79f371f-aa4f-5b2d-a71b-61de40fccb37
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     constant: true
@@ -47,6 +58,8 @@ resources:
   metadata:
     name: 雾松谷
 - id: fantasy.Lore1
+  resource_id: e66ea288-bb87-5e74-8e9a-2706581ed5a4
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     constant: false
@@ -60,6 +73,8 @@ resources:
   metadata:
     name: 林间药铺
 - id: fantasy.World
+  resource_id: 82664cda-f6f0-51ae-95aa-c4f98922df56
+  resource_version: 1.0.0
   type: narrative.World
   data:
     name: 雾松谷
@@ -138,6 +153,8 @@ resources:
   metadata:
     name: 雾松谷
 - id: fantasy.Story
+  resource_id: fad3e8d0-f070-5ac5-b6b7-50fd9aa60aa6
+  resource_version: 1.0.0
   type: narrative.Story
   data:
     name: 林间药铺

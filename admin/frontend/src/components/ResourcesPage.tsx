@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, FileCode2, FilterX, Pencil, Plus, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, FileCode2, FilterX, PackagePlus, Pencil, Plus, RefreshCw } from 'lucide-react';
 import { api } from '../api';
-import { customSchemas, newResource, visibleResources } from '../resourceForms';
+import { customSchemas, newResource, packageName, visibleResources } from '../resourceForms';
 import type { ResourceLibrary } from '../types';
 import { ValidationBanner } from './FormPrimitives';
+import { NewPackageDialog } from './NewPackageDialog';
 import { ResourceEditor, type EditorTarget } from './ResourceEditor';
+import { CopyId, DownloadManifest, PackageIdentity } from './ResourceIdentity';
 import { CatalogTools } from './CatalogTools';
 
 export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void }) {
@@ -12,6 +14,7 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [target, setTarget] = useState<EditorTarget>();
+  const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState({ pkg: '', type: '', tag: '', query: '' });
   const [selected, setSelected] = useState<string>();
   useEffect(() => {
@@ -21,9 +24,14 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
     });
     return () => controller.abort();
   }, [refresh]);
-  const index = useMemo(() => Object.values(library?.resources ?? {})
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map((item) => ({ item, text: JSON.stringify(item).toLowerCase() })), [library]);
+  const { packageText, index } = useMemo(() => {
+    const manifests = Object.entries(library?.manifests ?? {});
+    const packageText = Object.fromEntries(manifests.map(([id, { data }]) =>
+      [id, [id, data?.name, data?.package_id, data?.version].join(' ').toLowerCase()]));
+    const index = Object.values(library?.resources ?? {}).sort((a, b) => a.id.localeCompare(b.id))
+      .map((item) => ({ item, pkg: item.id.split('.')[0], text: JSON.stringify(item).toLowerCase() }));
+    return { packageText, index };
+  }, [library]);
   function reload() {
     setLibrary(undefined);
     setError('');
@@ -38,21 +46,34 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
     <button className="btn" onClick={reload}><RefreshCw size={14} /> 重试</button>}</div>;
 
   const { resources, packages, manifests, references, referenced_by } = library;
-  const terms = filter.query.toLowerCase().trim().split(/\s+/);
-  const matches = index.filter(({ item, text }) => (!filter.pkg || item.id.startsWith(filter.pkg + '.'))
+  const packageIds = Object.keys(manifests);
+  const query = filter.query.toLowerCase().trim();
+  const terms = query.split(/\s+/);
+  const matches = index.filter(({ item, pkg, text }) => (!filter.pkg || pkg === filter.pkg)
     && (!filter.type || item.type === filter.type) && (!filter.tag || item.metadata?.tags?.includes(filter.tag))
-    && terms.every((word) => text.includes(word)));
-  const current = matches.find(({ item }) => item.id === selected)?.item ?? matches[0]?.item;
-  const pkg = filter.pkg || current?.id.split('.')[0] || Object.keys(manifests)[0];
+    && terms.every((word) => text.includes(word) || packageText[pkg]?.includes(word)));
+  const match = matches.find(({ item }) => item.id === selected) ?? matches[0];
+  const current = match?.item;
+  // A newly created or invalid manifest may have no resolved catalog entries.
+  const emptyPackages = filter.type || filter.tag ? [] : packageIds.filter((id) => (!filter.pkg || filter.pkg === id)
+    && (!packages[id] || !manifests[id].data?.resources.length) && terms.every((word) => packageText[id].includes(word)));
+  const pkg = filter.pkg || match?.pkg || emptyPackages[0] || '';
   const info = packages[pkg];
+  const manifest = manifests[pkg];
+  const source = manifest?.data?.resources.find((item) => item.id === current?.id);
+  const dependencies = Object.entries(manifest?.data?.requires ?? info?.requires ?? {});
   const schemas = customSchemas(visibleResources(library, pkg));
-  const source = manifests[pkg]?.data?.resources.find((item) => item.id === current?.id);
   const type = [current?.id, current?.type, filter.type].find((key) => key && schemas[key]) ?? Object.keys(schemas)[0];
   const filters = [
-    ['pkg', '全部包', Object.keys(manifests)],
+    ['pkg', '全部包', packageIds],
     ['type', '全部类型', [...new Set(index.map(({ item }) => item.type))].sort()],
     ['tag', '全部标签', [...new Set(index.flatMap(({ item }) => item.metadata?.tags ?? []))].sort()],
   ] as const;
+  function packageLabel(id: string) {
+    const source = manifests[id];
+    const name = packageName(id, source);
+    return [source.origin === 'builtin' ? '内置' : '玩家', name, source.data?.version, name === id ? '' : id].filter(Boolean).join(' · ');
+  }
   function links(title: string, ids: string[] = []) {
     return <div className="chip-list">
       <span className="muted">{title} ({ids.length})</span>
@@ -71,12 +92,13 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
             <button className="btn btn-sm" title="刷新资源库" onClick={reload}><RefreshCw size={14} /></button>
           </div>
         </div>
-        <input type="search" className="input" aria-label="搜索资源" placeholder="搜索 ID、名称或内容" value={filter.query}
+        <button className="btn new-package" onClick={() => setCreating(true)}><PackagePlus size={15} /> 新建玩家包</button>
+        <input type="search" className="input" aria-label="搜索资源" placeholder="搜索名称、ID、版本或内容" value={filter.query}
           onChange={(e) => { setFilter({ ...filter, query: e.target.value }); setSelected(undefined); }} />
         {filters.map(([key, label, options]) => <select key={key} className="select" aria-label={label} value={filter[key]}
           onChange={(e) => { setFilter({ ...filter, [key]: e.target.value }); setSelected(undefined); }}>
           <option value="">{label}</option>
-          {options.map((value) => <option key={value}>{value}</option>)}
+          {options.map((value) => <option value={value} key={value}>{key === 'pkg' ? packageLabel(value) : value}</option>)}
         </select>)}
       </div>
       <div className="sidebar-list">
@@ -84,27 +106,36 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
           onClick={() => setSelected(item.id)}>
           <strong>{item.metadata?.name || item.id}</strong>
           {item.metadata?.name && <small className="mono">{item.id}</small>}
-          <span className="list-item-sub">{item.type}</span>
+          <span className="list-item-sub">{item.type} · {item.resource_version}</span>
+        </button>)}
+        {emptyPackages.map((id) => <button key={id} className={`list-item ${id === pkg ? 'active' : ''}`}
+          onClick={() => jump(undefined, id)}>
+          <strong>{packageName(id, manifests[id])}</strong>
+          <span className="list-item-sub">{manifests[id].data?.resources.length === 0 ? '空包' : '源清单'} · {id}</span>
         </button>)}
       </div>
     </aside>
     <main className="main-pane">
       <div className="page-container">
         {!library.validation.valid && <ValidationBanner status={library.validation} />}
-        {pkg && (
+        {manifest && (
           <div className="toolbar">
-            <div className="toolbar-left">
-              <strong>{pkg}</strong>
-              {info && <span className="badge badge-info" title={info.digest}>{info.version}</span>}
-              <span className="muted">依赖</span>
-              {Object.entries(info?.requires ?? {}).map(([name, version]) =>
-                <button className="btn btn-sm" key={name} disabled={!manifests[name]} onClick={() => jump(undefined, name)}>
-                  {name} {version}<ArrowUpRight size={13} />
-                </button>)}
-              {info && !Object.keys(info.requires).length && '无'}
+            <PackageIdentity id={pkg} manifest={manifest} />
+            <div className="resource-dependencies">
+              {manifest.data && <small className="muted">依赖 · {dependencies.length || '无'}</small>}
+              {dependencies.map(([name, version]) => {
+                const uuid = manifest.data?.dependency_ids?.[name];
+                return <div key={name} className="toolbar-left">
+                  <button className="btn btn-sm" disabled={!manifests[name]} onClick={() => jump(undefined, name)}>
+                    {name} {version}<ArrowUpRight size={13} />
+                  </button>
+                  {uuid && <CopyId label="依赖 UUID" value={uuid} />}
+                </div>;
+              })}
             </div>
             <div className="toolbar-right">
               <CatalogTools library={library} />
+              <DownloadManifest raw={manifest.raw} />
               <button className="btn" onClick={() => setTarget({ mode: 'source', pkg })}><FileCode2 size={14} /> 源清单</button>
               <button className="btn btn-primary" disabled={!type} title={type ? undefined : '本包和直接依赖中没有自定义类型'}
                 onClick={() => setTarget({ mode: 'create', pkg, initial: newResource(pkg, type, schemas[type]) })}>
@@ -114,11 +145,17 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
           </div>
         )}
         {current ? <>
-          <div className="toolbar-left">
-            <strong className="mono">{current.id}</strong>
-            <span className="badge badge-accent">{current.type}</span>
-            {source && schemas[source.type] && <button className="btn btn-sm"
-              onClick={() => setTarget({ mode: 'edit', pkg, initial: source })}><Pencil size={13} /> 编辑资源</button>}
+          <div className="resource-summary" key={current.id}>
+            <div className="toolbar-left">
+              <strong>{current.metadata?.name || current.id}</strong>
+              <span className="badge badge-accent">{current.type}</span>
+              <span className="badge badge-info">{current.resource_version}</span>
+              {current.coexistence && <span className="badge badge-muted">{current.coexistence === 'parallel' ? '并存' : '单例'}</span>}
+              {source && schemas[source.type] && <button className="btn btn-sm"
+                onClick={() => setTarget({ mode: 'edit', pkg, initial: source })}><Pencil size={13} /> 编辑资源</button>}
+            </div>
+            <CopyId label="资源运行时 ID" value={current.id} />
+            <CopyId label="资源 UUID" value={current.resource_id} />
           </div>
           {current.metadata?.description && <span>{current.metadata.description}</span>}
           {!!current.metadata?.tags?.length && <div className="chip-list">
@@ -128,9 +165,21 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
           {links('直接引用', references[current.id])}
           {links('被引用', referenced_by[current.id])}
           <pre className="json-pre">{JSON.stringify(current, null, 2)}</pre>
-        </> : <div className="empty-state">{pkg ? '无匹配资源' : '资源库为空'}</div>}
+        </> : <div className="empty-state">{!packageIds.length ? '资源库为空'
+          : manifest?.data?.resources.length === 0 ? '包内暂无资源' : '无匹配资源'}</div>}
       </div>
     </main>
+    {creating && <NewPackageDialog library={library} onClose={() => setCreating(false)}
+      onRefresh={(next) => {
+        setLibrary(next);
+        if (filter.pkg && !next.manifests[filter.pkg]) jump();
+      }}
+      onCreated={(next, id) => {
+        setLibrary(next);
+        jump(undefined, id);
+        setCreating(false);
+        setTarget({ mode: 'source', pkg: id, created: true });
+      }} />}
     {target && <ResourceEditor target={target} library={library} schemas={schemas} onClose={() => setTarget(undefined)}
       onSaved={(next, id) => {
         setLibrary(next);

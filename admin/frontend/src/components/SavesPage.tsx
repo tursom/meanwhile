@@ -16,6 +16,7 @@ import { Modal } from './FormPrimitives';
 import { NewSaveDialog } from './NewSaveDialog';
 import { TypeBrowser } from './TypeBrowser';
 import { InstallTypes } from './InstallTypes';
+import { CharacterExport, OpeningLauncher } from './CharacterExport';
 
 type InspectTab = 'summary' | 'outcomes' | 'characters' | 'relations' | 'perceptions' | 'types' | 'diff' | 'raw';
 
@@ -194,8 +195,12 @@ export function SavesPage({
     <div className="workspace saves-workspace">
       <aside className="sidebar">
         <div className="sidebar-header">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'space-between', alignItems: 'center' }}>
             <strong>存档与故事线</strong>
+            <OpeningLauncher onCreated={name => {
+              onNotify(`已新建并切换到存档 ${name}`);
+              setSelection({ name, list: true });
+            }} />
             <button type="button" className="btn btn-sm btn-primary" onClick={() => setNewOpen(true)}>
               <Plus size={13} /> 开新档
             </button>
@@ -509,6 +514,8 @@ export function SavesPage({
                             )}
                           </span>
                           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            <CharacterExport key={`${detail.name}:${nodeDetail.node}:${cid}`} save={detail.name}
+                              node={nodeDetail.node} who={cid} />
                             {snap.controlled_id !== cid && nodeDetail.node === detail.head_node && (
                               <button
                                 type="button"

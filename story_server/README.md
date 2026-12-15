@@ -84,11 +84,13 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 ## 资源、故事与存档
 
-以下路径以 `/api/v1` 为前缀。游戏令牌可以列档，其余操作需要管理权限。世界、故事、人物、地图和世界书条目都在 `content/<package>/package.yaml` 中声明，统一经资源接口编辑。故事查询、创角问卷和选角预览不修改资源或存档。
+以下路径以 `/api/v1` 为前缀。游戏令牌可以列档，其余操作需要管理权限。[内置包和玩家包](../engine/LOCAL_PACKAGES.md)统一经资源接口编辑。故事查询、创角问卷和选角预览不修改资源或存档。
 
 | 接口 | 用途 |
 |---|---|
-| `GET /resources` | 读取全库 `revision`、原始清单 `manifests`、展开的 `packages` 与 `resources`、正反引用 `references` 与 `referenced_by`、校验结果 `validation` |
+| `GET /resources` | 读取全库 `revision`、原始清单 `manifests`（含 `origin: builtin/player` 和 `namespace`，内置为 `null`）、展开的 `packages` 与 `resources`、正反引用 `references` 与 `referenced_by`、校验结果 `validation` |
+| `POST /resources` | 传 `revision`、`name`，离线生成永久包 UUID 及唯一运行名，在 `player_content/` 创建 v2 包，返回新资源库 |
+| `POST /workshop/local/preview` | 本机清单和外部文件的组合预览，返回依赖冲突、可选绑定和计划。解决冲突后用 `POST /workshop/plans/{plan_id}/apply` 启用，见[工坊说明](../workshop/README.md) |
 | `POST /resources/{package_id}/validate` | 将草稿代入已有包校验全库，不写盘、不发 `changed` |
 | `PUT /resources/{package_id}` | 校验并保存已有包，返回更新后的资源库 |
 | `GET /stories` | 返回 `items`，含故事短名 `id`、世界、默认起点、配置和校验结果 |
@@ -180,4 +182,4 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 当前为单机单进程。`Gameplay` 依赖 `GameRepository`，本地实现 `SQLiteRepository` 复用 `story.execute`、时间线和原有目录锁，显式分支不切换 `CURRENT` 或活动分支。对外仍按档名寻址，不能把档名用作跨租户唯一 ID。
 
-服务检查 `content/*/package.yaml` 的变化并使资源库、故事和世界缓存失效；原生类型模块变化需重启。资源编辑由 `admin/resource_library.py` 处理，故事查询和存档管理由 `admin/engine_bridge.py` 处理。现阶段不持有跨请求的活动快照或 SQLite 长连接，SQLite 事务是权威状态。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。
+服务检查 `content/*/package.yaml` 和 `player_content/*/package.yaml` 的变化并使资源库、故事和世界缓存失效；原生类型模块变化需重启。资源编辑由 `admin/resource_library.py` 处理，故事查询和存档管理由 `admin/engine_bridge.py` 处理。现阶段不持有跨请求的活动快照或 SQLite 长连接，SQLite 事务是权威状态。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。

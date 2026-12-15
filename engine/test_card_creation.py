@@ -11,6 +11,7 @@ from profiles import Card
 import resource_catalog
 import setting
 import state
+from test_package_fixtures import manifest, resource
 from test_solo import edit_story, install_story
 
 
@@ -21,18 +22,13 @@ class SparseCardTest(unittest.TestCase):
     def test_preset_and_shared_card_stay_sparse_in_snapshot(self):
         cards = {'signals.echo': MINIMAL, 'signals.receiver': {**MINIMAL, 'id': 'signals.receiver',
                                                                'identity': {'name': '接收端'}}}
-        config = install_story(self, 'echo', {
-            'id': 'signals', 'version': '1.0.0', 'requires': {'narrative': '1.0.0', 'fantasy': '1.0.0'},
-            'resources': [
-                {'id': 'signals.Story', 'type': 'narrative.Story', 'data': {
-                    'slug': 'echo', 'name': '回声', 'world': 'fantasy.World', 'initial_control': 'speaker',
-                    'cast': {'speaker': 'signals.echo', 'listener': 'signals.receiver'}, 'default_start': '开篇',
-                    'default_archetype': 'core.Entity', 'starts': {'开篇': {'scene': 'porch'}},
-                }},
-                *({'id': key, 'type': 'narrative.Character', 'data': {'identity': card['identity']}}
-                  for key, card in cards.items()),
-            ],
+        story = resource('signals.Story', 'narrative.Story', {
+            'slug': 'echo', 'name': '回声', 'world': 'fantasy.World', 'initial_control': 'speaker',
+            'cast': {'speaker': 'signals.echo', 'listener': 'signals.receiver'}, 'default_start': '开篇',
+            'default_archetype': 'core.Entity', 'starts': {'开篇': {'scene': 'porch'}},
         })
+        actors = [resource(key, 'narrative.Character', {'identity': card['identity']}) for key, card in cards.items()]
+        config = install_story(self, 'echo', manifest('signals', story, *actors, builtins=('narrative', 'fantasy')))
         snapshot = state.initial(story_id='echo')
         for instance, key in config.cast.items():
             person = snapshot['characters'][instance]
@@ -155,8 +151,8 @@ class CreationCapabilitiesTest(unittest.TestCase):
         self.config = setting.story('herbalist').model_copy(deep=True)
         self.card = Card.model_validate(MINIMAL)
         self.profile = {'identity': MINIMAL['identity']}
-        signals = {'id': 'signals', 'version': '1.0.0', 'requires': {'narrative': '1.0.0'},
-                   'resources': [{'id': self.card.id, 'type': 'narrative.Character', 'data': self.profile}]}
+        signals = manifest('signals', resource(self.card.id, 'narrative.Character', self.profile),
+                           builtins=('narrative',))
         load = partial(resource_catalog.load, overrides={'signals': signals})
         self.enterContext(patch.object(resource_catalog, 'load', load))
         self.config.content.append('signals')

@@ -2,13 +2,12 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pytest
 from fastapi.testclient import TestClient
 
-from engine import resource_catalog
-from registry.backend.db import Release, Submission, Token
+from registry.backend.db import Namespace, Release, Submission, Token
 from registry.backend.main import app
 
 ADMIN = {'Authorization': 'Bearer test-root'}
@@ -51,11 +50,13 @@ def pin(release):
     return {key: release[key] for key in ('namespace', 'version', 'sha256')}
 
 
-def draft(name='demo', namespace='alice', deps=(), **kwargs):
+def draft(name='demo', namespace='alice', deps=(), version='1.0.0', **kwargs):
     requires = {d['id']: pin(d) for d in deps}
-    raw = f'# 原文\r\nid: {name}\r\nversion: 1.0.0\r\nresources: []\r\n'
+    raw = (f'# 原文\r\nformat: meanwhile.package/2\r\npackage_id: {uuid5(NAMESPACE_URL, name)}\r\n'
+           f'id: {name}\r\nversion: {version}\r\nresources: []\r\n')
     if requires:
         raw += 'requires:\n' + ''.join(f'  {k}: {v["version"]}\n' for k, v in requires.items())
+        raw += 'dependency_ids:\n' + ''.join(f'  {d["id"]}: {d["package_id"]}\n' for d in deps)
     return {'namespace': namespace, 'request_id': str(uuid4()), 'raw': raw, 'license': 'MIT',
             'description': '药铺', 'rating': 'general', 'requires': requires, **kwargs}
 
@@ -88,6 +89,8 @@ def test_site_and_replay(site):
 
 
 def test_fantasy_real_five_packages(client):
+    from engine import resource_catalog
+
     root = Path(__file__).resolve().parents[2] / 'content'
     expected = resource_catalog.load(['fantasy'], root=root)['packages']
     assert set(expected) == {'fantasy', 'human', 'life', 'shared', 'narrative'}
@@ -98,6 +101,8 @@ def test_fantasy_real_five_packages(client):
         body = draft(name, 'official', deps, raw=data.decode(), description='')
         result = post(client, body)
         doc = locked[name] = result['release']
+        assert doc['format'] == 'meanwhile.release/2' and doc['package_id'] == meta['package_id']
+        assert doc['provides'] == resource_catalog.provides(resource_catalog.parse_manifest(data.decode()))
         assert doc['digest'] == meta['digest']
         assert doc['size'] == len(data) and doc['sha256'] == sha256(data).hexdigest()
         assert client.get(result['url'] + '/manifest').content == data
@@ -113,16 +118,24 @@ def test_fantasy_real_five_packages(client):
 
 
 def test_search(client):
-    raw = '''id: hello
+    raw = '''format: meanwhile.package/2
+package_id: 63097510-40e6-42ee-8ed8-22fe94e19e17
+id: hello
+name: 林间
 version: 1.0.0
 resources:
 - id: hello.Action
+  resource_id: 273f3295-688a-4669-a438-6897215b441a
+  resource_version: 1.2.0
+  coexistence: parallel
   type: core.Action
   metadata: {name: 林荫路, tags: [药草, RPG]}
   data: {}
 '''
     doc = post(client, draft(raw=raw))['release']
-    for params in [{'tag': 'rpg'}, {'q': '林荫'}, {'q': 'ALICE'}, {'rating': 'general', 'tag': '药草'}]:
+    assert doc['title'] == '林间' and doc['provides'][0]['coexistence'] == 'parallel'
+    for params in [{'tag': 'rpg'}, {'q': '林荫'}, {'q': 'ALICE'}, {'rating': 'general', 'tag': '药草'},
+                   {'q': doc['package_id']}, {'q': doc['provides'][0]['resource_id']}]:
         assert client.get(PKG, params=params).json()['items'] == [doc]
     for params in [{'q': '%'}, {'tag': '药'}, {'rating': 'mature'}]:
         assert not client.get(PKG, params=params).json()['items']
@@ -144,7 +157,7 @@ def test_upgrade_from_untyped_release(client):
 def test_version_search_and_bundle(client):
     entries = {}
     for ver in ('1.10.0', '1.9.0', '1.2.0', '2.0.0'):
-        entries[ver] = post(client, draft('base', raw=f'id: base\nversion: {ver}\nresources: []'))['release']
+        entries[ver] = post(client, draft('base', version=ver))['release']
     client.post(DECIDE, headers=ADMIN, json={'action': 'withdraw', 'namespace': 'alice', 'id': 'base',
                                             'version': '2.0.0', 'reason': '撤回'})
     params = {'namespace': 'alice', 'id': 'base', 'sort': 'version', 'limit': 2}
@@ -155,7 +168,7 @@ def test_version_search_and_bundle(client):
     assert client.get(PKG, params={'sort': 'version'}).status_code == 400
     assert client.post(SUB, headers=ADMIN, json=draft(kind='bundle')).status_code == 422
     candidate = draft('kit', namespace='curator', deps=[entries['1.10.0']], kind='bundle')
-    unexpected = candidate['raw'].replace('[]', '[{id: kit.Foo, type: core.System, data: {}}]')
+    unexpected = candidate['raw'].replace('[]', f'[{{id: kit.Foo, resource_id: {uuid4()}, resource_version: 1.0.0, type: core.System, data: {{}}}}]')
     assert client.post(SUB, headers=ADMIN, json=dict(candidate, raw=unexpected, request_id=str(uuid4()))).status_code == 422
     doc = post(client, candidate)['release']
     assert doc['kind'] == 'bundle'
@@ -183,6 +196,58 @@ def test_auth(client):
     assert client.get(PKG, headers=read).status_code == 200
 
 
+def inspect(c, body, headers):
+    return c.post(SUB + '/inspect', json={k: body[k] for k in ('namespace', 'raw')}, headers=headers)
+
+
+def test_repost_and_space_ownership(client):
+    from engine.resource_catalog import player_id
+    alice, _ = token(client)
+    bob, _ = token(client, 'bob')
+    uid = str(uuid4())
+    name = player_id(uid)
+    raw = f'format: meanwhile.package/2\npackage_id: {uid}\nid: {name}\nversion: 1.0.0\nresources: []'
+    assert client.get('/v1/info').json()['protocol'] == 'workshop.release/1'
+    assert client.post('/v1/author-id', headers=alice, json={}).status_code in (404, 405)
+    body = draft(raw=raw)
+    assert inspect(client, body, bob).status_code == 403
+    assert inspect(client, body, alice).json()['package_id'] == uid
+    first = post(client, body, alice)['release']
+    changed = draft(namespace='bob', raw=raw + '\n# new bytes')
+    assert client.post(SUB, headers=bob, json=changed).status_code == 409
+    app.state.review = True
+    copy = post(client, draft(namespace='bob', raw=raw), bob)
+    assert copy['status'] == 'pending' and copy['release']['release_digest'] == first['release_digest']
+    verdict = {'action': 'approve', 'submission_id': copy['submission_id']}
+    with app.state.db.session(write=True) as s:
+        original = s.get(Namespace, 'bob').owner
+        s.get(Namespace, 'bob').owner = s.get(Namespace, 'alice').owner
+    assert client.post(DECIDE, headers=ADMIN, json=verdict).status_code == 403
+    with app.state.db.session(write=True) as s:
+        s.get(Namespace, 'bob').owner = original
+    assert client.post(DECIDE, headers=ADMIN, json=verdict).json()['status'] == 'published'
+
+
+def test_manifest_v2_required(client):
+    raw = draft()['raw']
+    uid = str(uuid5(NAMESPACE_URL, 'demo'))
+    rid = str(uuid4())
+    resource = raw.replace('[]', f'\n- id: demo.Action\n  type: core.Action\n  data: {{}}\n'
+                           f'  resource_id: {rid}\n  resource_version: 2.0.0\n  coexistence: singleton')
+    for invalid in ['id: demo\nversion: 1.0.0\nresources: []', raw.replace('package/2', 'package/1'),
+                    raw.replace('format: meanwhile.package/2', ''), raw.replace(f'package_id: {uid}', ''),
+                    raw.replace(uid, uid.upper()), raw.replace(uid, uid.replace('-', '')),
+                    resource.replace(f'resource_id: {rid}', ''), resource.replace(rid, 'not-a-uuid'),
+                    resource.replace('resource_version: 2.0.0', ''), resource.replace('2.0.0', '2.x'),
+                    resource.replace('singleton', 'global')]:
+        body = draft(raw=invalid)
+        assert inspect(client, body, ADMIN).status_code == 422
+        assert client.post(SUB, headers=ADMIN, json=body).status_code == 422
+    result = post(client, draft(raw=resource))['release']
+    assert result['package_id'] == uid and result['provides'][0]['resource_id'] == rid
+    assert result['provides'][0]['resource_version'] == '2.0.0'
+
+
 def test_invalid_does_not_occupy_version(client):
     body = draft()
     for change in [{'namespace': 'a' * 65}, {'rating': 'other'}, {'license': '  '}, {'raw': 'id: a\nid: b'},
@@ -199,7 +264,10 @@ def test_invalid_does_not_occupy_version(client):
 def test_dependencies(client):
     a = post(client, draft('base'))['release']
     b = post(client, draft('base', 'bob'))['release']
-    for changed in [{'sha256': '0' * 64}, {'namespace': 'unknown'}, {'version': '1.0.1'}]:
+    missing = draft('child', deps=[a])
+    missing['raw'] = missing['raw'].partition('dependency_ids:')[0]
+    assert inspect(client, missing, ADMIN).status_code == 422
+    for changed in [{'sha256': '0' * 64}, {'namespace': 'unknown'}, {'version': '1.0.1'}, {'package_id': str(uuid4())}]:
         body = draft('child', deps=[{**a, **changed}])
         assert client.post(SUB, headers=ADMIN, json=body).status_code == 422
     child = post(client, draft('child', deps=[a]))['release']

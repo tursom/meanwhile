@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, aliased, mapped_column
 
 from .auth import Admin, Body, Identity, Name, identify, signed_in
 from .db import Audit, Base, Namespace, Release, now
+from .policy import is_visible, visible
 from .publishing import Version
 from .validation import lookup
 
@@ -77,7 +78,7 @@ class Post(Base):
 
 def record_download(s, row):
     """Called after manifest verification, inside the caller's serialized write transaction."""
-    if row.status != 'published':
+    if not is_visible(s, row):
         return
     counter = s.get(Download, row.id)
     if counter:
@@ -123,7 +124,7 @@ def published(s, namespace, name, version):
     row = lookup(s, namespace, name, version)
     if not row:
         raise HTTPException(404, '版本不存在')
-    if row.status != 'published':
+    if not is_visible(s, row):
         raise HTTPException(410, '版本已不可用')
     return row
 
@@ -141,19 +142,19 @@ def profile_data(profile, namespace):
             'bio': profile.bio if profile else ''}
 
 
-def activity(user):
+def activity(s, user):
     # Use a single release stream even if both subscriptions match the same event.
     followed = and_(Follow.user == user, Follow.namespace == Release.namespace)
     subscribed = and_(Mark.user == user, Mark.namespace == Release.namespace, Mark.name == Release.name)
     return select(Release).outerjoin(Follow, followed).outerjoin(Mark, subscribed).where(
-        Release.status == 'published', or_(Release.id > Follow.since, Release.id > Mark.since))
+        visible(s), or_(Release.id > Follow.since, Release.id > Mark.since))
 
 
 @router.get('/me')
 def me(request: Request, actor: Member):
     with request.app.state.db.session() as s:
         profile = s.get(Profile, actor.user)
-        unread = activity(actor.user).where(Release.id > (profile.seen if profile else 0))
+        unread = activity(s, actor.user).where(Release.id > (profile.seen if profile else 0))
         return {**profile_data(profile, actor.namespace),
                 'unread': s.scalar(unread.with_only_columns(func.count(Release.id)))}
 
@@ -177,7 +178,7 @@ def edit_profile(request: Request, body: EditProfile):
 def feed(request: Request, actor: Member, before: Number | None = None, limit: Limit = 20):
     with request.app.state.db.session() as s:
         profile = s.get(Profile, actor.user)
-        query = activity(actor.user)
+        query = activity(s, actor.user)
         if before is not None:
             query = query.where(Release.id < before)
         rows = list(s.scalars(query.order_by(Release.id.desc()).limit(limit + 1)))
@@ -268,14 +269,14 @@ def mark(request: Request, namespace: Name, name: Name, version: Version, body: 
         return {'favorite': item.favorite, 'subscribed': item.since is not None}
 
 
-def totals(namespace=None, name=None):
+def totals(s, namespace=None, name=None):
     # Aggregate independently so multiple releases, reviews and favorites never multiply counts.
     versions = select(Release.namespace, Release.name, func.max(Release.id).label('latest'),
                       func.coalesce(func.sum(Download.total), 0).label('downloads')).outerjoin(
-        Download, Download.release == Release.id).where(Release.status == 'published')
+        Download, Download.release == Release.id).where(visible(s))
     ratings = select(Release.namespace, Release.name, func.count().label('reviews'),
                      func.sum(Post.stars).label('points')).join(Post, Post.release == Release.id).where(
-        Release.status == 'published', Post.status == 'visible', Post.stars.is_not(None))
+        visible(s), Post.status == 'visible', Post.stars.is_not(None))
     favorites = select(Mark.namespace, Mark.name, func.count().label('favorites')).where(Mark.favorite)
 
     def group(query, model):
@@ -303,7 +304,13 @@ View = Literal['popular', 'top', 'recommended', 'latest', 'favorites', 'subscrip
 @router.get('/packages')
 def packages(request: Request, actor: Viewer, view: View = 'recommended', namespace: Name | None = None,
              offset: Offset = 0, limit: Limit = 20):
-    summary = totals(namespace)
+    with request.app.state.db.session() as s:
+        query = ranking(request, actor, view, totals(s, namespace)).offset(offset).limit(limit + 1)
+        return page([{'release': release.public(), **stats(*counts)} for release, *counts in s.execute(query)],
+                    offset, limit)
+
+
+def ranking(request, actor, view, summary):
     t = summary.c
     query = select(Release, t.downloads, t.favorites, t.points, t.reviews).join(summary, Release.id == t.latest)
     if view in ('favorites', 'subscriptions'):
@@ -324,10 +331,7 @@ def packages(request: Request, actor: Viewer, view: View = 'recommended', namesp
         query = query.order_by(((t.points + 9) / (t.reviews + 3)).desc())
     if view in ('popular', 'recommended'):
         query = query.order_by(t.downloads.desc(), t.favorites.desc())
-    query = query.order_by(Release.id.desc()).offset(offset).limit(limit + 1)
-    with request.app.state.db.session() as s:
-        return page([{'release': release.public(), **stats(*counts)} for release, *counts in s.execute(query)],
-                    offset, limit)
+    return query.order_by(Release.id.desc())
 
 
 @router.get(DETAIL)
@@ -336,14 +340,14 @@ def detail(request: Request, namespace: Name, name: Name, version: Version, acto
         row = published(s, namespace, name, version)
         item = s.get(Mark, (actor.user, namespace, name)) if actor else None
         counter = s.get(Download, row.id)
-        summary = totals(namespace, name).c
+        summary = totals(s, namespace, name).c
         counts = s.execute(select(summary.downloads, summary.favorites, summary.points, summary.reviews)).one_or_none()
         if counts is None:
             raise HTTPException(410, '版本已不可用')
         mine = None
         if actor:
             review = s.scalar(select(Post).join(Release, Release.id == Post.release).where(
-                Post.user == actor.user, Post.review_of == f'{namespace}/{name}', Release.status == 'published'))
+                Post.user == actor.user, Post.review_of == f'{namespace}/{name}', visible(s)))
             if review:
                 mine = {'id': review.id, 'status': review.status}
                 if review.status != 'hidden':
@@ -394,7 +398,7 @@ def post_list(s, actor, condition, before, limit, *, moderation=False):
     query = (select(Post, Profile.display_name, Release, parent)
              .join_from(Post, Release, Release.id == Post.release)
              .outerjoin(Profile, Profile.user == Post.user).outerjoin(parent, parent.id == Post.parent)
-             .where(Release.status == 'published', condition).order_by(Post.id.desc()).limit(limit + 1))
+             .where(visible(s), condition).order_by(Post.id.desc()).limit(limit + 1))
     if not moderation:
         allowed = Post.status == 'visible'
         if actor:
@@ -442,7 +446,7 @@ def moderate(request: Request, actor: Admin, post_id: Number, body: Decision):
         item = s.get(Post, post_id)
         if not item:
             raise HTTPException(404, '内容不存在')
-        if s.get(Release, item.release).status != 'published':
+        if not is_visible(s, s.get(Release, item.release)):
             raise HTTPException(410, '版本已不可用')
         if item.updated != body.updated or body.status == item.status:
             raise HTTPException(409, '内容已变更，请刷新后重新审核')

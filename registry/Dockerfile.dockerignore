@@ -1,5 +1,6 @@
 **
 !engine/resource_catalog.py
+!workshop/attest.py
 !registry/__init__.py
 !registry/requirements.txt
 !registry/backend/*.py

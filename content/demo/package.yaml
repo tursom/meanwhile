@@ -1,7 +1,11 @@
+format: meanwhile.package/2
+package_id: 53870ef2-8ac5-5efd-a1c4-507cbe7aea8a
 id: demo
 version: 1.0.0
 resources:
 - id: demo.rest
+  resource_id: 1797964d-a284-55a4-8385-0680c0fdd280
+  resource_version: 1.0.0
   type: core.RuleSet
   data:
     id: demo.rest

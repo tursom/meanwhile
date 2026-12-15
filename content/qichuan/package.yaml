@@ -1,7 +1,17 @@
+format: meanwhile.package/2
+package_id: 246f1e2b-d746-5779-b924-9f00dc383aad
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+  human: 8a8fd7bf-49d7-5f91-a6da-e23699b2411f
+  life: 9fd9cbaf-6439-5417-baa2-0b88e6b3f0ef
+  shared: dbe14009-f5b9-5d6c-861c-252276c5d930
+  residents: 22096558-3164-5743-b1af-748f7051d503
 id: qichuan
 version: 1.0.0
 resources:
 - id: qichuan.Map
+  resource_id: 68ee272f-7fbe-5697-9786-7e7e13d4553a
+  resource_version: 1.0.0
   type: narrative.Map
   data:
     scenes:
@@ -160,6 +170,8 @@ resources:
   metadata:
     name: 栖川地图
 - id: qichuan.Lore0
+  resource_id: f9a4902f-4719-5e24-8a24-058915f946ba
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 0
@@ -175,6 +187,8 @@ resources:
   metadata:
     name: 栖川与季节
 - id: qichuan.Lore1
+  resource_id: 28e1211e-96d0-5551-8a46-ba7d6ec1a800
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 1
@@ -190,6 +204,8 @@ resources:
   metadata:
     name: 公寓与寄宿约定
 - id: qichuan.Lore2
+  resource_id: b3292148-0f91-5629-a582-a70a1ef22fd0
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 2
@@ -215,6 +231,8 @@ resources:
   metadata:
     name: 涟的生活习惯
 - id: qichuan.Lore3
+  resource_id: 709e1a77-37c0-5616-9a17-e5ffa9c9b241
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 3
@@ -241,6 +259,8 @@ resources:
   metadata:
     name: 公寓室内
 - id: qichuan.Lore4
+  resource_id: 8601ea57-ffc0-5ded-899b-7cf9095c7da7
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 4
@@ -263,6 +283,8 @@ resources:
   metadata:
     name: 巷口与周边
 - id: qichuan.Lore5
+  resource_id: a61ad945-daa2-512a-b15c-6b8cf740d19e
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 5
@@ -284,6 +306,8 @@ resources:
   metadata:
     name: 涟与住客的初见
 - id: qichuan.Lore6
+  resource_id: fc189b56-e239-50ba-828c-6aae240b5662
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 6
@@ -299,6 +323,8 @@ resources:
   metadata:
     name: 合租着衣规则
 - id: qichuan.World
+  resource_id: 924c89bc-1257-5dac-a7ac-1b08d2cc221b
+  resource_version: 1.0.0
   type: narrative.World
   data:
     name: 栖川
@@ -362,6 +388,8 @@ resources:
   metadata:
     name: 栖川
 - id: qichuan.Story
+  resource_id: 434de19e-c687-59fe-a3ae-7ea193fa8f68
+  resource_version: 1.0.0
   type: narrative.Story
   data:
     name: 栖川寄宿

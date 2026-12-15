@@ -1,3 +1,8 @@
+format: meanwhile.package/2
+package_id: 01f005cf-8d09-5686-8675-91e2dba16f57
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+  investigation: 9f1ee4a0-9c55-5a46-8d50-2b9cc74ec36e
 id: pilbara
 version: 1.0.0
 requires:
@@ -5,6 +10,8 @@ requires:
   investigation: 1.0.0
 resources:
 - id: pilbara.Types
+  resource_id: 107683e4-c9a1-5953-b649-abe25182a4da
+  resource_version: 1.0.0
   type: core.TypePackage
   metadata:
     name: 皮尔巴拉调查类型包
@@ -71,6 +78,8 @@ resources:
             integrity: pilbara.seal_integrity
             pressure: pilbara.pressure_anomaly
 - id: pilbara.Investigator
+  resource_id: aef72ef9-4205-5ec2-b391-9fc3ec67a6bc
+  resource_version: 1.0.0
   type: core.Archetype
   metadata:
     name: 皮尔巴拉调查员
@@ -99,6 +108,8 @@ resources:
         mythos: 0
         drift: 0
 - id: pilbara.Checks
+  resource_id: 46ac0e05-aa2c-5ba4-8299-f5f774a6e8e6
+  resource_version: 1.0.0
   type: core.System
   metadata:
     name: 井下无风检定系统
@@ -117,6 +128,8 @@ resources:
       hydration: 72
       stress: 15
 - id: pilbara.Spot
+  resource_id: 7930b1c7-18f2-5211-a473-0271b5fefd60
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 侦查检定
@@ -128,6 +141,8 @@ resources:
       success: pilbara.Found
       failure: pilbara.Missed
 - id: pilbara.Listen
+  resource_id: a9b54be9-b3cc-5206-9905-68eae2c24b2b
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 聆听检定
@@ -139,6 +154,8 @@ resources:
       success: pilbara.Heard
       failure: pilbara.Unheard
 - id: pilbara.Geology
+  resource_id: 83f1a946-042c-58f7-a8ae-ddb9c4d017cf
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 地质与工程检定
@@ -150,6 +167,8 @@ resources:
       success: pilbara.Analyzed
       failure: pilbara.Baffled
 - id: pilbara.SanityMinor
+  resource_id: 941d5c88-0583-5aba-b11b-c809cc166d21
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 轻度理智检定
@@ -161,6 +180,8 @@ resources:
       success: pilbara.Steady
       failure: pilbara.Shaken
 - id: pilbara.SanityMajor
+  resource_id: 29ee90c5-7c93-502d-9913-b4fb02206868
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 重度理智检定
@@ -172,6 +193,8 @@ resources:
       success: pilbara.Steady
       failure: pilbara.Shattered
 - id: pilbara.Hydrate
+  resource_id: 0fae1785-75a9-5258-89c8-7adc23325f31
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 饮水降温
@@ -187,6 +210,8 @@ resources:
       value: 25
     - emit: pilbara.Hydrated
 - id: pilbara.Calm
+  resource_id: 21c1a587-1389-5792-83f6-73c96f16e70f
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 定神休整
@@ -202,6 +227,8 @@ resources:
       value: -15
     - emit: pilbara.Calmed
 - id: pilbara.LossMinor
+  resource_id: 13a0c8b5-67cd-5299-9555-504ce87b1824
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: pilbara.Checks
@@ -214,6 +241,8 @@ resources:
       op: add
       value: 12
 - id: pilbara.LossMajor
+  resource_id: 53ffa755-e768-5770-a3a8-3bed389b529b
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: pilbara.Checks
@@ -229,6 +258,8 @@ resources:
       op: add
       value: 10
 - id: pilbara.DriftFlashback
+  resource_id: 64ed58cb-d4fd-5be3-b774-c42100933cba
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: pilbara.Checks
@@ -240,6 +271,8 @@ resources:
     effects:
     - emit: pilbara.YithianFlashback
 - id: pilbara.DehydrationCycle
+  resource_id: 6d79e21c-57d5-5ddb-8582-6ebb4a7de71c
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: pilbara.Checks
@@ -253,6 +286,8 @@ resources:
       op: add
       value: -3
 - id: pilbara.DehydrationAlert
+  resource_id: 22683b0d-d28d-5867-9fad-4737b395c01c
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: pilbara.Checks
@@ -264,6 +299,8 @@ resources:
     effects:
     - emit: pilbara.Dehydrated
 - id: pilbara.survival
+  resource_id: 7ad163e5-75f4-5797-9439-ebc4d3b1ec36
+  resource_version: 1.0.0
   type: core.RuleSet
   metadata:
     name: 皮尔巴拉热浪与封印规则
@@ -353,6 +390,8 @@ resources:
             - -45
         value: -1
 - id: pilbara.Clue
+  resource_id: cdc64ef3-a68a-5b37-a1f5-0839f07d23c7
+  resource_version: 1.0.0
   type: core.ResourceType
   metadata:
     name: 矿区调查线索
@@ -377,6 +416,8 @@ resources:
       keywords: keywords
       priority: 85
 - id: pilbara.ClueDrillLog
+  resource_id: c9b7f4b1-eb8c-5191-8ccb-b498e31df0a1
+  resource_version: 1.0.0
   type: pilbara.Clue
   metadata:
     name: 7号深井异常钻探日志
@@ -392,6 +433,8 @@ resources:
     san_trigger: 无（工程检定可发现数据被人工篡改过）
     text: 事故前 72 小时，7号地热深井在 798.4 米处钻穿花岗岩基岩，钻压骤降为零，仿佛下方存在高度至少 40 米的地下空腔。更反常的是，地质主管阿里斯·万斯博士早在穿透前一周就手动修改了钻孔偏斜角，让钻头精确指向这片未标注空腔的边缘。
 - id: pilbara.ClueBasaltCore
+  resource_id: 7be6686a-5b35-5e64-9d10-46331454ec05
+  resource_version: 1.0.0
   type: pilbara.Clue
   metadata:
     name: 黑色玄武岩岩芯（08-B）
@@ -406,6 +449,8 @@ resources:
     san_trigger: pilbara.SanityMinor（近距离触碰或显微镜检出非人类蚀刻几何体）
     text: 样本编号 08-B 并非普通火山玄武岩，其表面呈不自然的微弧抛光面，蚀刻着由点阵与五重对称折线构成的未知刻痕。在 32°C 的样本库里，它依然保持 11°C 左右的冰凉触感，且用钢针敲击时几乎不产生任何回响。
 - id: pilbara.ClueEmptyBoots
+  resource_id: 593ed2b2-5d0a-5ff2-949e-4272aab9a843
+  resource_version: 1.0.0
   type: pilbara.Clue
   metadata:
     name: 7号井口的空工装靴与压痕
@@ -421,6 +466,8 @@ resources:
     san_trigger: pilbara.SanityMinor
     text: 失踪钻工汤米·布莱克留下的钢头工装靴还系着鞋带，但靴筒内空无一物，连袜子都不见了——就像穿鞋的人在一瞬间被某种竖直向上的强负压抽离，或被从内部直接碾成粉尘后吸走。靴子周围直径一米半的红土板结凹陷，表面没有任何足迹通向别处。
 - id: pilbara.ClueVanceNotes
+  resource_id: f96c0905-03ad-5c5b-aad8-e4c85eb4b85b
+  resource_version: 1.0.0
   type: pilbara.Clue
   metadata:
     name: 万斯博士的镜像反写笔记
@@ -436,6 +483,8 @@ resources:
     san_trigger: pilbara.SanityMinor（认出其中夹杂的锥形结构草图与跨纪元时间坐标）
     text: 笔记前大半本是严谨的澳大利亚地热报告，但从十一天前那一页起，笔迹突然切换成工整却冷硬的左手镜像反写英语。内容反复测算着“7号竖井爆破坍塌当量”与“30吨高能铝热剂熔封玄武岩盖板的可行性”，页边还用三倍于常人精密度的线条画着一只顶着三枚器官与巨螯的锥体。
 - id: pilbara.ClueNoWindWhistle
+  resource_id: b1613ef1-041e-52d8-bf83-97f3ed35b2c7
+  resource_version: 1.0.0
   type: pilbara.Clue
   metadata:
     name: 通风管道中的无风哨声
@@ -451,6 +500,8 @@ resources:
     san_trigger: pilbara.SanityMinor
     text: 克洛伊录下的频谱显示，每当夜间地表风速降至 0 m/s、气旋前锋尚未抵达时，宿舍金属风道和7号竖井口会同步传出 18Hz 至 340Hz 的复合哨音——酷似穿过无数细孔的干风。但风速计叶片纹丝不动，只有气压传感器录到了短促而反常的负压脉冲。
 - id: pilbara.CluePnakotusVault
+  resource_id: 3aff0ade-451b-5b5c-af79-4d5dafd5f9ab
+  resource_version: 1.0.0
   type: pilbara.Clue
   metadata:
     name: 地下800米·纳克特斯外缘封印腔
@@ -468,6 +519,8 @@ resources:
     san_trigger: pilbara.SanityMajor（目睹半透明风涡般掠过的无形触腕或非欧几里得玄武岩六角封门）
     text: 钻头砸碎了上古玄武岩封印穹顶边缘的一块角石。地底腔室没有自然岩壁，而是由十数吨重的巨型黑石嵌合而成的走廊起点——它是远古“纳克特斯”外围封锁塔的残余节点。一块刻满点阵符文的六边形玄武岩活板门已出现蛛网裂纹，缝隙间正有看不见的冰冷“风涡”渗出。
 - id: pilbara.Map
+  resource_id: 8a2e8d33-5fe9-5484-8f2c-92c702287994
+  resource_version: 1.0.0
   type: narrative.Map
   metadata:
     name: 红石7号矿区地图
@@ -609,6 +662,8 @@ resources:
       rig_to_cage: {a: rig_platform, b: shaft_cage, door: closed}
       cage_to_vault: {a: shaft_cage, b: sub_vault, door: locked}
 - id: pilbara.LoreSetting
+  resource_id: 03598c45-cb01-5877-a4c5-16d3ae101058
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata:
     name: 皮尔巴拉与气旋孤岛
@@ -623,6 +678,8 @@ resources:
       热带气旋“达莉亚”（Cyclone Dahlia）正在逼近西北海岸。在接下来的至少 72 小时内，直升机无法降落，唯一的红土便道将被暴洪冲毁，卫星通讯也会随电离层和暴雨断断续续。营地电力依靠柴油发电机与空调维持；室外白天 39–41°C，必须注意补水与体力。
       作为叙述者（KP），请用干热、金属锈蚀、极度孤立且逐渐窒息的现实质感描写细节；不要提前剧透神话生物名称，不要替玩家决定行动、内心反应或投骰结果。当需要检定时，在草稿中使用 `invoke` 请求 `pilbara.Spot`、`pilbara.Listen`、`pilbara.Geology`、`pilbara.SanityMinor` 或 `pilbara.SanityMajor`，先用 `graph preview --brief` 核对结果再写出相应描写。
 - id: pilbara.LoreYith
+  resource_id: 62277f08-12d5-54d6-9f10-497b9204aa0e
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata:
     name: 伊斯之伟大种族与万斯博士
@@ -641,6 +698,8 @@ resources:
       2. 它确实在阻止地下更可怕的存在脱困——但它准备的方案是用钻台锁柜里的工业铝热剂与爆破炸药，连同下方工程设备甚至不肯撤离的人类一起彻底熔封 7 号竖井。
       3. 若调查员接触玄武岩岩芯 #08-B、阅读镜像笔记或目击纳克特斯浮雕，应增加其 `pilbara.Sheet.drift`（错时感）。当 `pilbara.YithianFlashback` 触发或 `drift >= 40` 时，在梦境或走神瞬间闪回“没有太阳的石廊、巨大金属卷轴与锥形躯体移动的触感”，但不直接告知“伊斯”之名。
 - id: pilbara.LorePolyps
+  resource_id: add86b53-daa4-5134-941e-268ce8be6a22
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata:
     name: 飞天水螅与无风哨声
@@ -669,6 +728,8 @@ resources:
       - 致命方式：不会留下普通撕咬伤口。失踪的钻工汤米是被突然产生的局部强负压奇点瞬间吸碎并抽走，只剩钢头工装靴和地面一圈凹陷压痕。
       - 应对提示：直接与飞天水螅正面对抗极易死亡或疯狂（需 `pilbara.SanityMajor`）；强照明灯、电焊/高压电弧、以及借助万斯博士的爆破方案重新封死玄武岩通道才是存活之道。
 - id: pilbara.LoreCamp
+  resource_id: 3d51c3ba-1577-5bd6-b5ce-2a831027cab3
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata:
     name: 营地运作、人员关系与停电风险
@@ -696,6 +757,8 @@ resources:
       - 铝热剂锁柜：钻台操作室内有采矿爆破物与高温铝热剂，钥匙平时由米克与万斯共同监管。
       - 医务室：`dylan`（若在场）在检查过 08-B 岩芯后出现偏头痛和短暂失语，反复在病历背面画下奇异的五重对称齿轮/锥体线条。
 - id: pilbara.LoreSubVault
+  resource_id: fbf99358-d77d-5987-867b-0bd769420314
+  resource_version: 1.0.0
   type: narrative.Lore
   metadata:
     name: 地下800米与结局分支
@@ -720,6 +783,8 @@ resources:
       - 路线二【深渊凝视】：若调查员强行阻止爆破、深入活板门缝隙或未能及时逃离井底，将直面苏醒的飞天水螅本体（`pilbara.SanityMajor`），触发惨烈逃亡或被卷入纳克特斯的时间错位中。
       - 路线三【孤岛求生】：在通讯恢复前先固守营地、切断井口通风并用高压电弧逼退浅层触须，撑过 72 小时气旋等待救援队抵达——留下一个仍未被彻底解决、只在风声里低语的恐怖隐患。
 - id: pilbara.World
+  resource_id: 2bc222ed-5229-5dcb-813b-33fa37f93a72
+  resource_version: 1.0.0
   type: narrative.World
   metadata:
     name: 皮尔巴拉内陆
@@ -747,6 +812,8 @@ resources:
       camp: pilbara.LoreCamp
       vault: pilbara.LoreSubVault
 - id: pilbara.InvestigatorCard
+  resource_id: 7acd698c-1e16-5431-aa41-c87772527657
+  resource_version: 1.0.0
   type: narrative.Character
   metadata:
     name: 外部调查员（玩家主角）
@@ -783,6 +850,8 @@ resources:
       'pilbara:夜班哨声':
       - 你昨天傍晚乘最后一班直升机降落营地。还没来得及查清7号井到底挖到了什么，气旋前夜的停风闷热就把所有人都困在了营地里。凌晨两点，宿舍通风管里开始吹起毫无空气流动的尖啸。
 - id: pilbara.DrVance
+  resource_id: 7d65e6f8-8dbb-504c-a19f-539f34306660
+  resource_version: 1.0.0
   type: narrative.Character
   metadata:
     name: 阿里斯·万斯博士
@@ -840,6 +909,8 @@ resources:
       'pilbara:夜班哨声':
       - 刚刚从样本库赶回宿舍走廊，正在冷眼观察迪伦出现的时间错位症状，怀疑地下裂隙的缝隙比自己测算的更宽。
 - id: pilbara.MickCallahan
+  resource_id: fe0dd4f0-c581-5530-a770-647f3b62882b
+  resource_version: 1.0.0
   type: narrative.Character
   metadata:
     name: 米克·卡拉汉
@@ -889,6 +960,8 @@ resources:
       'pilbara:夜班哨声':
       - 拎着强光手电和重型管钳守在宿舍走廊门口，眼睛布满血丝，坚称半小时前听见7号井方向有东西顺着钢管往上爬。
 - id: pilbara.ChloeTan
+  resource_id: 853f4750-5bc2-5394-8c75-4579d0c5e6f9
+  resource_version: 1.0.0
   type: narrative.Character
   metadata:
     name: 克洛伊·陈
@@ -937,6 +1010,8 @@ resources:
       'pilbara:夜班哨声':
       - 把录音笔和便携硬盘紧紧揣在口袋里躲进宿舍走廊，声称调度室的通讯终端刚才自动回放了一段来自“还没发生的未来时间戳”的空噪。
 - id: pilbara.DylanReyes
+  resource_id: 6c7b9ef6-0b59-5037-abf1-06f17b40d7b3
+  resource_version: 1.0.0
   type: narrative.Character
   metadata:
     name: 迪伦·雷耶斯
@@ -971,6 +1046,8 @@ resources:
       'pilbara:夜班哨声':
       - 刚从宿舍床上惊醒并摔倒在走廊地胶上，捂着耳朵喘息，说梦里的石廊刚才突然吹进了冰冷的风。
 - id: pilbara.Views
+  resource_id: 9b8d4088-7536-5c11-b6f0-c8823f9ca3c3
+  resource_version: 1.0.0
   type: narrative.Views
   metadata:
     name: 井下无风视图包
@@ -1030,6 +1107,8 @@ resources:
             fallback: pose
             label: false
 - id: pilbara.Story
+  resource_id: 82f24d8d-d6bd-557b-a411-260d9237f8ad
+  resource_version: 1.0.0
   type: narrative.Story
   metadata:
     name: 井下无风

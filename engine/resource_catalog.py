@@ -1,5 +1,6 @@
 """Load a closed, JSON-only catalog of declarative content packages."""
 
+from base64 import b32encode
 from copy import deepcopy
 from graphlib import CycleError, TopologicalSorter
 import hashlib
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import Field, JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
@@ -18,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[1] / 'content'
 BUILTINS = frozenset({'core.ResourceType', 'core.System', 'core.Action', 'core.Rule',
                       'core.Archetype', 'core.TypePackage', 'core.RuleSet', 'core.GraphProgram'})
 _PACKAGE = r'[a-z][a-z0-9_]*'
+FORMAT = 'meanwhile.package/2'
+_PLAYER = re.compile(r'p[a-z2-7]{26}')
+PermanentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
 PackageId = Annotated[str, Field(pattern=rf'^{_PACKAGE}$')]
 ResourceId = Annotated[str, Field(pattern=rf'^{_PACKAGE}\.[A-Za-z][A-Za-z0-9_]*$')]
 Version = Annotated[str, Field(pattern=r'^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$')]
@@ -32,6 +37,10 @@ class Metadata(TypedDict, total=False):
 
 class Resource(TypedDict):
     id: ResourceId
+    resource_id: PermanentId
+    resource_version: Version
+    coexistence: NotRequired[Literal['parallel', 'singleton']]
+    accepts: NotRequired[Annotated[list[Version], Field(max_length=64)]]
     type: ResourceId
     metadata: NotRequired[Metadata]
     extends: NotRequired[ResourceId]
@@ -39,9 +48,13 @@ class Resource(TypedDict):
 
 
 class Manifest(TypedDict):
+    format: Literal['meanwhile.package/2']
+    package_id: PermanentId
     id: PackageId
+    name: NotRequired[Annotated[str, Field(min_length=1, max_length=64)]]
     version: Version
     requires: NotRequired[dict[PackageId, Version]]
+    dependency_ids: NotRequired[dict[PackageId, PermanentId]]
     resources: list[Resource]
 
 
@@ -108,8 +121,79 @@ def _package_id(name):
     return name
 
 
+def player_root(content: Path) -> Path:
+    return content.parent / 'player_content'
+
+
+def player_id(package_id: str) -> str:
+    """Lossless runtime spelling, also short enough for type namespaces."""
+    if not isinstance(package_id, str) or str(UUID(package_id)) != package_id:
+        raise ValueError('玩家包需要小写标准 UUID')
+    return 'p' + b32encode(UUID(package_id).bytes).decode('ascii').lower().rstrip('=')
+
+
+def workspace_namespace(name: str, *, player: bool) -> str | None:
+    _package_id(name)
+    if player:
+        if not _PLAYER.fullmatch(name):
+            raise ValueError(f'player_content/{name} 必须使用包 UUID 对应的运行名，不能覆盖内置包')
+        return name
+    if _PLAYER.fullmatch(name):
+        raise ValueError(f'content/{name} 不能使用玩家命名空间，请移至 player_content/')
+    return None
+
+
+def validate_workspace(catalog: dict) -> None:
+    """Workspace-only invariants; never reinterpret a pinned or workshop catalog."""
+    for key, package in catalog['packages'].items():
+        if not _PLAYER.fullmatch(key):
+            for dep in package['requires']:
+                if _PLAYER.fullmatch(dep):
+                    raise ValueError(f'内置包 {key} 不能依赖玩家包 {dep}')
+    slugs = {}
+    for rid, resource in catalog['resources'].items():
+        kind = resource['type']
+        if kind not in ('narrative.Story', 'narrative.World'):
+            continue
+        package = rid.partition('.')[0]
+        slug = resource['data'].get('slug')
+        if not isinstance(slug, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', slug):
+            raise ValueError(f'{rid} 短名无效：{slug!r}')
+        if _PLAYER.fullmatch(package):
+            if slug != package and not re.fullmatch(package + r'__[a-z][a-z0-9_-]*', slug):
+                raise ValueError(f'{rid} 的短名须为 {package} 或 {package}__子名')
+        elif '__' in slug:
+            raise ValueError(f'内置资源 {rid} 的短名不能使用玩家命名空间：{slug}')
+        if (kind, slug) in slugs:
+            raise ValueError(f'重复的 {kind} 短名：{slug}（{slugs[kind, slug]}、{rid}）')
+        slugs[kind, slug] = rid
+
+
 def _linked(path):
     return path.is_symlink() or (os.name == 'nt' and path.is_junction())
+
+
+def _validate_manifest(raw):
+    if not isinstance(raw, dict) or raw.get('format') != FORMAT:
+        raise ValueError(f'需要 {FORMAT} 清单，请先升级旧格式')
+    manifest = _MANIFEST.validate_python(raw, strict=True, extra='forbid')
+    name = _package_id(manifest['id'])
+    if _PLAYER.fullmatch(name) and player_id(manifest['package_id']) != name:
+        raise ValueError(f'{name} 与 package_id 不匹配')
+    deps = manifest.get('requires', {})
+    if deps.keys() != manifest.get('dependency_ids', {}).keys():
+        raise ValueError(f'{name} 的 dependency_ids 必须逐一绑定 requires 中的依赖')
+    for dep in deps:
+        _package_id(dep)
+    names, identities = set(), set()
+    for item in manifest['resources']:
+        if (not item['id'].startswith(name + '.') or item['id'] in names
+                or item['resource_id'] in identities):
+            raise ValueError(f"{name} 资源 ID 越界或重复：{item['id']}")
+        names.add(item['id'])
+        identities.add(item['resource_id'])
+    _canonical(manifest).encode('utf-8')
+    return manifest
 
 
 def _discover(root):
@@ -126,12 +210,7 @@ def _discover(root):
 def parse_manifest(raw: str) -> dict:
     """Parse a standalone untrusted UTF-8 manifest without resolving references."""
     try:
-        manifest = _MANIFEST.validate_python(yaml.load(raw, Loader=_Loader), strict=True, extra='forbid')
-        _package_id(manifest['id'])
-        for name in manifest.get('requires', {}):
-            _package_id(name)
-        _canonical(manifest).encode('utf-8')
-        return manifest
+        return _validate_manifest(yaml.load(raw, Loader=_Loader))
     except (yaml.YAMLError, RecursionError, OverflowError) as exc:
         raise ValueError('资源包清单格式错误或嵌套过深') from exc
 
@@ -140,7 +219,7 @@ def _manifest(root, name, overrides):
     if root is None:
         if name not in overrides:
             raise ValueError(f'资源组合缺少依赖：{name}')
-        manifest = _MANIFEST.validate_python(overrides[name], strict=True, extra='forbid')
+        manifest = _validate_manifest(overrides[name])
         if manifest['id'] != name:
             raise ValueError(f'资源包 id 与组合不符：{name}')
         return manifest
@@ -154,7 +233,7 @@ def _manifest(root, name, overrides):
             if not path.is_file():
                 raise ValueError('资源包不存在')
             raw = yaml.load(path.read_text(encoding='utf-8'), Loader=_Loader)
-        manifest = _MANIFEST.validate_python(raw, strict=True, extra='forbid')
+        manifest = _validate_manifest(raw)
         if manifest['id'] != name:
             raise ValueError('资源包 id 与目录名不符')
         return manifest
@@ -166,6 +245,48 @@ def _canonical(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
 
 
+def provides(manifest):
+    """The local label and metadata do not define a resource's behavior."""
+    result = []
+    for item in sorted(manifest['resources'], key=lambda x: x['id']):
+        definition = {key: item[key] for key in ('type', 'extends', 'data') if key in item}
+        definition['coexistence'] = item.get('coexistence', 'singleton')
+        result.append(dict(id=item['id'], resource_id=item['resource_id'], resource_version=item['resource_version'],
+                           coexistence=definition['coexistence'],
+                           definition_digest=hashlib.sha256(_canonical(definition).encode()).hexdigest()))
+    return result
+
+
+def can_isolate(item):
+    # These resources use global registrations or can schedule effects without an explicit caller.
+    return item['type'] not in (BUILTINS - {'core.Action'}) and item['type'] not in {
+        'narrative.World', 'narrative.Story', 'narrative.Views', 'narrative.Lore'}
+
+
+def revision_groups(manifests):
+    groups = {}
+    for name, manifest in sorted(manifests.items()):
+        declarations = {r['id']: r for r in manifest['resources']}
+        for info in provides(manifest):
+            key = info['id']
+            groups.setdefault(info['resource_id'], []).append((info, declarations[key]))
+    return groups
+
+
+def _check_revisions(manifests):
+    for uid, group in revision_groups(manifests).items():
+        if len(group) == 1:
+            continue
+        versions = {}
+        for info, _ in group:
+            version = info['resource_version']
+            if versions.setdefault(version, info['definition_digest']) != info['definition_digest']:
+                raise ValueError(f'资源 {uid} {version} 同版本定义摘要冲突')
+        if len(versions) > 1 and not all(info['coexistence'] == 'parallel' and can_isolate(item)
+                                          for info, item in group):
+            raise ValueError(f'资源 {uid} 含不可并存的版本，请在工坊解决冲突')
+
+
 def _order(edges, kind):
     try:
         return list(TopologicalSorter(edges).static_order())
@@ -173,27 +294,41 @@ def _order(edges, kind):
         raise ValueError(f'{kind}存在循环：{" -> ".join(exc.args[1])}') from exc
 
 
-def _packages(names, root, overrides):
+def _packages(names, root, overrides, *, workspace=False):
     pending = sorted(names)
     manifests = {}
     while pending:
         name = pending.pop()
         if name in manifests:
             continue
-        manifest = manifests[name] = _manifest(root, name, overrides)
+        source = root
+        if workspace and _PLAYER.fullmatch(name):
+            workspace_namespace(name, player=True)
+            source = player_root(root)
+        manifest = manifests[name] = _manifest(source, name, overrides)
         pending.extend(_package_id(dep) for dep in manifest.get('requires', {}))
 
+    _check_revisions(manifests)
     edges = {name: sorted(m.get('requires', {})) for name, m in sorted(manifests.items())}
-    packages, resources = {}, {}
+    packages, resources, owners = {}, {}, {}
     for name in _order(edges, '资源包依赖'):
         manifest = manifests[name]
+        uid = manifest['package_id']
+        if uid in owners:
+            raise ValueError(f'重复的包身份 {uid}：{name}、{owners[uid]}')
+        owners[uid] = name
         requires = manifest.get('requires', {})
         for dep, version in requires.items():
+            if manifest['dependency_ids'][dep] != packages[dep]['package_id']:
+                raise ValueError(f'{name} 依赖 {dep} 的包身份不符，请核对 dependency_ids')
             actual = packages[dep]['version']
             if actual != version:
                 raise ValueError(f'{name} 依赖 {dep} 版本 {version}，实际为 {actual}')
-        packages[name] = {'version': manifest['version'], 'requires': requires,
+        packages[name] = {'package_id': uid, 'version': manifest['version'], 'requires': requires,
+                          'dependency_ids': manifest.get('dependency_ids', {}),
                           'digest': hashlib.sha256(_canonical(manifest).encode()).hexdigest()}
+        if 'name' in manifest:
+            packages[name]['name'] = manifest['name']
         for resource in manifest['resources']:
             key = resource['id']
             if not key.startswith(name + '.') or key in resources:
@@ -327,7 +462,8 @@ class _Catalog:
 
 def load(names: list[str] | None = None, root: Path | None = None, *, overrides: dict | None = None) -> dict:
     """Load selected packages and dependencies. Overrides replace complete manifests in memory."""
-    root = ROOT if root is None else Path(root)
+    workspace = root is None
+    root = ROOT if workspace else Path(root)
     if overrides is None:
         overrides = {}
     if not isinstance(overrides, dict) or (names is not None and not isinstance(names, list)):
@@ -335,13 +471,22 @@ def load(names: list[str] | None = None, root: Path | None = None, *, overrides:
     for name in overrides:
         _package_id(name)
     try:
-        if names != [] and _linked(root):
-            raise ValueError(f'资源根目录不允许符号链接：{root}')
-        if names is None:
-            selected = set(_discover(root)) | overrides.keys()
-        else:
-            selected = {_package_id(name) for name in names}
-        return _Catalog(*_packages(selected, root, overrides)).compile()
+        selected = set(overrides) if names is None else set()
+        for item in names or []:
+            selected.add(_package_id(item))
+        roots = (root, player_root(root)) if workspace else (root,)
+        for directory in roots:
+            if names != [] and _linked(directory):
+                raise ValueError(f'资源根目录不允许符号链接：{directory}')
+            if names is None:
+                for name in _discover(directory):
+                    if workspace:
+                        workspace_namespace(name, player=directory != root)
+                    selected.add(name)
+        catalog = _Catalog(*_packages(selected, root, overrides, workspace=workspace)).compile()
+        if workspace:
+            validate_workspace(catalog)
+        return catalog
     except (OSError, RecursionError) as exc:
         raise ValueError(f'无法加载资源包：{exc}') from exc
 

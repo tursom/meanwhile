@@ -81,7 +81,12 @@ def _files(root: Path, pattern: str, *, follow_symlinks: bool = True) -> dict[Pa
 
 def refresh_engine_caches(force: bool = False) -> None:
     _check_rules()
-    current = _files(resource_catalog.ROOT, '*/package.yaml', follow_symlinks=False)
+    content = resource_catalog.ROOT
+    current = {}
+    for root in (content, resource_catalog.player_root(content)):
+        if resource_catalog._linked(root):
+            raise ValueError(f'资源根目录不允许符号链接：{root}')
+        current.update(_files(root, '*/package.yaml', follow_symlinks=False))
     if force or current != _resource_stamps.get('content'):
         setting.library.cache_clear()
         setting.world.cache_clear()

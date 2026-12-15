@@ -1,8 +1,14 @@
+format: meanwhile.package/2
+package_id: 13cddb57-d076-5437-a319-4ced7ff58566
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
 id: chime
 version: 1.0.0
 requires: {narrative: 1.0.0}
 resources:
 - id: chime.Burn
+  resource_id: 8c7f77e0-e5fb-533a-9aae-7f8d01625ffa
+  resource_version: 1.0.0
   type: core.GraphProgram
   data:
     ir: story.graph/1
@@ -13,6 +19,8 @@ resources:
     thresholds:
     - {crosses_down: 0, emit: chime.Extinguished}
 - id: chime.Remember
+  resource_id: 16954b1d-665d-54c9-9b15-46f547a8b6a0
+  resource_version: 1.0.0
   type: core.GraphProgram
   data:
     ir: story.graph/1
@@ -21,10 +29,14 @@ resources:
     trigger: {event: chime.BellRung}
     changes: [{field: mind.bells, op: add, value: 1}]
 - id: chime.Traveler
+  resource_id: fd678ed0-b1c3-5c7e-bca7-da9bd9886937
+  resource_version: 1.0.0
   type: narrative.Character
   data:
     identity: {name: 旅人}
 - id: chime.Map
+  resource_id: 41b42291-478c-5c61-9164-17bd89b92e9f
+  resource_version: 1.0.0
   type: narrative.Map
   data:
     scenes:
@@ -32,6 +44,8 @@ resources:
         name: 卧室
         facilities: {radio: 一台调到空频的收音机}
 - id: chime.World
+  resource_id: b3a31bf2-18db-58b6-9179-c1b4d5c5c99b
+  resource_version: 1.0.0
   type: narrative.World
   data:
     slug: chime
@@ -98,6 +112,8 @@ resources:
       - {at: 8, to: sleeper, emit: chime.Tide, message: 潮水翻上站台。醒来还是留下？, decision: true, choices: [chime.Wake, chime.Stay]}
       - {at: 103, to: body, emit: chime.Knock, message: 门外响起敲门声。}
 - id: chime.Story
+  resource_id: e38d25a6-5c66-5ec8-ad20-e079ba5997a7
+  resource_version: 1.0.0
   type: narrative.Story
   data:
     slug: chime

@@ -1,7 +1,16 @@
+format: meanwhile.package/2
+package_id: f33fbcc2-f4ad-53e3-aea3-9654ede027e9
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+  human: 8a8fd7bf-49d7-5f91-a6da-e23699b2411f
+  life: 9fd9cbaf-6439-5417-baa2-0b88e6b3f0ef
+  shared: dbe14009-f5b9-5d6c-861c-252276c5d930
 id: saint_petersburg
 version: 1.0.0
 resources:
 - id: saint_petersburg.Map
+  resource_id: c4fd75b5-611a-52da-889b-965beef4a24d
+  resource_version: 1.0.0
   type: narrative.Map
   data:
     scenes:
@@ -126,6 +135,8 @@ resources:
   metadata:
     name: 圣彼得堡旧城区地图
 - id: saint_petersburg.Lore0
+  resource_id: 346b4b4d-efc4-51b3-9ea2-54a0567629cc
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 0
@@ -141,6 +152,8 @@ resources:
   metadata:
     name: 旧城区与季节
 - id: saint_petersburg.Lore1
+  resource_id: 3b69e0be-8196-560b-87c0-e9f193a8a2ed
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 1
@@ -156,6 +169,8 @@ resources:
   metadata:
     name: 公寓与租约
 - id: saint_petersburg.Lore2
+  resource_id: 0c9965f7-b557-56d9-a1d4-d0d3920b4de8
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 2
@@ -180,6 +195,8 @@ resources:
   metadata:
     name: 老公寓室内
 - id: saint_petersburg.Lore3
+  resource_id: 76dd614c-832c-573f-8972-460c7617920a
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 3
@@ -202,6 +219,8 @@ resources:
   metadata:
     name: 门口与陌生人
 - id: saint_petersburg.Lore4
+  resource_id: 51b80b65-a7ff-59b7-a313-77d1d43a7111
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 4
@@ -224,6 +243,8 @@ resources:
   metadata:
     name: 街角店铺
 - id: saint_petersburg.Lore5
+  resource_id: 4f4497b2-5243-5697-8306-45009e4a3895
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 5
@@ -249,6 +270,8 @@ resources:
   metadata:
     name: 人群与翻译
 - id: saint_petersburg.Lore6
+  resource_id: fcff7004-a68f-5815-9347-43b21de54896
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 6
@@ -272,6 +295,8 @@ resources:
   metadata:
     name: 中国年
 - id: saint_petersburg.Lore7
+  resource_id: 57994930-1971-5c70-85a3-665935e4e164
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 7
@@ -294,6 +319,8 @@ resources:
   metadata:
     name: 送冬节
 - id: saint_petersburg.Lore8
+  resource_id: 5f3e59ca-d583-5df8-b38b-cc5dd77b2ab1
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 8
@@ -318,6 +345,8 @@ resources:
   metadata:
     name: 涅瓦河解冻
 - id: saint_petersburg.Lore9
+  resource_id: 373d75be-2fd2-5565-816c-6a3e4694ae63
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     uid: 9
@@ -341,6 +370,8 @@ resources:
   metadata:
     name: 白夜与暑假
 - id: saint_petersburg.World
+  resource_id: 4ac8130e-c8b2-56c6-a06a-ffe642996775
+  resource_version: 1.0.0
   type: narrative.World
   data:
     name: 圣彼得堡旧城区
@@ -363,6 +394,8 @@ resources:
   metadata:
     name: 圣彼得堡旧城区
 - id: saint_petersburg.Story
+  resource_id: 82919441-400c-5f03-89a1-b43d9a001f72
+  resource_version: 1.0.0
   type: narrative.Story
   data:
     name: 圣彼得堡旧城区同居日常

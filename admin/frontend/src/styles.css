@@ -584,6 +584,18 @@ pre.json-pre {
 .new-save .field .btn { white-space: nowrap; flex-shrink: 0; }
 .new-save .field label { color: var(--text); font-size: 13px; }
 .resources-workspace .chip-list { align-items: center; }
+.resources-workspace .sidebar-header :is(.input, .select) { min-width: 0; text-overflow: ellipsis; }
+.resources-workspace .package-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.resources-workspace .new-package { grid-column: 1 / -1; justify-content: center; }
+.resources-workspace .package-author { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.resources-workspace .package-author .btn { margin-left: auto; }
+.resources-workspace .builtin-warning { color: var(--accent); }
 .new-save, .resource-editor {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

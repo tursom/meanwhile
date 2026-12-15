@@ -8,3 +8,4 @@ argon2-cffi==25.1.0
 Authlib==1.9.11
 httpx2==2.18.1
 joserfc==1.8.0
+cryptography==51.0.1

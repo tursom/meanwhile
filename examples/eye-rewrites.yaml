@@ -1,8 +1,16 @@
+format: meanwhile.package/2
+package_id: 4ea58d15-4624-420f-a743-3b8ef5811017
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+  saint_petersburg: f33fbcc2-f4ad-53e3-aea3-9654ede027e9
+  shared: dbe14009-f5b9-5d6c-861c-252276c5d930
 id: drops
 version: 1.0.0
 requires: {narrative: 1.0.0, saint_petersburg: 1.0.0, shared: 1.0.0}
 resources:
   - id: drops.Story
+    resource_id: cd2376b7-1c5f-4bc7-9af8-bc933f61c867
+    resource_version: 1.0.0
     type: narrative.Story
     data:
       slug: eye-rewrites

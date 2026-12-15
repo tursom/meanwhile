@@ -15,5 +15,12 @@ magic.edge('Channel', 'core.Character', crystal, properties={'rate': rate})
 
 if __name__ == '__main__':
     import json
-    print(json.dumps({'id': 'magic', 'version': '1.0.0', 'resources': [
-        {'id': 'magic.Types', 'type': 'core.TypePackage', 'data': magic.compile()}]}, ensure_ascii=False, indent=2))
+    print(json.dumps({
+        'format': 'meanwhile.package/2', 'package_id': 'd328adee-9c98-585f-b5b1-210135f71925',
+        'id': 'magic', 'version': '1.0.0', 'requires': {},
+        'resources': [{
+            'id': 'magic.Types', 'resource_id': '70bb7326-3c10-549c-9831-737355deefa0',
+            'resource_version': '1.0.0', 'type': 'core.TypePackage',
+            'metadata': {'name': 'magic'}, 'data': magic.compile(),
+        }],
+    }, ensure_ascii=False, indent=2))

@@ -1,6 +1,6 @@
 # 资源包与回合
 
-协议及管理台编辑约定见 [RESOURCE_FORMAT.md](RESOURCE_FORMAT.md)。本地模式从 `content/<id>/package.yaml` 加载。`python3 engine/story.py resources harbor` 只读校验、展开并打印雾港包和直接、间接依赖；不传包名则检查整库。输出可能包含隐藏资料。
+协议及管理台编辑约定见 [RESOURCE_FORMAT.md](RESOURCE_FORMAT.md)。本地模式从 `content/` 和 `player_content/` 加载[内置包与玩家包](LOCAL_PACKAGES.md)。`python3 engine/story.py resources harbor` 只读校验、展开并打印雾港包和直接、间接依赖；不传包名则检查整库。输出可能包含隐藏资料。
 
 ## 组合与冻结
 
@@ -18,25 +18,33 @@
 
 ## 行为原语
 
-下例可以放入 `content/weather/package.yaml` 并在有 `biology.Body` 的故事包中声明 `requires: {weather: 1.0.0}`（保留原有依赖）。
+下例可以放入 `content/weather/package.yaml` 并在有 `biology.Body` 的故事包中声明 `requires: {weather: 1.0.0}` 和 `dependency_ids: {weather: 1c0019ff-18e2-430f-84e4-bb4b036ba9b0}`（保留原有依赖）。
 
 ```yaml
+format: meanwhile.package/2
+package_id: 1c0019ff-18e2-430f-84e4-bb4b036ba9b0
 id: weather
 version: 1.0.0
 resources:
   - id: weather.Comfort
+    resource_id: 4f386107-ab10-4e39-938b-8ecbbbbdc1cb
+    resource_version: 1.0.0
     type: core.System
     data:
       capability: biology.Body
       fields: {warmth: body.thermal_comfort}
       defaults: {warmth: 80}
   - id: weather.Cooling
+    resource_id: d0d75844-b866-4d7f-98cb-d4980c4b7880
+    resource_version: 1.0.0
     type: core.Rule
     data:
       system: weather.Comfort
       every: 30
       effects: [{field: warmth, op: add, value: -2}]
   - id: weather.Chill
+    resource_id: 1ed89edc-b8a4-422a-a04d-62afaf913ca6
+    resource_version: 1.0.0
     type: core.Rule
     data:
       system: weather.Comfort
@@ -44,6 +52,8 @@ resources:
       when: [{field: warmth, op: crosses_below, value: 30}]
       effects: [{emit: weather.Cold}]
   - id: weather.Rest
+    resource_id: 24218c50-65be-41c2-b886-c89c22efa346
+    resource_version: 1.0.0
     type: core.Action
     data:
       system: weather.Comfort

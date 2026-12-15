@@ -31,7 +31,7 @@ def restrict():
 
 def summarize(manifest):
     names, tags = [], []
-    title = ''
+    title = manifest.get('name', '').strip()[:96]
     for item in manifest['resources']:
         meta = item.get('metadata', {})
         name = meta.get('name', '').strip()[:96]
@@ -56,8 +56,10 @@ def validate(catalog, raw, requires=None, dependencies=None, kind='package'):
     if len(name) > 64 or len(version) > 64 or any(
             len(k) > 64 or len(v) > 64 for k, v in root.get('requires', {}).items()):
         raise ValueError('包名和版本最多 64 字符')
-    if requires is None:  # Authoring UI: discover declared versions, never pick an author.
-        return {'id': name, 'version': version, 'requires': root.get('requires', {})}
+    identity = {'id': name, 'version': version, 'package_id': root['package_id'],
+                'dependency_ids': root.get('dependency_ids', {}), 'provides': catalog.provides(root)}
+    if requires is None:
+        return {**identity, 'requires': root.get('requires', {})}
     if root.get('requires', {}) != {k: v['version'] for k, v in requires.items()}:
         raise ValueError('requires 必须逐一绑定清单声明的直接依赖和版本')
     if name in dependencies:
@@ -67,7 +69,7 @@ def validate(catalog, raw, requires=None, dependencies=None, kind='package'):
     manifests = {key: catalog.parse_manifest(value) for key, value in dependencies.items()}
     manifests[name] = root
     compiled = catalog.load_closed(manifests)
-    return {'id': name, 'version': version, 'digest': compiled['packages'][name]['digest'],
+    return {**identity, 'digest': compiled['packages'][name]['digest'],
             'validator': 'resource_catalog:' + hashlib.sha256(Path(catalog.__file__).read_bytes()).hexdigest(),
             **summarize(root)}
 

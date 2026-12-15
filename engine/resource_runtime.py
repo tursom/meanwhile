@@ -71,8 +71,15 @@ def _check(ok, message):
 
 
 def _entries(catalog, kind):
+    seen = set()
     for key, entry in sorted(catalog['resources'].items()):
         if entry['type'] == kind:
+            # Keep names available to explicit consumers, but never run a shared rule twice.
+            uid = entry.get('resource_id')
+            if uid and kind in ('core.Rule', 'core.RuleSet', 'narrative.Views', 'narrative.World', 'narrative.Story'):
+                if uid in seen:
+                    continue
+                seen.add(uid)
             yield key, entry['data']
 
 

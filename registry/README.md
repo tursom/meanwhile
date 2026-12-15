@@ -53,8 +53,8 @@ registry/.venv/bin/python -B -m uvicorn registry.backend.main:app --host 127.0.0
 | 环境变量 | 行为 |
 | --- | --- |
 | `REGISTRY_DATABASE_URL` | 默认 `registry/registry.sqlite3`。支持 `sqlite:////绝对路径`、`postgres://`、`postgresql://`、`postgresql+psycopg://`。SQLite 仅推荐本机文件库。 |
-| `REGISTRY_ADMIN_TOKEN` | 站点管理员，可发布任意作者、管理邀请、处理审核和举报。不设时禁用此身份；不会生成默认口令。 |
-| `REGISTRY_REQUIRE_REVIEW` | `0` 默认直发；`1` 所有新稿含管理员稿件都须审核。切换时不改变已提交稿件。 |
+| `REGISTRY_ADMIN_TOKEN` | 站点管理员，可代发、管理邀请、处理审核和举报、设置站点策略。不设时禁用此身份；不会生成默认口令。 |
+| `REGISTRY_REQUIRE_REVIEW` | `0` 默认策略可直发；`1` 所有新稿含管理员稿件都须审核。策略只能收紧此限制，切换时不改变已提交稿件。 |
 | `REGISTRY_PRIVATE` | `0` 默认匿名搜索、查版本、下载；`1` 整站资源要求登录。站点身份与静态登录界面仍可读。 |
 
 ## PostgreSQL Compose
@@ -77,7 +77,9 @@ docker compose -f registry/compose.yaml down
 
 ## 账号与社区
 
-默认按邀请开放。设置 `REGISTRY_OPEN_SIGNUP=1` 允许新作者注册，密码登录和 OIDC 配置见 [ACCOUNTS.md](ACCOUNTS.md)。部署升级前重装 `registry/requirements.txt` 或重建镜像；账号与社区数据写入独立新表，旧命名空间和版本保留。
+默认按邀请开放。设置 `REGISTRY_OPEN_SIGNUP=1` 允许新账号注册，密码登录和 OIDC 配置见 [ACCOUNTS.md](ACCOUNTS.md)。新版使用专用空库，会建立策略修订表和发行可见性字段；不支持直接复用旧库或在线转换旧包。
+
+站内账号仅控制本站权限。获许可的转载者可以原样上传到自己的空间，保留包和资源 UUID，无需作者认证。账号和 UUID 不证明署名、许可或发行权，见[工坊设计](../WORKSHOP.md)。
 
 资源详情支持收藏、订阅、评价、评论、回复和分享版本链接。社区页提供作者、动态、下载榜、评分榜及推荐，详见 [COMMUNITY.md](COMMUNITY.md)。下载统计是成功响应的清单请求数，包含查看原文和客户端安装，不是独立玩家数。
 
@@ -102,7 +104,7 @@ docker compose -f registry/compose.yaml -f registry/compose.public.yaml up -d --
 base=http://127.0.0.1:8041/v1
 auth="Authorization: Bearer $REGISTRY_ADMIN_TOKEN"
 rid=$(python3 -c 'import uuid; print(uuid.uuid4())')
-payload=$(printf '{"request_id":"%s","namespace":"demo","raw":"id: example\\nversion: 1.0.0\\nresources: []\\n","license":"CC0-1.0","rating":"general","description":"示例组件","requires":{}}' "$rid")
+payload=$(printf '{"request_id":"%s","namespace":"demo","raw":"format: meanwhile.package/2\\npackage_id: 0194a72e-7c80-7b25-8c6e-5f1a3d927846\\nid: example\\nversion: 1.0.0\\nresources: []\\n","license":"CC0-1.0","rating":"general","description":"示例组件","requires":{}}' "$rid")
 curl -fsS -H "$auth" -H 'Content-Type: application/json' -d "$payload" "$base/submissions"
 curl -fsS -H "$auth" "$base/submissions/$rid"
 curl -fsS "$base/packages?q=example&cursor="
@@ -112,9 +114,10 @@ curl -fsS "$base/packages/demo/example/versions/1.0.0/manifest"
 | 路径（前缀 `/v1`） | 契约 |
 | --- | --- |
 | `GET /info` | `site_id`（持久 UUID）、`protocol:workshop.release/1`、`private`、`require_review`。 |
-| `GET /packages` | `q` 匹配包 ID、作者、简介、资源名称及标签（中文子串）；`tag`、`namespace`、`id`、`version`、`rating` 精确过滤，`limit` 默认 20、最多 50。返回 `{items:[release],next_cursor:string\|null}`，按发布时间倒序，翻页保留筛选条件并传 `cursor`。 |
-| `GET /packages/{namespace}/{id}/versions/{version}` | 发布后返回 `release`，包含 `format,namespace,id,version,sha256,digest,license,rating,description,requires,size,validator,status,installable,reason` 等。附加 `/manifest` 获取原始字节；无按摘要绕过可见性检查的下载入口。 |
-| `POST /submissions/inspect` | `{namespace,raw}` 返回包 ID、版本和直接依赖声明，不入库、不替作者选绑定。 |
+| `GET /admin/policy`、`POST /admin/policy/preview`、`PUT /admin/policy` | 管理员读取、只读预演、按预期修订号原子启用。见[站点策略 IR](POLICY_IR.md#管理-api)。 |
+| `GET /packages` | `q` 匹配包或资源 UUID、运行时名、空间、简介、资源名称及标签（中文子串）；`tag`、`namespace`、`id`、`version`、`rating` 精确过滤，`limit` 默认 20、最多 50。返回 `{items:[release],next_cursor:string\|null}`，按发布时间倒序，翻页保留筛选条件并传 `cursor`。 |
+| `GET /packages/{namespace}/{id}/versions/{version}` | 可公开时返回 `release`，含 `format,namespace,id,package_id,version,provides,sha256,digest,release_digest,license,rating,description,requires,dependency_ids,size,validator,status,installable,reason` 等。附加 `/manifest` 获取原始字节。策略隐藏返回 404；下架或阻断只保留状态、原因和不可安装标记，禁止下载。 |
+| `POST /submissions/inspect` | `{namespace,raw}` 返回 `id,package_id,version,provides,requires,dependency_ids`，不入库、不替投稿人选绑定。 |
 | `POST /submissions` | 见上例。返回 `{request_id,submission_id,status,release,url}`；`status` 为 `published` 或 `pending`，`url` 为固定版本相对路径，待审时尚不可访问。 |
 | `GET /submissions/{request_id}`、`GET /submissions` | 本人当前进度、原因和历史，列表可传 `before=上页末条submission_id`。 |
 | `GET /me`、`POST /tokens` | 查看当前身份；签发 `{"namespace":"alice","scope":"publish","days":30}`，有效 1 至 365 天，明文仅返回一次。 |
@@ -124,14 +127,18 @@ curl -fsS "$base/packages/demo/example/versions/1.0.0/manifest"
 | `POST /moderation/decisions` | `{"action":"approve","submission_id":1}`；`reject` 同时提供 `reason`；`withdraw` 提供 `namespace,id,version,reason`；`resolve` 提供 `report_id,reason`。下架和举报结案独立。 |
 | `GET /moderation/audit` | 管理员按时间倒序查看操作记录，使用 `before` 翻页。 |
 
-`namespace` 和包 ID 均为 `[a-z][a-z0-9_]{0,63}`，版本为精确三段数字，最长 64 字符。许可非空、最长 128 字符；简介最长 4000 字符；分级为 `general`、`teen` 或 `mature`。每个直接依赖按 `"包id":{"namespace":"作者","version":"1.0.0","sha256":"64位小写十六进制"}` 绑定本站已发布版本。原文 SHA-256 包含注释和换行，不能替代引擎 `digest`。同一个闭包同名包必须同作者、同版本、同摘要。
+`namespace` 和运行时名 `id` 均为 `[a-z][a-z0-9_]{0,63}`，版本为精确三段数字，最长 64 字符。许可非空、最长 128 字符；简介最长 4000 字符；分级为 `general`、`teen` 或 `mature`。投稿请求 `requires` 每项按 `"运行时名":{"namespace":"空间","version":"1.0.0","sha256":"64位小写十六进制"}` 绑定本站当前可见版本。同一个闭包同名包必须同空间、同版本、同摘要。
+
+清单只接受 `format: meanwhile.package/2`，保留 `id,version,resources`，必填 `package_id`，可选展示名 `name`。清单 `requires` 为运行时名到精确版本的映射，非空时 `dependency_ids` 必须逐一绑定对应包 UUID。每个资源保留 `id,type,data`，另须 `resource_id,resource_version`，`coexistence` 可选 `parallel` 或 `singleton`（默认）。所有 UUID 采用小写标准带连字符形式。
+
+`/info.protocol` 是传输协议，不是发行格式。发行文档为 `meanwhile.release/2`，必须有 `package_id` 和从原文重算的 `provides:[{id,resource_id,resource_version,definition_digest,coexistence}]`，空包为 `[]`。`sha256` 计算原文字节（含注释和换行），`digest` 为引擎语义摘要。本站 `release_digest` 对 `format,package_id,version,provides,size,sha256,license,requires` 对象的紧凑、按键排序、UTF-8 JSON 做 SHA-256（非 ASCII 不转义；此处 `requires` 为运行时名到依赖 `release_digest` 的映射）。镜像空间和审核状态不参与摘要。同包 UUID 同版本不同发行摘要返回 409，不覆盖原件。
 
 ## 运行保证与边界
 
 - 管理员首次发令牌时可建立邀请账号；`owner` 可在本空间创建 `publish`、`read` 令牌，不能授予审核权。`read` 可举报但不能发布。数据库只存令牌摘要。`official`、`admin`、`registry`、`core` 仅管理员保留。管理员直接向空命名空间发布时该空间归站点，不再转让；代发前应先创建实际作者。所有者撤销后，已签发的其他令牌需分别撤销。
 - 通过请求结构及授权检查的提交按 `(账号,request_id)` 固定请求摘要和首次回执，包含确定性校验失败。换内容返回 409；超时断线可查询或重放同一请求。审核结果另查当前进度。失败和驳回不占正式版本。已发布坐标与绑定不可变，已下架版本号也不能再用；审核批准时复查坐标及依赖可见性。下架在同一事务递归标记反向依赖，元数据保留 `withdrawn` 或 `blocked` 及原因，禁止下载；不影响已下载副本。
 - 清单走共享 `parse_manifest` 和 `load_closed`，只使用本次提交和站内精确闭包。原文按 SHA-256 去重，依赖有版本外键。每包最多 2 MiB，闭包含根最多 64 包、16 MiB。上传请求体上限 13 MiB（允许 JSON 转义），其他 POST 64 KiB。每个应用进程最多两个校验子进程，清空传入环境；Linux seccomp 禁止创建网络套接字及派生进程，限制地址空间 512 MiB、CPU 8 秒、墙钟 12 秒。受 Python 和解析器嵌套限制，不执行插件。子进程不是完整文件系统沙箱，独立部署时不要挂载敏感目录。站点校验不代表组合一定能开局，安装端仍须自行验包。
-- 常见错误：401 无令牌或失效、403 无权限、404 不存在或未发布、409 版本/请求冲突、410 禁止下载、413 超限、422 校验失败、429 限流、503 校验服务不可用或站内数据异常。错误文本在 `detail`。无作者签名、自动跨站镜像或远程删除能力。
+- 常见错误：401 无令牌或失效、403 无权限、404 不存在或未发布、409 版本/请求冲突、410 禁止下载、413 超限、422 校验失败、429 限流、503 校验服务不可用或站内数据异常。错误文本在 `detail`。支持[离线作者签名](../workshop/KEYS.md)、[独立审核和撤销](REVIEW.md)、[显式站间同步](SYNC.md)。下架不删除私人副本。
 
 ## 验证
 

@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { CheckCheck, RotateCcw, Save } from 'lucide-react';
 import { api } from '../api';
 import { fieldGroups, newResource, prepareResource, visibleResources } from '../resourceForms';
-import type { PackageEdit, Resource, ResourceField, ResourceLibrary, ResourceSchema, ValidationStatus } from '../types';
+import type { PackageEdit, Resource, ResourceDraft, ResourceField, ResourceLibrary, ResourceSchema, ValidationStatus } from '../types';
 import { Modal, StringListEditor, TagChipInput, ValidationBanner } from './FormPrimitives';
+import { CopyId, PackageIdentity } from './ResourceIdentity';
 
 function FieldInput({ field, label, value, resources, change }: {
   field: ResourceField; label: string; value: unknown; resources: Resource[]; change: (value: unknown) => void;
@@ -46,7 +47,7 @@ function FieldInput({ field, label, value, resources, change }: {
 }
 
 function ResourceForm({ draft, schema, resources, change }: {
-  draft: Resource; schema: ResourceSchema; resources: Resource[]; change: (next: Resource) => void;
+  draft: ResourceDraft; schema: ResourceSchema; resources: Resource[]; change: (next: ResourceDraft) => void;
 }) {
   const meta = draft.metadata ?? {};
   function update(key: string, value: unknown) {
@@ -100,7 +101,8 @@ function ResourceForm({ draft, schema, resources, change }: {
   </>;
 }
 
-export type EditorTarget = { pkg: string; mode: 'source' } | { pkg: string; mode: 'edit' | 'create'; initial: Resource };
+export type EditorTarget = { pkg: string; mode: 'source'; created?: boolean }
+  | { pkg: string; mode: 'edit' | 'create'; initial: ResourceDraft };
 
 export function ResourceEditor({ library, schemas, target, onClose, onSaved }: {
   library: ResourceLibrary; schemas: Record<string, ResourceSchema>; target: EditorTarget;
@@ -108,6 +110,8 @@ export function ResourceEditor({ library, schemas, target, onClose, onSaved }: {
 }) {
   const { pkg, mode } = target;
   const source = library.manifests[pkg];
+  const player = source.origin === 'player';
+  const path = `${player ? 'player_content' : 'content'}/${pkg}/package.yaml`;
   const [raw, setRaw] = useState(source.raw);
   const [draft, setDraft] = useState(target.mode === 'source' ? null : target.initial);
   const [dirty, setDirty] = useState(false);
@@ -135,11 +139,16 @@ export function ResourceEditor({ library, schemas, target, onClose, onSaved }: {
       setBusy(false);
     }
   }
-  return <Modal large title={`${mode === 'create' ? '新建资源' : draft ? '编辑资源' : '源清单'} · ${pkg}/package.yaml`} onClose={close}>
+  const title = mode === 'source' ? (target.created ? '已创建玩家包 · 源清单' : '源清单')
+    : mode === 'create' ? '新建资源' : '编辑资源';
+  return <Modal large title={`${title} · ${path}`} onClose={close}>
+    <PackageIdentity id={pkg} manifest={source} />
     <fieldset className="resource-editor" disabled={busy}>
       {draft ? <>
+        {draft.resource_id ? <CopyId label="资源 UUID" value={draft.resource_id} />
+          : <small className="muted">资源 UUID 将在保存时自动分配</small>}
         <div className="grid-2">
-          <div className="field"><label htmlFor="resource-id">资源 ID</label>
+          <div className="field"><label htmlFor="resource-id">资源运行时 ID</label>
             <input className="input mono" id="resource-id" value={draft.id} disabled={mode === 'edit'}
               onChange={(e) => { changed(); setDraft({ ...draft, id: e.target.value }); }} />
           </div>
@@ -149,9 +158,24 @@ export function ResourceEditor({ library, schemas, target, onClose, onSaved }: {
                 if (dirty && !window.confirm('切换类型将重置字段，继续？')) return;
                 const type = e.target.value;
                 changed();
-                setDraft({ ...draft, ...newResource(pkg, type, schemas[type]), id: draft.id, extends: undefined });
+                setDraft({ ...draft, type, data: newResource(pkg, type, schemas[type]).data, extends: undefined });
               }}>
               {Object.keys(schemas).map((type) => <option key={type}>{type}</option>)}
+            </select>
+          </div>
+          <div className="field"><label htmlFor="resource-version">资源版本</label>
+            <input className="input mono" id="resource-version" value={draft.resource_version} placeholder="1.0.0"
+              onChange={(e) => { changed(); setDraft({ ...draft, resource_version: e.target.value }); }} />
+          </div>
+          <div className="field"><label htmlFor="resource-coexistence">共存策略</label>
+            <select className="select" id="resource-coexistence" value={draft.coexistence ?? ''}
+              onChange={(e) => {
+                changed();
+                setDraft({ ...draft, coexistence: (e.target.value || undefined) as ResourceDraft['coexistence'] });
+              }}>
+              <option value="">默认</option>
+              <option value="parallel">并存 · parallel</option>
+              <option value="singleton">单例 · singleton</option>
             </select>
           </div>
         </div>

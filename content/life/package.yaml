@@ -1,7 +1,11 @@
+format: meanwhile.package/2
+package_id: 9fd9cbaf-6439-5417-baa2-0b88e6b3f0ef
 id: life
 version: 1.0.0
 resources:
 - id: life.Daily
+  resource_id: d8143b08-6aa6-5c85-87ad-95cd7ee4b357
+  resource_version: 1.0.0
   type: core.System
   metadata:
     name: 日常需求
@@ -28,6 +32,8 @@ resources:
         other_volume: 0
         other_content: 无
 - id: life.Hourly
+  resource_id: 571014d3-f75b-51b2-a0eb-89d7943a7c6b
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: life.Daily
@@ -46,6 +52,8 @@ resources:
       op: add
       value: 30
 - id: life.Hunger
+  resource_id: 22ca0667-3e65-53be-8483-9da11b73820a
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: life.Daily
@@ -57,6 +65,8 @@ resources:
     effects:
     - emit: life.Hungry
 - id: life.Thirst
+  resource_id: 7bdc668a-5ec2-5ccd-9f96-bdec8b97d4b4
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: life.Daily
@@ -68,6 +78,8 @@ resources:
     effects:
     - emit: life.Thirsty
 - id: life.Urgency
+  resource_id: 4f9430ff-42f6-56a3-84f7-c2541c41528d
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: life.Daily
@@ -79,6 +91,8 @@ resources:
     effects:
     - emit: life.NeedsBathroom
 - id: life.Drink
+  resource_id: f36773a6-3b8d-54f7-85dd-63830348d5e1
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 饮水
@@ -90,6 +104,8 @@ resources:
       value: 25
     - emit: life.Drank
 - id: life.Absorb
+  resource_id: 1be5c185-65a0-5891-a438-c0fb55a4ee42
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: life.Daily
@@ -99,6 +115,8 @@ resources:
       op: add
       value: 40
 - id: life.Eat
+  resource_id: ff958f98-2669-5da5-abde-993a0a7e8512
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 进餐
@@ -109,6 +127,8 @@ resources:
       op: add
       value: 35
 - id: life.Relieve
+  resource_id: 136899b8-8919-5296-8a87-fa005429636b
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 如厕

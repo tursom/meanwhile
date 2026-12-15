@@ -1,0 +1,1188 @@
+format: meanwhile.package/2
+package_id: 450f54b4-79a3-42dd-97fc-61f430323b3f
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+  residents: 22096558-3164-5743-b1af-748f7051d503
+id: aoxue
+version: 1.0.0
+requires:
+  narrative: 1.0.0
+  residents: 1.0.0
+resources:
+- id: aoxue.Types
+  resource_id: c935b082-5331-4c39-b0ca-a86abde7e939
+  resource_version: 1.0.0
+  type: core.TypePackage
+  metadata:
+    name: 傲雪峰修仙类型包
+  data:
+    ir: story.types/1
+    id: aoxue
+    version: 1.0.0
+    requires: {}
+    definitions:
+      types:
+        aoxue.Realm:
+          base: core.Enum
+          values:
+          - 凡俗杂役
+          - 炼气一层
+          - 炼气二层
+          - 炼气三层
+          - 筑基期
+          - 金丹期
+          - 元婴期
+        aoxue.Skill:
+          base: std.Percentage
+        aoxue.Resonance:
+          base: std.Percentage
+      properties:
+        aoxue.realm:
+          type: aoxue.Realm
+          label: 境界
+          audience: observable
+          importance: high
+        aoxue.qi:
+          type: aoxue.Skill
+          label: 灵力
+          audience: observable
+          importance: high
+        aoxue.sense:
+          type: aoxue.Skill
+          label: 灵觉察微
+          audience: self
+          importance: normal
+        aoxue.craft:
+          type: aoxue.Skill
+          label: 杂务历练
+          audience: self
+          importance: normal
+        aoxue.composure:
+          type: aoxue.Skill
+          label: 道心定力
+          audience: self
+          importance: normal
+        aoxue.jade_heat:
+          type: aoxue.Resonance
+          label: 墨玉异象热度
+          audience: observable
+          importance: high
+        aoxue.peak_trust:
+          type: aoxue.Resonance
+          label: 峰主信任度
+          audience: observable
+          importance: critical
+        aoxue.peak_vigilance:
+          type: aoxue.Resonance
+          label: 峰主戒备度
+          audience: observable
+          importance: critical
+      components:
+        aoxue.Cultivation:
+          properties:
+            realm: aoxue.realm
+            qi: aoxue.qi
+            sense: aoxue.sense
+            craft: aoxue.craft
+            composure: aoxue.composure
+      nodes:
+        aoxue.JadeThread:
+          properties:
+            heat: aoxue.jade_heat
+            trust: aoxue.peak_trust
+            vigilance: aoxue.peak_vigilance
+- id: aoxue.Cultivator
+  resource_id: 2574a3cd-08ea-45cd-9322-5aa6e497dd47
+  resource_version: 1.0.0
+  type: core.Archetype
+  metadata:
+    name: 修真者
+  data:
+    capabilities:
+    - biology.Body
+    - psychology.Mind
+    - cognition.Memory
+    - cognition.Planner
+    - cognition.Skills
+    - social.Relations
+    - economy.Wallet
+    - inventory.Carrier
+    - equipment.Wearable
+    - anatomy.Hands
+    - anatomy.Expression
+    - anatomy.Pose
+    - spatial.Located
+    - perception.Local
+    components:
+      aoxue.Cultivation:
+        realm: 炼气一层
+        qi: 24
+        sense: 45
+        craft: 55
+        composure: 50
+- id: aoxue.DaoChecks
+  resource_id: 54167150-6a3b-4bbd-93cb-9b04203b89e3
+  resource_version: 1.0.0
+  type: core.System
+  metadata:
+    name: 修行与查证检定系统
+  data:
+    archetype: aoxue.Cultivator
+    fields:
+      qi: components.aoxue.Cultivation.qi
+      sense: components.aoxue.Cultivation.sense
+      craft: components.aoxue.Cultivation.craft
+      composure: components.aoxue.Cultivation.composure
+      stress: mind.stress
+- id: aoxue.Sense
+  resource_id: 54534924-e6dd-4e95-85fd-8284a0d0458e
+  resource_version: 1.0.0
+  type: core.Action
+  metadata:
+    name: 灵觉察微
+  data:
+    system: aoxue.DaoChecks
+    effects:
+    - sides: 100
+      target: sense
+      success: aoxue.Perceived
+      failure: aoxue.Overlooked
+- id: aoxue.Craft
+  resource_id: dbdd735a-d67a-4f68-affb-15c349930651
+  resource_version: 1.0.0
+  type: core.Action
+  metadata:
+    name: 辨物核账
+  data:
+    system: aoxue.DaoChecks
+    effects:
+    - sides: 100
+      target: craft
+      success: aoxue.Settled
+      failure: aoxue.Botched
+- id: aoxue.Compose
+  resource_id: 60f96570-79cc-46d2-bbc7-9cf86820edf0
+  resource_version: 1.0.0
+  type: core.Action
+  metadata:
+    name: 稳守道心
+  data:
+    system: aoxue.DaoChecks
+    effects:
+    - sides: 100
+      target: composure
+      success: aoxue.Composed
+      failure: aoxue.Flustered
+- id: aoxue.Meditate
+  resource_id: 9391596a-b7ef-4970-bea8-81cf79fcec27
+  resource_version: 1.0.0
+  type: core.Action
+  metadata:
+    name: 吐纳聚气
+  data:
+    system: aoxue.DaoChecks
+    when:
+    - field: qi
+      op: lt
+      value: 100
+    effects:
+    - field: qi
+      op: add
+      value: 15
+    - emit: aoxue.Meditated
+- id: aoxue.RestTea
+  resource_id: 42ef1d77-8ece-4566-86b1-6d27e53ac7f3
+  resource_version: 1.0.0
+  type: core.Action
+  metadata:
+    name: 饮茶定气
+  data:
+    system: aoxue.DaoChecks
+    when:
+    - field: stress
+      op: gt
+      value: 0
+    effects:
+    - field: stress
+      op: add
+      value: -15
+    - emit: aoxue.SoothingTea
+- id: aoxue.FlusterLoss
+  resource_id: ad36b906-5ab8-4b38-bbbe-505c3814fe1c
+  resource_version: 1.0.0
+  type: core.Rule
+  data:
+    system: aoxue.DaoChecks
+    event: aoxue.Flustered
+    effects:
+    - field: stress
+      op: add
+      value: 12
+- id: aoxue.cultivation
+  resource_id: 15d188f9-6fa6-48be-8233-9a9f6f4a614b
+  resource_version: 1.0.0
+  type: core.RuleSet
+  metadata:
+    name: 傲雪峰寒温与因果规则
+  data:
+    ir: story.rules/2
+    id: aoxue.cultivation
+    version: 1.0.0
+    requires: {}
+    rules:
+    - id: warm_pavilion_rest
+      'on': time_elapsed
+      select: core.Character
+      effects:
+      - field: body.stamina
+        op: adjust
+        when:
+          op: and
+          args:
+          - op: eq
+            args:
+            - get: person.posture
+            - lying
+          - op: ge
+            args:
+            - get: room.temperature
+            - 18
+        value:
+          get: event.minutes
+      - field: mind.stress
+        op: adjust
+        when:
+          op: and
+          args:
+          - op: eq
+            args:
+            - get: person.posture
+            - lying
+          - op: ge
+            args:
+            - get: room.temperature
+            - 18
+        value:
+          op: sub
+          args:
+          - 0
+          - op: min
+            args:
+            - get: event.minutes
+            - 5
+    - id: mountain_chill
+      'on': time_elapsed
+      select: core.Character
+      effects:
+      - field: body.stamina
+        op: adjust
+        when:
+          op: and
+          args:
+          - op: le
+            args:
+            - get: room.temperature
+            - 0
+          - op: lt
+            args:
+            - get: person.body.stamina
+            - 100
+        value: -2
+- id: aoxue.Clue
+  resource_id: 700ce24a-d08a-4a2f-91fb-7d380bccf792
+  resource_version: 1.0.0
+  type: core.ResourceType
+  metadata:
+    name: 傲雪暗查线索
+  data:
+    fields:
+      text:
+        type: text
+        label: 叙述者线索
+        required: true
+      keywords:
+        type: texts
+        label: 关键词
+        required: true
+      location_hint:
+        type: text
+        label: 出现位置
+    projection:
+      text: text
+      keywords: keywords
+      priority: 85
+- id: aoxue.ClueBlackJade
+  resource_id: e118f979-0da1-425a-9bb3-557aa0f7de58
+  resource_version: 1.0.0
+  type: aoxue.Clue
+  metadata:
+    name: 墨玉与黑市来历
+  data:
+    keywords:
+    - 墨玉
+    - 玉佩
+    - 黑市
+    - 货郎
+    - 老墨
+    - 炉鼎
+    location_hint: 山脚黑市坊（货郎老墨）
+    text: 货郎老墨多年前收了外山一名灰袍客的三枚中品灵石，只负责把这块“十里寻鼎墨玉”顺手塞给青云宗外门里最不起眼、每天满山跑的杂役弟子。墨玉并非灵宗器物，而是用寒髓伴阴纹炼制的寻踪法器，专在十里内感应极阴绝世炉鼎的气机。老墨并不知道傲雪峰上住着谁，只隐约听说那灰袍客最近似乎仍在西边旧驿道附近徘徊。
+- id: aoxue.ClueOldPostRoad
+  resource_id: 3d2f10e1-91db-47ec-8c90-20065651df9f
+  resource_version: 1.0.0
+  type: aoxue.Clue
+  metadata:
+    name: 西侧旧驿道与舆图疏漏
+  data:
+    keywords:
+    - 旧驿道
+    - 山口
+    - 舆图
+    - 脚印
+    - 暗路
+    location_hint: 西侧旧驿道 / 傲雪峰书房
+    text: 青云宗对外只说北山口封山严守，可顺着山腰荒废的西侧旧驿道往后绕，雪地里竟藏着几行刻意抹平过的新近车辙与轻功落足印，沿途石缝里还留有外宗用来遮蔽神识的灰磷粉屑。新绘宗门防图上并未标明这条旧道，若能携真凭实据赴傲雪峰当面指出图上疏漏，正合宁霜雪“重实据、有错必改”的脾性。
+- id: aoxue.ClueNorthernMap
+  resource_id: 429e1384-1948-4ee6-9535-a017e8b29203
+  resource_version: 1.0.0
+  type: aoxue.Clue
+  metadata:
+    name: 北地旧舆图与双姓朱砂
+  data:
+    keywords:
+    - 北地
+    - 雪灾
+    - 舆图
+    - 书房
+    - 朱砂
+    - 峰印
+    location_hint: 傲雪峰书房
+    text: 傲雪峰书房壁上挂着一幅历经数百年仍保存完好的北地旧舆图，山坳深处点着两枚褪色朱砂，旁有工整小楷记着两户凡人姓氏。当年宁霜雪独守山口七昼夜镇住雪潮，本以为十七村已尽数撤离，唯有一名凡人守驿顶风折返，指图说出漏记了两户孤村。那两户后来全数活了下来，他亦从此废掉门前雪中长跪之例，凡人求见先赐一盏热茶。
+- id: aoxue.CluePeakLedger
+  resource_id: bdbe8058-e063-481a-b315-53eaf6853da8
+  resource_version: 1.0.0
+  type: aoxue.Clue
+  metadata:
+    name: 杂役账簿与外门风声
+  data:
+    keywords:
+    - 杂役
+    - 灵石
+    - 账簿
+    - 工钱
+    - 周师叔
+    - 流言
+    location_hint: 外门杂役堂
+    text: 杂役堂管事周师叔掌管外门工钱与每日巡山差事。若宁霜雪在照壁前把工钱记在傲雪峰账上，周师叔虽然嘴上嘀咕“老祖门下怎么真使唤起泥腿子杂役”，却会按规矩照发例钱，并漏出近日有陌生散修在山脚打探“白玉簪素裙女修”的古怪风声——来人显然只凭传闻识错性别与样貌。
+- id: aoxue.ClueSpiritVessel
+  resource_id: 87a29e84-b44d-444a-b064-be733816d098
+  resource_version: 1.0.0
+  type: aoxue.Clue
+  metadata:
+    name: 绝世炉鼎隐情与守信边界
+  data:
+    keywords:
+    - 炉鼎
+    - 体质
+    - 隐情
+    - 白光
+    - 暖阁
+    - 信任
+    location_hint: 傲雪峰暖阁 / 深度查证阶段
+    text: 宁霜雪身负极品玄阴炉鼎体质一事，连青云宗内部亦极少有人知晓。当年黑市玉佩在他衣袖相触的一瞬骤然亮起，令他瞬间起疑“莫非宗外觊觎者已将寻鼎暗器送到了自己山门底下”。但他绝不会仅靠玉光就给挂名弟子定罪，只会凭你此后是否守口如瓶、无人监督时能否践诺、敢否持据直言，一点点把戒心挪作信任。
+- id: aoxue.Map
+  resource_id: f4721d8c-5bff-423f-aaa8-c0c6e3069be3
+  resource_version: 1.0.0
+  type: narrative.Map
+  metadata:
+    name: 青云宗傲雪峰与山脚坊市地图
+  data:
+    scenes:
+      qingyun_mountain:
+        name: 青云宗·傲雪峰及山脚坊市
+      wall_path:
+        name: 傲雪峰山门·照壁石阶
+        parent: qingyun_mountain
+        environment:
+          temperature: -1
+          humidity: 55
+          lighting: 晨光微雪透过松枝洒在青石照壁上
+          privacy: public
+          noise: 山风掠过石阶松梢，发出沙沙轻响
+          noise_range: 1
+        facilities:
+          screen_wall: 刻着「傲雪」二字的青石照壁
+          stele: 字迹冷峻的傲雪峰规石碑
+      peak_courtyard:
+        name: 傲雪峰顶小院
+        parent: qingyun_mountain
+        environment:
+          temperature: 1
+          humidity: 52
+          lighting: 雪光清冽，暖阁纸窗透出温和橘灯
+          privacy: shared
+          noise: 青松落雪偶尔发出一声轻扑
+          noise_range: 1
+        facilities:
+          pine: 覆满积雪的百年青松
+          tea_brazier: 门廊下温着清水的铜炭炉
+      warm_pavilion:
+        name: 峰顶暖阁
+        parent: qingyun_mountain
+        environment:
+          temperature: 22
+          humidity: 44
+          lighting: 银炭火光与琉璃风灯融融暖照
+          privacy: shared
+          noise: 砂锅热汤在炭炉上发出细微咕嘟声
+          noise_range: 1
+          smell: 陈年松烟茶与药膳热汤的暖香
+          smell_range: 1
+        facilities:
+          hearth: 银霜炭地炉
+          tea_table: 摆着白瓷盏的紫檀温茶案
+          soup_pot: 温着参雪暖汤的粗陶砂锅
+      study_hall:
+        name: 傲雪峰书房
+        parent: qingyun_mountain
+        environment:
+          temperature: 19
+          humidity: 42
+          lighting: 案头长明青铜灯映照墨迹
+          privacy: private
+          smell: 徽墨、旧纸与冷梅线香的气息
+          smell_range: 1
+        facilities:
+          desk: 紫檀木峰务公案
+          old_map: 悬在壁上的北地旧舆图（山坳点有两处褪色朱砂）
+          lamp: 青铜长明灯盏
+      chores_hall:
+        name: 外门杂役堂
+        parent: qingyun_mountain
+        environment:
+          temperature: 14
+          humidity: 48
+          lighting: 几盏油灯照着木牌墙
+          privacy: public
+          noise: 外门弟子领牌领米，算盘声噼啪作响
+          noise_range: 2
+          smell: 糙米与劣质松香墨汁味
+          smell_range: 1
+        facilities:
+          task_board: 悬着今日杂役木牌的功德墙
+          ledger: 周师叔案前的灵石工钱流水簿
+      dormitory:
+        name: 外门木屋通铺
+        parent: qingyun_mountain
+        environment:
+          temperature: 9
+          humidity: 60
+          lighting: 窗缝漏进寒白日光
+          privacy: shared
+          noise: 窗棂被山风吹得偶尔轻响
+          noise_range: 1
+        facilities:
+          bunk: 铺着粗布薄被的硬板木床
+          pack: 床脚放灵石袋和旧道袍的小竹箱
+      market_lane:
+        name: 山脚黑市坊
+        parent: qingyun_mountain
+        environment:
+          temperature: 10
+          humidity: 58
+          lighting: 晨雾笼罩的低矮灰瓦小巷，摊前挑着昏黄气死风灯
+          privacy: public
+          noise: 散修压低嗓音讨价还价的絮语声
+          noise_range: 1
+          smell: 陈旧灵草、铁锈铜器与廉价粗茶味
+          smell_range: 1
+        facilities:
+          curio_stall: 灰布铺地的散修旧物摊
+          tea_shack: 挑着破帘的粗茶棚
+      old_post_road:
+        name: 西侧旧驿道
+        parent: qingyun_mountain
+        environment:
+          temperature: 2
+          humidity: 54
+          lighting: 枯林遮天，积雪半掩着石缝暗路
+          privacy: public
+          noise: 枯枝与荒草在山风中簌簌摩擦
+          noise_range: 1
+        facilities:
+          milestone: 苔藓掩盖的半截旧驿石碑
+          wheel_ruts: 荒草边缘被刻意扫平的雪地辙痕
+    passages:
+      wall_to_peak:
+        a: wall_path
+        b: peak_courtyard
+        door: open
+      peak_to_pavilion:
+        a: peak_courtyard
+        b: warm_pavilion
+        door: closed
+      peak_to_study:
+        a: peak_courtyard
+        b: study_hall
+        door: closed
+      pavilion_to_study:
+        a: warm_pavilion
+        b: study_hall
+        door: closed
+      wall_to_chores:
+        a: wall_path
+        b: chores_hall
+        door: open
+      chores_to_dorm:
+        a: chores_hall
+        b: dormitory
+        door: closed
+      chores_to_market:
+        a: chores_hall
+        b: market_lane
+        door: open
+      market_to_post:
+        a: market_lane
+        b: old_post_road
+        door: open
+      post_to_wall:
+        a: old_post_road
+        b: wall_path
+        door: open
+- id: aoxue.LoreSetting
+  resource_id: 44ab0179-3b5a-4e22-a036-78f513e976b2
+  resource_version: 1.0.0
+  type: narrative.Lore
+  data:
+    constant: true
+    disable: false
+    order: 100
+    key: []
+    comment: 青云宗与傲雪峰基调
+    content: 本作为古典仙侠宗门调查与羁绊向故事，舞台在青云宗傲雪峰与山脚坊市。修真界以灵石计价，外门杂役弟子一日苦差不过挣得一两块下品灵石（一块换米，余下尚不足买半瓶聚气散），与高居峰顶、已活数百载的元婴老祖宁霜雪云泥之别。作为叙述者（KP），请保留冷雪、青石、铜炉热茶与徽墨的古典质感；宁霜雪清冷克制、重实据而不轻信，既不可无故降格谄媚，也不可替玩家决定如何应对或掩饰墨玉。
+- id: aoxue.LorePeak
+  resource_id: 19652fef-ac93-4994-9c81-492cf5173018
+  resource_version: 1.0.0
+  type: narrative.Lore
+  data:
+    constant: false
+    disable: false
+    order: 95
+    key:
+    - 傲雪峰
+    - 暖阁
+    - 北地
+    - 舆图
+    - 宁霜雪
+    - 峰主
+    comment: 傲雪峰旧事与峰主脾性
+    content: 宁霜雪昔年在北地雪灾独守山口七昼夜镇住雪潮，保全山下十七村；唯有一名凡人守驿指出其舆图漏记了两户孤村，他当即改图救人并将旧舆图挂在书房至今。掌峰后废除了山门长跪旧例，峰顶设暖阁，凡来求见者先饮热茶再谈正事。外门常有新人因他容貌娇小秀美、身着素青广袖道裙而误认性别，他从不动怒，只平静报上姓名后径直问正事。
+- id: aoxue.LoreJadeSecret
+  resource_id: d57b761e-f26c-45c9-9274-ad4f58d9e550
+  resource_version: 1.0.0
+  type: narrative.Lore
+  data:
+    constant: true
+    disable: false
+    order: 90
+    key: []
+    comment: 【仅限叙述者掌握】极品炉鼎体质与墨玉真相
+    content: 宁霜雪身负修真界极罕见的极品玄阴炉鼎体质，此事几乎无人知晓。主角胸前的墨色玉佩系多年前山脚货郎老墨所赠，确有在方圆十里内感应绝世炉鼎并放光发热之效；此次照壁相撞时迸发白光，正因触及宁霜雪衣袖气机。注意严格遵守双方已知边界：宁霜雪已知自身体质并目睹白光与弟子捂玉，却从未听过商人那句“十里寻鼎”；弟子知晓商人说辞却无从确定师尊便是炉鼎本人，十里之内也未必只有二人。真相须随玩家查访黑市、排查旧驿道或与宁霜雪当面对质核验逐步浮现，严禁在开场或早期直接剧透。
+- id: aoxue.LoreTrustArc
+  resource_id: bce529b5-9a92-48cd-a72f-9d9b88bf7fa8
+  resource_version: 1.0.0
+  type: narrative.Lore
+  data:
+    constant: false
+    disable: false
+    order: 85
+    key:
+    - 信任
+    - 戒心
+    - 差事
+    - 杂役
+    - 驿道
+    comment: 信任弧光与查证指引
+    content: 宁霜雪的修为与判断不受玉佩左右。挂名弟子想赢得这位元婴老祖的真正信任，靠的不是甜言蜜语或私下献宝，而是：① 无人监督时仍依约把事做实；② 面对盘问时如实交代或持据自证、不拉无辜旁人背锅；③ 若察觉西侧旧驿道或山防图疏漏，敢携带实地凭据赴峰顶直言指出。请结合图节点 `jade_thread` 的 `trust`（信任）与 `vigilance`（戒心）自然推进他的态度变化。
+- id: aoxue.World
+  resource_id: 1cb0ed1b-f236-4581-b789-fff5471b83b9
+  resource_version: 1.0.0
+  type: narrative.World
+  metadata:
+    name: 青云宗傲雪峰世界观
+  data:
+    name: 青云宗 · 傲雪峰
+    slug: aoxue
+    default_archetype: aoxue.Cultivator
+    currency: 灵石
+    stdlib:
+    - anatomy
+    - biology
+    - cognition
+    - economy
+    - environment
+    - equipment
+    - inventory
+    - perception
+    - psychology
+    - social
+    - spatial
+    layout: aoxue.Map
+    lore:
+      setting: aoxue.LoreSetting
+      peak: aoxue.LorePeak
+      jade_secret: aoxue.LoreJadeSecret
+      trust_arc: aoxue.LoreTrustArc
+    overrides:
+      residents.ningshuangxue:
+        archetype: aoxue.Cultivator
+        by_origin:
+          aoxue:照壁初遇:
+          - 正欲下山处理宗门外务，转过照壁时忽被赶早去杂役堂的挂名外门弟子撞个正着，衣袖相拂之际陡见对方怀中射出异样白光。
+          aoxue:夜深暖阁:
+          - 已查明墨玉并非宗门常物，又逢雪夜风紧，正独自在峰顶暖阁或书房灯下批阅峰务，炉上温着一砂锅热汤。
+- id: aoxue.DiscipleCard
+  resource_id: 9d68f536-5410-4158-9796-29cd247c45cc
+  resource_version: 1.0.0
+  type: narrative.Character
+  metadata:
+    name: 外门挂名弟子
+  data:
+    archetype: aoxue.Cultivator
+    tags:
+    - 主角
+    - 外门弟子
+    - 杂役
+    identity:
+      name: 沈清尘
+      age_years: 19
+      origin: 东洲边陲村落，凭末流灵根勉强敲开青云宗外门门槛
+      occupation: 青云宗外门杂役 · 傲雪峰挂名弟子
+    appearance:
+      build: 青年身形，常年担水劈柴磨出的利落肩背
+      marks:
+      - 洗得发白的青云宗灰青粗布外门道袍
+      - 贴身藏在衣襟内的无名墨色玉佩
+    background:
+      education: 粗通修真界常识与识字算账，曾在山脚跑腿十年
+      history:
+      - 费尽心机凑足礼数才与十几名凑数外门一齐在傲雪峰挂了名，平日仍靠去杂役堂领苦差换米与聚气散过活。
+      - 多年前山脚黑市一名货郎曾把一枚平平无奇的墨玉白送给你，笑称“方圆十里之内若有绝世炉鼎，这块玉自会告诉你”。你一直只当它是个笑话。
+    personality:
+      traits:
+      - 务实耐苦
+      - 眼尖嘴紧
+      - 懂分寸却不怯场
+    languages:
+      zh: native
+    portrayal:
+      rules:
+      - 主角台词、行动、隐瞒或坦白的尺度、情绪与选择完全由玩家决定；叙述者不得替主角擅自跪地求饶或主动交出玉佩。
+    by_origin:
+      'aoxue:照壁初遇':
+      - 昨日苦差挣来的两块下品灵石，一块换了米，另一块还不够买半瓶聚气散；今早若再误了卯时领牌，今日又要喝西北风。
+      'aoxue:夜深暖阁':
+      - 顺着山脚黑市和西侧旧驿道追查墨玉来历时，在封山石缝间发现了新近的车辙与灰磷粉屑，特地在雪夜登峰向宁霜雪禀报实据。
+- id: aoxue.ZhouGuan
+  resource_id: a6f0d6bc-115d-4bb3-a2d9-2ea950e54c93
+  resource_version: 1.0.0
+  type: narrative.Character
+  metadata:
+    name: 周师叔
+  data:
+    archetype: aoxue.Cultivator
+    tags:
+    - 杂役堂管事
+    - 外门执事
+    identity:
+      name: 周师叔
+      full_name: 周明理
+      age_years: 48
+      sex: 男
+      occupation: 青云宗外门杂役堂管事
+    appearance:
+      build: 精瘦微驼，总攥着一把紫檀木老算盘
+      marks:
+      - 领口磨毛的外门管事青衫
+    background:
+      history:
+      - 炼气三层瓶颈卡了二十余年，干脆守着杂役堂算账分牌，对各峰使唤外门弟子的规矩门清。
+    personality:
+      traits:
+      - 刀子嘴豆腐心
+      - 极重账目与规矩
+      - 见傲雪峰峰印绝不含糊
+      behaviors:
+      - when: 听说工钱记在傲雪峰账上或看见傲雪峰手令
+        response: 先推算盘确认真伪，随后立刻痛快放行并顺口漏出山脚最近的古怪风声。
+    languages:
+      zh: native
+    speech:
+    - language: zh
+      when: 分派差事与闲聊
+      style: 接地气的宗门老账房口吻，先嘀咕两句规矩，真肯帮忙时却实打实给路线。
+- id: aoxue.PeddlerMo
+  resource_id: 2a7c8c33-3a45-4c36-9f88-589f2d8b7d41
+  resource_version: 1.0.0
+  type: narrative.Character
+  metadata:
+    name: 货郎老墨
+  data:
+    archetype: aoxue.Cultivator
+    tags:
+    - 黑市货郎
+    - 散修
+    - 线索人物
+    identity:
+      name: 老墨
+      full_name: 墨三
+      age_years: 61
+      sex: 男
+      occupation: 山脚黑市古玩与杂物货郎
+    appearance:
+      build: 干瘦精明，左眼角一道旧刀疤，总缩在羊皮短袄里袖手拢袖
+    background:
+      history:
+      - 常年在各大宗门山脚倒卖残破法器与旧图册，眼毒嘴滑，最怕惹上元婴老怪的因果。
+    personality:
+      traits:
+      - 见风使舵
+      - 贪财却不敢沾致命因果
+      - 吃硬也吃实利
+      behaviors:
+      - when: 被拿当年那枚“寻鼎墨玉”当面质问，且意识到事情已经捅到元婴大能眼皮底下
+        response: 立刻吓出冷汗，把当年灰袍客托他转送墨玉并询问“素裙白玉簪修士”的旧事全盘托出。
+    languages:
+      zh: native
+    speech:
+    - language: zh
+      when: 讨价还价或惊慌讨饶
+      style: 江湖老油条腔调，开口三分笑，一旦撞上硬茬马上赔笑求活。
+- id: aoxue.Views
+  resource_id: 7d3a92fd-98a4-4e43-825f-3b54df24f1c9
+  resource_version: 1.0.0
+  type: narrative.Views
+  metadata:
+    name: 傲雪照壁视图包
+  data:
+    ir: story.views/1
+    id: aoxue
+    version: 1.0.0
+    requires_types:
+      aoxue: 1.0.0
+    definitions:
+      renderers:
+        aoxue.QiBar:
+          accepts: aoxue.Skill
+          base: ui.Progress
+          width: 10
+          filled: ◆
+          empty: ◇
+      blocks:
+        aoxue.Slip: quote
+      widgets:
+        aoxue.HudTop:
+          layout: ui.Row
+          children:
+          - widget: ui.Name
+            title: 弟子
+          - field: aoxue.Cultivation.realm
+            label: 境界
+          - field: aoxue.Cultivation.qi
+            label: 灵力
+            renderer: aoxue.QiBar
+        aoxue.HudMeters:
+          layout: ui.Row
+          children:
+          - field: body.stamina
+            label: 精力
+            renderer: ui.Progress
+          - field: mind.stress
+            label: 心神压力
+            renderer: ui.Percentage
+          - field: cash
+            label: 灵石
+        aoxue.Hud:
+          layout: ui.Lines
+          children:
+          - widget: aoxue.HudTop
+          - widget: aoxue.HudMeters
+          - field: pose_brief
+            fallback: pose
+            label: false
+- id: aoxue.Story
+  resource_id: c5f71c4a-f3b2-4e77-b152-772b093361b9
+  resource_version: 1.0.0
+  type: narrative.Story
+  metadata:
+    name: 傲雪照壁
+    description: 青云宗傲雪峰修仙故事。外门挂名杂役撞上元婴老祖宁霜雪，怀中黑市墨玉骤然迸发刺目白光，由此卷入暖阁茶盏、北地旧舆图与西侧驿道暗流的师徒周旋。
+    tags:
+    - 仙侠
+    - 修真
+    - 宁霜雪
+    - 傲雪峰
+    - 元婴老祖
+    - 悬疑调查
+  data:
+    slug: aoxue
+    name: 傲雪照壁
+    world: aoxue.World
+    view_packages:
+    - aoxue
+    views:
+      widgets:
+        story.Other:
+          layout: ui.Lines
+          children:
+          - widget: ui.Name
+          - field: aoxue.Cultivation.realm
+            label: 境界
+          - field: pose_brief
+            fallback: pose
+            label: false
+      turn:
+        children:
+        - widget: ui.SceneHeader
+          title: 青云宗 · 傲雪峰
+          fields:
+          - day
+          - clock
+          - location
+          - weather
+        - widget: ui.Narration
+          style: novel
+        - widget: ui.Divider
+        - widget: aoxue.Hud
+        - widget: story.Other
+          repeat: visible_others
+        - slot: effects
+        - widget: ui.Effects
+          importance:
+          - critical
+          - high
+    initial_control: disciple
+    cast:
+      disciple: aoxue.DiscipleCard
+      ningshuangxue: residents.ningshuangxue
+      zhou_guan: aoxue.ZhouGuan
+      peddler_mo: aoxue.PeddlerMo
+    cast_rules:
+      ningshuangxue:
+        min_age: 18
+      zhou_guan:
+        optional: true
+        min_age: 30
+      peddler_mo:
+        optional: true
+        min_age: 35
+    creation:
+      name:
+        field: identity.name
+        label: 弟子姓名
+        type: Text
+        mode: default
+        default: 沈清尘
+      age:
+        field: identity.age_years
+        label: 年龄
+        type: Integer
+        mode: default
+        default: 19
+        min: 16
+        max: 40
+      origin:
+        field: identity.origin
+        label: 入门来历
+        type: Text
+        mode: default
+        default: 东洲边陲村落，凭末流灵根勉强敲开青云宗外门门槛
+        options:
+        - 东洲边陲村落，凭末流灵根勉强敲开青云宗外门门槛
+        - 山脚镇上跑腿长大的孤儿，攒了五年灵石才买到外门考核名额
+        - 没落散修后代，只继承了半卷残功和那枚不知底细的墨玉
+      realm:
+        field: components.aoxue.Cultivation.realm
+        label: 当前修为
+        type: Enum
+        mode: default
+        default: 炼气一层
+        options:
+        - 凡俗杂役
+        - 炼气一层
+        - 炼气二层
+      sense:
+        field: components.aoxue.Cultivation.sense
+        label: 灵觉察微（%）
+        mode: default
+        default: 45
+        min: 20
+        max: 80
+      craft:
+        field: components.aoxue.Cultivation.craft
+        label: 杂务历练（%）
+        mode: default
+        default: 55
+        min: 25
+        max: 85
+      composure:
+        field: components.aoxue.Cultivation.composure
+        label: 道心定力（%）
+        mode: default
+        default: 50
+        min: 20
+        max: 80
+      traits:
+        field: personality.traits
+        label: 性情特点
+        type: List
+        detail: 用逗号分隔，例如：谨慎、嘴硬、知恩图报
+      other:
+        field: supplement
+        label: 补充背景或目标
+        type: Text
+    default_start: 照壁初遇
+    starts:
+      照壁初遇:
+        scene: wall_path
+        day: 1
+        clock: '07:30'
+        weather: 清寒微雪，照壁石阶上结着一层薄霜，-1°C
+        occasion: 卯时将近，急着赶去杂役堂抢今日差事
+        items:
+          black_jade:
+            name: 发热泛白的墨色玉佩
+          aoxue_seal:
+            name: 刻着「傲雪」二字的青玉峰印
+          old_ledger:
+            name: 杂役堂灵石流水簿
+            location:
+              scene: chores_hall
+              relation: 'on'
+              anchor: ledger
+          north_map:
+            name: 北地旧舆图（朱砂标注两户姓氏）
+            location:
+              scene: study_hall
+              relation: 'on'
+              anchor: old_map
+        graph:
+          nodes:
+            jade_thread:
+              type: aoxue.JadeThread
+              properties:
+                heat: 75
+                trust: 10
+                vigilance: 65
+        components:
+          character:disciple:
+            aoxue.Cultivation:
+              realm: 炼气一层
+              qi: 24
+              sense: 45
+              craft: 55
+              composure: 50
+          character:ningshuangxue:
+            aoxue.Cultivation:
+              realm: 元婴期
+              qi: 100
+              sense: 95
+              craft: 90
+              composure: 98
+          character:zhou_guan:
+            aoxue.Cultivation:
+              realm: 炼气三层
+              qi: 52
+          character:peddler_mo:
+            aoxue.Cultivation:
+              realm: 筑基期
+              qi: 78
+        characters:
+          disciple:
+            spatial:
+              scene: wall_path
+            cash: 2
+            pose: 一把捂住胸前滚烫发亮的衣襟，指缝间透出刺目白光，站在照壁前迎上宁霜雪的目光。
+            pose_brief: 捂住胸口泛光的墨玉，站在照壁石阶前抬头看向宁霜雪。
+            inventory:
+            - black_jade
+            outfit:
+              top: 洗得发白的灰青粗布外门道袍
+              shoes: 沾着薄霜的粗麻软底靴
+            body:
+              stamina:
+                current: 84
+                capacity: 100
+            mind:
+              stress: 28
+              mood: 0
+          ningshuangxue:
+            spatial:
+              scene: wall_path
+            pose: 素青广袖道裙还带着拂过手背后的余势，乌发间白玉簪被白光映得雪亮，垂眸冷冷定在弟子捂住衣襟的手上。
+            pose_brief: 停步照壁前，垂眸冷冷打量着弟子捂玉的动作。
+            expression: 清冷警觉
+            inventory:
+            - aoxue_seal
+            outfit:
+              top: 绣着傲雪峰山脊纹路的素青广袖道裙
+              socks: 白色长筒丝袜
+              shoes: 青缎云履
+            body:
+              stamina:
+                current: 100
+                capacity: 100
+            mind:
+              stress: 12
+          zhou_guan:
+            spatial:
+              scene: chores_hall
+            pose: 站在木牌墙下的算盘柜台后，噼啪拨弄着工钱账簿，催促门前几个外门弟子快些领牌干活。
+            pose_brief: 在杂役堂柜台后打着算盘派发差事。
+            expression: 严厉絮叨
+            body:
+              stamina:
+                current: 80
+                capacity: 100
+            mind:
+              stress: 18
+          peddler_mo:
+            spatial:
+              scene: market_lane
+            pose: 缩在山脚黑市坊灰布旧物摊后面烤着小手炉，三角眼时不时往通往西侧旧驿道的雾气里瞟。
+            pose_brief: 缩在山脚黑市旧物摊后拢袖打量路人。
+            expression: 精明戒备
+            body:
+              stamina:
+                current: 85
+                capacity: 100
+            mind:
+              stress: 25
+        relationships:
+          ningshuangxue->disciple:
+            identity: 门下挂名外门弟子
+            trust: 10
+          disciple->ningshuangxue:
+            identity: 傲雪峰峰主 · 师尊
+            respect: 65
+        recent: '{{disciple.name}}是青云宗资质平平的外门弟子，靠做杂役糊口，费尽心机才在傲雪峰主宁霜雪门下挂了名。昨日挣的两块灵石，一块换了米，另一块还不够买半瓶聚气散。今日一早急着下山去杂役堂抢差事，转过照壁时迎面撞上正欲出行的宁霜雪。衣袖拂过手背的一瞬，胸前那枚多年前黑市货郎老墨白送的墨色玉佩突然滚烫发亮，迸出刺目白光。'
+        next: '宁霜雪身形微僵，深沉极黑的眸子从你指缝间尚未散尽的白光缓缓移到你脸上，声音清冽平静，不容躲闪：「抬头。这块玉，你戴了多久？」此时白光虽强，照壁外尚不知有没有过路弟子瞧见；先承接{{disciple.name}}自己的回应，由玩家决定坦白、遮掩还是试探，不替玩家做决定。'
+        accounts: '{{disciple.name}}随身只余下品灵石 2 块。'
+      夜深暖阁:
+        scene: peak_courtyard
+        day: 3
+        clock: '22:40'
+        weather: 峰顶大雪卷风，暖阁纸窗透出昏黄暖灯，-3°C
+        occasion: 深夜独自循西侧旧驿道巡查归来，叩响傲雪峰暖阁汇报实据
+        items:
+          black_jade:
+            name: 用黑布缠紧掩去光泽的墨色玉佩
+          aoxue_seal:
+            name: 刻着「傲雪」二字的青玉峰印
+          road_sketch:
+            name: 绘着西侧旧驿道辙痕与灰磷粉屑的草图
+          north_map:
+            name: 北地旧舆图（朱砂标注两户姓氏）
+            location:
+              scene: study_hall
+              relation: 'on'
+              anchor: old_map
+        graph:
+          nodes:
+            jade_thread:
+              type: aoxue.JadeThread
+              properties:
+                heat: 20
+                trust: 45
+                vigilance: 35
+        components:
+          character:disciple:
+            aoxue.Cultivation:
+              realm: 炼气一层
+              qi: 30
+              sense: 48
+              craft: 58
+              composure: 54
+          character:ningshuangxue:
+            aoxue.Cultivation:
+              realm: 元婴期
+              qi: 100
+              sense: 95
+              craft: 90
+              composure: 98
+          character:zhou_guan:
+            aoxue.Cultivation:
+              realm: 炼气三层
+              qi: 52
+          character:peddler_mo:
+            aoxue.Cultivation:
+              realm: 筑基期
+              qi: 78
+        characters:
+          disciple:
+            spatial:
+              scene: peak_courtyard
+            cash: 6
+            pose: 披着落满雪花的粗布外门道袍站在傲雪峰暖阁门阶前，怀里揣着布包里的墨玉与实地踏勘的西侧驿道草图。
+            pose_brief: 站在风雪夜的傲雪峰暖阁门外准备敲门禀报。
+            inventory:
+            - black_jade
+            - road_sketch
+            hands:
+              right: road_sketch
+            body:
+              stamina:
+                current: 68
+                capacity: 100
+            mind:
+              stress: 22
+          ningshuangxue:
+            spatial:
+              scene: warm_pavilion
+            pose: 独自坐在暖阁银炭炉旁的紫檀案前，翻过卷宗最后空白一页，耳尖微动听见了门外风雪里的脚步声，炉上砂锅热汤正冒着白气。
+            pose_brief: 坐在暖阁炭炉旁批阅卷宗，炉上温着热汤等候迟归弟子。
+            expression: 平静沉凝
+            inventory:
+            - aoxue_seal
+            outfit:
+              top: 素青广袖道裙
+              socks: 白色长筒丝袜
+              shoes: 青缎云履
+            body:
+              stamina:
+                current: 100
+                capacity: 100
+            mind:
+              stress: 8
+          zhou_guan:
+            spatial:
+              scene: chores_hall
+            pose: 早已锁好杂役堂大门歇在值房里。
+            pose_brief: 歇在杂役堂值房里。
+            body:
+              stamina:
+                current: 80
+                capacity: 100
+            mind:
+              stress: 18
+          peddler_mo:
+            spatial:
+              scene: market_lane
+            pose: 收摊后仍躲在山脚茶棚角落里竖着耳朵听风声，不敢轻易露面。
+            pose_brief: 躲在黑市茶棚暗处听风声。
+            body:
+              stamina:
+                current: 85
+                capacity: 100
+            mind:
+              stress: 30
+        relationships:
+          ningshuangxue->disciple:
+            identity: 准许夜访暖阁查证的挂名弟子
+            trust: 45
+          disciple->ningshuangxue:
+            identity: 傲雪峰峰主 · 师尊
+            respect: 78
+        recent: 照壁风波后，你照实领差事、暗中顺着黑市线与西侧旧驿道追查墨玉来历，果然在雪夜里寻到西侧封道之外的踩踏暗迹与可疑灰磷粉屑。今晚风雪大作，你比平日回峰更晚，一路顶雪上到傲雪峰顶暖阁门外，只见纸窗里灯火犹亮。
+        next: 门内传来茶盏轻放的微响，宁霜雪清冽平稳的声音透窗而出：「进来说。……把门掩上，汤要凉了。」先写出推门进阁的暖意与对比，再把主动权交给玩家递交草图或对话。
+        accounts: '{{disciple.name}}手头存有灵石 6 块。'

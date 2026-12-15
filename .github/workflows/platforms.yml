@@ -32,7 +32,7 @@ jobs:
         working-directory: engine
         run: python -m unittest test_local_files test_archive test_migrate_v14 test_resource_catalog test_casting_cli test_story.StoryTest.test_origins_and_world
       - name: Package editor and TCP clients
-        run: python -m unittest admin.test_resource_library story_server.test_casting story_server.test_maintenance story_server.test_workshop story_server.test_http
+        run: python -m unittest admin.test_resource_library story_server.test_casting story_server.test_maintenance story_server.test_workshop story_server.test_local_workshop story_server.test_workshop_trust story_server.test_workshop_imports story_server.test_save_export story_server.test_http workshop.test_swarm tools.test_workshop_keys
       - name: Check Windows launcher syntax
         if: runner.os == 'Windows'
         shell: powershell

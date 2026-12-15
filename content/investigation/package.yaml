@@ -1,7 +1,11 @@
+format: meanwhile.package/2
+package_id: 9f1ee4a0-9c55-5a46-8d50-2b9cc74ec36e
 id: investigation
 version: 1.0.0
 resources:
 - id: investigation.Types
+  resource_id: f4093bf5-8fdb-5cb6-be30-aabe6679131d
+  resource_version: 1.0.0
   type: core.TypePackage
   data:
     ir: story.types/1
@@ -23,6 +27,8 @@ resources:
             sanity: investigation.sanity
             spot: investigation.spot
 - id: investigation.Investigator
+  resource_id: 1a7a34ae-e31e-5a3a-9f67-78fdd52f984d
+  resource_version: 1.0.0
   type: core.Archetype
   data:
     capabilities:
@@ -36,6 +42,8 @@ resources:
         sanity: 60
         spot: 55
 - id: investigation.Checks
+  resource_id: 19658dc1-63c1-528e-a303-158d6c87c2e0
+  resource_version: 1.0.0
   type: core.System
   data:
     archetype: investigation.Investigator
@@ -43,6 +51,8 @@ resources:
       sanity: components.investigation.Sheet.sanity
       spot: components.investigation.Sheet.spot
 - id: investigation.Spot
+  resource_id: f8157763-750c-56e7-9c3f-a415185f4e86
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 侦查检定
@@ -54,6 +64,8 @@ resources:
       success: investigation.Found
       failure: investigation.Missed
 - id: investigation.Sanity
+  resource_id: 31fa9494-2fc3-51fe-a142-1d1f3e238edd
+  resource_version: 1.0.0
   type: core.Action
   metadata:
     name: 理智检定
@@ -65,6 +77,8 @@ resources:
       success: investigation.Steady
       failure: investigation.Shaken
 - id: investigation.Loss
+  resource_id: 23f1cd74-2e81-5736-832c-2a3b883fdfde
+  resource_version: 1.0.0
   type: core.Rule
   data:
     system: investigation.Checks

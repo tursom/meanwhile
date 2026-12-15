@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 import resource_library
 from workshop.manager import Conflict, database, registry
+from workshop import local
 from workshop.remote import MAX_PACKAGES, Digest, Name, Rating, RegistryError, Version
 
 
@@ -28,6 +29,18 @@ class Plan(BaseModel, extra='forbid'):
 class ImportLock(BaseModel, extra='forbid'):
     profile_id: ProfileId
     document: dict
+
+
+class LocalImport(BaseModel, extra='forbid', strict=True):
+    profile_id: ProfileId
+    base_lock: Digest | None = None
+    manifests: list[str] = Field(default_factory=list, max_length=MAX_PACKAGES)
+    workspace: list[Name] = Field(default_factory=list, max_length=MAX_PACKAGES)
+    remote_roots: list[str] = Field(default_factory=list, max_length=MAX_PACKAGES)
+    shared_locks: list[dict] = Field(default_factory=list, max_length=MAX_PACKAGES)
+    prefetch_id: str | None = Field(default=None, max_length=36)
+    decisions: dict[str, str] = Field(default_factory=dict, max_length=1024)
+    exclude: list[Digest] = Field(default_factory=list, max_length=MAX_PACKAGES * 2)
 
 
 class Publication(BaseModel, extra='forbid'):
@@ -81,6 +94,12 @@ def preview_import(body: ImportLock):
         return manager.preview_import(body.profile_id, body.document)
 
 
+@router.post('/local/preview')
+def preview_local(body: LocalImport):
+    with handling(), database() as manager:
+        return local.preview(manager, resource_library.source_snapshot, **body.model_dump())
+
+
 @router.get('/profiles/{profile_id}/updates')
 def updates(profile_id: ProfileId, lock_id: Digest):
     with handling(), database() as manager:
@@ -102,7 +121,7 @@ def plan(body: Plan):
 @router.post('/plans/{plan_id}/apply')
 def apply_plan(plan_id: UUID):
     with handling(), database() as manager:
-        return manager.apply(str(plan_id))
+        return manager.apply(str(plan_id), resource_library.source_snapshot)
 
 
 @router.get('/operations/{plan_id}')

@@ -10,7 +10,8 @@ from contracts import default_rules
 import setting
 from state import advance, initial, switch_control
 import story
-from test_solo import edit_story, manifest_for
+from test_package_fixtures import manifest, manifest_for, package_uuid, resource
+from test_solo import edit_story
 import timeline as tree
 import view_ir as ir
 from view_sdk import Module, field
@@ -83,12 +84,14 @@ class ViewTest(unittest.TestCase):
     def test_view_package_typed_resource_and_dependencies(self):
         package = manifest_for('magic_ui')
         version = package['requires'].pop('magic')
+        magic_id = package['dependency_ids'].pop('magic')
         config = self.config('herbalist', magic_ui=package)
         config.content.append('magic_ui')
         config.views.turn.children.insert(1, ir.Include(widget='magic_ui.CasterStatus'))
         with self.assertRaisesRegex(ValueError, '类型包依赖'):
             initial(story_id='herbalist')
         package['requires']['magic'] = version
+        package['dependency_ids']['magic'] = magic_id
         start = initial(story_id='herbalist')
         self.assertEqual(start['definitions']['modules']['magic']['version'], version)
         self.assertNotIn('魔力', views.render(start))
@@ -141,9 +144,8 @@ class ViewTest(unittest.TestCase):
     def test_missing_package_does_not_block_show_context_or_plain_turn(self):
         module = Module('demo', '1.0.0')
         module.block('Note', 'italic')
-        package = {'id': 'demo', 'version': '1.0.0', 'requires': {'narrative': '1.0.0'},
-                   'resources': [{'id': 'demo.Views', 'type': 'narrative.Views',
-                                  'data': module.package.model_dump(mode='json', exclude_defaults=True)}]}
+        raw = module.package.model_dump(mode='json', exclude_defaults=True)
+        package = manifest('demo', resource('demo.Views', 'narrative.Views', raw), builtins=('narrative',))
         config = self.config(demo=package)
         config.content.append('demo')
         db = self.timeline()
@@ -151,6 +153,7 @@ class ViewTest(unittest.TestCase):
         node = tree.play(db, draft)
         before = json.loads(self.execute(db, 'show', '--json'))
         package['requires']['missing'] = '1.0.0'
+        package['dependency_ids']['missing'] = package_uuid('missing')
         after = json.loads(self.execute(db, 'show', '--json'))
         self.assertEqual(before['version'], after['version'])
         self.assertEqual(before['snapshot'], after['snapshot'])
@@ -251,7 +254,7 @@ class ViewTest(unittest.TestCase):
         raw = json.loads(output.call_args.args[0])
         Draft202012Validator(ir.Package.model_json_schema()).validate(raw)
         self.assertEqual(ir.Package.model_validate(raw), module.package)
-        config = self.config(demo={'id': 'demo', 'version': '1.0.0', 'requires': {'narrative': '1.0.0'},
-                                   'resources': [{'id': 'demo.Views', 'type': 'narrative.Views', 'data': raw}]})
+        package = manifest('demo', resource('demo.Views', 'narrative.Views', raw), builtins=('narrative',))
+        config = self.config(demo=package)
         config.content.append('demo')
         self.assertIn(module.package, setting.view_packages(config))

@@ -20,5 +20,12 @@ def recover(ctx):
 
 if __name__ == '__main__':
     import json
-    print(json.dumps({'id': 'demo', 'version': '1.0.0', 'resources': [
-        {'id': 'demo.rest', 'type': 'core.RuleSet', 'data': rules.compile()}]}, indent=2))
+    print(json.dumps({
+        'format': 'meanwhile.package/2', 'package_id': '53870ef2-8ac5-5efd-a1c4-507cbe7aea8a',
+        'id': 'demo', 'version': '1.0.0', 'requires': {},
+        'resources': [{
+            'id': 'demo.rest', 'resource_id': '1797964d-a284-55a4-8385-0680c0fdd280',
+            'resource_version': '1.0.0', 'type': 'core.RuleSet',
+            'metadata': {'name': 'demo.rest'}, 'data': rules.compile(),
+        }],
+    }, indent=2))

@@ -51,3 +51,23 @@ test('workshop lock reads encode the profile path and bind to the exact lock', a
     'GET', `/api/v1/workshop/profiles/${encodeURIComponent(lock.profile_id)}/${action}?lock_id=x%2By%26z`,
   ]));
 });
+
+test('attestation replaces the publish plan; trust and repair send only explicit confirmations', async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([init.method, url, JSON.parse(init.body)]);
+    return Response.json({ plan_id: 'signed & new' });
+  });
+  const statements = [{ statement: { type: 'release' }, signature: 'sig' }];
+  const { plan_id } = await api.attestPublish('old/plan', statements);
+  await api.confirmPublish(plan_id);
+  const issuer = `ed25519:${'A'.repeat(43)}`;
+  await api.trustWorkshop('pkg', issuer, 'TOFU');
+  await api.repairWorkshop({ profile_id: '组合 A', lock_id: 'x+y&z', packages: [] });
+  assert.deepEqual(calls, [
+    ['POST', '/api/v1/workshop/publish/old%2Fplan/attest', { attestations: statements }],
+    ['POST', '/api/v1/workshop/publish/signed%20%26%20new/confirm', {}],
+    ['POST', '/api/v1/workshop/trust', { package_id: 'pkg', issuer, confirm: true, basis: 'TOFU' }],
+    ['POST', `/api/v1/workshop/profiles/${encodeURIComponent('组合 A')}/repair?lock_id=x%2By%26z`, { confirm: true }],
+  ]);
+});

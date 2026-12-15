@@ -75,7 +75,9 @@ Windows（PowerShell 5.1 或 7）：
 
 ## 内容包与存档
 
-世界、故事、人物、地图、世界书条目和玩法都在 `content/<package>/package.yaml` 中声明。开档时，存档锁定故事、世界及其依赖包的内容。之后修改清单会影响新开局，不会改写已有存档或其分支。
+**个人创作**：管理台 → 资源库可离线建包，`player_content/` 默认由 Git 忽略，请自行备份。清单采用 [meanwhile.package/2](engine/RESOURCE_FORMAT.md)，包和资源分别有永久 UUID 和独立版本。可[从存档提取角色与场景](engine/SAVE_EXPORT.md)，在[工坊](workshop/README.md)预览本机包或远程包、手动处理冲突，再启用组合。可选[离线签名与密钥恢复](workshop/KEYS.md)、[私网分块传输](workshop/SWARM.md)和[站点治理](registry/POLICY_IR.md)。
+
+**内置资源**：`content/<package>/package.yaml` 随引擎维护，可以提交 Git。开档时，存档锁定故事、世界及其依赖包的内容。之后修改清单会影响新开局，不会改写已有存档或其分支。
 
 在项目根目录可用 Python CLI 只读查询（Windows 将 `python3` 换成 `& '.\admin\.venv\Scripts\python.exe' -X utf8`，仅安装 CLI 见[引擎说明](engine/README.md#windows-离线-cli)）：
 
@@ -158,7 +160,8 @@ CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
 ├── story_server/   # 常驻 HTTP 服务 (FastAPI)，提供游戏与管理台 API
 ├── client/         # 零第三方依赖 Go CLI 客户端 (client/story)
 ├── admin/          # Web 管理台后端及 React + Vite 前端 (admin/frontend)
-├── content/        # 每包一份 <package>/package.yaml，含资源与精确版本依赖
+├── content/        # 引擎内置包，纳入版本控制
+├── player_content/ # 个人创作，首次创建后出现，Git 默认忽略
 │   ├── narrative/  # 故事、世界、人物、地图、世界书等资源类型
 │   ├── shared/     # shared.anna、shared.tursom 等人物资源
 │   └── …           # saint_petersburg、fantasy、tide、life、demo 等包

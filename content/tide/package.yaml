@@ -1,7 +1,14 @@
+format: meanwhile.package/2
+package_id: 011bde48-164f-51c2-b2a3-2a8427c03a18
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+  coast: b67f1ec8-50d3-5edb-84e8-b93f5a5bc1bb
 id: tide
 version: 1.0.0
 resources:
 - id: tide.Map
+  resource_id: 8007291d-fbb1-5aae-b4b8-9a994a01def8
+  resource_version: 1.0.0
   type: narrative.Map
   data:
     scenes:
@@ -22,6 +29,8 @@ resources:
   metadata:
     name: 回声湾地图
 - id: tide.Lorenetwork
+  resource_id: f1ab8481-c547-5c9d-b6a7-13e5717006db
+  resource_version: 1.0.0
   type: narrative.Lore
   data:
     order: 1
@@ -33,6 +42,8 @@ resources:
   metadata:
     name: 城市的边界
 - id: tide.World
+  resource_id: 763fdeff-9009-5538-be53-e1feffcc3de2
+  resource_version: 1.0.0
   type: narrative.World
   data:
     name: 回声湾
@@ -71,6 +82,8 @@ resources:
   metadata:
     name: 回声湾
 - id: tide.Story
+  resource_id: c664ac4d-b52b-5226-950e-79fa8f27e87f
+  resource_version: 1.0.0
   type: narrative.Story
   data:
     name: 潮汐初醒

@@ -31,7 +31,7 @@ def owner(client):
 
 
 def version(c, ver):
-    return post(c, draft(raw=f'id: demo\nversion: {ver}\nresources: []'))['release']
+    return post(c, draft(version=ver))['release']
 
 
 def test_private_profile_and_delegation(client, owner):

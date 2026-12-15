@@ -33,6 +33,14 @@ class Site(Base):
     uuid: Mapped[str]
 
 
+class Policy(Base):
+    __tablename__ = 'site_policy'
+    revision: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    digest: Mapped[str]
+    document: Mapped[dict] = mapped_column(JSON)
+    created: Mapped[str] = mapped_column(default=now)
+
+
 class User(Base):
     __tablename__ = 'users'
     __table_args__ = (UniqueConstraint('issuer', 'subject'),)
@@ -83,6 +91,9 @@ class Release(Base):
     sha256: Mapped[str] = mapped_column(ForeignKey('blobs.sha256'))
     # Immutable protocol document, separate from mutable availability.
     document: Mapped[dict] = mapped_column(JSON)
+    reviewed: Mapped[bool]
+    dependencies_approved: Mapped[bool]
+    public_revision: Mapped[int | None] = mapped_column(ForeignKey('site_policy.revision'))
     search: Mapped[str] = mapped_column(Text)
     tags: Mapped[str]
     status: Mapped[str]
@@ -90,7 +101,7 @@ class Release(Base):
 
     def public(self):
         return {**self.document, 'status': self.status, 'reason': self.reason,
-                'installable': self.status == 'published'}
+                'installable': self.status == 'published' and self.public_revision is not None}
 
 
 class Dependency(Base):
@@ -161,6 +172,8 @@ class Database:
                 conn.execute(text('SELECT pg_advisory_xact_lock(710645282)'))
             Base.metadata.create_all(conn)
             if not conn.scalar(select(Site.uuid)):
+                from .policy_ir import DEFAULT, digest
+                conn.execute(Policy.__table__.insert().values(revision=1, digest=digest(DEFAULT), document=DEFAULT))
                 conn.execute(Site.__table__.insert().values(id=1, uuid=str(uuid4())))
                 # Use a generated user ID so PostgreSQL's sequence remains in sync.
                 conn.execute(User.__table__.insert().values(issuer='registry', subject='admin'))

@@ -19,7 +19,9 @@ from .service import Gameplay, SQLiteRepository, QUERIES
 from .studio import Preview, PreviewResult, Studio
 from .assistant import router as assistant_router
 from .maintenance import router as maintenance_router
+from .save_export import router as save_export_router
 from .workshop import router as workshop_router
+from .workshop_trust import router as trust_router
 from admin.routes import app as management
 from author_contract import Draft as AuthorDraft
 import setting
@@ -246,7 +248,9 @@ def create_app(repository=None):
         return StreamingResponse(stream(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
     api.include_router(management, prefix='/api/v1', tags=['admin'])
+    api.include_router(save_export_router(), prefix='/api/v1')
     api.include_router(workshop_router, prefix='/api/v1')
+    api.include_router(trust_router, prefix='/api/v1')
     api.include_router(assistant_router, prefix='/api/v1')
     api.include_router(maintenance_router, prefix='/api/v1')
     if (DIST / 'assets').is_dir():

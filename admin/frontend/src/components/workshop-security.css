@@ -1,0 +1,29 @@
+.workshop-security, .workshop-signing {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.workshop-signing {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.workshop-installed { overflow-wrap: anywhere; }
+.workshop-installed > details { border-bottom: 1px solid var(--border); }
+.workshop-installed > details > summary { cursor: pointer; padding-block: 8px; }
+.workshop-installed .badge { margin-left: 8px; }
+.workshop-installed .workshop-security { padding-bottom: 10px; }
+
+.workshop-signer, .workshop-review {
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--border-strong);
+}
+
+.workshop-trust > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.workshop-trust > .field { margin-top: 6px; }
+.workshop-trust .input { flex: 1 1 230px; }

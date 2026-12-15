@@ -28,6 +28,8 @@ for key in list(os.environ):
 
 from story_server.service import story
 from story_server.main import create_app
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from workshop.attest import key_id, issue, subject
 import resource_catalog
 import resource_library
 
@@ -95,24 +97,41 @@ def run(root, serve):
                 raise RuntimeError('管理台启动超时')
             api = url + '/api/v1'
             base = api + '/workshop'
+            author = Ed25519PrivateKey.generate()
             for name in packages:
                 draft = call(base + '/publish/preview', dict(source='demo', namespace='demo', id=name,
                             license='Local demo only', rating='general', description='本机临时演示'))
-                result = call(base + '/publish/' + draft['plan_id'] + '/confirm', {})
+                proof = issue(author, 'release', {'subject': subject(draft['release'])})
+                signed = call(base + '/publish/' + draft['plan_id'] + '/attest', dict(attestations=[proof]))
+                assert signed['security']['status'] == 'untrusted'
+                result = call(base + '/publish/' + signed['plan_id'] + '/confirm', {})
                 if result['status'] != 'published':
                     raise RuntimeError(result['status'])
+                assert result['release']['release_digest'] == draft['release']['release_digest']
             results = call(base + '/search?source=demo&q=fantasy')['items']
             assert results[0]['id'] == 'fantasy'
+            assert results[0]['format'] == 'meanwhile.release/2'
             plan = call(base + '/plans', dict(action='install', profile_id='雾松谷', source='demo',
                                               roots=['demo/fantasy@1.0.0']))
             assert len(plan['packages']) == 5
+            for p in plan['packages']:
+                assert p['security']['status'] == 'untrusted' and p['security']['signers'][0]['issuer'] == key_id(author)
+                pinned = call(base + '/trust', dict(package_id=p['package_id'], issuer=key_id(author),
+                                                   basis='临时联调密钥', confirm=True))
+                assert pinned['status'] == 'trusted'
             receipt = call(base + '/plans/' + plan['plan_id'] + '/apply', {})
             selector = dict(profile_id=receipt['profile_id'], lock_id=receipt['lock_id'])
             path = base + '/profiles/' + quote(selector['profile_id']) + '/'
             document = call(path + 'export?lock_id=' + receipt['lock_id'])
+            assert document['format'] == 'meanwhile.lock/2'
+            for pin in document['packages']:
+                source = resource_catalog.ROOT / pin['id'] / 'package.yaml'
+                manifest = resource_catalog.parse_manifest(source.read_text(encoding='utf-8'))
+                assert pin['package_id'] == manifest['package_id']
+                assert pin['provides'] == resource_catalog.provides(manifest)
             assert call(path + 'updates?lock_id=' + receipt['lock_id'])['items'] == []
             imported = call(base + '/import/preview', dict(profile_id='导入测试', document=document))
-            assert all(p['cached'] for p in imported['packages'])
+            assert all(p['cached'] and p['security']['status'] == 'trusted' for p in imported['packages'])
             call(base + '/plans/' + imported['plan_id'] + '/apply', {})
             bundle = call(base + '/bundles/preview', dict(**selector, source='demo', namespace='demo', id='pine',
                           version='1.0.0', license='Local demo only', rating='general', description='雾松谷整合包'))
