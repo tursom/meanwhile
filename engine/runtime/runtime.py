@@ -66,7 +66,8 @@ def _assign(bp, fields, updates):
         slot = _record(bp['slots'], name)
         valid = ((slot['kind'] == 'Integer' and type(value) is int and slot['min'] <= value <= slot['max'])
                  or (slot['kind'] == 'Boolean' and type(value) is bool)
-                 or (slot['kind'] == 'Text' and type(value) is str and 1 <= len(value) <= 4096))
+                 or (slot['kind'] == 'Text' and type(value) is str and 1 <= len(value) <= 4096)
+                 or (slot['kind'] == 'FrameText' and canonical.frame_text_fits(value, slot['max_utf8_bytes'])))
         _check(valid, 'invalid local scalar assignment')
         fields[name] = value
 
@@ -112,6 +113,8 @@ class Runtime:
         meta = self._ir['meta_topology']
         self._refs = {s['id']: (s['id'], s['gen']) for s in meta['scopes']}
         self._plans = {s['id']: self._ir['scope_blueprints'][s['blueprint']] for s in meta['scopes']}
+        self._bound_fields = {sid: {e['bind'] for rule in bp['rules'] for e in rule['effects'] if 'bind' in e}
+                              for sid, bp in self._plans.items()}
         self._routes = meta['routes']
         self._programs = _copy_json(programs or {})
         _check(type(self._programs) is dict and self._programs.keys() <= self._refs.keys(),
@@ -176,7 +179,7 @@ class Runtime:
         _check(type(expected_revision) is int and expected_revision >= 0, 'expected revision required')
         return self._run(commands, expected_revision)
 
-    def _run(self, commands, expected, *, on_task=None, before_command=None,
+    def _run(self, commands, expected, *, on_task=None, before_command=None, before_bind=None,
              before_batch=None, after_batch=None):
         commands = _copy_json(commands)
         _check(type(commands) is list and 0 < len(commands) <= 256, 'invalid batch size')
@@ -203,7 +206,7 @@ class Runtime:
             before_batch(commands)
         for scope in scopes:
             working[scope] = deepcopy(working[scope])
-        batch = _Batch(self, working, limits, on_task=on_task)
+        batch = _Batch(self, working, limits, on_task=on_task, before_bind=before_bind)
         pending = None
         try:
             for command in commands:
@@ -231,11 +234,12 @@ class Runtime:
 
 
 class _Batch:
-    def __init__(self, runtime, state, limits, *, on_task=None):
+    def __init__(self, runtime, state, limits, *, on_task=None, before_bind=None):
         self.runtime = runtime
         self.state = state
         self.events = []
         self.on_task = on_task
+        self.before_bind = before_bind
         self.active_routes = ()
         self.remaining = min(65536, limits.get('max_cascade_steps', 4096))
 
@@ -257,10 +261,9 @@ class _Batch:
             for event in events:
                 self.fire(sid, event['trigger'], event['values'], at=event['at'])
         elif kind == 'assign':
-            before = metrics.values(bp, state, fields)
-            _assign(bp, fields, op['fields'])
-            after = metrics.values(bp, state, fields)
-            self.transitions(sid, before, after)
+            _check(type(op['fields']) is dict and self.runtime._bound_fields[sid].isdisjoint(op['fields']),
+                   'invalid assignment or frame-owned field')
+            self.assign(sid, op['fields'], metrics.values(bp, state, fields))
         elif kind == 'invoke':
             rule = _record(bp['rules'], op['rule'])
             _check(rule['trigger']['kind'] == 'explicit', 'only explicit rules can be invoked')
@@ -273,6 +276,13 @@ class _Batch:
             self.events.append(dict(scope=sid, program=name, result=result))
         else:
             self.sample(sid, op)
+
+    def assign(self, sid, updates, before):
+        bp, local = self.runtime._plans[sid], self.state[sid]
+        _assign(bp, local['fields'], updates)
+        after = metrics.values(bp, local['metrics'], local['fields'])
+        self.transitions(sid, before, after)
+        return after
 
     def transitions(self, sid, before, after):
         for metric in self.runtime._plans[sid]['metrics']:
@@ -330,12 +340,13 @@ class _Batch:
                 accepted = [result['focus'], *accepted]
             trigger = dict(kind='frame', projection=targets.pop())
             for item in accepted:
-                self.fire(sid, trigger, values, frame=item['fields'])
+                values = self.fire(sid, trigger, values, frame=item['fields'])
         local['windows'][key] = result
         self.events.append(dict(scope=sid, arbitration=key, result=result))
 
     def fire(self, sid, trigger, values, *, frame=None, only=None, at=None):
         bp, local = self.runtime._plans[sid], self.state[sid]
+        updates = {}
         for rule in bp['rules']:
             if rule['trigger'] != trigger or (only is not None and rule['id'] != only):
                 continue
@@ -345,6 +356,30 @@ class _Batch:
                 continue
             for effect in rule['effects']:
                 self.spend()
+                if 'bind' in effect:
+                    source = effect['from_field']
+                    _check(frame is not None, 'missing frame')
+                    if source not in frame:
+                        _check(_record(bp['slots'], source)['kind'] == 'FrameText', 'missing frame field')
+                        continue
+                    updates[effect['bind']] = frame[source]
+                    continue
+                if 'append_to' in effect:
+                    self.spend(len(effect['fields']))
+                    _check(frame is not None, 'missing frame')
+                    missing = [k for k in effect['fields'] if k not in frame]
+                    if missing:
+                        _check(all(_record(bp['slots'], k)['kind'] == 'FrameText' for k in missing),
+                               'missing frame field')
+                        continue  # Never write a partial record or reuse an older utterance.
+                    key = effect['append_to']
+                    entries = local.setdefault('journals', {}).setdefault(key, [])
+                    _check(len(entries) < effect['max_entries'], 'frame journal full')
+                    # A journal-local occurrence, never a digest of the source or other recipients.
+                    entries.append(dict(logical_event=f'frame:{len(entries)}', at=at,
+                                        result={k: frame[k] for k in effect['fields']}))
+                    self.events.append(dict(scope=sid, rule=rule['id'], append_to=key, at=at))
+                    continue
                 if 'task' in effect:
                     task = _record(bp['semantic_tasks'], effect['task'])
                     if self.on_task is not None:
@@ -358,3 +393,9 @@ class _Batch:
                 ref = dict(id=sid, gen=self.runtime._refs[sid][1])
                 local['selections'][key] = transforms.apply(transform, local['selections'][key], scope=ref)
                 self.events.append(dict(scope=sid, rule=rule['id'], transform=transform['id'], at=at))
+        # All guards for this item see its pre-state. Never trigger on a partial tuple.
+        if updates:
+            if self.before_bind is not None:
+                self.before_bind(sid)
+            return self.assign(sid, updates, values)
+        return values

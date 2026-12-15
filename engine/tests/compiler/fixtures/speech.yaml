@@ -1,0 +1,36 @@
+api_version: package.manifest/1
+package: {id: speech, version: 1.0.0}
+types: [{id: Source, kind: Node}, {id: Nearby, kind: Edge}]
+channels: [{id: sound}]
+slots:
+  - {id: loudness, kind: Integer, min: 0, max: 100}
+  - {id: words, kind: FrameText, max_utf8_bytes: 64}
+  - {id: real_name, kind: Text}
+  - {id: latest, kind: FrameText, max_utf8_bytes: 64}
+  - {id: quotes, kind: Journal}
+metrics:
+  - {id: bandwidth, type: Gauge, min: 0, max: 2, initial: 2}
+projections:
+  - id: hearing
+    direction: inbound
+    anonymize_unidentified: true
+    eligibility_expr: loudness > 0
+    lod_levels:
+      - {name: clear, cost: 2, fields: [loudness, words]}
+      - {name: muffled, cost: 1, fields: [loudness]}
+arbitrations:
+  - {id: listen, capacity_metric: bandwidth, mode: single_focus_preempt,
+     preempt_threshold: 80, release_to: 0, request: 2, score_expr: loudness}
+rules:
+  - id: heard
+    trigger: {kind: frame, projection: hearing}
+    effects:
+      - {bind: latest, from_field: words}
+      - {append_to: quotes, fields: [words, loudness], max_entries: 8}
+presets:
+  listener:
+    scope_kind: private
+    capability_requests: [{slot: ear, action: INGEST, projection: hearing}]
+    attach_metrics: [bandwidth]
+    attach_arbitrations: [listen]
+    attach_rules: [heard]

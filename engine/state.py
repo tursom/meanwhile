@@ -307,5 +307,5 @@ def tick(world, minutes, clock):
             world['weekday'] = WEEK[(WEEK.index(world['weekday']) + days) % 7]
 
 
-def advance(previous, turn, *, count_turn=True):
-    return worldgraph.WorldGraph._from_validated(previous).commit(turn, count_turn=count_turn)._facts
+def advance(previous, turn, *, count_turn=True, recorder=None):
+    return worldgraph.WorldGraph._from_validated(previous).commit(turn, count_turn=count_turn, recorder=recorder)._facts

@@ -113,6 +113,8 @@ def _project(level, frame, slots):
         slot, value = slots[name], frame[name]
         if slot['kind'] == 'Integer':
             _integer(value, slot['min'], slot['max'])
+        elif slot['kind'] == 'FrameText':
+            _require(canonical.frame_text_fits(value, slot['max_utf8_bytes']), 'invalid frame text')
         else:
             _require(slot['kind'] == 'Boolean' and type(value) is bool, 'invalid projected scalar')
         fields[name] = value
@@ -123,6 +125,7 @@ def _rank(candidates, slots, score_ast, values):
     _require(type(candidates) is list and len(candidates) <= canonical.MAX_NODES, 'invalid candidate batch')
     visits = {}
     ranked = []
+    text_keys = set()
     for item in candidates:
         _require(type(item) is tuple and len(item) == 3, 'invalid candidate')
         projection, frame, metrics = item
@@ -145,12 +148,21 @@ def _rank(candidates, slots, score_ast, values):
 
         top = levels[0]
         fields = _project(top, frame, slots)
-        visible = canonical.canonical_bytes(fields)
-        _require(len(visible) <= limits['max_bytes'], 'projection byte limit')
-        score = _integer(_evaluate(score_ast, fields, values))
+        # Never score or break a tie using words that a cheaper level may omit.
+        features = {k: v for k, v in fields.items() if slots[k]['kind'] != 'FrameText'}
+        visible = canonical.canonical_bytes(features)
+        has_text = len(features) != len(fields)
+        size = canonical.frame_reservation(slots, top['fields']) if has_text else len(visible)
+        _require(size <= limits['max_bytes'], 'projection byte limit')
+        score = _integer(_evaluate(score_ast, features, values))
         # Two sources may offer the same top report but different affordable
         # downgrades. Only the permitted ladder may distinguish those offers.
-        key = (-score, visible, top['cost'], top['id'], canonical.canonical_bytes(levels[1:]))
+        key = (-score, visible, top['cost'], top['id'], canonical.canonical_bytes(levels[1:]),
+               tuple(top['fields']) if has_text else ())
+        if has_text:
+            # No authorized ordering exists for indistinguishable text offers.
+            _require(key not in text_keys, 'ambiguous frame text order')
+            text_keys.add(key)
         report = dict(score=score, fields=fields, level=top['id'], cost=top['cost'])
         ranked.append((key, report, levels))
     ranked.sort(key=lambda row: row[0])

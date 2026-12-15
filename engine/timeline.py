@@ -280,7 +280,7 @@ def window(db, node, observer=None, *, context=False):
     return reader(db, node).window(observer, context=context)
 
 
-def play(db, turn, *, branch=None, report=None, agent_version=None):
+def play(db, turn, *, branch=None, report=None, agent_version=None, recorder=None):
     """Commit against the locked branch head, using a local slice when closed."""
     from building_protocol import Review
     head = position(db, branch)[1]
@@ -292,24 +292,25 @@ def play(db, turn, *, branch=None, report=None, agent_version=None):
     if hot.get('$simulation') or (isinstance(turn, dict) and 'simulation' in turn):
         from simulation import SimulationPipeline
         result = SimulationPipeline().execute_turn(branch, None, db, turn=turn, agent_version=agent_version,
-                                                   review=review)
+                                                   review=review, recorder=recorder)
         if report is not None:
             report.update(result)
         return result['node']
-    return _play(db, turn, branch, head, hot, len(chain) > 1, review=review)
+    return _play(db, turn, branch, head, hot, len(chain) > 1, review=review, recorder=recorder)
 
 
-def _play(db, turn, branch, head, hot, is_delta, simulation=None, *, review=None, report=None):
+def _play(db, turn, branch, head, hot, is_delta, simulation=None, *, review=None, report=None, recorder=None):
     from runtime.store import require_publication
     from state import advance
     view = blocks.View(db, hot)
     require_publication(db, branch, head, view)
     if hot.get('resources', {}).get('building', {}).get('enabled') and not review:
         raise ValueError('世界构建回合须通过 timeline.play 提交')
-    result = view.commit(turn, simulation=simulation, review=review)
+    # A host observation may depend on off-screen paths. No speculative local capture.
+    result = view.commit(turn, simulation=simulation, review=review) if recorder is None else None
     if result is None:
         before = view.full()
-        after = advance(before, turn)
+        after = advance(before, turn, recorder=recorder)
         if review:
             review.evaluate(before, after, report, commit=True)
         if after['rewrites']['projections']:

@@ -276,6 +276,8 @@ class Plan:
             trace.dependencies.update(reads=sorted(reads), writes=sorted(writes))
             self.recorder.record('dispatch', ('action', key), deepcopy(trace.result),
                                  dependencies=deepcopy(trace.dependencies))
+            if capture := getattr(self.recorder, 'capture', None):
+                capture(self.state, 'action', key, at, {'action': action['type'], 'outcome': self.outcomes[-1]})
 
     def run_action(self, action, due, task_id):
         action = Action.model_validate(action).model_dump()

@@ -368,7 +368,12 @@ class PersistentRuntime:
             finally:
                 self._deliveries.cancel(token)
 
-        receipt = engine._run(commands, expected_revision,
+        def before_bind(sid):
+            # A task may have been captured earlier in this very window.
+            barrier(pending, sid, writes=None)
+            waves.before_access(sid, writes=None)
+
+        receipt = engine._run(commands, expected_revision, before_bind=before_bind,
                               on_task=capture if defer or host is not None else None, before_command=check,
                               before_batch=resume, after_batch=waves.flush)
         snapshot['state'] = engine._state

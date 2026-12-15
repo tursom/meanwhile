@@ -11,7 +11,7 @@
 | 资源包作者 | `package.manifest/1`，YAML 或受信 `story_sdk` 生成的同形数据 | 定义类型、预设、参数、公式、策略、能力请求、任务和归约规则 |
 | 剧本作者 | `story.assembly/1` | 导入精确依赖，绑定实体、预设、初值和通道；不签发权限 |
 | 受信装配环境 | 锁定的包目录、世界拓扑、授权策略、宿主能力与硬预算 | 审批能力、选择允许的装配路径、绑定签发记录，拒绝无法满足的必需项 |
-| 运行时 | `meanwhile.ir/v8-draft`，纯 JSON | 只执行通过独立校验的类型化计划。无预设、源码表达式、Python 对象或可执行脚本 |
+| 运行时 | `meanwhile.ir/v8-draft` 及 §8 的帧日志、绑定、文本档位，纯 JSON | 只执行通过独立校验的类型化计划。无预设、源码表达式、Python 对象或可执行脚本 |
 
 **编译器不是安全边界。** `verify(ir, trust_context)` 不读取作者源文件，不导入编译器，不信任调用者提交的「已校验」标记。IR 是唯一程序输入；可信的授权记录、内容目录、版本和宿主硬上限由环境独立提供，不能从待验 JSON 中自证。缺少依据时拒绝，不靠包名、默认全权或模型判断补齐。
 
@@ -353,6 +353,76 @@ checked = verify(candidate.ir, trust_context)
 
 ## 8. Level 0 内存运行时
 
+### 入选帧的确定性追加
+
+只需保留观测值时，在接收端的 `frame` 规则中声明 `append_to`、`fields` 与 `max_entries`。下例来自[可执行夹具](tests/compiler/fixtures/pulse.yaml)，预设仍须装配投影、竞争策略和规则；目标 `observations` 为本域 `Journal`。
+
+```yaml
+rules:
+  - id: retain
+    trigger: {kind: frame, projection: limited}
+    guard_expr: violet > 0
+    effects: [{append_to: observations, fields: [violet], max_entries: 4}]
+```
+
+- 装配确定性追加且没有标量绑定时生成 `meanwhile.ir/v8-frame-journal-1`，旧计划保持原版本。独立验证器按实际效果核对版本、字段、读写集和预算。授权绑定整个制品摘要，变更需重新审批。
+- `fields` 是非空、不重复的本域字段名集合。`Integer`、`Boolean` 必须在所有精度层均投递；`FrameText` 见下文。资格条件读取的隐藏值不因此可写。目标日志只有一个自动写入点，不能与其他规则或语义任务共写。守卫仍按实际帧求值。
+- 每个通过竞争和守卫的入选项追加一次，按现有 `fire` 顺序，不按值去重。宿主从 `view(scope)['journals'][日志槽]` 读取。例如 `{"logical_event":"frame:0","at":null,"result":{"f0":2}}`。字段用编译报告中的局部槽名；序号只在该域该日志和本线历史内有效，不是跨域身份、去重键或原生时间。对外展示须再做授权投影。
+- 每次效果消耗一步，每复制一个字段另耗一步。`max_entries` 是日志条数硬上限，不能超过宿主 `limits.max_journal_entries`（可选）或规范 JSON 节点上限。整体字节、节点和批次预算仍可更早耗尽。超限整批失败，不截断、不覆盖。按业务选择容量，当前不提供自动清理。
+- 不新增命令，也不派发语义任务。已发布的历史按原节点读取；同一旧修订不能再次提交。新修订上再次执行 `window` 是新采样，不是重试。只读 `pipeline.deliver` 本身不会执行帧规则。
+
+### 入选帧的标量绑定
+
+需要让输入驱动后续规则时，在 `frame` 规则中用 `bind` 指定接收域的标量槽，`from_field` 指定本次入选的字段。以下为[测试包](tests/compiler/fixtures/pulse.yaml) `tracked` 预设的片段，`latest`、`violet` 均为 `[0,100]` 整数，派生度量 `band` 读取 `latest`，第一个高档值是 3。
+
+```yaml
+rules:
+  - id: track
+    trigger: {kind: frame, projection: limited}
+    effects: [{bind: latest, from_field: violet}]
+  - id: crossing
+    trigger: {kind: transition, metric: band, from: low, to: high}
+    effects: [{transform: condense}]
+```
+
+- 实际装配 `bind` 且无 `FrameText` 时选用 `meanwhile.ir/v8-frame-bind-1`，可同时使用 `append_to`。每个目标槽只允许一个绑定写入点；受信初态可给出已有值，此后普通 `assign` 不得覆盖。未装配绑定的声明不改变原有标量写权限。
+- `Integer` 或 `Boolean` 要求所有精度层都投递。两端类型相同；整数单位相同，目标范围覆盖整个来源范围，两端都不能是时钟锚点。不做截断、换算或文本解析。资格判定用到的字段不因此成为可投递字段。
+- 一个 `window` 先完成竞争，再按入选顺序处理（焦点先于样本）。同一项所有帧守卫读取该项写入前的度量；所有命中的绑定合并赋值一次，再按已有派生状态跃迁规则结算。下一项读到更新后的度量，不重新竞争。末值取最后一次生效的绑定，若需只保留最高分，应通过竞争策略限定入选项。
+- 空窗、未入选、守卫为假都不改值。若此前没有该度量，首次写入只建立基线；若初态已知为 0，首次写入 4 则会发生从低到高的跃迁。`2 → 4 → 2` 最终值为 2，但中间的跃迁不会被省略。日志和标量可以有各自的守卫。
+- 每条绑定消耗一个效果步骤；静态级联预算保守计入可能受绑定影响的跃迁规则，执行时仍受整批预算限制。持久运行时在赋值前结清本域相关的同步任务；同窗延期任务未决时阻止本批发布，不把未决结果当作已完成。规则本身不调用模型，关联的语义任务仍按原契约处理手续。
+
+### 有界文本投影
+
+`FrameText` 用于明确允许进入投影的原文。普通 `Text` 仍是不可投影的本域资料。任一蓝图含 `FrameText` 时使用 `meanwhile.ir/v8-frame-text-1`，涵盖已有帧绑定和日志效果；没有新类型的旧制品保留原版本。槽类型不自带权限，仍须锁定投影白名单、双端批准和当前挂载。
+
+```yaml
+slots:
+  - {id: loudness, kind: Integer, min: 0, max: 100}
+  - {id: words, kind: FrameText, max_utf8_bytes: 64}
+  - {id: latest, kind: FrameText, max_utf8_bytes: 64}
+  - {id: quotes, kind: Journal}
+projections:
+  - id: hearing
+    anonymize_unidentified: true
+    eligibility_expr: loudness > 0
+    lod_levels:
+      - {name: clear, cost: 2, fields: [loudness, words]}
+      - {name: muffled, cost: 1, fields: [loudness]}
+rules:
+  - id: heard
+    trigger: {kind: frame, projection: hearing}
+    effects:
+      - {bind: latest, from_field: words}
+      - {append_to: quotes, fields: [words, loudness], max_entries: 8}
+```
+
+- `max_utf8_bytes` 必填，整数 1 至 4096。值为非空 UTF-8 文本，不截断、不解析、不归一化。绑定目标也须是 `FrameText`，且容量不小于来源。声明、初态、运行时赋值和投影均校验。文本不能作为资格条件、排序分数、守卫或度量表达式的操作数。
+- 文本必须在最高精度白名单中，允许低精度省略。降级后缺少文本则跳过依赖它的那一项绑定或整条日志追加，其他合法效果仍执行。`latest` 是上次听清的原话，**不能据此判断本次听清**。应读取本次实际入选的字段。获准的源缺少最高档所需值是输入错误；对同一源重复 `window` 会重新采样当前值，宿主须按实际发生点组织输入。
+- 含文本的投影和路由按最大规范 JSON 大小预留：计入字段名、标点及每个 UTF-8 字节最多六字节的转义。预算不足时拒绝，不按实际词句长短改变竞争。平局只用获准的非文本特征和档位规则；同窗文本候选仍无法区分时，整窗拒绝，不用字典序、隐藏身份或输入顺序选人。此时需提供可公开的区分特征或按真实时点拆窗。
+- 记录只说明收到了该段文本。真实性、语义、身份对应及角色是否相信由各自的领域决定。文本是数据，不能把它当作指令、权限或可执行计划。完整示例和验收见[发言夹具](tests/compiler/fixtures/speech.yaml)与[文本测试](tests/compiler/test_frame_text.py)。
+
+### 运行时接口
+
 [Runtime](runtime/runtime.py) 接收编译制品、受信的 `authority()` 回调和可选的 `initial` 初态。只处理单一内存分支，不打开存档。`Access` 提供实时 `TrustContext`、可读写的 `(scope, gen)` 集合和当前有效的 `(out_grant, in_grant)` 集合。宿主须检查实际持有者、挂载条件和撤权后再返回这些集合；角色、模型和作者清单都不能自行构造批准。宿主必须在权限更新与发布之间提供同步，原型的版本锁只保护本地状态。
 
 ```python
@@ -368,7 +438,7 @@ if trial['pending'] is None:
 
 | 指令 `op` | 除 `scope` 外的参数 | 行为 |
 |---|---|---|
-| `assign` | `fields` | 对本域已声明标量进行有界写入，复核派生状态跃迁；不能写选择集或审计槽 |
+| `assign` | `fields` | 对本域已声明标量进行有界写入，复核派生状态跃迁；不能写帧绑定目标、选择集或审计槽 |
 | `advance` / `gauge` | `metric` 与 `delta` / `value` | [度量求值](runtime/metrics.py)按精确时点触发断点或滞回规则；非单调行为有界回退 |
 | `window` | `arbitration, routes` | 用已批准路由的索引从源域状态取帧；仅[准入并获分配](runtime/projection.py)的 fields 能触发接收域帧规则。当前要求编译后两端字段布局一致 |
 | `share` | `arbitration, weights` | 按当前容量做最大余数分配 |

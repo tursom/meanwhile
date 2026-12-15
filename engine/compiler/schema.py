@@ -284,6 +284,12 @@ _transform = _record({'id': _name, 'op': _enum('Split', 'Merge', 'Redirect', 'Co
 
 
 def _effect(value, path):
+    if type(value) is dict and 'bind' in value:
+        _record({'bind': _name, 'from_field': _name})(value, path)
+        return
+    if type(value) is dict and 'append_to' in value:
+        _record({'append_to': _name, 'fields': _array(_name, nonempty=True), 'max_entries': _int})(value, path)
+        return
     _record({}, transform=_ref, task=_ref)(value, path)
     if len(value) != 1:
         _fail(path, 'expected exactly one transform or task')
@@ -312,8 +318,9 @@ _package = _record(
     {'api_version': _enum('package.manifest/1'), 'package': _record({'id': _package_id, 'version': _version})},
     imports=_imports, parameters=_mapping(_parameter), presets=_mapping(_preset), audit_tags=_names,
     types=_array(_record({'id': _name, 'kind': _enum('Node', 'Frame', 'Edge', 'AuditTag')})),
-    slots=_array(_record({'id': _name, 'kind': _enum('Integer', 'Boolean', 'Selector', 'Managed', 'Text', 'Journal')},
-                         min=_int, max=_int, unit=_name, axis=_ref)),
+    slots=_array(_record({'id': _name, 'kind': _enum('Integer', 'Boolean', 'Selector', 'Managed', 'Text',
+                                                    'FrameText', 'Journal')},
+                         min=_int, max=_int, unit=_name, axis=_ref, max_utf8_bytes=_int)),
     contracts=_array(_record({'id': _name, 'level': _level})), channels=_array(_record({'id': _name})),
     prior_slots=_record({}, belief=_array(_name, size=1), entity_impression=_array(_name, size=3)),
     metrics=_array(_metric), projections=_array(_projection), arbitrations=_array(_arb),

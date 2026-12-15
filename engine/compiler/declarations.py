@@ -1,6 +1,6 @@
 """Validate the complete linked catalog, including templates not instantiated here."""
 
-from . import errors as err, expressions, schema
+from . import canonical, errors as err, expressions, schema
 from .checker import require
 from .expander import _lineage, _references
 from .resolver import lookup
@@ -107,7 +107,11 @@ def check_package(resolver, owner):
                 if 'axis' in row:
                     local('metrics', row['axis'], p + '/axis', 'Counter')
             if table == 'slots':
-                if row['kind'] == 'Integer':
+                if row['kind'] == 'FrameText':
+                    _shape(row, 'id kind max_utf8_bytes', '', p)
+                    require(1 <= row['max_utf8_bytes'] <= canonical.MAX_FRAME_TEXT_BYTES, p + '/max_utf8_bytes',
+                            'invalid frame text bound', err.E_BUDGET_EXCEEDED)
+                elif row['kind'] == 'Integer':
                     _shape(row, 'id kind min max', 'unit axis', p)
                     require(row['min'] <= row['max'], p + '/max', 'reversed bounds', err.E_TYPE_MISMATCH)
                 else:
@@ -127,7 +131,7 @@ def check_package(resolver, owner):
                         'empty or duplicate levels')
                 for j, level in enumerate(levels):
                     for k, name in enumerate(level['fields']):
-                        local('slots', name, f'{p}/lod_levels/{j}/fields/{k}', 'Integer', 'Boolean')
+                        local('slots', name, f'{p}/lod_levels/{j}/fields/{k}', 'Integer', 'Boolean', 'FrameText')
             elif table == 'arbitrations':
                 local('metrics', row['capacity_metric'], p + '/capacity_metric', 'Gauge')
                 policy = {'single_focus_preempt': 'preempt_threshold release_to request',
@@ -167,6 +171,37 @@ def check_package(resolver, owner):
                     local('rules', fallback, p + '/on_missing_host_cap/fallback')
             elif table == 'rules':
                 for j, effect in enumerate(row['effects']):
+                    if 'bind' in effect or 'append_to' in effect:
+                        at = f'{p}/effects/{j}'
+                        t = trigger(row['trigger'], p + '/trigger')
+                        require(t['kind'] == 'frame', at, 'field capture requires a frame')
+                        levels = index['projections'][t['projection']]['lod_levels']
+                        if 'bind' in effect:
+                            name = effect['from_field']
+                            source = local('slots', name, at + '/from_field', 'Integer', 'Boolean', 'FrameText')
+                            target = local('slots', effect['bind'], at + '/bind', source['kind'])
+                            required = levels[:1] if source['kind'] == 'FrameText' else levels
+                            require(all(name in level['fields'] for level in required), at + '/from_field',
+                                    'binding reads field absent from frame', err.E_CAPABILITY_UNGRANTED)
+                            if source['kind'] == 'FrameText':
+                                require(source['max_utf8_bytes'] <= target['max_utf8_bytes'], at,
+                                        'narrower frame text binding', err.E_TYPE_MISMATCH)
+                            if source['kind'] == 'Integer':
+                                require('axis' not in source and 'axis' not in target and
+                                        source.get('unit') == target.get('unit') and
+                                        target['min'] <= source['min'] <= source['max'] <= target['max'],
+                                        at, 'incompatible frame binding', err.E_TYPE_MISMATCH)
+                            continue
+                        local('slots', effect['append_to'], at + '/append_to', 'Journal')
+                        fields = set(effect['fields'])
+                        require(len(fields) == len(effect['fields']), at + '/fields', 'duplicate journal field')
+                        for k, name in enumerate(effect['fields']):
+                            slot = local('slots', name, f'{at}/fields/{k}', 'Integer', 'Boolean', 'FrameText')
+                            required = levels[:1] if slot['kind'] == 'FrameText' else levels
+                            require(all(name in level['fields'] for level in required), at + '/fields',
+                                    'journal reads fields absent from frame', err.E_CAPABILITY_UNGRANTED)
+                        require(effect['max_entries'] > 0, at + '/max_entries', 'expected positive journal limit')
+                        continue
                     key, name = next(iter(effect.items()))
                     local('transforms' if key == 'transform' else 'semantic_tasks', name, f'{p}/effects/{j}/{key}')
     for kind, fields in pkg.get('prior_slots', {}).items():

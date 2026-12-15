@@ -6,7 +6,7 @@ from . import canonical, declarations, errors as err, expressions, schema
 from .checker import Bindings, check_route, require, select_tasks
 from .expander import expand, _references, MAX_INSTANCES
 from .resolver import Resolver, lookup
-from .verifier import VERSION, verify, _structure
+from .verifier import VERSION, FRAME_BIND_VERSION, FRAME_JOURNAL_VERSION, FRAME_TEXT_VERSION, verify, _structure
 
 
 def _local(mapping, key, prefix):
@@ -227,7 +227,19 @@ class _Scope:
             event['projection'] = lookup(self.projections, event['projection'], self.path)
             reads.update(self.dependencies[event['projection']])
         for effect in effects:
-            if 'task' in effect:
+            if 'bind' in effect:
+                target = lookup(self.slots, effect['bind'], self.path)
+                source = lookup(self.slots, effect['from_field'], self.path)
+                reads.add(target)
+                writes.add(target)
+                actions.append(dict(bind=target, from_field=source))
+            elif 'append_to' in effect:
+                target = lookup(self.slots, effect['append_to'], self.path)
+                fields = sorted(lookup(self.slots, name, self.path) for name in effect['fields'])
+                reads.add(target)
+                writes.add(target)
+                actions.append(dict(append_to=target, fields=fields, max_entries=effect['max_entries']))
+            elif 'task' in effect:
                 key = lookup(self.tasks, effect['task'], self.path)
                 task = self.bp['semantic_tasks'][int(key[1:])]
                 reads.update(task['reads'])
@@ -393,7 +405,12 @@ def _build(story, resolver, bindings):
                                valid_while=_local(report['conditions'], wire['valid_while_edge'], 'cond'),
                                out_grant=pair[0]['id'], in_grant=pair[1]['id']))
     require(not requests, '/wiring', 'unconnected required inlet', err.E_CAPABILITY_UNGRANTED)
-    ir = dict(ir_version=VERSION, lockfile=resolver.lockfile(story), meta_topology=meta, scope_blueprints=plans)
+    kinds = {k for bp in plans.values() for rule in bp['rules'] for effect in rule['effects'] for k in effect}
+    version = FRAME_BIND_VERSION if 'bind' in kinds else FRAME_JOURNAL_VERSION if 'append_to' in kinds else VERSION
+    if any(s['kind'] == 'FrameText' for bp in plans.values() for s in bp['slots']):
+        version = FRAME_TEXT_VERSION
+    ir = dict(ir_version=version, lockfile=resolver.lockfile(story),
+              meta_topology=meta, scope_blueprints=plans)
     canonical.canonical_bytes(ir)
     try:
         _, _, report['budget'] = _structure(ir, limits=getattr(bindings, 'limits', None))

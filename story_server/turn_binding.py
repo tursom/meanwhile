@@ -18,7 +18,8 @@ class TurnBinding:
     """Trusted adapter for a verified assembly. Bump the policy ref on adapter changes.
 
     plan is deterministic, not an interpreter: only map validated native inputs
-    to preapproved command templates. project receives an authorized scope reader.
+    to preapproved command templates. Optional sample selects occurrence-time
+    evidence instead of raw outcomes for plan. project receives an authorized scope reader.
     render is a pure renderer, or None for a single L1 source of narrative blocks.
     """
 
@@ -31,13 +32,15 @@ class TurnBinding:
     project: Callable[[Callable], dict]
     validate: Callable[[dict, dict, str], bool]
     render: Callable[[dict, dict], str] | None
+    sample: Callable | None = None
 
     @classmethod
     def assemble(cls, assembly, packages, *, bindings, authority, host, policies, ref,
-                 plan, project, validate, render=None):
+                 plan, project, validate, render=None, sample=None):
         if not isinstance(host, Host) or not isinstance(ref, str) or not ref.strip():
             raise ValueError('缺少受信运行时或策略版本')
-        if not all(map(callable, (plan, project, validate))) or render is not None and not callable(render):
+        if not all(map(callable, (plan, project, validate))) or not all(
+                f is None or callable(f) for f in (render, sample)):
             raise ValueError('回合适配器不完整')
         candidate = prepare(assembly, packages, bindings=replace(bindings, levels=host.handshake()))
         ir = verify(candidate.ir, authority().trust)
@@ -48,7 +51,7 @@ class TurnBinding:
                     or not callable(policy.reduce) or policy.project is not None and not callable(policy.project)):
                 raise ValueError('缺少匹配的归约契约')
             contracts[slot] = policy
-        binding = cls(ref, ir, authority, host, MappingProxyType(contracts), plan, project, validate, render)
+        binding = cls(ref, ir, authority, host, MappingProxyType(contracts), plan, project, validate, render, sample)
         binding.check()
         return binding
 
@@ -61,8 +64,11 @@ class TurnBinding:
 
     @property
     def key(self):
-        return canonical.digest([self.ref, self.ir['artifact_digest'], self.render is None,
-                                 {k: [c.ref, c.version] for k, c in self.contracts.items()}])
+        policy = [self.ref, self.ir['artifact_digest'], self.render is None,
+                  {k: [c.ref, c.version] for k, c in self.contracts.items()}]
+        if self.sample is not None:
+            policy.append('native-facts/1')
+        return canonical.digest(policy)
 
     def start(self, db, state, *, initial=None):
         """Trusted new-save path; never mark a preexisting head after the fact."""

@@ -10,6 +10,28 @@ MAX_BYTES = 1 << 20
 MAX_DEPTH = 48
 MAX_NODES = 65536
 MAX_INT = (1 << 63) - 1
+MAX_FRAME_TEXT_BYTES = 4096
+
+
+def frame_text_fits(value, bound):
+    return (type(bound) is int and 0 < bound <= MAX_FRAME_TEXT_BYTES and type(value) is str
+            and 0 < len(value.encode('utf-8')) <= bound)
+
+
+def frame_reservation(slots, fields):
+    """Largest canonical object, including six-byte JSON escapes for one-byte controls."""
+    largest = {}
+    extra = 0
+    for key in fields:
+        slot = slots[key]
+        if slot['kind'] == 'FrameText':
+            largest[key] = ''
+            extra += 6 * slot['max_utf8_bytes']
+        elif slot['kind'] == 'Boolean':
+            largest[key] = False
+        else:
+            largest[key] = max((slot['min'], slot['max']), key=lambda n: len(str(n)))
+    return len(canonical_bytes(largest)) + extra
 
 
 def _pairs(pairs):

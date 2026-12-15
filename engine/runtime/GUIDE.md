@@ -18,6 +18,9 @@ PYTHONPATH=engine engine/.venv/bin/python -B -m unittest -v tests.compiler.test_
 | 红石七号与三年后重逢 | [故事](../domains/scopes/redstone.yaml)、[人类包](../domains/scopes/human.yaml)、[命题证据](../domains/scopes/human.rules.json) | [完整认知](../tests/compiler/test_cognition.py)、[关库重开与分支](../tests/compiler/test_domain_timeline.py) |
 | 存储压力和插值 | [机器包](../domains/scopes/machine.yaml) | [无损恢复](../tests/compiler/test_runtime_transforms.py)、[100 人调度](../tests/compiler/test_execution.py) |
 | 部门报告 | [情报包](../domains/scopes/organization.yaml) | [过滤与积分](../tests/compiler/test_runtime.py)、[20 轮离线重放](../tests/compiler/test_persistent.py) |
+| 入选帧确定性追加 | [规则契约](../V8_DRAFT.md#入选帧的确定性追加)、[测试包](../tests/compiler/fixtures/pulse.yaml) 的 `automatic` 预设 | [权限、竞争与预算](../tests/compiler/test_frame_journal.py)、[原生回执与同根发布](../tests/compiler/test_graph_expressiveness.py) |
+| 入选值驱动跃迁 | [标量绑定](../V8_DRAFT.md#入选帧的标量绑定)、同一测试包的 `tracked` 预设 | [同步赋值、顺序、屏障与回滚](../tests/compiler/test_frame_binding.py) |
+| 原话与模糊人声 | [有界文本投影](../V8_DRAFT.md#有界文本投影)、[发言测试包](../tests/compiler/fixtures/speech.yaml) | [精度、授权收窄、竞争与持久化](../tests/compiler/test_frame_text.py) |
 
 ## 装配与权限
 

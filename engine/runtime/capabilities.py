@@ -434,13 +434,8 @@ class Session:
         wire, plan, spec, limits = self._route(index)
         _require(spec == auth._projection(wire, plan))
         top = spec['levels'][0]['fields']
-        slots = auth._blueprint(plan['source'])['slots']
-        largest = {}
-        for slot in slots:
-            if slot['id'] in top:
-                largest[slot['id']] = (False if slot['kind'] == 'Boolean' else
-                                       max((slot['min'], slot['max']), key=lambda n: len(str(n))))
-        return wire, limits, len(canonical.canonical_bytes(largest))
+        slots = {s['id']: s for s in auth._blueprint(plan['source'])['slots']}
+        return wire, limits, canonical.frame_reservation(slots, top)
 
     @_locked
     def __call__(self):
@@ -540,6 +535,9 @@ class Pipeline:
         # nor a source ordering key enters the competition or ticket store.
         visible = dict(spec, eligibility_ast=True)
         names = spec['levels'][0]['fields']
+        slots = {s['id']: s for s in bp['slots']}
+        reserve = (canonical.frame_reservation(slots, names)
+                   if any(slots[k]['kind'] == 'FrameText' for k in names) else None)
         candidates, size = [], 0
         try:
             for i, (fields, metrics) in enumerate(snapshots):
@@ -551,7 +549,7 @@ class Pipeline:
                 if not eligible:
                     continue
                 frame = {k: fields[k] for k in names}
-                size += len(canonical.canonical_bytes(frame))
+                size += reserve if reserve is not None else len(canonical.canonical_bytes(frame))
                 candidates.append((visible, frame, {}))
                 if len(candidates) > limits['max_nodes'] or size > limits['max_bytes']:
                     raise BudgetExceeded('projection budget exceeded')

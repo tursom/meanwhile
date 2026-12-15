@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import archive
 import story
 import timeline
+from native_facts import NativeFacts
 from runtime import Conflict
 from runtime.store import TimelineStore, turn_policy
 from runtime.tasks import Blocked
@@ -86,18 +87,21 @@ def _binding(view, identity):
 
 
 def _plan(db, branch, view, head, version, intent, binding, narration='[只读行动校验]'):
-    # Native actions are validated before any trusted template can see them.
+    recorder = NativeFacts(binding.sample) if binding.sample is not None else None
     _, trial = story.preview_turn(view.full(), {**intent, 'narration': narration}, db=db, node=head,
-                                  agent_version=version, brief=True)
+                                  agent_version=version, brief=True, recorder=recorder)
     simulation = trial.get('simulation', {})
     director = simulation.get('director', {})
     if (not trial['valid'] or simulation.get('status') == 'interrupted' or director.get('requests')
             or director.get('discarded') or 'building' in trial):
         raise HTTPException(409, '该行动需要先处理原生回合的待决事项。')
-    commands = binding.plan(view.hot['controlled_id'], deepcopy(intent), deepcopy(trial['outcomes']))
+    # Only the installed adapter sees the private projection. Never put it in a trial response.
+    samples = recorder.rows if recorder is not None else None
+    commands = binding.plan(view.hot['controlled_id'], deepcopy(intent),
+                            deepcopy(trial['outcomes'] if samples is None else samples))
     if type(commands) is not list or not commands:
         raise ValueError('unbound intent')
-    return commands, trial
+    return commands, trial, samples
 
 
 def assist_boundary(name, branch, body):
@@ -117,7 +121,7 @@ def assist_boundary(name, branch, body):
             binding = _binding(view, identity)
             try:
                 rt = binding.open(TimelineStore(db), branch)
-                commands, _ = _plan(db, branch, view, head, body.version, intent, binding)
+                commands, _, _ = _plan(db, branch, view, head, body.version, intent, binding)
                 rt.preview(commands)  # pending is private; every bound turn needs confirmation.
             except Blocked:
                 return dict(version=body.version, status='blocked')
@@ -163,7 +167,7 @@ def _run(name, branch, body, digest):
                 binding = _binding(view, identity)
                 store = TimelineStore(db)
                 runtime = binding.open(store, branch)
-                commands, trial = _plan(db, branch, view, head, body.version, intent, binding)
+                commands, trial, samples = _plan(db, branch, view, head, body.version, intent, binding)
                 runtime.preview(commands)
 
         # No SQLite transaction, engine lock, or directory lock spans inference.
@@ -190,12 +194,17 @@ def _run(name, branch, body, digest):
                 raise Conflict('changed binding')
             binding.check()
             verified = _plan(db, branch, current, head, body.version, intent, binding, narration)
-            if _json(verified) != _json((commands, trial)):
+            if _json(verified) != _json((commands, trial, samples)):
                 raise Conflict('native dependencies changed')
             simulation = {}
             with store.bind(branch, expected_revision=revision):
+                actual = NativeFacts(binding.sample) if binding.sample is not None else None
                 node = timeline.play(db, {**intent, 'narration': narration}, branch=branch,
-                                     report=simulation, agent_version=body.version)
+                                     report=simulation, agent_version=body.version, recorder=actual)
+                if actual is not None:
+                    outcomes = timeline.reader(db, node).hot['turn']['outcomes']
+                    if _json([actual.rows, outcomes]) != _json([samples, trial['outcomes']]):
+                        raise Conflict('native occurrence changed')
                 prepared.publish(store, branch, revision)
             result = _result(db, path, branch, node, simulation)
             db.execute('INSERT INTO turn_receipts(request_id,digest,result) VALUES (?,?,?)',

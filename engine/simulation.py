@@ -302,7 +302,7 @@ class SimulationPipeline:
         return store, draft, report
 
     def execute_turn(self, branch_name, target_time, timeline, generator=None, dry_run=False, *, turn=None,
-                     agent_version=None, review=None):
+                     agent_version=None, review=None, recorder=None):
         import timeline as tree
         from worldgraph import WorldGraph
         db = timeline
@@ -325,7 +325,7 @@ class SimulationPipeline:
                                          agent_version=agent_version)
         if dry_run:
             from action_projection import project_causal
-            settled = WorldGraph._from_validated(view.full()).commit(draft)
+            settled = WorldGraph._from_validated(view.full()).commit(draft, recorder=recorder)
             from runtime.game import rehearsal
             rehearsal(view, settled._facts)
             project_causal(store, settled._facts, next_id)
@@ -340,7 +340,7 @@ class SimulationPipeline:
                 raise ValueError('分支或存档已变化，请重新预演')
             chain = tree._chain(db, head)
             node = tree._play(db, draft, branch_name, head, view.hot, len(chain) > 1, store,
-                              review=review, report=report)
+                              review=review, report=report, recorder=recorder)
             if node != next_id:
                 raise ValueError('节点编号冲突')
             root = tree.reader(db, node).root

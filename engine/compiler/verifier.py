@@ -12,6 +12,9 @@ from .errors import child, fail
 
 
 VERSION = 'meanwhile.ir/v8-draft'
+FRAME_JOURNAL_VERSION = 'meanwhile.ir/v8-frame-journal-1'
+FRAME_BIND_VERSION = 'meanwhile.ir/v8-frame-bind-1'
+FRAME_TEXT_VERSION = 'meanwhile.ir/v8-frame-text-1'
 TABLES = ('types', 'slots', 'metrics', 'projections', 'arbitrations', 'rules',
           'transforms', 'semantic_tasks')
 _NAME = re.compile(r'[a-zA-Z][a-zA-Z0-9_]{0,63}')
@@ -259,6 +262,9 @@ def _topology(meta, blueprints, trust, limits):
             _require(landing.scores[arb['id']] <= set(projection['levels'][0]['fields']),
                      p + '/projection', 'score reads unprojected fields', err.E_CAPABILITY_UNGRANTED)
         _limits(route['limits'], p + '/limits', 'max_depth max_nodes max_bytes', limits, propagation=True)
+        if projection['id'] in source.text_reservations:
+            _require(source.text_reservations[projection['id']] <= route['limits']['max_bytes'],
+                     p + '/limits/max_bytes', 'route cannot reserve text frame', err.E_BUDGET_EXCEEDED)
         for key, action in (('out_grant', 'PROJECT_OUT'), ('in_grant', 'INGEST')):
             handle = _name(route[key], child(p, key))
             _require(handle not in used and handle in grants and grants[handle]['action'] == action,
@@ -282,6 +288,9 @@ class _Blueprint:
         self.trust = trust
         self.limits = trust.limits if trust is not None else limits
         self.dependencies = {}
+        self.frame_journals = set()
+        self.frame_bindings = {}
+        self.text_reservations = {}
         self.bounds, self.anchors, self.scores = {}, {}, {}
         _keys(obj, path, 'initial ' + ' '.join(TABLES) +
               (' cost_units' if type(obj) is dict and 'cost_units' in obj else ''))
@@ -327,6 +336,9 @@ class _Blueprint:
             for key in order:
                 check(*items[key])
         self._check_transform_links(path + '/transforms')
+        for i, task in enumerate(self.semantic_tasks.values()):
+            _require(self.frame_journals.isdisjoint(task['writes']), f'{path}/semantic_tasks/{i}/writes',
+                     'frame journal cannot also be written by a task', err.E_AMBIGUOUS_SYMBOL)
         self._check_initial(obj['initial'], path + '/initial')
         invoked = {e['task'] for r in self.rules.values() for e in r['effects'] if 'task' in e}
         _require(invoked == self.semantic_tasks.keys(), path + '/semantic_tasks', 'unreachable task',
@@ -343,6 +355,11 @@ class _Blueprint:
             if 'projection' in slot:
                 _ref(self.projections, slot['projection'], path + '/projection')
             _require(_ref(self.types, slot['frame'], path + '/frame')['kind'] == 'Frame', path, 'expected frame')
+        elif kind == 'FrameText':
+            _keys(slot, path, 'id kind max_utf8_bytes')
+            bound = _int(slot['max_utf8_bytes'], path + '/max_utf8_bytes', 1)
+            _require(bound <= canonical.MAX_FRAME_TEXT_BYTES, path + '/max_utf8_bytes',
+                     'invalid frame text bound', err.E_BUDGET_EXCEEDED)
         elif kind == 'Integer':
             _quantity(slot, path, 'id kind min max' + (' axis' if 'axis' in slot else ''))
             lo = _int(slot['min'], path + '/min', -canonical.MAX_INT - 1)
@@ -364,7 +381,8 @@ class _Blueprint:
             value = item['value']
             valid = ((slot['kind'] == 'Integer' and type(value) is int and slot['min'] <= value <= slot['max'])
                      or (slot['kind'] == 'Boolean' and type(value) is bool)
-                     or (slot['kind'] == 'Text' and type(value) is str and 1 <= len(value) <= 4096))
+                     or (slot['kind'] == 'Text' and type(value) is str and 1 <= len(value) <= 4096)
+                     or (slot['kind'] == 'FrameText' and canonical.frame_text_fits(value, slot['max_utf8_bytes'])))
             _require(valid, p + '/value', 'invalid slot initializer', err.E_TYPE_MISMATCH)
             if slot['id'] in self.anchors:
                 _require(value <= self.metrics[self.anchors[slot['id']]]['initial'], p + '/value',
@@ -491,12 +509,18 @@ class _Blueprint:
             _keys(level, p, 'id cost fields')
             cost = _int(level['cost'], p + '/cost', 1)
             fields = _refs(self.slots, level['fields'], p + '/fields')
-            _require(all(self.slots[k]['kind'] in ('Integer', 'Boolean') for k in fields), p,
+            _require(all(self.slots[k]['kind'] in ('Integer', 'Boolean', 'FrameText') for k in fields), p,
                      'non-projectable slot', err.E_CAPABILITY_UNGRANTED)
             if previous:
                 _require(cost < previous[0] and fields <= previous[1], p, 'invalid level order or fields')
             previous = cost, fields
-        self.dependencies[('projection', proj['id'])] = reads | set(proj['levels'][0]['fields'])
+        top = proj['levels'][0]['fields']
+        if any(self.slots[k]['kind'] == 'FrameText' for k in top):
+            size = canonical.frame_reservation(self.slots, top)
+            _require(size <= proj['limits']['max_bytes'], path + '/limits/max_bytes',
+                     'projection cannot reserve text frame', err.E_BUDGET_EXCEEDED)
+            self.text_reservations[proj['id']] = size
+        self.dependencies[('projection', proj['id'])] = reads | set(top)
 
     def _check_arbitrations(self, arb, path):
         _keys(arb, path, 'id capacity_metric mode score_ast policy tie_breaker')
@@ -641,6 +665,8 @@ class _Blueprint:
             _keys(trigger, p, 'kind projection')
             projection = _ref(self.projections, trigger['projection'], p + '/projection')
             reads.update(self.dependencies['projection', projection['id']])
+            capture = set(projection['levels'][-1]['fields'])
+            capture.update(k for k in projection['levels'][0]['fields'] if self.slots[k]['kind'] == 'FrameText')
         elif trigger.get('kind') == 'transition':
             _keys(trigger, p, 'kind metric from to')
             metric = _ref(self.metrics, trigger['metric'], p + '/metric')
@@ -666,10 +692,52 @@ class _Blueprint:
                      path + '/guard_ast', 'guard reads fields absent from frame', err.E_CAPABILITY_UNGRANTED)
         reads.update(guard_reads)
         effects = _array(rule['effects'], path + '/effects')
-        _require(0 < len(effects) <= rule['limits']['max_steps'], path, 'effect count', err.E_BUDGET_EXCEEDED)
+        cost = len(effects)
         for i, effect in enumerate(effects):
             p = f'{path}/effects/{i}'
-            if type(effect) is dict and 'task' in effect:
+            if type(effect) is dict and 'bind' in effect:
+                _keys(effect, p, 'bind from_field')
+                _require(trigger['kind'] == 'frame', p, 'scalar binding requires a frame')
+                source = _ref(self.slots, effect['from_field'], p + '/from_field')
+                target = _ref(self.slots, effect['bind'], p + '/bind')
+                _require(source['id'] in capture, p + '/from_field',
+                         'binding reads field absent from frame', err.E_CAPABILITY_UNGRANTED)
+                _require(source['kind'] == target['kind'] and source['kind'] in ('Integer', 'Boolean', 'FrameText'),
+                         p, 'expected matching scalar slots', err.E_TYPE_MISMATCH)
+                if source['kind'] == 'FrameText':
+                    _require(source['max_utf8_bytes'] <= target['max_utf8_bytes'], p,
+                             'narrower frame text binding', err.E_TYPE_MISMATCH)
+                if source['kind'] == 'Integer':
+                    _require('axis' not in source and 'axis' not in target and _unit(source) == _unit(target)
+                             and target['min'] <= source['min'] <= source['max'] <= target['max'],
+                             p, 'incompatible frame binding', err.E_TYPE_MISMATCH)
+                key = target['id']
+                _require(key not in self.frame_bindings and key not in writes, p, 'duplicate scalar writer',
+                         err.E_AMBIGUOUS_SYMBOL)
+                self.frame_bindings[key] = projection['id']
+                reads.add(key)
+                writes.add(key)
+            elif type(effect) is dict and 'append_to' in effect:
+                _keys(effect, p, 'append_to fields max_entries')
+                _require(trigger['kind'] == 'frame', p, 'journal append requires a frame')
+                journal = _ref(self.slots, effect['append_to'], p + '/append_to')
+                _require(journal['kind'] == 'Journal', p + '/append_to', 'expected local journal',
+                         err.E_TYPE_MISMATCH)
+                key = journal['id']
+                _require(key not in self.frame_journals and key not in writes, p, 'duplicate journal writer',
+                         err.E_AMBIGUOUS_SYMBOL)
+                fields = _refs(self.slots, effect['fields'], p + '/fields')
+                _require(fields and fields <= capture, p + '/fields',
+                         'journal reads fields absent from frame', err.E_CAPABILITY_UNGRANTED)
+                maximum = _int(effect['max_entries'], p + '/max_entries', 1)
+                cap = (self.limits or {}).get('max_journal_entries', canonical.MAX_NODES)
+                _require(type(cap) is int and maximum <= min(cap, canonical.MAX_NODES), p + '/max_entries',
+                         'journal limit exceeded', err.E_BUDGET_EXCEEDED)
+                self.frame_journals.add(key)
+                reads.add(key)
+                writes.add(key)
+                cost += len(fields)
+            elif type(effect) is dict and 'task' in effect:
                 _keys(effect, p, 'task')
                 task = _ref(self.semantic_tasks, effect['task'], p + '/task')
                 _require(trigger['kind'] != 'frame' or trigger['projection'] == task['projection'],
@@ -686,6 +754,7 @@ class _Blueprint:
                 _require(selector not in writes, p, 'duplicate writer', err.E_AMBIGUOUS_SYMBOL)
                 reads.add(selector)
                 writes.add(selector)
+        _require(0 < cost <= rule['limits']['max_steps'], path, 'effect count', err.E_BUDGET_EXCEEDED)
         self._access(rule, path, reads, writes)
 
 
@@ -718,15 +787,22 @@ def _budget(meta, checked, limits):
             for record in table.values():
                 reserve(record)
         groups = {}
+        transitions = 0
         for rule in bp.rules.values():
             trigger = rule['trigger']
             key = rule['id'] if trigger['kind'] == 'explicit' else canonical.canonical_bytes(trigger)
-            groups[key] = groups.get(key, 0) + 1 + len(rule['effects'])
+            steps = 1 + sum(1 + len(e.get('fields', ())) for e in rule['effects'])
+            groups[key] = groups.get(key, 0) + steps
+            # One simultaneous scalar update can cross each directed transition at most once.
+            if trigger['kind'] == 'transition' and not bp.frame_bindings.keys().isdisjoint(rule['reads']):
+                transitions += steps
             cascade = max(cascade, 1 + groups[key])
+        bound = set(bp.frame_bindings.values())
         if any(a['mode'] != 'proportional_share' for a in bp.arbitrations.values()):
             for projection, count in windows.get(sid, {}).items():
                 key = canonical.canonical_bytes(dict(kind='frame', projection=projection))
-                cascade = max(cascade, 1 + count * (1 + groups.get(key, 0)))
+                extra = transitions if projection in bound else 0
+                cascade = max(cascade, 1 + count * (1 + groups.get(key, 0) + extra))
     totals['max_cascade_steps'] = cascade
     for key, value in totals.items():
         cap = limits.get(key, canonical.MAX_INT)
@@ -752,6 +828,12 @@ def _structure(doc, trust=None, *, limits=None):
     for name in sorted(blueprints):
         path = child('/scope_blueprints', name)
         checked[_name(name, path)] = _Blueprint(blueprints[name], path, trust, limits)
+    version = FRAME_JOURNAL_VERSION if any(bp.frame_journals for bp in checked.values()) else VERSION
+    if any(bp.frame_bindings for bp in checked.values()):
+        version = FRAME_BIND_VERSION
+    if any(s['kind'] == 'FrameText' for bp in checked.values() for s in bp.slots.values()):
+        version = FRAME_TEXT_VERSION
+    _require(doc['ir_version'] == version, '/ir_version', 'IR version does not match frame effects')
     handles = _topology(doc['meta_topology'], checked, trust, limits)
     if 'assembly_cid' in doc['lockfile']:
         for name, bp in checked.items():
@@ -768,7 +850,8 @@ def verify(ir: dict | str | bytes, trust_context: TrustContext) -> dict:
         ir = canonical.canonical_bytes(ir)
     doc = canonical.loads(ir)
     _keys(doc, '', 'ir_version lockfile meta_topology scope_blueprints ir_digest artifact_digest')
-    _require(doc['ir_version'] == VERSION, '/ir_version', 'unsupported IR version')
+    _require(doc['ir_version'] in (VERSION, FRAME_JOURNAL_VERSION, FRAME_BIND_VERSION, FRAME_TEXT_VERSION),
+             '/ir_version', 'unsupported IR version')
     _require(all(isinstance(getattr(trust_context, k, None), Mapping)
                  for k in ('lockfile', 'limits', 'grants', 'contracts'))
              and type(getattr(trust_context, 'scopes', None)) is list,

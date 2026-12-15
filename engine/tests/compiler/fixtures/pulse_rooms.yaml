@@ -1,0 +1,20 @@
+api_version: story.assembly/1
+story: {id: pulse_rooms, version: 0.1.0}
+imports: [{package: probe, version: 1.0.0}]
+world_scopes: [{id: source, kind: probe.Sensor}]
+entities:
+  - {id: device, preset: probe.device}
+  - {id: observer, preset: probe.observer}
+wiring:
+  - channel: probe.sample
+    from_scope: source
+    to_entity_slots: [device.input]
+    out_policy: probe.instrument
+    valid_while_edge: probe.Connected
+    constraints: {max_depth: 1, max_nodes: 10, max_bytes: 4096, allow_cycle: false}
+  - channel: probe.sample
+    from_scope: source
+    to_entity_slots: [observer.input]
+    out_policy: probe.limited
+    valid_while_edge: probe.Connected
+    constraints: {max_depth: 1, max_nodes: 10, max_bytes: 4096, allow_cycle: false}

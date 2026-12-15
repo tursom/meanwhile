@@ -68,6 +68,17 @@ binding = TurnBinding.assemble(
 2. 用户确认后，向同一分支 `POST /turn-executions` 发送 `{version, request_id, intent}`。需管理权限。正式推理可能计费；成功直接发布并返回回合回执，不能再提交一次。相同 ID 同请求复用成功回执。结果不明先查 `GET /studio/receipts/{request_id}`；恢复原请求可能再次产生模型费用。
 3. 首版仅支持已恢复的热档、同步执行、单次准备和原生行动。原生导演缺答、中断、形态推进、世界构建和直接重新生成不走正式入口；重生成需先显式从父节点分叉。绑定档的普通 `turns` 和 CLI `commit` 不能跳过正式判断。
 
+### 发生点取证（可选）
+
+部署方在 `TurnBinding.assemble` 提供 `sample=...` 时，`plan` 的第三个参数改为有序的私有样本列表，其他参数不变。该模式参与绑定摘要；变更采样策略或端点仍须更换 `ref`。不提供时保持旧摘要和原 `outcomes` 接口。HTTP 请求不得携带采样器、样本或程序命令。
+
+- `sample(point, kind, receipt)` 是部署方受信纯函数。它在私有候选图上同步执行，可能多次运行，也可能随后整批失败。不能访问外部服务、修改存档、调用模型或保留现场对象。结果为 `None` 时跳过，返回 JSON 对象时加入 `{kind, id, at, value}`。只有整个试算成功且没有未决原生事项时才会执行 `plan`。
+- `action` 的 `receipt` 包含原始动作类型 `action` 和实际 `outcome`，同值重复调用仍有独立身份。`scene_task`、`timer` 在定时写入执行处提供目标、代次、任务和前后值；定时动作只作为 `action`。`environment` 提供显式场景环境编辑的逐字段前后差异，按场景和字段排序，以定时执行之后为基线。不把未变化的环境补丁、正文、历史或玩家原文当作新事实。
+- [NativeFacts](../engine/native_facts.py) 提供当时的 `point.generation(ref)` 和 `point.sound(actor, listener)`。后者只查本地接收者的原生声音路径，不授予观察站转发、人物识别或语言理解。取证使用完整原生图，受试算记录器上限约束。样本不会加到 HTTP 回执；原生动作参数仍属于原有回执，不能把请求本身作为角色私密通道。
+- 正式回合在同一基线核对试算、样本与命令，并在 `timeline.play` 后、`PreparedTurn.publish` 前复核实际回执和样本。发生漂移时世界、程序、请求回执一起回滚。未启用该功能时不额外取证。
+
+例：[Hearing](../engine/domains/speech.py) 与[正式 HTTP 测试](test_spoken_turn.py) 对应一位指定发言者和一位本地听者。新档用 `say_transform()` 声明 `speech.Say`，动作要求 `actor` 位于 `room`，参数 `words` 只填一次。绑定 `sample=channel.sample, plan=channel.plan`，通道的域、槽和路由索引取自已批准的编译报告和制品。示例只接收含指定受控者发言的回合，专用 `bandwidth` 表示本次听辨精度，不可拿来覆盖其他程序持有的注意力预算。
+
 ## 前端与测试
 
 `admin/frontend/src/studio/Assistant.tsx` 导出 `Assistant`，`base` 如 `/saves/demo/branches/main`，由 `../api` 的 `request` 加 `/api/v1`。编辑者查看候选后点“采用草稿”才调用 `onDraft`；`player` 模式仅用 `full`，直接交给 `onDraft`，不展示草稿、检查意见或原始错误。外层负责预演和独立确认提交。换分支、版本、重新生成模式、视角或草稿时，旧结果失效。

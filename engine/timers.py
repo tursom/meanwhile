@@ -273,9 +273,12 @@ def settle(state, request, computed, effects, *, run_action, recorder=None):
             change = handlers.run(task, apply=True)
             state['scenes'][task['scene']]['last_updated'] = minute
         if recorder is not None:
-            recorder.record('timer' if named else 'scene_task', str(key), {
-                'at': minute, 'slot': slot, 'generation': state['generations'].get(slot[0]),
-                'task': task, 'write': change})
+            kind = 'timer' if named else 'scene_task'
+            row = {'at': minute, 'slot': slot, 'generation': state['generations'].get(slot[0]),
+                   'task': task, 'write': change}
+            recorder.record(kind, str(key), row)
+            if change is not None and (capture := getattr(recorder, 'capture', None)):
+                capture(state, kind, str(key), minute, row)
         seen.add((minute, slot))
         writes.add(slot)
     state['pending'] = [event for event in state['pending'] if event['due'] > now]
