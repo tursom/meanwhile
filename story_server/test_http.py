@@ -130,6 +130,8 @@ class AdminHTTP(IsolatedHTTP):
         self.assertEqual(set(city['perceptions']['city']['sources']), {'harbor', 'terminal'})
         ctx = self.call(MAIN + '/context')
         self.assertNotIn('货币：None', ctx['text'])
+        self.assertIn('默认中篇 500-800 字', ctx['narration_hint'])
+        self.assertEqual(ctx['text'].count(ctx['narration_hint']), 1)
         self.assertIn('world.City', ctx['text'])
 
         def query(command, *args, **kwargs):
@@ -145,6 +147,7 @@ class AdminHTTP(IsolatedHTTP):
         self.assertIn(TURN['narration'], result['rendered'])
         delta = self.call(MAIN + '/context?since=' + ctx['cursor'])
         self.assertEqual(delta['mode'], 'delta')
+        self.assertEqual(delta['narration_hint'], ctx['narration_hint'])
         changes = json.loads(delta['text'].splitlines()[-1])['changed']['state']
         self.assertEqual(changes['local_simulation']['target'], 'world')
 
@@ -631,6 +634,13 @@ class StoryHTTP(IsolatedHTTP):
                                             '--branch', 'main', '--json', *args], encoding='utf-8', input=stdin)
         ctx = json.loads(client('context', '测试'))
         self.assertEqual(ctx['step'], 0)
+        command = [CLIENT, '--url', self.url, '--save', '测试档', '--branch', 'main']
+        text = subprocess.check_output([*command, 'context'], encoding='utf-8')
+        self.assertEqual(text.count('【正文篇幅】'), 1)
+        self.assertIn(ctx['narration_hint'], text)
+        short = subprocess.check_output([*command, '--length', 'short', 'context'], encoding='utf-8')
+        self.assertEqual(short.count('【正文篇幅】'), 1)
+        self.assertIn('短篇 200-400 字', short)
         self.assertIn('text', json.loads(client('scene')))
         result = json.loads(client('commit', ctx['version'], stdin=json.dumps(TURN)))
         self.assertEqual(result['step'], 1)

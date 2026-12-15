@@ -106,12 +106,8 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 		}
 		return showLength(args, out)
 	}
-	if cmd == "context" && !opt.raw {
-		if opt.length == "" {
-			opt.length, err = narrationLength(nil)
-		} else {
-			opt.length, err = lengthLabel(opt.length)
-		}
+	if opt.length != "" {
+		opt.length, err = lengthLabel(opt.length)
 		if err != nil {
 			return err
 		}
@@ -314,6 +310,7 @@ func previewFile(args []string, start int) ([]string, string, error) {
 
 type result struct {
 	Text                  *string `json:"text"`
+	NarrationHint         string  `json:"narration_hint"`
 	Approval              string  `json:"approval"`
 	Rendered              any     `json:"rendered"`
 	Version, Branch, Save string
@@ -379,9 +376,19 @@ func (opt options) execute(cmd string, args []string, token string, in io.Reader
 		return errors.New("创世响应的存档、分支、版本或 approval 无效，请核对存档")
 	}
 	text := *reply.Text
-	if cmd == "context" && opt.length != "" && opt.length != "自动" {
-		header, rest, _ := strings.Cut(text, "\n")
-		text = header + "\n【正文篇幅】" + opt.length + "，不含状态栏；只展开当前互动，不代玩家行动。\n" + rest
+	if cmd == "context" && !opt.raw {
+		if reply.NarrationHint == "" && opt.length == "" {
+			opt.length, err = narrationLength(nil)
+			if err != nil {
+				return err
+			}
+		} else if reply.NarrationHint != "" && opt.length != "" {
+			text = strings.Replace(text, "\n"+reply.NarrationHint+"\n", "\n", 1)
+		}
+		if opt.length != "" && opt.length != "自动" {
+			header, rest, _ := strings.Cut(text, "\n")
+			text = header + "\n【正文篇幅】" + opt.length + "，不含状态栏；只展开当前互动，不代玩家行动。\n" + rest
+		}
 	}
 	if opt.render {
 		var ok bool

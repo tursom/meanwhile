@@ -525,6 +525,7 @@ class StoryTest(unittest.TestCase):
         self.assertIn('【上下文】full', retry)
         for text in (full, same, delta, turn, retry):
             self.assertEqual(text.count('【意图理解】'), 1)
+            self.assertEqual(text.count('【正文篇幅】默认中篇 500-800 字'), 1)
         self.commit(self.token())
         self.assertIn('【此前本线节选】', self.cli('context', '--since', cursor))
         self.cli('undo')

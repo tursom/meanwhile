@@ -326,6 +326,8 @@ def _generate(body, view, read, ask):
             # An action depending on a reply must have gone through the separate answer and trial above.
             editable -= {'actions'}
         task = FACET if view.scoped else NATIVE
+        if view.narration_hint:
+            task += '\n' + view.narration_hint + '玩家明确指定篇幅时以玩家要求为准。'
         if full:
             task += '\n返回 editable 中必要的回合字段，必填 narration 中文正文。'
             if trial and trial.applied and not view.scoped:

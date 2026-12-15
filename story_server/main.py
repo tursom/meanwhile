@@ -60,6 +60,7 @@ class Result(BaseModel):
     rendered: str | None = None
     mode: Literal['full', 'turn', 'delta'] | None = None
     cursor: str | None = None
+    narration_hint: str | None = Field(None, exclude_if=lambda value: value is None)
     building: dict[str, Any] | None = Field(None, exclude_if=lambda value: value is None)
     measurements: dict[str, Any] | None = Field(None, exclude_if=lambda value: value is None)
     simulation: dict[str, Any] | None = None

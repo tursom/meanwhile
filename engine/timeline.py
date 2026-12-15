@@ -52,6 +52,20 @@ def initialize(db, head):
     db.execute("INSERT INTO active VALUES (1,'main',0)")
 
 
+def init_narration_length(db, length):
+    # Slot preferences are independent of the world and its branch history.
+    db.execute('CREATE TABLE save_preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    db.execute("INSERT INTO save_preferences VALUES ('narration_length', ?)", (length,))
+
+
+def narration_length(db):
+    # Existing slots have no preferences. Reading one must not upgrade it.
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='save_preferences'").fetchone():
+        return None
+    row = db.execute("SELECT value FROM save_preferences WHERE name='narration_length'").fetchone()
+    return row[0] if row else None
+
+
 def start(db, state):
     state = normalize(state)
     require(state['step'] == 0, '起点步数必须为 0')
@@ -412,6 +426,8 @@ def export(source, dest, node):
     if not copied:
         raise sqlite3.IntegrityError('导出节点不存在')
     initialize(dest, node)
+    if (length := narration_length(source)) is not None:
+        init_narration_length(dest, length)
 
 
 def checkout(db, name):

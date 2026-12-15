@@ -10,6 +10,7 @@ import sys
 import sqlite3
 from contextlib import closing, contextmanager
 from copy import copy
+from dataclasses import replace
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
@@ -98,6 +99,7 @@ def create(path, args):
             state = initial(args.start, args.story, template=args.player, answers=args.answers,
                             seed=args.seed, control=args.control, casting=config)
             tree.start(db, state)
+            tree.init_narration_length(db, 'medium')
         else:
             with database(current()) as source:
                 tree.export(source, db, tree.resolve(source, args))
@@ -250,7 +252,12 @@ def recent_excerpts(db, node):
             for _, s in reversed(recent) if s['step']]
 
 
-def context(db, path, branch, node, state, view, token, args, emit):
+def narration_hint(db):
+    if tree.narration_length(db) == 'medium':
+        return '【正文篇幅】默认中篇 500-800 字，仅计算 narration 正文，不含标题、状态栏和其他字段；只展开当前互动，不代玩家行动。'
+
+
+def context(db, path, branch, node, state, view, token, args, emit, *, length_hint=None):
     facts, graph = context_facts(state, view)
     facet = facts['perceptions'][state['controlled_id']].get('evolution')
     native = not facet or facet['space'] == 'native'
@@ -287,6 +294,9 @@ def context(db, path, branch, node, state, view, token, args, emit):
     emit(f'【上下文】{mode} cursor={cursor}')
     emit('【意图理解】用户控制角色，也能直接指导你。结合语境区分同一句中的角色言行与叙事指导；指导只影响写法，人物听不到也不记得。input 是用户原文，不等同于角色台词。')
     metadata = {'mode': mode, 'cursor': cursor}
+    if length_hint:
+        metadata['narration_hint'] = length_hint
+        emit(length_hint)
     if native:
         measurements = {key: {'roles': plan['roles'], 'params': plan.get('params', {})}
                         for key, plan in state['rewrites']['transforms'].items() if plan.get('compute')}
@@ -782,6 +792,8 @@ def _assistant_read(db, path, args, branch, node, original_input):
                 facts['history'] = recent_excerpts(db, node) if node else []
                 facts['last_turn'] = {k: state['turn'][k] for k in ('input', 'narration', 'minutes')}
             result = projection.native_draft(state, reader, args, facts, active)
+        if 'narration' in result.editable:
+            result = replace(result, narration_hint=narration_hint(db))
     elif args.phase == 'clock':
         from simulation import SimulationPipeline
         _, _, report = SimulationPipeline().plan(
@@ -957,7 +969,8 @@ def execute(db, path, args, *, branch=None, emit=print):
         return
     emit(path.stem, token, branch, f'#{node}', '步', state['step'])
     if cmd == 'context':
-        context_meta = context(db, path, requested_branch, node, state, view, token, args, emit)
+        context_meta = context(db, path, requested_branch, node, state, view, token, args, emit,
+                               length_hint=narration_hint(db))
         if retry:
             emit('待重新生成的玩家输入：', original_input)
     else:

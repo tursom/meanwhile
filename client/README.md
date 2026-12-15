@@ -32,9 +32,9 @@ HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。�
 
 ## 正文篇幅
 
-`client/story length` 查询本机偏好，不连接服务器。`length short`（200–400 字）、`length medium`（500–800 字）、`length long`（1000–1500 字）、`length 1000` 或 `length 800-1200` 设置默认正文目标，`length auto` 恢复自动。设置保存在当前系统用户配置目录下的 `meanwhile/length`，Linux 默认是 `~/.config/meanwhile/length`，跨会话和存档生效。
+新开局默认中篇（500–800 字），分支和复制继承原档。`context` 优先使用档内提示 `narration_hint`，无此提示的旧档沿用本机偏好。`client/story length` 只查询本机偏好，不连接服务器。`length short`（200–400 字）、`length medium`（500–800 字）、`length long`（1000–1500 字）、`length 1000` 或 `length 800-1200` 设置本机偏好，`length auto` 恢复自动。设置保存在当前系统用户配置目录下的 `meanwhile/length`，Linux 默认是 `~/.config/meanwhile/length`。
 
-`client/story --length 300 context '关键词'` 只覆盖本次读取，不修改偏好。文本 `context` 在首行版本后提示 Agent，适用于完整、增量和重新生成；原始 `--json` 不变。目标不计状态栏，客户端不截断正文或改变存档。
+`client/story --length 300 context '关键词'` 只覆盖本次读取的档内或本机提示，不修改偏好。文本 `context` 适用于完整、增量和重新生成；`--json` 原样返回服务端响应。目标不计状态栏，客户端不截断正文或改变存档。
 
 ## 使用
 

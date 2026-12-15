@@ -21,6 +21,7 @@ class DraftView:
     action_catalog: dict
     scoped: bool = False
     clock_probe: bool = False
+    narration_hint: str | None = None
 
     def project(self, stage):
         return dict(context=self.context, guidance=self.guidance[stage], editable=sorted(self.editable),

@@ -62,6 +62,15 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(len(list(tree.summaries(self.db))), 2)
         self.assertNotRegex('\n'.join(sql).lower(), r'sqlite_(master|schema)|create table|pragma table_info')
 
+    def test_export_preserves_length_including_legacy_absence(self):
+        legacy_copy = self.database()
+        tree.export(self.db, legacy_copy, 0)
+        self.assertIsNone(tree.narration_length(legacy_copy))
+        tree.init_narration_length(self.db, 'medium')
+        fresh_copy = self.database()
+        tree.export(self.db, fresh_copy, 0)
+        self.assertEqual(tree.narration_length(fresh_copy), 'medium')
+
     def test_create_auxiliary_tables_preserves_records_and_version(self):
         db = sqlite3.connect(':memory:')
         self.addCleanup(db.close)

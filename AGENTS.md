@@ -8,7 +8,7 @@
 
 当前节点的 `controlled_id` 是玩家唯一控制的人物，其他人物由叙述者扮演。只在用户明确要求接管时，先查 `cast` 和 `show --json`：常驻模式下可调用管理接口 `POST /api/v1/saves/{档名}/control`（传 `{"who": "实例ID"}`），或离线执行 `python3 engine/story.py control 实例ID --version 版本号`，之后重读 `context`。新档可用 `control` / `--control` 指定初始接管对象（实例 ID，如 `anna`），`player` / `--player` 只选故事包及其依赖中的人物资源限定 ID（如 `shared.tursom`），不改变实例 ID。
 
-正文篇幅由玩家控制。明确要求「以后每轮」「默认」时用 `client/story length 800-1200` 等保存本机偏好（`short`、`medium`、`long`、单个字数、范围或 `auto`），仅查询用 `client/story length`。仅本轮要求用 `client/story --length 1200 context ...` 临时覆盖，不改默认；仅本次会话要求由 Agent 在该会话逐轮覆盖。单独调整篇幅不推进剧情，不把篇幅要求当台词或世界事实。按文本 `context` 的【正文篇幅】或玩家最新要求写 `narration`，状态栏不计。离线或使用原始 JSON 时另查本机 `length`。长篇展开当下互动、环境与人物反应，不替玩家行动，不为凑字快进。详见 `engine/README.md`。
+正文篇幅由玩家控制。新开局默认中篇（500–800 字），分支和复制继承原档。`client/story length` 只查询本机偏好，用 `client/story length 800-1200` 等保存本机偏好（`short`、`medium`、`long`、单个字数、范围或 `auto`），仅对没有档内默认值的存档生效。仅本轮要求用 `client/story --length 1200 context ...` 临时覆盖，不改默认；仅本次会话要求由 Agent 在该会话逐轮覆盖。单独调整篇幅不推进剧情，不把篇幅要求当台词或世界事实。按文本 `context` 的【正文篇幅】或玩家最新要求写 `narration`，状态栏不计。离线或使用原始 JSON 时优先看档内提示或 `narration_hint`，缺失时再查本机 `length`。长篇展开当下互动、环境与人物反应，不替玩家行动，不为凑字快进。详见 `engine/README.md`。
 
 `characters` 是可扮演实体，不预设人类。按各实例 `capabilities`、实际字段和组件叙述。未挂载的能力不能通过普通字段写入补齐。叙述前看 `context` 中的各自感知，必要时用 `scene --as 实例ID` 核对。`sources` 是直接授权的现场信息，不授予位置、移动、取物或读取来源私有状态的权限。`map` 和完整快照仅供叙述者管理。有位置的实体换房间用 `routes`，先查已有地点再创建新场景，离场后仍会变化的事项用 `schedule` 安排。
 

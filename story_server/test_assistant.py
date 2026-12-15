@@ -260,6 +260,7 @@ class AssistantTests(unittest.TestCase):
             self.assertNotIn(private, body.decode())
         payload = json.loads(body)
         self.assertNotIn('tools', payload)
+        self.assertIn('默认中篇 500-800 字', payload['messages'][0]['content'])
         data = json.loads(payload['messages'][1]['content'])
         self.assertIn('traveler', data['context']['perceptions'])
         self.assertEqual(data['instruction'], '慢一点')

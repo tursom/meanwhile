@@ -146,6 +146,20 @@ func TestLengthPreference(t *testing.T) {
 	invoke(t, "", "版本行\n增量\n", "context")
 }
 
+func TestNewSaveLength(t *testing.T) {
+	const data = `{"text":"版本行\n上下文\n【正文篇幅】默认中篇 500-800 字\n增量\n","narration_hint":"【正文篇幅】默认中篇 500-800 字","version":"v2","node":1,"step":1,"branch":"main","save":"a"}`
+	serve(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, data) })
+	t.Setenv("STORY_SAVE", "a")
+	const medium = "版本行\n上下文\n【正文篇幅】默认中篇 500-800 字\n增量\n"
+	invoke(t, "", "正文篇幅：长篇 1000-1500 字\n", "length", "long")
+	invoke(t, "", medium, "context")
+	invoke(t, "", "版本行\n【正文篇幅】短篇 200-400 字，不含状态栏；只展开当前互动，不代玩家行动。\n上下文\n增量\n", "--length", "short", "context")
+	invoke(t, "", "版本行\n上下文\n增量\n", "--length", "auto", "context")
+	invoke(t, "", medium, "context", "--since", "cursor")
+	invoke(t, "", data, "--json", "context")
+	invoke(t, "", "正文篇幅：长篇 1000-1500 字\n", "length")
+}
+
 func TestContextOptions(t *testing.T) {
 	const cursor = "-X+%&?#/= 飞:01"
 	for _, tc := range []struct {
