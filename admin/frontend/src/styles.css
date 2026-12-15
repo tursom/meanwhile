@@ -567,6 +567,21 @@ pre.json-pre {
 .workshop-body { min-width: 0; border: 0; padding: 0; }
 .workshop .field, .workshop .input { min-width: 0; }
 .workshop-modes .btn { flex: 1 0 auto; justify-content: center; }
+.workshop-modes .sources-mode { flex-basis: 100%; grid-column: 1 / -1; }
+.workshop-sources { gap: 0; }
+.workshop-sources > .muted { padding: 16px 0; }
+.source-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  padding: 16px 0;
+}
+.source-row .field { flex: 1 1 300px; }
+.source-row .toolbar-right { justify-content: start; }
+.source-row .btn { min-height: 32px; }
 .workshop-lock { padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .workshop .toolbar-right { justify-content: flex-end; }
 .workshop-columns { align-items: start; gap: 24px; }
@@ -661,7 +676,7 @@ pre.json-pre {
     border-bottom: 1px solid var(--border);
   }
   .resources-workspace .sidebar { max-height: max(330px, 44vh); }
-  .workshop .sidebar { max-height: max(242px, 32vh); }
+  .workshop .sidebar { max-height: max(284px, 32vh); }
   .resources-workspace .sidebar-header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .resources-workspace .sidebar-header .list-item-row { grid-column: 1 / -1; }
   .workspace .main-pane {

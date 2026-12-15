@@ -18,6 +18,15 @@ router = APIRouter(prefix='/workshop', tags=['workshop'])
 ProfileId = Annotated[str, Field(min_length=1, max_length=64, pattern=r'^[\w-][\w -]*$')]
 
 
+class SourceChange(BaseModel, extra='forbid'):
+    url: str = Field(min_length=1, max_length=2048)
+    expected_url: str | None = Field(default=None, min_length=1, max_length=2048)
+
+
+class SourceRemoval(BaseModel, extra='forbid'):
+    expected_url: str = Field(min_length=1, max_length=2048)
+
+
 class Plan(BaseModel, extra='forbid'):
     action: Literal['install', 'rollback', 'remove']
     profile_id: ProfileId
@@ -80,6 +89,24 @@ def handling():
 def profiles():
     with handling(), database() as manager:
         return manager.profiles()
+
+
+@router.put('/sources/{name}')
+def save_source(name: Name, body: SourceChange):
+    with handling(), database() as manager:
+        return manager.change_source(name, body.expected_url, body.url)
+
+
+@router.delete('/sources/{name}')
+def remove_source(name: Name, body: SourceRemoval):
+    with handling(), database() as manager:
+        return manager.change_source(name, body.expected_url, None)
+
+
+@router.get('/sources/{name}/check')
+def check_source(name: Name):
+    with handling():
+        return registry(name).identity()
 
 
 @router.get('/profiles/{profile_id}/export')

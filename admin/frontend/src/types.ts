@@ -67,8 +67,11 @@ export type PackageEdit = { revision: string } & (
 );
 
 export type ProfileLock = { profile_id: string; lock_id: string };
+export type WorkshopSite = { url: string; site_id: string };
+export type WorkshopSource = { name: string; url: string; managed?: boolean; authenticated?: boolean };
 export interface WorkshopProfile extends ProfileLock {
   source: string;
+  registries?: Record<string, WorkshopSite>;
   peer_enabled?: boolean;
   roots: string[];
   overrides?: Record<string, string>;
@@ -76,7 +79,7 @@ export interface WorkshopProfile extends ProfileLock {
   previous_lock_id: string | null;
 }
 export interface WorkshopProfiles {
-  sources: { name: string; url: string }[];
+  sources: WorkshopSource[];
   items: WorkshopProfile[];
 }
 

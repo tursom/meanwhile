@@ -2,9 +2,6 @@
 
 from contextlib import contextmanager
 import json
-import os
-from pathlib import Path
-import sqlite3
 import time
 from uuid import uuid4
 
@@ -14,6 +11,7 @@ import setting
 from .locks import (Conflict, SharedLock, check_format, digest, entries, reconnect, registries, registry,
                     release_digest, resolve, serialize, share, split_root)
 from .remote import MAX_BYTES, MAX_PACKAGES, Registry, Release, coordinate_parts
+from .storage import index
 from . import local, swarm, transfer, trust
 
 
@@ -41,11 +39,7 @@ def decode(package, raw):
 
 @contextmanager
 def database():
-    home = Path(os.getenv('STORY_WORKSHOP_HOME') or Path.home() / '.local/share/meanwhile/workshop')
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    db = sqlite3.connect(home / 'index.sqlite', timeout=10, isolation_level=None)
-    try:
-        db.row_factory = sqlite3.Row
+    with index() as db:
         db.executescript('''
             CREATE TABLE IF NOT EXISTS blobs (sha TEXT PRIMARY KEY, raw BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS locks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -57,8 +51,6 @@ def database():
         ''')
         db.executescript(trust.SCHEMA)
         yield Manager(db)
-    finally:
-        db.close()
 
 
 class Manager:
@@ -73,13 +65,34 @@ class Manager:
         check_format(lock)
         return lock
 
+    def change_source(self, name, expected_url, url):
+        if name in Registry.environment():
+            raise Conflict('环境变量配置的上游只读')
+        if url is not None:
+            url = Registry.base_url(url)
+            if url.endswith('/v1'):
+                raise ValueError('请填写站点基址，不要包含 /v1')
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self.db.execute('SELECT url FROM registry_sources WHERE name=?', (name,)).fetchone()
+            if (row[0] if row else None) != expected_url:
+                raise Conflict('上游配置已变化，请刷新后重试')
+            if url is None:
+                self.db.execute('DELETE FROM registry_sources WHERE name=?', (name,))
+            else:
+                self.db.execute('''INSERT INTO registry_sources VALUES(?,?)
+                                   ON CONFLICT(name) DO UPDATE SET url=excluded.url''', (name, url))
+            return self.profiles()
+
     def profiles(self):
-        sources = [{'name': k, 'url': v.url} for k, v in Registry.sources().items()]
+        sources = [dict(name=k, url=v.url, managed=v.managed, authenticated=bool(v.token))
+                   for k, v in Registry.sources(self.db).items()]
         items = []
         for row in self.db.execute('SELECT * FROM profiles WHERE current_id IS NOT NULL ORDER BY name'):
             lock = self.lock(row['current_id'])
             items.append(dict(profile_id=row['name'], lock_id=row['current_id'], previous_lock_id=row['previous_id'],
                               source=lock['source'], roots=lock['roots'], overrides=lock.get('overrides', {}),
+                              registries=lock.get('registries', {}),
                               peer_enabled=swarm.configured(), packages=self.display_packages(lock)))
         return {'sources': sources, 'items': items}
 

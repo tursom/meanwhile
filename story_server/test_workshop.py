@@ -91,6 +91,49 @@ class WorkshopFixture(IsolatedHTTP):
 
 
 class WorkshopHTTP(WorkshopFixture):
+    def test_source_management_and_credentials(self):
+        path = BASE + '/sources/public'
+        os.environ['STORY_REGISTRY_TOKEN_PUBLIC'] = 'never-borrow-this'
+        self.call(path, {'url': DEMO}, expected=403, method='PUT')
+        self.call(path + '/check', expected=403)
+        for url in ('http://example.org', 'https://user:pass@example.org', 'https://example.org?secret',
+                    'https://example.org/#bad', 'https://example.org/v1/'):
+            self.call(path, {'url': url}, 'admin', 400, method='PUT')
+        self.call(path, {'url': DEMO, 'token': 'bad'}, 'admin', 422, method='PUT')
+        self.call(BASE + '/sources/demo', {'url': MIRROR, 'expected_url': DEMO}, 'admin', 409, method='PUT')
+        self.call(BASE + '/sources/demo', {'expected_url': DEMO}, 'admin', 409, method='DELETE')
+        result = self.call(path, {'url': DEMO + '/'}, 'admin', method='PUT')
+        self.assertEqual(result, self.call(BASE + '/profiles', token='admin'))
+        self.assertNotIn('demo-secret', json.dumps(result))
+        self.assertEqual(result['sources'][-1], dict(name='public', url=DEMO, managed=True, authenticated=False))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.call(path + '/check', token='admin'), dict(site_id='local', url=DEMO))
+        self.assertEqual(self.requests, [(DEMO, '', '/info')])
+        self.call(path, {'url': MIRROR}, 'admin', 409, method='PUT')
+        self.call(path, {'url': MIRROR, 'expected_url': DEMO}, 'admin', method='PUT')
+        self.call(path, {'expected_url': DEMO}, 'admin', 409, method='DELETE')
+        with patch.dict(os.environ, STORY_REGISTRIES=json.dumps({'public': DEMO})):
+            self.call(path + '/check', token='admin')
+            self.assertEqual(self.requests[-1], (DEMO, 'never-borrow-this', '/info'))
+        self.call(path + '/check', token='admin')
+        self.assertEqual(self.requests[-1], (MIRROR, '', '/info'))
+        self.call(path, {'expected_url': MIRROR}, 'admin', method='DELETE')
+        self.call(path + '/check', token='admin', expected=400)
+
+    def test_source_removal_preserves_cross_source_locks(self):
+        path = BASE + '/sources/public'
+        self.call(path, {'url': MIRROR}, 'admin', method='PUT')
+        plan = self.plan(overrides={'life': 'public'})
+        installed = self.apply(plan)
+        result = self.call(path, {'expected_url': MIRROR}, 'admin', method='DELETE')
+        self.assertEqual(result['items'][0]['registries'], plan['registries'])
+        self.assertEqual(result['items'][0]['lock_id'], installed['lock_id'])
+        self.requests.clear()
+        self.plan(overrides={'life': 'public'}, expected=400)
+        self.assertEqual(self.requests, [])
+        self.call(path, {'url': MIRROR}, 'admin', method='PUT')
+        self.plan(overrides={'life': 'public'})
+
     def test_cross_source_resolution_only_uses_local_aliases(self):
         self.entries[FANTASY]['requires']['human'].update(source='demo', url='https://invalid.example')
         roots = ['mirror:' + ROOT]

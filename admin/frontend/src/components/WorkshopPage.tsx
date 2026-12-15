@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Eye, FileInput, HardDrive, Play, Plus, RefreshCw, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Check, Eye, FileInput, HardDrive, Play, Plus, RefreshCw, RotateCcw, Server, Trash2, Upload } from 'lucide-react';
 import { api } from '../api';
 import type { BundleInput, ImportInput, PlanInput, ProfileLock, PublishInput, PublishPreview, WorkshopPlan, WorkshopProfile, WorkshopProfiles } from '../types';
 import { parseOverrides, parseRoot } from '../workshop';
@@ -10,8 +10,9 @@ import { LocalWorkshop } from './LocalWorkshop';
 import { PublishDetails, PublishForm, readAttestations } from './WorkshopPublish';
 import { packageSize, SearchPackages } from './WorkshopSearch';
 import { InstalledSecurity, SecurityDetails, type TrustAction } from './WorkshopSecurity';
+import { WorkshopSources } from './WorkshopSources';
 
-type Selection = { mode: 'start' | 'new' | 'local' | 'publish' | 'import' } | { mode: 'installed'; id: string };
+type Selection = { mode: 'start' | 'new' | 'local' | 'publish' | 'import' | 'sources' } | { mode: 'installed'; id: string };
 type Review = { kind: 'profile'; input: PlanInput | ImportInput; plan: WorkshopPlan }
   | { kind: 'publish'; input: PublishInput | BundleInput; preview: PublishPreview; fileError?: string };
 
@@ -109,6 +110,7 @@ export default function WorkshopPage({ onNotify, onCreated, onGuard }: {
   const [profiles, setProfiles] = useState<WorkshopProfiles>();
   const [selection, setSelection] = useState<Selection>({ mode: 'start' });
   const [localBusy, setLocalBusy] = useState(false);
+  const [sourceDialog, setSourceDialog] = useState(false);
   const [localDirty, setLocalDirty] = useState(false);
   const [localSession, setLocalSession] = useState(0);
   const [alias, setAlias] = useState('');
@@ -121,9 +123,10 @@ export default function WorkshopPage({ onNotify, onCreated, onGuard }: {
   const profile = selection.mode === 'installed' ? profiles?.items.find((p) => p.profile_id === selection.id) : undefined;
   const publishing = selection.mode === 'publish';
   const importing = selection.mode === 'import';
+  const managing = selection.mode === 'sources';
   const local = selection.mode === 'local' || profile?.source === '@local';
   const source = profiles?.sources.find((s) => s.name === (profile?.source ?? alias));
-  const blocked = busy || localBusy || !!review || !!lock;
+  const blocked = busy || localBusy || sourceDialog || !!review || !!lock;
 
   useEffect(() => {
     onGuard(blocked ? 'busy' : localDirty ? 'dirty' : null);
@@ -280,6 +283,8 @@ export default function WorkshopPage({ onNotify, onCreated, onGuard }: {
             onClick={() => select({ mode: 'import' })}><FileInput size={14} />导入组合</button>
           <button type="button" disabled={blocked || !profiles} className={`btn ${publishing ? 'btn-primary' : ''}`}
             onClick={() => select({ mode: 'publish' })}><Upload size={14} />发布本地包</button>
+          <button type="button" disabled={blocked || !profiles} className={`btn sources-mode ${managing ? 'btn-primary' : ''}`}
+            onClick={() => select({ mode: 'sources' })}><Server size={14} />上游管理</button>
         </div>
         <small className="muted">已安装组合 · {profiles?.items.length ?? '…'}</small>
       </div>
@@ -293,7 +298,12 @@ export default function WorkshopPage({ onNotify, onCreated, onGuard }: {
     </aside>
     <main className="main-pane">
       {!profiles ? error ? <div role="alert" className="alert alert-error">{error}</div> : <span className="muted">正在加载工坊…</span> :
-        <fieldset className="page-container workshop-body" disabled={busy || !!review || !!lock}>
+        managing ? <WorkshopSources profiles={profiles} onDialog={setSourceDialog} onNotify={onNotify}
+          onUse={(name) => { setAlias(name); select({ mode: 'new' }); }}
+          onChange={(next) => {
+            setProfiles(next);
+            setAlias((current) => next.sources.some((s) => s.name === current) ? current : next.sources[0]?.name ?? '');
+          }} /> : <fieldset className="page-container workshop-body" disabled={busy || !!review || !!lock}>
           <div className="toolbar">
             <strong>{publishing ? '发布本地包' : importing ? '导入组合' : profile ? `组合 · ${profile.profile_id}` : local ? '离线组合' : '新建组合'}</strong>
             {profile && <div className="toolbar-right">
@@ -331,6 +341,7 @@ export default function WorkshopPage({ onNotify, onCreated, onGuard }: {
               refresh();
             }} /> : importing ? <ImportForm items={profiles.items} sources={profiles.sources} onPreview={preview} /> : profile?.source === '@peer' ? null : !source ? <div className="field">
             <span className="muted">{profile ? '此组合的源未配置' : '本机尚未配置工坊源'}</span>
+            <div><button className="btn" type="button" onClick={() => select({ mode: 'sources' })}><Server size={14} />管理工坊源</button></div>
             {profile?.roots.map((root) => <span className="mono" key={root}>{root}</span>)}
           </div> : publishing ? <PublishForm key={source.name} source={source.name} onPreview={preview} /> :
             <div key={JSON.stringify([profile?.profile_id, source.name])} className="grid-2 workshop-columns">

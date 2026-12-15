@@ -20,6 +20,7 @@ import type {
   WorkshopProfiles,
   WorkshopSearch,
   WorkshopSecurity,
+  WorkshopSite,
   WorkshopUpdates,
 } from './types';
 
@@ -187,6 +188,13 @@ export const api = {
 
   // Workshop
   workshopProfiles: (signal?: AbortSignal) => request<WorkshopProfiles>('/workshop/profiles', { signal }),
+  checkSource: (name: string, signal: AbortSignal) => request<WorkshopSite>(`/workshop/sources/${encodeURIComponent(name)}/check`, { signal }),
+  saveSource: (name: string, url: string, expected_url?: string) => request<WorkshopProfiles>(`/workshop/sources/${encodeURIComponent(name)}`, {
+    method: 'PUT', body: JSON.stringify({ url, expected_url }),
+  }),
+  removeSource: (name: string, expected_url: string) => request<WorkshopProfiles>(`/workshop/sources/${encodeURIComponent(name)}`, {
+    method: 'DELETE', body: JSON.stringify({ expected_url }),
+  }),
   workshopExport: (lock: ProfileLock, signal?: AbortSignal, action: 'export' | 'transfer' = 'export') =>
     request<ImportInput['document']>(workshopLockPath(lock, action), { signal }),
   workshopUpdates: (lock: ProfileLock, signal?: AbortSignal) =>

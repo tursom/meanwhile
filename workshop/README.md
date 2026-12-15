@@ -66,7 +66,13 @@ admin/.venv/bin/python -B tools/workshop_smoke.py --serve
 
 ## 接入自己的资源站
 
-在启动 `./admin/start.sh` 或 `.\admin\start.ps1` 的进程中配置下列环境变量。源别名由小写字母开头，允许小写字母、数字、下划线，最长 64 字符。只接受 HTTPS，回环开发地址允许 HTTP。一个组合可显式使用多个源；只连接本机配置的地址，不跟随重定向，不使用远端返回的 URL 或源别名来下载依赖。
+**公开站**：管理台 → 创意工坊 → 上游管理 → 添加上游，填写别名和站点基址（不加 `/v1`）。保存到游戏服务的工坊库，立即生效，所有使用该库的管理端共享。保存不联网；点「测试连接」才会查询 `/v1/info`，校验协议并显示站点 ID，不代表拥有发布权限。点「用此源新建」可直接选择该站作为新组合的默认源。
+
+上游列表按在线组合的当前锁展示关联，包括跨源依赖。改址和移除不改锁、不删除缓存或存档，但可能影响后续更新。缺失的别名可按锁定地址补回，核对地址和站点 ID 后再使用。地址相同但身份变化时也不会自动迁移。
+
+**私有站或发布账号**：在启动 `./admin/start.sh` 或 `.\admin\start.ps1` 的进程中配置下列环境变量。环境源只读，优先于同名本机源；移除环境配置并重启后，同名本机源重新生效。本机添加的源始终匿名，不继承任何同名令牌。
+
+源别名由小写字母开头，允许小写字母、数字、下划线，最长 64 字符。只接受 HTTPS，回环开发地址允许 HTTP。一个组合可显式使用多个源；只连接本机配置的地址，不跟随重定向，不使用远端返回的 URL 或源别名来下载依赖。
 
 ```sh
 export STORY_REGISTRIES='{"community":"https://packages.example.org","dev":"http://127.0.0.1:8780"}'
@@ -75,7 +81,9 @@ export STORY_REGISTRY_TOKEN_COMMUNITY="$MY_PUBLISH_TOKEN"
 ./admin/start.sh
 ```
 
-`STORY_REGISTRY_TOKEN_<大写源别名>` 仅供本机服务连接该站，不要填入游戏令牌或将站点管理员密钥交给玩家。更换别名指向时同时检查令牌。默认存储在 `~/.local/share/meanwhile/workshop/index.sqlite`，可用 `STORY_WORKSHOP_HOME` 指定目录。配置变更后自行重启本机游戏服务。公开站匿名搜索下载不需要远端令牌。
+`STORY_REGISTRY_TOKEN_<大写源别名>` 仅供本机服务连接该站，不要填入游戏令牌或将站点管理员密钥交给玩家。更换别名指向时同时检查令牌。工坊库默认存储在 `~/.local/share/meanwhile/workshop/index.sqlite`，可用 `STORY_WORKSHOP_HOME` 指定目录。环境变量变更后自行重启本机游戏服务。公开站匿名搜索下载不需要远端令牌。
+
+管理 API（前缀 `/api/v1/workshop`）：`GET /profiles` 的 `sources` 包含 `managed`（本机可编辑）、`authenticated`（已配置令牌），在线组合的 `registries` 为锁定站点。`PUT /sources/{别名}` 传 `{"url":"站点基址"}` 新增；改址需追加 `expected_url` 原地址。`DELETE /sources/{别名}` 传 `{"expected_url":"原地址"}` 移除。别名已存在、只读或原地址不符返回 409。`GET /sources/{别名}/check` 检查已配置的站点。
 
 ## 玩家流程
 

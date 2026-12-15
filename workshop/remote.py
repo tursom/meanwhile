@@ -11,6 +11,8 @@ from urllib.parse import urlencode, urlsplit
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from typing_extensions import TypedDict
 
+from .storage import index
+
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PACKAGES = 64
@@ -90,9 +92,25 @@ class RegistryError(Exception):
 class Registry:
     url: str
     token: str = field(default='', repr=False)
+    managed: bool = False
+
+    @staticmethod
+    def base_url(value):
+        url = value.rstrip('/')
+        try:
+            parts = urlsplit(url)
+            if (not parts.hostname or parts.username is not None or '?' in url or '#' in url
+                    or parts.port == 0 or not url.isascii() or '\\' in url
+                    or any(ord(c) <= 32 or ord(c) == 127 for c in url)
+                    or not (parts.scheme == 'https' or parts.scheme == 'http'
+                            and parts.hostname in ('localhost', '127.0.0.1', '::1'))):
+                raise ValueError
+        except ValueError:
+            raise ValueError('请填写不含凭据、查询参数和片段的 HTTPS 基址，仅回环地址允许 HTTP') from None
+        return url
 
     @classmethod
-    def sources(cls):
+    def environment(cls):
         try:
             values = json.loads(os.getenv('STORY_REGISTRIES', '{}'))
             if not isinstance(values, dict):
@@ -101,18 +119,22 @@ class Registry:
             for name, value in values.items():
                 if not re.fullmatch(NAME, name) or not isinstance(value, str):
                     raise ValueError
-                url = value.rstrip('/')
-                parts = urlsplit(url)
-                if (not parts.hostname or parts.username is not None or parts.query or parts.fragment
-                        or parts.port == 0 or not url.isascii() or '\\' in url
-                        or any(ord(c) <= 32 for c in url)
-                        or not (parts.scheme == 'https' or parts.scheme == 'http'
-                                and parts.hostname in ('localhost', '127.0.0.1', '::1'))):
-                    raise ValueError
-                sources[name] = cls(url, os.getenv('STORY_REGISTRY_TOKEN_' + name.upper(), ''))
+                sources[name] = cls(cls.base_url(value), os.getenv('STORY_REGISTRY_TOKEN_' + name.upper(), ''))
             return sources
         except ValueError:
             raise ValueError('STORY_REGISTRIES 应为 {"源别名":"HTTPS 地址"}，仅回环地址允许 HTTP') from None
+
+    @classmethod
+    def sources(cls, db=None):
+        if db is None:
+            with index() as connection:
+                return cls.sources(connection)
+        sources = cls.environment()
+        for name, url in db.execute('SELECT name, url FROM registry_sources ORDER BY rowid'):
+            # Only operator-configured addresses may receive environment credentials.
+            if name not in sources:
+                sources[name] = cls(cls.base_url(url), managed=True)
+        return sources
 
     def request(self, path, body=None, *, binary=False):
         parts = urlsplit(self.url)
