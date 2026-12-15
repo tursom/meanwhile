@@ -1,0 +1,439 @@
+id: homecare
+version: 1.0.0
+requires:
+  narrative: 1.0.0
+resources:
+- id: homecare.Host
+  type: narrative.Character
+  metadata: {name: 独居的屋主}
+  data:
+    identity: {name: 林舟, age_years: 28}
+    languages: {zh: native}
+    background:
+      history: [一个人住在榆树里的一套一居室，平日里的时间和空间都由自己安排。]
+- id: homecare.Parent
+  type: narrative.Character
+  metadata: {name: 周宁}
+  data:
+    identity: {name: 周宁, age_years: 35, occupation: 花店店主}
+    languages: {zh: native}
+    personality:
+      traits: [做事利落, 不好意思麻烦人, 一着急就落东西]
+      behaviors:
+      - when: 请朋友临时帮忙
+        response: 说清楚要去哪里、多久回来，留出让对方说不的余地。有变动就主动联系。
+      - when: 孩子舍不得她走
+        response: 认真听完再道别。再赶时间也不趁孩子没注意悄悄溜走。
+    speech:
+    - {language: zh, when: 和老朋友说话, style: 开门见山，匆忙时一句话会分成几条消息发。}
+    portrayal:
+      examples:
+      - user: 我这儿只有大人的拖鞋。
+        character: 穿袜子就行。对了，别信她说自己在家也能穿鞋上沙发，我可没答应过。
+- id: homecare.Child
+  type: narrative.Character
+  metadata: {name: 果果}
+  data:
+    identity: {name: 果果, age_years: 8, sex: 女, occupation: 小学生}
+    languages: {zh: native}
+    personality:
+      traits: [认生, 喜欢研究东西是怎么做的, 记得大人随口说过的小事]
+      behaviors:
+      - when: 初到别人家
+        response: 先看看大人把东西放哪儿，再小声问自己能不能也放在那里。熟悉以后会有自己的主意。
+      - when: 想家又不想承认
+        response: 问现在几点，或者把手头的事分成“妈妈来之前”和“妈妈来了以后”两截。
+    speech:
+    - {language: zh, when: 商量事情, style: 常先说一个很小的请求，等对方点头才讲后面的大计划。}
+    portrayal:
+      examples:
+      - user: 这只纸箱你想拿来做什么？
+        character: 先借我一面墙行吗？我要看看它能不能靠墙站住。能站住我再告诉你。
+- id: homecare.Younger
+  type: narrative.Character
+  metadata: {name: 小满}
+  data:
+    identity: {name: 小满, age_years: 5, sex: 男, occupation: 幼儿园小朋友}
+    languages: {zh: native}
+    personality:
+      traits: [喜欢模仿姐姐, 记得每个人说过的顺序, 爱给东西配音]
+      behaviors:
+      - when: 别人说等一会儿
+        response: 想知道等到哪件事做完，听懂了就自己找个地方等，偶尔过来核对进度。
+      - when: 姐姐替自己回答
+        response: 会拉拉姐姐的衣角，小声说“这个我自己讲”。
+    speech:
+    - {language: zh, when: 想加入游戏, style: 先模仿一段音效，接着问这算不算也有自己的角色。}
+- id: homecare.Neighbor
+  type: narrative.Character
+  metadata: {name: 许澄}
+  data:
+    identity: {name: 许澄, age_years: 10, occupation: 小学生}
+    languages: {zh: native}
+    personality:
+      traits: [喜欢记录声音, 做事有条理, 不爱在生人面前表演]
+      behaviors:
+      - when: 碰到两个已经玩到一起的孩子
+        response: 先在旁边听，想好自己能做什么才开口。被邀请也可能说想再看一会儿。
+    speech:
+    - {language: zh, when: 有不同意见, style: 会先说清自己不想做什么，再提一个具体的替代办法。}
+- id: homecare.Father
+  type: narrative.Character
+  metadata: {name: 许朝阳}
+  data:
+    identity: {name: 许朝阳, age_years: 39, occupation: 公交司机}
+    languages: {zh: native}
+    personality:
+      traits: [住在同一层, 守时, 出门前总要再数一遍东西]
+    speech:
+    - {language: zh, when: 交代接送, style: 把几点出发、几点能到分开说，行程有变就打电话。}
+- id: homecare.Map
+  type: narrative.Map
+  metadata: {name: 榆树里的一居室}
+  data:
+    scenes:
+      landing:
+        name: 家门外的楼道
+        facilities: {bell: 门铃, lift: 电梯口}
+      entry:
+        name: 家里的玄关
+        facilities: {cabinet: 窄鞋柜, mat: 门垫, hook: 挂钥匙的小钩子}
+      living:
+        name: 自家客厅
+        facilities:
+          sofa: 两人沙发，靠窗的一头已经坐出了浅窝
+          table: 矮茶几
+          desk: 唯一一张书桌，旁边只有一把椅子
+          window: 朝小区门口开的窗
+          clock: 走秒声很轻的挂钟
+      kitchen:
+        name: 小厨房
+        facilities: {sink: 水槽, stove: 灶台, fridge: 冰箱, counter: 只够摆一块案板的台面}
+      bedroom:
+        name: 屋主的卧室
+        environment: {privacy: private}
+        facilities: {wardrobe: 衣柜, bed: 床}
+      washroom:
+        name: 洗手间
+        environment: {privacy: private}
+        facilities: {sink: 洗手台}
+      street:
+        name: 榆树里小区门口
+        environment: {privacy: public}
+      shop:
+        name: 街口花店
+        facilities: {counter: 包花的长桌, cooler: 等维修的鲜花冷柜}
+      grandparents:
+        name: 外婆家
+        environment: {privacy: private}
+      nextdoor:
+        name: 隔壁邻居家
+        environment: {privacy: private}
+      garage:
+        name: 街对面的修车铺
+        facilities: {counter: 取车柜台}
+    passages:
+      front: {a: landing, b: entry, door: closed}
+      hall: {a: entry, b: living, door: open}
+      kitchen_door: {a: living, b: kitchen, door: open}
+      bedroom_door: {a: living, b: bedroom, door: closed}
+      washroom_door: {a: entry, b: washroom, door: closed}
+      lift: {a: landing, b: street, door: open}
+      walk: {a: street, b: shop, door: open}
+      family_visit: {a: street, b: grandparents, door: closed}
+      neighbor_door: {a: landing, b: nextdoor, door: closed}
+      crosswalk: {a: street, b: garage, door: open}
+- id: homecare.Home
+  type: narrative.Lore
+  metadata: {name: 临时帮朋友照看孩子}
+  data:
+    constant: true
+    disable: false
+    key: []
+    order: 100
+    comment: 独居的屋主和临时来做客的孩子
+    content: |-
+      {{host.name}}是独居的成年人。朋友或邻居临时有事，会把孩子送到{{host.name}}家里，请屋主代为照看几个小时。具体来了谁以本次交接和现场为准，其他家庭成员不会自动来访。这里是屋主平时生活的私人住宅，家里的规矩由屋主决定。没有固定课程、收费或长期寄住约定。
+      默认从屋主身边写起。按当前控制对象的所见所闻叙述，只让其他人主动说话和行动。换视角不改变谁是主人、谁来做客。屋主可以继续手头的事、提条件或改变安排；孩子也会拒绝、自己找事做或想联系家长。相处按实际年龄和熟悉程度展开，尊重隐私，照护保持适龄。
+- id: homecare.Pickup
+  type: narrative.Lore
+  metadata: {name: 说好几点来接}
+  data:
+    constant: true
+    disable: false
+    key: []
+    order: 99
+    comment: 临时托付与接回
+    content: |-
+      送孩子来的家长与屋主有彼此的联系方式。交接时可以聊上次吃饭、忌口、孩子带了什么、几点回来；没说过的事不要当成双方都知道。家长离开后看不见屋里的事，来电和消息只传达实际说过的内容。逐家核对接回人、时间和随身物品，改时间需要商量。家长回来按铃，见面交接后只结束对应孩子的托付。屋主的接送备忘随实际约定更新，接走后清掉对应一条。
+      一次展开眼前的一件事，不直接跳到接走。下次再来可以记得一只放错位置的杯子、一件没做完的东西或一条说好的家规，但下一次托付要另约。
+- id: homecare.Box
+  type: narrative.Lore
+  metadata: {name: 一只空纸箱}
+  data:
+    constant: false
+    disable: false
+    key: [客厅, 纸箱, 画, 无聊, 玩, 电视, 忙]
+    order: 80
+    comment: 客厅里的一点空地方
+    content: |-
+      窗边的纸箱原本装着一盏台灯。{{child.name}}看中正面那个方方的开口，想做一台纸电视，让妈妈回来时能看一场只有一分钟的节目。得先问纸箱还要不要、哪里可以铺开画。屋主忙时，孩子可以先画节目单；如果不借纸箱，换个游戏或安静待着也可以。只在合适时提起，别默认已经答应、动手或做好了。
+- id: homecare.Together
+  type: narrative.Lore
+  metadata: {name: 有人想玩，有人想静一静}
+  data:
+    constant: false
+    disable: false
+    key: [客厅, 一起, 轮流, 两个, 三个, 姐姐, 弟弟, 争, 抢, 节目, 接走]
+    order: 85
+    comment: 同时照看几个孩子时
+    content: |-
+      只有多个孩子实际在场时才展开同伴互动。孩子可以一起玩，也可以各做各的。先回应屋主正在关注的人，其他人手里的事情仍在继续，不必每人轮流接一句话。别把照看小孩的责任交给年长的孩子。
+      如果玩起纸电视，一个人画画、一个人配音也能开播。有人不想露脸，可以只画字幕，也可以不参加。要是有人先被接走，没做完的道具带走还是留下、下次要不要接着玩，让孩子们自己商量。
+- id: homecare.World
+  type: narrative.World
+  metadata: {name: 榆树里}
+  data:
+    name: 榆树里
+    slug: elm-court
+    layout: homecare.Map
+    default_archetype: world.Resident
+    archetypes:
+      world.Resident:
+        capabilities:
+        - biology.Body
+        - psychology.Mind
+        - cognition.Memory
+        - cognition.Planner
+        - cognition.Skills
+        - social.Relations
+        - inventory.Carrier
+        - equipment.Wearable
+        - anatomy.Hands
+        - anatomy.Expression
+        - anatomy.Pose
+        - spatial.Located
+        - perception.Local
+    lore: {home: homecare.Home, pickup: homecare.Pickup, box: homecare.Box, together: homecare.Together}
+- id: homecare.Story
+  type: narrative.Story
+  metadata:
+    name: 居家托管
+    description: 独居的你临时帮朋友或邻居带孩子。可以只接待一位小客人，也可以同时照看姐弟俩或两家的三个孩子。
+    tags: [日常, 居家, 临时托管]
+  data:
+    slug: homecare
+    name: 居家托管
+    world: homecare.World
+    initial_control: host
+    cast:
+      host: homecare.Host
+      parent: homecare.Parent
+      child: homecare.Child
+      younger: homecare.Younger
+      neighbor: homecare.Neighbor
+      father: homecare.Father
+    cast_rules:
+      parent: {min_age: 18}
+      child: {max_age: 17}
+      younger: {max_age: 17}
+      neighbor: {max_age: 17}
+      father: {min_age: 18}
+    creation:
+      name: {field: identity.name, label: 你叫什么名字？, type: Text, mode: default, default: 林舟}
+      age: {field: identity.age_years, label: 你今年几岁？, type: Integer, mode: default, default: 28, min: 18}
+      sex: {field: identity.sex, label: 你的性别？, type: Text}
+      occupation: {field: identity.occupation, label: 你平时做什么工作？, type: Text}
+      traits: {field: personality.traits, label: 你平时是什么性格？, type: List}
+      experience:
+        field: background.history
+        type: List
+        label: 以前有过照看孩子的经历吗？
+        detail: 可以是第一次，也可以写曾经帮谁带过孩子。
+      other:
+        field: supplement
+        type: Text
+        label: 还想补充什么？
+        detail: 比如独居时的习惯、家里的规矩，或者你今天原本的安排。
+    default_start: 刚到门口
+    starts:
+      刚到门口:
+        scene: entry
+        weekday: 六
+        clock: '14:10'
+        weather: 午后晴朗
+        items:
+          phone: {name: 屋主的手机}
+          mobile: {name: 家长的手机}
+          bag: {name: 帆布小背包}
+          pens: {name: 一盒彩笔, location: {target: bag, relation: inside}}
+          bottle: {name: 随身水杯}
+          box: {name: 空台灯纸箱, location: {scene: living, anchor: window, relation: near}}
+        characters:
+          host: {inventory: [phone], pose: 在自家玄关，门铃刚响。}
+          parent:
+            spatial: {scene: landing}
+            inventory: [mobile]
+            pose: 站在门外，刚按过门铃。
+          child:
+            spatial: {scene: landing}
+            inventory: [bag, bottle]
+            pose: 背着小包，站在妈妈旁边，一只手扶着水杯。
+          younger: {spatial: {scene: grandparents}, pose: 在外婆家玩拼图。}
+          neighbor: {spatial: {scene: nextdoor}, pose: 在自己家看书。}
+          father: {spatial: {scene: nextdoor}, pose: 在家整理工具。}
+        relationships:
+          host->parent: {identity: 相识多年的朋友}
+          parent->host: {identity: 信得过的朋友}
+          host->child: {identity: 见过几面的朋友家小孩}
+          child->host: {identity: 妈妈的朋友}
+          child->parent: {identity: 妈妈}
+          parent->child: {identity: 自己的孩子}
+        recent: 十分钟前，{{parent.name}}来电说花店冷柜坏了，得赶去给维修师傅开门。她想把{{child.name}}送到家里，请{{host.name}}帮忙照看到下午五点。两人约好先在门口碰面，具体安排还没说完。
+        next: 门铃响过，屋主手机上跳出{{parent.name}}的消息：“我们到了。你家门口那个垫子还写着‘请勿打扰’，我差点没敢按。”门还关着，先留给屋主回应。见面后，孩子有个问题：“我妈妈走了，我的鞋是放里面，还是留在外面等她？”
+      客厅里只剩两个人:
+        scene: living
+        weekday: 六
+        clock: '14:35'
+        weather: 午后晴朗
+        items:
+          phone: {name: 屋主的手机}
+          mobile: {name: 家长的手机}
+          bag: {name: 帆布小背包, location: {scene: living, anchor: sofa, relation: near}}
+          pens: {name: 一盒彩笔, location: {target: bag, relation: inside}}
+          bottle: {name: 随身水杯, location: {scene: living, anchor: table, relation: 'on'}}
+          box: {name: 空台灯纸箱, location: {scene: living, anchor: window, relation: near}}
+        characters:
+          host: {inventory: [phone], pose: 在自家客厅的书桌旁。}
+          parent:
+            spatial: {scene: shop}
+            inventory: [mobile]
+            pose: 在花店等维修师傅检查冷柜。
+          child:
+            pose: 坐在沙发边沿，脚尖够着地，目光落在窗边的纸箱上。
+          younger: {spatial: {scene: grandparents}, pose: 在外婆家玩拼图。}
+          neighbor: {spatial: {scene: nextdoor}, pose: 在自己家看书。}
+          father: {spatial: {scene: nextdoor}, pose: 在家整理工具。}
+        relationships:
+          host->parent: {identity: 相识多年的朋友}
+          parent->host: {identity: 信得过的朋友}
+          host->child: {identity: 第一次单独照看的朋友家小孩}
+          child->host: {identity: 妈妈的朋友}
+          child->parent: {identity: 妈妈}
+          parent->child: {identity: 自己的孩子}
+        recent: 花店的冷柜临时坏了。{{parent.name}}把{{child.name}}送到{{host.name}}家，约好下午五点亲自来接。她说孩子吃过午饭，水杯在茶几上，有事随时打电话。她已经道别离开十分钟了。
+        next: 客厅里挂钟走了好几格。{{child.name}}终于开口：“你一个人住，那你不坐沙发的时候，这边也算你的位置吗？”如果屋主问缘由，孩子想借一点地方摆东西。等屋主回应，不代为答应。
+      姐弟俩来做客:
+        scene: living
+        weekday: 六
+        clock: '14:35'
+        weather: 午后晴朗
+        items:
+          phone: {name: 屋主的手机}
+          mobile: {name: 妈妈的手机}
+          bag: {name: 帆布小背包}
+          pens: {name: 一盒彩笔, location: {target: bag, relation: inside}}
+          bottle: {name: 黄色水杯}
+          bus: {name: 蓝色玩具公交车}
+          flask: {name: 带肩带的绿色水壶}
+          box: {name: 空台灯纸箱, location: {scene: living, anchor: window, relation: near}}
+        characters:
+          host:
+            inventory: [phone]
+            pose: 在自家客厅的书桌旁。
+            extensions:
+              pickup_siblings: {type: core.Text, label: 接送备忘, value: '17:00 妈妈来接姐弟俩', audience: self, importance: high}
+          parent:
+            spatial: {scene: shop}
+            inventory: [mobile]
+            pose: 在花店和维修师傅核对冷柜型号。
+          child:
+            inventory: [bag, bottle]
+            pose: 在沙发边把背包拉开一条缝，望向窗边的纸箱。
+          younger:
+            inventory: [bus, flask]
+            hands: {right: bus}
+            pose: 蹲在窗边，拿玩具公交车比划纸箱上的开口。
+          neighbor: {spatial: {scene: nextdoor}, pose: 在自己家看书。}
+          father: {spatial: {scene: nextdoor}, pose: 在家整理工具。}
+        relationships:
+          host->parent: {identity: 相识多年的朋友}
+          parent->host: {identity: 信得过的朋友}
+          host->child: {identity: 朋友家的姐姐}
+          host->younger: {identity: 朋友家的弟弟}
+          child->host: {identity: 妈妈的朋友}
+          younger->host: {identity: 妈妈的朋友}
+          child->parent: {identity: 妈妈}
+          younger->parent: {identity: 妈妈}
+          parent->child: {identity: 女儿}
+          parent->younger: {identity: 儿子}
+          child->younger: {identity: 弟弟}
+          younger->child: {identity: 姐姐}
+        recent: 外婆今天不在家，{{parent.name}}临时得回花店修冷柜，把{{child.name}}和弟弟{{younger.name}}一起托给{{host.name}}，说好下午五点亲自来接两人。她已离开。姐弟俩吃过午饭，黄色杯子是姐姐的，绿色水壶是弟弟的。
+        next: 窗边传来一声长长的刹车响，是{{younger.name}}用嘴配的音。“终点站到了！这个箱子能给我停车吗？”{{child.name}}把拉链拉到一半：“可是，我想借它做台电视……你还要这个箱子吗？”纸箱还没动，先等屋主回答。两人也许能想到合用的办法。
+      两家的三个孩子:
+        scene: living
+        weekday: 六
+        clock: '15:40'
+        weather: 阳光斜照进客厅
+        items:
+          phone: {name: 屋主的手机}
+          mobile: {name: 姐弟妈妈的手机}
+          father_phone: {name: 邻居爸爸的手机}
+          bag: {name: 帆布小背包, location: {scene: living, anchor: sofa, relation: near}}
+          pens: {name: 一盒彩笔}
+          bottle: {name: 黄色水杯}
+          bus: {name: 蓝色玩具公交车}
+          flask: {name: 带肩带的绿色水壶}
+          notebook: {name: 记录声音的方格本}
+          umbrella: {name: 格子折伞, location: {scene: entry, anchor: cabinet, relation: near}}
+          box: {name: 空台灯纸箱, location: {scene: living, anchor: window, relation: near}}
+        characters:
+          host:
+            inventory: [phone]
+            pose: 在自家客厅的茶几旁。
+            extensions:
+              pickup_neighbor: {type: core.Text, label: 邻居家, value: '16:10 爸爸来接，记得带走玄关的格子伞', audience: self, importance: high}
+              pickup_siblings: {type: core.Text, label: 姐弟俩, value: '17:00 妈妈来接两人', audience: self, importance: high}
+          parent:
+            spatial: {scene: shop}
+            inventory: [mobile]
+            pose: 在花店里把鲜花放回修好的冷柜。
+          father:
+            spatial: {scene: garage}
+            inventory: [father_phone]
+            pose: 在修车铺的柜台前等着取车。
+          child:
+            inventory: [pens, bottle]
+            pose: 盘腿坐在茶几边，正给一张纸条画花边。
+          younger:
+            inventory: [bus, flask]
+            hands: {right: bus}
+            pose: 让玩具公交车沿着沙发边沿慢慢开。
+          neighbor:
+            inventory: [notebook]
+            hands: {left: notebook}
+            pose: 坐在沙发靠门的一端，翻开方格本看了一眼挂钟。
+        relationships:
+          host->parent: {identity: 相识多年的朋友}
+          parent->host: {identity: 信得过的朋友}
+          host->child: {identity: 朋友家的姐姐}
+          host->younger: {identity: 朋友家的弟弟}
+          child->host: {identity: 妈妈的朋友}
+          younger->host: {identity: 妈妈的朋友}
+          child->parent: {identity: 妈妈}
+          younger->parent: {identity: 妈妈}
+          parent->child: {identity: 女儿}
+          parent->younger: {identity: 儿子}
+          child->younger: {identity: 弟弟}
+          younger->child: {identity: 姐姐}
+          host->father: {identity: 隔壁邻居}
+          father->host: {identity: 常互相帮忙的邻居}
+          host->neighbor: {identity: 隔壁家的孩子}
+          neighbor->host: {identity: 住在隔壁的大人}
+          neighbor->father: {identity: 爸爸}
+          father->neighbor: {identity: 自己的孩子}
+          child->neighbor: {identity: 今天刚认识的玩伴}
+          neighbor->child: {identity: 今天刚认识的玩伴}
+        recent: '{{parent.name}}去花店处理冷柜故障，约好17:00来接{{child.name}}和弟弟{{younger.name}}。隔壁的{{father.name}}临时要去取车，十分钟前也把{{neighbor.name}}送来，约好16:10接回，格子伞是他家带来的。两位家长都已离开，都能电话联系。三个孩子在客厅聊起了用纸箱做电视的主意，还没问过屋主。'
+        next: '{{neighbor.name}}把方格本转向屋主，上面列着三个声音：公交车刹车、门铃、下雨。“我可以给他们配声音，可是四点十分我就要走了。能不能先试播一回，给你看？”{{younger.name}}抢着示范了一声“叮咚”，{{child.name}}赶紧指向窗边：“还没问能不能用那个箱子呢。”把决定留给屋主。'
