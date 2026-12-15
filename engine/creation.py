@@ -199,8 +199,9 @@ def build(config, origin, template, answers, seed, *, definitions=None, catalog=
     return Card.model_validate(data), state
 
 
-def apply(state, edits):
-    player = setting.story(state['story_id']).initial_control
+def apply(state, edits, *, player=None):
+    if player is None:
+        player = setting.pinned_story(state).initial_control
     person = state['characters'][player]
     for key in edits.keys() - {'extensions', 'components'}:
         if key not in STATE_FIELDS or STATE_FIELDS[key] not in person:

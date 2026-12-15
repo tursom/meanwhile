@@ -63,7 +63,8 @@ def arrive(previous, source, node, args):
         state['items'][imported] = item
         guest['inventory'].append(imported)
     state['characters'][alias] = guest
-    if 'casting' in source.get('resources', {}).get('catalog', {}):
+    # Even a default cast may come from an uninstalled combination or a different version.
+    if 'resources' in state:
         state['resources'].setdefault('visitor_cast', {})[alias] = {
             'world': home.world, 'story': source['story_id'], 'instance': who, 'card': card['id']}
     state['visitors'][alias] = {

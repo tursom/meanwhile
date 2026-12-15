@@ -107,11 +107,11 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         'memory': {'long_term': start.long_term, 'recent': start.recent, 'next': start.next, 'accounts': start.accounts},
         'turn': {'input': '', 'narration': '', 'minutes': 0, 'payments': [], 'changes': {}},
     }
-    creation.apply(state, edits)
+    creation.apply(state, edits, player=config.initial_control)
     if catalog['packages']:
         resource_runtime.initialize(state, catalog, seed, setting.lore(config.world, catalog))
     type_modules.install_graph(state)
-    scenes.seed(state)
+    scenes.seed(state, start, setting.world(config.world))
     if plan and plan.initial:
         # Patches refer to the same defaulted values returned by inspect, even for optional fields.
         state = normalize(state)

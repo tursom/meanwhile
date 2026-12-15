@@ -1,0 +1,43 @@
+name: meanwhile-registry
+services:
+  db:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: registry
+      POSTGRES_DB: registry
+      POSTGRES_PASSWORD: ${REGISTRY_DB_PASSWORD:?set REGISTRY_DB_PASSWORD to a random hex string}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "registry", "-d", "registry"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  registry:
+    build:
+      context: ..
+      dockerfile: registry/Dockerfile
+    environment:
+      REGISTRY_DATABASE_URL: postgresql://registry:${REGISTRY_DB_PASSWORD}@db/registry
+      REGISTRY_ADMIN_TOKEN: ${REGISTRY_ADMIN_TOKEN:?set REGISTRY_ADMIN_TOKEN}
+      REGISTRY_PRIVATE: ${REGISTRY_PRIVATE:-0}
+      REGISTRY_REQUIRE_REVIEW: ${REGISTRY_REQUIRE_REVIEW:-0}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${REGISTRY_PORT:-8041}:8000"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/info', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+volumes:
+  db:

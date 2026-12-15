@@ -1,13 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Compass, Database, KeyRound, Library, PanelsTopLeft } from 'lucide-react';
+import { Compass, Database, KeyRound, Library, PackageOpen, PanelsTopLeft } from 'lucide-react';
 import { api, onTokenRequired, subscribeEvents } from './api';
 import { Modal } from './components/FormPrimitives';
 import { ResourcesPage } from './components/ResourcesPage';
 import { SavesPage } from './components/SavesPage';
 
 const Studio = lazy(() => import('./studio/Studio'));
+const WorkshopPage = lazy(() => import('./components/WorkshopPage'));
 const tabs = [
   { id: 'resources', label: '资源库', icon: Library },
+  { id: 'workshop', label: '创意工坊', icon: PackageOpen },
   { id: 'saves', label: '存档', icon: Database },
   { id: 'studio', label: '世界工作台', icon: PanelsTopLeft },
 ] as const;
@@ -106,6 +108,13 @@ export default function App() {
       </header>
 
       {nav === 'resources' && <ResourcesPage onNotify={notify} />}
+      {nav === 'workshop' && <Suspense fallback={<p className="main-pane">载入创意工坊…</p>}>
+        <WorkshopPage onNotify={notify} onGuard={setGuard} onCreated={(name) => {
+          setActiveSlot(name);
+          setNav('saves');
+          notify(`已创建并切换到存档「${name}」`);
+        }} />
+      </Suspense>}
       {nav === 'studio' && <Suspense fallback={<p className="main-pane">载入工作台…</p>}>
         <Studio revision={revision} onGuard={setGuard} />
       </Suspense>}

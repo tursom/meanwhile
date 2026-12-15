@@ -3,13 +3,14 @@ import { Eye, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import { api } from '../api';
 import { castIds, castingDraft, prepareCasting, type CastingDraft } from '../casting';
 import { inspectInitial, parsePatch, type Inspection } from '../initial';
-import type { Casting, CastingCatalog, CastingPreview, CreationForm, StoryItem } from '../types';
+import type { Casting, CastingCatalog, CastingPreview, CreationForm, ProfileLock, StoryItem } from '../types';
 import { CastingEditor } from './CastingEditor';
 import { CreationInput, type Answer } from './CreationInput';
 import { InitialEditor } from './InitialEditor';
 import { Modal, ValidationBanner } from './FormPrimitives';
 
-export function NewSaveDialog({ onClose, onCreated }: {
+export function NewSaveDialog({ lock, onClose, onCreated }: {
+  lock?: ProfileLock;
   onClose: () => void;
   onCreated: (name: string) => void;
 }) {
@@ -107,11 +108,11 @@ export function NewSaveDialog({ onClose, onCreated }: {
     const controller = new AbortController();
     const { signal } = controller;
     setCatalogError('');
-    api.castingCatalog(story.id, start, signal).then((next) => {
+    api.castingCatalog(story.id, start, signal, lock).then((next) => {
       if (!signal.aborted) setCatalog(next);
     }).catch((ex) => { if (!signal.aborted) setCatalogError(ex.message); });
     return () => controller.abort();
-  }, [story, start, catalogRetry]);
+  }, [story, start, catalogRetry, lock]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -122,13 +123,13 @@ export function NewSaveDialog({ onClose, onCreated }: {
     setAnswers({});
     async function load() {
       if (!story) {
-        const { items } = await api.listStories(signal);
+        const { items } = await api.listStories(signal, lock);
         if (signal.aborted) return;
-        if (!items.length) throw new Error('资源库中暂无故事');
+        if (!items.length) throw new Error(lock ? '此组合中暂无故事' : '资源库中暂无故事');
         setStories(items);
         chooseStory(items.find((item) => item.validation.valid) ?? items[0]);
       } else if (story.validation.valid) {
-        const spec = await api.storyForm(story.id, start, player, signal);
+        const spec = await api.storyForm(story.id, start, player, signal, lock);
         if (signal.aborted) return;
         setTemplates(spec.templates);
         setForm(spec);
@@ -136,7 +137,7 @@ export function NewSaveDialog({ onClose, onCreated }: {
     }
     load().catch((ex) => { if (!signal.aborted) setError(ex.message); });
     return () => controller.abort();
-  }, [story, start, player, retry]);
+  }, [story, start, player, retry, lock]);
 
   async function submit(action: 'preview' | 'inspect' | 'create') {
     if (busy || previewing || editing || !story || !form) return;
@@ -145,7 +146,7 @@ export function NewSaveDialog({ onClose, onCreated }: {
       v !== null && (!Array.isArray(v) || v.length > 0)));
     const missing = form.questions.find((q) => form.controls[q.id].required && !Object.hasOwn(cleaned, q.id));
     if (missing) return setSubmitError(`请填写：${missing.question}`);
-    const input = { start: start || undefined, player: player || undefined, answers: cleaned };
+    const input = { ...lock, start: start || undefined, player: player || undefined, answers: cleaned };
     setSubmitError('');
     try {
       if (action !== 'create') {
@@ -182,6 +183,10 @@ export function NewSaveDialog({ onClose, onCreated }: {
   }
 
   return <Modal title="新建存档与创角" onClose={() => { if (!busy) onClose(); }} large>
+    {lock && <div className="field">
+      <strong>工坊组合 · {lock.profile_id}</strong>
+      <small className="mono muted">锁定版本 {lock.lock_id}</small>
+    </div>}
     <form onSubmit={(e) => { e.preventDefault(); submit('create'); }}>
       <fieldset className="new-save" disabled={busy || !!previewing}>
         <fieldset className="new-save" disabled={editing}>

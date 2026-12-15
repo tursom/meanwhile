@@ -1,9 +1,13 @@
 """Resolve a story's local cast against the shared library and its world's overrides."""
-from functools import cache
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass
+from functools import cache, wraps
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, TypeAdapter, model_validator
 
 import rule_ir
 import resource_catalog
@@ -22,6 +26,7 @@ from type_modules import builtin_definitions
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = 'old-town'
 Identifier = Annotated[str, Field(pattern=r'^[a-z][a-z0-9_-]{0,47}$')]
+_SLUG = TypeAdapter(Identifier)
 
 
 class Presentation(Strict):
@@ -150,19 +155,56 @@ class Story(Presentation):
         return self
 
 
-@cache
-def library():
-    catalog = resource_catalog.load()
+@dataclass(frozen=True)
+class _Library:
+    manifests: dict[str, dict]
+    catalog: dict
+
+
+_active: ContextVar[_Library | None] = ContextVar('setting.library', default=None)
+
+
+def _local_cache(fn):
+    """Only the workspace participates in the server's revision-based caches."""
+    local = cache(fn)
+
+    @wraps(fn)
+    def lookup(*args, **kwargs):
+        return (local if _active.get() is None else fn)(*args, **kwargs)
+
+    lookup.cache_clear = local.cache_clear
+    lookup.cache_info = local.cache_info
+    return lookup
+
+
+def load_catalog(names=None):
+    """Fresh assembly: casting may annotate this catalog, never the candidate library."""
+    active = _active.get()
+    catalog = (resource_catalog.load(names) if active is None else
+               resource_catalog.load_closed(active.manifests, names))
     resource_runtime.validate(catalog)
     return catalog
 
 
-def _index(kind, catalog):
+@_local_cache
+def library():
+    active = _active.get()
+    return load_catalog() if active is None else active.catalog
+
+
+def _index(kind, catalog, *, strict=False):
     result = {}
     for key, data in resource_runtime._entries(catalog, 'narrative.' + kind):
-        slug = data['slug']
+        slug = data.get('slug')
+        if not isinstance(slug, str):
+            raise ValueError(f'{key} 的{kind}短名无效：{slug!r}')
+        if strict:
+            try:
+                _SLUG.validate_python(slug, strict=True)
+            except ValueError as exc:
+                raise ValueError(f'{key} 的{kind}短名无效：{slug!r}') from exc
         if slug in result:
-            raise ValueError(f'重复的{kind}短名：{slug}')
+            raise ValueError(f'重复的{kind}短名：{slug}（{result[slug]}、{key}）')
         result[slug] = key
     return result
 
@@ -177,7 +219,11 @@ def resolve_story(story_id, catalog):
         raise ValueError(f'未知故事：{story_id}')
     data = dict(catalog['resources'][key]['data'])
     data.pop('slug')
-    data['world'] = catalog['resources'][data['world']]['data']['slug']
+    ref = data.get('world')
+    target = catalog['resources'].get(ref) if isinstance(ref, str) else None
+    if not target or target['type'] != 'narrative.World':
+        raise ValueError(f'{key} 的世界引用无效：{ref}')
+    data['world'] = target['data'].get('slug')
     config = Story.model_validate({**data, 'content': [key.partition('.')[0]]})
     if 'external' in config.cast or config.default_start not in config.starts:
         raise ValueError('故事使用保留实例名或缺少默认起点')
@@ -193,12 +239,12 @@ def resolve_world(world_id, catalog):
     return World.model_validate({**data, 'content': [key.partition('.')[0]]})
 
 
-@cache
+@_local_cache
 def story(story_id):
     return resolve_story(story_id, library())
 
 
-@cache
+@_local_cache
 def world(world_id):
     return resolve_world(world_id, library())
 
@@ -232,7 +278,7 @@ def view_packages(config, catalog=None):
 
 def load_rulesets(names, *, catalog=None):
     if catalog is None:
-        catalog = resource_catalog.load([rule_ir.identifier(name).partition('.')[0] for name in names])
+        catalog = load_catalog([rule_ir.identifier(name).partition('.')[0] for name in names])
     packs = resource_runtime.rulesets(catalog)
     if set(names) - {p['id'] for p in packs}:
         raise ValueError('引用了未装配的规则包')
@@ -246,9 +292,51 @@ def selected_modules(config):
 
 def content(config):
     names = [*world(config.world).content, *config.content]
-    catalog = resource_catalog.load(names)
+    return load_catalog(names)
+
+
+def _check_story(config):
+    import creation
+    import scenes
+
+    catalog = content(config)
+    definitions = type_definitions(config, catalog=catalog)
+    load_rulesets(config.rulesets, catalog=catalog)
+    rewrite_library(config)
+    view_packages(config, catalog)
+    for who, key in config.cast.items():
+        archetype(config, who, cast_card(config, key, catalog=catalog), definitions)
+    base = world(config.world)
+    for origin, start in config.starts.items():
+        if not start.characters.keys() <= config.cast.keys():
+            raise ValueError(f'起点 {origin} 和故事的出场人物不一致')
+        scenes.start_layout(start, base, catalog, definitions)
+        creation.fields(config, origin, definitions=definitions)
+
+
+@contextmanager
+def use_manifests(manifests: dict[str, dict]):
+    """Scope all opening lookups to one validated, closed snapshot of a combination."""
+    if not isinstance(manifests, dict):
+        raise ValueError('资源组合必须是字典')
+    manifests = deepcopy(manifests)
+    catalog = resource_catalog.load_closed(manifests)
     resource_runtime.validate(catalog)
-    return catalog
+    token = _active.set(_Library(manifests, catalog))
+    try:
+        for slug, key in _index('World', catalog, strict=True).items():
+            try:
+                stdlib.select(world(slug).stdlib)
+            except ValueError as exc:
+                raise ValueError(f'{key}: {exc}') from exc
+        for slug, key in _index('Story', catalog, strict=True).items():
+            try:
+                _check_story(story(slug))
+            except ValueError as exc:
+                raise ValueError(f'{key}: {exc}') from exc
+        yield
+    finally:
+        _active.reset(token)
 
 
 def type_definitions(config, *, catalog=None):

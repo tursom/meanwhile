@@ -12,6 +12,7 @@ from pydantic import BaseModel, StrictBool
 import engine_bridge as bridge
 import resource_library
 from story_server.service import engine_lock
+from workshop.manager import Conflict, database
 
 
 app = APIRouter()
@@ -25,6 +26,8 @@ class PackageEditBody(BaseModel, extra='forbid'):
 
 
 class CastingInput(BaseModel, extra='forbid'):
+    profile_id: str | None = None
+    lock_id: str | None = None
     start: str | None = None
     player: str | None = None
     answers: dict[str, Any] = {}
@@ -65,13 +68,19 @@ class TagBody(BaseModel):
     node_id: int | None = None
 
 
-def _guard(fn, *args, **kwargs):
+def _guard(fn, *args, profile_id=None, lock_id=None, **kwargs):
     try:
         with engine_lock:
+            if profile_id is not None or lock_id is not None:
+                with database() as manager:
+                    manager.db.execute('BEGIN')
+                    manifests = manager.manifests(profile_id, lock_id)
+                    with bridge.setting.use_manifests(manifests):
+                        return fn(*args, **kwargs)
             return fn(*args, **kwargs)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (resource_library.RevisionConflict, bridge.casting_presets.PresetConflict) as exc:
+    except (Conflict, resource_library.RevisionConflict, bridge.casting_presets.PresetConflict) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -113,18 +122,20 @@ def api_save_package(package_id: str, body: PackageEditBody):
 
 
 @app.get('/stories')
-def api_list_stories():
-    return {'items': _guard(bridge.list_stories)}
+def api_list_stories(profile_id: str | None = None, lock_id: str | None = None):
+    return {'items': _guard(bridge.list_stories, profile_id=profile_id, lock_id=lock_id)}
 
 
 @app.get('/stories/{story_id}/form')
-def api_story_form(story_id: str, start: str | None = None, player: str | None = None):
-    return _guard(bridge.story_creation_form, story_id, start, player)
+def api_story_form(story_id: str, start: str | None = None, player: str | None = None,
+                   profile_id: str | None = None, lock_id: str | None = None):
+    return _guard(bridge.story_creation_form, story_id, start, player, profile_id=profile_id, lock_id=lock_id)
 
 
 @app.get('/stories/{story_id}/casting')
-def api_casting_options(story_id: str, start: str | None = None):
-    return _guard(bridge.casting_options, story_id, start)
+def api_casting_options(story_id: str, start: str | None = None,
+                        profile_id: str | None = None, lock_id: str | None = None):
+    return _guard(bridge.casting_options, story_id, start, profile_id=profile_id, lock_id=lock_id)
 
 
 @app.post('/stories/{story_id}/casting/preview')

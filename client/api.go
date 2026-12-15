@@ -55,7 +55,7 @@ func newAPI(base, token string) (*apiClient, error) {
 		}
 	}
 	return &apiClient{
-		root: strings.TrimRight(u.String(), "/") + "/api/v1/saves", token: token,
+		root: strings.TrimRight(u.String(), "/") + "/api/v1", token: token,
 		http: http.Client{
 			Transport: transport, Timeout: 60 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -147,7 +147,7 @@ type saveList struct {
 
 func (api *apiClient) list() (saveList, []byte, error) {
 	var list saveList
-	data, err := api.call("", nil, &list)
+	data, err := api.call("/saves", nil, &list)
 	if err != nil {
 		return list, nil, err
 	}

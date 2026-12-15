@@ -564,6 +564,17 @@ pre.json-pre {
 }
 
 .workspace { overflow-wrap: anywhere; }
+.workshop-body { min-width: 0; border: 0; padding: 0; }
+.workshop .toolbar-right { justify-content: flex-end; }
+.workshop-columns { align-items: start; gap: 24px; }
+.workshop-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.workshop-row { display: flex; align-items: start; justify-content: space-between; gap: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+.workshop-row .btn { flex-shrink: 0; }
+.workshop-search .input { flex: 1; min-width: 0; }
+.workshop .list-item-title { max-width: 100%; }
+.workshop .chip { max-width: 100%; }
+.workshop .alert, .workshop-row .field { white-space: pre-wrap; }
+.workshop-raw { flex: 0 0 auto; max-height: 40dvh; }
 .saves-workspace .list-item-row { width: 100%; }
 .saves-workspace .list-item-row .badge { flex-shrink: 0; }
 .new-save .toolbar-right { justify-content: flex-end; }

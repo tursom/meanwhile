@@ -19,7 +19,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 | --- | --- | --- |
 | `--url URL` | `STORY_URL` | 默认 `http://127.0.0.1:8765`。填服务基址，不含 `/api/v1`、账号密码、查询或片段。 |
 | 无 | `STORY_TOKEN` | 可选，仅填令牌，由客户端加 `Authorization: Bearer …`。使用安全环境注入，勿放入 URL 或命令行。 |
-| 无 | `STORY_AUTHOR_TOKEN`、`STORY_ADMIN_TOKEN` | 仅 `author apply` 使用，按此顺序选择首个与游戏令牌不同的非空值。 |
+| 无 | `STORY_AUTHOR_TOKEN`、`STORY_ADMIN_TOKEN` | `author apply` 按此顺序选择首个与游戏令牌不同的非空值。`workshop` 只使用 `STORY_ADMIN_TOKEN`。 |
 | `--save 档名` | `STORY_SAVE` | 显式指定时直接访问该档，默认分支 `main`。 |
 | `--branch 分支` | `STORY_BRANCH` | 覆盖默认分支或当前档的活动分支。 |
 | `--request-id ID` | 无 | `commit`、`author apply` 默认生成 128 位随机 ID。仅重发同一次提交时复用。 |
@@ -94,6 +94,54 @@ HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。�
 `apply` 要求通过全局选项或环境变量指定档名和分支，不查询当前档。预演和历史只使用游戏令牌；写入使用[独立创世或管理员令牌](../story_server/README.md#接口和权限)，只向可信的确认进程提供。本机无令牌仍要显式传摘要。客户端不会自动预演、确认或重试。默认输出服务端 `text`，全局 `--json` 返回完整回执。`history` 默认查 20 条，范围 1 至 100。
 
 改稿或版本变化后，必须重新预演并取得确认。`apply` 请求失败会显示 `request_id`；结果不明先查原分支 `author history`，确认需要重发时，在命令前加全局 `--request-id 原请求ID`，其他参数及草稿不变。不要跨分支、跨入口或与普通回合共用 ID。
+
+## 工坊（workshop）
+
+所有工坊命令都要求通过环境变量提供 `STORY_ADMIN_TOKEN`，不回退到游戏或创世令牌。每次只请求一次 Story 服务的 `/api/v1/workshop` 接口，不查询当前档，不使用存档、分支或 `--request-id`。源用服务端配置的别名，不传站点 URL 或远端凭据。默认输出带缩进的完整 JSON；全局 `--json` 原样输出响应体。
+
+### 检索与组合计划
+
+```sh
+./story workshop profiles
+./story workshop search community
+./story --json workshop search community '魔法' --cursor "$NEXT_CURSOR"
+```
+
+`search 源别名 [关键词] [--cursor 游标]` 每次读取一页。首次省略游标，下一页沿用同一源和关键词，传入上一页的 `next_cursor`。
+
+`plan` 只生成计划。**`install` 指定的是完整目标根列表，不是新增项**。更新组合时，先查 `profiles`，将要保留的根和新增的根一起列出。每个根指定作者、包 ID 和精确版本。`rollback` 回滚组合，`remove` 移除整个组合；按需选择一条：
+
+```sh
+./story workshop plan install demo community alice/magic@1.0.0 bob/ui@2.0.1
+./story workshop plan rollback demo
+./story workshop plan remove demo
+```
+
+也可使用 `plan [JSON文件或 -]`。它和 `publish-preview` 都接受单个 UTF-8 JSON 对象（最多 16 MiB），省略文件或写 `-` 时读标准输入。以下等价于上面的安装计划：
+
+```sh
+./story workshop plan <<'JSON'
+{"action":"install","profile_id":"demo","source":"community","roots":["alice/magic@1.0.0","bob/ui@2.0.1"]}
+JSON
+```
+
+核对目标组合、操作、源、根列表和解析出的依赖，**明确确认后**才单独执行 `./story workshop apply "$PLAN_ID"`，使用该计划返回的 `plan_id`（标准 UUID）。
+
+### 发布预览与确认
+
+```sh
+./story workshop publish-preview - <<'JSON'
+{
+  "source":"community", "namespace":"alice", "id":"magic",
+  "license":"MIT", "rating":"general", "description":"魔法规则",
+  "bindings":{"shared":"bob"}
+}
+JSON
+```
+
+`rating` 为 `general`、`teen` 或 `mature`。`bindings` 可省略，按依赖包 ID 指定作者；未指定的依赖默认与发布包同作者。核对将公开的完整原文 `raw`（包括注释和隐藏资料）、版本 `version`、许可、分级，以及 `requires` 中各依赖的 `namespace`、`version` 和 `sha256`。**明确确认后**才单独执行 `./story workshop publish-confirm "$PUBLISH_PLAN_ID"`，使用本次发布预览的 `plan_id`。
+
+两种预览均不会自动确认。计划或发布内容变化后重新预览并确认。确认请求超时或断线时，先用 `./story workshop operation "$PLAN_ID"` 查询对应的组合或发布计划，不要盲目重发。
 
 ## 变换结果与部件
 

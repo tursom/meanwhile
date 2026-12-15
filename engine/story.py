@@ -24,7 +24,6 @@ import setting
 import scenes
 import visits
 import rule_ir
-import resource_catalog
 import resource_runtime
 import rules_runtime
 import views
@@ -462,8 +461,7 @@ def run(args, *, emit=print):
             emit('已删除选角预设：', args.name)
         return
     if cmd == 'resources':
-        catalog = resource_catalog.load(args.ids or None)
-        resource_runtime.validate(catalog)
+        catalog = setting.load_catalog(args.ids or None)
         emit(json.dumps(catalog, ensure_ascii=False, indent=2))
         return
     if cmd == 'form':

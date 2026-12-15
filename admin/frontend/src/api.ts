@@ -4,12 +4,19 @@ import type {
   CastingPreview,
   CreationForm,
   PackageEdit,
+  PlanInput,
+  ProfileLock,
+  PublishInput,
+  PublishPreview,
   ResourceLibrary,
   SaveDetail,
   SaveNodeDetail,
   SaveSummary,
   StoryItem,
   ValidationStatus,
+  WorkshopPlan,
+  WorkshopProfiles,
+  WorkshopSearch,
 } from './types';
 
 type TokenPrompt = (invalid: boolean) => Promise<string | null>;
@@ -132,6 +139,17 @@ export function subscribeEvents(onSync: () => void) {
   };
 }
 
+function storyQuery(lock?: ProfileLock, start?: string, player?: string) {
+  const query = new URLSearchParams();
+  if (start) query.set('start', start);
+  if (player) query.set('player', player);
+  if (lock) {
+    query.set('profile_id', lock.profile_id);
+    query.set('lock_id', lock.lock_id);
+  }
+  return query.size ? `?${query}` : '';
+}
+
 export const api = {
   typeInstall: (save: string, branch: string, packages: string[], confirmation?: {
     version: string; approval: string; request_id: string;
@@ -155,20 +173,31 @@ export const api = {
       method: 'PUT', body: JSON.stringify(payload),
     }),
 
+  // Workshop
+  workshopProfiles: (signal?: AbortSignal) => request<WorkshopProfiles>('/workshop/profiles', { signal }),
+  workshopSearch: (source: string, q: string, cursor: string, signal?: AbortSignal) =>
+    request<WorkshopSearch>(`/workshop/search?${new URLSearchParams({ source, q, cursor })}`, { signal }),
+  workshopPlan: (input: PlanInput) => request<WorkshopPlan>('/workshop/plans', {
+    method: 'POST', body: JSON.stringify(input),
+  }),
+  applyWorkshopPlan: (id: string) => request<unknown>(`/workshop/plans/${encodeURIComponent(id)}/apply`, {
+    method: 'POST', body: '{}',
+  }),
+  previewPublish: (input: PublishInput) => request<PublishPreview>('/workshop/publish/preview', {
+    method: 'POST', body: JSON.stringify(input),
+  }),
+  confirmPublish: (id: string) => request<{ status: string }>(`/workshop/publish/${encodeURIComponent(id)}/confirm`, {
+    method: 'POST', body: '{}',
+  }),
+
   // Save creation
-  listStories: (signal?: AbortSignal) => request<{ items: StoryItem[] }>('/stories', { signal }),
-  storyForm: (id: string, start?: string, player?: string, signal?: AbortSignal) => {
-    const qs = new URLSearchParams();
-    if (start) qs.set('start', start);
-    if (player) qs.set('player', player);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<CreationForm>(`/stories/${encodeURIComponent(id)}/form${suffix}`, { signal });
-  },
-  castingCatalog: (id: string, start: string, signal?: AbortSignal) => {
-    const query = start ? `?${new URLSearchParams({ start })}` : '';
-    return request<CastingCatalog>(`/stories/${encodeURIComponent(id)}/casting${query}`, { signal });
-  },
-  previewCasting: (id: string, payload: {
+  listStories: (signal?: AbortSignal, lock?: ProfileLock) =>
+    request<{ items: StoryItem[] }>(`/stories${storyQuery(lock)}`, { signal }),
+  storyForm: (id: string, start?: string, player?: string, signal?: AbortSignal, lock?: ProfileLock) =>
+    request<CreationForm>(`/stories/${encodeURIComponent(id)}/form${storyQuery(lock, start, player)}`, { signal }),
+  castingCatalog: (id: string, start: string, signal?: AbortSignal, lock?: ProfileLock) =>
+    request<CastingCatalog>(`/stories/${encodeURIComponent(id)}/casting${storyQuery(lock, start)}`, { signal }),
+  previewCasting: (id: string, payload: Partial<ProfileLock> & {
     start?: string; player?: string; answers?: Record<string, unknown>; seed?: number; casting: Casting;
     inspect?: true;
   }, signal?: AbortSignal) => request<CastingPreview>(`/stories/${encodeURIComponent(id)}/casting/preview`, {
@@ -191,7 +220,7 @@ export const api = {
     request<{ left: number; right: number; diffs: string[] }>(
       `/saves/${encodeURIComponent(name)}/diff?left=${left}&right=${right}`,
     ),
-  createSave: (payload: {
+  createSave: (payload: Partial<ProfileLock> & {
     name: string;
     story_id: string;
     start?: string;

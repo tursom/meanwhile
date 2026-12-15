@@ -41,6 +41,50 @@ export type PackageEdit = { revision: string } & (
   { raw: string } | { resource: Resource; create: boolean }
 );
 
+export type ProfileLock = { profile_id: string; lock_id: string };
+export interface WorkshopProfile extends ProfileLock {
+  source: string;
+  roots: string[];
+  previous_lock_id: string | null;
+}
+export interface WorkshopProfiles {
+  sources: { name: string; url: string }[];
+  items: WorkshopProfile[];
+}
+
+type Rating = 'general' | 'teen' | 'mature';
+type WorkshopPackage = { namespace: string; id: string; version: string; size: number; rating: Rating };
+export interface WorkshopSearch {
+  items: (WorkshopPackage & { description: string; license: string })[];
+  next_cursor: string | null;
+}
+export type PlanInput = { profile_id: string } & (
+  { action: 'install'; source: string; roots: string[] } | { action: 'rollback' | 'remove' }
+);
+export interface WorkshopPlan {
+  plan_id: string;
+  action: PlanInput['action'];
+  source: string;
+  profile_id: string;
+  roots: string[];
+  packages: (WorkshopPackage & { sha256: string; cached: boolean })[];
+}
+export interface PublishInput {
+  source: string;
+  namespace: string;
+  id: string;
+  license: string;
+  rating: Rating;
+  description: string;
+  bindings?: Record<string, string>;
+}
+export interface PublishPreview {
+  plan_id: string;
+  raw: string;
+  requires: Record<string, { namespace: string; version: string; sha256: string }>;
+  version: string;
+}
+
 export interface StoryItem {
   id: string;
   name: string;

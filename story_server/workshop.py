@@ -1,0 +1,90 @@
+"""Local administrator API. Registry credentials stay in this process."""
+
+from contextlib import contextmanager
+import json
+from typing import Literal
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+
+import resource_library
+from workshop.manager import Conflict, database, registry
+from workshop.remote import MAX_PACKAGES, Name, Rating, RegistryError
+
+
+router = APIRouter(prefix='/workshop', tags=['workshop'])
+
+
+class Plan(BaseModel, extra='forbid'):
+    action: Literal['install', 'rollback', 'remove']
+    profile_id: str = Field(min_length=1, max_length=64, pattern=r'^[\w-][\w -]*$')
+    source: Name | None = None
+    roots: list[str] = Field(default_factory=list, max_length=MAX_PACKAGES)
+
+
+class Publish(BaseModel, extra='forbid'):
+    source: Name
+    namespace: Name
+    id: Name
+    license: str = Field(min_length=1, max_length=128)
+    rating: Rating
+    description: str = Field(default='', max_length=4000)
+    bindings: dict[Name, Name] = Field(default_factory=dict, max_length=MAX_PACKAGES)
+
+
+@contextmanager
+def handling():
+    try:
+        yield
+    except RegistryError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get('/profiles')
+def profiles():
+    with handling(), database() as manager:
+        return manager.profiles()
+
+
+@router.get('/search')
+def search(source: Name, q: str = Query('', max_length=160), cursor: str = Query('', max_length=512)):
+    with handling():
+        return registry(source).search(q, cursor)
+
+
+@router.post('/plans')
+def plan(body: Plan):
+    with handling(), database() as manager:
+        return manager.plan(**body.model_dump())
+
+
+@router.post('/plans/{plan_id}/apply')
+def apply_plan(plan_id: UUID):
+    with handling(), database() as manager:
+        return manager.apply(str(plan_id))
+
+
+@router.get('/operations/{plan_id}')
+def operation(plan_id: UUID):
+    with handling(), database() as manager:
+        row = manager.operation(str(plan_id))
+        return json.loads(row['result']) if row['result'] else {'status': 'unconfirmed', 'kind': row['kind']}
+
+
+@router.post('/publish/preview')
+def preview(body: Publish):
+    with handling(), database() as manager:
+        return manager.preview_publish(*resource_library.source_snapshot(), **body.model_dump())
+
+
+@router.post('/publish/{plan_id}/confirm')
+def publish(plan_id: UUID):
+    with handling(), database() as manager:
+        return manager.publish(str(plan_id), *resource_library.source_snapshot())

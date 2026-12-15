@@ -24,6 +24,7 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   ` + contextUsage + `
   commit 版本号 [文件或 -] [--regenerate 新分支名]
   ` + authorUsage + `
+  ` + workshopUsage + `
   graph preview [--file 本地路径] [--brief] [--director] [--regenerate]
   graph [--step 步数|--node 编号|--tag 标签] outcomes [--limit 数量] [--ref 实例引用 [--generation 正整数]] [--role 角色名] [--type 变换名] [--id 请求ID]
   graph [--step 步数|--node 编号|--tag 标签] parts 父实体引用
@@ -31,7 +32,7 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   views [--slot 档名] [--step 步数|--node 编号|--tag 标签] [参数...]
   scene|map|cast|show|panel|player|graph|history|branches|tree|diff [参数...]
 commit 和 graph preview 默认从标准输入读取回合对象；--render 仅用于 commit，显示服务端渲染的回合，不含版本行。
-环境变量: STORY_URL, STORY_TOKEN, STORY_SAVE, STORY_BRANCH；仅 author apply 使用 STORY_AUTHOR_TOKEN 或 STORY_ADMIN_TOKEN`
+环境变量: STORY_URL, STORY_TOKEN, STORY_SAVE, STORY_BRANCH；author apply 使用 STORY_AUTHOR_TOKEN 或 STORY_ADMIN_TOKEN；workshop 使用 STORY_ADMIN_TOKEN`
 
 type options struct {
 	base, save, branch, id string
@@ -126,7 +127,12 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 		return errors.New("request_id 无效")
 	}
 	token := os.Getenv("STORY_TOKEN")
-	if apply {
+	if cmd == "workshop" {
+		token = os.Getenv("STORY_ADMIN_TOKEN")
+		if token == "" {
+			return errors.New("workshop 需要 STORY_ADMIN_TOKEN")
+		}
+	} else if apply {
 		if !validName(opt.save) || !validName(opt.branch) {
 			return errors.New("author apply 需要指定 --save 和 --branch")
 		}
@@ -157,18 +163,18 @@ func readObject(path string, in io.Reader) (json.RawMessage, error) {
 	if path != "-" {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, fmt.Errorf("无法打开回合文件: %w", err)
+			return nil, fmt.Errorf("无法打开 JSON 文件: %w", err)
 		}
 		defer f.Close()
 		in = f
 	}
 	data, err := readLimited(in, 16<<20)
 	if err != nil {
-		return nil, fmt.Errorf("读取回合: %w", err)
+		return nil, fmt.Errorf("读取 JSON: %w", err)
 	}
 	data = bytes.Trim(data, " \r\n\t")
 	if len(data) == 0 || data[0] != '{' || !utf8.Valid(data) || !json.Valid(data) {
-		return nil, errors.New("回合必须是单个 UTF-8 JSON 对象")
+		return nil, errors.New("输入必须是单个 UTF-8 JSON 对象")
 	}
 	return data, nil
 }
@@ -316,6 +322,12 @@ func (opt options) execute(cmd string, args []string, token string, in io.Reader
 	if err != nil {
 		return err
 	}
+	if cmd == "workshop" {
+		if opt.id != "" {
+			return errors.New("workshop 使用 plan_id，不支持 --request-id")
+		}
+		return api.workshop(args, opt.raw, in, out)
+	}
 	if cmd == "list" {
 		if len(args) != 0 {
 			return errors.New("用法: story [--json] list")
@@ -349,7 +361,7 @@ func (opt options) execute(cmd string, args []string, token string, in io.Reader
 	if !validName(opt.save) || !validName(opt.branch) {
 		return errors.New("无效的档名或分支名")
 	}
-	path := "/" + url.PathEscape(opt.save) + "/branches/" + url.PathEscape(opt.branch)
+	path := "/saves/" + url.PathEscape(opt.save) + "/branches/" + url.PathEscape(opt.branch)
 	var reply result
 	data, err := api.call(path+endpoint, body, &reply)
 	if err != nil {

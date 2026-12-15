@@ -1,0 +1,10 @@
+**
+!engine/resource_catalog.py
+!registry/__init__.py
+!registry/requirements.txt
+!registry/backend/*.py
+!registry/frontend/*.js
+!registry/frontend/*.html
+!registry/frontend/*.css
+!registry/frontend/icons/LICENSE
+!registry/frontend/icons/*.svg

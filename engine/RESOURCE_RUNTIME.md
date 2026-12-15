@@ -1,8 +1,12 @@
 # 资源包与回合
 
-协议及管理台编辑约定见 [RESOURCE_FORMAT.md](RESOURCE_FORMAT.md)。正式资源只从 `content/<id>/package.yaml` 加载。`python3 engine/story.py resources harbor` 只读校验、展开并打印雾港包和直接、间接依赖；不传包名则检查整库。输出可能包含隐藏资料。
+协议及管理台编辑约定见 [RESOURCE_FORMAT.md](RESOURCE_FORMAT.md)。本地模式从 `content/<id>/package.yaml` 加载。`python3 engine/story.py resources harbor` 只读校验、展开并打印雾港包和直接、间接依赖；不传包名则检查整库。输出可能包含隐藏资料。
 
 ## 组合与冻结
+
+组合模式用 `with setting.use_manifests(manifests):` 包住故事列表、问卷、选角选项、预演或建档调用。`manifests` 是按包 ID 索引的完整清单字典，包含全部依赖。进入时复制并校验组合，缺包不回读本地目录或外层组合。无故事的组合可以通过校验，故事列表为空。跨请求由调用方核对同一锁并重新进入上下文，不跨上下文复用故事配置。退出（包括异常）恢复原上下文，不清除或填充本地资源缓存。
+
+`setting.library()` 提供组合内的只读候选目录。`setting.content(config)` 为开局单独装配故事、世界和显式追加包的依赖闭包；单独选用外部人物卡只冻结适配后的档案，不启用其来源包的玩法。读档和续玩不需要重新进入组合。
 
 `narrative` 包定义人物、地图、世界书条目、世界、故事、展示库。`narrative.Story` 的 `slug` 是开档命令使用的故事名，`world` 是资源引用，`cast` 的键是档内实例 ID，值是人物资源 ID。`narrative.World` 的 `layout` 引用地图，`lore` 引用世界书条目。编辑时按引用找到实际资源，不要改已创建的档案。
 

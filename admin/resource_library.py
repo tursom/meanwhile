@@ -75,6 +75,12 @@ def _revision(sources: dict[str, str]) -> str:
     return sha256(json.dumps(sources, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def source_snapshot() -> tuple[dict[str, str], str]:
+    with _directory(CONTENT) as root:
+        sources = _read(root)
+    return sources, _revision(sources)
+
+
 def _replace(root: int, name: str, raw: str, revision: str) -> None:
     with _directory(name, root) as folder:
         tmp = f'.manifest-{secrets.token_hex(16)}'

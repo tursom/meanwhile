@@ -117,7 +117,27 @@ def _discover(root):
             yield _package_id(folder.name)
 
 
+def parse_manifest(raw: str) -> dict:
+    """Parse a standalone untrusted UTF-8 manifest without resolving references."""
+    try:
+        manifest = _MANIFEST.validate_python(yaml.load(raw, Loader=_Loader), strict=True, extra='forbid')
+        _package_id(manifest['id'])
+        for name in manifest.get('requires', {}):
+            _package_id(name)
+        _canonical(manifest).encode('utf-8')
+        return manifest
+    except (yaml.YAMLError, RecursionError, OverflowError) as exc:
+        raise ValueError('资源包清单格式错误或嵌套过深') from exc
+
+
 def _manifest(root, name, overrides):
+    if root is None:
+        if name not in overrides:
+            raise ValueError(f'资源组合缺少依赖：{name}')
+        manifest = _MANIFEST.validate_python(overrides[name], strict=True, extra='forbid')
+        if manifest['id'] != name:
+            raise ValueError(f'资源包 id 与组合不符：{name}')
+        return manifest
     path = root / name / 'package.yaml'
     if path.parent.is_symlink() or path.is_symlink():
         raise ValueError(f'资源包不允许符号链接：{path}')
@@ -318,6 +338,15 @@ def load(names: list[str] | None = None, root: Path | None = None, *, overrides:
         return _Catalog(*_packages(selected, root, overrides)).compile()
     except (OSError, RecursionError) as exc:
         raise ValueError(f'无法加载资源包：{exc}') from exc
+
+
+def load_closed(manifests: dict[str, dict], names: list[str] | None = None) -> dict:
+    """Compile only the supplied manifests. Missing dependencies never fall back to ROOT."""
+    selected = {_package_id(name) for name in (manifests if names is None else names)}
+    try:
+        return _Catalog(*_packages(selected, None, manifests)).compile()
+    except (RecursionError, OverflowError) as exc:
+        raise ValueError('资源组合嵌套过深') from exc
 
 
 def referrers(catalog: dict, resource_id: str) -> list[str]:

@@ -5,7 +5,6 @@ from functools import cached_property
 
 from copy import deepcopy
 
-import setting
 from observation import ObserverContext, observation_sources, position
 from worldgraph import WorldGraph
 
@@ -15,19 +14,25 @@ def check(ok, message):
         raise ValueError(message)
 
 
-def seed(state):
-    config = setting.story(state['story_id'])
-    start = config.starts[state['origin']]
-    if 'spatial' not in state['definitions']['stdlib']:
+def start_layout(start, world, catalog, definitions):
+    if 'spatial' not in definitions['stdlib']:
         check(start.scene is None, '起点 scene 需要启用 spatial 标准库')
+        return None
+    layout = world.layout
+    data = catalog['resources'][layout]['data'] if layout else {}
+    check(start.scene is None or start.scene in data.get('scenes', {}), f'未知初始场景：{start.scene}')
+    return data
+
+
+def seed(state, start, world):
+    layout = start_layout(start, world, state.get('resources', {}).get('catalog'), state['definitions'])
+    if layout is None:
         state.update(scenes={}, passages={}, pending=[])
         sync_location(state)
         return
-    layout = setting.world(config.world).layout
-    data = deepcopy(state['resources']['catalog']['resources'][layout]['data']) if layout else {}
+    data = deepcopy(layout)
     rooms, edges = data.get('scenes', {}), data.get('passages', {})
     default = start.scene
-    check(default is None or default in rooms, f'未知初始场景：{default}')
     for room in rooms.values():
         room['last_updated'] = state['world']['elapsed_minutes']
     state.update(scenes=rooms, passages=edges, pending=[])
