@@ -2,6 +2,8 @@
 
 助手只给出普通回合候选稿或检查意见。**不提交回合，不切档，不建分支，不执行创世操作。** 未配置时仍可在 Studio 手工录入、预演。配置模型不会主动发送数据，只有点击发送才会请求。
 
+已绑定 [Agent Runtime](ASSISTANT_RUNTIME.md) 的档走独立的[确认执行](#确认执行)流程。以下普通模型配置不会授予正式语义推理权限。
+
 ## 服务端配置
 
 仅在启动 Story Engine Server 的进程中设置以下变量，不要放进前端的 `VITE_*` 或请求体。默认关闭。示例为本机无鉴权的 OpenAI 兼容服务：
@@ -15,7 +17,7 @@ export STORY_ASSISTANT_MODEL=local-model
 - `STORY_ASSISTANT_MODEL`：必填，上游的模型 ID。需要支持非流式 Chat Completions，能按提示在 `choices[0].message.content` 中返回单个 JSON 对象。
 - `STORY_ASSISTANT_API_KEY`：可选，由服务器的密钥管理机制注入。仅用作上游 Bearer 认证；留空不附认证头。不回退到 `OPENAI_API_KEY`、其他平台配置或浏览器令牌。不会把服务配置交给前端。
 
-请使用可信模型，并限制谁能使用 Studio。模型方能看到**本次要求、完整草稿（含玩家原文）、本分支的 full 局部 context**（可能含私密人物档案、世界书、感知、近期剧情、记忆及状态），以及相关导演任务、中断原因、检查结论等。不会上传数据库、整份快照或 HTTP 请求头。服务端去掉 context 的版本行及游标，拦截常见凭据格式和模型密钥，但不能识别所有秘密；不要在档案或草稿中填写真实凭据。上游留存与收费由部署者确认。玩家视角只隐藏界面中的幕后内容，不是数据访问控制，浏览器仍会收到候选稿。
+请使用可信模型，并限制谁能使用 Studio。模型方能看到**本次要求、完整草稿（含玩家原文）、本分支的结构化局部资料**（可能含私密人物档案、世界书、感知、近期剧情、记忆及状态），以及动作目录、试算事实、相关导演任务、中断原因、检查结论等。不会上传数据库、整份快照、版本令牌、游标或 HTTP 请求头。服务端拦截常见凭据格式和模型密钥，但不能识别所有秘密；不要在档案或草稿中填写真实凭据。上游留存与收费由部署者确认。玩家视角只隐藏界面中的幕后内容，不是数据访问控制，浏览器仍会收到候选稿。
 
 上游请求不使用代理、重定向、Cookie 或工具，不执行模型建议的命令，不自动重试。每次连接及套接字操作超时 60 秒；单次模型输入数据与 HTTP 响应各限 512 KiB，草稿输入与模型 JSON 结果各限 128 KiB。停止等待会丢弃迟到的结果，已发出的模型请求仍可能完成并计费。
 
@@ -42,12 +44,32 @@ export STORY_ASSISTANT_MODEL=local-model
 | `partial` | `{version, draft}`，替换指定的完整顶层字段，其他字段保留，按需另补缺少的导演答复。`field` 可选 `narration`（默认）、`changes`、`payments`、`routes`、`schedule`、`graph`。沿用草稿分钟数，未填按 0 预演；校验临时正文不会写回。 |
 | `check` | `{version, report}`，引擎预演结论和模型一致性意见。可以检查未完成的草稿，不返回修改稿。 |
 
-每次先按路径读取完整 context 并校验版本。出现导演提示时完整主持先请求一次模型估算时长，再按原文、分钟和版本只读获取 [导演任务](../engine/SIMULATION.md#用户-agent-推演)。生成请求必须逐项返回 `simulation.director_replies`（没有事件明确填 `null`），任务不符、未答或被丢弃时不交付候选。完整主持遇中断只保留中断原因、原文、目标分钟及必要的答复，实际结算由引擎截到断点。最终用同分支 `graph preview --brief` 校验并核对版本；检查模式在模型返回后重查版本。模型等待期间不持有引擎锁。预演不能替代人的审阅，尤其要核对角色可见范围、交易和实际时间。
+引擎生成 [DraftView 和 TrialView](../engine/draft_projection.py)。已填的时间和行动固定；按需一次规划缺失字段，先试算时间边界与行动，再写正文并复验。原生[导演任务](../engine/SIMULATION.md#用户-agent-推演)可提前补答或随正文回答，不得覆盖人工答复。中断时不执行终点操作。模型调用不持引擎锁，返回后重验版本。`building/1` 使用专用流程。预演不能替代人的审阅。
+
+世界书 `narrative.Lore.data.stages` 可选，例如 `stages: [plan, review]` 只在普通助手规划和检查时投递该条，`narrate` 表示正文阶段。默认三个阶段都投递。仍须满足本档激活条件；此标签不控制 CLI 世界书可见性，不是权限边界。领域资料只放进数据通道，不会改变系统指令。
 
 未配置或配置无效返回 `503`，版本冲突 `409`，数据不合法 `400/422`，超限 `413`，模型异常 `502/504`。不会把上游错误正文、引擎私有校验详情或认证头返回给客户端。失败后草稿不变，不会自动重试或转调其他入口。
+
+## 确认执行
+
+部署方通过 [TurnBinding.assemble](turn_binding.py) 显式装配，再用 `binding.start(db, state)` 在全新、已初始化表结构的存档里同时创建世界和图程序。返回的 `save_id` 用于 `story_server.turn_execution.install(save_id, binding)`；每次服务启动重新注册，同一进程 `install(save_id, None)` 停用。普通建档、旧档和导入档不会自动获得授权。仅在受信宿主代码中调用这些函数，不提供通过 HTTP 上传契约、部署证明或程序的入口。
+
+```python
+binding = TurnBinding.assemble(
+    assembly, packages, bindings=mounts, authority=live_access, host=host,
+    policies=reducers_by_ref, ref='my_policy@1', plan=plan,
+    project=project, validate=validate, render=render,
+)
+```
+
+`mounts` 是双端批准的 `compiler.checker.Bindings`；`live_access` 每次提供独立校验的 `Access`。`host` 是带部署证明的 `runtime.host.Host`。`policies` 用版本化契约名索引 `runtime.tasks.Contract`。`plan(controlled_id, intent, outcomes)` 只从已核验原生输入构造允许的命令；`project(read_scope)` 返回最小事实；`render(intent, facts)` 纯函数生成正文，设为 `None` 则必须恰有一个 L1 正文来源。`validate(intent, facts, narration)` 必须明确返回 `True`。适配函数和投影规则改变须更换 `ref` 并重新装配。参见[离线集成测试](test_turn_execution.py)，其中的测试审批、固定答复和能力证明不可用于生产。
+
+1. Studio 读取 `catalog.operations.assistant.execution`。绑定档统一使用 `POST /assist`，传 `{version, execution:true, mode:"full", draft:{input, minutes, actions}}`。分钟默认 0，行动可省略。只返回 `requires_execution` 和规范化 `intent` 或 `blocked`；没有正文和私有任务数据。未注册宿主时不可退回普通助手。
+2. 用户确认后，向同一分支 `POST /turn-executions` 发送 `{version, request_id, intent}`。需管理权限。正式推理可能计费；成功直接发布并返回回合回执，不能再提交一次。相同 ID 同请求复用成功回执。结果不明先查 `GET /studio/receipts/{request_id}`；恢复原请求可能再次产生模型费用。
+3. 首版仅支持已恢复的热档、同步执行、单次准备和原生行动。原生导演缺答、中断、形态推进、世界构建和直接重新生成不走正式入口；重生成需先显式从父节点分叉。绑定档的普通 `turns` 和 CLI `commit` 不能跳过正式判断。
 
 ## 前端与测试
 
 `admin/frontend/src/studio/Assistant.tsx` 导出 `Assistant`，`base` 如 `/saves/demo/branches/main`，由 `../api` 的 `request` 加 `/api/v1`。编辑者查看候选后点“采用草稿”才调用 `onDraft`；`player` 模式仅用 `full`，直接交给 `onDraft`，不展示草稿、检查意见或原始错误。外层负责预演和独立确认提交。换分支、版本、重新生成模式、视角或草稿时，旧结果失效。
 
-在仓库根目录运行 `admin/.venv/bin/python -B -m unittest -v story_server.test_assistant`。测试使用临时 SQLite 档、进程内 ASGI 请求和模拟 HTTP 连接，不需要真实模型或现有存档。
+在仓库根目录运行 `admin/.venv/bin/python -B -m unittest -v story_server.test_assistant story_server.test_turn_execution`。测试使用临时 SQLite 档、本地请求和模拟提供者，不需要真实模型或现有存档。

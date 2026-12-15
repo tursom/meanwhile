@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Play, Search, X } from 'lucide-react';
 import { request } from '../api';
 import { SchemaForm, fieldLabel } from './SchemaForm';
+import { requiresExecution } from './execution';
 
 type Data = Record<string, any>;
 export type Context = {
@@ -42,6 +43,7 @@ export function Operations({ ctx, draft, onDraft }: EditorProps) {
         />
       </label>
       {Object.keys(schema.properties)
+        .filter(k => !requiresExecution(ctx.catalog?.operations) || k === 'actions')
         .filter((k) => `${fieldLabel(k)} ${k}`.includes(filter.trim()) && !['input', 'minutes'].includes(k))
         .map((k) => {
           const active = Object.hasOwn(draft, k);
@@ -241,7 +243,8 @@ export function Console({ base, ctx, draft, regenerate }: EditorProps) {
 
 export function Simulation({ ctx, draft, onDraft, base, regenerate }: EditorProps) {
   const options = queryOptions(ctx);
-  const directorAvailable = options.director && (!regenerate || options.regenerate);
+  const execution = requiresExecution(ctx.catalog?.operations);
+  const directorAvailable = !execution && options.director && (!regenerate || options.regenerate);
   const [selected, setFilter] = useState(options.filters[0]);
   const filter = options.filters.includes(selected) ? selected : options.filters[0];
   const [ref, setRef] = useState(filter === '--target' ? 'world' : '');
@@ -341,14 +344,16 @@ export function Simulation({ ctx, draft, onDraft, base, regenerate }: EditorProp
           value={result.director && result.binding !== binding ? '输入或时长已变化，请重新查询' : result.data}
         />
       )}
-      <strong>模拟变更</strong>
-      <SchemaForm
-        schema={ctx.turn_schema}
-        path={['simulation']}
-        snapshot={ctx.snapshot}
-        value={draft.simulation}
-        onChange={(simulation) => onDraft({ ...draft, simulation })}
-      />
+      {!execution && <>
+        <strong>模拟变更</strong>
+        <SchemaForm
+          schema={ctx.turn_schema}
+          path={['simulation']}
+          snapshot={ctx.snapshot}
+          value={draft.simulation}
+          onChange={(simulation) => onDraft({ ...draft, simulation })}
+        />
+      </>}
     </div>
   );
 }

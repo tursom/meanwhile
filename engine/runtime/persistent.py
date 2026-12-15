@@ -4,9 +4,11 @@ from contextlib import nullcontext, suppress
 from copy import deepcopy
 from threading import RLock
 from time import monotonic
+from typing import Callable
 
 from compiler import canonical
 
+from .host import HostError
 from .runtime import Conflict, Runtime, SemanticRequired, _check, _copy_json, _record
 from .tasks import (BadProposal, BarrierPending, Blocked, Contract, Deliveries, barrier, freeze, reduce_proposal,
                     subject_view, task_key)
@@ -46,6 +48,62 @@ def _apply_result(local, task, record, result):
         local.setdefault('journals', {}).setdefault(target, []).append(entry)
     else:
         local.setdefault('interpretations', {}).setdefault(target, []).append(entry)
+
+
+class PreparedTurn:
+    """Request-local working copy. Only a trusted adapter may inspect candidates."""
+
+    def __init__(self, lock, view, project, blocks, publish):
+        self._lock = lock
+        self._view, self._project = view, project
+        self._blocks, self._publish = blocks, publish
+        self._reads = set()
+
+    def _active(self):
+        if self._publish is None:
+            raise Conflict('prepared turn no longer active')
+
+    @property
+    def candidate_blocks(self) -> list[str]:
+        with self._lock:
+            self._active()
+            return self._blocks.copy()
+
+    def project(self) -> dict:
+        with self._lock:
+            self._active()
+            view = self._view
+            reads = self._reads
+
+            def read_scope(scope):
+                if view is None:
+                    raise Conflict('projection ended')
+                result = view(scope)
+                reads.add(scope)
+                return result
+
+            try:
+                facts = self._project(read_scope)
+                _check(type(facts) is dict, 'expected turn projection')
+                return _copy_json(facts)
+            except BaseException:
+                self.discard()
+                raise
+            finally:
+                # An escaped reader must not keep the working graph alive.
+                view = None
+
+    def discard(self):
+        with self._lock:
+            self._view = self._project = self._blocks = self._publish = self._reads = None
+
+    def publish(self, store, branch, revision):
+        with self._lock:
+            self._active()
+            publish, reads = self._publish, self._reads
+            # Consume before validation: even failed publications are terminal.
+            self.discard()
+            return publish(store, branch, revision, reads)
 
 
 class PersistentRuntime:
@@ -138,6 +196,24 @@ class PersistentRuntime:
     def _key(self, record):
         return task_key(self.store.save_id, self.branch, record)
 
+    def _revalidate(self, settled, host, *, legacy):
+        # Include resumed barriers, but never check unrelated assembly contracts.
+        contracts = set()
+        for record in settled:
+            self._valid(record)
+            contracts.add((record['contract'], record['execution']))
+        if not contracts:
+            return
+        check = getattr(host, 'check', None)
+        if check is None and legacy:
+            return  # Older synchronous adapters predate Host.check.
+        if not callable(check):
+            raise HostError('contract check unavailable')
+        for ref, level in contracts:
+            contract = check(ref)
+            if getattr(contract, 'execution', None) != level:
+                raise HostError('contract execution changed')
+
     def _publish(self, snapshot, changed):
         return self.store.publish(self.branch, snapshot['revision'], snapshot['state'],
                                   snapshot['execution'], snapshot['meta'], changed=changed)
@@ -166,7 +242,17 @@ class PersistentRuntime:
 
     def prepare(self, commands, *, expected_revision, defer=False, host=None):
         """Resolve outside SQL. Invoke the callback after play/append inside store.bind."""
+        return self._prepare(commands, expected_revision, defer, host, None).publish
+
+    def prepare_turn(self, commands, *, expected_revision, host,
+                     project: Callable[[Callable[[str], dict]], dict]) -> PreparedTurn:
+        """Resolve once outside SQL; the host binds the audience and validates the text."""
+        _check(callable(project), 'expected trusted turn projector')
+        return self._prepare(commands, expected_revision, False, host, project)
+
+    def _prepare(self, commands, expected_revision, defer, host, project):
         _check(type(defer) is bool and not (defer and host is not None), 'ambiguous task routing')
+        bound_store, bound_branch = self.store, self.branch
         start = monotonic()
         turn = None
         if self._telemetry is not None:
@@ -270,7 +356,12 @@ class PersistentRuntime:
             token = envelope['delivery_token']
             try:
                 draft = host.piggyback(envelope)
-                narrative.extend(draft.narrative_blocks)
+                blocks = draft.narrative_blocks
+                if type(blocks) is not list or not all(type(s) is str for s in blocks):
+                    raise BadProposal('invalid narrative blocks')
+                if blocks and narrative:
+                    raise BadProposal('multiple narrative sources')
+                narrative.extend(blocks)
                 lease = self._deliveries.accept(token, self.branch, snapshot['delivery_revision'], task['execution'])
                 self._resolve(record, lease, lease.normalize(draft.proposal), local, execution)
                 waves.settled.append(record)
@@ -281,21 +372,23 @@ class PersistentRuntime:
                               on_task=capture if defer or host is not None else None, before_command=check,
                               before_batch=resume, after_batch=waves.flush)
         snapshot['state'] = engine._state
-        if narrative:
+        # Only the legacy callback records A. A native turn owns its validated text.
+        if narrative and project is None:
             execution['narrative'][event] = _copy_json(narrative)
         routes = {i for command in commands for i in command.get('routes', [])}
-        consumed = False
 
-        def publish(store, branch, revision):
-            nonlocal consumed
-            with self._lock, self._guard(commands):
-                if (consumed or store is not self.store or branch != self.branch
-                        or revision != expected_revision or self.head != snapshot['head']):
+        def publish(store, branch, revision, reads):
+            with self._guard(commands):
+                if (store is not bound_store or self.store is not bound_store or branch != bound_branch
+                        or self.branch != bound_branch or type(revision) is not int or revision != expected_revision):
+                    raise Conflict('stale or foreign publication')
+                current = self._load()
+                if current['revision'] != revision or current['head'] != snapshot['head']:
                     raise Conflict('stale or foreign publication')
                 self._engine._authorize(changed, routes, write=True)
-                for record in waves.settled:
-                    self._valid(record)
-                consumed = True
+                if reads:
+                    self._engine._authorize(reads)
+                self._revalidate(waves.settled, host, legacy=project is None)
                 published = self._publish(snapshot, changed)
                 # A surrounding native transaction may still roll back.
                 if turn is not None and not self.store._db.in_transaction:
@@ -316,7 +409,7 @@ class PersistentRuntime:
                 return dict(receipt, revision=published['revision'], head=published['head'],
                             narrative_blocks=narrative, queued=ordinal if defer else 0)
 
-        return publish
+        return PreparedTurn(self._lock, engine.view, project, narrative, publish)
 
     def dispatch(self, *, audience='isolated', retry=False, limit=None):
         """Issue at most one window; do not rerun projection or mutate the world."""

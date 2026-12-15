@@ -18,6 +18,7 @@ from . import ROOT
 from .service import Gameplay, SQLiteRepository, QUERIES
 from .studio import Preview, PreviewResult, Studio, StudioGraph
 from .assistant import router as assistant_router
+from .turn_execution import router as execution_router
 from .maintenance import router as maintenance_router
 from .save_export import router as save_export_router
 from .workshop import router as workshop_router
@@ -281,6 +282,7 @@ def create_app(repository=None):
     api.include_router(workshop_router, prefix='/api/v1')
     api.include_router(trust_router, prefix='/api/v1')
     api.include_router(assistant_router, prefix='/api/v1')
+    api.include_router(execution_router, prefix='/api/v1')
     api.include_router(maintenance_router, prefix='/api/v1')
     if (DIST / 'assets').is_dir():
         api.mount('/assets', StaticFiles(directory=DIST / 'assets'), name='assets')

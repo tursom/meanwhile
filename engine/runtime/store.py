@@ -6,6 +6,7 @@ Only native node ids are positions; domain digests are for comparison only.
 """
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import sqlite3
@@ -23,6 +24,24 @@ CONTENT = PREFIX + 'content/'
 EXEC = PREFIX + 'exec'
 META = PREFIX + 'meta'
 ARTIFACT = PREFIX + 'artifact'
+TURN_POLICY = 'native_turn_v1'
+_publication = ContextVar('scope_publication', default=None)
+
+
+def turn_policy(view):
+    """A pinned native binding survives export, host removal and branch changes."""
+    meta = view.get(META)
+    if meta is None:
+        return None
+    bindings = meta.get('bindings', {})
+    if TURN_POLICY not in bindings:
+        return None
+    return _name(bindings[TURN_POLICY])
+
+
+def require_publication(db, branch, head, view):
+    if turn_policy(view) is not None and _publication.get() != (db, branch, head):
+        raise ValueError('本档需要确认行动并通过正式回合执行入口发布。')
 
 
 def _check(ok, message):
@@ -187,6 +206,7 @@ class TimelineStore:
             else:
                 parent = self._baseline(branch, expected_revision)
             binding = self._binding = _Binding(branch, parent, expected_revision, next_id)
+            token = _publication.set((self._db, branch, parent))
             try:
                 yield self
                 if binding.published_root is None:
@@ -194,6 +214,7 @@ class TimelineStore:
                 if timeline.reader(self._db, self._target(binding)).root != binding.published_root:
                     raise Conflict('scope publication was rolled back or replaced')
             finally:
+                _publication.reset(token)
                 self._binding = None
 
     def _target(self, binding):

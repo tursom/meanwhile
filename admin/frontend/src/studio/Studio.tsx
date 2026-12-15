@@ -4,6 +4,7 @@ import { api, request } from '../api';
 import type { SaveSummary } from '../types';
 import type { Context } from './Tools';
 import { Workbench } from './Workbench';
+import { requiresExecution } from './execution';
 import './studio.css';
 
 type Guard = null | 'dirty' | 'busy';
@@ -152,7 +153,7 @@ export default function Studio({ revision, onGuard }: Props) {
             <small title={ctx.version}>
               第 {ctx.step} 步 · #{ctx.node}
             </small>
-            {mode !== '创世' && (
+            {mode !== '创世' && (target.regenerate || !requiresExecution(ctx.catalog?.operations)) && (
               <button
                 className="btn btn-sm"
                 disabled={guard === 'busy' || (!ctx.step && !target.regenerate)}

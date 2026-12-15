@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Redo2, Undo2, Trash2, Check, PanelLeft, PanelRight } from 'lucide-react';
 import { ApiError, request } from '../api';
 import { Modal } from '../components/FormPrimitives';
@@ -8,6 +8,7 @@ import { inspect } from './inspectorModel';
 import { buildIndex } from './objectIndex';
 import { Author } from './Author';
 import { Assistant } from './Assistant';
+import { requiresExecution, type TurnIntent } from './execution';
 import { Maintenance } from './Maintenance';
 import { Console, Json, Operations, Simulation, type Context } from './Tools';
 import { fieldLabel } from './SchemaForm';
@@ -27,9 +28,15 @@ const atlas = ['地图', '关系', '世界图', '视角', '时间线'] as const;
 const tabs = ['剧情', ...atlas, '操作', '模拟', 'AI 助手', '查询', 'JSON', '维护'] as const;
 type View = (typeof tabs)[number] | '创世';
 type Review = { result: Data; draft: Data } & (
-  | { pending: PendingSources; payload?: never; unknown?: false }
-  | { pending?: never; payload: string; unknown?: boolean }
+  | { pending: PendingSources; payload?: never; unknown?: false; intent?: never }
+  | { pending?: never; payload: string; unknown?: boolean; intent?: TurnIntent }
 );
+
+function submissionPayload(version: string, submission: Data) {
+  // getRandomValues also works on HTTP LAN origins where randomUUID is unavailable.
+  const request_id = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  return JSON.stringify({ ...submission, version, request_id });
+}
 
 // Render the engine's common text styles without interpreting story content as HTML.
 function Reading({ text }: { text: string }) {
@@ -64,16 +71,21 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
   const author = mode === '创世',
     player = mode === '游戏';
   const { save, branch, version, snapshot } = ctx;
+  const execution = !author && requiresExecution(ctx.catalog?.operations);
   const [view, setView] = useState<View>(author ? '创世' : '剧情');
   const [side, setSide] = useState<'left' | 'right' | null>(null);
   const [selection, setSelection] = useState<[string, string]>(['characters', snapshot.controlled_id]);
-  const [initial] = useState<Data>(() =>
-    author ? { intent: '', operations: [] } : { input: ctx.original_input || '', narration: '', minutes: 0 },
-  );
+  const [initial] = useState<Data>(() => {
+    if (author) return { intent: '', operations: [] };
+    const turn = { input: ctx.original_input || '', minutes: 0 };
+    return execution ? turn : { ...turn, narration: '' };
+  });
   const [history, setHistory] = useState([initial]);
   const [cursor, setCursor] = useState(0);
   const [raw, setRaw] = useState<string>();
   const [busy, setBusy] = useState(false);
+  // A second click can arrive before React renders the disabled button.
+  const inFlight = useRef(false);
   const [error, setError] = useState('');
   const [review, setReview] = useState<Review>();
   const [newBranch, setNewBranch] = useState('');
@@ -84,7 +96,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
   const pending = review?.pending;
   const verification = pending && verificationDraft(draft, pending);
   const dirty = draft !== initial || raw !== undefined || !!newBranch;
-  const disabled = busy || stale || raw !== undefined || (player && !draft.narration);
+  const disabled = busy || stale || raw !== undefined || execution || (player && !draft.narration);
   useLayoutEffect(() => onGuard(busy || review ? 'busy' : dirty ? 'dirty' : null), [busy, dirty, review, onGuard]);
   useEffect(() => {
     if (review && !review.unknown && !busy && (stale || review.result.version !== version || review.draft !== draft))
@@ -110,8 +122,8 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
             !Array.isArray(d.operations) ||
             d.operations.some((op: any) => !op || typeof op !== 'object')
           : typeof d.input !== 'string' ||
-            !(typeof d.narration === 'string' || Array.isArray(d.narration)) ||
-            !Number.isInteger(d.minutes)
+            (!execution && !(typeof d.narration === 'string' || Array.isArray(d.narration))) ||
+            ((!execution || d.minutes !== undefined) && !Number.isInteger(d.minutes))
       )
         throw Error('请检查草稿必填字段');
       if (regenerate && d.input !== ctx.original_input) throw Error('须沿用原输入');
@@ -119,6 +131,12 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
     } catch (e: any) {
       setError(e.message);
     }
+  }
+  function reviewExecution(intent: TurnIntent) {
+    if (!execution || regenerate || stale || busy || review || raw !== undefined) return;
+    setError('');
+    setChecked(false);
+    setReview({ result: { version }, draft, intent, payload: submissionPayload(version, { intent }) });
   }
   async function preview() {
     if (disabled || (review && !verification)) return;
@@ -143,9 +161,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
       const submission = author
         ? { draft, approval: result.approval }
         : { turn: next.turn, regenerate: regenerate ? newBranch.trim() : undefined };
-      // getRandomValues also works on HTTP LAN origins where randomUUID is unavailable.
-      const request_id = crypto.getRandomValues(new Uint32Array(4)).join('-');
-      const payload = JSON.stringify({ ...submission, version, request_id });
+      const payload = submissionPayload(version, submission);
       setReview({ result, draft, payload });
     } catch (e: any) {
       if (e instanceof ApiError && e.status === 409) setReview(undefined);
@@ -155,35 +171,43 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
     }
   }
   async function recover() {
-    if (!review?.unknown) return;
+    if (!review?.unknown || busy || inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     try {
       const { request_id } = JSON.parse(review.payload);
       const receipt = await request<Data>(`${base}/studio/receipts/${request_id}`);
-      if (receipt.found) onDone(receipt.branch, `已核对回执 · 节点 #${receipt.node}`);
-      else {
+      if (receipt.found === true && typeof receipt.branch === 'string' && Number.isInteger(receipt.node)) {
+        onDone(receipt.branch, `已核对回执 · 节点 #${receipt.node}`);
+      } else if (receipt.found === false) {
         setChecked(true);
-        setError('尚无已提交回执，可使用原请求 ID 恢复。');
-      }
+        setError('尚无已提交回执，可使用原请求 ID 恢复。' + (review.intent ? '恢复可能再次产生模型费用。' : ''));
+      } else throw Error('回执无效，请重新核对。');
     } catch (e: any) {
-      setError(e.message);
+      setError(player ? '暂时无法核对回执，请稍后再查。' : e.message);
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
   async function commit() {
-    if (!review?.payload || busy || stale || (author && !approved)) return;
+    if (!review?.payload || inFlight.current || busy || stale || (author && !approved) || (review.unknown && !checked) ||
+        !!review.intent !== execution || review.result.version !== version || review.draft !== draft) return;
+    inFlight.current = true;
     setBusy(true);
     setError('');
     try {
-      const result = await request<Data>(base + (author ? '/author/apply' : '/turns'), {
+      const endpoint = review.intent ? '/turn-executions' : author ? '/author/apply' : '/turns';
+      const result = await request<Data>(base + endpoint, {
         method: 'POST',
         body: review.payload,
       });
-      onDone(result.branch, author ? draft.intent : player ? '' : result.rendered);
+      if (review.intent && (result?.branch !== branch || !Number.isInteger(result.node))) throw Error('回执不完整');
+      const receipt = player ? '' : result.rendered;
+      onDone(result.branch, author ? draft.intent : receipt || (review.intent ? `已发布 · 节点 #${result.node}` : ''));
     } catch (e: any) {
       if (e instanceof ApiError && e.status < 500) {
-        setError(e.message);
+        setError(player && review.intent ? '本次行动未能发布，请核对分支后重新检查。' : e.message);
         setReview(undefined);
       } else {
         setChecked(false);
@@ -191,6 +215,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
         setError('结果未明，请先核对记录。恢复请求将使用原请求 ID 与原参数。');
       }
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
@@ -291,7 +316,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                     onChange={(e) => change({ ...(player ? initial : draft), input: e.target.value })}
                   />
                 </label>
-                {!player &&
+                {!player && !execution &&
                   (typeof draft.narration === 'string' ? (
                     <label className="st-stack">
                       回合正文
@@ -313,14 +338,17 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                       className="input"
                       type="number"
                       min="0"
-                      value={draft.minutes}
+                      value={draft.minutes ?? 0}
                       onChange={(e) => change({ ...draft, minutes: +e.target.value })}
                     />
                   </label>
                 )}
               </div>
             )}
-            {(player || view === 'AI 助手') && <Assistant {...ctxProps} version={version} player={player} operations={catalog?.operations} />}
+            {(player || view === 'AI 助手' || (execution && view === '剧情')) && (
+              <Assistant {...ctxProps} version={version} player={player} stale={stale} onExecution={reviewExecution}
+                operations={execution ? ctx.catalog?.operations : catalog?.operations} />
+            )}
             {view === '创世' && <Author base={base} snapshot={snapshot} draft={draft} onDraft={change} operations={catalog?.operations} />}
             {view === '查询' && <Console {...ctxProps} />}
             {view === '操作' && <Operations {...ctxProps} />}
@@ -387,7 +415,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
         </main>
         {tools && (
           <aside className="st-inspector">
-            <fieldset disabled={raw !== undefined}>
+            <fieldset disabled={raw !== undefined || execution}>
               <Inspector {...inspector} />
             </fieldset>
           </aside>
@@ -456,25 +484,36 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                   ? '未提交'
                   : `草稿 · ${items.map(fieldLabel).join(' · ') || '剧情'}`}
         </small>
-        <button
-          className="btn btn-primary"
-          disabled={disabled || (regenerate && !newBranch.trim())}
-          onClick={preview}
-        >
-          <Eye size={16} />
-          {busy ? '处理中…' : '预演'}
-        </button>
+        {!execution && (
+          <button
+            className="btn btn-primary"
+            disabled={disabled || (regenerate && !newBranch.trim())}
+            onClick={preview}
+          >
+            <Eye size={16} />
+            {busy ? '处理中…' : '预演'}
+          </button>
+        )}
       </footer>
       {review && (
         <Modal
           large
-          title={`${author ? '创世确认' : '回合预演'} · ${save} / ${branch}${regenerate ? ' → ' + newBranch : ''}`}
+          title={`${review.intent ? '确认行动' : author ? '创世确认' : '回合预演'} · ${save} / ${branch}${regenerate ? ' → ' + newBranch : ''}`}
           onClose={() => {
             if (!busy && !review.unknown) setReview(undefined);
           }}
         >
           <div className="st-stack st-review">
-            {author ? (
+            {review.intent ? (
+              <>
+                <strong>玩家原文</strong>
+                <article>{review.intent.input}</article>
+                <strong>目标时间：{review.intent.minutes} 分钟</strong>
+                <strong>行动计划：{review.intent.actions?.length || 0} 项</strong>
+                {!player && !!review.intent.actions?.length && <Json value={review.intent.actions} />}
+                <p>仅授权本回合所需的判断和正文生成，可能调用模型并产生费用。执行成功后将直接发布到当前分支，不能先审阅正文。</p>
+              </>
+            ) : author ? (
               <>
                 <strong>{draft.intent} · 不推进时间</strong>
                 <Json value={JSON.parse(review.result.text).changes} />
@@ -546,7 +585,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                   <Eye size={15} />
                   {busy ? '复验中…' : '复验来源'}
                 </button>
-              ) : review.unknown && !checked ? (
+              ) : review.unknown && (!checked || stale) ? (
                 <button className="btn btn-primary" disabled={busy} onClick={recover}>
                   核对回执
                 </button>
@@ -557,7 +596,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                   onClick={commit}
                 >
                   <Check size={15} />
-                  {review.unknown ? '恢复原请求' : author ? '应用设定' : '提交回合'}
+                  {review.unknown ? '恢复原请求' : review.intent ? (busy ? '执行中…' : '确认执行并发布') : author ? '应用设定' : '提交回合'}
                 </button>
               )}
             </div>

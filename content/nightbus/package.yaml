@@ -547,6 +547,7 @@ resources:
       comment: 实验索引（仅幕后）
       content: |-
         物理量用本档 rewrites.transforms 在 actions 中预演，读 outcomes.captured 实测结果后同稿结算；无可用仪器时不向玩家发放后台数值。例 {"id":"ray","type":"world.Wave","roles":{"actor":"character:passenger"},"params":{"wavelength":"1.25","distance":"12","emitted":"20","observer":"0"}}。除当地三件教具外下列计算只需实际 actor；不消耗物件、不自动移动或传播消息。缺参数先查已知测量和装置，不凭空填数据。超出模型、缺边界条件或预演失败时保留未知，不编读数。
+        可组合多项动作，分别推演不同光路或运动段。操作条件来自本线现场、器材和实际动作，不能从希望看到的答案倒推。结合遮挡、经过时间、仪器分辨率和观察者位置，写出接触、先后、强弱等感官差异。未到达的信号、未拆封的读数和旁人私有感受不能直接出现；不要替角色得出世界观结论。
         单位：时间、空间同尺度，νmax=h=kB=1，角度为弧度。以下动作前缀 world.，参数按名传十进制字符串（最多12位小数）；标灯整距离、光口计数、能级序数用整数。传感器只在本地操作，见分场条目 Pulse、ClockRun、Expose。
         Interval(dt,dx,dy,dz) 算各段固有时；Frame(angle,dt,dx) 转时间轴；Accelerate(acceleration,proper) 从静止匀固有加速；Encounter(dt,dx,dy,dz,ut,ux,uy,uz,vt,vx,vy,vz) 非平行直线，d 为 B 起点减 A 起点。未来相交须 future_hit=1，且双方都到了各自 time_a/time_b，不能提前交换消息。Momentum(mass,vx,vy,vz) 算总能量、三动量、动能；Collision(energy,px,py,pz,m1,m2) 给定总四动量与两末态质量，算允许分解，不决定散射方向。
         Wave(wavelength,distance,emitted,observer) 静止接收点到达时刻，observer 沿光行方向为正，只用于另算频移。群速为时间斜率 inverse_speed 的倒数；为零的斜率是瞬达。负 observed_time 表示相对于观察者反向，不能直接当普通来光。Intercept(wavelength,distance,velocity) 算运动接收器追交，arrives=0 时无未来交点，忽略三个 -1 占位，只能说截至观察时未收到。Optics(kx,ky,kz,observer,at,ax,ay,az) 沿 x 换系并把试探偏振投到传播矢量的正交补上。Charge(charge,radius) 静止点电荷。

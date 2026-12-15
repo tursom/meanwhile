@@ -223,7 +223,7 @@ def context_facts(state, view):
             'state': summary}, graph
 
 
-def native_material(state, keywords):
+def native_material(state, keywords, *, staged=False):
     config = setting.pinned_story(state)
     world = setting.pinned_world(state)
     # Component owners can load before their room mates without changing any card.
@@ -232,11 +232,22 @@ def native_material(state, keywords):
     resources = state.get('resources')
     lore = resources['catalog']['lore'] if resources else setting.lore(config.world)
     query = '\n'.join((time_label(state), state['world']['location'] or '', keywords)).casefold()
-    active = [f"【{e['comment']}】{e['content']}" for e in lore if not e['disable'] and
-              (e['constant'] or any(k.casefold() in query for k in e['key']))]
-    if resources:
-        active.extend(resource_runtime.projected_text(resources['catalog'], query))
+    entries = [e for e in lore if not e['disable'] and (e['constant'] or any(k.casefold() in query for k in e['key']))]
+    extra = list(resource_runtime.projected_text(resources['catalog'], query)) if resources else []
+    stages = ('plan', 'narrate', 'review')
+
+    def material(stage):
+        return [f"【{e['comment']}】{e['content']}" for e in entries
+                if stage is None or stage in e.get('stages', stages)] + extra
+
+    active = {stage: material(stage) for stage in stages} if staged else material(None)
     return config, world, profiles, lore, active
+
+
+def recent_excerpts(db, node):
+    recent = list(tree.recent(db, node, 3))[1:]
+    return [dict(step=s['step'], input=s['turn']['input'][:256], narration=s['turn']['narration'][:256])
+            for _, s in reversed(recent) if s['step']]
 
 
 def context(db, path, branch, node, state, view, token, args, emit):
@@ -354,9 +365,7 @@ def context(db, path, branch, node, state, view, token, args, emit):
         emit('临场细节按需建模：修辞留正文，轻量事实用场景 details，互动时再实例化。临时对象设 lifecycle；实际关注可用 touch。')
         emit(compact(facts['state']))
         if mode == 'full' and node and not facet:
-            recent = list(tree.recent(db, node, 3))[1:]
-            excerpts = [dict(step=s['step'], input=s['turn']['input'][:256], narration=s['turn']['narration'][:256])
-                        for _, s in reversed(recent) if s['step']]
+            excerpts = recent_excerpts(db, node)
             if excerpts:
                 emit('【此前本线节选】', compact(excerpts))
         # Recorded edits can repeat declarations and off-screen component values.
@@ -743,6 +752,44 @@ def arrive(previous, view, node, args):
     return state
 
 
+def _assistant_read(db, path, args, branch, node, original_input):
+    """Internal read only. Never register this operation in the command/query parser."""
+    import draft_projection as projection
+
+    reader = tree.reader(db, node)
+    token = view_version(path, db, node, reader.hot, reader, args.regenerate, branch=branch)
+    check_turn(token, args.version, args.draft, original_input)
+    if building.binding(reader.hot):
+        raise projection.DedicatedProtocol
+    if args.phase == 'guard':
+        return {'version': token}
+    if args.phase == 'draft':
+        state = reader.window(context=True)
+        facet = evolution_view.view(state, state['controlled_id'])
+        scoped = 'advance' in args.draft or bool(facet and (facet['space'] != 'native' or facet['pending']))
+        if scoped:
+            result = projection.facet_draft(state, reader, args, facet)
+        else:
+            facts, _ = context_facts(state, reader)
+            config, world, profiles, _, active = native_material(state, args.draft['input'][:8192], staged=True)
+            facts.update(story=config.name, world=world.name, currency=world.currency, profiles=profiles)
+            if not facet:
+                facts['history'] = recent_excerpts(db, node) if node else []
+                facts['last_turn'] = {k: state['turn'][k] for k in ('input', 'narration', 'minutes')}
+            result = projection.native_draft(state, reader, args, facts, active)
+    elif args.phase == 'clock':
+        from simulation import SimulationPipeline
+        _, _, report = SimulationPipeline().plan(
+            reader, args.draft, db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0], agent_version=token)
+        result = projection.clock_trial(args.draft, report)
+    else:
+        require(args.phase == 'trial', '未知草稿查询')
+        state = reader.full()
+        after, report = preview_turn(state, args.draft, db=db, node=node, agent_version=token, brief=True)
+        result = projection.turn_trial(state, args.draft, after, report)
+    return {'version': token, 'view': result}
+
+
 def execute(db, path, args, *, branch=None, emit=print):
     """Run one slot operation inside the caller's transaction and output stream."""
     cmd = args.command
@@ -785,6 +832,8 @@ def execute(db, path, args, *, branch=None, emit=print):
         emit(f'撤销前节点 #{old}，仍可从该节点分支')
     retry = getattr(args, 'regenerate', None)
     node, original_input = turn_base(db, node, retry)
+    if cmd == 'assistant':
+        return _assistant_read(db, path, args, branch, node, original_input)
     context_meta = {}
     simulation_report = {}
     if cmd == 'graph' and args.query == 'simulation':

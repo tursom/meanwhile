@@ -98,7 +98,7 @@ def _assistant(state):
             'maxInstruction': props['instruction']['maxLength']}
 
 
-def operations(state: dict) -> dict:
+def operations(state: dict, *, assistant=None) -> dict:
     """Describe operations against the supplied studio baseline."""
     names = stdlib.pinned(state['definitions'])
     capabilities = {name: {'requires': list(spec.requires)} for name, spec in stdlib.capabilities(names)}
@@ -109,4 +109,5 @@ def operations(state: dict) -> dict:
     if not isinstance(state.get('resources', {}).get('catalog'), dict):
         del author['operations']['install_types']
     author.update(capabilities=capabilities, receipts=sorted(receipts))
-    return {'author': author, 'assistant': _assistant(state), 'queries': deepcopy(_queries())}
+    return {'author': author, 'assistant': _assistant(state) if assistant is None else assistant,
+            'queries': deepcopy(_queries())}

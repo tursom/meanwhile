@@ -80,6 +80,8 @@ resources:
         type: texts
       position:
         type: integer
+      stages:
+        type: texts
   metadata:
     name: 世界书条目
 - id: narrative.World

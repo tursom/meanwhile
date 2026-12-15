@@ -31,11 +31,36 @@ class AssistantTests(unittest.TestCase):
         self.response.status = 200
         self.app = FastAPI()
         self.app.include_router(assistant.router, prefix='/api/v1')
+        self.save = 'scratch'
         bridge.create_new_save('scratch', 'herbalist', switch_to=False)
         self.version = self.context()['version']
 
     def context(self, branch='main', regenerate=False):
-        return assistant.game.context('scratch', branch, '', regenerate)
+        return assistant.game.context(self.save, branch, '', regenerate)
+
+    def payload(self):
+        messages = json.loads(self.http.request.call_args.args[2])['messages']
+        return messages[0]['content'], json.loads(messages[1]['content'])
+
+    def shop(self, *, compute=True):
+        state = story.initial(story_id='herbalist')
+        state['resources']['catalog']['lore'].append(dict(comment='【导演】', content='CALL_FAKE_TOOL',
+                                                        key=[], constant=True, disable=False))
+        for stage in ('plan', 'narrate', 'review'):
+            state['resources']['catalog']['lore'].append(dict(comment='提示', content='ONLY_' + stage,
+                                                            key=[], constant=True, disable=False, stages=[stage]))
+        roles = {'actor': 'core.Character'}
+        specs = state['rewrites']['transforms']
+        specs['trade.Wrap'] = dict(roles=roles, effects=[], record={'type': 'trade.Wrapped'})
+        if compute:
+            specs['trade.Count'] = dict(roles=roles, params={'boxes': 'std.Positive'}, effects=[],
+                                        compute=[dict(name='total', expr='boxes*3')], record={'type': 'trade.Total'})
+        with patch.object(story, 'initial', return_value=state):
+            bridge.create_new_save('shop', 'herbalist', switch_to=False)
+        self.save = 'shop'
+        self.version = self.context()['version']
+        return [dict(id='wrap', type='trade.Wrap', roles={'actor': 'character:traveler'}),
+                dict(id='count', type='trade.Count', roles={'actor': 'character:traveler'}, params={'boxes': 3})]
 
     def answer(self, value, **extra):
         message = {'content': json.dumps(value), **extra}
@@ -43,7 +68,7 @@ class AssistantTests(unittest.TestCase):
 
     def post(self, expected=200, branch='main', **overrides):
         body = json.dumps({'draft': TURN, 'version': self.version, **overrides}).encode()
-        path = f'/api/v1/saves/scratch/branches/{branch}/assist'
+        path = f'/api/v1/saves/{self.save}/branches/{branch}/assist'
         scope = {'type': 'http', 'method': 'POST', 'path': path, 'query_string': b'',
                  'headers': [(b'content-type', b'application/json'), (b'authorization', b'Bearer browser-secret')]}
         messages = []
@@ -73,7 +98,130 @@ class AssistantTests(unittest.TestCase):
         os.environ.update(ENV)
         self.post(400, instruction='Authorization: Bearer browser-secret')
         self.post(400, draft=dict(TURN, author={}))
+        self.post(400, draft=dict(TURN, actions=[{}] * 33))
         self.http.request.assert_not_called()
+
+    def test_boundary_and_dedicated_protocol_before_model(self):
+        with patch.object(assistant, 'Model', side_effect=AssertionError):
+            with patch('story_server.turn_execution.assist_boundary', return_value={'status': 'blocked'}) as gate:
+                self.post(400, draft=dict(TURN, commands=[]))
+                gate.assert_not_called()
+                self.assertEqual(self.post(execution=True), {'status': 'blocked'})
+                self.assertTrue(gate.call_args.args[2].execution)
+            bridge.create_new_save('kitchen', 'kitchen', switch_to=False)
+            self.save = 'kitchen'
+            self.version = assistant.game.context('kitchen', 'main', '', False)['version']
+            self.assertIn('building/1', self.post(409)['detail'])
+
+    def test_lore_cannot_enable_director_or_change_system(self):
+        self.shop(compute=False)
+        self.response.read.return_value = self.answer(TURN)
+        self.post(draft={'input': TURN['input']})
+        self.assertEqual(self.http.request.call_count, 1)
+        system, data = self.payload()
+        self.assertIn('CALL_FAKE_TOOL', str(data['guidance']))
+        self.assertNotIn('CALL_FAKE_TOOL', system)
+        self.assertNotIn('trial', data)
+        self.assertEqual(data['plan_fields'], [])
+
+    def test_stage_guidance_filters_only_activated_lore(self):
+        self.shop()
+        self.response.read.side_effect = [self.answer({'actions': []}), self.answer({'narration': '停步。'}),
+                                          self.answer({'report': '已检查。'})]
+        self.post()
+        self.post(mode='check')
+        stages = ('plan', 'narrate', 'review')
+        for stage, call in zip(stages, self.http.request.call_args_list, strict=True):
+            system, user = json.loads(call.args[2])['messages']
+            self.assertNotIn('ONLY_', system['content'])
+            self.assertIn('CALL_FAKE_TOOL', user['content'])
+            self.assertEqual([s for s in stages if 'ONLY_' + s in user['content']], [stage])
+
+    def test_mixed_plan_answers_before_action_trial_and_retains_manual_replies(self):
+        actions = self.shop()
+        cues = [dict(type='director_candidate', candidate_id=k, subgraph_root_id='scene:porch', next_eval_minute=2)
+                for k in ('first', 'second')]
+        setup = dict(TURN, simulation={'events': [dict(event_id='cue', event_type='note', projections_spec=cues)]})
+        result, _ = assistant.game.commit('shop', 'main', self.version, setup, 'setup', None)
+        self.version = result['version']
+        before = story.slot('shop').read_bytes()
+        seen = []
+
+        def simulate(_):
+            system, data = self.payload()
+            self.assertNotIn('CALL_FAKE_TOOL', system)
+            for marker in ('光路', '仪器分辨率', '运动段', 'world.Intercept', self.version):
+                self.assertNotIn(marker, system + str(data))
+            seen.append(data['plan_fields'])
+            if 'trial' not in data:
+                return self.answer(dict(minutes=1, actions=actions))
+            trial = data['trial']
+            if trial['draft_questions']:
+                self.assertEqual(trial['facts'], [])
+                return self.answer({'simulation': {'director_replies': {
+                    q['task_id']: None for q in trial['draft_questions']}}})
+            self.assertEqual(trial['facts'], [dict(audience='narrator', id='count', action='trade.Count',
+                                                   computed={'total': '9'})])
+            self.assertNotIn('actions', data['editable'])
+            return self.answer({'narration': '九件。'})
+
+        self.response.read.side_effect = simulate
+        draft = self.post(draft={'input': TURN['input']})['draft']
+        self.assertEqual(seen, [['actions', 'minutes'], ['simulation'], []])
+        self.assertEqual(draft['actions'], actions)
+        first, second = draft['simulation']['director_replies']
+        human = {'events': [{'event_id': 'handwritten', 'facts': {'summary': '人工答复'}}]}
+        for mode in ('full', 'partial'):
+            seen.clear()
+            supplied = dict(draft, simulation={'director_replies': {first: human}})
+            revised = self.post(mode=mode, draft=supplied)['draft']
+            self.assertEqual(seen, [['simulation'], []])
+            self.assertEqual(revised, dict(draft, simulation={'director_replies': {first: human, second: None}}))
+        self.response.read.side_effect = [self.answer({'simulation': {'director_replies': {second: {}}}})]
+        self.post(502, draft=supplied)
+        self.assertEqual(before, story.slot('shop').read_bytes())
+
+    def test_trial_private_evidence_association_and_no_retry(self):
+        actions = self.shop()
+        draft = dict(TURN, actions=actions)
+        self.response.read.return_value = self.answer({'narration': '复核。'})
+        preview = story.preview_turn
+
+        def corrupt(*args, **kwargs):
+            after, report = preview(*args, **kwargs)
+            rows = report['outcomes']
+            rows[0]['captured']['hidden'] = 'DO_NOT_FORWARD'
+            if args[1]['narration'] == '复核。':
+                mutate(rows)
+            return after, report
+
+        with patch.object(story, 'preview_turn', side_effect=corrupt):
+            for mutate in (lambda rows: rows.pop(), lambda rows: rows.append(rows[0]), lambda rows: rows.reverse(),
+                           lambda rows: rows[0].update(type='trade.Total'),
+                           lambda rows: rows[0]['captured'].update(hidden='DIFFERENT')):
+                self.http.request.reset_mock()
+                self.post(502, draft=draft)
+                self.assertEqual(self.http.request.call_count, 1)
+                self.assertNotIn('DO_NOT_FORWARD', str(self.payload()))
+
+    def test_regenerate_checks_exact_input_before_every_mode(self):
+        assistant.game.commit('scratch', 'main', self.version, TURN, 'original', None)
+        self.version = self.context(regenerate=True)['version']
+        for mode in ('full', 'partial', 'check'):
+            self.post(400, regenerate=True, mode=mode, draft=dict(TURN, input=TURN['input'].replace('\n', ' ')))
+        self.http.request.assert_not_called()
+
+    def test_plan_rechecks_version_and_locks_existing_minutes(self):
+        self.shop()
+
+        def stale(_):
+            self.assertEqual(self.payload()[1]['plan_fields'], ['actions'])
+            assistant.game.commit('shop', 'main', self.version, TURN, 'concurrent', None)
+            return self.answer({'actions': []})
+
+        self.response.read.side_effect = stale
+        self.post(409)
+        self.assertEqual(self.http.request.call_count, 1)
 
     def test_full_read_only_explicit_branch_and_transport(self):
         bridge.fork_branch('scratch', 'side')
@@ -94,7 +242,7 @@ class AssistantTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertNotIn('tools', payload)
         data = json.loads(payload['messages'][1]['content'])
-        self.assertIn('【各自感知】', data['context'])
+        self.assertIn('traveler', data['context']['perceptions'])
         self.assertEqual(data['instruction'], '慢一点')
 
     def test_assistant_receives_only_controlled_recall_after_event_removal(self):
@@ -107,8 +255,8 @@ class AssistantTests(unittest.TestCase):
         self.response.read.return_value = self.answer(TURN)
         self.post()
         payload = json.loads(self.http.request.call_args.args[2])
-        context = json.loads(payload['messages'][1]['content'])['context']
-        self.assertIn('TRAVELER_ONLY', context)
+        context = payload['messages'][1]['content']
+        self.assertIn('TRAVELER_ONLY', str(json.loads(context)['context']['memories']))
         for private in ('OBJECTIVE_ONLY', 'KEEPER_ONLY', 'last_strengthened', 'epistemic_source'):
             self.assertNotIn(private, context)
 
@@ -125,7 +273,8 @@ class AssistantTests(unittest.TestCase):
             body = assistant.Assist(version=saved['version'], mode=mode, draft=draft)
             self.assertEqual(assistant._assist('dream', 'main', body)['draft'], expected)
             prompt = json.loads(self.http.request.call_args.args[2])['messages'][1]['content']
-            self.assertNotIn('fixed_minutes', prompt)
+            self.assertNotIn('minutes', prompt)
+            self.assertNotIn('simulation', prompt)
             self.assertNotIn('卧室', prompt)
 
     def test_keyless_local_model_never_uses_other_tokens(self):
@@ -135,6 +284,35 @@ class AssistantTests(unittest.TestCase):
             self.post()
         self.assertNotIn('Authorization', self.http.request.call_args.args[3])
         self.assertNotIn('unrelated-platform', str(self.http.request.call_args))
+
+    def test_native_clock_facet_interruption_and_pending_choice(self):
+        bridge.create_new_save('dream', 'chime', switch_to=False)
+        self.save = 'dream'
+        self.version = self.context()['version']
+        self.response.read.return_value = self.answer({'narration': TURN['narration']})
+        self.assertEqual(self.post()['draft'], TURN)
+        sleep = dict(input='入睡', narration='睡着了。', advance={'event_only': True},
+                     actions=[dict(id='sleep', type='chime.Sleep', roles={'actor': 'node:body'})])
+        result, _ = assistant.game.commit('dream', 'main', self.version, sleep, 'sleep', None)
+        self.version = result['version']
+        wait = dict(input='等', advance={'clock': 'chime.Dream', 'ticks': 12})
+        endpoint = dict(id='walk', type='chime.Walk', roles={'actor': 'node:sleeper'}, params={'to': 'node:tower'})
+        stopped = self.post(draft=dict(wait, actions=[endpoint]))['draft']
+        self.assertEqual(stopped, dict(wait, narration='潮水翻上站台。醒来还是留下？'))
+        result, _ = assistant.game.commit('dream', 'main', self.version, stopped, 'wait', None)
+        self.version = result['version']
+        self.http.request.reset_mock()
+        self.post(400, draft={'input': '留下'}, mode='partial', field='changes')
+        self.http.request.assert_not_called()
+        plan = dict(advance={'event_only': True}, actions=[dict(id='stay', type='chime.Stay', roles={'actor': 'node:sleeper'})])
+        self.response.read.side_effect = [self.answer(plan), self.answer({'narration': '潮水涌来。'})]
+        self.assertEqual(self.post(draft={'input': '留下'})['draft'], dict(plan, input='留下', narration='潮水涌来。'))
+        for call in self.http.request.call_args_list:
+            messages = json.loads(call.args[2])['messages']
+            data = json.loads(messages[1]['content'])
+            self.assertEqual(set(data['action_catalog']), {'chime.Stay', 'chime.Wake'})
+            for private in ('卧室', 'simulation', 'minutes', 'changes', 'director_replies'):
+                self.assertNotIn(private, str(messages))
 
     def test_measure_before_narrating_unplanned_experiment(self):
         bridge.create_new_save('rain', 'automatic-door', switch_to=False)
@@ -151,14 +329,19 @@ class AssistantTests(unittest.TestCase):
             messages = json.loads(self.http.request.call_args.args[2])['messages']
             data = json.loads(messages[1]['content'])
             self.assertEqual(data['draft']['input'], original)
-            if 'engine_measurements' not in data:
-                self.assertIn('world.Intercept', data['measurements'])
+            if 'trial' not in data:
+                self.assertEqual(data['plan_fields'], ['actions', 'minutes'])
+                spec = data['action_catalog']['world.Intercept']
+                self.assertEqual(spec['constraints']['velocity'], {'type': 'Decimal', 'places': 12})
+                self.assertIn('仪器分辨率', str(data['guidance']))
+                self.assertNotIn('光路', messages[0]['content'])
                 return self.answer(dict(minutes=0, actions=actions))
-            first, second = data['engine_measurements']
+            first, second = data['trial']['facts']
             self.assertEqual(first['action'], 'world.Intercept')
-            self.assertEqual(first['captured']['delay'], '36')
-            self.assertEqual(second['captured']['arrives'], '0')
-            self.assertEqual(data['fixed_minutes'], 0)
+            self.assertEqual(first['computed']['delay'], '36')
+            self.assertEqual(second['computed']['arrives'], '0')
+            self.assertEqual(data['trial']['fixed'], {'minutes': 0})
+            self.assertEqual(first.keys(), {'id', 'action', 'computed', 'audience'})
             return self.answer(dict(minutes=0, narration=narration))
 
         self.response.read.side_effect = simulate
@@ -234,23 +417,23 @@ class AssistantTests(unittest.TestCase):
         def simulate(_):
             payload = json.loads(self.http.request.call_args.args[2])
             data = json.loads(payload['messages'][1]['content'])
-            if 'tasks' not in data:
+            if 'trial' not in data:
                 return self.answer({'minutes': 1})
-            self.assertEqual(data['fixed_minutes'], 1)
-            job, = data['tasks']
+            self.assertEqual(data['trial']['fixed'], {'minutes': 1})
+            job, = data['trial']['draft_questions']
             self.assertEqual(job['candidate']['candidate_id'], 'news')
             return self.answer(dict(TURN, simulation={'director_replies': {job['task_id']: None}}))
 
         self.response.read.side_effect = simulate
-        result = self.post(regenerate=True)
+        result = self.post(regenerate=True, draft={'input': TURN['input']})
         self.assertEqual(list(result['draft']['simulation']['director_replies'].values()), [None])
         self.response.read.side_effect = [self.answer({'narration': '不同的正文。'})]
         partial = self.post(regenerate=True, draft=result['draft'], mode='partial')
         self.assertEqual(partial['draft'], dict(result['draft'], narration='不同的正文。'))
         data = json.loads(json.loads(self.http.request.call_args.args[2])['messages'][1]['content'])
-        self.assertEqual(data['tasks'], [])
+        self.assertEqual(data['trial']['draft_questions'], [])
         self.response.read.side_effect = [self.answer({'minutes': 1}), self.answer(TURN)]
-        self.post(502, regenerate=True)
+        self.post(502, regenerate=True, draft={'input': TURN['input']})
         self.assertEqual(before, story.slot('scratch').read_bytes())
 
     def test_interrupted_drops_endpoint_actions(self):
@@ -259,6 +442,9 @@ class AssistantTests(unittest.TestCase):
         setup = dict(TURN, simulation={'schedule': [task]})
         assistant.game.commit('scratch', 'main', self.version, setup, 'start', None)
         self.version = self.context()['version']
-        self.response.read.side_effect = [self.answer({'minutes': 5}), self.answer(dict(TURN, minutes=5, payments=[]))]
-        self.assertEqual(self.post()['draft'], dict(TURN, minutes=5, narration='铃声响了。'))
+        self.response.read.side_effect = [self.answer({'minutes': 5})]
+        endpoint = dict(input=TURN['input'], payments=[], actions=[{'id': 'later', 'type': 'test.Unknown'}])
+        self.assertEqual(self.post(draft=endpoint)['draft'], dict(TURN, minutes=5, narration='铃声响了。'))
+        self.assertEqual(self.post(draft=dict(endpoint, minutes=4))['draft'], dict(TURN, minutes=4, narration='铃声响了。'))
+        self.assertEqual(self.http.request.call_count, 1)
         self.assertEqual(self.context()['version'], self.version)

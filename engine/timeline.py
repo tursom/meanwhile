@@ -286,8 +286,10 @@ def play(db, turn, *, branch=None, report=None, agent_version=None):
 
 
 def _play(db, turn, branch, head, hot, is_delta, simulation=None, *, review=None, report=None):
+    from runtime.store import require_publication
     from state import advance
     view = blocks.View(db, hot)
+    require_publication(db, branch, head, view)
     if hot.get('resources', {}).get('building', {}).get('enabled') and not review:
         raise ValueError('世界构建回合须通过 timeline.play 提交')
     result = view.commit(turn, simulation=simulation, review=review)

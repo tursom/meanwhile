@@ -9,6 +9,7 @@ const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.
 after(() => vite.close());
 const { authorOptions } = await vite.ssrLoadModule('/src/studio/Author.tsx');
 const { assistantOptions } = await vite.ssrLoadModule('/src/studio/Assistant.tsx');
+const { executionDraft, checkedIntent } = await vite.ssrLoadModule('/src/studio/execution.ts');
 const { queryOptions } = await vite.ssrLoadModule('/src/studio/Tools.tsx');
 const { exportOptions } = await vite.ssrLoadModule('/src/components/CharacterExport.tsx');
 
@@ -41,6 +42,43 @@ test('assistant intersects modes with player restrictions and fields with scoped
   assert.equal(assistantOptions({ operations, draft: {}, player: true }).enabled, false);
   assert.deepEqual(assistantOptions({ operations, draft: { advance: {} } }).modes, ['check']);
   assert.deepEqual(assistantOptions({ draft: {}, player: true }).modes, ['full']);
+});
+
+test('only explicit execution selects the full-only action check without a model', () => {
+  const options = (execution, player = false) => assistantOptions({ draft: {}, player,
+    operations: { assistant: { enabled: true, modes: ['check', 'full'], execution } } });
+  assert.equal(options('true').execution, false);
+  assert.equal(assistantOptions({ draft: {} }).execution, false);
+  assert.equal(options(true).enabled, true);
+  assert.deepEqual(options(true).modes, ['full']);
+  assert.equal(options(true, true).enabled, true);
+});
+
+test('action checks preserve original input and plan, never silently discard edits', () => {
+  const input = '  等一下\n';
+  const actions = [{ id: 'first', type: 'example.Wait' }];
+  const draft = { input, actions, narration: '', changes: {}, routes: [], graph: null };
+  assert.deepEqual(executionDraft(draft), { input, actions, minutes: 0 });
+  assert.equal(draft.narration, '');
+  assert.deepEqual(executionDraft({ input, narration: [], minutes: 3 }), { input, minutes: 3 });
+  for (const edit of [{ narration: '手写' }, { narration: [{ text: '手写' }] }, { changes: { world: {} } },
+                      { simulation: { director_replies: { a: null } } }, { other: false }, { other: 0 }]) {
+    assert.throws(() => executionDraft({ ...draft, ...edit }), /草稿已保留/);
+  }
+  for (const bad of [{ input: ' ' }, { minutes: -1 }, { minutes: null }, { actions: {} }, { actions: [null] }]) {
+    assert.throws(() => executionDraft({ ...draft, ...bad }));
+  }
+});
+
+test('only a version-matched, well-formed ordinary intent reaches confirmation', () => {
+  const intent = { input: '等一下\n', minutes: 2 };
+  const answer = { version: 'v1', status: 'requires_execution', intent };
+  const check = patch => checkedIntent({ ...answer, ...patch }, 'v1', intent.input);
+  assert.deepEqual(check({}), intent);
+  assert.equal(check({ status: 'blocked' }), null);
+  for (const patch of [{ version: 'v2' }, { status: 'ready' }, { intent: undefined },
+                       { intent: { ...intent, input: intent.input.trim() } }, { intent: { ...intent, commands: [] } },
+                       { intent: { ...intent, minutes: 0.5 } }]) assert.throws(() => check(patch));
 });
 
 test('query suggestions follow the HTTP allowlist and advertised parameters', () => {

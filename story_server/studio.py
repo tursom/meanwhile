@@ -88,7 +88,8 @@ def changes(before, after, path=()):
 
 
 def read(db, path, branch, args, queries):
-    head = tree.position(db, branch)[1]
+    from .turn_execution import descriptor
+    _, head, (identity, _) = tree.position(db, branch)
     node, original_input = story.turn_base(db, head, args.regenerate)
     view = tree.reader(db, node)
     token = story.view_version(path, db, node, view.hot, view, args.regenerate, branch=branch)
@@ -107,8 +108,9 @@ def read(db, path, branch, args, queries):
                 'rendered': story.render_turn(after, report.get('simulation', {}))}
 
     state = view.full()
+    spec = descriptor(view, identity, args.regenerate)
     result = dict(save=path.stem, branch=branch, node=node, step=state['step'], version=token,
-                  snapshot=state, catalog=catalog(state), rendered=views.render(state),
+                  snapshot=state, catalog=catalog(state, assistant=spec), rendered=views.render(state),
                   turn_schema=view.rules.schema('turn'), author_schema=AuthorDraft.model_json_schema(),
                   queries=list(queries), types=reflect(state), panel=story.panel(state),
                   perceptions={who: story.observer_view(state, who, view) for who in state['characters']})

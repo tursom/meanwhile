@@ -82,12 +82,12 @@ def _collections(state):
                 yield _collection(['scenes', scene, field], room[field], f'scenes.{scene}.{field}')
 
 
-def catalog(state):
+def catalog(state, *, assistant=None):
     return {
         'format': 'studio/1',
         'collections': list(_collections(state)),
         'objects': list(graph_objects(state)),
         'bindings': [dict(collection=group, fieldPath=['properties'], mode='turn', adapter='graph.property_edits')
                      for group in ('nodes', 'edges')],
-        'operations': studio_operations.operations(state),
+        'operations': studio_operations.operations(state, assistant=assistant),
     }
