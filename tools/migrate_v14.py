@@ -88,10 +88,10 @@ def check_source(db, affection=False):
 
 
 def convert(source, path, version=10, affection=False):
-    with closing(sqlite3.connect(path)) as dest, dest:
+    with closing(sqlite3.connect(path)) as dest, dest, closing(source.cursor()) as rows:
         source.backup(dest)
         dest.execute('BEGIN IMMEDIATE')
-        for node, in source.execute('SELECT id FROM nodes ORDER BY id'):
+        for node, in rows.execute('SELECT id FROM nodes ORDER BY id'):
             hot, payload = source_frame(source, node, version)
             if affection:
                 view = blocks.View(dest, hot)
@@ -121,10 +121,12 @@ def verify(source, dest, version=10, affection=False):
         sql = f'SELECT * FROM {table} ORDER BY 1'
         require(all(a == b for a, b in zip(source.execute(sql), dest.execute(sql), strict=True)),
                 f'changed table: {table}')
-    rows = source.execute('SELECT id,parent_id,step FROM nodes ORDER BY id')
-    actual = timeline._forward(dest, dest.execute(timeline._ROWS + 'ORDER BY n.id'))
     count = 0
-    with closing(sqlite3.connect(':memory:')) as summaries:
+    # Tracebacks can keep unfinished statements alive past Connection.close().
+    with (closing(source.execute('SELECT id,parent_id,step FROM nodes ORDER BY id')) as rows,
+          closing(dest.execute(timeline._ROWS + 'ORDER BY n.id')) as staged,
+          closing(sqlite3.connect(':memory:')) as summaries):
+        actual = timeline._forward(dest, staged)
         summaries.execute('CREATE TABLE summaries (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
         for meta, (row, hot) in zip(rows, actual, strict=True):
             node = meta[0]
@@ -223,6 +225,14 @@ def sync_dir(folder):
         local_files.sync_directory(handle)
 
 
+def replace_slot(source, target):
+    if os.name == 'nt' and target.suffix == '.sqlite':
+        import win_files
+        win_files.replace_reserved(source, target)
+    else:
+        source.replace(target)
+
+
 def publish(folder, names, stamps, before, after, backup):
     backup.mkdir(mode=0o700)  # Never reuse or overwrite an existing backup.
     for filename in stamps:
@@ -235,12 +245,12 @@ def publish(folder, names, stamps, before, after, backup):
         for filename in stamps:
             if filename == 'CURRENT':
                 continue
-            (after / filename).replace(folder / filename)
+            replace_slot(after / filename, folder / filename)
             published.append(filename)
         sync_dir(folder)
     except BaseException:
         for filename in published:
-            (before / filename).replace(folder / filename)
+            replace_slot(before / filename, folder / filename)
         sync_dir(folder)
         raise
 

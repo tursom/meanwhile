@@ -19,6 +19,7 @@ def _api(name, result, *args):
 
 _open = _api('CreateFileW', w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
 _info = _api('GetFileInformationByHandleEx', w.BOOL, w.HANDLE, ct.c_int, w.LPVOID, w.DWORD)
+_set_info = _api('SetFileInformationByHandle', w.BOOL, w.HANDLE, ct.c_int, w.LPVOID, w.DWORD)
 _close = _api('CloseHandle', w.BOOL, w.HANDLE)
 _mutex = _api('CreateMutexW', w.HANDLE, w.LPVOID, w.BOOL, w.LPCWSTR)
 _wait = _api('WaitForSingleObject', w.DWORD, w.HANDLE, w.DWORD)
@@ -28,6 +29,28 @@ READ, WRITE = 0x80000000, 0x40000000
 SHARE_READ, SHARE_WRITE, SHARE_DELETE = 1, 2, 4
 CREATE_NEW, OPEN_EXISTING, OPEN_ALWAYS = 1, 3, 4
 OPEN_REPARSE_POINT, BACKUP_SEMANTICS = 0x00200000, 0x02000000
+
+
+class _RenameInfo(ct.Structure):
+    _fields_ = [('Flags', w.DWORD), ('RootDirectory', w.HANDLE), ('FileNameLength', w.DWORD),
+                ('FileName', w.WCHAR * 1)]
+
+
+def replace_reserved(source, target):
+    """Replace an open, DELETE-shared target without dropping its reservation."""
+    # MoveFileEx (os.replace) cannot replace an open target, even with SHARE_DELETE.
+    name = str(target.absolute()).encode('utf-16-le')
+    buf = ct.create_string_buffer(ct.sizeof(_RenameInfo) + len(name))
+    info = _RenameInfo.from_buffer(buf)
+    info.Flags = 0x1 | 0x2  # FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+    info.FileNameLength = len(name)
+    ct.memmove(ct.addressof(buf) + _RenameInfo.FileName.offset, name, len(name))
+    handle = _handle(source, 0x10000 | 0x80, 0)  # DELETE | FILE_READ_ATTRIBUTES
+    try:
+        if not _set_info(handle, 22, buf, ct.sizeof(buf)):  # FileRenameInfoEx
+            raise ct.WinError(ct.get_last_error())
+    finally:
+        _close(handle)
 
 
 def _handle(path, access, share, disposition=OPEN_EXISTING, *, directory=False):

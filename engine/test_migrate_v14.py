@@ -3,6 +3,7 @@
 from contextlib import closing, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -158,6 +159,18 @@ class MigrationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'turn_receipts'):
             self.verify()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows DELETE sharing')
+    def test_replace_hot_slot_keeps_reservation_on_old_file(self):
+        legacy(self.hot)
+        original = self.hot.read_bytes()
+        staged = self.folder / 'staged.sqlite'
+        staged.write_bytes(b'replacement')
+        with archive.locked(self.folder), archive.reserve(self.hot) as reserved:
+            migration.replace_slot(staged, self.hot)
+            self.assertEqual(reserved.read(), original)
+            self.assertEqual(self.hot.read_bytes(), b'replacement')
+            self.assertFalse(staged.exists())
+
     def test_reject_unknown_versions_bad_cas_and_invalid_old_results(self):
         legacy(self.hot)
         original = self.hot.read_bytes()
@@ -231,14 +244,14 @@ class MigrationTest(unittest.TestCase):
         legacy(self.hot)
         self.cold()
         original = files(self.folder)
-        replace = Path.replace
+        replace = migration.replace_slot
 
         def fail_second(source, destination):
             if destination == self.hot:
                 raise OSError('injected failure')
             return replace(source, destination)
 
-        with patch.object(Path, 'replace', fail_second), self.assertRaisesRegex(OSError, 'injected'):
+        with patch.object(migration, 'replace_slot', fail_second), self.assertRaisesRegex(OSError, 'injected'):
             self.apply()
         self.assertEqual(files(self.folder), original)
         self.assertEqual(files(self.backup), original)
