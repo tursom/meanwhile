@@ -34,6 +34,7 @@ export type Link = Arc & {
   label: string;
   selection?: Selection;
   passage?: string;
+  bidirectional?: boolean;
 };
 
 export function entries(value: RecordData | null | undefined): [string, any][] {
@@ -188,6 +189,28 @@ export function graphFor(s: RecordData, view: GraphView, topology: Topology = le
 }
 
 export type Network = ReturnType<typeof graphFor>;
+
+// Only the diagram and its connection list collapse the engine's two arcs per door.
+export function displayLinks(links: Link[]) {
+  const result: Link[] = [];
+  const pending = new Map<string, number>();
+  for (const link of links) {
+    const { source, target, ref, path, enabled } = link;
+    if (link.type === 'core.Passage' && source !== target && (ref || path?.[0] === 'passages')) {
+      const key = (a: string, b: string) => JSON.stringify([a, b, ref, path, enabled]);
+      const reverse = key(target, source);
+      const index = pending.get(reverse);
+      if (index !== undefined) {
+        result[index] = { ...result[index], bidirectional: true };
+        pending.delete(reverse);
+        continue;
+      }
+      pending.set(key(source, target), result.length);
+    }
+    result.push(link);
+  }
+  return result;
+}
 
 export function graphFocus(network: Network, selection: Selection, view: GraphView) {
   const { vertices, links, residents } = network;

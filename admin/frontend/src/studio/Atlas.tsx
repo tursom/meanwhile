@@ -6,7 +6,7 @@ import {
 import { api, request } from '../api';
 import type { SaveDetail, SaveNodeSummary } from '../types';
 import {
-  checkGraph, doorLabel, entries, graphFocus, graphFor, graphUrl, nameOf, searchProjection,
+  checkGraph, displayLinks, doorLabel, entries, graphFocus, graphFor, graphUrl, nameOf, searchProjection,
   type AtlasProps, type GraphResponse, type GraphView, type Link, type Network, type RecordData, type Vertex,
 } from './atlasGraph';
 import './atlas.css';
@@ -71,7 +71,10 @@ function GraphPanel(props: GraphProps) {
 
 function GraphContent(props: GraphProps & { topology?: GraphResponse }) {
   const { snapshot: s, view, onSelect, selection } = props;
-  const network = useMemo(() => graphFor(s, view, props.topology), [s, view, props.topology]);
+  const network = useMemo(() => {
+    const graph = graphFor(s, view, props.topology);
+    return { ...graph, links: displayLinks(graph.links) };
+  }, [s, view, props.topology]);
   const { vertices, links, residents } = network;
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState('');
@@ -139,6 +142,22 @@ type DiagramProps = {
   network: Network; choose: (ref: string) => void; onSelect: AtlasProps['onSelect']; selected?: Link;
 };
 
+type Position = { x: number; y: number };
+
+function linkPath(a: Position, b: Position, lane: number, count: number, directed: boolean) {
+  if (a === b) {
+    const radius = 36 + lane * 9;
+    return `M${a.x} ${a.y} q-${radius} -${radius} 0 -${radius} q${radius} 0 0 ${radius}`;
+  }
+  // Shift the whole line, keeping both ends under the node cards and the arrow collinear.
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const spacing = Math.min(16, 40 / Math.max(1, count - 1));
+  const offset = (lane - (count - 1) / 2) * spacing / (Math.hypot(dx, dy) || 1);
+  const x = a.x - dy * offset, y = a.y + dx * offset;
+  const mid = directed ? `L${x + dx / 2} ${y + dy / 2}` : '';
+  return `M${x} ${y}${mid}L${x + dx} ${y + dy}`;
+}
+
 function Diagram({ network, focus, selected, choose, onSelect }: DiagramProps & { focus: Vertex }) {
   const canvas = useRef<HTMLDivElement>(null);
   const marker = useId().replaceAll(':', '');
@@ -172,29 +191,28 @@ function Diagram({ network, focus, selected, choose, onSelect }: DiagramProps & 
     points.set(ref, { x: cx + Math.cos(angle) * (cx - w / 2 - 9), y: cy + Math.sin(angle) * (cy - 38) });
   });
   const shown = links.filter(l => points.has(l.source) && points.has(l.target));
-  const lanes = new Map<string, number>();
+  const lanes = new Map<string, Link[]>();
+  for (const link of shown) {
+    const pair = JSON.stringify([link.source, link.target].sort());
+    if (!lanes.has(pair)) lanes.set(pair, []);
+    lanes.get(pair)!.push(link);
+  }
   return <div className="at-plot">
     <div ref={canvas} className="at-canvas" style={{ height }}>
       <svg width="100%" height={height} aria-hidden="true">
         <defs><marker id={marker} viewBox="0 0 8 8" refX="4" refY="4" markerWidth="6" markerHeight="6" orient="auto">
           <path d="M0 0L8 4L0 8Z" fill="var(--info)" />
         </marker></defs>
-        {shown.map((l, i) => {
+        {[...lanes].map(([pair, group]) => group.map((l, i) => {
           const a = points.get(l.source)!, b = points.get(l.target)!;
-          const dx = b.x - a.x, dy = b.y - a.y;
-          const pair = JSON.stringify([l.source, l.target]);
-          const lane = lanes.get(pair) ?? 0;
-          lanes.set(pair, lane + 1);
-          const offset = (8 + lane * 13) / (Math.hypot(dx, dy) || 1);
-          const x = (a.x + b.x) / 2 - dy * offset, y = (a.y + b.y) / 2 + dx * offset;
-          const radius = 36 + lane * 9;
-          const d = a === b ? `M${a.x} ${a.y} q-${radius} -${radius} 0 -${radius} q${radius} 0 0 ${radius}` : `M${a.x} ${a.y} L${x} ${y} L${b.x} ${b.y}`;
-          return <g key={i} className="at-arc" data-active={l === selected} data-off={!l.enabled} data-door={l.passage}>
+          const lane = l.source > l.target ? group.length - 1 - i : i;
+          const d = linkPath(a, b, lane, group.length, !l.bidirectional);
+          return <g key={`${pair}:${i}`} className="at-arc" data-active={l === selected} data-off={!l.enabled} data-door={l.passage}>
             <title>{l.label} · {l.ref || l.type}</title>
-            <path d={d} markerMid={`url(#${marker})`} />
+            <path d={d} markerMid={l.bidirectional ? undefined : `url(#${marker})`} />
             {l.selection && <path className="at-hit" d={d} onClick={() => onSelect(l.selection!)} />}
           </g>;
-        })}
+        }))}
       </svg>
       {[...points].map(([ref, { x, y }]) => {
         const v = vertices.get(ref)!;
@@ -207,9 +225,9 @@ function Diagram({ network, focus, selected, choose, onSelect }: DiagramProps & 
     </div>
     <div className="at-row at-legend">
       <span>{overview ? '全图' : `直接相邻 ${neighbors.size}`}</span>
-      {shown.some(l => l.passage) && <span className="at-open">通道</span>}
+      {shown.some(l => l.bidirectional) && <span className="at-open">双向通道</span>}
       {shown.some(l => !l.enabled) && <span className="at-closed">停用</span>}
-      {!!shown.length && <span><ArrowRight size={14} /> 有向连接</span>}
+      {shown.some(l => !l.bidirectional) && <span><ArrowRight size={14} /> 有向连接</span>}
       <Pages page={current} pages={pages} change={setPage} />
     </div>
   </div>;
@@ -223,7 +241,7 @@ function Connections({ links, network, selected, choose, onSelect }: DiagramProp
       const entry = (ref: string) => <button className="at-text" title={ref} onClick={() => choose(ref)}>{network.vertices.get(ref)!.label}</button>;
       const label = <>{!l.enabled && '停用 · '}{l.label}</>;
       return <div key={i} className="at-link" data-active={selected === l}>
-        {entry(l.source)}<ArrowRight size={14} />{entry(l.target)}
+        {entry(l.source)}{l.bidirectional ? <ArrowLeftRight size={14} aria-label="双向通道" /> : <ArrowRight size={14} />}{entry(l.target)}
         {l.selection ? <button className="btn btn-sm" title={l.ref || l.selection[1]} onClick={() => onSelect(l.selection!)}>{label}</button> : <span>{label}</span>}
       </div>;
     })}

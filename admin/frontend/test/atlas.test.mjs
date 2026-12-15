@@ -5,7 +5,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { checkGraph, graphFocus, graphFor, graphUrl, searchProjection } from '../src/studio/atlasGraph.ts';
+import { checkGraph, displayLinks, graphFocus, graphFor, graphUrl, searchProjection } from '../src/studio/atlasGraph.ts';
 
 // Load just the TSX component in memory, without a Vite server or a browser.
 const hook = registerHooks({
@@ -70,6 +70,48 @@ test('path selections, qualified types, parallel loops and direction survive exp
   assert.equal(graphFocus(map, ['characters', 'a'], '地图').focus.ref, 'X');
   const rel = graphFor(snapshot, '关系', graph);
   assert.deepEqual(rel.links.map(l => l.selection), [['relationships', 'a->b']]);
+});
+
+test('only matching opposite passage arcs share a display link, without changing the topology', () => {
+  const { links } = graphFor(snapshot, '世界图', graph);
+  const shown = displayLinks(links);
+  assert.equal(shown.length, links.length - 1);
+  assert.deepEqual(shown[1], { ...links[1], bidirectional: true });
+  assert.equal(links[1].bidirectional, undefined);
+  assert.deepEqual(shown.slice(2), links.slice(3));
+  const [, a, b] = links;
+  for (const other of [a, { ...b, enabled: true }, { ...b, path: ['passages', 'other'] }]) {
+    assert.deepEqual(displayLinks([a, other]), [a, other]);
+  }
+});
+
+const renderGraph = (view, selection, data = snapshot) => renderToStaticMarkup(createElement(Atlas, {
+  ...base, view, selection, snapshot: data, onSelect() {},
+}));
+
+test('map and world show one selectable dashed door with no marker and a single connection row', () => {
+  for (const view of ['地图', '世界图']) {
+    const html = renderGraph(view, ['passages', 'door']);
+    const doors = html.match(/<g class="at-arc"[^>]+data-door="locked".*?<\/g>/g);
+    assert.equal(doors.length, 1);
+    assert.match(doors[0], /data-active="true" data-off="true"/);
+    assert.match(doors[0], /class="at-hit"/);
+    assert.doesNotMatch(doors[0], /marker-mid/);
+    assert.equal(html.match(/停用 · 上锁/g)?.length, 1);
+    if (view === '地图') assert.doesNotMatch(html, /有向连接/);
+  }
+});
+
+test('reciprocal relationships keep opposite arrows on separate straight lines', () => {
+  const html = renderGraph('关系', ['characters', 'a'], { ...snapshot, relationships: { 'a->b': {}, 'b->a': {} } });
+  const paths = [...html.matchAll(/<path d="([^"]+)" marker-mid=/g)].map(m => m[1].slice(1).split(/[ L]/).map(Number));
+  assert.equal(paths.length, 2);
+  for (const [x, y, mx, my, endX, endY] of paths) {
+    assert.equal(mx, (x + endX) / 2);
+    assert.equal(my, (y + endY) / 2);
+  }
+  assert.notEqual(paths[0][1], paths[1][1]);
+  assert.equal(paths[0][0], paths[1][4]);
 });
 
 test('legacy graph distinguishes same-name facilities and preserves event selection', () => {
