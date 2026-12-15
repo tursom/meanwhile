@@ -201,6 +201,19 @@ class ScopeMigrationTest(unittest.TestCase):
                 self.assertEqual(files(self.folder), damaged)
                 self.assertFalse(self.backup.exists())
 
+    def test_failed_replay_releases_read_lock_before_cleanup(self):
+        legacy(self.hot)
+        with closing(sqlite3.connect(self.hot)) as source, closing(sqlite3.connect(self.hot, timeout=0)) as probe:
+            with source:
+                source.execute("UPDATE nodes SET snapshot=json_set(snapshot,'$.schema_version',13) WHERE id=0")
+            try:
+                tool.rebuild(source, self.folder / 'staged.sqlite')
+            except ValueError:
+                # Probe while the traceback still holds the failed replay's locals.
+                probe.execute('BEGIN EXCLUSIVE')
+            else:
+                self.fail('invalid snapshot accepted')
+
     def test_bad_upgrade_cannot_publish(self):
         legacy(self.hot)
         original = files(self.folder)

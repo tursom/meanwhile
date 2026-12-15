@@ -51,8 +51,10 @@ def check_source(db):
     require(len(identity) == 1 and identity[0][0] and timeline.active(db), 'invalid identity or active branch')
 
 
-def frames(source):
-    return timeline._forward(source, source.execute(timeline._ROWS + 'ORDER BY n.id'))
+def node_rows(db):
+    # A replay traceback can keep an unfinished cursor alive past connection.close(),
+    # preventing Windows from deleting the temporary database.
+    return closing(db.execute(timeline._ROWS + 'ORDER BY n.id'))
 
 
 def check_indexes(store, root, node):
@@ -74,11 +76,11 @@ def rebuild(source, path):
     from runtime import game
 
     store = cas.Store(source)
-    with closing(sqlite3.connect(path)) as dest, dest:
+    with closing(sqlite3.connect(path)) as dest, dest, node_rows(source) as rows:
         source.backup(dest)
         dest.execute('BEGIN IMMEDIATE')
         last = previous = None
-        for row, old in frames(source):
+        for row, old in timeline._forward(source, rows):
             node, parent, step = row[:3]
             check_indexes(store, old[blocks.ROOT], node)
             if last != parent:
@@ -129,9 +131,9 @@ def verify(source, dest):
                 == (codec, data), 'changed original cas_objects')
     store = cas.Store(source)
     count = 0
-    with closing(sqlite3.connect(':memory:')) as summaries:
+    with closing(sqlite3.connect(':memory:')) as summaries, node_rows(source) as src, node_rows(dest) as dst:
         summaries.execute('CREATE TABLE summaries (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
-        for (row, old), new in zip(frames(source), dest.execute(timeline._ROWS + 'ORDER BY n.id'), strict=True):
+        for (row, old), new in zip(timeline._forward(source, src), dst, strict=True):
             node = row[0]
             require(row[:3] == new[:3] and (timeline.MARKER in timeline._decode(row)) ==
                     (timeline.MARKER in timeline._decode(new)), f'node {node}: topology or keyframe changed')
