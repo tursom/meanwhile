@@ -22,6 +22,8 @@ impl Engine {
             return Err(Error::Invalid("expected a file-backed slot"));
         };
         match action {
+            "snapshot" => db.workspace(false),
+            "stage" => db.workspace(true),
             "read" => db.begin(false),
             "write" => db.begin(true),
             "commit" => db.end(true),

@@ -21,7 +21,7 @@ from runtime import Conflict
 from runtime.store import turn_policy
 from runtime.tasks import Blocked
 from .assistant import SECRET, _PrivateRoute
-from .service import engine_lock
+from .service import engine_lock, workspace
 from .turn_binding import TurnBinding
 
 
@@ -102,31 +102,29 @@ def _baseline(db, path, branch, version, regenerate=False):
 
 def assist_boundary(name, branch, body):
     """Never send a bound story to the ordinary draft provider, even without a host."""
-    with engine_lock, archive.locked(story.SLOTS):
-        path = story.slot(name)
-        with story.database(path) as db, db:
-            db.begin()
-            view, identity, expected = _baseline(db, path, branch, body.version, body.regenerate)
-            if turn_policy(view) is None:
-                if body.execution:
-                    raise HTTPException(409, '本档未绑定正式执行。')
-                return None
-            if not body.execution or body.mode != 'full' or body.regenerate or body.instruction:
-                raise HTTPException(409, '本档仅支持确认行动后正式执行。')
-            intent = _intent(body.draft)
+    with workspace(name) as (db, path):
+        view, identity, expected = _baseline(db, path, branch, body.version, body.regenerate)
+        if turn_policy(view) is None:
+            if body.execution:
+                raise HTTPException(409, '本档未绑定正式执行。')
+            return None
+        if not body.execution or body.mode != 'full' or body.regenerate or body.instruction:
+            raise HTTPException(409, '本档仅支持确认行动后正式执行。')
+        intent = _intent(body.draft)
+        with engine_lock:
             db.binding = _binding(view, identity)
-            try:
-                trial = db.play(intent, branch=branch, expected=expected, request_id='internal-' + uuid.uuid4().hex,
-                                preview=True, agent_version=body.version)
-                if trial['replayed'] or trial['published'] or 'node' not in trial['result']:
-                    raise Conflict('incomplete preview')
-            except Blocked:
-                return dict(version=body.version, status='blocked')
-            except (Conflict, ConflictError, story.VersionConflict):
-                raise HTTPException(409, '该行动需要先处理原生回合的待决事项。') from None
-            except Exception:
-                raise HTTPException(400, '无法校验该行动，请检查输入或运行时配置。') from None
-            return dict(version=body.version, status='requires_execution', intent=intent)
+        try:
+            trial = db.play(intent, branch=branch, expected=expected, request_id='internal-' + uuid.uuid4().hex,
+                            preview=True, agent_version=body.version)
+            if trial['replayed'] or trial['published'] or 'node' not in trial['result']:
+                raise Conflict('incomplete preview')
+        except Blocked:
+            return dict(version=body.version, status='blocked')
+        except (Conflict, ConflictError, story.VersionConflict):
+            raise HTTPException(409, '该行动需要先处理原生回合的待决事项。') from None
+        except Exception:
+            raise HTTPException(400, '无法校验该行动，请检查输入或运行时配置。') from None
+        return dict(version=body.version, status='requires_execution', intent=intent)
 
 
 def _result_guard(db, result):
@@ -185,24 +183,29 @@ def _run(name, branch, body, digest, *, replay_only=False):
 
         def publish(finish):
             nonlocal result
-            with engine_lock, archive.locked(story.SLOTS), db:
-                if archive.stored(path) != path or archive._stamp(path)[:2] != file_id:
-                    raise Conflict('save replaced')
-                db.begin(write=True, public_receipt=True)
-                prior = _receipt(db, branch, body, digest)
-                if prior is not None:
-                    result = prior
-                    return dict(replayed=True, result=prior)
-                current, save_id, position = _baseline(db, path, branch, body.version)
-                if (save_id != identity or position != expected or _binding(current, save_id) is not db.binding):
-                    raise Conflict('changed binding or branch')
+            with db:
+                with engine_lock, archive.locked(story.SLOTS):
+                    if archive.stored(path) != path or archive._stamp(path)[:2] != file_id:
+                        raise Conflict('save replaced')
+                    db.begin(write=True, public_receipt=True, optimistic=True)
+                    prior = _receipt(db, branch, body, digest)
+                    if prior is not None:
+                        result = prior
+                        return dict(replayed=True, result=prior)
+                    current, save_id, position = _baseline(db, path, branch, body.version)
+                    if (save_id != identity or position != expected or _binding(current, save_id) is not db.binding):
+                        raise Conflict('changed binding or branch')
                 receipt = finish()
                 if receipt['replayed'] or not receipt['published']:
                     raise Conflict('unexpected internal receipt')
                 result = _result(db, path, branch, receipt['result'])
                 db.store_receipt(body.request_id, digest, result)
                 # finish's own guard covers native settlement, not the enclosing durable commit.
-                with _result_guard(db, result):
+                with engine_lock, archive.locked(story.SLOTS), _result_guard(db, result):
+                    if archive.stored(path) != path or archive._stamp(path)[:2] != file_id:
+                        raise Conflict('save replaced')
+                    if _bindings.get(identity) is not db.binding:
+                        raise Conflict('changed binding')
                     db.commit()
                 return receipt
 

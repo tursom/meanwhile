@@ -1,6 +1,7 @@
-"""Transport-independent gameplay operations and local single-writer adapter."""
+"""Transport-independent gameplay on pinned snapshots and staged writes."""
 
 import argparse
+from contextlib import contextmanager, ExitStack
 from functools import partial
 import hashlib
 import io
@@ -11,6 +12,7 @@ from typing import Protocol
 import archive
 import engine_bridge as bridge
 import story
+from native_db import WorkspaceConflict
 from . import studio
 
 
@@ -45,41 +47,69 @@ def render(db, path, args, branch):
     return {**(metadata or {}), 'text': output.getvalue()}
 
 
+@contextmanager
+def workspace(save, *, write=False):
+    """Pin the slot under the directory lock, then compute without it.
+
+    Successful exit commits and closes the DB before publishing a cold file.
+    Exceptions unwind both contexts with the error, discarding all staged data.
+    """
+    path = story.slot(save)
+    with ExitStack() as stack:
+        with archive.locked(path.parent):
+            source = archive.stored(path)
+            if source is None:
+                raise FileNotFoundError('存档不存在')
+            identity = archive._stamp(source)[:2]
+            db = stack.enter_context(story.database(path, 'rw' if write else 'ro'))
+            stack.enter_context(db)
+            db.begin(write=write, public_receipt=write, optimistic=True)
+        yield db, path
+        if write:
+            with archive.locked(path.parent):
+                if archive.stored(path) != source or archive._stamp(source)[:2] != identity:
+                    raise story.VersionConflict('存档文件已替换，请重新读取')
+                stack.close()
+
+
 class SQLiteRepository:
-    @staticmethod
-    def _path(save):
-        path = story.slot(save)
-        if archive.stored(path) is None:
-            raise FileNotFoundError('存档不存在')
-        return path
 
     def read(self, save, branch, args):
-        with archive.locked(story.SLOTS):
-            path = self._path(save)
-            with story.database(path) as db, db:
-                db.begin()
-                if args.command in ('studio', 'studio_graph'):
-                    return studio.read(db, path, branch, args, QUERIES)
-                if args.command == 'receipt':
-                    story.tree.position(db, branch)
-                    result = db.receipt(args.request_id)
-                    if result is None:
-                        return {'found': False}
-                    # IDs are unique within a save; regeneration receipts identify the NEW branch.
-                    return {'found': True, 'branch': result['branch'], 'node': result['node']}
-                return render(db, path, args, branch)
+        with workspace(save) as (db, path):
+            if args.command in ('studio', 'studio_graph'):
+                return studio.read(db, path, branch, args, QUERIES)
+            if args.command == 'receipt':
+                story.tree.position(db, branch)
+                result = db.receipt(args.request_id)
+                if result is None:
+                    return {'found': False}
+                return {'found': True, 'branch': result['branch'], 'node': result['node']}
+            return render(db, path, args, branch)
 
     def submit(self, save, branch, args, request_id, digest):
-        with archive.locked(story.SLOTS):
-            path = self._path(save)
-            with story.database(path, 'rw') as db, db:
-                db.begin(write=True, public_receipt=True)
-                previous = db.receipt(request_id, digest)
-                if previous is not None:
-                    return previous, True
-                result = render(db, path, args, branch)
-                db.store_receipt(request_id, digest, result)
-                return result, False
+        # Only ordinary, deterministic commands are repeatable. A concurrent
+        # branch may take the proposed node ID. Re-plan against the new ID only
+        # if the original branch, revision and save still match. Never retry I/O.
+        baseline = None
+        for attempt in range(3):
+            try:
+                with workspace(save, write=True) as (db, path):
+                    info = db.info()
+                    position = info['save_id'], info['branches'].get(branch)
+                    if baseline and baseline[0] != position[0]:
+                        raise story.VersionConflict('存档已替换，请重新读取')
+                    previous = db.receipt(request_id, digest)
+                    if previous is not None:
+                        return previous, True
+                    if baseline and baseline != position:
+                        raise story.VersionConflict('分支已变化，请重新读取')
+                    baseline = position
+                    result = render(db, path, args, branch)
+                    db.store_receipt(request_id, digest, result)
+                    return result, False
+            except WorkspaceConflict:
+                if attempt == 2:
+                    raise
 
 
 class Gameplay:
@@ -89,7 +119,7 @@ class Gameplay:
     def _read(self, save, branch, args):
         with engine_lock:
             bridge.refresh_engine_caches()
-            return self.repository.read(save, branch, args)
+        return self.repository.read(save, branch, args)
 
     def context(self, save, branch, keywords, regenerate, mode=None, since=None):
         args = argparse.Namespace(command='context', keywords=keywords, regenerate=regenerate, mode=mode, since=since)
@@ -146,4 +176,4 @@ class Gameplay:
         digest = hashlib.sha256(raw.encode()).hexdigest()
         with engine_lock:
             bridge.refresh_engine_caches()
-            return self.repository.submit(save, branch, args, request_id, digest)
+        return self.repository.submit(save, branch, args, request_id, digest)

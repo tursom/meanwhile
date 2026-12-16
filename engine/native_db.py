@@ -10,6 +10,10 @@ class VersionConflict(ValueError):
     pass
 
 
+class WorkspaceConflict(VersionConflict):
+    """Native rejected the workspace before writing any records."""
+
+
 def temporary():
     folder = TemporaryDirectory()
     db = NativeDB(Path(folder.name) / 'slot.sqlite', 'rwc')
@@ -38,14 +42,17 @@ class NativeDB(Story):
         else:
             self.rollback()
 
-    def begin(self, write=False, *, public_receipt=False):
+    def begin(self, write=False, *, public_receipt=False, optimistic=False):
         if self.in_transaction:
             raise ValueError('事务已经开始')
         if write and not self.writable:
             raise ValueError('只读存档')
         if public_receipt and not write:
             raise ValueError('回执必须使用写事务')
-        self._world.transaction('write' if write else 'read')
+        if optimistic:
+            self._world.transaction('stage' if write else 'snapshot')
+        else:
+            self._world.transaction('write' if write else 'read')
         self._public_receipt = public_receipt
         self._pending_node = None
         self.in_transaction = True
@@ -79,6 +86,8 @@ class NativeDB(Story):
                 raise ValueError('缺少回执，已撤销节点')
             try:
                 self._world.transaction('commit')
+            except ConflictError as exc:
+                raise WorkspaceConflict('存档已变化，请重新读取') from exc
             finally:
                 self.in_transaction = False
                 self._public_receipt = False

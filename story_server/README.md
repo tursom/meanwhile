@@ -182,6 +182,10 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 ## 运行边界
 
-当前为单机单进程。`Gameplay` 依赖 `GameRepository`，本地实现 `SQLiteRepository` 复用 `story.execute`、时间线和原有目录锁，显式分支不切换 `CURRENT` 或活动分支。对外仍按档名寻址，不能把档名用作跨租户唯一 ID。
+当前为单机单进程。`Gameplay` 依赖 `GameRepository`，本地实现 `SQLiteRepository` 复用 `story.execute` 和 Native 时间线，显式分支不切换 `CURRENT` 或活动分支。对外仍按档名寻址，不能把档名用作跨租户唯一 ID。
+
+普通游戏请求只在打开存档和发布时使用目录锁。读请求固定本次请求的存档目录记录与可见节点、回执；图计算和渲染期间不占 SQLite 写锁，其他请求可以读到最近已提交的版本。写请求先在内存暂存节点、分支和回执，再检查文件身份和数据库版本并原子发布。相同 ID 和摘要重放原回执；相同分支的竞争写入、同 ID 异摘要或文件被替换返回 409。其他分支先占用节点号时，普通确定性操作在原分支版本未变的前提下最多重算两次。绑定回合不自动重跑推理。归档、复制和冷档解压等文件维护仍可能短暂阻塞其他存档的打开或发布。
+
+`STORY_COMPUTE_WORKERS` 控制每个应用事件循环中普通回合、图查询、工作台图与预演、创世预演和应用的并发数。可设 1 至 32，默认取可用 CPU 数减 1，限制在 1 至 8。超过上限的重任务异步排队，不占用普通读取的线程配额。状态和 SSE 不经过这条队列。修改配置或更新 Native 扩展后需要重启 Story 服务；这不是多进程或负载均衡配置。
 
 服务检查 `content/*/package.yaml` 和 `player_content/*/package.yaml` 的变化并使资源库、故事和世界缓存失效；原生类型模块变化需重启。资源编辑由 `admin/resource_library.py` 处理，故事查询和存档管理由 `admin/engine_bridge.py` 处理。现阶段不持有跨请求的活动快照或 SQLite 长连接，SQLite 事务是权威状态。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。

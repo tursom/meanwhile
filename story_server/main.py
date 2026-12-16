@@ -8,6 +8,8 @@ import re
 import time
 from typing import Any, Literal
 
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -130,9 +132,29 @@ def api_namespace(app):
     return dispatch
 
 
+def compute_workers():
+    value = os.getenv('STORY_COMPUTE_WORKERS')
+    if value is None:
+        return max(1, min(8, (os.process_cpu_count() or 1) - 1))
+    if not value.isdecimal() or not 1 <= int(value) <= 32:
+        raise ValueError('STORY_COMPUTE_WORKERS 必须是 1 到 32 的整数')
+    return int(value)
+
+
 def create_app(repository=None):
     api = FastAPI(title='Story Engine Server', version='1.0.0')
     game = Gameplay(repository or SQLiteRepository())
+    workers = compute_workers()
+    # One queue per app and event loop, independent of FastAPI's default thread tokens.
+    capacity = RunVar[CapacityLimiter]('story_compute')
+
+    async def compute(func):
+        limiter = capacity.get(None)
+        if limiter is None:
+            limiter = CapacityLimiter(workers)
+            capacity.set(limiter)
+        return await to_thread.run_sync(func, limiter=limiter)
+
     started = time.monotonic()
     subscribers = set()
     durations = deque(maxlen=1024)
@@ -207,14 +229,15 @@ def create_app(repository=None):
 
     @api.post(BRANCH + '/turns', response_model=TurnResult, response_model_exclude_none=True,
               tags=['game'], responses={409: {'description': 'Conflict'}})
-    def commit(name: str, branch: str, body: Turn, response: Response):
-        result, replay = game.commit(name, branch, **body.model_dump())
+    async def commit(name: str, branch: str, body: Turn, response: Response):
+        result, replay = await compute(lambda: game.commit(name, branch, **body.model_dump()))
         response.headers['Idempotency-Replayed'] = str(replay).lower()
         return result
 
     @api.post(BRANCH + '/query', response_model=Output, response_model_exclude_unset=True, tags=['game'])
-    def query(name: str, branch: str, body: Inspection):
-        return game.query(name, branch, **body.model_dump())
+    async def query(name: str, branch: str, body: Inspection):
+        run = compute if body.command == 'graph' else to_thread.run_sync
+        return await run(lambda: game.query(name, branch, **body.model_dump()))
 
     @api.get(BRANCH + '/studio', response_model=Studio, response_model_exclude_unset=True, tags=['studio'])
     def studio(name: str, branch: str, regenerate: bool = False):
@@ -222,9 +245,9 @@ def create_app(repository=None):
 
     @api.get(BRANCH + '/studio/graph', response_model=StudioGraph, response_model_exclude_unset=True,
              tags=['studio'], responses={409: {'description': 'Conflict'}})
-    def studio_graph(name: str, branch: str, version: str = Query(pattern='^[0-9a-f]{16}$'),
-                     regenerate: bool = False):
-        return game.studio_graph(name, branch, version, regenerate)
+    async def studio_graph(name: str, branch: str, version: str = Query(pattern='^[0-9a-f]{16}$'),
+                           regenerate: bool = False):
+        return await compute(lambda: game.studio_graph(name, branch, version, regenerate))
 
     @api.get(BRANCH + '/studio/receipts/{request_id}', tags=['studio'])
     def receipt(name: str, branch: str, request_id: str):
@@ -232,13 +255,13 @@ def create_app(repository=None):
 
     @api.post(BRANCH + '/studio/preview', response_model=PreviewResult, response_model_exclude_unset=True,
               tags=['studio'], responses={409: {'description': 'Conflict'}})
-    def preview(name: str, branch: str, body: Preview):
-        return game.studio(name, branch, **body.model_dump())
+    async def preview(name: str, branch: str, body: Preview):
+        return await compute(lambda: game.studio(name, branch, **body.model_dump()))
 
     @api.post(BRANCH + '/author/preview', response_model=AuthorPreviewResult,
               response_model_exclude_unset=True, tags=['author'])
-    def author_preview(name: str, branch: str, body: AuthorPreview):
-        return game.author_read(name, branch, draft=body.draft.model_dump())
+    async def author_preview(name: str, branch: str, body: AuthorPreview):
+        return await compute(lambda: game.author_read(name, branch, draft=body.draft.model_dump()))
 
     @api.get(BRANCH + '/author/history', response_model=AuthorResult,
              response_model_exclude_unset=True, tags=['author'])
@@ -247,8 +270,8 @@ def create_app(repository=None):
 
     @api.post(BRANCH + '/author/apply', response_model=AuthorResult,
               response_model_exclude_unset=True, tags=['author'], responses={409: {'description': 'Conflict'}})
-    def author_apply(name: str, branch: str, body: AuthorApply, response: Response):
-        result, replay = game.author_apply(name, branch, **body.model_dump())
+    async def author_apply(name: str, branch: str, body: AuthorApply, response: Response):
+        result, replay = await compute(lambda: game.author_apply(name, branch, **body.model_dump()))
         response.headers['Idempotency-Replayed'] = str(replay).lower()
         return result
 

@@ -96,6 +96,76 @@ pub(crate) mod sqlite {
     pub(crate) struct Sqlite {
         conn: Connection,
         outer: Outer,
+        workspace: Option<Workspace>,
+    }
+
+    // The catalog is the only mutable record. All other keys are append-only;
+    // the rowid fence hides later nodes, blocks and receipts, including during
+    // enumeration. No SQLite transaction survives a call back to the host.
+    struct Workspace {
+        writable: bool,
+        catalog: Vec<u8>,
+        fence: i64,
+        changes: Rows,
+    }
+
+    impl Workspace {
+        fn baseline(conn: &Connection) -> Result<(Vec<u8>, i64)> {
+            Ok(conn.query_row(
+                "SELECT v, (SELECT max(rowid) FROM records) FROM records WHERE k=?",
+                [b"C"],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        }
+
+        fn publish(self, conn: &mut Connection) -> Result<()> {
+            if self.changes.is_empty() {
+                return Ok(());
+            }
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if Self::baseline(&tx)? != (self.catalog, self.fence) {
+                return Err(Error::Conflict("workspace changed before publication"));
+            }
+            let mut rows = SqlRows(&tx);
+            for (key, bytes) in self.changes {
+                rows.put(&key, &bytes)?;
+            }
+            tx.commit()?;
+            Ok(())
+        }
+    }
+
+    struct Snapshot<'a>(&'a Connection, &'a Workspace);
+
+    impl Records for Snapshot<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            if let Some(v) = self.1.changes.get(key) {
+                return Ok(Some(v.clone()));
+            }
+            if key == b"C" {
+                return Ok(Some(self.1.catalog.clone()));
+            }
+            Ok(self
+                .0
+                .prepare_cached("SELECT v FROM records WHERE k=? AND rowid<=?")?
+                .query_row((key, self.1.fence), |row| row.get(0))
+                .optional()?)
+        }
+
+        fn node_keys(&self) -> Result<Vec<Vec<u8>>> {
+            let mut stmt = self
+                .0
+                .prepare_cached("SELECT k FROM records WHERE k>=x'4e' AND k<x'4f' AND rowid<=?")?;
+            let mut keys = stmt
+                .query_map([self.1.fence], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            keys.extend(self.1.changes.node_keys()?);
+            Ok(keys)
+        }
+
+        fn put(&mut self, _: &[u8], _: &[u8]) -> Result<()> {
+            Err(Error::Invalid("immutable snapshot"))
+        }
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,6 +207,7 @@ pub(crate) mod sqlite {
             Ok(Self {
                 conn,
                 outer: Outer::Idle,
+                workspace: None,
             })
         }
 
@@ -199,14 +270,34 @@ pub(crate) mod sqlite {
         }
 
         fn check_write(&self) -> Result<()> {
-            if self.outer == Outer::Read || self.conn.is_readonly(MAIN_DB)? {
+            if self.outer == Outer::Read
+                || self.workspace.as_ref().is_some_and(|w| !w.writable)
+                || self.conn.is_readonly(MAIN_DB)?
+            {
                 return Err(Error::Invalid("read-only database or transaction"));
             }
             Ok(())
         }
 
+        pub fn workspace(&mut self, write: bool) -> Result<()> {
+            if self.outer != Outer::Idle || self.workspace.is_some() {
+                return Err(Error::Invalid("command transaction already active"));
+            }
+            if write {
+                self.check_write()?;
+            }
+            let (catalog, fence) = Workspace::baseline(&self.conn)?;
+            self.workspace = Some(Workspace {
+                writable: write,
+                catalog,
+                fence,
+                changes: Rows::new(),
+            });
+            Ok(())
+        }
+
         pub fn begin(&mut self, write: bool) -> Result<()> {
-            if self.outer != Outer::Idle {
+            if self.outer != Outer::Idle || self.workspace.is_some() {
                 return Err(Error::Invalid("command transaction already active"));
             }
             if write {
@@ -223,7 +314,8 @@ pub(crate) mod sqlite {
         }
 
         pub(crate) fn writing(&self) -> bool {
-            self.outer == Outer::Write && !self.conn.is_autocommit()
+            self.workspace.as_ref().is_some_and(|w| w.writable)
+                || (self.outer == Outer::Write && !self.conn.is_autocommit())
         }
 
         pub fn group(&mut self, action: &str) -> Result<()> {
@@ -241,6 +333,13 @@ pub(crate) mod sqlite {
         }
 
         pub fn end(&mut self, commit: bool) -> Result<()> {
+            if let Some(workspace) = self.workspace.take() {
+                return if commit {
+                    workspace.publish(&mut self.conn)
+                } else {
+                    Ok(())
+                };
+            }
             if self.outer == Outer::Idle {
                 return Err(Error::Invalid("no command transaction"));
             }
@@ -365,6 +464,21 @@ pub(crate) mod sqlite {
             if write {
                 self.check_write()?;
             }
+            if let Some(workspace) = &mut self.workspace {
+                // A failed operation must not contaminate the rest of the request.
+                let tx = self.conn.transaction()?;
+                let mut edits = Overlay {
+                    base: &Snapshot(&tx, workspace),
+                    edits: Rows::new(),
+                };
+                let result = f(&mut edits)?;
+                let changes = edits.edits;
+                tx.rollback()?;
+                if write {
+                    workspace.changes.extend(changes);
+                }
+                return Ok(result);
+            }
             let run = |conn: &Connection| {
                 let mut rows = SqlRows(conn);
                 if write {
@@ -412,6 +526,77 @@ pub(crate) mod sqlite {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn workspace_reads_are_pinned_without_blocking_a_writer() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("pin.db");
+            let mut writer = Sqlite::open(&path, true)?;
+            writer.transaction(true, |r| {
+                r.put(b"C", b"first")?;
+                r.put(b"N0", b"base")
+            })?;
+            let mut reader = Sqlite::open_readonly(&path)?;
+            reader.workspace(false)?;
+            assert!(reader.conn.is_autocommit());
+            assert!(reader
+                .transaction(true, |r| r.put(b"bad", b"edit"))
+                .is_err());
+            writer.transaction(true, |r| {
+                r.put(b"C", b"second")?;
+                r.put(b"N1", b"new")?;
+                r.put(b"R1", b"receipt")
+            })?;
+            reader.transaction(false, |r| {
+                assert_eq!(r.required(b"C")?, b"first");
+                assert_eq!(r.node_keys()?, vec![b"N0"]);
+                assert!(r.get(b"N1")?.is_none());
+                assert!(r.get(b"R1")?.is_none());
+                Ok(())
+            })?;
+            reader.end(true)?;
+            assert_eq!(reader.transaction(false, |r| r.required(b"C"))?, b"second");
+            Ok(())
+        }
+
+        #[test]
+        fn workspace_conflict_never_publishes_partial_changes() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("stage.db");
+            let mut a = Sqlite::open(&path, true)?;
+            a.transaction(true, |r| r.put(b"C", b"base"))?;
+            let mut b = Sqlite::open(&path, false)?;
+            for db in [&mut a, &mut b] {
+                db.workspace(true)?;
+                db.transaction(true, |r| r.put(b"N1", b"node"))?;
+                assert!(db.conn.is_autocommit());
+                assert!(db.begin(true).is_err());
+                assert!(db
+                    .transaction::<()>(true, |r| {
+                        r.put(b"N1", b"invalid")?;
+                        Err(Error::Invalid("fault"))
+                    })
+                    .is_err());
+                assert_eq!(db.transaction(false, |r| r.required(b"N1"))?, b"node");
+            }
+            a.transaction(true, |r| r.put(b"Ra", b"winner"))?;
+            b.transaction(true, |r| r.put(b"Rb", b"loser"))?;
+            a.end(true)?;
+            assert!(matches!(b.end(true), Err(Error::Conflict(_))));
+            assert!(b.conn.is_autocommit());
+            b.transaction(false, |r| {
+                assert_eq!(r.required(b"Ra")?, b"winner");
+                assert_eq!(r.required(b"N1")?, b"node");
+                assert!(r.get(b"Rb")?.is_none());
+                Ok(())
+            })?;
+            b.workspace(true)?;
+            b.transaction(true, |r| r.put(b"C", b"replacement"))?;
+            a.transaction(true, |r| r.put(b"C", b"new catalog"))?;
+            assert!(matches!(b.end(true), Err(Error::Conflict(_))));
+            assert_eq!(a.transaction(false, |r| r.required(b"C"))?, b"new catalog");
+            Ok(())
+        }
 
         #[test]
         fn command_is_atomic_and_failed_writes_are_local() -> Result<()> {
