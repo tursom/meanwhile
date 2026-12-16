@@ -26,12 +26,18 @@ func setup(t *testing.T, endpoint string) {
 
 func TestDisabled(t *testing.T) {
 	t.Setenv("STORY_EVAL_RUN_ID", "")
+	if Open() != nil {
+		t.Fatal("enabled without a run ID")
+	}
+	// Windows allocates when reading the environment. Disabled tracing must
+	// add nothing beyond the single lookup needed to detect it.
+	lookup := testing.AllocsPerRun(1000, func() { os.Getenv("STORY_EVAL_RUN_ID") })
 	if n := testing.AllocsPerRun(1000, func() {
 		tr := Open()
 		tr.ErrorCode("INVALID_TEXT")
 		tr.Finish(nil)
-	}); n != 0 {
-		t.Fatalf("disabled allocations = %v", n)
+	}); n > lookup {
+		t.Fatalf("disabled allocations = %v, environment lookup = %v", n, lookup)
 	}
 }
 
