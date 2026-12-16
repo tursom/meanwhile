@@ -4,8 +4,9 @@ import argparse
 import json
 from pathlib import Path
 
+from evaluation.archive import _records
 from evaluation.semantic import digest, require_review
-from story_server.evaluation.semantic import REVIEW, evaluate, prepare
+from story_server.evaluation.semantic import REVIEW, evaluate, prepare, review
 
 
 def main():
@@ -13,9 +14,17 @@ def main():
     parser.add_argument('root', type=Path, help='Private transfer-v1 experiment directory')
     parser.add_argument('--model', help='Explicit cross-family Pi provider/model; omit for offline inspection')
     parser.add_argument('--assessment-id')
+    parser.add_argument('--reviews', type=Path, help='Apply reviewed unknowns offline, without model calls')
+    parser.add_argument('--review-id', help='Unique review layer name')
     parser.add_argument('--baseline', type=Path, help='Prior approved calibration report, if any')
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
+    if args.reviews or args.review_id:
+        if not (args.reviews and args.review_id and args.assessment_id) or args.model or args.baseline:
+            parser.error('offline review requires --reviews, --review-id and --assessment-id only')
+        result = review(root, args.assessment_id, args.review_id, _records(args.reviews.read_bytes()))
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
     ledger, targets, rubric, examples = prepare(root)
     key = digest(examples)
     print(json.dumps(dict(runs=len(ledger), texts=len(targets), references=len(examples), golden_set_digest=key,

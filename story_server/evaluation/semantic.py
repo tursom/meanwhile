@@ -4,7 +4,7 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 
-from evaluation.archive import _decode, _identifier, _stage, _write, load
+from evaluation.archive import _decode, _identifier, _read, _records, _stage, _write, load
 from evaluation.judges import load_rubric
 from evaluation.semantic import BlindJudge, corpus, digest
 from .adapter import scenario
@@ -110,6 +110,16 @@ def evaluate(root, assessment_id, transport, *, baseline=None):
     if frozen is None:
         return {'blocked': report['reasons']}
     result = directory / assessment_id
+    judgments = _compare_batch(root, ledger, targets, frozen)
+    summary = aggregate(judgments)
+    summary['calibration_digest'] = sha256((result / 'calibration.json').read_bytes()).hexdigest()
+    with _stage(result / 'comparison') as stage:
+        _write(stage / 'judgments.jsonl', judgments)
+        _write(stage / 'summary.json', [summary])
+    return summary
+
+
+def _compare_batch(root, ledger, targets, frozen):
     stages = {run_id: {} for run_id in ledger}
     for output, (key, player, text) in zip(frozen, targets, strict=True):
         if output['key'] != key or output['evidence_digest'] != digest([player, text]):
@@ -127,9 +137,41 @@ def evaluate(root, assessment_id, transport, *, baseline=None):
         judgments.append(dict(run_id=run_id, case=sample['case'], seed=sample['seed'],
                               source=sample['source'], attempted=sample['row']['attempted'],
                               narration=narrative, **verdict))
+    return judgments
+
+
+def review(root, assessment_id, review_id, decisions):
+    """Replay frozen facts with a new, write-once layer of human resolutions."""
+    result = root / 'semantic' / _identifier(assessment_id)
+    destination = result / ('review-' + _identifier(review_id))
+    ledger, targets, _, _ = prepare(root)
+    raw = _read(result / 'blind/extractions.jsonl')
+    frozen = _records(raw)
+    initial = _compare_batch(root, ledger, targets, frozen)
+    original = aggregate(initial)
+    original['calibration_digest'] = sha256(_read(result / 'calibration.json')).hexdigest()
+    if (initial != _records(_read(result / 'comparison/judgments.jsonl')) or
+            original != _decode(_read(result / 'comparison/summary.json'))):
+        raise ValueError('original assessment does not reproduce')
+    pending = {o['key']: o for o in frozen if o['result']['reason'] == 'judge_uncertain'}
+    if not decisions:
+        raise ValueError('empty review')
+    for decision in decisions:
+        output = pending.pop(decision['key'], None)
+        facts = decision['facts']
+        if (output is None or decision.get('original') != 'judge_uncertain' or not output['result']['uncertain']
+                or output['evidence_digest'] != decision['evidence_digest']
+                or not isinstance(facts, dict) or facts.keys() != set(FIELDS) or any(type(x) is not bool for x in facts.values())
+                or any(not isinstance(decision.get(k), str) or not decision[k].strip()
+                       for k in ('reviewer', 'reviewed_at', 'basis', 'reference'))):
+            raise ValueError('invalid or stale review')
+        output['result'] = dict(facts=facts, uncertain=False)
+    judgments = _compare_batch(root, ledger, targets, frozen)
     summary = aggregate(judgments)
-    summary['calibration_digest'] = sha256((result / 'calibration.json').read_bytes()).hexdigest()
-    with _stage(result / 'comparison') as stage:
+    summary.update(calibration_digest=original['calibration_digest'], blind_digest=sha256(raw).hexdigest(),
+                   source_assessment=assessment_id, review_id=review_id)
+    with _stage(destination) as stage:
+        summary['reviews_digest'] = _write(stage / 'reviews.jsonl', decisions).hex()
         _write(stage / 'judgments.jsonl', judgments)
         _write(stage / 'summary.json', [summary])
     return summary

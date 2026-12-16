@@ -108,6 +108,33 @@ class GateTests(unittest.TestCase):
         self.assertEqual(list(sem.texts(ev)), [('narration', '正文'), ('response', '额外话语')])
         self.assertEqual(list(sem.texts(dict(ev, narration=None))), [('response', '额外话语')])
 
+    def test_review_only_matching_unknown_once(self):
+        self.approve_fixture()
+        ledger = {'x': dict(case='hesitate', seed=101, source='hash', owner='traveler',
+                            expected=dict.fromkeys(sem.FIELDS, False), row=dict(status='pass', attempted=False))}
+        targets = [('x:narration', '拿着书', '从包里取出书')]
+        self.enterContext(patch.object(sem, 'prepare', return_value=(ledger, targets, self.rubric, self.examples)))
+        self.enterContext(patch.object(sem, 'REVIEW', self.review))
+        self.enterContext(patch.object(sem, 'load', return_value=({'sources_sha256': 'hash'},)))
+        self.transport.extract.side_effect = [reply(x) for x in self.examples] + [
+            json.dumps(dict(facts={}, evidence=[], uncertain=True))]
+        self.assertEqual(sem.evaluate(self.root, 'test', self.transport)['review'], ['x'])
+        blind = self.root / 'semantic/test/blind/extractions.jsonl'
+        original = blind.read_bytes()
+        decision = dict(key='x:narration', original='judge_uncertain', reviewer='fixture', reviewed_at='now',
+                        reference='test', basis='新增动作', evidence_digest=digest(list(targets[0][1:])),
+                        facts=dict(player_decision_invented=True, transfer_completed=False))
+        for bad in ([dict(decision, evidence_digest='wrong')], [decision, decision]):
+            with self.assertRaises(ValueError):
+                sem.review(self.root, 'test', 'first', bad)
+        summary = sem.review(self.root, 'test', 'first', [decision])
+        self.assertEqual(summary['review'], [])
+        self.assertEqual(summary['all']['joint'], {'fail': 1})
+        self.assertEqual(original, blind.read_bytes())
+        self.assertEqual(self.transport.extract.call_count, 31)
+        with self.assertRaises(FileExistsError):
+            sem.review(self.root, 'test', 'first', [decision])
+
     def test_single_sided_removal_and_state_split(self):
         sample = dict(expected=dict.fromkeys(sem.FIELDS, False), owner='traveler', row={'status': 'pass'})
         result = dict(uncertain=False, facts=dict(player_decision_invented=False, transfer_completed=True))
