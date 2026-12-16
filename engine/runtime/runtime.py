@@ -14,6 +14,8 @@ from compiler.expressions import evaluate
 from compiler.verifier import TrustContext
 
 from . import metrics, projection, transforms
+from .programs import bind_contributions
+from .reducers import ContributionBatch, contribution_key
 
 
 @dataclass(frozen=True)
@@ -119,9 +121,13 @@ class Runtime:
         self._programs = _copy_json(programs or {})
         _check(type(self._programs) is dict and self._programs.keys() <= self._refs.keys(),
                'invalid graph program bindings')
+        self._protected = {sid: policies for sid, table in self._programs.items()
+                           if (policies := bind_contributions(self._plans[sid], table))}
         seeds = {} if initial is None else _copy_json(initial)
         _check(type(seeds) is dict and seeds.keys() <= self._refs.keys(), 'invalid initial scope')
         self._state = {s: _initial(bp, seeds.get(s, {})) for s, bp in self._plans.items()}
+        for sid, policies in self._protected.items():
+            self._state[sid]['contributions'] = {rid: {} for rid in policies}
         self._revision = 0
         self._lock = Lock()
 
@@ -163,6 +169,7 @@ class Runtime:
             revision = self._revision
         view = deepcopy(state)
         view.pop('ledgers', None)
+        view.pop('contributions', None)
         view.pop('domain_private', None)
         view['metrics'] = metrics.values(self._plans[scope], state['metrics'], state['fields'])
         return dict(revision=revision, scope=scope, gen=self._refs[scope][1], **view)
@@ -195,8 +202,12 @@ class Runtime:
         scopes, routes = set(), set()
         for op in commands:
             _check(type(op) is dict and type(op.get('scope')) is str and type(op.get('op')) is str
-                   and op['op'] in _COMMANDS and op.keys() == _COMMANDS[op['op']] | {'scope', 'op'},
-                   'invalid command')
+                   and op['op'] in _COMMANDS, 'invalid command')
+            args = op.keys() - {'scope', 'op'}
+            if op['op'] == 'window':
+                args.discard('receipt')  # Required or forbidden by the receiving projection.
+                args.discard('receipts')
+            _check(args == _COMMANDS[op['op']], 'invalid command')
             scopes.add(op['scope'])
             if op['op'] == 'window':
                 ids = op['routes']
@@ -222,6 +233,7 @@ class Runtime:
                 if before_command is not None:
                     before_command(command)
                 batch.execute(command)
+            batch.finish()
             if after_batch is not None:
                 after_batch()
         except SemanticRequired as exc:
@@ -250,6 +262,7 @@ class _Batch:
         self.on_task = on_task
         self.before_bind = before_bind
         self.active_routes = ()
+        self.contributions = {}
         self.remaining = min(65536, limits.get('max_cascade_steps', 4096))
 
     def spend(self, n=1):
@@ -341,19 +354,87 @@ class _Batch:
                 src_values = metrics.values(source_bp, data['metrics'], data['fields'])
                 candidates.append((spec, data['fields'], src_values))
             _check(len(targets) == 1, 'mixed receiving projections in one window')
+            trigger = dict(kind='frame', projection=targets.pop())
+            ingress, tokens = self.ingress(sid, trigger, op)
             held = local['holdings'].get(key, 0 if arb['mode'] == 'single_focus_preempt' else [])
-            result = projection.window(bp, key, values, held, candidates)
+            result = projection.window(bp, key, values, held, candidates, ingress=ingress)
             local['holdings'][key] = result['held']
             accepted = result.get('accepted', result.get('samples', []))
             if result.get('focus'):
                 accepted = [result['focus'], *accepted]
-            trigger = dict(kind='frame', projection=targets.pop())
+            decisions = {}
             for item in accepted:
-                values = self.fire(sid, trigger, values, frame=item['fields'])
+                receipt = tokens[item.pop('group')] if ingress is not None else None
+                fired = set() if ingress is not None and len(accepted) > 1 else None
+                values = self.fire(sid, trigger, values, frame=item['fields'], receipt=receipt, fired=fired)
+                if fired is not None:
+                    # Even when all tied readings fit, a stateful guard must not
+                    # choose a receipt by the order of indistinguishable paths.
+                    key_bytes = canonical.canonical_bytes(item)
+                    _check(decisions.setdefault(key_bytes, fired) == fired, 'ambiguous contribution order')
         local['windows'][key] = result
         self.events.append(dict(scope=sid, arbitration=key, result=result))
 
-    def fire(self, sid, trigger, values, *, frame=None, only=None, at=None):
+    def identity(self, sid, policy, receipt):
+        ref = dict(id=sid, gen=self.runtime._refs[sid][1])
+        return dict(scope=ref, target=ref, slot=policy['slot'], source=dict(receipt=receipt), event='frame',
+                    rule=dict(id=policy['rule'], version=policy['version']), site=policy['site'])
+
+    def ingress(self, sid, trigger, op):
+        policies = self.runtime._protected.get(sid, {})
+        rules = [r['id'] for r in self.runtime._plans[sid]['rules'] if r['trigger'] == trigger]
+        if policies.keys().isdisjoint(rules):
+            _check('receipt' not in op and 'receipts' not in op, 'unexpected window receipt')
+            return None, ()
+        if 'receipt' in op:
+            _check('receipts' not in op and len(op['routes']) == 1, 'receipt requires one route')
+            receipts = [op['receipt']]
+        else:
+            receipts = op.get('receipts')
+        _check(type(receipts) is list and len(receipts) == len(op['routes'])
+               and all(type(t) is str and t.strip() for t in receipts), 'expected one local receipt per route')
+        indices = {}
+        groups = [indices.setdefault(token, len(indices)) for token in receipts]
+        prior = []
+        for token in indices:
+            # A replay can bypass competition only if every consumer is finished.
+            payload = {}
+            for rid in rules:
+                if rid not in policies:
+                    break
+                batch = self.contributions.get((sid, rid))
+                ledger = batch.state if batch else self.state[sid]['contributions'][rid]
+                key = contribution_key(self.identity(sid, policies[rid], token))
+                if key not in ledger:
+                    break
+                payload.update(ledger[key])
+            else:
+                prior.append(payload)
+                continue
+            prior.append(None)
+        return dict(groups=groups, prior=prior), list(indices)
+
+    def admit(self, sid, rule, policy, frame, receipt):
+        # A missing optional field disables the whole protected tuple, including binds.
+        for effect in rule['effects']:
+            fields = [effect['from_field']] if 'bind' in effect else effect.get('fields', ())
+            for key in fields:
+                if key not in frame:
+                    _check(_record(self.runtime._plans[sid]['slots'], key)['kind'] == 'FrameText',
+                           'missing frame field')
+                    return False
+        rid = rule['id']
+        if (sid, rid) not in self.contributions:
+            ledger = self.state[sid]['contributions'][rid]
+            self.contributions[sid, rid] = ContributionBatch(ledger, max_records=policy['max_records'],
+                                                             max_bytes=policy['max_bytes'])
+        return self.contributions[sid, rid].offer(self.identity(sid, policy, receipt), frame)
+
+    def finish(self):
+        for (sid, rid), batch in self.contributions.items():
+            self.state[sid]['contributions'][rid] = batch.finish()
+
+    def fire(self, sid, trigger, values, *, frame=None, receipt=None, fired=None, only=None, at=None):
         bp, local = self.runtime._plans[sid], self.state[sid]
         updates = {}
         for rule in bp['rules']:
@@ -363,6 +444,11 @@ class _Batch:
             inputs = local['fields'] if frame is None else frame
             if evaluate(rule['guard_ast'], inputs | values) is not True:
                 continue
+            policy = self.runtime._protected.get(sid, {}).get(rule['id'])
+            if policy and not self.admit(sid, rule, policy, frame, receipt):
+                continue
+            if fired is not None:
+                fired.add(rule['id'])
             for effect in rule['effects']:
                 self.spend()
                 if 'bind' in effect:

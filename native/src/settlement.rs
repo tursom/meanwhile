@@ -4,6 +4,43 @@ use crate::{Error, Intent, Outcome, Result};
 use serde_json::Value;
 
 pub const MANIFEST: &str = "@scope/manifest";
+pub const SOURCE_FORMAT: &str = "meanwhile.scopes/2";
+pub const CONTRIBUTION_FORMAT: &str = "meanwhile.scopes/3";
+
+fn journal_owned(key: &str) -> bool {
+    key == "$serial"
+        || key.starts_with("events/")
+        || key.starts_with("@order/")
+        || key.starts_with("@scope/event_sources/")
+        || key.starts_with("@scope/ingress/")
+        || (key.starts_with("@scope/actors/")
+            && (key.contains("/contributions/")
+                || key.contains("/recognition/")
+                || key.contains("/cues/")
+                || key.ends_with("/observations/next")))
+}
+
+fn observation(key: &str) -> bool {
+    key.starts_with("@scope/actors/") && key.contains("/observations/rows/")
+}
+
+fn rehearsal(old: &Value, new: &Value, next: &Value) -> bool {
+    let Some(subject) = old["subject"].as_str() else {
+        return false;
+    };
+    if next["turn"]["graph"]["recall"][subject] != old["event"] {
+        return false;
+    }
+    let (Some(before), Some(after)) = (old.as_object(), new.as_object()) else {
+        return false;
+    };
+    before.keys().chain(after.keys()).all(|k| {
+        matches!(
+            k.as_str(),
+            "base" | "stability" | "last_strengthened" | "strengthened_turn"
+        ) || before.get(k) == after.get(k)
+    })
+}
 
 fn amount(value: &Value) -> Result<u64> {
     value
@@ -23,8 +60,10 @@ pub fn validate(
     }
     let next = &outcome.state;
     let updated = &outcome.private;
-    if private[MANIFEST] != "meanwhile.scopes/1"
-        || updated[MANIFEST] != private[MANIFEST]
+    if !matches!(
+        private[MANIFEST].as_str(),
+        Some("meanwhile.scopes/1" | SOURCE_FORMAT | CONTRIBUTION_FORMAT)
+    ) || updated[MANIFEST] != private[MANIFEST]
         || ["story_id", "world_id", "schema_version"]
             .iter()
             .any(|&key| state[key] != next[key])
@@ -40,6 +79,20 @@ pub fn validate(
     };
     if play != outcome.journal.is_some() {
         return Err(Error::Invalid("missing or unexpected journal"));
+    }
+    // These tables can change only inside Journal::apply, never via host edits.
+    let baseline = private.as_object().ok_or(Error::Missing)?;
+    let proposed = updated.as_object().ok_or(Error::Missing)?;
+    if baseline.iter().any(|(k, v)| {
+        (journal_owned(k) || observation(k))
+            && proposed.get(k) != Some(v)
+            && !(play && observation(k) && rehearsal(v, &updated[k], next))
+    }) || proposed
+        .keys()
+        .any(|k| (journal_owned(k) || observation(k)) && !baseline.contains_key(k))
+        || (!play && state["graph"]["events"] != next["graph"]["events"])
+    {
+        return Err(Error::Invalid("event journal is engine-owned"));
     }
     let old_turn = amount(&state["tracking"]["turn"])?;
     let now = amount(&state["world"]["elapsed_minutes"])?;

@@ -132,7 +132,7 @@ _rank = _native_rank
 
 
 def window(bp: dict, arbitration_id: str, values: dict, holdings: int | list[dict],
-           candidates: list[tuple[dict, dict, dict]]) -> dict:
+           candidates: list[tuple[dict, dict, dict]], *, ingress=None) -> dict:
     """Compete at the first authorized level; only single-focus samples can downgrade."""
     try:
         _require(type(bp) is dict and type(values) is dict, 'invalid receiver snapshot')
@@ -167,7 +167,9 @@ def window(bp: dict, arbitration_id: str, values: dict, holdings: int | list[dic
         _integer(policy['preempt_threshold'], 0)
         args = candidates, slots, arb['score_ast'], values
         settlement = dict(mode=arb['mode'], policy=policy, capacity=capacity, held=holdings)
-        if _rank is _native_rank:
+        if ingress is not None:
+            result = _native('receipt_window', **_batch(*args), ingress=ingress, **settlement)
+        elif _rank is _native_rank:
             # Fuse ordinary windows: losing offers never cross back into Python.
             result = _native('window', **_batch(*args), **settlement)
         else:
@@ -175,6 +177,8 @@ def window(bp: dict, arbitration_id: str, values: dict, holdings: int | list[dic
             result = _native('settle', ranked=ranked, **settlement)
         canonical.canonical_bytes(result)
         return result
-    except (KeyError, TypeError, IndexError, ValueError):
+    except (KeyError, TypeError, IndexError, ValueError) as exc:
+        if ingress is not None and str(exc) == 'conflicting contribution replay':
+            raise ValueError('conflicting contribution replay') from None
         # Do not expose a source field name, value or position in a failed batch.
         raise ValueError('invalid or over-budget projection window') from None

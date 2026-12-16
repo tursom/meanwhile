@@ -435,7 +435,7 @@ impl WorldStore for Engine {
         }
         crate::settlement::validate(&intent, &state, &private, &outcome, preview)?;
         if let Some(journal) = outcome.journal {
-            journal.apply(&state, &outcome.state, &mut outcome.private)?;
+            journal.apply(&state, &outcome.state, &mut outcome.private, &save_id, next)?;
         }
         // Compute the edit trie before requesting a database write lock.
         let changes = blocks::Changes::between(&state, outcome.state)?;

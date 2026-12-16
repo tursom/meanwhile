@@ -104,7 +104,7 @@ class Story(Management):
         candidate = self._world.begin(_json(dict(kind=kind, payload=payload, branch=branch,
                                                   expected=expected, request_id=request_id)))
         frame = json.loads(candidate.inputs())
-        if not frame['replayed'] and frame['private'].get(game.MANIFEST) != game.FORMAT:
+        if not frame['replayed'] and frame['private'].get(game.MANIFEST) not in game.READABLE_FORMATS:
             raise ValueError('Invalid world scope manifest')
         return candidate, self._authorize_replay(frame)
 
@@ -174,7 +174,9 @@ class Story(Management):
         if counted:
             updated.update(game.rehearsal(_Experience(before, private), after))
         journal = dict(channel=RULES['channels']['core'], events=list(after['graph']['events']),
-                       observations=list(settled.observations.values()) if counted else [], visual_version=2)
+                       deliveries=[dict(source=dict(action=key), audience=audience)
+                                   for key, audience in settled.observations.items()] if counted else [],
+                       visual_version=2)
         for key, value in edits.items():
             if value is None:
                 updated.pop(key, None)

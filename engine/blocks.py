@@ -53,7 +53,7 @@ class View:
         self._keys = {}
         self.root = None  # timeline.reader attaches the native node identity.
         self.now = state['world']['elapsed_minutes']
-        require(private.get(game.MANIFEST) == game.FORMAT, '作用域清单无效')
+        require(private.get(game.MANIFEST) in game.READABLE_FORMATS, '作用域清单无效')
 
     @property
     def store(self):
@@ -318,5 +318,6 @@ class View:
         # Execute once against a complete, detached graph. The caller projects
         # the result for the requested observer, using the original private scope.
         after = WorldGraph(self.full()).commit(turn, count_turn=False)._facts
+        game.check_linked_events(self, after)
         game.rehearsal(self, after)
         return after

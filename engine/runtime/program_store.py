@@ -76,6 +76,7 @@ class ProgramStore:
         if create is None:
             create = not path.exists()
         self.in_transaction = False
+        self._checked_write = None
         self._world = World(path, create=create)
         try:
             self._save_id = uuid4().hex if create else self._call('info')['save_id']
@@ -178,11 +179,29 @@ class ProgramStore:
                 self._call('fork', name=branch, node=0)
             return self.load(branch)
 
+    @contextmanager
+    def _prepared_write(self, check):
+        if self._checked_write is not None:
+            raise Conflict('nested prepared write')
+        self._checked_write = check
+        try:
+            yield
+        finally:
+            self._checked_write = None
+
     def publish(self, branch, expected_revision, state, execution, meta, *, changed=None):
         """None replaces all scopes. Otherwise omission of a dirty scope deletes it."""
         pos = self._baseline(branch, expected_revision)
-        previous = self._private(pos['head'])['scopes']
-        data, dirty = _records(state, execution, meta, previous, changed)
+        parent = self._private(pos['head'])
+        data, dirty = _records(state, execution, meta, parent['scopes'], changed)
+        protected = parent['meta'].get('contribution_scopes', [])
+        if protected or 'contribution_scopes' in meta:
+            if canonical.digest(meta) != canonical.digest(parent['meta']):
+                raise PermissionError('cannot change protected program bindings')
+            if not dirty.isdisjoint(protected):
+                if self._checked_write is None:
+                    raise PermissionError('protected scope requires a prepared turn')
+                self._checked_write(branch, dict(**pos, state=state, execution=execution, meta=meta), dirty)
         scopes = data.pop('scopes')
         edits = [dict(op='set_private', path=[key], value=value) for key, value in data.items()]
         for sid in sorted(dirty):

@@ -67,6 +67,48 @@ class HostTests(unittest.TestCase):
                              ['听到有人说：“早。”', '听到有人说：“走吧。”'])
             self.assertEqual([m['role'] for m in world.memories(1, 'anna')], ['core.Participated'] * 2)
 
+    def test_source_protection_reopen_and_branch(self):
+        actions = [dict(id=key, type='speech.Say', roles=dict(actor='character:anna', room='scene:street'),
+                        params=dict(words='你好。')) for key in ('z', 'a')]
+        base = dict(input='观察', narration='街边。', minutes=1)
+        event = dict(summary='第二次问好')
+        draft = dict(base, actions=actions, graph=dict(events={'hello': event}, event_sources={'hello': 'a'}))
+        late = dict(base, graph=dict(events={'hello': dict(event, participants=['anna'])}))
+        with closing(Story(self.path, create=True)) as world:
+            info = world.start(seed=1)
+            args = dict(branch='main', expected=info['branches']['main'], request_id='greet')
+            world.play(draft, preview=True, **args)
+            self.assertEqual(world.info(), info)
+            world.play(draft, **args)
+        with closing(Story(self.path)) as world:
+            def private(node):
+                return world._call('read', node=node, section='private')
+            self.assertTrue(world.play(draft, **args)['replayed'])
+            self.assertEqual(private(0)['@scope/manifest'], 'meanwhile.scopes/1')
+            rows = private(1)
+            self.assertEqual(rows['@scope/manifest'], 'meanwhile.scopes/3')
+            key = f"@scope/event_sources/{rows['events/hello'][0]:020}"
+            self.assertEqual(rows[key], dict(save_id=info['save_id'], node=1, ordinal=1))
+            branches = world.fork('side', 1)['branches']
+            for name, expected in branches.items():
+                with self.assertRaisesRegex(ValueError, '不能追加受众'):
+                    world.play(late, branch=name, expected=expected, request_id='late' + name)
+            world.play(dict(base, graph=dict(events={'hello': None})), branch='side',
+                       expected=branches['side'], request_id='remove')
+            self.assertNotIn(key, private(2))
+            self.assertEqual(private(1), rows)
+            self.assertEqual(world.memories(2, 'anna'), world.memories(1, 'anna'))
+            for field in (key, 'events/hello', '$serial'):
+                candidate, frame = world._begin('play', base, branch='main', expected=branches['main'],
+                                                request_id='forge')
+                after = frame['state']
+                after['step'] += 1
+                del frame['private'][field]
+                with self.assertRaisesRegex(ValueError, 'engine-owned'):
+                    world._finish(candidate, after, frame['private'], {}, False,
+                                  journal=dict(channel=[1, 1], events=['hello'], observations=[]))
+            self.assertEqual(world.info()['branches']['main'], branches['main'])
+
     def test_clock_and_validation(self):
         with closing(Story()) as world:
             info = world.start(story_id='chime', seed=5)

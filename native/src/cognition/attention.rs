@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
 
 type Fields = Map<String, Value>;
+pub(super) const CONFLICT: &str = "conflicting contribution replay";
 
 pub(super) fn share(input: &Value) -> Checked<Value> {
     let capacity = i128::from(amount(&input["capacity"])?);
@@ -82,6 +83,16 @@ struct Report {
     fields: Fields,
     level: String,
     cost: i64,
+    // Window-local bookkeeping only. Never part of a rank key.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    group: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ingress {
+    groups: Vec<usize>,
+    prior: Vec<Option<Fields>>,
 }
 
 fn project(
@@ -163,6 +174,7 @@ fn rank<'a>(
     input: &Value,
     ladders: &'a [Vec<Level>],
     lower: &'a [String],
+    ingress: Option<&Ingress>,
 ) -> Checked<Vec<Offer<'a>>> {
     let plans = array(&input["plans"])?;
     let slots = input["slots"].as_object().ok_or(INVALID)?;
@@ -170,7 +182,15 @@ fn rank<'a>(
     let mut visits = vec![0i64; plans.len()];
     let mut cache = PlanCache::default();
     let mut ranked = Vec::new();
-    for item in array(&input["candidates"])? {
+    let candidates = array(&input["candidates"])?;
+    let mut seen = Vec::new();
+    if let Some(lane) = ingress {
+        if lane.groups.len() != candidates.len() || lane.prior.len() > candidates.len() {
+            return Err(INVALID);
+        }
+        seen.resize(lane.prior.len(), None);
+    }
+    for (index_in_window, item) in candidates.iter().enumerate() {
         let [index, frame, metrics] = array(item)? else {
             return Err(INVALID);
         };
@@ -196,6 +216,29 @@ fn rank<'a>(
         let top = levels.first().ok_or(INVALID)?;
         let (fields, features, visible) =
             project(top, frame, slots, amount(&plan["limits"]["max_bytes"])?)?;
+        // Charge and authorize every physical path first. The verifier requires
+        // the same sampling profile for all routes into this projection.
+        let group = if let Some(lane) = ingress {
+            let id = lane.groups[index_in_window];
+            let previous = seen.get_mut(id).ok_or(INVALID)?;
+            if let Some(prior) = &lane.prior[id] {
+                // A downgraded admission only claimed its visible fields.
+                if prior.iter().any(|(k, v)| fields.get(k) != Some(v)) {
+                    return Err(CONFLICT);
+                }
+                continue;
+            }
+            if let Some(first) = previous {
+                if first != &fields {
+                    return Err(CONFLICT);
+                }
+                continue;
+            }
+            *previous = Some(fields.clone());
+            Some(id)
+        } else {
+            None
+        };
         let score = integer(&evaluate(
             &mut cache,
             &input["score_ast"],
@@ -220,6 +263,7 @@ fn rank<'a>(
             fields,
             level: top.id.clone(),
             cost: top.cost,
+            group,
         };
         ranked.push(Offer {
             key,
@@ -342,6 +386,7 @@ fn multi(policy: &Value, capacity: i64, held: &Value, ranked: Ranked) -> Checked
 pub(super) fn run(op: &str, input: &Value) -> Checked<Value> {
     let mut ladders = Vec::new();
     let mut lower = Vec::new();
+    let mut ties = Vec::new();
     let ranked: Ranked = if op == "settle" {
         let (reports, levels): (Vec<Report>, Vec<Vec<Level>>) =
             Vec::<(Report, Vec<Level>)>::deserialize(&input["ranked"])
@@ -360,7 +405,20 @@ pub(super) fn run(op: &str, input: &Value) -> Checked<Value> {
             lower.push(serde_json::to_string(rest).map_err(|_| INVALID)?);
             ladders.push(levels);
         }
-        let offers = rank(input, &ladders, &lower)?;
+        let ingress = if op == "receipt_window" {
+            Some(Ingress::deserialize(&input["ingress"]).map_err(|_| INVALID)?)
+        } else {
+            None
+        };
+        let offers = rank(input, &ladders, &lower, ingress.as_ref())?;
+        if ingress.is_some() {
+            for pair in offers.windows(2).filter(|w| w[0].key == w[1].key) {
+                ties.push((
+                    pair[0].report.group.ok_or(INVALID)?,
+                    pair[1].report.group.ok_or(INVALID)?,
+                ));
+            }
+        }
         if op == "rank" {
             return Ok(Value::Array(
                 offers
@@ -373,9 +431,29 @@ pub(super) fn run(op: &str, input: &Value) -> Checked<Value> {
     };
     let capacity = amount(&input["capacity"])?;
     let (policy, held) = (&input["policy"], &input["held"]);
-    match input["mode"].as_str() {
+    let result = match input["mode"].as_str() {
         Some("single_focus_preempt") => single(policy, capacity, held, ranked),
         Some("multi_slot_preempt") => multi(policy, capacity, held, ranked),
         _ => Err(INVALID),
+    }?;
+    // Numeric ties used to be interchangeable. With distinct credentials a
+    // split decision would durably select one identity by input order.
+    if !ties.is_empty() {
+        let mut decisions = vec![None; array(&input["ingress"]["prior"])?.len()];
+        for key in ["focus", "accepted", "samples"] {
+            let reports = match &result[key] {
+                Value::Null => continue,
+                Value::Array(items) => items.as_slice(),
+                item => std::slice::from_ref(item),
+            };
+            for report in reports {
+                let id = amount(&report["group"])? as usize;
+                decisions[id] = Some((key, &report["level"]));
+            }
+        }
+        if ties.iter().any(|&(a, b)| decisions[a] != decisions[b]) {
+            return Err(INVALID);
+        }
     }
+    Ok(result)
 }

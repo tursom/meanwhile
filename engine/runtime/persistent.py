@@ -9,6 +9,7 @@ from typing import Callable
 from compiler import canonical
 
 from .host import HostError
+from .programs import programs_cid
 from .runtime import Conflict, Runtime, SemanticRequired, _check, _copy_json, _record
 from .tasks import (BadProposal, BarrierPending, Blocked, Contract, Deliveries, barrier, freeze, reduce_proposal,
                     subject_view, task_key)
@@ -23,6 +24,13 @@ def _validate_execution(execution):
     _check(type(execution) is dict and execution.keys() == {'pending', 'resolved', 'narrative'} and
            type(execution['pending']) is list and type(execution['resolved']) is dict,
            'invalid execution root')
+
+
+def _candidate(snapshot, changed):
+    # Roots have independent canonical budgets; don't serialize the whole world.
+    return (snapshot['head'], snapshot['revision'], canonical.digest(snapshot['meta']),
+            canonical.digest(snapshot['execution']),
+            {sid: canonical.digest(snapshot['state'][sid]) for sid in changed})
 
 
 def _check_barriers(snapshot, command, routes):
@@ -135,10 +143,12 @@ class PersistentRuntime:
     @classmethod
     def create(cls, ir, authority, store, branch='main', *, initial=None, meta=None, **options):
         session = cls(ir, authority, store, branch, **options)
-        initial_engine = Runtime(ir, authority, initial=initial)
+        initial_engine = Runtime(ir, authority, initial=initial, programs=session._engine._programs)
         topology = dict(scopes=initial_engine._ir['meta_topology']['scopes'],
-                        programs_cid=canonical.digest(session._engine._programs),
+                        programs_cid=programs_cid(session._engine._programs),
                         bindings=_copy_json({} if meta is None else meta))
+        if session._engine._protected:
+            topology['contribution_scopes'] = sorted(session._engine._protected)
         store.create(branch, session._artifact, initial_engine._state, _execution(), topology)
         return session
 
@@ -152,9 +162,14 @@ class PersistentRuntime:
         snapshot = self.store.load(self.branch, head=head)
         if snapshot['artifact'] != self._artifact:
             raise PermissionError('different assembly')
-        if snapshot['meta'].get('programs_cid') != canonical.digest(self._engine._programs):
+        if snapshot['meta'].get('programs_cid') != programs_cid(self._engine._programs):
             raise PermissionError('different graph program bindings')
         _check(snapshot['state'].keys() == self._engine._refs.keys(), 'scope map changed')
+        _check(snapshot['meta'].get('contribution_scopes', []) == sorted(self._engine._protected),
+               'protected scope bindings changed')
+        for sid, policies in self._engine._protected.items():
+            ledgers = snapshot['state'][sid].get('contributions')
+            _check(type(ledgers) is dict and ledgers.keys() == policies.keys(), 'missing contribution ledger')
         _validate_execution(snapshot['execution'])
         return snapshot
 
@@ -221,6 +236,8 @@ class PersistentRuntime:
                 raise HostError('contract execution changed')
 
     def _publish(self, snapshot, changed):
+        if not self._engine._protected.keys().isdisjoint(changed):
+            raise PermissionError('protected scope requires a prepared turn')
         return self.store.publish(self.branch, snapshot['revision'], snapshot['state'],
                                   snapshot['execution'], snapshot['meta'], changed=changed)
 
@@ -387,6 +404,11 @@ class PersistentRuntime:
         if narrative and project is None:
             execution['narrative'][event] = _copy_json(narrative)
         routes = {i for command in commands for i in command.get('routes', [])}
+        sealed = _candidate(snapshot, changed) if engine._protected else None
+
+        def check_write(branch, candidate, dirty):
+            if branch != bound_branch or dirty != changed or _candidate(candidate, dirty) != sealed:
+                raise Conflict('protected candidate changed')
 
         @contextmanager
         def checked(store, branch, revision, reads):
@@ -401,14 +423,21 @@ class PersistentRuntime:
                 if reads:
                     self._engine._authorize(reads)
                 self._revalidate(waves.settled, host, legacy=project is None)
-                yield
+                permit = nullcontext()
+                if sealed is not None:
+                    check_write(branch, snapshot, changed)
+                    if hasattr(store, '_prepared_write'):
+                        permit = store._prepared_write(check_write)
+                with permit:
+                    yield
 
         def publish(store, branch, revision, reads, *, stage):
             guard = checked(store, branch, revision, reads)
             if stage:
                 return snapshot, frozenset(changed), frozenset(reads), guard
             with guard:
-                published = self._publish(snapshot, changed)
+                published = store.publish(branch, revision, snapshot['state'], execution, snapshot['meta'],
+                                          changed=changed)
                 # A surrounding native transaction may still roll back.
                 if turn is not None and not self.store._db.in_transaction:
                     with suppress(Exception):

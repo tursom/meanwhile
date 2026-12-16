@@ -156,6 +156,35 @@ def contribution_key(identity: dict) -> str:
     return canonical.canonical_bytes(identity).decode()
 
 
+class ContributionBatch:
+    """Private working set. Apply effects in offer order, publish only after finish."""
+
+    def __init__(self, state, *, max_records, max_bytes):
+        _require(type(state) is dict, 'invalid contribution batch')
+        self.max_records = _integer(max_records, 1)
+        self.max_bytes = _integer(max_bytes, 1, canonical.MAX_BYTES)
+        canonical.canonical_bytes(state)
+        _require(len(state) <= max_records, 'contribution retention limit')
+        for key in state:
+            _require(contribution_key(canonical.loads(key)) == key, 'invalid stored contribution key')
+        self.state = state.copy()
+        self.accepted = {}
+
+    def offer(self, identity, payload):
+        key = contribution_key(identity)
+        if key in self.state:
+            _require(canonical.canonical_bytes(self.state[key]) == canonical.canonical_bytes(payload),
+                     'conflicting contribution replay')
+            return False
+        _require(len(self.state) < self.max_records, 'contribution retention limit')
+        self.state[key] = self.accepted[key] = payload
+        return True
+
+    def finish(self):
+        _require(len(canonical.canonical_bytes(self.state)) <= self.max_bytes, 'contribution byte limit')
+        return self.state
+
+
 def record_contributions(state: dict, contributions: list, *, max_records=4096,
                          max_bytes=canonical.MAX_BYTES) -> dict:
     """Stage {identity,payload} records against an initially empty JSON map.
@@ -165,25 +194,10 @@ def record_contributions(state: dict, contributions: list, *, max_records=4096,
     only. A conflict or retention limit aborts the whole batch; no eviction.
     """
     _require(type(state) is dict and type(contributions) is list, 'invalid contribution batch')
-    _integer(max_records, 1)
-    _integer(max_bytes, 1, canonical.MAX_BYTES)
-    canonical.canonical_bytes(state)
+    batch = ContributionBatch(state, max_records=max_records, max_bytes=max_bytes)
     canonical.canonical_bytes(contributions)
-    _require(len(state) <= max_records, 'contribution retention limit')
-    for key in state:
-        _require(contribution_key(canonical.loads(key)) == key, 'invalid stored contribution key')
-    staged = state.copy()
-    accepted = {}
     for row in contributions:
         _fields(row, 'identity payload')
-        key = contribution_key(row['identity'])
-        payload = row['payload']
-        if key in staged:
-            _require(canonical.canonical_bytes(staged[key]) == canonical.canonical_bytes(payload),
-                     'conflicting contribution replay')
-        else:
-            _require(len(staged) < max_records, 'contribution retention limit')
-            staged[key] = accepted[key] = payload
-    _require(len(canonical.canonical_bytes(staged)) <= max_bytes, 'contribution byte limit')
+        batch.offer(row['identity'], row['payload'])
     # Bound the entire replay envelope and break aliases even within payloads.
-    return canonical.loads(canonical.canonical_bytes(dict(state=staged, accepted=accepted)))
+    return canonical.loads(canonical.canonical_bytes(dict(state=batch.finish(), accepted=batch.accepted)))

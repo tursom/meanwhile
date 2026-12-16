@@ -36,6 +36,7 @@ import narrative
 from native_facts import NativeFacts
 from runtime import Conflict, SemanticRequired
 from runtime.persistent import PersistentRuntime
+from runtime.programs import programs_cid
 
 
 PREFIX = 'scope/program/'
@@ -146,7 +147,7 @@ def _check(app, frame, story):
     if (type(meta) is not dict or meta.get('bindings') != dict(pins, story=story)
             or frame.private.get(ARTIFACT) != app.turn.ir['artifact_digest']
             or meta.get('scopes') != app.turn.ir['meta_topology']['scopes']
-            or meta.get('programs_cid') != canonical.digest(app.programs or {})):
+            or meta.get('programs_cid') != programs_cid(app.programs or {})):
         raise PermissionError('foreign or unbound native program')
 
 
@@ -259,7 +260,7 @@ def run(binding, before, private, draft, *, branch, expected, save_id, preview, 
             snapshot, writes, reads, checked = prepared.stage(frame, branch, revision)
         finally:
             prepared.discard()
-        meta = snapshot['meta']
+        meta = snapshot['meta'].copy()
         meta['receipt'] = dict(writes=sorted(writes), reads=sorted(reads),
                                windows=[c['routes'] for c in commands if c['op'] == 'window'])
         edits[META] = _encode(meta)
@@ -268,6 +269,10 @@ def run(binding, before, private, draft, *, branch, expected, save_id, preview, 
             key = CONTENT + sid
             edits[key] = [private[key][0], _encode(snapshot['state'][sid])]
 
+    def program_roots():
+        return {k: canonical.digest(v) for k, v in edits.items() if k.startswith(PREFIX)}
+
+    sealed = program_roots() if runtime._engine._protected else None
     consumed = False
 
     @contextmanager
@@ -279,6 +284,8 @@ def run(binding, before, private, draft, *, branch, expected, save_id, preview, 
             consumed = True
             with checked:
                 _check(app, frame, story)
+                if sealed is not None and program_roots() != sealed:
+                    raise Conflict('protected native edits changed')
                 if recorder is not None and not preview:
                     recorder.verify()
                 yield

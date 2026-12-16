@@ -101,6 +101,29 @@ class LocalSpeechTest(IsolatedHTTP):
         cli('commit', cli('context').split()[1], draft=dict(TURN, actions=[door]))
         self.assertEqual(self.query('graph', 'memories', 'anna')[-1]['summary'], '我关上了门。')
 
+    def test_linked_event_is_protected_in_preview_and_commit(self):
+        event = dict(summary='初次问好')
+        draft = dict(spoken(say()), graph=dict(events={'hello': event}, event_sources={'hello': 'hi'}))
+        self.submit(draft, 'meet')
+        correction = dict(TURN, graph=dict(events={'hello': dict(summary='第一次问好')}))
+        self.submit(correction, 'correct')
+        before = self.call(MAIN + '/context')
+        for i, changes in enumerate((dict(participants=['anna']), dict(witnesses=['tursom']),
+                                     dict(participants=['tursom'], perspectives={'tursom': '补写'}))):
+            late = dict(TURN, graph=dict(events={'hello': dict(event, **changes)}))
+            with self.assertRaisesRegex(ValueError, '不能追加受众'):
+                cli('graph', 'preview', draft=late)
+            self.call(MAIN + '/query', dict(command='graph', args=['preview'], draft=late), expected=400)
+            self.submit(late, f'late{i}', 400)
+        self.submit(draft, 'rebind', 400)
+        self.assertEqual(self.call(MAIN + '/context'), before)
+        for who in ('anna', 'tursom'):
+            self.assertEqual([r['event'] for r in self.query('graph', 'memories', who)], ['spoken_0'])
+        self.submit(dict(TURN, graph=dict(events={'hello': None})), 'remove')
+        self.submit(dict(TURN, graph=dict(events={'hello': dict(summary='另一次问好', witnesses=['tursom'])})),
+                    'reuse')
+        self.assertEqual([r['event'] for r in self.query('graph', 'memories')], ['spoken_0', 'hello'])
+
     def test_duplicate_or_failed_action_cannot_publish_accounts(self):
         give = dict(id='gift', type='inventory.Give', roles=dict(actor='character:anna',
                     item='item:polar_bear_doll', recipient='character:tursom'))

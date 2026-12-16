@@ -7,6 +7,7 @@ pub mod actions;
 mod blocks;
 pub mod building;
 pub mod cognition;
+mod contributions;
 pub mod evolution;
 pub mod facets;
 pub mod formula;

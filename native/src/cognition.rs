@@ -29,9 +29,11 @@ pub fn run(input: &Value) -> Result<Value, String> {
             op @ ("encode" | "speech" | "observation" | "retention" | "project" | "strengthen"),
         ) => experience::run(op, input).map_err(str::to_owned),
         Some("share") => attention::share(input).map_err(|_| "invalid weights or capacity".into()),
-        Some(op @ ("window" | "rank" | "settle")) => {
-            attention::run(op, input).map_err(|_| "invalid or over-budget projection window".into())
-        }
+        Some(op @ ("window" | "receipt_window" | "rank" | "settle")) => attention::run(op, input)
+            .map_err(|err| match err {
+                attention::CONFLICT => err.into(),
+                _ => "invalid or over-budget projection window".into(),
+            }),
         _ => Err("unknown cognition operation".into()),
     }
 }

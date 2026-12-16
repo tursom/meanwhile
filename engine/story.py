@@ -525,7 +525,8 @@ def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False
         store, draft, report = SimulationPipeline().plan(view, draft, next_id, agent_version=agent_version)
     graph = WorldGraph._from_validated(state).commit(draft, recorder=recorder)
     after = graph._facts
-    from runtime.game import rehearsal
+    from runtime.game import check_linked_events, rehearsal
+    check_linked_events(view, after)
     rehearsal(view, after)
     if store is not None and after['rewrites']['projections']:
         from action_projection import project_causal

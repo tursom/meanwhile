@@ -5,6 +5,21 @@ import json
 
 MANIFEST = '@scope/manifest'
 FORMAT = 'meanwhile.scopes/1'
+SOURCE_FORMAT = 'meanwhile.scopes/2'
+CONTRIBUTION_FORMAT = 'meanwhile.scopes/3'
+READABLE_FORMATS = (FORMAT, SOURCE_FORMAT, CONTRIBUTION_FORMAT)
+
+
+def check_linked_events(view, after):
+    """Mirror the Native journal guard for detached previews without publishing."""
+    if view.get(MANIFEST) not in (SOURCE_FORMAT, CONTRIBUTION_FORMAT):
+        return
+    for key, event in after['turn'].get('graph', {}).get('events', {}).items():
+        if not event or not (event['participants'] or event['witnesses'] or event['perspectives']):
+            continue
+        existing = view.get('events/' + key)
+        if existing and view.get(f'@scope/event_sources/{existing[0]:020}') is not None:
+            raise ValueError('已关联动作的客观事件不能追加受众或个人视角')
 
 
 def _root(state, who):

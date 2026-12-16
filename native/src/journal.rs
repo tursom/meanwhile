@@ -1,18 +1,46 @@
 //! Derive actor-local event accounts and queue indexes from the fixed baseline.
 //! Events have a logical delivery order independent of dictionary encoding.
-use crate::{cognition, Error, Result};
+use crate::{cognition, contributions, Error, Result};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Journal {
     channel: [i64; 2],
     visual_version: Option<u8>,
-    #[serde(alias = "speech")]
-    observations: Vec<Value>,
+    #[serde(alias = "speech", alias = "observations")]
+    deliveries: Vec<Delivery>,
     events: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delivery {
+    source: Source,
+    audience: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Source {
+    Action(String),
+    // Only a trusted host can request revalidation of a prior local contribution.
+    Event(u64),
+}
+
+fn immutable(row: &Value) -> [&Value; 7] {
+    [
+        "subject",
+        "minute",
+        "role",
+        "summary",
+        "precision",
+        "source",
+        "cues",
+    ]
+    .map(|k| &row[k])
 }
 
 fn object(v: &Value) -> Result<&Map<String, Value>> {
@@ -57,6 +85,7 @@ fn add_cues(
     root: &str,
     observation: &Value,
     account: &mut Value,
+    replay: bool,
 ) -> Result<()> {
     let Some(features) = observation.get("context_cues") else {
         return Ok(());
@@ -67,8 +96,12 @@ fn add_cues(
         {
             return Err(Error::Invalid("invalid context cue"));
         }
+        let table = format!("{root}recognition/{kind}");
+        if replay && !rows.contains_key(&table) {
+            return Err(Error::Invalid("conflicting contribution replay"));
+        }
         let proxies = rows
-            .entry(format!("{root}recognition/{kind}"))
+            .entry(table)
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .ok_or(Error::Invalid("invalid context proxies"))?;
@@ -79,6 +112,9 @@ fn add_cues(
                 .filter(|s| !s.trim().is_empty() && s.chars().count() <= 360)
                 .ok_or(Error::Invalid("invalid cue value"))?;
             let next = proxies.len();
+            if replay && !proxies.contains_key(mark) {
+                return Err(Error::Invalid("conflicting contribution replay"));
+            }
             ids.insert(number(proxies.entry(mark).or_insert(json!(next)))?);
         }
         account["cues"][kind] = json!(ids);
@@ -121,10 +157,73 @@ fn index_observation(rows: &mut Map<String, Value>, root: &str, seq: u64) -> Res
 }
 
 impl Journal {
-    pub(crate) fn apply(self, before: &Value, after: &Value, private: &mut Value) -> Result<()> {
+    // Resolve each local action against its actual execution position. Separate
+    // delivery paths for the same outcome deliberately share one occurrence.
+    fn sources(&self, before: &Value, after: &Value) -> Result<BTreeMap<String, usize>> {
+        let turn = &after["turn"];
+        let outcomes = turn["outcomes"].as_array().ok_or(Error::Missing)?;
+        let mut result = BTreeMap::new();
+        for (i, outcome) in outcomes.iter().enumerate() {
+            let id = outcome["id"].as_str().ok_or(Error::Missing)?;
+            if result.insert(id.to_owned(), i).is_some() {
+                return Err(Error::Invalid("duplicate outcome"));
+            }
+        }
+        let mut observed = BTreeSet::new();
+        for delivery in &self.deliveries {
+            let Source::Action(id) = &delivery.source else {
+                continue;
+            };
+            let ordinal = *result
+                .get(id)
+                .ok_or(Error::Invalid("unknown observation source"))?;
+            let outcome = &outcomes[ordinal];
+            if !delivery.audience.is_empty() {
+                observed.insert(ordinal);
+            }
+            for item in delivery.audience.values() {
+                let kind = item
+                    .get("source")
+                    .map_or(Some("speech.LocalSpokenV1"), Value::as_str);
+                if kind.is_none()
+                    || kind != outcome["type"].as_str()
+                    || item["minute"] != outcome["at"]
+                {
+                    return Err(Error::Invalid("observation source mismatch"));
+                }
+            }
+        }
+        if let Some(links) = turn["graph"].get("event_sources") {
+            for (label, action) in object(links)? {
+                let id = action.as_str().ok_or(Error::Missing)?;
+                let ordinal = result
+                    .get(id)
+                    .ok_or(Error::Invalid("unknown event source"))?;
+                if !observed.remove(ordinal)
+                    || before["graph"]["events"].get(label).is_some()
+                    || after["graph"]["events"].get(label).is_none()
+                    || turn["graph"]["events"].get(label).is_none()
+                {
+                    return Err(Error::Invalid("invalid or duplicate event source"));
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn apply(
+        self,
+        before: &Value,
+        after: &Value,
+        private: &mut Value,
+        save_id: &str,
+        node: u64,
+    ) -> Result<()> {
         if !matches!(self.visual_version, None | Some(1 | 2)) {
             return Err(Error::Invalid("unsupported visual cue version"));
         }
+        let ordinals = self.sources(before, after)?;
+        let links = &after["turn"]["graph"]["event_sources"];
         let rows = private
             .as_object_mut()
             .ok_or(Error::Invalid("invalid journal"))?;
@@ -141,6 +240,7 @@ impl Journal {
         for id in previous.keys().filter(|k| !current.contains_key(*k)) {
             let row = rows.remove(&format!("events/{id}")).ok_or(Error::Missing)?;
             let seq = number(&row[0])?;
+            rows.remove(&format!("@scope/event_sources/{seq:020}"));
             if rows
                 .remove(&format!("@order/{seq:020}"))
                 .as_ref()
@@ -171,6 +271,24 @@ impl Journal {
                 }
                 seq
             };
+            let source_key = format!("@scope/event_sources/{seq:020}");
+            if let Some(action) = links.get(&id) {
+                let ordinal = ordinals
+                    .get(action.as_str().ok_or(Error::Missing)?)
+                    .ok_or(Error::Missing)?;
+                let origin = json!({"save_id":save_id,"node":node,"ordinal":ordinal});
+                if rows.insert(source_key.clone(), origin).is_some() {
+                    return Err(Error::Invalid("event source already bound"));
+                }
+            }
+            if rows.contains_key(&source_key)
+                && (["participants", "witnesses"]
+                    .iter()
+                    .any(|field| event[field].as_array().is_none_or(|v| !v.is_empty()))
+                    || !object(&event["perspectives"])?.is_empty())
+            {
+                return Err(Error::Invalid("已关联动作的客观事件不能追加受众或个人视角"));
+            }
             rows.insert(key, json!([seq, event]));
             let mut subjects = BTreeSet::new();
             for name in ["participants", "witnesses"] {
@@ -196,15 +314,55 @@ impl Journal {
                 }
             }
         }
-        for audience in self.observations {
-            for (who, observation) in object(&audience)? {
+        let mut batch = contributions::Batch::default();
+        for delivery in self.deliveries {
+            let (origin, historical) = match delivery.source {
+                Source::Action(id) => (
+                    json!({"save_id":save_id,"node":node,"ordinal":ordinals[&id]}),
+                    false,
+                ),
+                Source::Event(seq) => {
+                    let source = rows
+                        .get(&format!("@scope/event_sources/{seq:020}"))
+                        .ok_or(Error::Invalid("unknown prior observation source"))?;
+                    (source.clone(), true)
+                }
+            };
+            for (who, observation) in &delivery.audience {
                 let root = actor(after, who)?;
                 if after["generations"][format!("character:{who}")] != observation["generation"] {
                     return Err(Error::Invalid("stale observation endpoint"));
                 }
                 let counter = format!("{root}observations/next");
-                let seq = rows.get(&counter).map(number).transpose()?.unwrap_or(0);
+                let next = rows.get(&counter).map(number).transpose()?.unwrap_or(0);
+                let generation = number(&observation["generation"])?;
+                let ingress = format!("@scope/ingress/{who}/{generation}/{origin}");
+                let prior = rows.get(&ingress).map(number).transpose()?;
+                if historical && prior.is_none() {
+                    return Err(Error::Invalid("no prior contribution for recipient"));
+                }
+                let seq = prior.unwrap_or(next);
+                let local = json!({"id":who,"gen":generation});
+                let identity = contributions::Identity {
+                    scope: &local,
+                    target: &local,
+                    slot: "observations",
+                    receipt: seq,
+                    event: "observed",
+                    rule: "local_observation",
+                    version: 1,
+                    site: "ingest",
+                };
+                let key = format!("{root}contributions/1/{}", identity.key()?);
                 let path = format!("{root}observations/rows/{seq:020}");
+                if let Some(receipt) = prior {
+                    if receipt >= next
+                        || rows.get(&key).and_then(Value::as_u64) != prior
+                        || !rows.contains_key(&path)
+                    {
+                        return Err(Error::Invalid("inconsistent contribution reference"));
+                    }
+                }
                 let mut evidence = json!({"subject":who,"seq":seq,"turn":turn,"minute":observation["minute"],
                     "channel":self.channel});
                 if let Some(source) = observation.get("source") {
@@ -229,8 +387,12 @@ impl Journal {
                         return Err(Error::Invalid("unattributable observation"));
                     }
                     // The first local observation number is the proxy, never a world ID.
+                    let table = format!("{root}recognition/visual/1");
+                    if prior.is_some() && rows.get(&table).and_then(|p| p.get(mark)).is_none() {
+                        return Err(Error::Invalid("conflicting contribution replay"));
+                    }
                     let proxies = rows
-                        .entry(format!("{root}recognition/visual/1"))
+                        .entry(table)
                         .or_insert_with(|| json!({}))
                         .as_object_mut()
                         .ok_or(Error::Invalid("invalid visual proxies"))?;
@@ -238,13 +400,24 @@ impl Journal {
                     account["cues"] = json!({"visual/1":proxy});
                 }
                 if self.visual_version == Some(2) {
-                    add_cues(rows, &root, observation, &mut account)?;
+                    add_cues(rows, &root, observation, &mut account, prior.is_some())?;
                 } else if observation.get("context_cues").is_some() {
                     return Err(Error::Invalid("missing context cue version"));
                 }
-                if rows.insert(path, account).is_some() {
+                let old = prior.map(|_| immutable(&rows[&path]));
+                if !batch.accept(&key, old.as_ref(), &immutable(&account))? {
+                    continue;
+                }
+                if rows.insert(ingress, json!(seq)).is_some()
+                    || rows.insert(key, json!(seq)).is_some()
+                    || rows.insert(path, account).is_some()
+                {
                     return Err(Error::Invalid("observation sequence collision"));
                 }
+                rows.insert(
+                    crate::settlement::MANIFEST.into(),
+                    crate::settlement::CONTRIBUTION_FORMAT.into(),
+                );
                 if self.visual_version == Some(2) {
                     index_observation(rows, &root, seq)?;
                 }
