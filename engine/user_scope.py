@@ -10,6 +10,7 @@ import sys
 from typing import Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from blob_slots import HandlePool
     from story_server.accounts import Accounts, Principal
 
 
@@ -27,6 +28,7 @@ class UserStorage:
     principal: 'Principal'
     features: frozenset[str] = frozenset()
     disk_check: Callable | None = None
+    blob_pool: 'HandlePool | None' = None
 
     def __post_init__(self):
         if (self.deployment_id != self.accounts.deployment_id or not self.user_id

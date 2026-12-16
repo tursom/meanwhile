@@ -68,7 +68,7 @@ def slot(name):
         raise ValueError('存档名限 1 至 48 个字，可用文字、数字、下划线、短横线和内部空格')
     if os.name == 'nt' and os.path.isreserved(name):
         raise ValueError('存档名不能使用 Windows 保留设备名')
-    return slots() / f'{name}.sqlite'
+    return archive.slot_path(slots(), name)
 
 
 def active_name():
@@ -108,10 +108,13 @@ def database(path, mode='ro', *, check_version=True):
                     raise ValueError('归档头无效') from None
             if not size or size > archive.MAX_SIZE:
                 raise ValueError('归档原始大小无效')
-            storage.check_space(size)
+            storage.check_space(archive.thaw_budget(path, size, write=mode == 'rw'))
     with archive.materialize(path, mode) as physical:
         try:
             with closing(NativeDB(physical, mode)) as db:
+                if (storage and storage.blob_pool and physical == path and path.suffix == '.blobdb'
+                        and path.parent == storage.saves):
+                    storage.blob_pool.retain(path)
                 yield db
             if storage and physical != path and mode != 'ro':
                 # The database is complete in the private staging directory; a
@@ -144,7 +147,9 @@ def version(path, db, node, state, regenerate=False, *, branch=None):
 
 def view_version(path, db, node, state, reader, regenerate=False, *, branch=None):
     rules = for_registry(state['definitions']) if 'definitions' in state else reader.rules
-    identity = [path.name, tree.position(db, branch), node, regenerate, rules.digest, reader.root]
+    # Keep existing tokens stable when the physical store changes backend.
+    logical_name = path.with_suffix('.sqlite').name if path.suffix == '.blobdb' else path.name
+    identity = [logical_name, tree.position(db, branch), node, regenerate, rules.digest, reader.root]
     if building.binding(reader.hot):
         identity.append(building.PROTOCOL)
     text = json.dumps(identity)

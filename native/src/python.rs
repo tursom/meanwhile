@@ -58,14 +58,20 @@ impl Candidate {
 impl World {
     #[new]
     #[pyo3(signature=(path=None, *, create=false, mode=None))]
-    fn new(path: Option<PathBuf>, create: bool, mode: Option<&str>) -> PyResult<Self> {
+    fn new(
+        py: Python<'_>,
+        path: Option<PathBuf>,
+        create: bool,
+        mode: Option<String>,
+    ) -> PyResult<Self> {
         if let Some(mode) = mode {
             if create {
                 return Err(PyValueError::new_err("cannot combine mode and create"));
             }
             let path = path.ok_or_else(|| PyValueError::new_err("expected slot path"))?;
             return Ok(Self(Some(Handle::new(
-                Engine::open_slot(&path, mode).map_err(error)?,
+                py.detach(move || Engine::open_slot(&path, &mode))
+                    .map_err(error)?,
             ))));
         }
         let engine = match path {
@@ -158,8 +164,9 @@ impl World {
         })
         .map_err(error)
     }
-    fn close(&mut self) {
-        self.0 = None;
+    fn close(&mut self, py: Python<'_>) {
+        let handle = self.0.take();
+        py.detach(move || drop(handle));
     }
 }
 
@@ -225,6 +232,28 @@ fn action_overlaps(manual: Vec<Claim>, targets: Vec<Claim>) -> Vec<Claim> {
     crate::actions::overlaps(manual, targets)
 }
 
+/// Copy a complete store to a new private staging path and return its verified SHA-256.
+#[pyfunction]
+fn copy_store(
+    py: Python<'_>,
+    source_path: PathBuf,
+    target_path: PathBuf,
+    source_backend: String,
+    target_backend: String,
+) -> PyResult<String> {
+    py.detach(move || {
+        crate::copy_store(&source_path, &target_path, &source_backend, &target_backend)
+    })
+    .map_err(error)
+}
+
+/// Verify a store and hash its ordered raw records, independent of the backend.
+#[pyfunction]
+fn store_digest(py: Python<'_>, path: PathBuf, backend: String) -> PyResult<String> {
+    py.detach(move || crate::store_digest(&path, &backend))
+        .map_err(error)
+}
+
 #[pymodule]
 fn meanwhile_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "stage-timing")]
@@ -233,6 +262,8 @@ fn meanwhile_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Candidate>()?;
     m.add_class::<Program>()?;
     m.add("ConflictError", m.py().get_type::<ConflictError>())?;
+    m.add_function(wrap_pyfunction!(copy_store, m)?)?;
+    m.add_function(wrap_pyfunction!(store_digest, m)?)?;
     m.add_function(wrap_pyfunction!(query, m)?)?;
     m.add_function(wrap_pyfunction!(world_graph, m)?)?;
     m.add_function(wrap_pyfunction!(formula, m)?)?;

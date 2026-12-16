@@ -31,6 +31,7 @@ from .workshop_trust import router as trust_router
 from admin.routes import app as management
 from author_contract import Draft as AuthorDraft
 import setting
+import blob_slots
 import story
 import user_scope
 
@@ -164,6 +165,8 @@ def compute_workers():
 def create_app(repository=None, *, accounts=None, features=None):
     if os.getenv('STORY_ADMIN_TOKEN'):
         raise ValueError('不再支持 STORY_ADMIN_TOKEN，请移除实例令牌并初始化账号')
+    story.archive.creation_backend()  # Reject unsupported storage settings before opening accounts.
+    blob_pool = blob_slots.HandlePool()
     owns_accounts = accounts is None
     accounts = accounts or Accounts.open()
     if features is None:
@@ -176,6 +179,7 @@ def create_app(repository=None, *, accounts=None, features=None):
         try:
             yield
         finally:
+            blob_pool.close()
             if owns_accounts:
                 accounts.close()
 
@@ -211,7 +215,7 @@ def create_app(repository=None, *, accounts=None, features=None):
         p = accounts.authenticate(token)
         if not policy.permits(p):
             raise HTTPException(403, '没有此接口的访问权限')
-        return user_scope.UserStorage(accounts, p, features, disk_check)
+        return user_scope.UserStorage(accounts, p, features, disk_check, blob_pool)
 
     def notify(request, storage, policy, response):
         if not 200 <= response.status_code < 300 or response.headers.get('Idempotency-Replayed') == 'true':
