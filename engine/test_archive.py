@@ -8,13 +8,13 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import archive
 from native_db import NativeDB
 import story
+from test_cli_fixtures import offline_cli
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'admin'), *sys.path]):
     import engine_bridge as admin
@@ -22,9 +22,8 @@ with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'admin
 
 class ArchiveTest(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.folder = self.enterContext(offline_cli()).saves
         self.marker = self.folder / 'CURRENT'
-        self.enterContext(patch.multiple(story, SLOTS=self.folder, ACTIVE=self.marker))
         self.assertIs(admin.engine_story, story)
         self.cli('new', '甲')
         self.hot = self.folder / '甲.sqlite'
@@ -32,9 +31,8 @@ class ArchiveTest(unittest.TestCase):
 
     def cli(self, *args, turn=None):
         output = StringIO()
-        with (patch.object(sys, 'argv', ['story.py', *args]), redirect_stdout(output),
-              patch.object(sys, 'stdin', StringIO(json.dumps(turn)))):
-            story.main()
+        with redirect_stdout(output), patch.object(sys, 'stdin', StringIO(json.dumps(turn))):
+            story._run_cli(story.command_parser().parse_args(args))
         return output.getvalue()
 
     def show(self, *args):
@@ -349,3 +347,7 @@ class ArchiveTest(unittest.TestCase):
                 self.cold.write_bytes(b'changed')
         self.assertEqual(self.cold.read_bytes(), b'changed')
         self.assertEqual(set(self.folder.iterdir()), {self.cold, self.marker})
+
+
+if __name__ == '__main__':
+    unittest.main()

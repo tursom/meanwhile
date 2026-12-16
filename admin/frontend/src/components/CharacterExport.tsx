@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
+import { ResourceRevision } from './Session';
 import { ArrowLeft, Eye, PackageOpen, PackagePlus, Save } from 'lucide-react';
 import { api, request } from '../api';
 import type { CastingCatalog, CastingPreview, CreationForm, StoryItem } from '../types';
@@ -21,6 +22,7 @@ type Options = {
   passages: Record<string, { a: string; b: string; door: string }>;
 };
 type Plan = {
+  revision?: string;
   package: string; card: string; preview_id: string; manifest_sha256: string; manifest: string;
   kind: string; excluded: string[]; expires_in: number; binding_hints?: Names; opening?: string; story_id?: string;
   conversions?: { character: string; before: string; after: string }[];
@@ -97,6 +99,8 @@ function OpeningDialog({ close, created, trial }: {
   const [replace, setReplace] = useState<Names>({});
   const [packages, setPackages] = useState<string[]>([]);
   const [result, setResult] = useState<Result>();
+  const revision = useContext(ResourceRevision);
+  useEffect(() => { setResult(undefined); }, [revision]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const opening = trial?.plan.assembly ?? catalog?.openings[resource];
@@ -137,7 +141,9 @@ function OpeningDialog({ close, created, trial }: {
           start, packages, answers: cleaned, bindings, replace: casting.openings.guest.replace }));
       } else if (!result) setResult(await api.previewCasting(story.id, payload) as Result);
       else if (created) {
-        await api.createSave({ ...payload, name: name.trim(), story_id: story.id, seed: result.seed, switch_to: true });
+        const source = result.revision ?? revision;
+        if (!source) throw Error('缺少资源版本，请重新预览。');
+        await api.createSave({ ...payload, revision: source, name: name.trim(), story_id: story.id, seed: result.seed, switch_to: true });
         created(name.trim());
       }
     } catch (ex) { setError((ex as Error).message); } finally { setBusy(false); }
@@ -216,6 +222,12 @@ function ExportDialog({ save, node, who, close }: Props & { close: () => void })
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const revision = useContext(ResourceRevision);
+  useEffect(() => {
+    if (!done && !busy && plan && revision && plan.revision !== revision) {
+      setPlan(undefined); setReviewed(false); setTrial(false); setError('资源库已变化，请重新预览。');
+    }
+  }, [revision, plan, busy, done]);
   useEffect(() => {
     const ctl = new AbortController();
     post<Options>(`${path}/options`, {}, ctl.signal).then(setInfo).catch(ex => {
@@ -275,17 +287,19 @@ function ExportDialog({ save, node, who, close }: Props & { close: () => void })
     setBusy(true); setError('');
     try {
       if (plan) {
+        if (!plan.revision) throw Error('缺少资源版本，请重新预览。');
         await post(`${path}/apply`, { preview_id: plan.preview_id, manifest_sha256: plan.manifest_sha256, confirm: reviewed });
         setDone(true);
       } else {
-        setPlan(await post<Plan>(`${path}/preview`, {
+        const next = await post<Plan>(`${path}/preview`, {
           source_token: info.source_token, ...person(who, info.actors[who], spec),
           characters: Object.fromEntries(Object.entries(info.actors).filter(([id]) => id !== who).map(([id, p]) => [id, person(id, p, spec)])),
           items: Object.fromEntries(keys('item', info.items).map(k => [k, keys(`gear:${k}`, info.items[k].components)])),
           scenes: Object.fromEntries(keys('scene', info.scenes).map(k => [k, info.scenes[k].fields.filter(f => spec.sceneFields.includes(f) && selected[`room:${k}:${f}`])])),
           passages: edges, relationships: links, external: [...external].filter(ref => selected[`slot:${ref}`]),
           ...Object.fromEntries(spec.flags.map(key => [key, !!selected[key]])),
-        }));
+        });
+        setPlan({ ...next, revision: next.revision ?? revision });
       }
     } catch (ex) { setError((ex as Error).message); } finally { setBusy(false); }
   }

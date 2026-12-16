@@ -321,25 +321,15 @@ func checkWorkshopReply(cmd string, reply json.RawMessage) error {
 	return nil
 }
 
-func (api *apiClient) workshop(args []string, raw bool, in io.Reader, out io.Writer) error {
-	path, body, err := workshopRequest(args, in)
-	if err != nil {
-		return err
-	}
+func (api *apiClient) workshop(cmd, path string, body any, raw bool, out io.Writer) error {
 	var reply json.RawMessage
 	data, err := api.call("/workshop"+path, body, &reply)
 	if err != nil {
 		return err
 	}
-	if err := checkWorkshopReply(args[0], reply); err != nil {
+	if err := checkWorkshopReply(cmd, reply); err != nil {
 		return err
 	}
 	// Keep the full preview, including raw package text, dependency hashes and extra fields.
-	var text bytes.Buffer
-	if !raw {
-		if err := json.Indent(&text, reply, "", "  "); err != nil {
-			return err
-		}
-	}
-	return api.output(out, raw, data, text.String())
+	return api.outputJSON(out, raw, data)
 }

@@ -18,17 +18,36 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 | 选项 | 环境变量 | 说明 |
 | --- | --- | --- |
 | `--url URL` | `STORY_URL` | 默认 `http://127.0.0.1:8765`。填服务基址，不含 `/api/v1`、账号密码、查询或片段。 |
-| 无 | `STORY_TOKEN` | 可选，仅填令牌，由客户端加 `Authorization: Bearer …`。使用安全环境注入，勿放入 URL 或命令行。 |
-| 无 | `STORY_AUTHOR_TOKEN`、`STORY_ADMIN_TOKEN` | `author apply` 按此顺序选择首个与游戏令牌不同的非空值。`workshop` 只使用 `STORY_ADMIN_TOKEN`。 |
+| 无 | `STORY_TOKEN` | 个人 `game` 令牌。游戏查询、提交、列档及创世预演和历史。 |
+| 无 | `STORY_MANAGE_TOKEN` | 个人 `manage` 令牌。管理及工坊命令；未配置游戏令牌时也可 `list`。 |
+| 无 | `STORY_AUTHOR_TOKEN` | 独立的个人 `author` 令牌。用于 `author apply`；未配置游戏令牌时也可指定档名和分支预演、查历史。 |
 | `--save 档名` | `STORY_SAVE` | 显式指定时直接访问该档，默认分支 `main`。 |
 | `--branch 分支` | `STORY_BRANCH` | 覆盖默认分支或当前档的活动分支。 |
 | `--request-id ID` | 无 | `commit`、`author apply` 默认生成 128 位随机 ID。仅重发同一次提交时复用。 |
 | `--json` | 无 | 成功时原样输出完整 JSON 响应体，包括服务端额外字段，不补换行。 |
 | `--render` | 无 | 仅用于 `commit`，直接输出服务端的 `rendered`，不含版本行。不能与 `--json` 同用。 |
 
-除 `author apply` 要求指定档名和分支外，不指定存档时，每次需要档名的命令先 `GET /api/v1/saves`，按 `active_slot` 精确匹配 `saves[].name`，默认使用该项的 `active_branch`。当前档缺失、损坏或活动分支无效时报错，不猜测其他档或分支。`list` 只请求列表一次，用 `*` 标出当前档，也显示归档和错误信息。
+`author apply` 和用 `author` 令牌执行的读操作必须同时指定档名和分支，不会列档。其他需要档名的命令未指定存档时，先 `GET /api/v1/saves`，按 `active_slot` 精确匹配 `saves[].name`，默认使用该项的 `active_branch`。当前档缺失、损坏或活动分支无效时报错，不猜测其他档或分支。`list` 只请求列表一次，用 `*` 标出当前档，也显示归档和错误信息。
 
 HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。远程服务必须使用 HTTPS，校验证书。客户端直连，不使用环境代理，不跟随重定向，不自动重试，不切换其他接口或本地引擎。单次 HTTP 请求超时 60 秒。
+
+## 身份与个人令牌
+
+**个人令牌**：只向可信的 `STORY_URL` 发送凭据。通过安全环境注入令牌原文，客户端添加 `Authorization: Bearer …`，勿放入 URL 或命令行。每次联网命令先对配置的每枚令牌分别请求 `GET /api/v1/me`，校验 `deployment_id`、`user_id`、`role`、`credential_id`、`credential_kind` 和 `expires_at`。用途必须与变量一致，且所有令牌属于同一部署、同一用户。`role: admin` 不增加令牌权限。`./story --json me` 显示本次身份；有多枚时按 `game`、`manage`、`author` 顺序取首枚显示。
+
+`STORY_ADMIN_TOKEN` 已停用。设置旧变量、设置空值、复用同一令牌、缺少所需用途或验证失败都会停止，不换令牌、不尝试本机登录。请用 `unset` 移除不用的变量。`length` 和 `--help` 不联网。
+
+**本机短会话**：所有凭据变量均未设置且目标是回环地址或 `localhost` 时，客户端先查询 `GET /api/v1/auth/config`。仅 `mode: single` 且 `local: true` 时，向受信回环入口 `POST /api/v1/auth/local`，发送 `{"cli":true}`。返回的管理员会话只在本次命令的内存中使用，最长 5 分钟。成功或失败都尽力 `POST /api/v1/auth/logout`（`{}`，超时 3 秒）；注销失败不改变命令结果。不会注销个人令牌。远端服务及 `multi` 模式必须使用显式凭据；通过 Web 本人会话签发个人令牌。
+
+**令牌管理**：以下命令仅供受信本机短会话使用。`tokens list` 获取本人令牌元数据，`tokens create` 需要明确 `--confirm` 复验和未来的到期时间（Unix 秒），`tokens revoke` 按凭据 ID 撤销。分别对应 `GET/POST /api/v1/me/tokens`、`DELETE /api/v1/me/tokens/{id}`。默认输出缩进 JSON，`--json` 原样输出。**签发成功的标准输出包含仅返回一次的明文 `token`，请直接交给安全的凭据管理工具，不要写入日志或聊天记录。** 结果不明先查列表，勿重复签发。
+
+```sh
+./story tokens list
+./story --json tokens create game --label narrator --expires-at "$EXPIRES_AT" --confirm
+./story tokens revoke "$CREDENTIAL_ID"
+```
+
+按[权限矩阵](../story_server/MULTI_USER.md#权限矩阵)选择最小权限。`game` 能读取本人所有存档的叙述者资料并提交普通回合；`manage` 能查看完整节点、导出和删除存档；`author` 能写入创世变更，只交给可信的确认进程。普通主持 Agent 只配置 `game`，并隔离本机登录入口、数据目录和其他凭据。
 
 ## 正文篇幅
 
@@ -93,13 +112,22 @@ HTTP 明文仅允许回环 IP 和 `localhost`（固定连接 `127.0.0.1`）。�
 ./story --save 主线 --branch 出门 author history --limit 5
 ```
 
-`apply` 要求通过全局选项或环境变量指定档名和分支，不查询当前档。预演和历史只使用游戏令牌；写入使用[独立创世或管理员令牌](../story_server/README.md#接口和权限)，只向可信的确认进程提供。本机无令牌仍要显式传摘要。客户端不会自动预演、确认或重试。默认输出服务端 `text`，全局 `--json` 返回完整回执。`history` 默认查 20 条，范围 1 至 100。
+`apply` 要求通过全局选项或环境变量指定档名和分支，不查询当前档。默认输出服务端 `text`，全局 `--json` 返回完整回执。`history` 默认查 20 条，范围 1 至 100。
 
-改稿或版本变化后，必须重新预演并取得确认。`apply` 请求失败会显示 `request_id`；结果不明先查原分支 `author history`，确认需要重发时，在命令前加全局 `--request-id 原请求ID`，其他参数及草稿不变。不要跨分支、跨入口或与普通回合共用 ID。
+- 个人令牌：预演和历史优先用 `STORY_TOKEN`，没有它时可用 `STORY_AUTHOR_TOKEN` 显式指定档名和分支。写入只用 `STORY_AUTHOR_TOKEN`，直接发送 `/author/apply`，不调用会话确认接口。`approval` 不能替代玩家同意。
+- 本机短会话首次写入：**不要传 `--request-id`**。在玩家明确同意后执行上述 `apply`，客户端生成 ID，在同一会话内先用原请求和 `confirm: true` 调 `/author/confirm`，再用原请求和一次性 `confirmation` 调 `/author/apply`。确认失败不会写入。
+
+`apply` 请求失败会显示 `request_id`。结果不明先查原分支 `author history` 和在途请求。需要核对回执时，保持原服务、用户、档名、分支、版本、摘要和草稿不变：
+
+```sh
+./story --save 主线 --branch 出门 --request-id "$ORIGINAL_ID" author apply "$VERSION" --approval "$APPROVAL" author.json
+```
+
+**本机短会话显式传 `--request-id` 只重放**。新会话直接调用 `/author/apply`，不先确认，也不带 `confirmation`。已成功时即使分支继续推进仍可取回原回执。同 ID 异请求返回 `409`；`403 confirmation_required` 表示未命中，客户端停止，不补确认、不换版本或 ID。核对原分支历史和在途请求，确定未提交且仍要写入时，重新预演并取得明确同意。个人 `author` 令牌可直接写入，显式 ID **不是**只读探测。改稿或更换目标、版本必须重新预演确认，不跨分支、跨入口或与普通回合共用 ID。
 
 ## 工坊（workshop）
 
-所有工坊命令都要求通过环境变量提供 `STORY_ADMIN_TOKEN`，不回退到游戏或创世令牌。每次只请求一次 Story 服务的 `/api/v1/workshop` 接口，不查询当前档，不使用存档、分支或 `--request-id`。源用服务端配置的别名，不传站点 URL 或远端凭据。默认输出带缩进的完整 JSON；全局 `--json` 原样输出响应体。
+工坊使用 `STORY_MANAGE_TOKEN` 或本机短会话，不回退到游戏或创世令牌。认证后每次只请求一次 Story 服务的 `/api/v1/workshop` 接口，不查询当前档，不使用存档、分支或 `--request-id`。源用服务端配置的别名，不传站点 URL 或远端凭据。仅服务端开放的功能可用，多用户首版不开放发布。默认输出带缩进的完整 JSON；全局 `--json` 原样输出响应体。
 
 ### 检索与组合计划
 
@@ -237,7 +265,8 @@ python3 engine/story.py graph --slot 主线 --tag 出门前 outcomes --id rent
 | `POST /turns` | JSON：`version`、`turn` 对象、`request_id`，重新生成时加 `regenerate` 新分支名 |
 | `POST /query` | JSON：`command`、`args` 数组，`graph preview` 另加 `draft` 对象；响应含 `text` |
 | `POST /author/preview` | JSON：`draft` 对象；回执含 `version` 和 `approval` |
-| `POST /author/apply` | JSON：`draft`、`version`、`approval`、`request_id` |
+| `POST /author/confirm` | 本机首次提交：`draft`、`version`、`approval`、`request_id`、`confirm: true` |
+| `POST /author/apply` | JSON：`draft`、`version`、`approval`、`request_id`；仅本机首次提交加 `confirmation` |
 | `GET /author/history` | `limit`，不读草稿 |
 
 非 2xx、网络故障、响应损坏或缺少必要字段时退出非零，错误写入标准错误。`commit` 失败会显示 `request_id`。超时或断线不代表服务端一定没有提交，先核对原档和分支的 `show --json`、`history`。确认需要重发时，保持原目标、版本、回合和重新生成参数不变：

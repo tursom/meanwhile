@@ -19,6 +19,8 @@ import (
 const contextUsage = `context [关键词] [--mode full|turn|delta] [--since CURSOR] [--regenerate]`
 
 const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--request-id ID] [--json|--render] [--length 本轮篇幅] 命令
+  me
+  ` + tokensUsage + `
   list
   ` + lengthUsage + `
   ` + contextUsage + `
@@ -34,12 +36,13 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   views [--slot 档名] [--step 步数|--node 编号|--tag 标签] [参数...]
   scene|map|cast|show|panel|player|graph|history|branches|tree|diff [参数...]
 commit 和 graph preview 默认从标准输入读取回合对象；--render 仅用于 commit，显示服务端渲染的回合，不含版本行。
-环境变量: STORY_URL, STORY_TOKEN, STORY_SAVE, STORY_BRANCH；author apply 使用 STORY_AUTHOR_TOKEN 或 STORY_ADMIN_TOKEN；workshop 使用 STORY_ADMIN_TOKEN`
+环境变量: STORY_URL, STORY_SAVE, STORY_BRANCH；游戏使用 STORY_TOKEN，author apply 使用 STORY_AUTHOR_TOKEN，workshop 使用 STORY_MANAGE_TOKEN。
+未配置凭据时仅支持受信本机 single 短会话。此时 author apply 指定 --request-id 只重放，不申请确认。`
 
 type options struct {
 	base, save, branch, id string
 	length                 string
-	raw, render            bool
+	raw, render, replay    bool
 }
 
 func main() {
@@ -114,6 +117,10 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 		}
 	}
 	apply := cmd == "author" && len(args) > 0 && args[0] == "apply"
+	opt.replay = apply && opt.id != ""
+	if apply && (!validName(opt.save) || !validName(opt.branch)) {
+		return errors.New("author apply 需要指定 --save 和 --branch")
+	}
 	if (cmd == "commit" || apply) && opt.id == "" {
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
@@ -124,30 +131,24 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 	if opt.id != "" && (!utf8.ValidString(opt.id) || strings.TrimSpace(opt.id) == "" || strings.IndexFunc(opt.id, unicode.IsControl) >= 0) {
 		return errors.New("request_id 无效")
 	}
-	token := os.Getenv("STORY_TOKEN")
-	if cmd == "workshop" {
-		token = os.Getenv("STORY_ADMIN_TOKEN")
-		if token == "" {
-			return errors.New("workshop 需要 STORY_ADMIN_TOKEN")
-		}
-	} else if apply {
-		if !validName(opt.save) || !validName(opt.branch) {
-			return errors.New("author apply 需要指定 --save 和 --branch")
-		}
-		token, err = authorToken(token)
-		if err != nil {
-			return err
-		}
+	creds, err := opt.credentials(cmd, apply)
+	if err != nil {
+		return err
 	}
-	if err := opt.execute(cmd, args, token, in, out); err != nil {
+	api, err := newAPI(opt.base)
+	if err != nil {
+		return err
+	}
+	for _, c := range creds {
+		api.secrets = append(api.secrets, c.token)
+	}
+	defer api.logout()
+	if err := opt.execute(api, creds, cmd, args, in, out); err != nil {
 		msg := err.Error()
 		if cmd == "commit" || apply {
 			msg += fmt.Sprintf(" (request_id=%q)", opt.id)
 		}
-		if token != "" {
-			msg = strings.ReplaceAll(msg, token, "[redacted]")
-		}
-		return errors.New(msg)
+		return errors.New(api.redact(msg))
 	}
 	return nil
 }
@@ -318,30 +319,52 @@ type result struct {
 	Node, Step            *int64
 }
 
-func (opt options) execute(cmd string, args []string, token string, in io.Reader, out io.Writer) error {
-	api, err := newAPI(opt.base, token)
-	if err != nil {
-		return err
-	}
-	if cmd == "workshop" {
+func (opt options) execute(api *apiClient, creds []credential, cmd string, args []string, in io.Reader, out io.Writer) error {
+	// Validate arguments and read drafts before acquiring a short session.
+	var endpoint string
+	var body any
+	var err error
+	switch cmd {
+	case "workshop":
 		if opt.id != "" {
 			return errors.New("workshop 使用 plan_id，不支持 --request-id")
 		}
-		return api.workshop(args, opt.raw, in, out)
-	}
-	if cmd == "list" {
-		if len(args) != 0 {
-			return errors.New("用法: story [--json] list")
+		endpoint, body, err = workshopRequest(args, in)
+	case "tokens":
+		if opt.id != "" {
+			return errors.New("tokens 不支持 --request-id")
 		}
+		endpoint, body, err = tokensRequest(args)
+	case "me", "list":
+		if len(args) != 0 || opt.id != "" {
+			return fmt.Errorf("用法: story [--json] %s", cmd)
+		}
+	default:
+		if (opt.save != "" && !validName(opt.save)) || (opt.branch != "" && !validName(opt.branch)) {
+			return errors.New("无效的档名或分支名")
+		}
+		endpoint, body, err = opt.request(cmd, args, in)
+	}
+	if err != nil {
+		return err
+	}
+	me, err := api.authenticate(creds, cmd == "me")
+	if err != nil {
+		return err
+	}
+	switch cmd {
+	case "me":
+		return api.outputJSON(out, opt.raw, me)
+	case "tokens":
+		return api.tokens(args[0], endpoint, body, opt.raw, out)
+	case "workshop":
+		return api.workshop(args[0], endpoint, body, opt.raw, out)
+	case "list":
 		list, data, err := api.list()
 		if err != nil {
 			return err
 		}
 		return api.output(out, opt.raw, data, list.text())
-	}
-	endpoint, body, err := opt.request(cmd, args, in)
-	if err != nil {
-		return err
 	}
 	if opt.save == "" {
 		list, _, err := api.list()
@@ -359,12 +382,17 @@ func (opt options) execute(cmd string, args []string, token string, in io.Reader
 	} else if opt.branch == "" {
 		opt.branch = "main"
 	}
-	if !validName(opt.save) || !validName(opt.branch) {
-		return errors.New("无效的档名或分支名")
-	}
 	path := "/saves/" + url.PathEscape(opt.save) + "/branches/" + url.PathEscape(opt.branch)
+	if apply, ok := body.(*authorApply); ok && api.local && !opt.replay {
+		if err := api.confirmAuthor(path, apply); err != nil {
+			return err
+		}
+	}
 	var reply result
 	data, err := api.call(path+endpoint, body, &reply)
+	if opt.replay && api.local && errors.Is(err, errConfirmationRequired) {
+		return fmt.Errorf("%w：请核对原分支 author history 和在途请求；确定未提交且仍要写入时，须重新预演并取得明确同意", err)
+	}
 	if err != nil {
 		return err
 	}
@@ -401,10 +429,21 @@ func (opt options) execute(cmd string, args []string, token string, in io.Reader
 	return api.output(out, opt.raw, data, text)
 }
 
+func (api *apiClient) outputJSON(out io.Writer, raw bool, data []byte) error {
+	var text bytes.Buffer
+	if !raw {
+		if err := json.Indent(&text, data, "", "  "); err != nil {
+			return err
+		}
+	}
+	return api.output(out, raw, data, text.String())
+}
+
 func (api *apiClient) output(out io.Writer, raw bool, data []byte, text string) error {
-	if token := api.token; token != "" && (strings.Contains(text, token) ||
-		(raw && bytes.Contains(data, []byte("Bearer "+token)))) {
-		return errors.New("API 响应包含认证信息，已拒绝输出")
+	for _, secret := range api.secrets {
+		if strings.Contains(text, secret) || (raw && bytes.Contains(data, []byte(secret))) {
+			return errors.New("API 响应包含认证信息，已拒绝输出")
+		}
 	}
 	if raw {
 		_, err := out.Write(data)

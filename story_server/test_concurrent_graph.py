@@ -18,6 +18,8 @@ OTHER = '/api/v1/saves/other/branches/main'
 
 
 class ConcurrentGraphHTTP(IsolatedHTTP):
+    features = frozenset({'maintenance'})
+
     def setUp(self):
         # Even on single-core CI, allow the paused turn and its peers to run.
         self.enterContext(patch.dict(os.environ, STORY_COMPUTE_WORKERS='4'))
@@ -138,7 +140,7 @@ class ConcurrentGraphHTTP(IsolatedHTTP):
 
         def submit(body):
             req = Request(self.url + MAIN + '/turns', json.dumps(body).encode(),
-                          {'Content-Type': 'application/json', 'Authorization': 'Bearer game'})
+                          {'Content-Type': 'application/json', 'Authorization': self.bearer('game')})
             try:
                 response = urlopen(req, timeout=5)
             except HTTPError as exc:

@@ -50,6 +50,7 @@ export type ResourceManifest = (
 };
 
 export interface ResourceLibrary {
+  public_revision?: string;
   packages: Record<string, {
     package_id: string; name?: string; version: string; requires: Record<string, string>;
     dependency_ids: Record<string, string>; digest: string;
@@ -287,6 +288,8 @@ export interface Casting {
 }
 
 export interface CastingPreview {
+  revision?: string;
+  preset_digest?: string;
   packages: Record<string, string>;
   controlled_id: string;
   cast: Record<string, {

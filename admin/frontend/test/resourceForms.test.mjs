@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { api } from '../src/api.ts';
+import { login } from './session.mjs';
 import {
   customSchemas, fieldGroups, newResource, packageName, playerPackageDraft, prepareResource, visibleResources,
 } from '../src/resourceForms.ts';
 
 test('local creation sends just revision and name and returns the server runtime id', async (t) => {
+  await login(t);
   const calls = [];
   const created = { revision: 'v2', created_package: 'pabc', manifests: { pabc: { data: { resources: [] } } } };
   t.mock.method(globalThis, 'fetch', async (url, { method = 'GET', body }) => {

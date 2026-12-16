@@ -32,7 +32,9 @@ jobs:
           cd "$TMPDIR"
           echo "TMPDIR=$(pwd -P)" >> "$GITHUB_ENV"
       - run: cargo test --locked --workspace --manifest-path native/Cargo.toml
-      - run: python -m pip install ./native -r admin/requirements.txt
+      - run: python -m pip install ./native -r admin/requirements-test.txt
+      - name: User isolation, revocation, resource ownership and quotas
+        run: python -m unittest story_server.test_accounts story_server.test_multi_user story_server.test_capacity story_server.test_personal_workshop story_server.test_model_budget admin.test_scoped_resources
       - name: Native story host and transfer
         env:
           PYTHONPATH: engine

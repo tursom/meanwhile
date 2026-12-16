@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { api } from '../src/api.ts';
+import { login } from './session.mjs';
 import { castingDraft, prepareCasting } from '../src/casting.ts';
 import { editInitial, inspectInitial, parsePatch } from '../src/initial.ts';
 
@@ -76,6 +77,7 @@ test('presets preserve raw overrides, including invalid drafts until explicitly 
 });
 
 test('explicit inspection reuses seed zero for baseline; preview and presets send only overrides', async (t) => {
+  await login(t);
   const calls = [];
   const initial = { characters: { hero: { name: '丙' }, guest: { $delete: true } }, world: { day: 1 } };
   const effective = { ...data, characters: { hero: { ...hero, name: '丙', derived: 'secret' } }, world: { day: 1 } };

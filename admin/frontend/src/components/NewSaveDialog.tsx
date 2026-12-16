@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Plus, RefreshCw, RotateCcw } from 'lucide-react';
-import { api } from '../api';
+import { api, ApiError } from '../api';
+import { ResourceRevision } from './Session';
 import { castIds, castingDraft, prepareCasting, type CastingDraft } from '../casting';
 import { inspectInitial, parsePatch, type Inspection } from '../initial';
 import type { Casting, CastingCatalog, CastingPreview, CreationForm, ProfileLock, StoryItem } from '../types';
@@ -15,6 +16,11 @@ export function NewSaveDialog({ lock, onClose, onCreated }: {
   onCreated: (name: string) => void;
 }) {
   const [stories, setStories] = useState<StoryItem[]>([]);
+  const currentRevision = useContext(ResourceRevision);
+  const [revision, setRevision] = useState<string>();
+  const [observed, setObserved] = useState(currentRevision);
+  const [preset, setPreset] = useState<string>();
+  const [conflict, setConflict] = useState(false);
   const [story, setStory] = useState<StoryItem>();
   const [name, setName] = useState('');
   const [start, setStart] = useState('');
@@ -31,7 +37,7 @@ export function NewSaveDialog({ lock, onClose, onCreated }: {
   const [catalogError, setCatalogError] = useState('');
   const [catalogRetry, setCatalogRetry] = useState(0);
   const [draft, setDraft] = useState<CastingDraft>(() => castingDraft());
-  const [preview, setPreview] = useState<{ casting: Casting; result: CastingPreview }>();
+  const [preview, setPreview] = useState<{ casting?: Casting; result: CastingPreview }>();
   const [previewing, setPreviewing] = useState<'preview' | 'inspect'>();
   const [seed, setSeed] = useState<number>();
   const [view, setView] = useState<Inspection>();
@@ -51,7 +57,14 @@ export function NewSaveDialog({ lock, onClose, onCreated }: {
   const controls = castIds(slots, draft);
   const control = draft.control ?? '';
   const replaced = draft.rows.find((r) => r.kind === 'replace' && r.id === catalog?.initial_control);
-  const needsPreview = editing || !!(control && !controls.includes(control)) || (count > 0 && !preview);
+  // A preview can be newer than the most recent background library read.
+  const stale = conflict || (!lock && !!currentRevision && currentRevision !== observed && currentRevision !== revision);
+  const needsPreview = stale || editing || !!(control && !controls.includes(control)) || ((count > 0 || !!preset) && !preview);
+  useEffect(() => {
+    if (!stale) return;
+    setPreview(undefined);
+    if (castingPanel.current) castingPanel.current.open = true;
+  }, [stale]);
 
   function playAs(value: string) {
     if (!catalog || !value.startsWith('card:')) return changeDraft({ ...draft, control: value || undefined });
@@ -75,6 +88,7 @@ export function NewSaveDialog({ lock, onClose, onCreated }: {
   }
 
   function changeInitial(initial: string, next?: Inspection) {
+    setPreset(undefined);
     setDraft({ ...draft, initial });
     setPending(undefined);
     setPreview(undefined);
@@ -83,7 +97,8 @@ export function NewSaveDialog({ lock, onClose, onCreated }: {
     setSeed(seed ?? preview?.result.seed);
   }
 
-  function changeDraft(next: CastingDraft) {
+  function changeDraft(next: CastingDraft, source?: string) {
+    setPreset(source);
     setDraft(next);
     invalidate();
     if (next.rows.some((r) => r.kind === 'replace' && r.id === catalog?.initial_control)) setPlayer('');
@@ -123,10 +138,12 @@ export function NewSaveDialog({ lock, onClose, onCreated }: {
     setAnswers({});
     async function load() {
       if (!story) {
-        const { items } = await api.listStories(signal, lock);
+        const { items, revision } = await api.listStories(signal, lock);
         if (signal.aborted) return;
         if (!items.length) throw new Error(lock ? '此组合中暂无故事' : '资源库中暂无故事');
         setStories(items);
+        setRevision(revision ?? currentRevision);
+        setObserved(currentRevision);
         chooseStory(items.find((item) => item.validation.valid) ?? items[0]);
       } else if (story.validation.valid) {
         const spec = await api.storyForm(story.id, start, player, signal, lock);
@@ -162,19 +179,30 @@ export function NewSaveDialog({ lock, onClose, onCreated }: {
           return;
         }
         setPreview(undefined);
-        const result = await api.previewCasting(story.id, { ...input, casting, seed });
+        const result = await api.previewCasting(story.id, { ...input, ...(preset ? { preset } : { casting }), seed });
+        if (preset && !result.preset_digest) throw Error('预览缺少预设摘要，请重新加载预设。');
+        if (!lock) {
+          setRevision(result.revision ?? currentRevision ?? revision);
+          setObserved(currentRevision);
+        }
+        setConflict(false);
         if (casting.initial) setSeed(result.seed);
-        setPreview({ casting, result });
+        setPreview({ casting: preset ? undefined : casting, result });
         return;
       }
       setBusy(true);
+      const localRevision = preview?.result.revision ?? revision ?? currentRevision;
+      if (!lock && !localRevision) throw Error('缺少资源版本，请重新预览。');
       await api.createSave({
         name: name.trim(), story_id: story.id, ...input, switch_to: true,
+        revision: lock ? undefined : localRevision,
+        preset, preset_digest: preset ? preview?.result.preset_digest : undefined,
         control: controls.includes(control) ? control : undefined,
         casting: preview?.casting, seed: preview?.result.seed ?? seed,
       });
       onCreated(name.trim());
     } catch (ex) {
+      if (ex instanceof ApiError && ex.status === 409) setConflict(true);
       setSubmitError((ex as Error).message);
       setBusy(false);
     } finally {
@@ -292,6 +320,7 @@ export function NewSaveDialog({ lock, onClose, onCreated }: {
             </>}
           </div>
         </details>}
+        {stale && <div role="alert" className="alert alert-error">资源或预设版本已变化。输入已保留，请重新预览。</div>}
         {submitError && <div role="alert" className="alert alert-error">{submitError}</div>}
         <div className="toolbar-right">
           <button type="button" className="btn" onClick={onClose}>取消</button>

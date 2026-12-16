@@ -15,6 +15,8 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from draft_projection import DedicatedProtocol, InconsistentTrial
+from user_scope import current
+from . import model_budget
 from .service import Gameplay, SQLiteRepository, story
 
 
@@ -33,7 +35,6 @@ class _PrivateRoute(APIRoute):
 
 
 router = APIRouter(route_class=_PrivateRoute)
-game = Gameplay(SQLiteRepository())
 
 
 class Assist(BaseModel):
@@ -82,9 +83,18 @@ class Model:
     def __init__(self):
         self.deadline = monotonic() + 120
         self.remaining = 2 * 1024 * 1024
-        base = os.getenv('STORY_ASSISTANT_BASE_URL', '').strip()
-        self.model = os.getenv('STORY_ASSISTANT_MODEL', '').strip()
-        self.key = os.getenv('STORY_ASSISTANT_API_KEY', '').strip()
+        self.user = current()
+        self.grant = model_budget.select('assistant')
+        if self.grant:
+            config = self.grant.settings
+            base, self.model, self.key = config.base_url, config.model, config.api_key
+            self.grant.available()
+            self.ticket = model_budget.Ticket(self.grant)
+        else:
+            # Only standalone engine fixtures have no storage scope.
+            base = os.getenv('STORY_ASSISTANT_BASE_URL', '').strip()
+            self.model = os.getenv('STORY_ASSISTANT_MODEL', '').strip()
+            self.key = os.getenv('STORY_ASSISTANT_API_KEY', '').strip()
         if not base or not self.model:
             raise HTTPException(503, DISABLED)
         try:
@@ -101,6 +111,10 @@ class Model:
         except ValueError:
             raise HTTPException(503, 'AI 服务配置无效，请联系管理员。') from None
 
+    def close(self):
+        if self.grant:
+            self.ticket.close()
+
     def _sensitive(self, text):
         return SECRET.search(text) or (self.key and _json(self.key)[1:-1] in text)
 
@@ -114,12 +128,15 @@ class Model:
         return min(60, left)
 
     def ask(self, task, data):
+        if current() is not self.user:
+            raise HTTPException(403, '模型请求身份不匹配。')
         prompt = _json(data)
         if len(prompt.encode()) > 512 * 1024:
             raise HTTPException(413, '本轮资料过长，请手工录入。')
         if self._sensitive(prompt):
             raise HTTPException(400, '待发送资料疑似含有凭据，已停止发送。')
-        body = _json({'model': self.model, 'stream': False, 'messages': [
+        options = {'max_completion_tokens': self.grant.settings.max_output_tokens, 'store': False} if self.grant else {}
+        body = _json({'model': self.model, 'stream': False, **options, 'messages': [
             {'role': 'system', 'content': SYSTEM + '\n' + task},
             {'role': 'user', 'content': prompt},
         ]}).encode()
@@ -128,7 +145,12 @@ class Model:
             headers['Authorization'] = 'Bearer ' + self.key
         # Direct connection: no platform auth, proxies, cookies, redirects or retries.
         conn = self.connection(self.host, self.port, timeout=self._budget(len(body)))
+        client_id = None
         try:
+            if self.grant:
+                with self.user.publication():
+                    client_id = self.ticket.dispatch()
+                    headers['X-Client-Request-Id'] = client_id
             conn.request('POST', self.path, body, headers)
             with conn.getresponse() as response:
                 if response.status != 200:
@@ -137,7 +159,10 @@ class Model:
             self._budget(len(raw))
             if len(raw) > 512 * 1024:
                 raise ValueError
-            choice = json.loads(raw)['choices'][0]
+            answer = json.loads(raw)
+            if self.grant and self.grant.budget.settle(client_id, answer.get('usage', {}).get('completion_tokens')):
+                client_id = None
+            choice = answer['choices'][0]
             message = choice['message']
             if (choice.get('finish_reason') not in (None, 'stop') or message.get('tool_calls')
                     or message.get('function_call') or not isinstance(message['content'], str)):
@@ -155,6 +180,8 @@ class Model:
             raise HTTPException(502, BAD_OUTPUT) from None
         finally:
             conn.close()
+            if client_id:
+                self.grant.budget.pending(client_id)
 
 
 def _replies(result, questions, *, only=False):
@@ -215,7 +242,7 @@ def _review(read, ask, draft):
     return note + '\n' + review['report']
 
 
-def _assist(name, branch, body):
+def _assist(name, branch, body, game=None):
     draft = body.draft
     original = draft.get('input')
     if not isinstance(original, str) or not original.strip() or draft.keys() - TURN:
@@ -228,6 +255,8 @@ def _assist(name, branch, body):
     from .turn_execution import assist_boundary
     if (boundary := assist_boundary(name, branch, body)) is not None:
         return boundary
+    if game is None:
+        game = Gameplay(SQLiteRepository())
 
     def read(phase, turn):
         args = Namespace(command='assistant', version=body.version, regenerate=body.regenerate, phase=phase,
@@ -251,16 +280,22 @@ def _assist(name, branch, body):
         data = dict(view.project(stage), instruction=body.instruction, draft=turn, **extra)
         if trial:
             data['trial'] = trial.project()
+        if model.grant:
+            read('guard', body.draft)
         result = model.ask(task, data)
         read('guard', body.draft)
         return result
 
-    if body.mode == 'check':
-        return {'version': body.version, 'report': _review(read, ask, draft)}
     try:
+        if body.mode == 'check':
+            return {'version': body.version, 'report': _review(read, ask, draft)}
         candidate = _generate(body, view, read, ask)
     except InconsistentTrial:
         raise HTTPException(502, '完整草稿与试算不一致，请核对草稿。') from None
+    finally:
+        model.close()
+        if model.grant:
+            model.grant.check()
     return {'version': body.version, 'draft': candidate}
 
 
@@ -358,7 +393,13 @@ def _generate(body, view, read, ask):
 @router.post('/saves/{name}/branches/{branch}/assist', tags=['studio'])
 def assist(name: str, branch: str, body: Assist):
     try:
-        return _assist(name, branch, body)
+        user = current()
+        if user:
+            user.recheck()
+        result = _assist(name, branch, body, Gameplay(SQLiteRepository()))
+        if user:
+            user.recheck()
+        return result
     except FileNotFoundError:
         raise HTTPException(404, '找不到存档。') from None
     except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):

@@ -2,13 +2,13 @@
 
 import json
 import os
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
 from story_server.test_http import IsolatedHTTP
 from workshop.manager import database
 import resource_library
+import resource_catalog
 
 
 BASE = '/api/v1/workshop'
@@ -27,10 +27,11 @@ def spell(key, version, damage, *, mode='parallel', accepts=()):
 
 
 class LocalHTTP(IsolatedHTTP):
+    features = frozenset({'workshop'})
+
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, STORY_WORKSHOP_HOME=self.enterContext(TemporaryDirectory()),
-                                     STORY_REGISTRIES='{}'))
+        self.enterContext(patch.dict(os.environ, STORY_REGISTRIES='{}'))
         self.magic = package('magic', dict(id='magic.Spell', resource_id=str(uuid4()), resource_version='1.0.0',
                              type='core.ResourceType', data={'fields': {'damage': {'type': 'integer'}}}))
         self.a = package('anna', spell('anna', '1.0.0', 50), magic=self.magic)
@@ -44,8 +45,10 @@ class LocalHTTP(IsolatedHTTP):
         return self.call(BASE + '/plans/' + plan['plan_id'] + '/apply', {}, 'admin', expected)
 
     def test_manual_parallel_replay_and_frozen_story(self):
-        src = [self.magic, self.a, self.b]
-        plan = self.preview(*src, workspace=['fantasy'])
+        src = [self.magic, self.a, self.b, *(resource_catalog.parse_manifest(
+            (resource_catalog.ROOT / key / 'package.yaml').read_text(encoding='utf-8'))
+            for key in ('narrative', 'human', 'life', 'shared', 'fantasy'))]
+        plan = self.preview(*src)
         self.assertFalse(plan['ready'])
         self.assertIsNone(plan['plan_id'])
         self.assertFalse(plan['errors'])
@@ -53,7 +56,7 @@ class LocalHTTP(IsolatedHTTP):
         self.assertTrue(all('disabled' in option for option in conflict['options'][1:]))
         self.assertIn('50', str(conflict['paths']))
         self.assertIn('80', str(conflict['paths']))
-        chosen = self.preview(*src, workspace=['fantasy'], decisions={conflict['id']: 'parallel'})
+        chosen = self.preview(*src, decisions={conflict['id']: 'parallel'})
         self.assertTrue(chosen['ready'], chosen['errors'])
         versions = [b['resource_version'] for b in chosen['bindings'] if b['resource_id'] == SPELL]
         self.assertEqual(versions, ['1.0.0', '2.0.0'])
@@ -142,16 +145,15 @@ class LocalHTTP(IsolatedHTTP):
         blocked, = self.preview(*src)['conflicts']
         self.assertTrue(all(o.get('disabled') for o in blocked['options']))
 
-    def test_missing_provider_dedup_and_stale_workspace(self):
+    def test_missing_provider_dedup_and_no_implicit_workspace(self):
         self.assertIn('缺少 magic', str(self.preview(self.a)['errors']))
         self.b['resources'][0] = spell('bob', '1.0.0', 50)
         plan = self.preview(self.magic, self.b, self.a)
         binding, = [b for b in plan['bindings'] if b['resource_id'] == SPELL]
         self.assertEqual(binding['targets'], ['anna.Fireball', 'bob.Fireball'])
         self.assertTrue(plan['ready'])
-        workspace = self.preview(workspace=['fantasy'])
-        with patch.object(resource_library, 'source_snapshot', return_value=({}, 'changed')):
-            self.apply(workspace, 409)
+        with patch.object(resource_library, 'source_snapshot', side_effect=AssertionError('unexpected live lookup')):
+            self.preview(workspace=['fantasy'], expected=422)
         self.assertEqual(self.call(BASE + '/profiles', token='admin')['items'], [])
         self.call(BASE + '/local/preview', {'profile_id': 'other'}, expected=403)
         self.preview({'id': 'legacy', 'version': '1.0.0', 'resources': []}, expected=400)

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { castIds, castingDraft, prepareCasting } from '../src/casting.ts';
 import { api } from '../src/api.ts';
+import { login } from './session.mjs';
 
 const catalog = { slots: { hero: { required: true }, guest: { required: false } } };
 const preset = {
@@ -50,6 +51,7 @@ test('omit blank optional fields and stale timing fields', () => {
 });
 
 test('casting requests use the admin API, encoded names and the preview seed', async (t) => {
+  await login(t);
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     calls.push([url, init.method ?? 'GET', init.body && JSON.parse(init.body)]);
@@ -58,7 +60,7 @@ test('casting requests use the admin API, encoded names and the preview seed', a
   const input = { start: 'a+b', player: 'demo.a', answers: { x: false }, casting: preset };
   await api.castingCatalog('a/b', input.start);
   const { seed } = await api.previewCasting('a/b', input);
-  const save = { ...input, name: 'test', story_id: 'a/b', seed };
+  const save = { ...input, name: 'test', story_id: 'a/b', seed, revision: 'abc' };
   await api.createSave(save);
   await api.castingPresets();
   await api.saveCastingPreset('a+b', preset, true);

@@ -1,18 +1,17 @@
 """Exercise native admin entry points on temporary slots without starting HTTP."""
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
 
 from story_server import maintenance, save_export
 from story_server.service import bridge, story
+from story_server.test_http import ScopedUser
 
 
-class NativeAdminTest(unittest.TestCase):
+class NativeAdminTest(ScopedUser, unittest.TestCase):
+    features = frozenset({'export', 'maintenance'})
+
     def setUp(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch.multiple(story, SLOTS=root, ACTIVE=root / 'CURRENT'))
+        self.fresh_user()
         bridge.create_new_save('来源', 'old-town', start='春节', seed=1)
 
     def test_export_origin_survives_archive_but_not_copy(self):

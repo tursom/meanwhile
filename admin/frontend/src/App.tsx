@@ -1,7 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Compass, Database, KeyRound, Library, PackageOpen, PanelsTopLeft } from 'lucide-react';
-import { api, onTokenRequired, subscribeEvents } from './api';
-import { Modal } from './components/FormPrimitives';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Compass, Database, LogOut, Library, PackageOpen, PanelsTopLeft, UserRound } from 'lucide-react';
+import { api, signOut, subscribeEvents } from './api';
+import { ResourceRevision, SessionGate, useSession } from './components/Session';
+import { Account } from './components/Account';
 import { ResourcesPage } from './components/ResourcesPage';
 import { SavesPage } from './components/SavesPage';
 
@@ -15,24 +16,19 @@ const tabs = [
 ] as const;
 
 export default function App() {
+  return <SessionGate><Workspace /></SessionGate>;
+}
+
+function Workspace() {
+  const { me, config } = useSession();
+  const workshop = config.features.includes('workshop');
   const [nav, setNav] = useState<typeof tabs[number]['id']>('resources');
   const [guard, setGuard] = useState<'dirty' | 'busy' | null>(null);
   const [activeSlot, setActiveSlot] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const [auth, setAuth] = useState<{ invalid: boolean; resolve: (value: string | null) => void } | null>(null);
-  const [paused, setPaused] = useState(false);
-  const tokenInput = useRef<HTMLInputElement>(null);
+  const [account, setAccount] = useState(false);
+  const [resourceRevision, setResourceRevision] = useState<string>();
   const [toast, setToast] = useState<{ msg: string; type: 'ok' | 'error' } | null>(null);
-
-  useEffect(() => onTokenRequired((invalid) => new Promise((resolve) => {
-    setAuth({ invalid, resolve });
-  })), []);
-
-  const finishAuth = (value: string | null) => {
-    auth?.resolve(value);
-    setAuth(null);
-    setPaused(value === null);
-  };
 
   const notify = useCallback((msg: string, type: 'ok' | 'error' = 'ok') => {
     setToast({ msg, type });
@@ -45,7 +41,7 @@ export default function App() {
   }, [toast]);
 
   useEffect(() => {
-    if (nav === 'saves' || paused) return;
+    if (nav === 'saves') return;
     const controller = new AbortController();
     api.listSaves(controller.signal).then((list) => {
       if (!controller.signal.aborted) setActiveSlot(list.active_slot);
@@ -55,15 +51,20 @@ export default function App() {
       notify(ex.message, 'error');
     });
     return () => controller.abort();
-  }, [nav, revision, paused, notify]);
+  }, [nav, revision, notify]);
 
   useEffect(() => {
-    if (paused) return;
-    return subscribeEvents(() => setRevision((n) => n + 1));
-  }, [paused]);
+    if (nav === 'resources') return;
+    const controller = new AbortController();
+    api.listResources(controller.signal).then(next => setResourceRevision(next.revision)).catch(ex => {
+      if (!controller.signal.aborted) notify(ex.message, 'error');
+    });
+    return () => controller.abort();
+  }, [revision, nav, notify]);
+  useEffect(() => subscribeEvents(() => setRevision(n => n + 1)), []);
 
   return (
-    <div className="app-shell">
+    <ResourceRevision.Provider value={resourceRevision}><div className="app-shell">
       <header className="topbar">
         <div className="brand">
           <span className="brand-badge">
@@ -81,7 +82,8 @@ export default function App() {
                 type="button"
                 aria-current={nav === t.id ? 'page' : undefined}
                 className={`nav-tab ${nav === t.id ? 'active' : ''}`}
-                disabled={guard === 'busy' && t.id !== nav}
+                disabled={(guard === 'busy' && t.id !== nav) || (t.id === 'workshop' && !workshop)}
+                title={t.id === 'workshop' && !workshop ? '创意工坊尚未开放' : undefined}
                 onClick={() => {
                   if (nav === t.id || (guard === 'dirty' && !window.confirm('离开工作台将丢弃未提交的草稿，继续吗？'))) return;
                   setGuard(null);
@@ -96,19 +98,21 @@ export default function App() {
         </nav>
 
         <div className="topbar-meta">
-          {paused && (
-            <button type="button" className="btn btn-sm" onClick={() => setPaused(false)}>
-              <KeyRound size={13} /> 重新验证
-            </button>
-          )}
           {activeSlot && (
             <span className="badge badge-accent" title={activeSlot}>当前档：{activeSlot}</span>
           )}
+          <button className="btn btn-sm" title="我的账号" onClick={() => setAccount(true)}>
+            <UserRound size={14} /><span>{me.display_name || me.login}</span>{me.role === 'admin' && ' · 管理员'}
+          </button>
+          <button className="btn btn-sm" title="退出登录" onClick={() => {
+            if (!guard || confirm('退出后会清除草稿，未完成的操作需重新登录核对。继续吗？'))
+              signOut()?.catch(() => alert('本地会话已清除，服务端退出未获确认。'));
+          }}><LogOut size={14} />退出</button>
         </div>
       </header>
 
-      {nav === 'resources' && <ResourcesPage onNotify={notify} />}
-      {nav === 'workshop' && <Suspense fallback={<p className="main-pane">载入创意工坊…</p>}>
+      {nav === 'resources' && <ResourcesPage revision={revision} onNotify={notify} />}
+      {workshop && nav === 'workshop' && <Suspense fallback={<p className="main-pane">载入创意工坊…</p>}>
         <WorkshopPage onNotify={notify} onGuard={setGuard} onCreated={(name) => {
           setActiveSlot(name);
           setNav('saves');
@@ -120,31 +124,13 @@ export default function App() {
       </Suspense>}
       {nav === 'saves' && <SavesPage onNotify={notify} onActiveSlot={setActiveSlot} revision={revision} />}
 
-      {auth && (
-        <Modal title="需要访问令牌" onClose={() => finishAuth(null)}>
-          <form autoComplete="off" className="field" onSubmit={(e) => {
-            e.preventDefault();
-            const value = tokenInput.current?.value.trim();
-            if (value) finishAuth(value);
-          }}>
-            <label htmlFor="access-token">{auth.invalid ? '令牌无效，请重新输入' : 'Bearer 令牌'}</label>
-            <input
-              id="access-token" ref={tokenInput} type="password" className="input" autoComplete="off"
-              pattern="[!-~]+" title="请输入不含空格的访问令牌" autoFocus required
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="btn" onClick={() => finishAuth(null)}>取消</button>
-              <button type="submit" className="btn btn-primary">验证</button>
-            </div>
-          </form>
-        </Modal>
-      )}
+      {account && <Account revision={revision} close={() => setAccount(false)} />}
 
       {toast && (
         <div role="status" className={`toast ${toast.type === 'error' ? 'alert-error' : 'alert-ok'}`}>
           {toast.msg}
         </div>
       )}
-    </div>
+    </div></ResourceRevision.Provider>
   );
 }

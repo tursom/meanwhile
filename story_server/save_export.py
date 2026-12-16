@@ -1,11 +1,12 @@
-"""Admin-only extraction of reusable opening graphs from an explicit timeline node."""
+"""Extract a reusable opening graph from an explicit node into the owner's library."""
 
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import secrets
+from threading import Lock
 import time
 from typing import Annotated
 from uuid import uuid4
@@ -19,7 +20,9 @@ import resource_catalog
 import resource_library as library
 import state as engine_state
 import stdlib
+from user_scope import current
 from . import save_export_graph as graph
+from .maintenance import _thaw_size
 from .save_export_graph import Inspect, Selection
 from .service import engine_lock
 
@@ -59,15 +62,31 @@ class Plan:
     digest: str
     expires: float
     written: bool = False
+    lock: Lock = field(default_factory=Lock)
+
+
+def _storage():
+    storage = current()
+    if storage is None:
+        raise HTTPException(401, '需要登录')
+    return storage
+
+
+def _owner():
+    storage = _storage()
+    return (storage.deployment_id, storage.user_id, storage.principal.auth_epoch, storage.principal.user_epoch)
 
 
 def _read(target, extra=()):
     name, node, who = target
     path = bridge._slot_path(name)
     try:
-        if bridge.archive.stored(path) is None:
+        source = bridge.archive.stored(path)
+        if source is None:
             raise HTTPException(404, '存档不存在')
-        with bridge._open_db(path, 'ro') as db, db:
+        size = _thaw_size(path, source)
+        reserve = _storage().reserve(size) if size else nullcontext()
+        with reserve, bridge._open_db(path, 'ro') as db, db:
             db.begin()
             identity = db.info()['save_id']
             if not identity:
@@ -203,102 +222,143 @@ def _candidate(workspace, state, recall, who, choice, package_id, resource_id):
     return key, source, sha256(source.raw.encode()).hexdigest(), report
 
 
-@contextmanager
+def _snapshot():
+    with library._workspace() as (_, workspace):
+        return workspace
+
+
 def _verified(plan):
-    with bridge.slots_lock():
+    with engine_lock, bridge.slots_lock():
         try:
             origin, state, recall = _read(plan.target, plan.selection.characters)
+            source = bridge.archive.existing(bridge._slot_path(plan.target[0]))
+            stamp = bridge.archive._stamp(source)
         except HTTPException as exc:
+            if exc.status_code not in (400, 404):
+                raise
             raise HTTPException(409, '来源已不可核验，请重新预览') from exc
         if plan.origin != origin:
             raise HTTPException(409, '来源已变化，请重新预览')
-        try:
-            with library._workspace() as (parent, workspace):
-                workspace.check_revision(plan.revision)
-                key, source, digest, report = _candidate(workspace, state, recall, plan.target[2], plan.selection,
-                                                         plan.package_id, plan.resource_id)
-                if digest != plan.digest or plan.expires <= time.monotonic():
-                    raise HTTPException(409, '预览已变化或过期，请重新预览')
-                yield parent, workspace, key, source, report
-        except library.RevisionConflict as exc:
-            raise HTTPException(409, '资源库或目标已变化，请重新预览') from exc
+    workspace = _snapshot()
+    workspace.check_revision(plan.revision)
+    key, candidate, digest, report = _candidate(workspace, state, recall, plan.target[2], plan.selection,
+                                                plan.package_id, plan.resource_id)
+    if digest != plan.digest or plan.expires <= time.monotonic():
+        raise HTTPException(409, '预览已变化或过期，请重新预览')
+    return (source, stamp), workspace, key, candidate, report
 
 
 def router():
     api = APIRouter(prefix='/saves/{name}/nodes/{node}/characters/{who}/export', tags=['admin'])
     # Only this server instance can issue or consume a plan. Do not retain save snapshots.
-    plans: OrderedDict[str, Plan] = OrderedDict()
+    plans: dict[tuple, OrderedDict[str, Plan]] = {}
+    cache_lock = Lock()
+
+    def remember(plan):
+        owner = _owner()
+        token = secrets.token_hex(32)
+        with cache_lock:
+            now = time.monotonic()
+            for key, bucket in list(plans.items()):
+                while bucket and next(iter(bucket.values())).expires <= now:
+                    bucket.popitem(last=False)
+                if not bucket:
+                    del plans[key]
+            bucket = plans.setdefault(owner, OrderedDict())
+            while len(bucket) >= MAX_PLANS:
+                bucket.popitem(last=False)
+            bucket[token] = plan
+        return token
 
     def lookup(body, target):
-        plan = plans.get(body.preview_id)
+        owner = _owner()
+        with cache_lock:
+            plan = plans.get(owner, {}).get(body.preview_id)
         if (not plan or plan.expires <= time.monotonic() or plan.target != target
                 or not secrets.compare_digest(plan.digest, body.manifest_sha256)):
             raise HTTPException(409, '预览已过期或与确认内容不符，请重新预览')
         return plan
 
+    @contextmanager
+    def locked_plan(body, target):
+        plan = lookup(body, target)
+        try:
+            with plan.lock:
+                lookup(body, target)
+                yield plan
+        except library.RevisionConflict as exc:
+            raise HTTPException(409, '资源库或目标已变化，请重新预览') from exc
+
     @api.post('/options')
     def options(name: str, node: Node, who: str, body: Inspect, response: Response):
+        target = (name, node, who)
+        _storage()
         with engine_lock, bridge.slots_lock():
-            origin, state, recall = _read((name, node, who), body.characters)
-            response.headers['Cache-Control'] = 'no-store'
-            return {**graph.inspect(state, recall, who, body.characters), 'source_token': _token(origin)}
+            origin, state, recall = _read(target, body.characters)
+        response.headers['Cache-Control'] = 'no-store'
+        return {**graph.inspect(state, recall, who, body.characters), 'source_token': _token(target, origin)}
 
     @api.post('/preview')
     def preview(name: str, node: Node, who: str, body: Selection, response: Response):
         target = (name, node, who)
+        storage = _storage()
         with engine_lock, bridge.slots_lock():
             origin, state, recall = _read(target, body.characters)
-            generation = state['generations']['character:' + who]
-            response.headers['Cache-Control'] = 'no-store'
-            if body.source_token and body.source_token != _token(origin):
-                raise HTTPException(409, '来源已变化，请重新选择')
-            package_id, resource_id = str(uuid4()), str(uuid4())
-            with library._workspace() as (_, workspace):
-                key, source, digest, report = _candidate(workspace, state, recall, who, body, package_id, resource_id)
-                revision = library._revision(workspace.sources)
-            now = time.monotonic()
-            while plans and (len(plans) >= MAX_PLANS or next(iter(plans.values())).expires <= now):
-                plans.popitem(last=False)
-            token = secrets.token_hex(32)
-            plans[token] = Plan(target, body, origin, revision, package_id, resource_id, digest, now + TTL)
-            return {'preview_id': token, 'manifest_sha256': digest, 'expires_in': TTL,
-                    'node': node, 'character': who, 'generation': generation,
-                    'kind': ('story' if body.standalone else 'scene' if body.scenes else 'ensemble' if body.characters
-                             else 'snapshot' if body.snapshot or report else 'template'), 'selection': body, **report,
-                    'package': key, 'card': key + '.Character', 'manifest': source.raw,
-                    'excluded': ['私密设定、对话日志、全局摘要与他人视角', '资金、待办、原型、控制权与未选字段']}
+        generation = state['generations']['character:' + who]
+        response.headers['Cache-Control'] = 'no-store'
+        if body.source_token and body.source_token != _token(target, origin):
+            raise HTTPException(409, '来源已变化，请重新选择')
+        package_id, resource_id = str(uuid4()), str(uuid4())
+        workspace = _snapshot()
+        key, source, digest, report = _candidate(workspace, state, recall, who, body, package_id, resource_id)
+        revision = library._revision(workspace.sources)
+        with storage.publication():
+            token = remember(Plan(target, body, origin, revision, package_id, resource_id, digest, time.monotonic() + TTL))
+        return {'preview_id': token, 'manifest_sha256': digest, 'expires_in': TTL,
+                'node': node, 'character': who, 'generation': generation,
+                'kind': ('story' if body.standalone else 'scene' if body.scenes else 'ensemble' if body.characters
+                         else 'snapshot' if body.snapshot or report else 'template'), 'selection': body, **report,
+                'package': key, 'card': key + '.Character', 'manifest': source.raw,
+                'excluded': ['私密设定、对话日志、全局摘要与他人视角', '资金、待办、原型、控制权与未选字段']}
 
     @api.post('/target')
     def target_preview(name: str, node: Node, who: str, body: Target):
-        with engine_lock:
-            plan = lookup(body, (name, node, who))
+        with locked_plan(body, (name, node, who)) as plan:
             if plan.written:
                 raise HTTPException(409, '已创建，请直接在选角中预览')
-            with _verified(plan) as (_, workspace, key, source, report):
-                graph.check('opening' in report, '请先选择生成可装配开局')
-                manifests = {k: resource_catalog.parse_manifest(v.raw) for k, v in workspace.sources.items()}
-                manifests[key] = resource_catalog.parse_manifest(source.raw)
-                roots = [k for k, m in manifests.items() if any(r['type'] == 'narrative.Story'
-                         and r['data'].get('slug') == body.story_id for r in m['resources'])]
-                graph.check(len(roots) == 1, '目标故事不存在或有歧义')
-                selected = resource_catalog.load_closed(manifests, [key, *roots, *body.packages])['packages']
-                mount = {'resource': report['opening'], 'revision': report['assembly']['revision'],
-                         'bindings': body.bindings, 'replace': body.replace}
-                casting = {'packages': body.packages, 'openings': {'guest': mount}}
-                with bridge.setting.use_manifests({k: manifests[k] for k in selected}):
-                    return bridge.casting_engine.preview(body.story_id, start=body.start, answers=body.answers,
-                                                         seed=body.seed, casting=casting)
+            _, workspace, key, source, report = _verified(plan)
+            graph.check('opening' in report, '请先选择生成可装配开局')
+            manifests = {k: resource_catalog.parse_manifest(v.raw) for k, v in workspace.sources.items()}
+            manifests[key] = resource_catalog.parse_manifest(source.raw)
+            roots = [k for k, m in manifests.items() if any(r['type'] == 'narrative.Story'
+                     and r['data'].get('slug') == body.story_id for r in m['resources'])]
+            graph.check(len(roots) == 1, '目标故事不存在或有歧义')
+            selected = resource_catalog.load_closed(manifests, [key, *roots, *body.packages])['packages']
+            mount = {'resource': report['opening'], 'revision': report['assembly']['revision'],
+                     'bindings': body.bindings, 'replace': body.replace}
+            casting = {'packages': body.packages, 'openings': {'guest': mount}}
+            with bridge.setting.use_manifests({k: manifests[k] for k in selected}):
+                return bridge.casting_engine.preview(body.story_id, start=body.start, answers=body.answers,
+                                                     seed=body.seed, casting=casting)
 
     @api.post('/apply')
     def apply(name: str, node: Node, who: str, body: Confirmation, response: Response):
         if not body.confirm:
             raise HTTPException(400, '须明确确认这份预览')
-        with engine_lock:
-            plan = lookup(body, (name, node, who))
+        target = (name, node, who)
+        with locked_plan(body, target) as plan:
             replay = plan.written
             key = resource_catalog.player_id(plan.package_id)
             if not replay:
-                with _verified(plan) as (parent, workspace, key, source, _):
+                (slot, stamp), _, key, source, _ = _verified(plan)
+                # Final order: authorization, public/private resources, engine, slots.
+                with (_storage().publication(), library._workspace() as (parent, workspace),
+                      engine_lock, bridge.slots_lock()):
+                    lookup(body, target)
+                    workspace.check_revision(plan.revision)
+                    if (bridge.archive.stored(bridge._slot_path(name)) != slot or bridge.archive._stamp(slot) != stamp
+                            or key in workspace.sources or source.namespace is None):
+                        raise HTTPException(409, '来源或目标已变化，请重新预览')
                     library._store(parent, workspace, key, source)
                     plan.written = True
             response.headers['Idempotency-Replayed'] = str(replay).lower()
@@ -307,5 +367,5 @@ def router():
     return api
 
 
-def _token(origin):
-    return sha256(':'.join(origin).encode()).hexdigest()
+def _token(target, origin):
+    return bridge.tree._digest([_owner(), target, origin])

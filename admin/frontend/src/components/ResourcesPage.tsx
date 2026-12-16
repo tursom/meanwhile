@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, FileCode2, FilterX, PackagePlus, Pencil, Plus, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, FileCode2, FilterX, PackagePlus, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { useSession } from './Session';
 import { api } from '../api';
 import { customSchemas, newResource, packageName, visibleResources } from '../resourceForms';
 import type { ResourceLibrary } from '../types';
@@ -9,8 +10,10 @@ import { ResourceEditor, type EditorTarget } from './ResourceEditor';
 import { CopyId, DownloadManifest, PackageIdentity } from './ResourceIdentity';
 import { CatalogTools } from './CatalogTools';
 
-export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void }) {
+export function ResourcesPage({ revision, onNotify }: { revision: number; onNotify: (msg: string, type?: 'error') => void }) {
+  const { config, me } = useSession();
   const [library, setLibrary] = useState<ResourceLibrary>();
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [target, setTarget] = useState<EditorTarget>();
@@ -19,11 +22,15 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
   const [selected, setSelected] = useState<string>();
   useEffect(() => {
     const controller = new AbortController();
-    api.listResources(controller.signal).then(setLibrary).catch((ex) => {
+    api.listResources(controller.signal).then(next => {
+      setLibrary(next);
+      setError('');
+      setFilter(prev => prev.pkg && !next.manifests[prev.pkg] ? { ...prev, pkg: '' } : prev);
+    }).catch((ex) => {
       if (!controller.signal.aborted) setError(ex.message);
     });
     return () => controller.abort();
-  }, [refresh]);
+  }, [refresh, revision]);
   const { packageText, index } = useMemo(() => {
     const manifests = Object.entries(library?.manifests ?? {});
     const packageText = Object.fromEntries(manifests.map(([id, { data }]) =>
@@ -60,6 +67,18 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
   const pkg = filter.pkg || match?.pkg || emptyPackages[0] || '';
   const info = packages[pkg];
   const manifest = manifests[pkg];
+  const privatePackage = manifest?.origin === 'player';
+  const editable = privatePackage || (me.role === 'admin' && config.features.includes('public_edit'));
+  async function remove() {
+    if (!library || !privatePackage || deleting || !confirm(`永久删除玩家包「${packageName(pkg, manifest)}」(${pkg})？已冻结的存档不受影响。`)) return;
+    setDeleting(true);
+    try {
+      await api.deletePackage(pkg, library.revision);
+      onNotify('玩家包已删除');
+      reload();
+    } catch (ex) { onNotify((ex as Error).message, 'error'); }
+    finally { setDeleting(false); }
+  }
   const source = manifest?.data?.resources.find((item) => item.id === current?.id);
   const dependencies = Object.entries(manifest?.data?.requires ?? info?.requires ?? {});
   const schemas = customSchemas(visibleResources(library, pkg));
@@ -117,6 +136,7 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
     </aside>
     <main className="main-pane">
       <div className="page-container">
+        {error && <div className="alert alert-error" role="alert">{error}</div>}
         {!library.validation.valid && <ValidationBanner status={library.validation} />}
         {manifest && (
           <div className="toolbar">
@@ -137,7 +157,8 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
               <CatalogTools library={library} />
               <DownloadManifest raw={manifest.raw} />
               <button className="btn" onClick={() => setTarget({ mode: 'source', pkg })}><FileCode2 size={14} /> 源清单</button>
-              <button className="btn btn-primary" disabled={!type} title={type ? undefined : '本包和直接依赖中没有自定义类型'}
+              {privatePackage && <button className="btn btn-danger" disabled={deleting} onClick={remove}><Trash2 size={14} />删除玩家包</button>}
+              <button className="btn btn-primary" disabled={!type || !editable} title={!editable ? '公共包只读' : type ? undefined : '本包和直接依赖中没有自定义类型'}
                 onClick={() => setTarget({ mode: 'create', pkg, initial: newResource(pkg, type, schemas[type]) })}>
                 <Plus size={14} /> 新建资源
               </button>
@@ -151,7 +172,7 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
               <span className="badge badge-accent">{current.type}</span>
               <span className="badge badge-info">{current.resource_version}</span>
               {current.coexistence && <span className="badge badge-muted">{current.coexistence === 'parallel' ? '并存' : '单例'}</span>}
-              {source && schemas[source.type] && <button className="btn btn-sm"
+              {editable && source && schemas[source.type] && <button className="btn btn-sm"
                 onClick={() => setTarget({ mode: 'edit', pkg, initial: source })}><Pencil size={13} /> 编辑资源</button>}
             </div>
             <CopyId label="资源运行时 ID" value={current.id} />
@@ -182,7 +203,8 @@ export function ResourcesPage({ onNotify }: { onNotify: (msg: string) => void })
       }} />}
     {target && <ResourceEditor target={target} library={library} schemas={schemas} onClose={() => setTarget(undefined)}
       onSaved={(next, id) => {
-        setLibrary(next);
+        if (privatePackage) setLibrary(next);
+        else setRefresh(n => n + 1); // Public writes return only the public catalog.
         setTarget(undefined);
         jump(id ?? current?.id, pkg);
         onNotify('资源包已保存');

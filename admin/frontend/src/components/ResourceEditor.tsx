@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CheckCheck, RotateCcw, Save } from 'lucide-react';
 import { api } from '../api';
+import { useSession } from './Session';
 import { fieldGroups, newResource, prepareResource, visibleResources } from '../resourceForms';
 import type { PackageEdit, Resource, ResourceDraft, ResourceField, ResourceLibrary, ResourceSchema, ValidationStatus } from '../types';
 import { Modal, StringListEditor, TagChipInput, ValidationBanner } from './FormPrimitives';
@@ -104,13 +105,17 @@ function ResourceForm({ draft, schema, resources, change }: {
 export type EditorTarget = { pkg: string; mode: 'source'; created?: boolean }
   | { pkg: string; mode: 'edit' | 'create'; initial: ResourceDraft };
 
-export function ResourceEditor({ library, schemas, target, onClose, onSaved }: {
+export function ResourceEditor({ library: latest, schemas: latestSchemas, target, onClose, onSaved }: {
   library: ResourceLibrary; schemas: Record<string, ResourceSchema>; target: EditorTarget;
   onClose: () => void; onSaved: (next: ResourceLibrary, id?: string) => void;
 }) {
   const { pkg, mode } = target;
+  const { config, me } = useSession();
+  const [{ library, schemas }] = useState({ library: latest, schemas: latestSchemas });
+  const stale = latest.revision !== library.revision;
   const source = library.manifests[pkg];
   const player = source.origin === 'player';
+  const readOnly = !player && !(me.role === 'admin' && config.features.includes('public_edit'));
   const path = `${player ? 'player_content' : 'content'}/${pkg}/package.yaml`;
   const [raw, setRaw] = useState(source.raw);
   const [draft, setDraft] = useState(target.mode === 'source' ? null : target.initial);
@@ -127,7 +132,7 @@ export function ResourceEditor({ library, schemas, target, onClose, onSaved }: {
   async function submit(save: boolean) {
     setBusy(true);
     try {
-      const revision = library.revision;
+      const revision = player ? library.revision : library.public_revision ?? library.revision;
       const edit: PackageEdit = draft
         ? { revision, resource: prepareResource(draft, schemas[draft.type]), create: mode === 'create' }
         : { revision, raw };
@@ -143,6 +148,8 @@ export function ResourceEditor({ library, schemas, target, onClose, onSaved }: {
     : mode === 'create' ? '新建资源' : '编辑资源';
   return <Modal large title={`${title} · ${path}`} onClose={close}>
     <PackageIdentity id={pkg} manifest={source} />
+    {stale && <div className="alert alert-error" role="alert">资源库已变化。草稿已保留，请核对后重新打开。</div>}
+    {readOnly && <small className="muted">公共包只读</small>}
     <fieldset className="resource-editor" disabled={busy}>
       {draft ? <>
         {draft.resource_id ? <CopyId label="资源 UUID" value={draft.resource_id} />
@@ -185,22 +192,22 @@ export function ResourceEditor({ library, schemas, target, onClose, onSaved }: {
       </> : <>
         <div className="toolbar-left">
           <span className="muted">YAML / JSON</span>
-          <button className="btn btn-sm" disabled={!source.data || dirty} onClick={() => {
+          <button className="btn btn-sm" disabled={readOnly || !source.data || dirty} onClick={() => {
             changed(); setRaw(JSON.stringify(source.data, null, 2) + '\n');
           }}>转为 JSON</button>
           <button className="btn btn-sm" disabled={!dirty} onClick={() => {
             setRaw(source.raw); setDirty(false); setStatus(null);
           }}><RotateCcw size={13} /> 恢复原文</button>
         </div>
-        <textarea className="code-editor" aria-label="源清单" spellCheck={false} value={raw}
+        <textarea className="code-editor" aria-label="源清单" readOnly={readOnly} spellCheck={false} value={raw}
           onChange={(e) => { changed(); setRaw(e.target.value); }} />
       </>}
     </fieldset>
-    <ValidationBanner status={status} okText="资源目录和行为校验通过" />
+    {!stale && <ValidationBanner status={status} okText="资源目录和行为校验通过" />}
     <div className="toolbar-right">
       <button className="btn" disabled={busy} onClick={close}>取消</button>
-      <button className="btn" disabled={busy} onClick={() => submit(false)}><CheckCheck size={14} /> 校验</button>
-      <button className="btn btn-primary" disabled={busy || !dirty} onClick={() => submit(true)}><Save size={14} /> 保存</button>
+      <button className="btn" disabled={busy || readOnly || stale} onClick={() => submit(false)}><CheckCheck size={14} /> 校验</button>
+      <button className="btn btn-primary" disabled={busy || readOnly || stale || !dirty} onClick={() => submit(true)}><Save size={14} /> 保存</button>
     </div>
   </Modal>;
 }

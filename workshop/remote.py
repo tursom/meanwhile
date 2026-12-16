@@ -11,7 +11,7 @@ from urllib.parse import urlencode, urlsplit
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from typing_extensions import TypedDict
 
-from .storage import index
+from .storage import index, scope, standalone
 
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -111,6 +111,8 @@ class Registry:
 
     @classmethod
     def environment(cls):
+        if scope() is not None:
+            return {}
         try:
             values = json.loads(os.getenv('STORY_REGISTRIES', '{}'))
             if not isinstance(values, dict):
@@ -126,6 +128,8 @@ class Registry:
 
     @classmethod
     def sources(cls, db=None):
+        if scope() is not None:
+            return {}
         if db is None:
             with index() as connection:
                 return cls.sources(connection)
@@ -137,6 +141,7 @@ class Registry:
         return sources
 
     def request(self, path, body=None, *, binary=False):
+        standalone()
         parts = urlsplit(self.url)
         connection = http.client.HTTPSConnection if parts.scheme == 'https' else http.client.HTTPConnection
         conn = connection(parts.hostname, parts.port, timeout=12)

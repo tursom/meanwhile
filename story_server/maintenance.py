@@ -1,6 +1,9 @@
 """Studio maintenance. All paths are outside the gameplay/author allowlists."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
+from errno import ENOSPC
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -11,8 +14,10 @@ import composition
 import setting
 import story
 import timeline as tree
+from user_scope import current
 import visits
-from .service import bridge, engine_lock
+from .capacity import disk_check
+from .service import engine_lock
 
 
 router = APIRouter()
@@ -51,26 +56,60 @@ def _path(name):
     return path
 
 
-@contextmanager
-def _locked(name, body=None):
+def _user(body=None):
+    storage = current()
+    if storage is None:
+        raise HTTPException(401, '需要登录')
     if body is not None and not body.confirm:
         raise ValueError('请明确确认维护操作')
+    return storage
+
+
+@contextmanager
+def _locked():
     try:
-        with engine_lock, archive.locked(story.SLOTS):
-            bridge.refresh_engine_caches()
-            yield _path(name)
+        with engine_lock, archive.locked(story.slots()):
+            yield
     except OSError as exc:
         if isinstance(exc, FileNotFoundError) and not exc.filename:
             raise
+        if exc.errno == ENOSPC:
+            raise HTTPException(507, '存储空间不足') from exc
         raise HTTPException(409, '存档读写失败，请核对文件状态、占用和剩余空间后再操作') from exc
+
+
+def _pin(path):
+    source = archive.existing(path)
+    return source, archive._stamp(source)
+
+
+def _unchanged(path, pin):
+    source, stamp = pin
+    if archive.stored(path) != source or archive._stamp(source) != stamp:
+        raise story.VersionConflict('存档已变化，请重新读取并确认')
+
+
+def _thaw_size(path, source):
+    if source == path:
+        return 0
+    try:
+        with source.open('rb') as stream:
+            size = archive.zstd.get_frame_info(stream.read(18)).decompressed_size
+    except archive.zstd.ZstdError as exc:
+        raise ValueError('归档损坏') from exc
+    if not size or size > archive.MAX_SIZE:
+        raise ValueError('归档原始大小无效')
+    return size
 
 
 @router.get('/saves/{name}/maintenance')
 def status(name: str):
     # Do not decompress every cold save just to populate the source selector.
-    with _locked(name) as path:
+    _user()
+    with _locked():
+        path = _path(name)
         sources = []
-        for other in archive.names(story.SLOTS):
+        for other in archive.names(story.slots()):
             try:
                 if other != name and archive.stored(story.slot(other)):
                     sources.append(other)
@@ -81,7 +120,13 @@ def status(name: str):
 
 @router.get('/saves/{name}/maintenance/source')
 def source(name: str, node: int | None = Query(None, ge=0, le=MAX_NODE)):
-    with _locked(name) as path, story.database(path) as db, db:
+    storage = _user()
+    with _locked(), ExitStack() as stack:
+        path = _path(name)
+        if size := _thaw_size(path, archive.existing(path)):
+            stack.enter_context(storage.reserve(size))
+        db = stack.enter_context(story.database(path))
+        stack.enter_context(db)
         db.begin()
         branch, head, _ = tree.active(db)
         if node is None:
@@ -106,17 +151,50 @@ def _head(path, db, branch, body):
     return node
 
 
+def _compress(path, staging):
+    # Verify the native references on the original and compare the full decoded
+    # digest instead of borrowing space for a second uncompressed database.
+    archive._check_nodes(path)
+    try:
+        with archive.reserve(path, check=True) as src:
+            digest = archive._compress(src, staging)
+        if archive._decode(staging) != digest:
+            raise ValueError('归档回读与源文件不一致')
+    except archive.zstd.ZstdError as exc:
+        raise ValueError('压缩失败') from exc
+    if staging.stat().st_size >= path.stat().st_size:
+        raise HTTPException(507, '归档不能减少占用，已保留原档')
+
+
 def _storage(name, branch, body, *, cold):
-    # Hold the directory lock across validation and publication. pack requires
-    # all SQLite handles closed, including the one used to check the version.
-    with _locked(name, body) as path:
-        with story.database(path) as db, db:
-            db.begin()
-            node = _head(path, db, branch, body)
-        if cold:
-            archive.pack(path)
-        else:
-            archive.restore(path)
+    storage = _user(body)
+    with ExitStack() as stack:
+        with _locked():
+            path = _path(name)
+            source, stamp = pin = _pin(path)
+            if cold != (source == path):
+                raise ValueError('已经归档' if cold else '未归档')
+            if cold:
+                size = source.stat().st_size
+                # Zstandard's compression bound, including small frame overhead.
+                stack.enter_context(storage.reserve(size + (size >> 8) + 65536, archive=True))
+                staging = Path(stack.enter_context(TemporaryDirectory(dir=path.parent))) / 'archive.zst'
+                physical = path
+            else:
+                stack.enter_context(storage.reserve(_thaw_size(path, source)))
+                physical = staging = stack.enter_context(archive.materialize(path, 'ro'))
+            with story.database(physical) as db, db:
+                db.begin()
+                node = _head(path, db, branch, body)
+            if cold:
+                _compress(path, staging)
+        # Preparation released the directory lock. Refuse any intervening change,
+        # including a different branch write or a same-name replacement.
+        with storage.publication(), _locked():
+            _unchanged(path, pin)
+            disk_check(storage.root)
+            with archive.reserve(path) if cold else nullcontext():
+                archive._publish(path, staging, source, stamp)
         return dict(save=name, branch=branch, node=node, version=body.version, archived=cold)
 
 
@@ -130,10 +208,7 @@ def restore(name: str, branch: str, body: Maintenance):
     return _storage(name, branch, body, cold=False)
 
 
-def _arrive(previous, path, body):
-    origin = _path(body.source)
-    if origin == path:
-        raise ValueError('请从另一个存档邀请')
+def _arrive(previous, origin, body):
     with story.database(origin) as db, db:
         db.begin()
         view = tree.reader(db, body.source_node)
@@ -143,15 +218,33 @@ def _arrive(previous, path, body):
 
 
 def _change_cast(name, branch, body):
-    with _locked(name, body) as path, story.database(path, 'rw') as db, db:
-        db.begin(write=True)
-        previous = tree.load(db, _head(path, db, branch, body))
-        arriving = isinstance(body, Visit)
-        state = _arrive(previous, path, body) if arriving else visits.depart(previous, body.alias)
-        # The CLI visit/depart path appends to the local checkout, not this branch.
-        node = tree.append(db, state, previous, branch=branch, kind='visit' if arriving else 'depart')
-        return dict(save=name, branch=branch, node=node, step=state['step'], archived=False,
-                    version=story.version(path, db, node, state, branch=branch))
+    storage = _user(body)
+    with ExitStack() as claims, ExitStack() as stack:
+        with _locked():
+            path = _path(name)
+            origin = _path(body.source) if isinstance(body, Visit) else None
+            if origin == path:
+                raise ValueError('请从另一个存档邀请')
+            pins = {p: _pin(p) for p in (path, origin) if p is not None}
+            thaw = sum(_thaw_size(p, source) for p, (source, _) in pins.items())
+            if thaw:
+                claims.enter_context(storage.reserve(thaw))
+            db = stack.enter_context(story.database(path, 'rw'))
+            stack.enter_context(db)
+            db.begin(write=True, optimistic=True)
+            previous = tree.load(db, _head(path, db, branch, body))
+            state = _arrive(previous, origin, body) if origin else visits.depart(previous, body.alias)
+            # Reserve for the new management frame plus SQLite index/journal growth.
+            growth = 2 * len(story.compact(state).encode()) + 256 * 1024
+            claims.enter_context(storage.reserve(growth))
+            node = tree.append(db, state, previous, branch=branch, kind='visit' if origin else 'depart')
+            version = story.version(path, db, node, state, branch=branch)
+        with storage.publication(), _locked():
+            for p, pin in pins.items():
+                _unchanged(p, pin)
+            disk_check(storage.root, growth)
+            stack.close()  # commit and close, then publish the cold target if necessary
+        return dict(save=name, branch=branch, node=node, step=state['step'], archived=False, version=version)
 
 
 @router.post(TARGET + '/visit')

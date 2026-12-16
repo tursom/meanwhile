@@ -2,7 +2,7 @@
 
 Web：[世界工作台与能力覆盖](STUDIO.md) · [可选模型、数据范围与配置](ASSISTANT.md)。
 
-设计草案：[多用户与个人数据隔离](MULTI_USER.md) · [集群与节点互联](CLUSTER.md)。当前版本仍使用实例级令牌，运行于单机单进程，不提供用户间隔离或集群能力。
+单机、单进程、每个账号独立存档和个人资源库。参见[用户与权限设计](MULTI_USER.md)；[集群与节点互联](CLUSTER.md)仍为设计。**破坏性升级**：用新的空私有目录部署，重新构建 Web 和 CLI；不导入或删除旧 `saves/`、`player_content/` 和工坊数据，不支持旧实例令牌。
 
 在项目根目录启动 `./admin/start.sh`（Linux）或 `.\admin\start.ps1`（Windows）。服务前台运行，Ctrl+C 停止。管理台 http://127.0.0.1:8765/ ，交互文档 `/docs`，机器可读契约 `/openapi.json`。默认只允许本机访问。无需启动第二个 Admin 后端。
 
@@ -28,13 +28,13 @@ $env:STORY_PORT = '18765'
 ```
 
 ```powershell
-# 窗口 B：客户端，示例假定本机免认证
+# 窗口 B：客户端，示例使用本机自动登录
 $env:STORY_URL = 'http://127.0.0.1:18765'
-Invoke-RestMethod -Uri "$env:STORY_URL/api/v1/system/status"
+Invoke-RestMethod -Uri "$env:STORY_URL/api/v1/auth/config"
 .\client\story.exe --json list
 ```
 
-`STORY_URL` 是客户端基址，不含 `/api/v1`；也可在命令前传 `--url`。已启用认证时，状态接口需管理令牌，Go 列档从 `STORY_TOKEN` 读取令牌。预演、提交与失败恢复见[客户端说明](../client/README.md)和[PowerShell 草稿示例](../engine/README.md#windows-离线-cli)。
+`STORY_URL` 是客户端基址，不含 `/api/v1`；也可在命令前传 `--url`。预演、提交与失败恢复见[客户端说明](../client/README.md)和[PowerShell 草稿示例](../engine/README.md#windows-离线-cli)。
 
 ### Linux 启动与验证
 
@@ -42,7 +42,7 @@ Invoke-RestMethod -Uri "$env:STORY_URL/api/v1/system/status"
 
 ```sh
 python3 -m venv --copies admin/.venv
-admin/.venv/bin/python -m pip install ./native -r admin/requirements.txt
+admin/.venv/bin/python -m pip install ./native -r admin/requirements-test.txt
 npm --prefix admin/frontend ci
 npm --prefix admin/frontend run build
 CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
@@ -58,14 +58,32 @@ admin/.venv/bin/python -B -m unittest discover -s admin
 engine/.venv/bin/python -B -m unittest discover -s engine
 ```
 
+## 初始化与切换
+
+`STORY_DATA_DIR` 默认 `~/.local/share/meanwhile`，必须在仓库外，Unix 下仅服务账号可访问（目录 `0700`）。部署前检查公共 `content/`。默认 `STORY_MODE=single`，空目录首次启动初始化管理员；Web 和 CLI 通过本机入口取得短期会话。**同机进程也可能登录管理员**，不可信主机或 Agent 请用 `multi` 并隔离服务账号、终端和环境变量。
+
+首次使用多用户模式，在项目根目录执行（Windows 使用 `admin\.venv\Scripts\python.exe` 和 `$env:`）：
+
+```sh
+export STORY_DATA_DIR="$HOME/.local/share/meanwhile-accounts"
+export STORY_MODE=multi
+admin/.venv/bin/python -m story_server.accounts init --login admin
+./admin/start.sh
+```
+
+密码只在终端交互输入。登录管理台创建普通用户，私下交付一次性激活码（24 小时）。默认关闭公开注册；显式设置 `STORY_OPEN_SIGNUP=1` 才开放。后续重启保留相同环境，不再执行 `init`。
+
+新版 `single` 切换到 `multi`：停止所有服务和离线命令，保留原 `STORY_DATA_DIR`，核对公共资源，再执行 `STORY_MODE=single admin/.venv/bin/python -m story_server.accounts switch-mode multi --public-reviewed`，按提示设密或验证密码。设置 `STORY_MODE=multi` 后启动。账号 ID 和个人目录不变，全部会话和令牌失效。反向切换 `switch-mode single` 要求从未开通过其他账号。管理员首次设密用 `set-password`，忘密用 `recover-admin`，均须停服。
+
+`STORY_FEATURES` 为逗号分隔的可选功能，默认关闭：`maintenance`、`export`、`workshop`、`assistant`、`execution`、`public_edit`。首版个人工坊只支持隔离的本地组合和便携传递，不提供站点发布、内网取件或任意上游。模型功能还需部署方通过 [model_budget.configure](model_budget.py) 配置模型、允许的账号 ID 和额度；正式执行还要按用户安装受信绑定。单独打开开关不赋予模型访问权。`public_edit` 允许管理员会话编辑公共包，请慎用。
+
 ## 接口和权限
 
-- `STORY_HOST`、`STORY_PORT` 设置 TCP 监听地址和端口，默认 `127.0.0.1:8765`。无令牌时限制本机 Host、来源和对端。默认模式信任本机用户；共享主机也应配置令牌。
+- `STORY_HOST`、`STORY_PORT` 默认 `127.0.0.1:8765`，只监听回环地址。`GET /api/v1/auth/config` 读取登录方式。`POST /api/v1/auth/local`（本机 JSON `{}`）或 `/auth/login`（`login,password`）取得会话，业务请求均须 `Authorization: Bearer …`。`GET /me` 核对部署、账号和用途。
 - 管理台、事件流和游戏接口只使用 `/api/v1/` 前缀。`/api` 和旧版 `/api/...` 地址返回 JSON 404，不要求登录，也不回退到管理台首页。
-- `STORY_ADMIN_TOKEN` 提供管理权限。另设不同的 `STORY_TOKEN` 作为游戏令牌，可列档、使用下述三条游戏接口、预演创世和查创世历史。**只设置 `STORY_TOKEN` 时它仍兼任管理员，但不能写入创世操作**。管理页面按提示输入，不写本地存储。令牌通过 `Authorization: Bearer …` 发送。游戏令牌可查看所有档的叙述者私密信息，不是玩家级或按档隔离的授权。
-- 创世写入需独立的 `STORY_AUTHOR_TOKEN` 或 `STORY_ADMIN_TOKEN`，与 `STORY_TOKEN` 相同的值一律拒绝写入，即使是回执重放。独立的创世令牌只授权下述三条创世接口，不授予列档、提交普通回合或管理权限。单设创世令牌也会开启认证，其他接口将不可用。建议分设游戏、管理和创世令牌，只向负责确认的可信进程提供写令牌。
-- 远程访问必须配置令牌，使用 HTTPS 反向代理，阻止公网直连 HTTP 后端；在代理限制请求体、连接数并关闭日志中的查询参数、凭据和 SSE 缓冲。不要把本机免认证服务经代理公开。配置变化后重启服务。
-- 管理：见[资源、故事与存档](#资源故事与存档)。`GET /api/v1/system/status` 返回进程运行时间、最近 1024 个 API 响应头耗时的 P95 及缓存计数。`GET /api/v1/events` 是 SSE，连接时发送 `ready`，本进程写成功后发送可合并的 `changed`，客户端重新拉取数据。不是持久消息队列，离线写入或别的进程不会直接广播。
+- 客户端个人令牌：`STORY_TOKEN`（主持本人全部存档，包括叙述者资料）、`STORY_MANAGE_TOKEN`（管理、导出和删除本人数据）、`STORY_AUTHOR_TOKEN`（可信创世确认端）。三者互不替代，不继承管理员权限。移除 `STORY_ADMIN_TOKEN`。详见[权限矩阵](MULTI_USER.md#权限矩阵)。
+- 远程访问必须使用 `multi` 和本机 HTTPS 反向代理，禁止公网直连后端。优先同源部署；确需跨域时用 `STORY_ALLOWED_ORIGINS` 列出逗号分隔的 HTTPS 源。在代理按真实来源限频、限制请求体和连接数，关闭查询参数、凭据日志和 SSE 缓冲。不要转发 `single` 监听。
+- `GET /api/v1/system/status` 仅管理员会话可读。`GET /api/v1/events` 仅本人会话可订阅，`ready` 重新同步，`changed` 只通知本人，公共库更新另发 `public_resources_changed`。离线写入不直接广播。
 - 游戏：前缀 `/api/v1/saves/{档名}/branches/{分支名}`。`GET /context?keywords=...` 取得 `version`、`node`、`step`、`branch`、`save` 和与 CLI 同格式的 `text`。`POST /query` 只允许查询白名单，不执行 shell、不读客户端指定的服务端文件。`POST /turns` 传 JSON，`turn` 为原引擎[单步契约](../engine/README.md#单步格式虚构示例不属于任何存档)：
 
 ```json
@@ -91,8 +109,9 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 | 接口 | 用途 |
 |---|---|
 | `GET /resources` | 读取全库 `revision`、原始清单 `manifests`（含 `origin: builtin/player` 和 `namespace`，内置为 `null`）、展开的 `packages` 与 `resources`、正反引用 `references` 与 `referenced_by`、校验结果 `validation` |
-| `POST /resources` | 传 `revision`、`name`，离线生成永久包 UUID 及唯一运行名，在 `player_content/` 创建 v2 包，返回新资源库 |
-| `POST /workshop/local/preview` | 本机清单和外部文件的组合预览，返回依赖冲突、可选绑定和计划。解决冲突后用 `POST /workshop/plans/{plan_id}/apply` 启用，见[工坊说明](../workshop/README.md) |
+| `POST /resources` | 传 `revision`、`name`，生成永久包 UUID 及唯一运行名，在个人 `player_content/` 创建 v2 包 |
+| `DELETE /resources/{package_id}` | 删除无活动依赖的私有包，传 `If-Match: "当前 revision"`，缺失 428、格式错误 400、修订过期 412 |
+| `POST /workshop/local/preview` | 提交本次选择的清单原文，不接受服务器文件路径或上游凭据。核对后用 `POST /workshop/plans/{plan_id}/apply` 启用 |
 | `POST /resources/{package_id}/validate` | 将草稿代入已有包校验全库，不写盘、不发 `changed` |
 | `PUT /resources/{package_id}` | 校验并保存已有包，返回更新后的资源库 |
 | `GET /stories` | 返回 `items`，含故事短名 `id`、世界、默认起点、配置和校验结果 |
@@ -100,11 +119,11 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 | `GET /stories/{story_id}/casting?start=…` | 选角选项：人物卡 `cards`、角色位 `slots`、创角实例 `initial_control`、场景 `scenes`；可省略起点 |
 | `POST /stories/{story_id}/casting/preview` | 只读预览；请求体可传 `start`、`player`、`answers`、`seed`、`casting` 或 `preset`，默认传 `{}` |
 | `GET /casting-presets`、`POST /casting-presets`、`DELETE /casting-presets/{name}` | 列出、保存、删除本机选角预设，均返回 `{"presets":{"预设名":选角配置}}` |
-| `GET /saves`、`POST /saves/new` | 列档、建档；建档必填 `name`、`story_id`，可传上述预览参数及 `switch_to`、`control` |
+| `GET /saves`、`POST /saves/new` | 列档、建档；建档传 `name`、`story_id` 及故事列表或预览的 `revision`，工坊组合改传 `profile_id` 和 `lock_id`。使用预设还要回传 `preset_digest` |
 | `GET /saves/{name}`、`GET /saves/{name}/nodes/{node_id}`、`GET /saves/{name}/diff?left=7&right=8` | 读取存档详情、节点或差异 |
 | `POST /saves/{name}/…`、`DELETE /saves/{name}` | 分别用 `switch`、`checkout`、`fork`、`tag`、`undo`、`copy`、`control` 管理进度；删除整档不可撤销 |
 
-资源校验和保存使用相同请求体：传入 `GET /resources` 返回的 `revision`，再二选一提交整份 YAML 字符串 `raw` 或单个完整 `resource` 对象。新增单个资源时附 `create: true`。编辑以原始声明为准，不把继承和默认值展开后的结果写回。全库版本冲突返回 409，保留草稿并重新读取、核对。`revision` 不是存档回合的 `version`。详见[资源清单格式](../engine/RESOURCE_FORMAT.md)。
+资源校验和保存使用相同请求体：`revision` 字段传入 `GET /resources` 返回的个人视图 `revision`（管理员编辑公共包时改传 `public_revision`），再二选一提交整份 YAML 字符串 `raw` 或单个完整 `resource` 对象。新增单个资源时附 `create: true`。编辑以原始声明为准，不把继承和默认值展开后的结果写回。全库版本冲突返回 409，保留草稿并重新读取、核对。`revision` 不是存档回合的 `version`。详见[资源清单格式](../engine/RESOURCE_FORMAT.md)。
 
 例如 `GET /api/v1/stories/old-town/form?start=初遇&player=shared.tursom`。`player` 取问卷 `templates` 中的人物资源限定 ID，范围限于故事包及其依赖，默认取 `cast[initial_control]`。建档沿用问卷的故事短名、起点和人物资源；另传 `control: "anna"` 才指定初始接管实例，问卷仍应用于创角实例 `tursom`。见[创角流程](../engine/README.md#新开局与角色创建)。
 
@@ -117,7 +136,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 ```jsonl
 {"name":"替班","casting":{"replace":{"teacher":{"card":"shared.anna"}}}}
 {"preset":"替班","seed":42}
-{"name":"雨后","story_id":"daycare","preset":"替班","seed":42,"switch_to":false}
+{"name":"雨后","story_id":"daycare","preset":"替班","seed":42,"switch_to":false,"revision":"预览返回的 revision","preset_digest":"预览返回的 preset_digest"}
 ```
 
 `casting` 的字段均可省略：`replace` 和 `add` 按实例 ID 映射到选角条目，`remove` 是实例 ID 数组，`relationships` 用有方向的 `a->b` 映射到关系描述。条目用 `card`（人物资源限定 ID）或 `pool`（不重复的候选 ID 数组）二选一，可传 `adaptation`（`original`、`role`、`custom`）、`name`、`occupation`、`scene`、`relation`、`supplement`。追加人物可指定 `arrival`：默认 `immediate`，`delayed` 需正整数分钟 `after`，`trigger` 需条件文本 `trigger`，也可用 `natural`。例如 `{"casting":{"add":{"friend":{"card":"shared.anna"}}}}`。
@@ -133,7 +152,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 与游戏相同，以 `/api/v1/saves/{档名}/branches/{分支名}` 为前缀；只操作路径指定的分支，不能经通用 `/query` 调用。响应包含 `save`、`branch`、`node`、`step`、`version`、引擎输出 `text` 及其他操作结果。
 
 1. `POST /author/preview` 只读，传下方 JSON。返回当前分支 `version`（16 位小写十六进制）及绑定版本、操作的 `approval`（64 位小写十六进制）。
-2. 向用户展示目标和预演结果，**用户确认后**才可另发 `POST /author/apply`。请求体在原 `draft` 同级增加 `version`、`approval` 和新的 `request_id`（1–128 个字母、数字或 `_.:-`）。本机免令牌也必须显式传入确认摘要。摘要是内容校验值，不能代替写权限或用户同意。更改草稿或版本后须重新预演和确认。
+2. 向用户展示目标和预演结果，**用户确认后**才可写入。原 `draft` 同级增加 `version`、`approval` 和新的 `request_id`（1–128 个字母、数字或 `_.:-`）。会话先向 `POST /author/confirm` 额外传 `confirm:true` 和密码（本机复验不传密码），再将返回的 `confirmation` 随业务请求交给 `POST /author/apply`。可信 `author` 令牌端在取得玩家同意后直接提交业务请求。摘要不能代替玩家同意。更改草稿或版本须重新预演确认。
 3. `GET /author/history?limit=20` 只查本线创世历史，不传草稿。`limit` 默认 20，范围 1 至 100。
 
 ```json
@@ -173,11 +192,11 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 
 `GET /context` 的完整、复用和增量模式均省略 `definitions` 和图类型声明，保留按主体引用组织的局部组件值。反射查询不改变分支头、版本或游标。
 
-## v13 数据契约
+## Native 存档契约
 
-- SQLite `user_version` 必须等于 `timeline.DB_VERSION`（10）。管理台列表对版本不符的档标明错误，不读取分支头或摘要。服务拒绝旧库，不补表、不提供迁移；不能只修改版本号。
-- 建档时统一创建存档 UUID、分支修订表和回合回执表 `turn_receipts`。复制存档会分配新 UUID，不复制原档回执。
-- 快照 `schema_version` 为 `13`，规则包使用 `story.rules/2`。人物档案由人物资源构造，`by_origin` 键统一为 `故事短名:起点`，例如 `old-town:春节`。
+- [Native 时间线](../engine/TIMELINE.md)使用 SQLite `application_id=0x4d574c44`、`user_version=1`。服务不在线转换旧库，不能只修改版本号。
+- 每档有独立 UUID，`records` 保存目录、节点、内容块和请求回执。游戏内复制分配新 UUID，不复制原档回执。
+- 逻辑快照 `schema_version` 为 `14`，规则包使用 `story.rules/2`。人物档案由人物资源构造，`by_origin` 键统一为 `故事短名:起点`，例如 `old-town:春节`。
 - 开档时锁定 `resources.catalog`，包含故事、世界及依赖包的资源和世界书。资源库修改不会刷新已有存档。`GET /context` 的上下文使用锁定内容，资源摘要含包版本、各实例可请求的动作及事件。回合顶层 `invoke` 与图变换 `actions` 分开，预演核对 `resource_events`、`rule_effects`。详见[资源运行时](../engine/RESOURCE_RUNTIME.md)。
 
 ## 运行边界

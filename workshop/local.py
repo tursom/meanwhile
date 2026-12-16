@@ -11,6 +11,7 @@ import setting
 from . import imports, trust
 from .locks import Conflict, digest, entries, serialize
 from .remote import MAX_BYTES, MAX_PACKAGES
+from .storage import scope
 
 
 @dataclass
@@ -201,6 +202,8 @@ def _select(roots, candidates, decisions, conflicts, errors, exclude):
 
 def preview(manager, snapshot, *, profile_id, manifests, workspace, decisions, exclude, base_lock=None,
             remote_roots=(), shared_locks=(), prefetch_id=None):
+    if scope() is not None and (workspace or remote_roots or shared_locks or prefetch_id is not None):
+        raise PermissionError('个人工坊仅支持直接提供清单')
     current = manager.profile(profile_id)
     if current['current_id'] != base_lock:
         raise Conflict('目标组合已变化，请刷新或另建组合')
@@ -264,9 +267,10 @@ def preview(manager, snapshot, *, profile_id, manifests, workspace, decisions, e
             for entry in entries(remote):
                 graph[entry['id']].origin += '、' + imports.origin(entry)
             graphs.append((remote, graph))
-    fetched, sources, prefetch_id = imports.prefetch(manager, remote_roots, shared_locks, prefetch_id)
-    for remote in fetched:
-        graphs.append((remote, locked(remote, sources, imports.root_names(remote))))
+    if remote_roots or shared_locks or prefetch_id:
+        fetched, sources, prefetch_id = imports.prefetch(manager, remote_roots, shared_locks, prefetch_id)
+        for remote in fetched:
+            graphs.append((remote, locked(remote, sources, imports.root_names(remote))))
     for raw in manifests:
         add(raw, '导入文件', True)
     if workspace:

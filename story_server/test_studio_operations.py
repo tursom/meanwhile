@@ -47,6 +47,8 @@ class OperationContracts(TestCase):
 
 
 class OperationHTTP(IsolatedHTTP):
+    features = frozenset({'export'})
+
     def test_studio_and_export(self):
         bridge.create_new_save('测试档', 'herbalist', switch_to=False)
         self.call(MAIN + '/studio', expected=403)

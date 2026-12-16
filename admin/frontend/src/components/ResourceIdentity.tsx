@@ -35,7 +35,7 @@ export function PackageIdentity({ id, manifest }: { id: string; manifest: Resour
       <strong>{packageName(id, manifest)}</strong>
       {data?.version && <span className="badge badge-info">{data.version}</span>}
       <small className={player ? 'muted' : 'builtin-warning'}>
-        {player ? '玩家包 · Git 默认忽略' : '内置包 · 保存会修改 Git 工作区'}
+        {player ? '私人资源包' : '公共资源包'}
       </small>
     </div>
     <CopyId key={id} label="包运行时 ID" value={id} />

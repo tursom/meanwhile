@@ -13,13 +13,13 @@ from uuid import uuid4
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from story_server import test_workshop as fixture
-from workshop import attest
-from workshop.manager import database
+from workshop import attest, local, transfer, trust
+from workshop.manager import Conflict, database
 from workshop.seed import Seed, snapshot
 from workshop.attest import key_id, issue, subject, transition, fingerprint
 
 
-BASE, LIFE = fixture.BASE, fixture.LIFE
+LIFE = fixture.LIFE
 ROOT = 'official/life@1.0.0'
 new_key = Ed25519PrivateKey.generate
 
@@ -65,22 +65,27 @@ class StatementTest(unittest.TestCase):
             attest.authority(key_id(self.key), rotated)
 
 
-class TrustHTTP(fixture.WorkshopFixture):
+class StandaloneTrust(fixture.WorkshopFixture):
     def setUp(self):
         super().setUp()
         self.key = new_key()
         self.issuer = key_id(self.key)
         self.doc = self.entries[LIFE]
         self.doc['attestations'] = [sign(self.doc, self.key)]
-        self.pin = dict(package_id=self.doc['package_id'], issuer=self.issuer, basis='外部核对', confirm=True)
+    def pin(self, error=None):
+        return self.operation(lambda m: trust.pin(m, self.doc['package_id'], self.issuer, '外部核对'), error)
+
+    def export(self, result):
+        return self.operation(lambda m: transfer.export(m.current_lock('药铺', result['lock_id'])))
 
     def test_manual_pin_then_block_impersonation_and_unsigned_updates(self):
-        self.call(BASE + '/trust', self.pin, 'admin', 409)
+        self.pin(Conflict)
         plan = self.plan([ROOT])
         self.assertEqual(plan['packages'][0]['security']['status'], 'untrusted')
-        self.assertFalse(self.call(BASE + '/trust', token='admin')['items'])
-        self.call(BASE + '/trust', self.pin, 'admin')
-        self.call(BASE + '/trust', self.pin, 'admin', 409)
+        with database() as manager:
+            self.assertFalse(manager.db.execute('SELECT * FROM trusted_packages').fetchall())
+        self.pin()
+        self.pin(Conflict)
         self.apply(plan)
         uid = self.doc['package_id']
         self.add_empty('life', '2.0.0', uid)
@@ -90,15 +95,15 @@ class TrustHTTP(fixture.WorkshopFixture):
             newer['attestations'] = bad
             blocked = self.plan(['official/life@2.0.0'])
             self.assertEqual(blocked['packages'][0]['security']['status'], 'blocked')
-            self.apply(blocked, 409)
+            self.apply(blocked, Conflict)
         other = new_key()
         history = transition([], [self.key, other], 'rotation', {'new_key': key_id(other)})
         newer['attestations'] = [*history, sign(newer, other, self.issuer)]
         self.apply(self.plan(['official/life@2.0.0']))
-        self.apply(self.plan([ROOT]), 409)
+        self.apply(self.plan([ROOT]), Conflict)
         fork = transition([], [self.key], 'revocation', {'target': 'a' * 64})
-        self.call(BASE + '/trust/history', dict(issuer=self.issuer, history=fork, confirm=True), 'admin', 409)
-        self.assertEqual(len(self.call(BASE + '/profiles', token='admin')['items']), 1)
+        self.operation(lambda m: trust.update_history(m.db, self.issuer, fork), Conflict)
+        self.assertEqual(len(self.profiles()), 1)
 
     def test_delegation_scoped_revocation_after_preview_and_local_downgrade(self):
         work = new_key()
@@ -106,14 +111,15 @@ class TrustHTTP(fixture.WorkshopFixture):
                              package_id=self.doc['package_id'], until=int(time.time()) + 3600))
         self.doc['attestations'] = [*history, sign(self.doc, work, self.issuer)]
         plan = self.plan([ROOT])
-        self.call(BASE + '/trust', self.pin, 'admin')
+        self.pin()
         history = transition(history, [self.key], 'revocation', {'target': fingerprint(history[0])})
-        self.call(BASE + '/trust/history', dict(issuer=self.issuer, history=history, confirm=True), 'admin')
-        self.apply(plan, 409)
-        local = dict(format='meanwhile.package/2', package_id=self.doc['package_id'], version='2.0.0',
-                     id='life', resources=[])
-        offline = self.call(BASE + '/local/preview', dict(profile_id='本机', manifests=[json.dumps(local)]), 'admin')
-        self.apply(offline, 409)
+        self.operation(lambda m: trust.update_history(m.db, self.issuer, history))
+        self.apply(plan, Conflict)
+        manifest = dict(format='meanwhile.package/2', package_id=self.doc['package_id'], version='2.0.0',
+                        id='life', resources=[])
+        offline = self.operation(lambda m: local.preview(m, None, profile_id='本机', manifests=[json.dumps(manifest)],
+                                                         workspace=[], decisions={}, exclude=[]))
+        self.apply(offline, Conflict)
 
     def test_review_cannot_act_as_author(self):
         review = issue(self.key, 'content_review', dict(subject=subject(self.doc),
@@ -123,40 +129,38 @@ class TrustHTTP(fixture.WorkshopFixture):
         info = self.plan([ROOT])['packages'][0]['security']
         self.assertEqual(info['status'], 'unsigned')
         self.assertFalse(info['reviews'][0]['active'])
-        self.call(BASE + '/trust', self.pin, 'admin', 409)
+        self.pin(Conflict)
 
     def test_attach_to_publication_and_integrity(self):
         raw = self.raw[LIFE + '/manifest'].decode()
-        inputs = dict(source='demo', namespace='official', id='life', license='MIT', rating='general')
+        inputs = dict(source='demo', namespace='official', id='life', license='MIT', rating='general',
+                      description='', bindings={})
         with patch.object(fixture.resource_library, 'source_snapshot', return_value=({'life': raw}, 'v1')):
-            plan = self.call(BASE + '/publish/preview', inputs, 'admin')
+            plan = self.operation(lambda m: m.preview_publish(*fixture.resource_library.source_snapshot(), **inputs))
             self.assertEqual(plan['release']['release_digest'], self.doc['release_digest'])
-            path = BASE + '/publish/' + plan['plan_id'] + '/attest'
             bad = deepcopy(self.doc['attestations'])
             bad[0]['statement']['type'] = 'authorship'
-            self.call(path, dict(attestations=bad), 'admin', 400)
-            ready = self.call(path, dict(attestations=self.doc['attestations']), 'admin')
-            self.call(BASE + '/publish/' + ready['plan_id'] + '/confirm', {}, 'admin')
+            self.operation(lambda m: m.attach(plan['plan_id'], bad), ValueError)
+            ready = self.operation(lambda m: m.attach(plan['plan_id'], self.doc['attestations']))
+            self.publish(ready)
         self.assertEqual(self.sent[0]['attestations'], self.doc['attestations'])
 
     def test_explicit_peer_repair_cannot_replace_lock_or_install_corrupt_bytes(self):
         result = self.apply(self.plan([ROOT]))
         with database() as manager:
             manager.db.execute('DELETE FROM blobs WHERE sha=?', (self.doc['sha256'],))
-        path = fixture.PROFILE + '/repair?lock_id=' + result['lock_id']
         with patch('workshop.swarm.configured', return_value=True), patch('workshop.swarm.fetch') as fetch:
-            self.call(path, {'confirm': False}, 'admin', 422)
             fetch.assert_not_called()
             fetch.return_value = b'broken'
-            self.call(path, {'confirm': True}, 'admin', 409)
+            self.operation(lambda m: m.repair('药铺', result['lock_id']), Conflict)
             fetch.return_value = self.raw[LIFE + '/manifest']
-            ok = self.call(path, {'confirm': True}, 'admin')
+            ok = self.operation(lambda m: m.repair('药铺', result['lock_id']))
             self.assertEqual(ok['restored'], 1)
             self.assertEqual(ok['lock_id'], result['lock_id'])
 
     def test_fresh_machine_with_real_peer_and_no_live_registry(self):
         result = self.apply(self.plan())
-        doc = self.call(fixture.PROFILE + '/transfer?lock_id=' + result['lock_id'], token='admin')
+        doc = self.export(result)
         self.assertNotIn('http', json.dumps(doc))
         data = snapshot('药铺', result['lock_id'], [p['release_digest'] for p in doc['packages']])
         self.requests.clear()
@@ -167,13 +171,12 @@ class TrustHTTP(fixture.WorkshopFixture):
             thread.start()
             try:
                 payload = dict(profile_id='副本', document=doc)
-                path = BASE + '/transfer/preview'
                 with patch('workshop.swarm.fetch', side_effect=AssertionError('preview must not download')):
                     with patch.dict(doc['packages'][0], {'license': 'changed'}):
-                        self.call(path, payload, 'admin', 409)
-                    plan = self.call(path, payload, 'admin')
+                        self.operation(lambda m: transfer.preview(m, **payload), Conflict)
+                    plan = self.operation(lambda m: transfer.preview(m, **payload))
                 self.assertFalse(any(p['cached'] for p in plan['packages']))
-                self.call(BASE + '/trust', self.pin, 'admin')
+                self.pin()
                 receipt = self.apply(plan)
                 with database() as manager:
                     self.assertEqual(len(manager.manifests('副本', receipt['lock_id'])), 5)
@@ -187,15 +190,15 @@ class TrustHTTP(fixture.WorkshopFixture):
 
     def test_portable_mirror_revalidates_release_and_uses_only_its_token(self):
         initial = self.apply(self.plan())
-        doc = self.call(fixture.PROFILE + '/transfer?lock_id=' + initial['lock_id'], token='admin')
+        doc = self.export(initial)
         with TemporaryDirectory() as home, patch.dict(os.environ, STORY_WORKSHOP_HOME=home,
                 STORY_REGISTRIES=json.dumps({'mirror': fixture.MIRROR})):
             self.requests.clear()
-            plan = self.call(BASE + '/transfer/preview', dict(profile_id='镜像', document=doc, mirror='mirror'), 'admin')
+            plan = self.operation(lambda m: transfer.preview(m, '镜像', doc, mirror='mirror'))
             self.assertFalse(self.requests)
             with patch.dict(self.mirror, {LIFE: dict(self.doc, release_digest='a' * 64)}):
-                self.apply(plan, 409)
-            self.call(BASE + '/trust', self.pin, 'admin')
+                self.apply(plan, Conflict)
+            self.pin()
             self.apply(plan)
             self.assertTrue(self.requests)
             self.assertTrue(all((site, token) == (fixture.MIRROR, 'other-secret') for site, token, _ in self.requests))

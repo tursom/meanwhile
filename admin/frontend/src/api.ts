@@ -24,47 +24,28 @@ import type {
   WorkshopUpdates,
 } from './types';
 
-type TokenPrompt = (invalid: boolean) => Promise<string | null>;
 type Presets = { presets: Record<string, Casting> };
-
-let promptToken: TokenPrompt | undefined;
-let token: string | null = '';
-let pendingToken: Promise<void> | undefined;
-
-export function onTokenRequired(prompt: TokenPrompt) {
-  promptToken = prompt;
-  return () => { promptToken = undefined; };
-}
-
-// 同一批 401 共用一次输入；迟到的响应不能使新令牌失效。
-async function fetchApi(path: string, options: RequestInit): Promise<Response> {
-  while (true) {
-    options.signal?.throwIfAborted();
-    const sent = token;
-    const headers = new Headers(options.headers);
-    if (sent) headers.set('Authorization', `Bearer ${sent}`);
-    const res = await fetch(`/api/v1${path}`, { ...options, headers, cache: 'no-store' });
-    if (res.status !== 401) return res;
-    await res.body?.cancel();
-    options.signal?.throwIfAborted();
-    if (sent === token && promptToken) {
-      pendingToken ??= promptToken(!!sent).then((value) => {
-        token = value;
-        pendingToken = undefined;
-      });
-      await pendingToken;
-    }
-    if (!token || !promptToken) throw new Error('需要访问令牌');
-  }
-}
+export type AuthConfig = { mode: 'single' | 'multi'; local: boolean; registration: boolean; features: string[] };
+export type Me = {
+  deployment_id: string; user_id: string; login: string; display_name: string; role: 'user' | 'admin';
+  credential_kind: 'session'; credential_id: string; login_method: 'local' | 'password'; expires_at: number;
+};
+type Session = { token: string; controller: AbortController; expires: number; close: (message: string) => void };
+let session: Session | undefined;
 
 export class ApiError extends Error {
   readonly status: number;
   constructor(message: string, status: number) { super(message); this.status = status; }
 }
 
-export async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetchApi(path, { headers: { 'Content-Type': 'application/json' }, ...options });
+function send(path: string, options: RequestInit, token?: string) {
+  const headers = new Headers(options.headers);
+  if (options.body) headers.set('Content-Type', 'application/json');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  return fetch(`/api/v1${path}`, { ...options, headers, cache: 'no-store', redirect: 'error' });
+}
+
+async function decode<T>(res: Response): Promise<T> {
   const text = await res.text();
   let body: any = null;
   try {
@@ -76,15 +57,77 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
     const detail = body?.detail;
     const message = Array.isArray(detail)
       ? detail.map(e => `${e.loc?.join('.') || ''}: ${e.msg}`).join('\n')
-      : detail;
+      : typeof detail === 'string' ? detail : detail?.message || detail?.code || body?.message || body?.code;
     throw new ApiError(message || `HTTP ${res.status}`, res.status);
   }
   return body as T;
 }
 
+export async function authConfig(signal: AbortSignal) {
+  return decode<AuthConfig>(await send('/auth/config', { signal }));
+}
+
+export async function signIn(method: 'login' | 'register' | 'activate' | 'local', body: object,
+  signal: AbortSignal, onClose: (message: string) => void) {
+  const { token, expires_at } = await decode<{ token: string; expires_at: number }>(
+    await send(`/auth/${method}`, { method: 'POST', body: JSON.stringify(body), signal }));
+  signal.throwIfAborted();
+  if (!token || !(expires_at * 1000 > Date.now())) throw Error('登录会话无效');
+  const me = await decode<Me>(await send('/me', { signal }, token));
+  signal.throwIfAborted();
+  const expires = Math.min(expires_at, me.expires_at) * 1000;
+  if (me.credential_kind !== 'session' || !['local', 'password'].includes(me.login_method) || !(expires > Date.now()))
+    throw Error('登录会话无效');
+  const controller = new AbortController();
+  const timer = setTimeout(() => close('会话已到期，请重新登录。'), expires - Date.now());
+  function close(message: string) {
+    if (session?.controller !== controller) return;
+    session = undefined;
+    clearTimeout(timer);
+    controller.abort();
+    onClose(message);
+  }
+  session = { token, controller, expires, close };
+  return me;
+}
+
+export function signOut(passwordChanged = false) {
+  if (!session) return;
+  const { token, close } = session;
+  close(passwordChanged ? '密码已修改，请重新登录。' : '已退出登录');
+  // Logout is the only request that must outlive the local session.
+  if (!passwordChanged) return send('/auth/logout', { method: 'POST', body: '{}', keepalive: true }, token)
+    .then(res => { if (!res.ok && res.status !== 401) throw Error('退出未获服务端确认'); });
+}
+
+function checkSession() {
+  if (session && Date.now() >= session.expires) session.close('会话已到期，请重新登录。');
+  if (!session) throw new ApiError('请重新登录', 401);
+  return session;
+}
+
+async function fetchApi(path: string, options: RequestInit) {
+  const sent = checkSession();
+  const lifetime = sent.controller.signal;
+  const signal = options.signal ? AbortSignal.any([options.signal, lifetime]) : lifetime;
+  const res = await send(path, { ...options, signal }, sent.token);
+  signal.throwIfAborted();
+  if (res.status === 401) sent.close('会话已失效，请重新登录。');
+  signal.throwIfAborted();
+  return { res, signal };
+}
+
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const { res, signal } = await fetchApi(path, options);
+  const data = await decode<T>(res);
+  signal.throwIfAborted();
+  checkSession();
+  return data;
+}
+
 // EventSource 不能附带 Authorization，使用同一请求入口读取 SSE。
 async function readEvents(signal: AbortSignal, onSync: () => void) {
-  const res = await fetchApi('/events', { signal, headers: { Accept: 'text/event-stream' } });
+  const { res } = await fetchApi('/events', { signal, headers: { Accept: 'text/event-stream' } });
   if (!res.ok || !res.body || !res.headers.get('content-type')?.startsWith('text/event-stream')) {
     await res.body?.cancel();
     return;
@@ -99,10 +142,10 @@ async function readEvents(signal: AbortSignal, onSync: () => void) {
     for (const frame of frames) {
       const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:'))
         .map((line) => line.slice(5)).join('\n');
-      if (!data) continue;
+      const name = /^event:\s*(\S+)/m.exec(frame)?.[1];
       try {
-        const event = JSON.parse(data);
-        if (event?.type === 'changed' || event?.type === 'ready') onSync();
+        const type = name && name !== 'message' ? name : JSON.parse(data)?.type;
+        if (['changed', 'ready', 'public_resources_changed'].includes(type)) onSync();
       } catch {
         // 忽略单条无法解析的消息。
       }
@@ -112,36 +155,37 @@ async function readEvents(signal: AbortSignal, onSync: () => void) {
 
 export function subscribeEvents(onSync: () => void) {
   const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, checkSession().controller.signal]);
   let retry: number | undefined;
   let refresh: number | undefined;
   let delay = 1000;
 
   const scheduleSync = () => {
-    if (controller.signal.aborted || refresh !== undefined) return;
-    refresh = window.setTimeout(() => {
+    if (signal.aborted || refresh !== undefined) return;
+    refresh = setTimeout(() => {
       refresh = undefined;
-      onSync();
+      if (!signal.aborted) onSync();
     }, 400);
   };
 
   const connect = async () => {
     const start = Date.now();
     try {
-      await readEvents(controller.signal, scheduleSync);
+      await readEvents(signal, scheduleSync);
     } catch {
       // 断网和正常 EOF 都需要重连，短连接即使收到 ready 也要退避。
     }
-    if (controller.signal.aborted) return;
+    if (signal.aborted) return;
     if (Date.now() - start > 30000) delay = 1000;
-    retry = window.setTimeout(connect, delay);
+    retry = setTimeout(connect, delay);
     delay = Math.min(delay * 2, 30000);
   };
-  connect();
-  return () => {
-    controller.abort();
+  signal.addEventListener('abort', () => {
     clearTimeout(retry);
     clearTimeout(refresh);
-  };
+  }, { once: true });
+  connect();
+  return () => controller.abort();
 }
 
 function storyQuery(lock?: ProfileLock, start?: string, player?: string) {
@@ -159,20 +203,26 @@ function workshopLockPath({ profile_id, lock_id }: ProfileLock, action: 'updates
   return `/workshop/profiles/${encodeURIComponent(profile_id)}/${action}?${new URLSearchParams({ lock_id })}`;
 }
 
+export function submissionPayload(version: string, submission: object) {
+  const request_id = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  return JSON.stringify({ ...submission, version, request_id });
+}
+
+// Keep verification material out of drafts, receipts and replay payloads.
+export async function confirmSubmission(path: string, payload: string, password?: string) {
+  const original = JSON.parse(payload);
+  const { confirmation } = await request<{ confirmation: string }>(path, {
+    method: 'POST', body: JSON.stringify({ ...original, confirm: true, password }),
+  });
+  if (!confirmation) throw Error('服务未返回确认凭据，请重新预演。');
+  return JSON.stringify({ ...original, confirmation });
+}
+
 export const api = {
-  typeInstall: (save: string, branch: string, packages: string[], confirmation?: {
-    version: string; approval: string; request_id: string;
-  }) => {
-    const path = `/saves/${encodeURIComponent(save)}/branches/${encodeURIComponent(branch)}/author`;
-    const draft = { intent: `安装类型包：${packages.join('、')}`, operations: [{ op: 'install_types', packages }] };
-    return request<{
-      save: string; branch: string; node: number; version: string; approval?: string;
-      installed_types: Record<string, { version: string; declarations: string[] }>;
-    }>(`${path}/${confirmation ? 'apply' : 'preview'}`, {
-      method: 'POST', body: JSON.stringify({ draft, ...confirmation }),
-    });
-  },
   listResources: (signal?: AbortSignal) => request<ResourceLibrary>('/resources', { signal }),
+  deletePackage: (id: string, revision: string) => request<void>(`/resources/${encodeURIComponent(id)}`, {
+    method: 'DELETE', headers: { 'If-Match': `"${revision}"` },
+  }),
   createPackage: ({ revision, name }: { revision: string; name: string }) =>
     request<ResourceLibrary & { created_package: string }>('/resources', {
       method: 'POST', body: JSON.stringify({ revision, name }),
@@ -233,13 +283,13 @@ export const api = {
 
   // Save creation
   listStories: (signal?: AbortSignal, lock?: ProfileLock) =>
-    request<{ items: StoryItem[] }>(`/stories${storyQuery(lock)}`, { signal }),
+    request<{ items: StoryItem[]; revision?: string }>(`/stories${storyQuery(lock)}`, { signal }),
   storyForm: (id: string, start?: string, player?: string, signal?: AbortSignal, lock?: ProfileLock) =>
     request<CreationForm>(`/stories/${encodeURIComponent(id)}/form${storyQuery(lock, start, player)}`, { signal }),
   castingCatalog: (id: string, start: string, signal?: AbortSignal, lock?: ProfileLock) =>
     request<CastingCatalog>(`/stories/${encodeURIComponent(id)}/casting${storyQuery(lock, start)}`, { signal }),
   previewCasting: (id: string, payload: Partial<ProfileLock> & {
-    start?: string; player?: string; answers?: Record<string, unknown>; seed?: number; casting: Casting;
+    start?: string; player?: string; answers?: Record<string, unknown>; seed?: number; casting?: Casting; preset?: string;
     inspect?: true;
   }, signal?: AbortSignal) => request<CastingPreview>(`/stories/${encodeURIComponent(id)}/casting/preview`, {
     method: 'POST', body: JSON.stringify(payload), signal,
@@ -264,6 +314,9 @@ export const api = {
   createSave: (payload: Partial<ProfileLock> & {
     name: string;
     story_id: string;
+    revision?: string;
+    preset?: string;
+    preset_digest?: string;
     start?: string;
     player?: string;
     control?: string;

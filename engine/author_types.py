@@ -4,9 +4,10 @@ from typing import Literal
 
 from pydantic import Field
 
-import resource_catalog
 import resource_runtime
+import setting
 import type_modules
+import user_scope
 from contracts import Strict
 from type_system.registry import DECLARATIONS, Namespace, TypeRegistry, digest
 
@@ -17,6 +18,8 @@ class InstallTypes(Strict):
 
 
 def install(state, op):
+    if user_scope.current() is not None and not setting.has_library():
+        raise ValueError('安装类型需要当前用户授权的封闭资源清单')
     names = InstallTypes.model_validate(op).packages
     if len(set(names)) != len(names):
         raise ValueError('请勿重复选择类型包')
@@ -29,6 +32,7 @@ def install(state, op):
     # Manifest dependencies resolve resource references. Only the IR dependency
     # closure contributes declarations, never actions, rules, views or story data.
     available = {}
+    manifests = {}
     selected = {}
     pending = list(names)
     while pending:
@@ -36,7 +40,8 @@ def install(state, op):
             raise ValueError('类型包依赖超过 128 个')
         missing = sorted(set(pending) - available.keys())
         if missing:
-            catalog = resource_catalog.load(missing)
+            catalog = setting.load_catalog(missing)
+            manifests.update(catalog['packages'])
             available.update((p.id, p) for p in resource_runtime.type_packages(catalog))
         batch, pending = pending, []
         for name in batch:
@@ -59,8 +64,16 @@ def install(state, op):
         raise ValueError('当前存档没有锁定的资源目录')
     records = catalog.setdefault('type_installs', {})
     for name, package in sorted(selected.items()):
+        # Manifest dependencies can affect inherited data without installing IR of their own.
+        closure = {}
+        pending = [name]
+        while pending:
+            key = pending.pop()
+            if key not in closure:
+                closure[key] = manifests[key]['digest']
+                pending.extend(manifests[key]['requires'])
         records[name] = {'version': package.version, 'requires': package.requires,
-                         'digest': digest(package.model_dump(mode='json'))}
+                         'digest': digest(package.model_dump(mode='json')), 'manifest_digest': digest(closure)}
 
 
 def added(before, after):

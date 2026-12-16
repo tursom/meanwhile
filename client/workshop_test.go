@@ -72,7 +72,7 @@ func TestWorkshopRequests(t *testing.T) {
 			var calls atomic.Int32
 			serve(t, func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if r.Header.Get("Authorization") != "Bearer admin-secret" || r.RequestURI != "/api/v1/workshop"+tc.path {
+				if r.Header.Get("Authorization") != "Bearer manage-secret" || r.RequestURI != "/api/v1/workshop"+tc.path {
 					t.Errorf("unexpected credentials or route: %s", r.RequestURI)
 				}
 				data, _ := io.ReadAll(r.Body)
@@ -93,7 +93,7 @@ func TestWorkshopRequests(t *testing.T) {
 				}
 				io.WriteString(w, tc.reply)
 			})
-			t.Setenv("STORY_ADMIN_TOKEN", "admin-secret")
+			t.Setenv("STORY_MANAGE_TOKEN", "manage-secret")
 			t.Setenv("STORY_TOKEN", "game-secret")
 			t.Setenv("STORY_AUTHOR_TOKEN", "author-secret")
 			invoke(t, tc.input, tc.reply, append([]string{"--json", "workshop"}, tc.args...)...)
@@ -105,13 +105,13 @@ func TestWorkshopRequests(t *testing.T) {
 }
 
 func TestWorkshopValidation(t *testing.T) {
-	serve(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected HTTP request") })
+	serveRaw(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected HTTP request") })
 	t.Setenv("STORY_TOKEN", "game-secret")
 	t.Setenv("STORY_AUTHOR_TOKEN", "author-secret")
-	if msg := failure(t, "", "workshop", "profiles"); !strings.Contains(msg, "STORY_ADMIN_TOKEN") {
+	if msg := failure(t, "", "workshop", "profiles"); !strings.Contains(msg, "STORY_MANAGE_TOKEN") {
 		t.Fatal(msg)
 	}
-	t.Setenv("STORY_ADMIN_TOKEN", "admin-secret")
+	t.Setenv("STORY_MANAGE_TOKEN", "manage-secret")
 	failure(t, "", "--request-id", "id", "workshop", "apply", workshopID)
 	if msg := failure(t, "", "workshop", "plan", "install"); !strings.Contains(msg, "用法") {
 		t.Fatal(msg)
@@ -187,21 +187,21 @@ func TestWorkshopOutputAndErrors(t *testing.T) {
 		case 2:
 			io.WriteString(w, `{"plan_id":"bad"}`)
 		case 3:
-			io.WriteString(w, `{"error":"Bearer admin-secret"}`)
+			io.WriteString(w, `{"error":"Bearer manage-secret"}`)
 		case 4:
 			w.WriteHeader(http.StatusConflict)
-			io.WriteString(w, `{"detail":"冲突 Bearer admin-secret"}`)
+			io.WriteString(w, `{"detail":"冲突 Bearer manage-secret"}`)
 		default:
 			t.Error("unexpected request")
 		}
 	})
-	t.Setenv("STORY_ADMIN_TOKEN", "admin-secret")
+	t.Setenv("STORY_MANAGE_TOKEN", "manage-secret")
 	t.Setenv("STORY_SAVE", "invalid/ignored")
 	invoke(t, install, "{\n  \"plan_id\": \""+workshopID+"\",\n  \"size\": 9007199254740993\n}\n", "workshop", "plan")
 	failure(t, publish, "workshop", "publish-preview")
 	failure(t, "", "--json", "workshop", "profiles")
 	msg := failure(t, "", "workshop", "publish-confirm", workshopID)
-	if calls.Load() != 4 || !strings.Contains(msg, "409") || strings.Contains(msg, "admin-secret") {
+	if calls.Load() != 4 || !strings.Contains(msg, "409") || strings.Contains(msg, "manage-secret") {
 		t.Fatal(msg)
 	}
 }

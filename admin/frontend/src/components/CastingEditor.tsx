@@ -54,7 +54,7 @@ function Presets({ draft, catalog, onChange }: EditorProps) {
     </select>
     <button type="button" className="btn btn-sm" disabled={!selected || busy} onClick={() => {
       setError('');
-      onChange(castingDraft(presets[selected]));
+      onChange(castingDraft(presets[selected]), selected);
     }}><FolderOpen size={14} /> 加载</button>
     <button type="button" className="btn btn-sm" disabled={busy} onClick={() => update(false)}>
       <Save size={14} /> 保存为…
@@ -130,7 +130,7 @@ function EntryFields({ row, catalog, onChange }: {
   </>;
 }
 
-type EditorProps = { draft: CastingDraft; catalog: CastingCatalog; onChange: (draft: CastingDraft) => void };
+type EditorProps = { draft: CastingDraft; catalog: CastingCatalog; onChange: (draft: CastingDraft, preset?: string) => void };
 
 export function CastingEditor({ draft, catalog, onChange }: EditorProps) {
   const { rows, links } = draft;

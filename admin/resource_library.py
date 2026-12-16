@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack, suppress
 from dataclasses import dataclass, field
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -18,13 +19,22 @@ import yaml
 import engine_bridge as bridge
 import local_files as files
 import resource_catalog
+import user_scope
 
 
 CONTENT = bridge.ROOT / 'content'
 MANIFEST = 'package.yaml'
 
 
-class RevisionConflict(ValueError):
+class RevisionConflict(bridge.engine_story.VersionConflict):
+    pass
+
+
+class PreconditionFailed(RevisionConflict):
+    pass
+
+
+class AccessDenied(ValueError):
     pass
 
 
@@ -58,7 +68,7 @@ def _directory(name: Path | str, parent: int | Path | None = None):
         except FileNotFoundError:
             raise
         except OSError as exc:
-            raise ValueError(f'资源目录不可用或为符号链接：{name}') from exc
+            raise ValueError(f'资源目录不可用或为符号链接：{Path(name).name}') from exc
         yield folder
 
 
@@ -95,28 +105,88 @@ def _read(root: int | Path, path: Path, snapshot: _Snapshot, *, player: bool) ->
                 snapshot.identities[path / name / MANIFEST] = _identity(manifest_info)
 
 
-def _snapshot(parent: int | Path) -> _Snapshot:
+def _snapshot(parents: dict[Path, int | Path]) -> _Snapshot:
     result = _Snapshot()
-    for path, player in ((CONTENT, False), (resource_catalog.player_root(CONTENT), True)):
+    for path, parent in parents.items():
         with ExitStack() as stack:
             try:
                 root = stack.enter_context(_directory(path.name, parent))
             except FileNotFoundError:
                 continue
-            _read(root, path, result, player=player)
+            _read(root, path, result, player=path != CONTENT)
     return result
 
 
-def _revision(sources: dict[str, _Source]) -> str:
+def _digest(data) -> str:
     # Include comments, formatting and dependencies, not just semantic versions.
-    return sha256(json.dumps(sources, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _revisions(sources: dict[str, _Source]) -> dict[str, str]:
+    storage = user_scope.current()
+    if storage is None:
+        return {'revision': _digest(sources)}
+    public = _digest({k: v for k, v in sources.items() if v.namespace is None})
+    private = _digest({k: v for k, v in sources.items() if v.namespace is not None})
+    return {'public_revision': public, 'private_revision': private,
+            'revision': _digest([storage.deployment_id, storage.user_id, public, private])}
+
+
+def _revision(sources: dict[str, _Source]) -> str:
+    return _revisions(sources)['revision']
 
 
 @contextmanager
-def _workspace():
-    # Both roots share a lock even before the first player package exists.
-    with _directory(CONTENT.parent) as parent, files.locked(parent):
-        yield parent, _snapshot(parent)
+def _workspace(*, public_only=False):
+    storage = user_scope.current()
+    with ExitStack() as stack:
+        parent = stack.enter_context(_directory(CONTENT.parent))
+        parents = {CONTENT: parent}
+        if storage is None or public_only or os.name == 'nt':
+            stack.enter_context(files.locked(parent))
+        else:
+            # Shared across users; the pinned directory descriptor releases it on close.
+            import fcntl
+            fcntl.flock(parent, fcntl.LOCK_SH)
+        if storage is None:
+            parents[resource_catalog.player_root(CONTENT)] = parent
+        elif not public_only:
+            private_parent = stack.enter_context(_directory(storage.root))
+            private = stack.enter_context(_directory(storage.private.name, private_parent))
+            stack.enter_context(files.locked(private))
+            parents[storage.private] = private_parent
+        snapshot = _snapshot(parents)
+        if storage is not None and not public_only and (
+                snapshot.identities.get(storage.private) != _identity(files.info(private))):
+            raise RevisionConflict('私有资源目录已变化，请刷新后重试')
+        yield parents, snapshot
+
+
+@lru_cache(maxsize=8)
+def _prepared(deployment_id, user_id, revision, sources):
+    manifests = {key: resource_catalog.parse_manifest(source.raw) for key, source in sources}
+    return bridge.setting.prepare_library(manifests, workspace=True)
+
+
+@contextmanager
+def scoped_manifests(revision: str | None = None):
+    """Pin one authorized local library. Enter before engine, slots and save locks."""
+    storage = user_scope.current()
+    if storage is None:
+        yield None
+        return
+    with _workspace() as (parents, snapshot):
+        actual = _revision(snapshot.sources)
+        if revision is not None and revision != actual:
+            raise RevisionConflict('资源库版本已变化，请重新预览')
+        try:
+            prepared = _prepared(storage.deployment_id, storage.user_id, actual, tuple(snapshot.sources.items()))
+        except ValueError as exc:
+            raise RevisionConflict(f'资源库无效，请先修复：{exc}') from exc
+        if revision is not None and snapshot != _snapshot(parents):
+            raise RevisionConflict('资源库在校验期间已变化，请重新预览')
+        with bridge.setting.use_library(prepared):
+            yield actual
 
 
 def source_snapshot() -> tuple[dict[str, str], str]:
@@ -165,12 +235,18 @@ def _stage(folder: int | Path, raw: str, *, create: bool):
         raise
 
 
-def _store(parent: int | Path, snapshot: _Snapshot, name: str, source: _Source) -> None:
+def _store(parents: dict[Path, int | Path], snapshot: _Snapshot, name: str, source: _Source) -> None:
+    if source.namespace != resource_catalog.workspace_namespace(name, player=source.namespace is not None):
+        raise AccessDenied('资源包命名空间与目标不符')
     path = CONTENT if source.namespace is None else resource_catalog.player_root(CONTENT)
+    parent = parents[path]
     create = name not in snapshot.sources
     conflict = '资源库在校验期间已变化，请刷新后重试'
     try:
         with ExitStack() as stack:
+            storage = user_scope.current()
+            if storage is not None and source.namespace is not None:
+                stack.enter_context(storage.reserve(len(source.raw.encode('utf-8'))))
             root = stack.enter_context(_target(parent, path.name, create=path not in snapshot.identities))
             root_id = _identity(files.info(root))
             if snapshot.identities.setdefault(path, root_id) != root_id:
@@ -179,8 +255,11 @@ def _store(parent: int | Path, snapshot: _Snapshot, name: str, source: _Source) 
             if not create and _identity(files.info(folder)) != snapshot.identities[path / name]:
                 raise RevisionConflict(conflict)
             tmp, staged = stack.enter_context(_stage(folder, source.raw, create=create))
-            if (_snapshot(parent) != snapshot
-                    or not os.path.samestat(files.info(parent), CONTENT.parent.lstat())
+            if storage is not None and source.namespace is not None:
+                from story_server.capacity import disk_check
+                disk_check(storage.root)
+            if (_snapshot(parents) != snapshot
+                    or not os.path.samestat(files.info(parent), path.parent.lstat())
                     or not os.path.samestat(files.info(root), files.info(parent, path.name))
                     or not os.path.samestat(files.info(folder), files.info(root, name))
                     or _identity(files.info(folder, tmp)) != staged):
@@ -244,7 +323,7 @@ def _view(sources: dict[str, _Source], changed: str | None = None) -> dict:
     for rid, targets in sorted(catalog['references'].items()):
         for target in targets:
             reverse.setdefault(target, []).append(rid)
-    return {**catalog, 'referenced_by': reverse, 'manifests': manifests, 'revision': _revision(sources),
+    return {**catalog, 'referenced_by': reverse, 'manifests': manifests, **_revisions(sources),
             'validation': {'valid': not errors, 'errors': errors}}
 
 
@@ -336,8 +415,19 @@ def edit_package(name: str, revision: str, *, raw: str | None = None, resource: 
                  create: bool = False, save: bool = False) -> dict:
     if (raw is None) == (resource is None) or (create and resource is None):
         raise ValueError('请提交整份 raw 清单或单个 resource；新建资源需提供 resource')
-    with _workspace() as (parent, snapshot):
-        snapshot.check_revision(revision)
+    storage = user_scope.current()
+    public = storage is not None and not resource_catalog.is_player(name)
+    if public:
+        resource_catalog.workspace_namespace(name, player=False)
+        if (storage.principal.role != 'admin' or storage.principal.kind != 'session'
+                or 'public_edit' not in storage.features):
+            raise AccessDenied('未获准维护公共资源')
+    with _workspace(public_only=public) as (parent, snapshot):
+        if public:
+            if revision != _revisions(snapshot.sources)['public_revision']:
+                raise RevisionConflict('公共资源版本已变化，请刷新后重试')
+        else:
+            snapshot.check_revision(revision)
         original = snapshot.sources.get(name)
         if original is None:
             # Existing keys were already checked against their physical root by _read.
@@ -362,5 +452,48 @@ def edit_package(name: str, revision: str, *, raw: str | None = None, resource: 
         view = _view({**snapshot.sources, name: source}, changed=name)
         if save:
             _store(parent, snapshot, name, source)
+            if public:
+                # This view intentionally does not read or validate the editor's private packages.
+                return {**view, 'public_only': True, 'revision': view['public_revision']}
             return view
         return view['validation']
+
+
+def delete_package(name: str, revision: str) -> dict:
+    if not resource_catalog.is_player(name):
+        resource_catalog.workspace_namespace(name, player=False)
+        raise AccessDenied('只能删除本人的私有资源包')
+    with _workspace() as (parents, snapshot):
+        if revision != _revision(snapshot.sources):
+            raise PreconditionFailed('资源库版本已变化，请刷新后重试')
+        source = snapshot.sources.get(name)
+        if source is None or source.namespace != name:
+            raise FileNotFoundError(f'未知私有资源包：{name}')
+        remaining = snapshot.sources.copy()
+        del remaining[name]
+        for key, other in remaining.items():
+            if other.namespace is None:
+                continue
+            try:
+                manifest = resource_catalog.parse_manifest(other.raw)
+            except ValueError as exc:
+                raise RevisionConflict(f'无法核对依赖，请先修复：{key}') from exc
+            if name in resource_catalog.package_dependencies(manifest):
+                raise RevisionConflict(f'{key} 仍依赖此资源包')
+        view = _view(remaining)
+        path = resource_catalog.player_root(CONTENT)
+        parent = parents[path]
+        with _directory(path.name, parent) as root:
+            with _directory(name, root) as folder:
+                if (os.listdir(folder) != [MANIFEST] or _snapshot(parents) != snapshot
+                        or not os.path.samestat(files.info(parent), path.parent.lstat())
+                        or _identity(files.info(root)) != snapshot.identities[path]
+                        or _identity(files.info(folder)) != snapshot.identities[path / name]
+                        or _identity(files.info(folder, MANIFEST)) != snapshot.identities[path / name / MANIFEST]):
+                    raise RevisionConflict('资源包目录已变化或含其他文件，请核对后重试')
+                files.unlink(folder, MANIFEST)
+            # Publication is removal of the manifest. Never recursively delete unexpected files.
+            with suppress(OSError):
+                if _identity(files.info(root, name)) == snapshot.identities[path / name]:
+                    files.rmdir(root, name)
+        return view

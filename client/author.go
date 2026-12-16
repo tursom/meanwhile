@@ -1,11 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -16,16 +16,41 @@ const authorUsage = `author preview [文件或 -]
 
 var requestID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 
-func authorToken(game string) (string, error) {
-	for _, key := range []string{"STORY_AUTHOR_TOKEN", "STORY_ADMIN_TOKEN"} {
-		if token := os.Getenv(key); token != "" && token != game {
-			return token, nil
+type authorApply struct {
+	Approval     string          `json:"approval"`
+	Draft        json.RawMessage `json:"draft"`
+	RequestID    string          `json:"request_id"`
+	Version      string          `json:"version"`
+	Confirmation string          `json:"confirmation,omitempty"`
+}
+
+func (api *apiClient) confirmAuthor(path string, body *authorApply) error {
+	request := struct {
+		authorApply
+		Confirm bool `json:"confirm"`
+	}{*body, true}
+	var reply struct{ Confirmation string }
+	if _, err := api.call(path+"/author/confirm", request, &reply); err != nil {
+		return err
+	}
+	if !validToken(reply.Confirmation) {
+		return errors.New("创世确认响应缺少有效的 confirmation")
+	}
+	api.secrets = append(api.secrets, reply.Confirmation)
+	body.Confirmation = reply.Confirmation
+	return nil
+}
+
+func confirmationRequired(fields map[string]json.RawMessage) bool {
+	for _, key := range []string{"code", "detail", "error", "message"} {
+		var code string
+		var detail struct{ Code string }
+		if json.Unmarshal(fields[key], &code) == nil && code == "confirmation_required" ||
+			json.Unmarshal(fields[key], &detail) == nil && detail.Code == "confirmation_required" {
+			return true
 		}
 	}
-	if game != "" {
-		return "", errors.New("author apply 需要独立的 STORY_AUTHOR_TOKEN 或 STORY_ADMIN_TOKEN")
-	}
-	return "", nil // Local no-token mode still requires version and approval.
+	return false
 }
 
 func validHex(value string, size int) bool {
@@ -38,7 +63,7 @@ func (opt options) authorRequest(args []string, in io.Reader) (string, any, erro
 		return "", nil, usageErr
 	}
 	action, args := args[0], args[1:]
-	body := map[string]any{}
+	var apply authorApply
 	switch action {
 	case "history":
 		fs := flag.NewFlagSet("author history", flag.ContinueOnError)
@@ -55,7 +80,7 @@ func (opt options) authorRequest(args []string, in io.Reader) (string, any, erro
 		if !requestID.MatchString(opt.id) {
 			return "", nil, errors.New("request_id 无效")
 		}
-		body["version"], body["approval"], body["request_id"] = args[0], args[2], opt.id
+		apply.Version, apply.Approval, apply.RequestID = args[0], args[2], opt.id
 		args = args[3:]
 	case "preview":
 	default:
@@ -69,6 +94,9 @@ func (opt options) authorRequest(args []string, in io.Reader) (string, any, erro
 		path = args[0]
 	}
 	draft, err := readObject(path, in)
-	body["draft"] = draft
-	return "/author/" + action, body, err
+	if action == "apply" {
+		apply.Draft = draft
+		return "/author/apply", &apply, err
+	}
+	return "/author/preview", map[string]any{"draft": draft}, err
 }

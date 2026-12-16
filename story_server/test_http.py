@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context
 import json
 import os
 from pathlib import Path
@@ -20,8 +21,10 @@ from urllib.request import Request, urlopen
 import uvicorn
 
 from story_server import ROOT
+from story_server.accounts import Accounts
 from story_server.main import create_app, start
 from story_server.service import bridge, story
+from user_scope import UserStorage, bind
 
 
 TURN = {'input': '等一会儿', 'minutes': 1, 'narration': '雨声稍歇。'}
@@ -31,20 +34,68 @@ MAIN = SAVE + '/branches/main'
 SIDE = SAVE + '/branches/side'
 
 
+class ScopedUser:
+    features = frozenset()
+
+    def fresh_user(self, *, bind_engine=True):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.assertFalse(root.is_relative_to(ROOT))
+        self.enterContext(patch.dict(os.environ, STORY_MODE='single', STORY_DATA_DIR=str(root)))
+        for key in ('STORY_TOKEN', 'STORY_ADMIN_TOKEN', 'STORY_MANAGE_TOKEN', 'STORY_AUTHOR_TOKEN',
+                    'STORY_WORKSHOP_HOME', 'STORY_SWARM_PEERS', 'STORY_FEATURES', 'STORY_ALLOWED_ORIGINS'):
+            os.environ.pop(key, None)
+        self.accounts = self.enterContext(Accounts.open())
+        self.assertEqual(self.accounts.root, root)
+        session = self.accounts.local()
+        self.principal = self.accounts.authenticate(session['token'])
+        self.tokens = {'admin': session['token']}
+        for kind in ('game', 'author', 'manage'):
+            self.tokens[kind] = self.accounts.issue(self.principal, kind, 'test', session['expires_at'])['token']
+        self.storage = UserStorage(self.accounts, self.principal, features=self.features)
+        self.slots = root / 'users' / self.principal.user_id / 'saves'
+        if bind_engine:
+            self.enterContext(bind(self.storage))
+            self.assertEqual(story.slot('probe'), self.slots / 'probe.sqlite')
+
+    def bearer(self, token):
+        return 'Bearer ' + self.tokens.get(token, token)
+
+    def grant_model(self, feature, *, base_url='', api_key=''):
+        from story_server import model_budget
+        limits = model_budget.Limits(concurrent=8, daily_tokens=10**8, daily_micros=10**9)
+        settings = model_budget.ModelSettings(model='test', base_url=base_url, api_key=api_key,
+                                              max_output_tokens=65536, max_calls=4, call_micros=1, token_micros=1,
+                                              **{feature: frozenset({self.principal.user_id})})
+        budget = model_budget.configure(self.accounts, {'test': settings}, per_user=limits, total=limits)
+        key = self.accounts.deployment_id, self.accounts.root
+
+        def release():
+            budget.stop.set()
+            with model_budget._lock:
+                if model_budget._registry.get(key) is budget:
+                    del model_budget._registry[key]
+
+        self.addCleanup(release)
+
+
 class ListenerConfig(unittest.TestCase):
     def test_only_story_host_and_port_configure_listener(self):
-        with patch.dict(os.environ, ADMIN_HOST='localhost', ADMIN_PORT='1234', clear=True), patch('uvicorn.run') as run:
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, STORY_DATA_DIR=root, STORY_MODE='single',
+                ADMIN_HOST='localhost', ADMIN_PORT='1234', clear=True), patch('uvicorn.run') as run:
             start()
+            run.call_args.args[0].state.accounts.close()
             self.assertEqual((run.call_args.kwargs['host'], run.call_args.kwargs['port']), ('127.0.0.1', 8765))
             os.environ.update(STORY_HOST='localhost', STORY_PORT='2345')
             start()
+            run.call_args.args[0].state.accounts.close()
             self.assertEqual((run.call_args.kwargs['host'], run.call_args.kwargs['port']), ('localhost', 2345))
 
 
-class EarlyRejection(unittest.IsolatedAsyncioTestCase):
+class EarlyRejection(ScopedUser, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        with patch.dict(os.environ, STORY_TOKEN='game', STORY_ADMIN_TOKEN='admin', STORY_AUTHOR_TOKEN=''):
-            self.app = create_app()
+        self.fresh_user(bind_engine=False)
+        self.app = create_app()
+        self.addCleanup(self.app.state.accounts.close)
 
     async def post(self, path, headers, receive):
         scope = {'type': 'http', 'method': 'POST', 'path': path, 'headers': [(b'connection', b'close'), *headers]}
@@ -53,10 +104,10 @@ class EarlyRejection(unittest.IsolatedAsyncioTestCase):
         return send.await_args_list[0].args[0]['status']
 
     async def test_short_connection_drains_small_body_before_rejection(self):
-        for path, token, status in [('/api/v1/saves/test/branches/main/author/apply', b'game', 403),
-                                    ('/api/v1/saves/new', b'bad', 401), ('/api/saves/new', b'game', 404)]:
+        for path, token, status in [('/api/v1/saves/test/branches/main/author/apply', 'game', 403),
+                                    ('/api/v1/saves/new', 'bad', 401), ('/api/saves/new', 'game', 404)]:
             with self.subTest(status=status):
-                headers = [(b'content-length', b'2'), (b'authorization', b'Bearer ' + token)]
+                headers = [(b'content-length', b'2'), (b'authorization', self.bearer(token).encode())]
                 receive = AsyncMock(side_effect=[{'type': 'http.request', 'body': b'{', 'more_body': True},
                                                  {'type': 'http.request', 'body': b'}'}])
                 self.assertEqual(await self.post(path, headers, receive), status)
@@ -74,20 +125,20 @@ class EarlyRejection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 401)
 
 
-class IsolatedHTTP(unittest.TestCase):
+class IsolatedHTTP(ScopedUser, unittest.TestCase):
     def setUp(self):
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.multiple(story, SLOTS=tmp, ACTIVE=tmp / 'CURRENT'))
+        self.fresh_user()
         self.enterContext(patch('story_server.main.DIST', ROOT / 'admin' / 'frontend'))
-        self.enterContext(patch.dict(os.environ, STORY_TOKEN='game', STORY_ADMIN_TOKEN='admin', STORY_AUTHOR_TOKEN=''))
         self.start()
 
     def start(self):
         sock = socket.socket()
         sock.bind(('127.0.0.1', 0))
         self.url = f'http://127.0.0.1:{sock.getsockname()[1]}'
-        server = uvicorn.Server(uvicorn.Config(create_app(), log_level='warning'))
-        thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
+        os.environ.update(STORY_HOST='127.0.0.1', STORY_PORT=str(sock.getsockname()[1]))
+        app = create_app(accounts=self.accounts, features=self.features)
+        server = uvicorn.Server(uvicorn.Config(app, log_level='warning', proxy_headers=False))
+        thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True, context=Context())
         thread.start()
 
         def stop():
@@ -103,6 +154,12 @@ class IsolatedHTTP(unittest.TestCase):
         self.fail('server did not start')
 
     def call(self, path, body=None, token='game', expected=200, *, replayed=None, method=None):
+        if (path == '/api/v1/saves/new' and token in ('admin', 'manage') and body
+                and not {'revision', 'profile_id', 'lock_id'}.intersection(body)):
+            body = dict(body, revision=self.call('/api/v1/stories', token=token)['revision'])
+        return self.send_request(path, body, self.tokens.get(token, token), expected, replayed=replayed, method=method)
+
+    def send_request(self, path, body, token, expected, *, replayed=None, method=None):
         data = json.dumps(body).encode() if body is not None else None
         req = Request(self.url + path, data, {'Content-Type': 'application/json'}, method=method)
         if token is not None:
@@ -120,6 +177,25 @@ class IsolatedHTTP(unittest.TestCase):
                 self.assertEqual(resp.headers.get('Idempotency-Replayed'), str(replayed).lower())
             return json.loads(raw)
 
+    def confirmed(self, branch, body):
+        proof = self.call(branch + '/author/confirm', dict(body, confirm=True), 'admin')
+        return dict(body, confirmation=proof['confirmation'])
+
+    def confirmed_execution(self, branch, body):
+        intent = dict(version=body['version'], execution=True, draft=body['intent'])
+        trial = self.call(branch + '/assist', intent, 'admin')
+        self.assertEqual(trial['status'], 'requires_execution')
+        self.assertEqual(trial['quote']['model_id'], 'test')
+        request = dict(trial, request_id=body['request_id'])
+        proof = self.call(branch + '/turn-executions/confirm', request, 'admin')
+        return dict(body, confirmation=proof['confirmation'])
+
+    def client_env(self, *, author=False):
+        env = dict(os.environ, STORY_URL=self.url, STORY_TOKEN=self.tokens['game'])
+        if author:
+            env['STORY_AUTHOR_TOKEN'] = self.tokens['author']
+        return env
+
     def assert_unchanged_root(self, before):
         path = story.slot('测试档')
         with story.database(path) as db:
@@ -129,6 +205,17 @@ class IsolatedHTTP(unittest.TestCase):
 
 
 class AdminHTTP(IsolatedHTTP):
+    def test_create_requires_current_scoped_revision(self):
+        path = '/api/v1/saves/new'
+        body = dict(name='测试档', story_id='daycare')
+        self.send_request(path, body, self.tokens['manage'], 400)
+        self.call(path, dict(body, revision='0' * 64), 'manage', 409)
+        self.assertEqual(self.call('/api/v1/saves')['saves'], [])
+        revision = self.call('/api/v1/resources', token='manage')['revision']
+        self.call(path, dict(body, revision=revision), 'manage')
+        self.assertTrue((self.slots / '测试档.sqlite').is_file())
+        self.assertEqual((self.slots / 'CURRENT').read_text(encoding='utf-8').strip(), body['name'])
+
     def test_unlocated_controller_and_remote_observation(self):
         detail = self.call('/api/v1/saves/new', {'name': '测试档', 'story_id': 'tide', 'control': 'harbor'}, 'admin')
         self.assertIsNotNone(detail['nodes'][0]['location'])
@@ -161,6 +248,8 @@ class AdminHTTP(IsolatedHTTP):
     def test_admin_paths_and_permissions(self):
         self.call('/api/v1/saves', token=None, expected=401)
         self.call('/api/v1/saves', token='bad', expected=401)
+        for alias in self.tokens:
+            self.send_request('/api/v1/saves', None, alias, 401)
         self.call('/api/v1/saves')
         self.assertIn('counts', self.call('/api/v1/overview', token='admin'))
         for path in ('resources', 'stories', 'saves', 'system/status'):
@@ -184,21 +273,25 @@ class AdminHTTP(IsolatedHTTP):
             self.call('/api/saves/new', {}, token=token, expected=404)
         self.call('/api/v1/missing', token='admin', expected=404)
 
-    def test_cors_preflight_only_for_versioned_api(self):
+    def test_single_mode_rejects_cross_origin_preflights(self):
         headers = {'Origin': 'http://localhost:5173', 'Access-Control-Request-Method': 'POST'}
-        with urlopen(Request(self.url + '/api/v1/cards', headers=headers, method='OPTIONS'), timeout=5) as response:
-            self.assertEqual(response.headers['Access-Control-Allow-Origin'], headers['Origin'])
-        with self.assertRaises(HTTPError) as err:
-            urlopen(Request(self.url + '/api/cards', headers=headers, method='OPTIONS'), timeout=5)
-        with err.exception as response:
-            self.assertEqual(response.code, 404)
+        for path, status in (('/api/v1/auth/local', 405), ('/api/v1/cards', 404), ('/api/cards', 404)):
+            with self.assertRaises(HTTPError) as err:
+                urlopen(Request(self.url + path, headers=headers, method='OPTIONS'), timeout=5)
+            with err.exception as response:
+                self.assertEqual(response.code, status)
+                if status == 405:
+                    self.assertEqual(response.headers['Allow'], 'POST')
+                self.assertNotIn('Access-Control-Allow-Origin', response.headers)
 
     def test_local_mode(self):
-        with patch.dict(os.environ, STORY_TOKEN='', STORY_ADMIN_TOKEN=''):
-            self.start()
-        self.call('/api/v1/overview', token=None)
+        self.call('/api/v1/overview', token=None, expected=401)
+        session = self.call('/api/v1/auth/local', {}, token=None)
+        self.call('/api/v1/overview', token=session['token'])
+        self.assertEqual(self.accounts.authenticate(session['token']).user_id, self.principal.user_id)
         self.call('/api/overview', token=None, expected=404)
-        foreign = Request(self.url + '/api/v1/overview', headers={'Origin': 'https://example.org'})
+        foreign = Request(self.url + '/api/v1/auth/local', b'{}',
+                          headers={'Origin': 'https://example.org', 'Content-Type': 'application/json'})
         with self.assertRaises(HTTPError) as err:
             urlopen(foreign, timeout=5)
         with err.exception as response:
@@ -241,7 +334,7 @@ class AuthorHTTP(IsolatedHTTP):
         for action, body, limit in [('preview', {'draft': self.draft}, 20), ('history', None, 20),
                                     ('history?limit=3', None, 3), ('apply', self.submission, 20)]:
             write = action == 'apply'
-            result = self.call(MAIN + '/author/' + action, body, 'admin' if write else 'game')
+            result = self.call(MAIN + '/author/' + action, body, 'author' if write else 'game')
             action = action.split('?')[0]
             self.assertEqual(result['branch'], 'main')
             self.assertEqual(result['text'], f'创世 {action}\n')
@@ -249,10 +342,12 @@ class AuthorHTTP(IsolatedHTTP):
             self.assertEqual(result.get('approval'), 'b' * 64 if action == 'preview' else None)
             self.assertEqual(vars(self.execute.call_args.args[2]), {
                 'command': 'author', 'action': action, 'draft': self.draft if body else {}, 'limit': limit,
-                'version': 'a' * 16 if write else None, 'approval': 'b' * 64 if write else None})
+                'version': 'a' * 16 if write else None, 'approval': 'b' * 64 if write else None,
+                **({'confirmation': None} if write else {})})
             self.assertEqual(store.call_count, int(write))
             with story.database(story.slot('测试档')) as db:
-                self.assertEqual(db.receipt(self.submission['request_id']), result if write else None)
+                stored = dict(result, _operation='author.apply', _source_branch='main') if write else None
+                self.assertEqual(db.receipt(self.submission['request_id']), stored)
             if not write:
                 self.assert_unchanged_root(before)
         self.assertEqual(bridge.get_save_detail('测试档')['active_branch'], 'side')
@@ -263,51 +358,45 @@ class AuthorHTTP(IsolatedHTTP):
         self.call(path, self.submission, token=None, expected=401)
         self.call(path, self.submission, expected=403)
         self.call(MAIN + '/query', {'command': 'author', 'args': ['apply']}, expected=422)
-        with patch.dict(os.environ, STORY_TOKEN='game', clear=True):
-            self.start()  # Legacy admin fallback must not grant author writes.
-            self.call(path, self.submission, expected=403)
-            os.environ.update(STORY_ADMIN_TOKEN='game', STORY_AUTHOR_TOKEN='game')
-            self.start()
-            self.call(path, self.submission, expected=403)
+        self.call(path, self.submission, 'manage', 403)
+        self.call(path, self.submission, 'admin', 403)
+        for token in ('game', 'manage', 'author'):
+            self.call(MAIN + '/author/confirm', dict(self.submission, confirm=True), token, 403)
         self.execute.assert_not_called()
-        with patch.dict(os.environ, STORY_AUTHOR_TOKEN='creator'):
-            self.start()
-        self.call('/api/v1/overview', token='creator', expected=403)
-        self.call(MAIN + '/turns', self.submission, token='creator', expected=403)
-        self.call(path, self.submission, 'creator', replayed=False)
+        self.call('/api/v1/overview', token='author', expected=403)
+        self.call(MAIN + '/turns', self.submission, token='author', expected=403)
+        self.call(path, self.submission, 'author', replayed=False)
         self.call(path, self.submission, 'game', expected=403)
         self.call(path, self.submission, 'admin', replayed=True)
         self.execute.assert_called_once()
 
     def test_local_confirmation_and_validation(self):
-        with patch.dict(os.environ, STORY_TOKEN='', STORY_ADMIN_TOKEN='', STORY_AUTHOR_TOKEN=''):
-            self.start()
         path = MAIN + '/author/apply'
         for field in self.submission:
             body = self.submission.copy()
             del body[field]
-            self.call(path, body, None, 422)
+            self.call(path, body, 'admin', 422)
         for update in ({'version': 'a' * 15}, {'approval': 'g' * 64}, {'request_id': ''}, {'action': 'preview'},
                        {'branch': 'side'}, {'draft': dict(self.draft, intent=' ')}, {'draft': dict(self.draft, operations=[])}):
-            self.call(path, dict(self.submission, **update), None, 422)
-        self.call(MAIN + '/author/preview', self.submission, None, 422)
+            self.call(path, dict(self.submission, **update), 'admin', 422)
+        self.call(MAIN + '/author/preview', self.submission, 'admin', 422)
         for limit in ('0', '101'):
-            self.call(MAIN + '/author/history?limit=' + limit, token=None, expected=422)
+            self.call(MAIN + '/author/history?limit=' + limit, token='admin', expected=422)
         self.execute.assert_not_called()
-        self.call(path, dict(self.submission, approval='c' * 64), None, 400)
-        self.call(path, dict(self.submission, version='d' * 16), None, 409)
-        self.call(path, self.submission, None, replayed=False)
+        self.call(path, dict(self.submission, approval='c' * 64), 'author', 400)
+        self.call(path, dict(self.submission, version='d' * 16), 'author', 409)
+        self.call(path, self.confirmed(MAIN, self.submission), 'admin', replayed=False)
 
     def test_replay_and_sse(self):
         path = MAIN + '/author/apply'
-        req = Request(self.url + '/api/v1/events', headers={'Authorization': 'Bearer admin'})
+        req = Request(self.url + '/api/v1/events', headers={'Authorization': self.bearer('admin')})
         with urlopen(req, timeout=4) as stream:
             self.assertIn(b'ready', stream.readline())
             stream.readline()
             self.call(MAIN + '/author/preview', {'draft': self.draft})
             self.call(MAIN + '/author/history')
             self.assertFalse(select.select([stream], [], [], .1)[0])
-            first = self.call(path, self.submission, 'admin', replayed=False)
+            first = self.call(path, self.submission, 'author', replayed=False)
             self.assertIn(b'changed', stream.readline())
             stream.readline()
             self.assertEqual(self.call(path, self.submission, 'admin', replayed=True), first)
@@ -498,6 +587,8 @@ class StoryHTTP(IsolatedHTTP):
         data['request_id'] = requests[results.index(200)]
         with story.database(story.slot('测试档')) as db:
             saved = db.receipt(data['request_id'])
+            self.assertEqual(saved.pop('_operation'), 'turns')
+            self.assertEqual(saved.pop('_source_branch'), 'main')
             self.assertIsNone(db.receipt(requests[results.index(409)]))
         self.assertEqual(self.call(MAIN + '/turns', data, replayed=True), saved)
         self.assertEqual(saved['step'], 1)
@@ -598,7 +689,7 @@ class StoryHTTP(IsolatedHTTP):
     def test_client_agent_director_round_trip(self):
         def client(*args, draft=None):
             return json.loads(subprocess.check_output([CLIENT, '--url', self.url, '--save', '测试档',
-                '--branch', 'main', *args], encoding='utf-8', input=json.dumps(draft)))
+                '--branch', 'main', *args], encoding='utf-8', input=json.dumps(draft), env=self.client_env()))
         setup = self.cue_director()
         plan = client('graph', 'preview', '--director', draft={'input': TURN['input'], 'minutes': 1})
         self.assertEqual(plan['version'], setup['version'])
@@ -642,7 +733,7 @@ class StoryHTTP(IsolatedHTTP):
         self.assertNotIn('尚未决定', rendered)
 
     def test_events_and_changed_configuration(self):
-        req = Request(self.url + '/api/v1/events', headers={'Authorization': 'Bearer admin'})
+        req = Request(self.url + '/api/v1/events', headers={'Authorization': self.bearer('admin')})
         with urlopen(req, timeout=4) as stream:
             self.assertIn(b'ready', stream.readline())
             stream.readline()
@@ -658,14 +749,15 @@ class StoryHTTP(IsolatedHTTP):
     def test_native_client(self):
         def client(*args, stdin=''):
             return subprocess.check_output([CLIENT, '--url', self.url, '--save', '测试档',
-                                            '--branch', 'main', '--json', *args], encoding='utf-8', input=stdin)
+                                            '--branch', 'main', '--json', *args], encoding='utf-8', input=stdin,
+                                           env=self.client_env())
         ctx = json.loads(client('context', '测试'))
         self.assertEqual(ctx['step'], 0)
         command = [CLIENT, '--url', self.url, '--save', '测试档', '--branch', 'main']
-        text = subprocess.check_output([*command, 'context'], encoding='utf-8')
+        text = subprocess.check_output([*command, 'context'], encoding='utf-8', env=self.client_env())
         self.assertEqual(text.count('【正文篇幅】'), 1)
         self.assertIn(ctx['narration_hint'], text)
-        short = subprocess.check_output([*command, '--length', 'short', 'context'], encoding='utf-8')
+        short = subprocess.check_output([*command, '--length', 'short', 'context'], encoding='utf-8', env=self.client_env())
         self.assertEqual(short.count('【正文篇幅】'), 1)
         self.assertIn('短篇 200-400 字', short)
         self.assertIn('text', json.loads(client('scene')))
@@ -677,13 +769,13 @@ class StoryHTTP(IsolatedHTTP):
         delta = json.loads(client('context', '--since', ctx['cursor'] + ':' + result['version']))
         self.assertEqual(delta['mode'], 'delta')
         self.assertNotIn(TURN['narration'], delta['text'])
-        path = story.SLOTS / 'turn.json'
+        path = self.slots / 'turn.json'
         payment = {'from': 'traveler', 'to': 'keeper', 'amount': 1, 'reason': '药费'}
         path.write_text(json.dumps(dict(TURN, payments=[payment])), encoding='utf-8')
         brief = json.loads(json.loads(client('graph', 'preview', '--brief', '--file', path))['text'])
         self.assertEqual(brief['version'], delta['version'])
         rendered = subprocess.check_output([CLIENT, '--url', self.url, '--save', '测试档',
-            '--branch', 'main', '--render', 'commit', brief['version'], path], encoding='utf-8')
+            '--branch', 'main', '--render', 'commit', brief['version'], path], encoding='utf-8', env=self.client_env())
         self.assertIn(TURN['narration'], rendered)
         self.assertTrue(rendered.startswith('**旅人手记**'))
         self.assertEqual(rendered.count(TURN['narration']), 1)

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from . import swarm
 from .locks import Conflict, entries, registry, release_digest, split_root
 from .remote import MAX_PACKAGES, Digest, Name, PackagePin, Rating, Release, coordinate_parts
+from .storage import scope, standalone
 
 
 class PortablePackage(PackagePin):
@@ -31,10 +32,7 @@ def export(lock):
                     packages=[PortablePackage.model_validate(p) for p in entries(lock)]).model_dump()
 
 
-def preview(manager, profile_id, document, mirror=None):
-    profile = manager.profile(profile_id)
-    if profile['current_id']:
-        raise Conflict('请为便携清单选择新组合，不覆盖已有组合')
+def validated_lock(document):
     transfer = Transfer.model_validate(document, extra='forbid')
     packages = {p.id: p for p in transfer.packages}
     if (len(packages) != len(transfer.packages) or len(set(transfer.roots)) != len(transfer.roots)
@@ -63,13 +61,26 @@ def preview(manager, profile_id, document, mirror=None):
         check(name)
     if visited != packages.keys():
         raise ValueError('传输清单存在未引用的包')
-    lock = dict(format=3, source='@peer', roots=sorted(transfer.roots), overrides={}, packages=[
+    return dict(format=3, source='@peer', roots=sorted(transfer.roots), overrides={}, packages=[
         dict(packages[name].model_dump(), source='@peer', description='') for name in sorted(packages)])
+
+
+def preview(manager, profile_id, document, mirror=None):
+    personal = scope() is not None
+    if personal and mirror is not None:
+        raise PermissionError('个人工坊不支持镜像')
+    profile = manager.profile(profile_id)
+    if profile['current_id']:
+        raise Conflict('请为便携清单选择新组合，不覆盖已有组合')
+    lock = validated_lock(document)
     rows = manager.display_packages(lock)
     for row in rows:
         row['cached'] = manager.blob(row['sha256']) is not None
-    if not mirror and not swarm.configured() and not all(row['cached'] for row in rows):
-        raise Conflict('缓存不全，请显式配置下载节点或指定镜像')
+    if not all(row['cached'] for row in rows):
+        if personal:
+            raise Conflict('个人工坊缺少所需缓存')
+        if not mirror and not swarm.configured():
+            raise Conflict('缓存不全，请显式配置下载节点或指定镜像')
     data = dict(profile_id=profile_id, action='transfer', revision=profile['revision'], lock=lock,
                 mirror=mirror, mirror_url=registry(mirror).url if mirror else None)
     return dict(plan_id=manager.remember('profile', data), profile_id=profile_id, action='transfer',
@@ -77,6 +88,7 @@ def preview(manager, profile_id, document, mirror=None):
 
 
 def fetch(data, entry):
+    standalone()
     if not data['mirror']:
         return swarm.fetch(entry)
     remote = registry(data['mirror'])

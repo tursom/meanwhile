@@ -1,7 +1,8 @@
 """Exact-version resolution and transactional local profiles. No server dependencies."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
+import sqlite3
 import time
 from uuid import uuid4
 
@@ -11,7 +12,7 @@ import setting
 from .locks import (Conflict, SharedLock, check_format, digest, entries, reconnect, registries, registry,
                     release_digest, resolve, serialize, share, split_root)
 from .remote import MAX_BYTES, MAX_PACKAGES, Registry, Release, coordinate_parts
-from .storage import index
+from .storage import index, plan_scope, scope, standalone, writing
 from . import local, swarm, transfer, trust
 
 
@@ -37,25 +38,69 @@ def decode(package, raw):
     return manifest
 
 
+SCHEMA = '''
+    CREATE TABLE IF NOT EXISTS blobs (sha TEXT PRIMARY KEY, raw BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS locks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY, current_id TEXT, previous_id TEXT,
+                                         revision INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, created INTEGER NOT NULL, kind TEXT NOT NULL,
+                                      data TEXT, result TEXT);
+    CREATE TABLE IF NOT EXISTS bundles (name TEXT PRIMARY KEY, package_id TEXT UNIQUE NOT NULL);
+''' + trust.SCHEMA
+
+
 @contextmanager
-def database():
-    with index() as db:
-        db.executescript('''
-            CREATE TABLE IF NOT EXISTS blobs (sha TEXT PRIMARY KEY, raw BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS locks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY, current_id TEXT, previous_id TEXT,
-                                                 revision INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, created INTEGER NOT NULL, kind TEXT NOT NULL,
-                                              data TEXT, result TEXT);
-            CREATE TABLE IF NOT EXISTS bundles (name TEXT PRIMARY KEY, package_id TEXT UNIQUE NOT NULL);
-        ''')
-        db.executescript(trust.SCHEMA)
+def database(*, readonly=False):
+    with index(SCHEMA, readonly=readonly) as db:
         yield Manager(db)
+
+
+@contextmanager
+def profile_manifests(profile_id, lock_id):
+    """One closed snapshot. For save publication re-enter *inside* user.publication()."""
+    if scope() is None:
+        raise PermissionError('个人工坊需要用户身份')
+    if not profile_id or not lock_id:
+        raise ValueError('需要同时指定组合及组合锁')
+    with ExitStack() as stack:
+        try:
+            manager = stack.enter_context(database(readonly=True))
+            manager.db.execute('BEGIN')
+            manifests = manager.manifests(profile_id, lock_id)
+        except FileNotFoundError:
+            raise FileNotFoundError('组合不存在') from None
+        except (sqlite3.Error, OSError) as exc:
+            raise Conflict('工坊索引不可用') from exc
+        yield manifests
+
+
+def _offline(lock):
+    if lock['source'] == '@peer':
+        if transfer.validated_lock(transfer.export(lock)) != lock:
+            raise Conflict('便携组合锁不一致')
+    elif (lock['source'] != '@local' or lock.get('remote_locks') or lock.get('registries')
+          or lock.get('mirrors') or any(p['source'] != '@local' for p in entries(lock))):
+        raise Conflict('个人工坊不允许远程来源')
+
+
+def _offline_plan(kind, data):
+    if (kind != 'profile' or data['action'] not in ('local', 'transfer', 'rollback', 'remove')
+            or data.get('mirror') or data.get('mirror_url') or data.get('remote_locks')
+            or data.get('workspace_revision')):
+        raise Conflict('不支持此个人工坊计划')
+    _offline(data['lock'])
 
 
 class Manager:
     def __init__(self, db):
-        self.db = db
+        self._db = db
+        self._user = scope()
+
+    @property
+    def db(self):
+        if scope() is not self._user:
+            raise PermissionError('工坊请求身份已变化')
+        return self._db
 
     def lock(self, key):
         record = self.db.execute('SELECT data FROM locks WHERE id=?', (key,)).fetchone()
@@ -63,9 +108,12 @@ class Manager:
             raise Conflict('本地组合锁不存在或已损坏')
         lock = json.loads(record[0])
         check_format(lock)
+        if scope() is not None:
+            _offline(lock)
         return lock
 
     def change_source(self, name, expected_url, url):
+        standalone()
         if name in Registry.environment():
             raise Conflict('环境变量配置的上游只读')
         if url is not None:
@@ -85,15 +133,17 @@ class Manager:
             return self.profiles()
 
     def profiles(self):
-        sources = [dict(name=k, url=v.url, managed=v.managed, authenticated=bool(v.token))
-                   for k, v in Registry.sources(self.db).items()]
+        personal = scope() is not None
+        sources = [] if personal else [
+            dict(name=k, url=v.url, managed=v.managed, authenticated=bool(v.token))
+            for k, v in Registry.sources(self.db).items()]
         items = []
         for row in self.db.execute('SELECT * FROM profiles WHERE current_id IS NOT NULL ORDER BY name'):
             lock = self.lock(row['current_id'])
             items.append(dict(profile_id=row['name'], lock_id=row['current_id'], previous_lock_id=row['previous_id'],
                               source=lock['source'], roots=lock['roots'], overrides=lock.get('overrides', {}),
                               registries=lock.get('registries', {}),
-                              peer_enabled=swarm.configured(), packages=self.display_packages(lock)))
+                              peer_enabled=not personal and swarm.configured(), packages=self.display_packages(lock)))
         return {'sources': sources, 'items': items}
 
     def display_packages(self, lock):
@@ -106,6 +156,7 @@ class Manager:
         return result
 
     def repair(self, profile_id, lock_id):
+        standalone()
         lock = self.current_lock(profile_id, lock_id)
         if lock['source'] == '@local' or not swarm.configured():
             raise Conflict('仅可从显式配置的节点修复已安装的远程组合')
@@ -135,7 +186,10 @@ class Manager:
         return row[0] if row and digest(row[0]) == sha else None
 
     def current_lock(self, profile_id, lock_id):
-        if not lock_id or self.profile(profile_id)['current_id'] != lock_id:
+        current = self.profile(profile_id)['current_id']
+        if not current and scope() is not None:
+            raise FileNotFoundError('组合不存在')
+        if not lock_id or current != lock_id:
             raise Conflict('组合版本已变化，请重新选择组合')
         return self.lock(lock_id)
 
@@ -160,6 +214,20 @@ class Manager:
         return dict(items=items, roots=roots)
 
     def manifests(self, profile_id, lock_id):
+        if scope() is None:
+            return self._manifests(profile_id, lock_id)
+        try:
+            if self.db.in_transaction:
+                return self._manifests(profile_id, lock_id)
+            with self.db:
+                self.db.execute('BEGIN')
+                return self._manifests(profile_id, lock_id)
+        except Conflict:
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            raise Conflict('组合锁或原文已损坏') from exc
+
+    def _manifests(self, profile_id, lock_id):
         lock = self.current_lock(profile_id, lock_id)
         manifests = {}
         for entry in entries(lock):
@@ -168,24 +236,47 @@ class Manager:
             if raw is None:
                 raise Conflict(f'{package.coordinate} 本地缓存缺失或损坏，请重新安装')
             manifests[package.id] = decode(package, raw)
+        if scope() is not None:
+            trust.enforce(self.db, lock, remember=False)
+            packages = {p['id']: p for p in entries(lock)}
+            for entry in packages.values():
+                for name, pin in entry['requires'].items():
+                    dep = packages[name]
+                    if (pin['sha256'] != dep['sha256'] or pin['version'] != dep['version']
+                            or manifests[entry['id']]['dependency_ids'][name] != dep['package_id']):
+                        raise Conflict('组合锁依赖不一致')
         return local.restore(lock, manifests) if lock['source'] == '@local' else manifests
 
     def remember(self, kind, data):
         now, key = int(time.time()), str(uuid4())
-        self.db.execute('DELETE FROM plans WHERE result IS NULL AND created < ?', (now - 1800,))
-        self.db.execute('INSERT INTO plans VALUES(?,?,?,?,NULL)', (key, now, kind, serialize(data)))
+        user = scope()
+        if user is not None:
+            _offline_plan(kind, data)
+        encoded = serialize(data)
+        with writing(self.db, len(encoded.encode())):
+            self.db.execute('DELETE FROM plans WHERE result IS NULL AND created < ?', (now - 1800,))
+            if user is None:
+                self.db.execute('INSERT INTO plans VALUES(?,?,?,?,NULL)', (key, now, kind, encoded))
+            else:
+                self.db.execute('INSERT INTO plans VALUES(?,?,?,?,NULL,?)',
+                                (key, now, kind, encoded, plan_scope(user)))
         return key
 
     def operation(self, key):
         row = self.db.execute('SELECT * FROM plans WHERE id=?', (key,)).fetchone()
-        if not row:
+        user = scope()
+        if not row or (user is not None and row['owner'] != plan_scope(user)):
             raise FileNotFoundError('计划不存在或已经过期')
         if not row['result'] and row['created'] < time.time() - 1800:
             raise Conflict('预览已过期，请重新预览')
         return row
 
     def plan(self, action, profile_id, source=None, roots=(), overrides=None, *, shared=None):
+        if scope() is not None and (action not in ('rollback', 'remove') or source or roots or overrides or shared):
+            raise PermissionError('个人工坊不支持远程安装')
         current = self.profile(profile_id)
+        if scope() is not None and not current['current_id']:
+            raise FileNotFoundError('组合不存在')
         if action == 'install':
             previous = self.lock(current['current_id']) if current['current_id'] else None
             lock = resolve(source, roots, overrides or {}, previous, shared)
@@ -215,7 +306,11 @@ class Manager:
             raise ValueError('计划类型不符')
         if row['result']:
             return json.loads(row['result'])
-        data = json.loads(row['data'])
+        original = row['data']
+        data = json.loads(original)
+        personal = scope() is not None
+        if personal:
+            _offline_plan(row['kind'], data)
         lock, name, action = data['lock'], data['profile_id'], data['action']
         new_id = None
         staged = {}
@@ -240,7 +335,7 @@ class Manager:
                 raw = self.blob(package.sha256)
                 if raw is None and action == 'local':
                     raw = data['sources'][package.sha256].encode()
-                if raw is None and action == 'transfer':
+                if raw is None and action == 'transfer' and not personal:
                     raw = transfer.fetch(data, entry)
                 if raw is None:
                     if not remote:
@@ -255,11 +350,12 @@ class Manager:
                 pass  # Activation validates all stories and their opening dependencies.
             encoded = serialize(lock)
             new_id = digest(encoded.encode())
-        with self.db:
-            self.db.execute('BEGIN IMMEDIATE')
+        with writing(self.db, len(original.encode()) + sum(map(len, staged.values()))):
             row = self.operation(key)
             if row['result']:
                 return json.loads(row['result'])
+            if personal and row['data'] != original:
+                raise Conflict('组合计划已变化')
             current = self.profile(name)
             if current['revision'] != data['revision']:
                 raise Conflict('组合已被修改，请重新预览')
@@ -281,6 +377,7 @@ class Manager:
         return json.loads(self.operation(key)['result'])
 
     def preview_publish(self, sources, revision, *, source, namespace, id, license, rating, description, bindings):
+        standalone()
         if id not in sources:
             raise FileNotFoundError('本地包不存在')
         raw = sources[id]
@@ -336,6 +433,7 @@ class Manager:
         return identity, deps, sum(p.size for p in packages.values())
 
     def preview_bundle(self, *, source, profile_id, lock_id, namespace, id, version, license, rating, description):
+        standalone()
         identity, deps, size = self.bundle_packages(registry(source), profile_id, lock_id, id)
         requires = {name: dep['version'] for name, dep in deps.items()}
         packages = {p['id']: p['package_id'] for p in entries(self.current_lock(profile_id, lock_id))}
@@ -356,6 +454,7 @@ class Manager:
         return dict(plan_id=key, id=id, source=source, registry=identity, raw=raw, version=version, release=doc, **fields)
 
     def attach(self, key, attestations):
+        standalone()
         row = self.operation(key)
         if row['kind'] != 'publish' or row['result']:
             raise Conflict('只能向未发布的预览附加签名')
@@ -365,6 +464,7 @@ class Manager:
         return dict(plan_id=self.remember('publish', data), security=info)
 
     def publish(self, key, snapshot):
+        standalone()
         row = self.operation(key)
         if row['kind'] != 'publish':
             raise ValueError('计划类型不符')

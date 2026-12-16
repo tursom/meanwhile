@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Check, Eye, PackagePlus, RefreshCw, X } from 'lucide-react';
-import { api } from '../api';
+import { api, ApiError, confirmSubmission, request, submissionPayload } from '../api';
+import { ResourceRevision, useSession } from './Session';
 import type { SaveDetail } from '../types';
 
-type Preview = Awaited<ReturnType<typeof api.typeInstall>>;
+type Preview = {
+  save: string; branch: string; node: number; version: string; approval: string;
+  installed_types: Record<string, { version: string; declarations: string[] }>;
+};
 
 export function InstallTypes({ detail, onInstalled }: { detail: SaveDetail; onInstalled: () => void }) {
   const { name, active_branch: branch, head_detail: head } = detail;
@@ -11,6 +15,11 @@ export function InstallTypes({ detail, onInstalled }: { detail: SaveDetail; onIn
   const [options, setOptions] = useState<string[]>();
   const [selected, setSelected] = useState<string[]>([]);
   const [preview, setPreview] = useState<Preview>();
+  const [replay, setReplay] = useState<string>();
+  const [password, setPassword] = useState('');
+  const needsPassword = useSession().me.login_method === 'password';
+  const revision = useContext(ResourceRevision);
+  const path = `/saves/${encodeURIComponent(name)}/branches/${encodeURIComponent(branch)}/author`;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -21,8 +30,10 @@ export function InstallTypes({ detail, onInstalled }: { detail: SaveDetail; onIn
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || replay) return;
     const ctl = new AbortController();
+    setPassword('');
+    setPreview(undefined);
     setError('');
     setOptions(undefined);
     api.listResources(ctl.signal).then((library) => {
@@ -34,22 +45,29 @@ export function InstallTypes({ detail, onInstalled }: { detail: SaveDetail; onIn
       setOptions([...modules].filter((id) => !Object.hasOwn(head.snapshot.definitions.modules, id)).sort());
     }).catch((e) => { if (!ctl.signal.aborted) setError(e.message); });
     return () => ctl.abort();
-  }, [open, retry, head.version]);
+  }, [open, retry, head.version, revision, replay]);
 
   async function submit() {
-    if (busy || !selected.length) return;
+    if (busy || !selected.length || (preview && !replay && needsPassword && !password)) return;
     setBusy(true);
     setError('');
+    const draft = { intent: `安装类型包：${selected.join('、')}`, operations: [{ op: 'install_types', packages: selected }] };
+    let submitted: string | undefined;
     try {
-      const receipt = await api.typeInstall(name, branch, selected, preview?.approval ? {
-        approval: preview.approval, version: preview.version,
-        request_id: `types:${preview.approval}`,
-      } : undefined);
+      let body = JSON.stringify({ draft });
+      if (preview) {
+        const payload = replay ?? submissionPayload(preview.version, { draft, approval: preview.approval });
+        setPassword('');
+        body = replay ?? await confirmSubmission(`${path}/confirm`, payload, needsPassword ? password : undefined);
+        submitted = payload;
+      }
+      const receipt = await request<Preview>(`${path}/${preview ? 'apply' : 'preview'}`, { method: 'POST', body });
       if (!mounted.current) return;
       if (receipt.save !== name || receipt.branch !== branch) throw new Error('返回的存档或分支不符，请重新读取');
       if (preview) {
         setOpen(false);
         setPreview(undefined);
+        setReplay(undefined);
         onInstalled();
       } else {
         // Admin detail uses the local checkout token. Only the preview token binds this branch.
@@ -58,8 +76,14 @@ export function InstallTypes({ detail, onInstalled }: { detail: SaveDetail; onIn
         setPreview(receipt);
       }
     } catch (ex) {
-      setPreview(undefined);
-      setError((ex as Error).message);
+      if (submitted && (!(ex instanceof ApiError) || ex.status >= 500)) {
+        setReplay(submitted);
+        setError('安装结果未明，可用原请求核对回执。');
+      } else {
+        setReplay(undefined);
+        setPreview(undefined);
+        setError(replay && ex instanceof ApiError && ex.status === 403 ? '未命中回执，请先核对原分支和在途请求。' : (ex as Error).message);
+      }
     } finally {
       setBusy(false);
     }
@@ -72,13 +96,14 @@ export function InstallTypes({ detail, onInstalled }: { detail: SaveDetail; onIn
     <div className="toolbar-left">
       <strong>安装类型包 · {name} / {branch} · #{head.node}</strong>
       <button className="btn btn-sm" type="button" title="取消安装" aria-label="取消安装" disabled={busy}
-        onClick={() => { setOpen(false); setPreview(undefined); setSelected([]); }}><X size={14} /></button>
+        onClick={() => { setOpen(false); setPreview(undefined); setReplay(undefined); setSelected([]); }}><X size={14} /></button>
     </div>
     <div className="toolbar-left">
       {!options && !error && <small>正在读取资源库…</small>}
       {options?.length === 0 && <small>没有未安装的类型包</small>}
       {options?.map(id => <label key={id}>
-        <input type="checkbox" disabled={busy} checked={selected.includes(id)} onChange={() => {
+        <input type="checkbox" disabled={busy || !!replay} checked={selected.includes(id)} onChange={() => {
+          setPassword('');
           setPreview(undefined);
           setError('');
           setSelected(selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id]);
@@ -86,8 +111,8 @@ export function InstallTypes({ detail, onInstalled }: { detail: SaveDetail; onIn
       </label>)}
     </div>
     {error && <div className="toolbar-left" role="alert">{error}
-      <button type="button" className="btn btn-sm" title="重新读取类型包" aria-label="重新读取类型包"
-        onClick={() => { setSelected([]); setRetry(retry + 1); }}><RefreshCw size={14} /></button>
+      {!replay && <button type="button" className="btn btn-sm" title="重新读取类型包" aria-label="重新读取类型包"
+        onClick={() => { setSelected([]); setRetry(retry + 1); }}><RefreshCw size={14} /></button>}
     </div>}
     {preview && <div role="status">
       {Object.entries(preview.installed_types).map(([id, pkg]) => <p key={id} style={{ overflowWrap: 'anywhere' }}>
@@ -95,9 +120,11 @@ export function InstallTypes({ detail, onInstalled }: { detail: SaveDetail; onIn
       </p>)}
       <small className="muted">仅本分支新增定义，耗时 0 分钟。人物、组件实例和自动规则不变。</small>
     </div>}
-    {!!options?.length && <div className="toolbar-left">
-      <button className="btn btn-sm btn-primary" type="button" disabled={busy || !selected.length} onClick={submit}>
-        {preview ? <Check size={14} /> : <Eye size={14} />}{preview ? '确认安装' : '预览安装'}
+    {preview && !replay && needsPassword && <label className="field">当前密码<input className="input" type="password"
+      autoComplete="current-password" disabled={busy} value={password} onChange={e => setPassword(e.target.value)} /></label>}
+    {(replay || !!options?.length) && <div className="toolbar-left">
+      <button className="btn btn-sm btn-primary" type="button" disabled={busy || !selected.length || (!!preview && !replay && needsPassword && !password)} onClick={submit}>
+        {preview ? <Check size={14} /> : <Eye size={14} />}{replay ? '核对安装回执' : preview ? '确认安装' : '预览安装'}
       </button>
     </div>}
   </div>;

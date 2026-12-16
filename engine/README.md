@@ -1,5 +1,7 @@
 # 多世界文字角色扮演
 
+**账号与数据目录**：先阅读[初始化与切换](../story_server/README.md#初始化与切换)。以下 `saves/` 和 `player_content/` 相对于当前账号的 `STORY_DATA_DIR/users/<user_id>/`。离线 Python 业务命令只适用于可信本机 `single` 且未设置显式凭据。`multi` 必须经服务登录；没有权限或请求失败时，禁止改用离线 CLI。
+
 **玩家创世权**：明确要求改变设定时才走[创世操作](AUTHOR.md)。`author preview` 只读预演，核对目标和差异并取得玩家确认后才 `author apply`，`author history` 查本线记录。操作只追加零分钟管理节点，不消耗剧情回合，不产生角色记忆。普通回合不能创建创世状态、规则、锁或化身；已有 `normal` 状态可用顶层 `status_values` 编辑。另见[动态规则](AUTHOR_RULES.md)和[化身与能力](AUTHOR_ACTORS.md)。
 
 **常驻模式**：从工作区根目录运行 `./admin/start.sh`（[Windows](../story_server/README.md#windows-启动与验证) 用 `.\admin\start.ps1`），同时提供 [Admin](http://127.0.0.1:8765/) 和 [Story Engine Server](../story_server/README.md)。普通回合优先用 [Go 客户端](../client/README.md)，如 `client/story context '关键词'`、`client/story commit 版本号 turn.json`，无需启动 Python。未指定档名时使用服务的当前档及活动分支；显式 `--save` 默认选 `main`，使用其他分支时还要传 `--branch`。以 `client/story --json list` 核对当前档和分支，回合内固定同一目标。下表未被客户端支持的本地管理操作仍用 Python CLI。

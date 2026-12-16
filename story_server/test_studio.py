@@ -12,6 +12,8 @@ from .test_http import IsolatedHTTP, MAIN, SAVE, SIDE, TURN
 
 
 class StudioHTTP(IsolatedHTTP):
+    features = frozenset({'assistant'})
+
     def setUp(self):
         super().setUp()
         bridge.create_new_save('测试档', 'herbalist', switch_to=False)
@@ -100,7 +102,7 @@ class StudioHTTP(IsolatedHTTP):
         base = self.studio()
         draft = dict(TURN, narration=[{'type': 'narrative.Event', 'payment': 0}],
                      payments=[{'from': 'traveler', 'to': 'keeper', 'amount': 3, 'reason': '草药'}])
-        request = Request(self.url + '/api/v1/events', headers={'Authorization': 'Bearer admin'})
+        request = Request(self.url + '/api/v1/events', headers={'Authorization': self.bearer('admin')})
         with urlopen(request, timeout=4) as stream:
             self.assertIn(b'ready', stream.readline())
             stream.readline()

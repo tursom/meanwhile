@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import quote
 
-from story_server.test_http import IsolatedHTTP, story
+from story_server.test_http import IsolatedHTTP
 import casting_presets as presets
 
 
@@ -126,7 +126,7 @@ class CastingHTTP(IsolatedHTTP):
         self.call(PREVIEW, {'inspect': True}, expected=403)
         self.call(PREVIEW, {'inspect': True}, token=None, expected=401)
         self.call(PRESETS + '/test', method='DELETE', expected=403)
-        self.assertEqual(list(story.SLOTS.iterdir()), [])
+        self.assertEqual(list(self.slots.iterdir()), [])
 
     def test_inspect_is_strict_and_preview_only(self):
         for value in ('true', 'false', 1, None):
@@ -134,7 +134,7 @@ class CastingHTTP(IsolatedHTTP):
                 self.call(PREVIEW, {'inspect': value}, 'admin', 422)
         self.call(NEW, {'name': '测试', 'story_id': 'daycare', 'inspect': True}, 'admin', 422)
         self.call(PRESETS, {'name': '测试', 'casting': FRIEND, 'inspect': True}, 'admin', 422)
-        self.assertEqual(list(story.SLOTS.iterdir()), [])
+        self.assertEqual(list(self.slots.iterdir()), [])
 
     def test_inspect_initial_is_request_scoped_and_preset_is_reusable(self):
         profile = {'identity': {'name': '木木'}, 'supplement': 'private-preview-note'}
@@ -143,6 +143,7 @@ class CastingHTTP(IsolatedHTTP):
         args = {'preset': '改名', 'seed': 42}
         inspected = self.call(PREVIEW, dict(args, inspect=True), 'admin')
         initial = inspected.pop('initial')
+        digest = inspected.pop('preset_digest')
         child = initial['characters']['child']
         self.assertEqual(child['profile']['identity']['name'], '木木')
         self.assertEqual(child['profile']['supplement'], profile['supplement'])
@@ -151,11 +152,15 @@ class CastingHTTP(IsolatedHTTP):
         self.assertIn('scenes', initial)
         for body in (args, {'casting': plan, 'seed': 42, 'inspect': False}):
             preview = self.call(PREVIEW, body, 'admin')
+            if 'preset' in body:
+                self.assertEqual(preview.pop('preset_digest'), digest)
             self.assertEqual(preview, inspected)
             self.assertNotIn(profile['supplement'], json.dumps(preview))
             self.assertEqual(preview['cast']['child']['name'], '木木')
         self.assertEqual(self.call(PRESETS, token='admin')['presets']['改名'], plan)
-        saved = self.call(NEW, dict(args, name='测试', story_id='daycare'), 'admin')
+        create = dict(args, name='测试', story_id='daycare', revision=inspected['revision'])
+        self.call(NEW, create, 'admin', 400)
+        saved = self.call(NEW, dict(create, preset_digest=digest), 'admin')
         person = saved['head_detail']['snapshot']['characters']['child']
         self.assertEqual(person['profile']['identity']['name'], '木木')
 
@@ -173,7 +178,7 @@ class CastingHTTP(IsolatedHTTP):
         empty = {'presets': {}}
         self.assertEqual(self.call(PRESETS, token='admin'), empty)
         first = self.call(PRESETS, body, 'admin')
-        self.assertEqual(first['presets'], presets.list_presets(story.SLOTS))
+        self.assertEqual(first['presets'], presets.list_presets(self.slots))
         replacement = dict(body, casting=TEACHER)
         self.call(PRESETS, replacement, 'admin', 409)
         self.call(PRESETS, dict(replacement, overwrite='false'), 'admin', 422)
@@ -185,17 +190,22 @@ class CastingHTTP(IsolatedHTTP):
         self.assertEqual(updated, self.call(PRESETS, token='admin'))
         self.assertEqual(self.call(path, token='admin', method='DELETE'), empty)
         self.call(path, token='admin', method='DELETE', expected=404)
-        self.assertEqual(presets.list_presets(story.SLOTS), {})
+        self.assertEqual(presets.list_presets(self.slots), {})
 
     def test_options_preview_and_creation(self):
         import casting
+        import resource_library
 
         start = '雨天晚接'
         options = self.call(OPTIONS + '?start=' + quote(start), token='admin')
-        self.assertEqual(options, casting.options('daycare', start=start))
+        revision = options.pop('revision')
+        with resource_library.scoped_manifests(revision):
+            self.assertEqual(options, casting.options('daycare', start=start))
         args = {'start': start, 'player': 'daycare.Child', 'answers': {'name': '小林'}, 'seed': 42}
-        presets.save(story.SLOTS, '换老师', TEACHER)
+        presets.save(self.slots, '换老师', TEACHER)
         result = self.call(PREVIEW, dict(args, preset='换老师'), 'admin')
+        digest = result.pop('preset_digest')
+        self.assertEqual(result['revision'], revision)
         self.assertEqual(result, self.call(PREVIEW, dict(args, casting=TEACHER), 'admin'))
         self.assertEqual(result['seed'], 42)
         self.assertIsInstance(result['warnings'], list)
@@ -204,25 +214,28 @@ class CastingHTTP(IsolatedHTTP):
         self.assertTrue({'card', 'name', 'occupation', 'scene', 'age_years'} <= teacher.keys())
         self.assertEqual(teacher['card'], 'shared.anna')
         self.assertEqual(self.call('/api/v1/saves'), {'active_slot': None, 'saves': []})
-        for name, source in (('预设', {'preset': '换老师'}), ('直接', {'casting': TEACHER})):
-            body = dict(args, name=name, story_id='daycare', switch_to=False, **source)
+        for name, source in (('预设', {'preset': '换老师', 'preset_digest': digest}), ('直接', {'casting': TEACHER})):
+            body = dict(args, name=name, story_id='daycare', switch_to=False, revision=revision, **source)
             detail = self.call(NEW, body, 'admin')
             snapshot = detail['head_detail']['snapshot']
             self.assertFalse(detail['active'])
             self.assertEqual(snapshot['characters']['teacher']['profile']['id'], teacher['card'])
             self.assertEqual(snapshot['resources']['seed'], result['seed'])
-        presets.delete(story.SLOTS, '换老师')
+        presets.delete(self.slots, '换老师')
         saved = self.call('/api/v1/saves/' + quote('预设'), token='admin')
         self.assertEqual(saved['head_detail']['snapshot']['characters']['teacher']['profile']['id'], 'shared.anna')
 
     def test_cross_story_reuse_and_invalid_requests(self):
-        presets.save(story.SLOTS, '朋友', FRIEND)
+        presets.save(self.slots, '朋友', FRIEND)
         for story_id in ('daycare', 'herbalist'):
             preview = self.call(f'/api/v1/stories/{story_id}/casting/preview', {'preset': '朋友'}, 'admin')
             self.assertEqual(preview['cast']['friend']['card'], 'shared.anna')
         for path, args in ((PREVIEW, {}), (NEW, {'name': '无效', 'story_id': 'daycare'})):
+            if path == NEW:
+                args['preset_digest'] = preview['preset_digest']
             self.call(path, dict(args, casting={}, preset='朋友'), 'admin', 400)
             self.call(path, dict(args, preset='不存在'), 'admin', 404)
             self.call(path, dict(args, preset=''), 'admin', 400)
+            args.pop('preset_digest', None)
             self.call(path, dict(args, casting={'add': 42}), 'admin', 400)
         self.assertEqual(self.call('/api/v1/saves'), {'active_slot': None, 'saves': []})

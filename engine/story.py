@@ -30,6 +30,7 @@ if __name__ == '__main__' and os.name == 'nt':
             stream.reconfigure(encoding='utf-8')
 
 import archive
+import user_scope
 import building_protocol as building
 import timeline as tree
 import creation
@@ -53,17 +54,27 @@ SLOTS = ROOT.parent / 'saves'
 ACTIVE = SLOTS / 'CURRENT'
 
 
+def slots():
+    storage = user_scope.current()
+    return storage.saves if storage else SLOTS
+
+
+def active_path():
+    return slots() / 'CURRENT' if user_scope.current() else ACTIVE
+
+
 def slot(name):
     if not re.fullmatch(r'[\w-][\w -]{0,47}', name) or name.endswith(' '):
         raise ValueError('存档名限 1 至 48 个字，可用文字、数字、下划线、短横线和内部空格')
     if os.name == 'nt' and os.path.isreserved(name):
         raise ValueError('存档名不能使用 Windows 保留设备名')
-    return SLOTS / f'{name}.sqlite'
+    return slots() / f'{name}.sqlite'
 
 
 def active_name():
-    if archive.regular(ACTIVE):
-        return slot(ACTIVE.read_text(encoding='utf-8').removesuffix('\n')).stem
+    marker = active_path()
+    if archive.regular(marker):
+        return slot(marker.read_text(encoding='utf-8').removesuffix('\n')).stem
     return None
 
 
@@ -74,19 +85,38 @@ def current():
 
 
 def select(path):
-    archive.regular(ACTIVE)
-    with TemporaryDirectory(dir=SLOTS) as tmp:
+    active = active_path()
+    archive.regular(active)
+    with TemporaryDirectory(dir=slots()) as tmp:
         marker = Path(tmp) / 'CURRENT'
         marker.write_text(path.stem + '\n', encoding='utf-8', newline='\n')
-        marker.replace(ACTIVE)
+        marker.replace(active)
 
 
 @contextmanager
 def database(path, mode='ro', *, check_version=True):
+    storage = user_scope.current()
+    if storage and mode == 'rwc':
+        storage.check_space(4096)
+    if storage and path.parent == storage.saves and mode in ('ro', 'rw'):
+        source = archive.stored(path)
+        if source is not None and source != path:
+            with source.open('rb') as stream:
+                try:
+                    size = archive.zstd.get_frame_info(stream.read(18)).decompressed_size
+                except archive.zstd.ZstdError:
+                    raise ValueError('归档头无效') from None
+            if not size or size > archive.MAX_SIZE:
+                raise ValueError('归档原始大小无效')
+            storage.check_space(size)
     with archive.materialize(path, mode) as physical:
         try:
             with closing(NativeDB(physical, mode)) as db:
                 yield db
+            if storage and physical != path and mode != 'ro':
+                # The database is complete in the private staging directory; a
+                # failed quota check here prevents the final file replacement.
+                storage.check_space()
         except ConflictError as exc:
             raise VersionConflict('存档版本已变化，请重新读取') from exc
 
@@ -636,12 +666,12 @@ def run(args, *, emit=print):
         import casting_presets
 
         if args.action == 'list':
-            emit(json.dumps(casting_presets.list_presets(SLOTS), ensure_ascii=False, indent=2))
+            emit(json.dumps(casting_presets.list_presets(slots()), ensure_ascii=False, indent=2))
         elif args.action == 'save':
-            casting_presets.save(SLOTS, args.name, args.casting, overwrite=args.overwrite)
+            casting_presets.save(slots(), args.name, args.casting, overwrite=args.overwrite)
             emit('已保存选角预设：', args.name)
         elif args.action == 'delete':
-            casting_presets.delete(SLOTS, args.name)
+            casting_presets.delete(slots(), args.name)
             emit('已删除选角预设：', args.name)
         return
     if cmd == 'resources':
@@ -691,7 +721,7 @@ def run(args, *, emit=print):
     if cmd == 'archive':
         if args.inactive:
             active = active_name()
-            targets = [slot(name) for name in archive.names(SLOTS) if name != active]
+            targets = [slot(name) for name in archive.names(slots()) if name != active]
             targets = [path for path in targets if archive.existing(path) == path]
         else:
             targets = [slot(args.name)]
@@ -707,7 +737,7 @@ def run(args, *, emit=print):
         return
     if cmd == 'list':
         active = active_name()
-        for name in archive.names(SLOTS):
+        for name in archive.names(slots()):
             path = slot(name)
             cold = archive.existing(path) != path
             with database(path) as db:
@@ -718,7 +748,7 @@ def run(args, *, emit=print):
         return
     if cmd in ('new', 'copy'):
         if cmd == 'new':
-            archive.regular(ACTIVE)
+            archive.regular(active_path())
         path = slot(args.name)
         create(path, args)
         if cmd != 'copy':
@@ -729,7 +759,7 @@ def run(args, *, emit=print):
     writing = cmd in ('commit', 'fork', 'checkout', 'undo', 'tag', 'control', 'visit', 'depart') or (
         cmd == 'author' and args.action == 'apply')
     if cmd == 'switch':
-        archive.regular(ACTIVE)
+        archive.regular(active_path())
     with database(path, 'rw' if writing or cmd == 'switch' else 'ro') as db, db:
         db.begin(write=writing)
         result = execute(db, path, args, emit=emit)
@@ -1234,7 +1264,7 @@ def load_creation_inputs(args):
     if args.preset is not None:
         import casting_presets
 
-        presets = casting_presets.list_presets(SLOTS)
+        presets = casting_presets.list_presets(slots())
         require(args.preset in presets, f'选角预设不存在：{args.preset!r}')
         args.casting = presets[args.preset]
     elif args.casting is not None:
@@ -1254,6 +1284,13 @@ def read_draft(source):
 
 def main():
     args = command_parser().parse_args()
+    with user_scope.offline():
+        from resource_library import scoped_manifests
+        with scoped_manifests():
+            return _run_cli(args)
+
+
+def _run_cli(args):
     if args.command == 'author' and args.action != 'history':
         args.draft = read_draft(args.draft)
     if args.command == 'graph' and args.query == 'preview':
@@ -1267,7 +1304,7 @@ def main():
         return run(args)
     if args.command == 'commit':
         args.turn = read_draft(args.draft)
-    with archive.locked(SLOTS):
+    with archive.locked(slots()):
         run(args)
 
 

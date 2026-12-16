@@ -17,8 +17,11 @@ from tests.compiler.test_compilation import DATA, approve, bindings, compile_fix
 
 
 class SpokenTurnTest(IsolatedHTTP):
+    features = frozenset({'execution'})
+
     def setUp(self):
         super().setUp()
+        self.grant_model('execution')
         package = schema.load_package((DATA / 'speech.yaml').read_bytes())
         assembly = dict(api_version='story.assembly/1', story=dict(id='street', version='1.0.0'),
                         imports=[dict(package='speech', version='1.0.0')],
@@ -48,7 +51,7 @@ class SpokenTurnTest(IsolatedHTTP):
         with story.database(self.path, 'rwc') as db, db:
             timeline.schema(db)
             self.identity = self.binding.start(db, root)
-        turn_execution.install(self.identity, self.binding)
+        turn_execution.install(self.identity, self.binding, model_id='test')
         self.addCleanup(turn_execution.install, self.identity, None)
         version = self.call(MAIN + '/studio', token='admin')['version']
         self.body = dict(version=version, request_id='speech-1', intent=dict(
@@ -64,7 +67,8 @@ class SpokenTurnTest(IsolatedHTTP):
             return TimelineStore(db).load('main')
 
     def execute(self, expected=200, **kwargs):
-        return self.call(MAIN + '/turn-executions', self.body, 'admin', expected, **kwargs)
+        body = self.body if kwargs.get('replayed') else self.confirmed_execution(MAIN, self.body)
+        return self.call(MAIN + '/turn-executions', body, 'admin', expected, **kwargs)
 
     def test_speak_then_close_preview_commit_and_retry(self):
         before = self.snapshot()
@@ -98,7 +102,8 @@ class SpokenTurnTest(IsolatedHTTP):
         for action in (dict(say(), roles=dict(actor='character:tursom', room='scene:entrance')),
                        dict(say(), roles=dict(actor='character:anna', room='scene:entrance'))):
             self.body['intent']['actions'] = [action]
-            self.execute(400)
+            self.call(MAIN + '/assist', dict(version=self.body['version'], execution=True,
+                                             draft=self.body['intent']), 'admin', 400)
             self.assertEqual(self.snapshot(), before)
 
     def test_last_moment_drift_rolls_back_native_node_and_program(self):
@@ -113,8 +118,10 @@ class SpokenTurnTest(IsolatedHTTP):
 
         before = self.snapshot()
         image = self.path.read_bytes()
-        turn_execution.install(self.identity, replace(self.binding, sample=changed))
-        self.execute(409)
+        turn_execution.install(self.identity, replace(self.binding, sample=changed), model_id='test')
+        body = self.confirmed_execution(MAIN, self.body)
+        samples.clear()
+        self.call(MAIN + '/turn-executions', body, 'admin', 409)
         self.assertEqual(len(samples), 3)
         self.assertEqual(self.snapshot(), before)
         self.assert_unchanged_root(image)

@@ -14,6 +14,7 @@ import modeling as detail
 import resource_catalog
 import resource_runtime
 import stdlib
+import user_scope
 import view_ir
 from action_contract import Rewrites
 from contracts import Nonblank, ShortText, Strict
@@ -179,18 +180,40 @@ class Story(Presentation):
 class _Library:
     manifests: dict[str, dict]
     catalog: dict
+    owner: tuple[str, str] | None
 
 
 _active: ContextVar[_Library | None] = ContextVar('setting.library', default=None)
 
 
+def _owner():
+    storage = user_scope.current()
+    return None if storage is None else (storage.deployment_id, storage.user_id)
+
+
+def _current_library():
+    active = _active.get()
+    if active is None and user_scope.current() is not None:
+        # Direct engine reads outside the management bridge still need a closed user snapshot.
+        from resource_library import scoped_manifests
+        with scoped_manifests():
+            return _active.get()
+    if active is not None and active.owner != _owner():
+        raise ValueError('当前用户缺少授权的资源清单')
+    return active
+
+
+def has_library():
+    return _active.get() is not None
+
+
 def _local_cache(fn):
-    """Only the workspace participates in the server's revision-based caches."""
+    """Only unscoped, non-request lookups can share the legacy process cache."""
     local = cache(fn)
 
     @wraps(fn)
     def lookup(*args, **kwargs):
-        return (local if _active.get() is None else fn)(*args, **kwargs)
+        return (local if not has_library() and user_scope.current() is None else fn)(*args, **kwargs)
 
     lookup.cache_clear = local.cache_clear
     lookup.cache_info = local.cache_info
@@ -199,7 +222,7 @@ def _local_cache(fn):
 
 def load_catalog(names=None):
     """Fresh assembly: casting may annotate this catalog, never the candidate library."""
-    active = _active.get()
+    active = _current_library()
     catalog = (resource_catalog.load(names) if active is None else
                resource_catalog.load_closed(active.manifests, names))
     resource_runtime.validate(catalog)
@@ -208,7 +231,7 @@ def load_catalog(names=None):
 
 @_local_cache
 def library():
-    active = _active.get()
+    active = _current_library()
     return load_catalog() if active is None else active.catalog
 
 
@@ -334,16 +357,34 @@ def _check_story(config):
         creation.fields(config, origin, definitions=definitions)
 
 
-@contextmanager
-def use_manifests(manifests: dict[str, dict]):
-    """Scope all opening lookups to one validated, closed snapshot of a combination."""
+def prepare_library(manifests: dict[str, dict], *, workspace=False):
     if not isinstance(manifests, dict):
         raise ValueError('资源组合必须是字典')
     manifests = deepcopy(manifests)
     catalog = resource_catalog.load_closed(manifests)
+    if workspace:
+        resource_catalog.validate_workspace(catalog)
     resource_runtime.validate(catalog)
-    token = _active.set(_Library(manifests, catalog))
+    return _Library(manifests, catalog, _owner())
+
+
+@contextmanager
+def use_library(prepared: _Library):
+    if prepared.owner != _owner():
+        raise ValueError('资源清单不属于当前用户')
+    token = _active.set(prepared)
     try:
+        yield
+    finally:
+        _active.reset(token)
+
+
+@contextmanager
+def use_manifests(manifests: dict[str, dict]):
+    """Scope all opening lookups to one validated, closed snapshot of a combination."""
+    prepared = prepare_library(manifests)
+    with use_library(prepared):
+        catalog = prepared.catalog
         for slug, key in _index('World', catalog, strict=True).items():
             try:
                 stdlib.select(world(slug).stdlib)
@@ -355,8 +396,6 @@ def use_manifests(manifests: dict[str, dict]):
             except ValueError as exc:
                 raise ValueError(f'{key}: {exc}') from exc
         yield
-    finally:
-        _active.reset(token)
 
 
 def type_definitions(config, *, catalog=None):

@@ -24,12 +24,41 @@ const (
 
 func serve(t *testing.T, h http.HandlerFunc) string {
 	t.Helper()
+	base := serveRaw(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/me" {
+			kind := map[string]string{
+				"Bearer game-secret": "game", "Bearer test-secret": "game",
+				"Bearer creator-secret": "author", "Bearer author-secret": "author",
+				"Bearer manage-secret": "manage",
+			}[r.Header.Get("Authorization")]
+			if r.Method != "GET" || kind == "" {
+				t.Error("invalid /me request")
+			}
+			io.WriteString(w, meReply(kind))
+			return
+		}
+		h(w, r)
+	})
+	t.Setenv("STORY_TOKEN", "game-secret")
+	return base
+}
+
+func unsetEnv(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "") // Restore the original environment at cleanup, including an unset variable.
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func serveRaw(t *testing.T, h http.HandlerFunc) string {
+	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	t.Setenv("STORY_URL", srv.URL+"/")
-	t.Setenv("STORY_TOKEN", "")
-	t.Setenv("STORY_AUTHOR_TOKEN", "")
-	t.Setenv("STORY_ADMIN_TOKEN", "")
+	for _, key := range []string{"STORY_TOKEN", "STORY_AUTHOR_TOKEN", "STORY_MANAGE_TOKEN", "STORY_ADMIN_TOKEN"} {
+		unsetEnv(t, key)
+	}
 	t.Setenv("STORY_SAVE", "")
 	t.Setenv("STORY_BRANCH", "")
 	// os.UserConfigDir uses different environment variables on Windows, macOS and Unix.
@@ -67,7 +96,7 @@ func failure(t *testing.T, input string, args ...string) string {
 
 func TestList(t *testing.T) {
 	serve(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.RequestURI != root || r.Header.Get("Authorization") != "" {
+		if r.Method != "GET" || r.RequestURI != root || r.Header.Get("Authorization") != "Bearer game-secret" {
 			t.Errorf("unexpected list request: %s %s", r.Method, r.RequestURI)
 		}
 		io.WriteString(w, listing)
@@ -478,7 +507,7 @@ func TestBadResponses(t *testing.T) {
 }
 
 func TestInvalidInputNeverSent(t *testing.T) {
-	serve(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected HTTP request") })
+	serveRaw(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected HTTP request") })
 	badFile := filepath.Join(t.TempDir(), "bad.json")
 	if err := os.WriteFile(badFile, []byte(`[]`), 0600); err != nil {
 		t.Fatal(err)
@@ -509,13 +538,13 @@ func TestInvalidInputNeverSent(t *testing.T) {
 
 func TestAddressPolicy(t *testing.T) {
 	for _, base := range []string{"http://localhost:8765", "http://127.0.0.1", "http://[::1]", "https://example.org/path/"} {
-		if _, err := newAPI(base, ""); err != nil {
+		if _, err := newAPI(base); err != nil {
 			t.Errorf("%s: %v", base, err)
 		}
 	}
 	for _, base := range []string{"file:///tmp", "http://", "http://example.org", "http://127.0.0.1.example.org",
 		"http://192.168.1.2", "http://[::]", "http://localhost@evil", "https://user:secret@host", "https://host?secret", "http://localhost:65536", "https://host#secret"} {
-		if _, err := newAPI(base, ""); err == nil || strings.Contains(err.Error(), "secret") {
+		if _, err := newAPI(base); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Errorf("%s: %v", base, err)
 		}
 	}

@@ -1,13 +1,15 @@
 """Deployment-owned native turn bindings. No code or approvals come from the save."""
 
 from collections.abc import Callable
+from contextvars import copy_context
+from copy import copy
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from compiler import canonical, verify
 from compiler.lowering import prepare
 from native_scopes import Binding
-from runtime.host import Host
+from runtime.host import Completion, Host, HostError
 from runtime.tasks import Contract
 
 
@@ -31,10 +33,11 @@ class TurnBinding:
     validate: Callable[[dict, dict, str], bool]
     render: Callable[[dict, dict], str] | None
     sample: Callable | None = None
+    model_id: str | None = None
 
     @classmethod
     def assemble(cls, assembly, packages, *, bindings, authority, host, policies, ref,
-                 plan, project, validate, render=None, sample=None):
+                 plan, project, validate, render=None, sample=None, model_id=None):
         if not isinstance(host, Host) or not isinstance(ref, str) or not ref.strip():
             raise ValueError('缺少受信运行时或策略版本')
         if not all(map(callable, (plan, project, validate))) or not all(
@@ -49,7 +52,8 @@ class TurnBinding:
                     or not callable(policy.reduce) or policy.project is not None and not callable(policy.project)):
                 raise ValueError('缺少匹配的归约契约')
             contracts[slot] = policy
-        binding = cls(ref, ir, authority, host, MappingProxyType(contracts), plan, project, validate, render, sample)
+        binding = cls(ref, ir, authority, host, MappingProxyType(contracts), plan, project, validate, render, sample,
+                      model_id)
         binding.check()
         return binding
 
@@ -59,6 +63,52 @@ class TurnBinding:
                 contract = self.contracts[task['contract_ref']]
                 if self.host.check(contract.ref).execution != task['execution']:
                     raise PermissionError('执行等级不匹配')
+
+    def metered(self, ticket, authorize):
+        """Keep the host's semaphore, session lock and narrator, never mutate its providers.
+
+        Host._generate is the common L1/L2 boundary after queuing. L2 deliberately
+        runs in an empty Context: restore the caller only for the handoff check.
+        """
+        from .model_budget import _upstream
+
+        if type(self.host) is not Host:
+            raise PermissionError('unsupported inference host')
+        context = copy_context()
+        host = copy(self.host)
+
+        def generate(provider, request, ref, deadline):
+            if request.max_output_tokens > ticket.grant.settings.max_output_tokens:
+                raise HostError('unapproved output budget')
+            denied = None
+
+            def send(prepared):
+                nonlocal denied
+                try:
+                    client_id = context.copy().run(authorize)
+                except Exception as exc:
+                    denied = exc
+                    raise
+                budget = ticket.grant.budget
+                try:
+                    with _upstream.set(client_id):
+                        reply = provider(prepared)
+                except BaseException:
+                    budget.pending(client_id)
+                    raise
+                if type(reply) is not Completion or not budget.settle(client_id, reply.output_tokens):
+                    budget.pending(client_id)
+                return reply
+
+            try:
+                return self.host._generate(send, request, ref, deadline)
+            except HostError:
+                if denied is not None:
+                    raise denied from None
+                raise
+
+        host._generate = generate
+        return replace(self, host=host)
 
     @property
     def key(self):

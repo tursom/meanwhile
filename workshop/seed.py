@@ -11,6 +11,7 @@ from time import monotonic
 from . import swarm
 from .locks import digest, entries, registries, release_digest
 from .remote import Release
+from .storage import standalone
 
 
 def _snapshot(db, profile, lock_id, selected):
@@ -71,6 +72,7 @@ class _Handler(socketserver.BaseRequestHandler):
 
 class Seed(socketserver.TCPServer):
     def __init__(self, address, releases, clients=()):
+        standalone()
         host, port = address
         host = swarm.local_ip(host)
         self.clients = {swarm.local_ip(ip) for ip in clients}

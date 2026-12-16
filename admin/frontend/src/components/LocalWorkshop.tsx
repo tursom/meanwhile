@@ -37,34 +37,9 @@ function parseDraft(raw: string): Draft {
     || (data.shared_locks !== undefined && !(Array.isArray(data.shared_locks) && data.shared_locks.every(sharedLock)))
     || !data.decisions || typeof data.decisions !== 'object' || Array.isArray(data.decisions)
     || !strings(Object.values(data.decisions))) throw new Error('无效的离线方案');
+  if (data.workspace.length || data.remote_roots?.length || data.shared_locks?.length)
+    throw new Error('个人工坊仅支持清单文件，不支持工作区、远程源或分享锁。');
   return data;
-}
-
-function WorkspacePackages({ selected, onChange }: { selected: string[]; onChange: (next: string[]) => void }) {
-  const [packages, setPackages] = useState<Record<string, string>>();
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const controller = new AbortController();
-    api.listResources(controller.signal).then(({ packages }) => {
-      if (!controller.signal.aborted) setPackages(Object.fromEntries(Object.entries(packages).map(([id, pkg]) => [id, pkg.version])));
-    }).catch((ex) => { if (!controller.signal.aborted) setError(ex.message); });
-    return () => controller.abort();
-  }, []);
-
-  const ids = new Set([...Object.keys(packages ?? {}), ...selected]);
-  return <div className="field">
-    <strong>本机运行时包 · 已选 {selected.length}</strong>
-    <small className="muted">自动包含依赖</small>
-    {error && <small role="alert" className="casting-warning">本机包列表不可用：{error}</small>}
-    {!error && !ids.size && <small className="muted">{packages ? '没有本机包' : '正在加载…'}</small>}
-    <div className="local-packages">
-      {[...ids].map((id) => <label key={id} className="local-option">
-        <input type="checkbox" checked={selected.includes(id)} onChange={(e) => onChange(e.target.checked
-          ? [...selected, id] : selected.filter((name) => name !== id))} />
-        <span className="mono">{id} <small className="muted">{packages && (Object.hasOwn(packages, id) ? packages[id] : '本机未找到')}</small></span>
-      </label>)}
-    </div>
-  </div>;
 }
 
 export function LocalWorkshop({ items, profile, sources, onTarget, onBusy, onDirty, onApplied }: {
@@ -321,7 +296,6 @@ export function LocalWorkshop({ items, profile, sources, onTarget, onBusy, onDir
             <Plus size={13} />添加粘贴框
           </button></div>
         </div>
-        <WorkspacePackages selected={workspace} onChange={(next) => { invalidate(); setWorkspace(next); }} />
       </div>
       <div className="toolbar">
         <div className="toolbar-left">

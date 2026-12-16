@@ -266,13 +266,16 @@ def main(argv=None):
     if writing != (args.approved_digest is not None):
         parser.error('--approved-digest is required only for apply')
     try:
-        path = story.slot(args.save)
-        with archive.locked(story.SLOTS), story.database(path, 'rw' if writing else 'ro') as db:
-            if writing:
-                report = apply(db, args.save, args.branch, args.target, args.approved_digest)
-            else:
-                db.begin()
-                report = preview(db, args.save, args.branch, args.target)
+        import user_scope
+        with user_scope.offline():
+            from resource_library import scoped_manifests
+            path = story.slot(args.save)
+            with scoped_manifests(), archive.locked(story.slots()), story.database(path, 'rw' if writing else 'ro') as db:
+                if writing:
+                    report = apply(db, args.save, args.branch, args.target, args.approved_digest)
+                else:
+                    db.begin()
+                    report = preview(db, args.save, args.branch, args.target)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(_json(report))

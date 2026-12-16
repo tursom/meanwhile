@@ -15,6 +15,8 @@ from pydantic import Field, JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 import yaml
 
+import user_scope
+
 
 ROOT = Path(__file__).resolve().parents[1] / 'content'
 BUILTINS = frozenset({'core.ResourceType', 'core.System', 'core.Action', 'core.Rule',
@@ -122,7 +124,12 @@ def _package_id(name):
 
 
 def player_root(content: Path) -> Path:
-    return content.parent / 'player_content'
+    storage = user_scope.current()
+    return storage.private if storage is not None else content.parent / 'player_content'
+
+
+def is_player(name: str) -> bool:
+    return bool(_PLAYER.fullmatch(_package_id(name)))
 
 
 def player_id(package_id: str) -> str:
@@ -143,6 +150,17 @@ def workspace_namespace(name: str, *, player: bool) -> str | None:
     return None
 
 
+def package_dependencies(manifest: dict) -> set[str]:
+    """Type IR has its own dependency graph in addition to manifest references."""
+    deps = set(manifest.get('requires', {}))
+    for item in manifest['resources']:
+        if item['type'] == 'core.TypePackage':
+            required = item['data'].get('requires', {})
+            if isinstance(required, dict):
+                deps.update(required)
+    return deps
+
+
 def validate_workspace(catalog: dict) -> None:
     """Workspace-only invariants; never reinterpret a pinned or workshop catalog."""
     for key, package in catalog['packages'].items():
@@ -153,9 +171,13 @@ def validate_workspace(catalog: dict) -> None:
     slugs = {}
     for rid, resource in catalog['resources'].items():
         kind = resource['type']
+        package = rid.partition('.')[0]
+        if kind == 'core.TypePackage' and not _PLAYER.fullmatch(package):
+            for dep in package_dependencies({'resources': [resource]}):
+                if _PLAYER.fullmatch(dep):
+                    raise ValueError(f'内置包 {package} 不能依赖玩家包 {dep}')
         if kind not in ('narrative.Story', 'narrative.World'):
             continue
-        package = rid.partition('.')[0]
         slug = resource['data'].get('slug')
         if not isinstance(slug, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', slug):
             raise ValueError(f'{rid} 短名无效：{slug!r}')
@@ -201,7 +223,7 @@ def _discover(root):
         return
     for folder in root.iterdir():
         if _linked(folder):
-            raise ValueError(f'资源包不允许符号链接：{folder}')
+            raise ValueError(f'资源包不允许符号链接：{folder.name}')
         path = folder / 'package.yaml'
         if folder.is_dir() and (path.exists() or _linked(path)):
             yield _package_id(folder.name)
@@ -225,20 +247,22 @@ def _manifest(root, name, overrides):
         return manifest
     path = root / name / 'package.yaml'
     if _linked(path.parent) or _linked(path):
-        raise ValueError(f'资源包不允许符号链接：{path}')
+        raise ValueError(f'资源包不允许符号链接：{name}/package.yaml')
     try:
         if name in overrides:
             raw = overrides[name]
         else:
             if not path.is_file():
                 raise ValueError('资源包不存在')
+            if path.stat().st_nlink != 1:
+                raise ValueError('资源包清单必须是独立的普通文件')
             raw = yaml.load(path.read_text(encoding='utf-8'), Loader=_Loader)
         manifest = _validate_manifest(raw)
         if manifest['id'] != name:
             raise ValueError('资源包 id 与目录名不符')
         return manifest
     except (yaml.YAMLError, ValueError, OverflowError) as exc:
-        raise ValueError(f'{path}: {exc}') from exc
+        raise ValueError(f'{name}/package.yaml: {exc}') from exc
 
 
 def _canonical(value):
@@ -294,7 +318,7 @@ def _order(edges, kind):
         raise ValueError(f'{kind}存在循环：{" -> ".join(exc.args[1])}') from exc
 
 
-def _packages(names, root, overrides, *, workspace=False):
+def _packages(names, root, overrides, *, private_root=None):
     pending = sorted(names)
     manifests = {}
     while pending:
@@ -302,9 +326,9 @@ def _packages(names, root, overrides, *, workspace=False):
         if name in manifests:
             continue
         source = root
-        if workspace and _PLAYER.fullmatch(name):
+        if private_root is not None and _PLAYER.fullmatch(name):
             workspace_namespace(name, player=True)
-            source = player_root(root)
+            source = private_root
         manifest = manifests[name] = _manifest(source, name, overrides)
         pending.extend(_package_id(dep) for dep in manifest.get('requires', {}))
 
@@ -460,10 +484,20 @@ class _Catalog:
                 'references': {key: sorted(ids) for key, ids in self.refs.items()}}
 
 
-def load(names: list[str] | None = None, root: Path | None = None, *, overrides: dict | None = None) -> dict:
-    """Load selected packages and dependencies. Overrides replace complete manifests in memory."""
-    workspace = root is None
-    root = ROOT if workspace else Path(root)
+def load(names: list[str] | None = None, root: Path | None = None, *, overrides: dict | None = None,
+         private_root: Path | None = None) -> dict:
+    """An explicit root alone is a standalone library. A workspace has two independent roots."""
+    if root is None:
+        root = ROOT
+        if private_root is None:
+            private_root = player_root(root)
+    root = Path(root)
+    workspace = private_root is not None
+    if workspace:
+        private_root = Path(private_root)
+        storage = user_scope.current()
+        if storage is not None and private_root != storage.private:
+            raise ValueError('私有资源目录不属于当前用户')
     if overrides is None:
         overrides = {}
     if not isinstance(overrides, dict) or (names is not None and not isinstance(names, list)):
@@ -474,21 +508,21 @@ def load(names: list[str] | None = None, root: Path | None = None, *, overrides:
         selected = set(overrides) if names is None else set()
         for item in names or []:
             selected.add(_package_id(item))
-        roots = (root, player_root(root)) if workspace else (root,)
+        roots = (root, private_root) if workspace else (root,)
         for directory in roots:
             if names != [] and _linked(directory):
-                raise ValueError(f'资源根目录不允许符号链接：{directory}')
+                raise ValueError(f'资源根目录不允许符号链接：{directory.name}')
             if names is None:
                 for name in _discover(directory):
                     if workspace:
                         workspace_namespace(name, player=directory != root)
                     selected.add(name)
-        catalog = _Catalog(*_packages(selected, root, overrides, workspace=workspace)).compile()
+        catalog = _Catalog(*_packages(selected, root, overrides, private_root=private_root)).compile()
         if workspace:
             validate_workspace(catalog)
         return catalog
     except (OSError, RecursionError) as exc:
-        raise ValueError(f'无法加载资源包：{exc}') from exc
+        raise ValueError('无法加载资源包') from exc
 
 
 def load_closed(manifests: dict[str, dict], names: list[str] | None = None) -> dict:

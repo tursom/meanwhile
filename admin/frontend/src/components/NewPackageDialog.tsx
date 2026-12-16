@@ -50,7 +50,7 @@ export function NewPackageDialog({ library, onRefresh, onCreated, onClose }: {
             onChange={(e) => { setName(e.target.value); if (!conflict) setError(''); }} />
           <small className="muted" id="package-name-hint">1–64 个字符 · 本地创建，自动分配包 ID</small>
         </div>
-        <small className="muted">保存目录：player_content/（Git 默认忽略）</small>
+        <small className="muted">保存到我的私人资源库</small>
         {(error || draft.error) && <div role="alert" className="alert alert-error">{error || draft.error}</div>}
         <div className="toolbar-right">
           <button type="button" className="btn" onClick={onClose}>取消</button>

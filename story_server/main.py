@@ -2,21 +2,24 @@
 
 import asyncio
 from collections import deque
-import hmac
+from contextlib import asynccontextmanager, nullcontext
 import os
 import re
 import time
 from typing import Any, Literal
 
-from anyio import CapacityLimiter, to_thread
+from anyio import to_thread
 from anyio.lowlevel import RunVar
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import ROOT
+from . import ROOT, access, identity
+from .accounts import Accounts, AccountError
+from .capacity import Scheduler, disk_check
 from .service import Gameplay, SQLiteRepository, QUERIES
 from .studio import Preview, PreviewResult, Studio, StudioGraph
 from .assistant import router as assistant_router
@@ -29,6 +32,7 @@ from admin.routes import app as management
 from author_contract import Draft as AuthorDraft
 import setting
 import story
+import user_scope
 
 
 class Submission(BaseModel):
@@ -48,6 +52,12 @@ class AuthorPreview(BaseModel):
 
 
 class AuthorApply(Submission):
+    draft: AuthorDraft
+    approval: str = Field(pattern='^[0-9a-f]{64}$')
+    confirmation: str | None = Field(None, max_length=256)
+
+
+class AuthorConfirm(Submission, identity.Verification):
     draft: AuthorDraft
     approval: str = Field(pattern='^[0-9a-f]{64}$')
 
@@ -98,9 +108,7 @@ class Output(BaseModel):
 BRANCH = '/api/v1/saves/{name}/branches/{branch}'
 DIST = ROOT / 'admin' / 'dist'
 LOCAL = ('127.0.0.1', 'localhost', '::1')
-DEV = ['http://127.0.0.1:5173', 'http://localhost:5173']
-GAME = re.compile(r'/api/v1/saves/[^/]+/branches/[^/]+/(context|turns|query)')
-AUTHOR = re.compile(r'/api/v1/saves/[^/]+/branches/[^/]+/author/(preview|apply|history)')
+FEATURES = frozenset({'public_edit', 'maintenance', 'export', 'workshop', 'assistant', 'execution'})
 
 
 async def reject(request: Request, status: int, detail: str):
@@ -116,7 +124,7 @@ async def reject(request: Request, status: int, detail: str):
                     pass
         except TimeoutError:
             pass
-    return JSONResponse({'detail': detail}, status)
+    return JSONResponse({'detail': detail}, status, headers={'Cache-Control': 'no-store'})
 
 
 def api_namespace(app):
@@ -141,69 +149,122 @@ def compute_workers():
     return int(value)
 
 
-def create_app(repository=None):
-    api = FastAPI(title='Story Engine Server', version='1.0.0')
+def create_app(repository=None, *, accounts=None, features=None):
+    if os.getenv('STORY_ADMIN_TOKEN'):
+        raise ValueError('不再支持 STORY_ADMIN_TOKEN，请移除实例令牌并初始化账号')
+    owns_accounts = accounts is None
+    accounts = accounts or Accounts.open()
+    if features is None:
+        features = os.getenv('STORY_FEATURES', '').split(',')
+    features = frozenset(f.strip() for f in features if f.strip())
+    if features - FEATURES:
+        raise ValueError('未知的 STORY_FEATURES 配置')
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            if owns_accounts:
+                accounts.close()
+
+    api = FastAPI(title='Story Engine Server', version='2.0.0', redirect_slashes=False, lifespan=lifespan)
+    api.state.accounts = accounts
+    api.state.rate = identity.RateLimit()
+    api.include_router(identity.router(accounts, features), prefix='/api/v1')
     game = Gameplay(repository or SQLiteRepository())
     workers = compute_workers()
-    # One queue per app and event loop, independent of FastAPI's default thread tokens.
-    capacity = RunVar[CapacityLimiter]('story_compute')
+    capacity = RunVar[Scheduler]('story_compute')
 
-    async def compute(func):
+    def scheduler():
         limiter = capacity.get(None)
         if limiter is None:
-            limiter = CapacityLimiter(workers)
+            limiter = Scheduler(workers)
             capacity.set(limiter)
-        return await to_thread.run_sync(func, limiter=limiter)
+        return limiter
+
+    async def compute(func):
+        storage = user_scope.current()
+
+        def execute():
+            storage.recheck()
+            return func()
+
+        return await scheduler().run(storage.user_id, execute)
 
     started = time.monotonic()
-    subscribers = set()
+    subscribers = {}
     durations = deque(maxlen=1024)
-    token = os.getenv('STORY_TOKEN', '')
-    admin_token = os.getenv('STORY_ADMIN_TOKEN', token)
-    author_token = os.getenv('STORY_AUTHOR_TOKEN', '')
-    if token and not admin_token:
-        raise ValueError('STORY_ADMIN_TOKEN 不能为空')
+
+    def authenticate(token, policy):
+        p = accounts.authenticate(token)
+        if not policy.permits(p):
+            raise HTTPException(403, '没有此接口的访问权限')
+        return user_scope.UserStorage(accounts, p, features, disk_check)
+
+    def notify(request, storage, policy, response):
+        if not 200 <= response.status_code < 300 or response.headers.get('Idempotency-Replayed') == 'true':
+            return
+        path = request.scope['path']
+        auth_change = (path in ('/api/v1/auth/logout', '/api/v1/me/password')
+                       or request.method == 'PATCH' and path.startswith('/api/v1/admin/users/'))
+        public = getattr(request.state, 'public_change', False)
+        for event, (uid, pending) in subscribers.items():
+            if public:
+                pending.add('public_resources_changed')
+            elif policy.change and storage.user_id == uid:
+                pending.add('changed')
+            if auth_change or pending:
+                event.set()
 
     @api.middleware('http')
     async def protect(request: Request, call_next):
         path = request.scope['path']
         if not path.startswith('/api/v1/'):
             return await call_next(request)
-        if admin_token or author_token:
-            auth = request.headers.get('authorization', '').encode()
-
-            def matches(secret):
-                return bool(secret) and hmac.compare_digest(auth, f'Bearer {secret}'.encode())
-
-            gameplay, admin, author = matches(token), matches(admin_token), matches(author_token)
-            if not (gameplay or admin or author):
-                return await reject(request, 401, '需要有效的访问令牌')
-            if route := AUTHOR.fullmatch(path):
-                # Legacy admin fallback and shared secrets never grant author writes.
-                if route[1] == 'apply' and gameplay:
-                    return await reject(request, 403, '需要独立的创世或管理员令牌')
-            elif not admin and not (gameplay and (GAME.fullmatch(path) or
-                                                  (path == '/api/v1/saves' and request.method == 'GET'))):
-                return await reject(request, 403, '没有此接口的访问权限')
-        else:
-            origin = request.headers.get('origin')
-            if (request.url.hostname not in LOCAL or not request.client or request.client.host not in LOCAL
-                    or (origin and origin not in DEV and origin != str(request.base_url).rstrip('/'))):
-                return await reject(request, 403, '无令牌模式仅限本机访问')
+        policy = access.policy_for(request.method, path)
+        if policy is None:
+            if request.method not in ('GET', 'HEAD') and (allowed := access.methods_for(path)):
+                response = await reject(request, 405, 'Method Not Allowed')
+                response.headers['Allow'] = ', '.join(allowed)
+                return response
+            return await reject(request, 404, 'API endpoint not found')
         begin = time.monotonic()
-        response = await call_next(request)
+        storage = None
+        try:
+            if policy is not access.PUBLIC:
+                values = request.headers.getlist('authorization')
+                if len(values) != 1 or not values[0].startswith('Bearer ') or not values[0][7:]:
+                    return await reject(request, 401, '需要有效的访问令牌')
+                storage = await to_thread.run_sync(authenticate, values[0][7:], policy)
+            with user_scope.bind(storage) if storage else nullcontext():
+                response = await call_next(request)
+                if storage:
+                    notify(request, storage, policy, response)
+                    if (path not in ('/api/v1/auth/logout', '/api/v1/me/password')
+                            and response.status_code < 400):
+                        await to_thread.run_sync(storage.recheck)
+        except (HTTPException, AccountError) as exc:
+            return await reject(request, exc.status_code if isinstance(exc, HTTPException) else exc.status, exc.detail)
         response.headers['Cache-Control'] = 'no-store'
         durations.append((time.monotonic() - begin) * 1000)
-        if (request.method in ('POST', 'PUT', 'DELETE') and 200 <= response.status_code < 300
-                and not path.endswith(('/query', '/validate', '/simulate', '/author/preview', '/casting/preview',
-                                       '/studio/preview', '/assist'))
-                and response.headers.get('Idempotency-Replayed') != 'true'):
-            for signal in subscribers:
-                signal.set()
         return response
 
-    api.add_middleware(CORSMiddleware, allow_origins=DEV, allow_methods=['*'], allow_headers=['*'])
+    origins = [s.strip() for s in os.getenv('STORY_ALLOWED_ORIGINS', '').split(',') if s.strip()]
+    if origins:
+        if accounts.mode != 'multi' or any(not s.startswith('https://') or '*' in s for s in origins):
+            raise ValueError('仅允许 multi 模式显式指定 HTTPS 来源')
+        api.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+                           allow_headers=['Authorization', 'Content-Type', 'If-Match'])
     api.add_middleware(api_namespace)
+
+    @api.exception_handler(AccountError)
+    async def account_error(request, exc):
+        return JSONResponse({'detail': exc.detail}, exc.status)
+
+    @api.exception_handler(RequestValidationError)
+    async def invalid_input(request, exc):
+        # Validation errors normally echo rejected inputs, including passwords and private drafts.
+        return JSONResponse({'detail': '请求参数不符合接口约定'}, 422)
 
     @api.exception_handler(story.VersionConflict)
     async def conflict(request, exc):
@@ -263,6 +324,13 @@ def create_app(repository=None):
     async def author_preview(name: str, branch: str, body: AuthorPreview):
         return await compute(lambda: game.author_read(name, branch, draft=body.draft.model_dump()))
 
+    @api.post(BRANCH + '/author/confirm', tags=['author'])
+    async def confirm(request: Request, name: str, branch: str, body: AuthorConfirm):
+        await to_thread.run_sync(identity.verify, request, body)
+        args = body.model_dump(exclude={'confirm', 'password'})
+        token = await compute(lambda: game.author_apply(name, branch, confirm=True, **args))
+        return {'confirmation': token}
+
     @api.get(BRANCH + '/author/history', response_model=AuthorResult,
              response_model_exclude_unset=True, tags=['author'])
     def author_history(name: str, branch: str, limit: int = Query(20, ge=1, le=100)):
@@ -282,32 +350,52 @@ def create_app(repository=None):
                 'samples': len(samples), 'p95_ms': round(samples[int(len(samples) * .95)], 2) if samples else None,
                 'cache': {f.__name__: f.cache_info()._asdict() for f in (setting.story, setting.world, setting.library)}}
 
-    @api.get('/api/v1/events', response_class=StreamingResponse, tags=['system'])
+    async def subscription():
+        with scheduler().subscribe(user_scope.current().user_id):
+            yield
+
+    @api.get('/api/v1/events', response_class=StreamingResponse, tags=['system'], dependencies=[Depends(subscription)])
     async def events():
+        storage = user_scope.current()
+
         async def stream():
             signal = asyncio.Event()
-            subscribers.add(signal)
+            pending = {'ready'}
+            subscribers[signal] = storage.user_id, pending
             try:
-                yield 'data: {"type":"ready"}\n\n'
                 while True:
-                    try:
-                        await asyncio.wait_for(signal.wait(), timeout=15)
-                    except TimeoutError:
-                        yield ': keepalive\n\n'
+                    await to_thread.run_sync(storage.recheck)
+                    signal.clear()
+                    if pending:
+                        while pending:
+                            yield 'data: {"type":"' + pending.pop() + '"}\n\n'
                     else:
-                        signal.clear()
-                        yield 'data: {"type":"changed"}\n\n'
+                        yield ': keepalive\n\n'
+                    wait = min(15, max(0, storage.principal.expires_at - time.time()))
+                    if wait <= 0:
+                        return
+                    try:
+                        await asyncio.wait_for(signal.wait(), timeout=wait)
+                    except TimeoutError:
+                        pass
+            except AccountError:
+                return
             finally:
-                subscribers.discard(signal)
+                subscribers.pop(signal, None)
         return StreamingResponse(stream(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
     api.include_router(management, prefix='/api/v1', tags=['admin'])
-    api.include_router(save_export_router(), prefix='/api/v1')
-    api.include_router(workshop_router, prefix='/api/v1')
-    api.include_router(trust_router, prefix='/api/v1')
-    api.include_router(assistant_router, prefix='/api/v1')
-    api.include_router(execution_router, prefix='/api/v1')
-    api.include_router(maintenance_router, prefix='/api/v1')
+    if 'export' in features:
+        api.include_router(save_export_router(), prefix='/api/v1')
+    if 'workshop' in features:
+        api.include_router(workshop_router, prefix='/api/v1')
+        api.include_router(trust_router, prefix='/api/v1')
+    if 'assistant' in features or 'execution' in features:
+        api.include_router(assistant_router, prefix='/api/v1')
+    if 'execution' in features:
+        api.include_router(execution_router, prefix='/api/v1')
+    if 'maintenance' in features:
+        api.include_router(maintenance_router, prefix='/api/v1')
     if (DIST / 'assets').is_dir():
         api.mount('/assets', StaticFiles(directory=DIST / 'assets'), name='assets')
     if (DIST / 'index.html').is_file():
@@ -319,13 +407,11 @@ def create_app(repository=None):
     return api
 
 
-app = create_app()
-
-
 def start():
     import uvicorn
     host = os.getenv('STORY_HOST', '127.0.0.1')
     port = int(os.getenv('STORY_PORT', '8765'))
-    if host not in LOCAL and not (os.getenv('STORY_ADMIN_TOKEN') or os.getenv('STORY_TOKEN')):
-        raise SystemExit('非本机监听必须配置令牌，请在 HTTPS 反向代理后部署')
-    uvicorn.run(app, host=host, port=port, access_log=False, workers=1, timeout_graceful_shutdown=3)
+    if host not in LOCAL:
+        raise SystemExit('仅支持回环监听，远程访问请使用 multi 模式和本机 HTTPS 反向代理')
+    uvicorn.run(create_app(), host=host, port=port, access_log=False, proxy_headers=False,
+                workers=1, timeout_graceful_shutdown=3)

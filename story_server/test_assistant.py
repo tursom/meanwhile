@@ -1,49 +1,50 @@
 """Isolated ASGI requests, temporary slots, no model/network access."""
 
 import asyncio
+from contextvars import Context
 import json
 import os
-from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from fastapi import FastAPI
-
 from story_server import assistant
-from story_server.service import bridge, story
+from story_server.service import Gameplay, SQLiteRepository, bridge, story
+from story_server.test_http import ScopedUser, create_app
+import resource_library
 
 
 TURN = {'input': '等一会儿\n不要快进。', 'narration': '雨声渐歇。', 'minutes': 1}
 KEY = 'fake-model-credential'
-ENV = {'STORY_ASSISTANT_BASE_URL': 'https://mock.invalid/v1/', 'STORY_ASSISTANT_MODEL': 'test',
-       'STORY_ASSISTANT_API_KEY': KEY, 'OPENAI_API_KEY': 'unrelated-platform', 'STORY_TOKEN': 'browser-secret'}
+BASE = 'https://mock.invalid/v1/'
 
 
-class AssistantTests(unittest.TestCase):
+class AssistantTests(ScopedUser, unittest.TestCase):
+    features = frozenset({'assistant'})
+
     def setUp(self):
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.multiple(story, SLOTS=tmp, ACTIVE=tmp / 'CURRENT'))
-        self.enterContext(patch.dict(os.environ, ENV, clear=True))
+        self.enterContext(patch.dict(os.environ, OPENAI_API_KEY='unrelated-platform', clear=True))
+        self.fresh_user()
+        self.grant_model('assistant', base_url=BASE, api_key=KEY)
+        self.game = Gameplay(SQLiteRepository())
         self.enterContext(patch('socket.create_connection', side_effect=AssertionError('network disabled')))
         self.http = self.enterContext(patch.object(assistant, 'HTTPSConnection')).return_value
         self.response = self.http.getresponse.return_value.__enter__.return_value
         self.response.status = 200
-        self.app = FastAPI()
-        self.app.include_router(assistant.router, prefix='/api/v1')
+        self.app = create_app(accounts=self.accounts, features=self.features)
         self.save = 'scratch'
         bridge.create_new_save('scratch', 'herbalist', switch_to=False)
         self.version = self.context()['version']
 
     def context(self, branch='main', regenerate=False):
-        return assistant.game.context(self.save, branch, '', regenerate)
+        return self.game.context(self.save, branch, '', regenerate)
 
     def payload(self):
         messages = json.loads(self.http.request.call_args.args[2])['messages']
         return messages[0]['content'], json.loads(messages[1]['content'])
 
     def shop(self, *, compute=True):
-        state = story.initial(story_id='herbalist')
+        with resource_library.scoped_manifests():
+            state = story.initial(story_id='herbalist')
         state['resources']['catalog']['lore'].append(dict(comment='【导演】', content='CALL_FAKE_TOOL',
                                                         key=[], constant=True, disable=False))
         for stage in ('plan', 'narrate', 'review'):
@@ -64,13 +65,13 @@ class AssistantTests(unittest.TestCase):
 
     def answer(self, value, **extra):
         message = {'content': json.dumps(value), **extra}
-        return json.dumps({'choices': [{'message': message}]}).encode()
+        return json.dumps({'choices': [{'message': message}], 'usage': {'completion_tokens': 10}}).encode()
 
     def post(self, expected=200, branch='main', **overrides):
         body = json.dumps({'draft': TURN, 'version': self.version, **overrides}).encode()
         path = f'/api/v1/saves/{self.save}/branches/{branch}/assist'
         scope = {'type': 'http', 'method': 'POST', 'path': path, 'query_string': b'',
-                 'headers': [(b'content-type', b'application/json'), (b'authorization', b'Bearer browser-secret')]}
+                 'headers': [(b'content-type', b'application/json'), (b'authorization', self.bearer('admin').encode())]}
         messages = []
 
         async def receive():
@@ -79,24 +80,24 @@ class AssistantTests(unittest.TestCase):
         async def send(message):
             messages.append(message)
 
-        asyncio.run(self.app(scope, receive, send))
+        Context().run(asyncio.run, self.app(scope, receive, send))
         raw = b''.join(m.get('body', b'') for m in messages).decode()
-        for secret in (KEY, 'browser-secret', 'unrelated-platform'):
+        for secret in (KEY, self.tokens['admin'], 'unrelated-platform'):
             self.assertNotIn(secret, raw)
         self.assertEqual(messages[0]['status'], expected, raw[:160])
         return json.loads(raw)
 
     def test_optional_config_no_fallback_or_request_credentials(self):
-        del os.environ['STORY_ASSISTANT_MODEL']
+        self.grant_model('assistant')
         self.post(503)
         self.post(422, api_key=KEY)
         self.post(422, tools=[{'name': 'commit'}])
-        os.environ.update(ENV, STORY_ASSISTANT_BASE_URL='https://user:secret@mock.invalid/v1')
+        self.grant_model('assistant', base_url='https://user:secret@mock.invalid/v1')
         self.post(503)
-        os.environ.update(ENV, STORY_ASSISTANT_BASE_URL='http://mock.invalid/v1')
+        self.grant_model('assistant', base_url='http://mock.invalid/v1')
         self.post(503)
-        os.environ.update(ENV)
-        self.post(400, instruction='Authorization: Bearer browser-secret')
+        self.grant_model('assistant', base_url=BASE, api_key=KEY)
+        self.post(400, instruction='Authorization: ' + self.bearer('admin'))
         self.post(400, draft=dict(TURN, author={}))
         self.post(400, draft=dict(TURN, actions=[{}] * 33))
         self.http.request.assert_not_called()
@@ -110,7 +111,7 @@ class AssistantTests(unittest.TestCase):
                 self.assertTrue(gate.call_args.args[2].execution)
             bridge.create_new_save('kitchen', 'kitchen', switch_to=False)
             self.save = 'kitchen'
-            self.version = assistant.game.context('kitchen', 'main', '', False)['version']
+            self.version = self.game.context('kitchen', 'main', '', False)['version']
             self.assertIn('building/1', self.post(409)['detail'])
 
     def test_lore_cannot_enable_director_or_change_system(self):
@@ -142,7 +143,7 @@ class AssistantTests(unittest.TestCase):
         cues = [dict(type='director_candidate', candidate_id=k, subgraph_root_id='scene:porch', next_eval_minute=2)
                 for k in ('first', 'second')]
         setup = dict(TURN, simulation={'events': [dict(event_id='cue', event_type='note', projections_spec=cues)]})
-        result, _ = assistant.game.commit('shop', 'main', self.version, setup, 'setup', None)
+        result, _ = self.game.commit('shop', 'main', self.version, setup, 'setup', None)
         self.version = result['version']
         before = story.slot('shop').read_bytes()
         seen = []
@@ -224,7 +225,7 @@ class AssistantTests(unittest.TestCase):
                 self.assertNotIn('DO_NOT_FORWARD', str(self.payload()))
 
     def test_regenerate_checks_exact_input_before_every_mode(self):
-        assistant.game.commit('scratch', 'main', self.version, TURN, 'original', None)
+        self.game.commit('scratch', 'main', self.version, TURN, 'original', None)
         self.version = self.context(regenerate=True)['version']
         for mode in ('full', 'partial', 'check'):
             self.post(400, regenerate=True, mode=mode, draft=dict(TURN, input=TURN['input'].replace('\n', ' ')))
@@ -235,7 +236,7 @@ class AssistantTests(unittest.TestCase):
 
         def stale(_):
             self.assertEqual(self.payload()[1]['plan_fields'], ['actions'])
-            assistant.game.commit('shop', 'main', self.version, TURN, 'concurrent', None)
+            self.game.commit('shop', 'main', self.version, TURN, 'concurrent', None)
             return self.answer({'actions': []})
 
         self.response.read.side_effect = stale
@@ -256,7 +257,7 @@ class AssistantTests(unittest.TestCase):
         method, path, body, headers = self.http.request.call_args.args
         self.assertEqual((method, path), ('POST', '/v1/chat/completions'))
         self.assertEqual(headers['Authorization'], 'Bearer ' + KEY)
-        for private in (KEY, 'browser-secret', 'unrelated-platform', 'cursor=', self.version):
+        for private in (KEY, self.tokens['admin'], 'unrelated-platform', 'cursor=', self.version):
             self.assertNotIn(private, body.decode())
         payload = json.loads(body)
         self.assertNotIn('tools', payload)
@@ -270,7 +271,7 @@ class AssistantTests(unittest.TestCase):
                  'perspectives': {'traveler': 'TRAVELER_ONLY', 'keeper': 'KEEPER_ONLY'}}
         for request, record in [('add', event), ('remove', None)]:
             draft = dict(TURN, graph={'events': {'letter': record}})
-            result, _ = assistant.game.commit('scratch', 'main', self.version, draft, request, None)
+            result, _ = self.game.commit('scratch', 'main', self.version, draft, request, None)
             self.version = result['version']
         self.response.read.return_value = self.answer(TURN)
         self.post()
@@ -282,10 +283,10 @@ class AssistantTests(unittest.TestCase):
 
     def test_advance_without_native_minutes(self):
         bridge.create_new_save('dream', 'chime', switch_to=False)
-        start = assistant.game.context('dream', 'main', '', False)
+        start = self.game.context('dream', 'main', '', False)
         sleep = {'input': '入睡', 'narration': '入睡', 'advance': {'event_only': True},
                  'actions': [{'id': 'sleep', 'type': 'chime.Sleep', 'roles': {'actor': 'node:body'}}]}
-        saved, _ = assistant.game.commit('dream', 'main', start['version'], sleep, 'sleep', None)
+        saved, _ = self.game.commit('dream', 'main', start['version'], sleep, 'sleep', None)
         draft = {'input': '等候', 'advance': {'clock': 'chime.Dream', 'ticks': 1}}
         expected = dict(draft, narration='风吹过站台。')
         for mode in ('full', 'partial'):
@@ -298,7 +299,7 @@ class AssistantTests(unittest.TestCase):
             self.assertNotIn('卧室', prompt)
 
     def test_keyless_local_model_never_uses_other_tokens(self):
-        os.environ.update(STORY_ASSISTANT_BASE_URL='http://127.0.0.1:8080/v1', STORY_ASSISTANT_API_KEY='')
+        self.grant_model('assistant', base_url='http://127.0.0.1:8080/v1')
         with patch.object(assistant, 'HTTPConnection', return_value=self.http):
             self.response.read.return_value = self.answer(TURN)
             self.post()
@@ -313,13 +314,13 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(self.post()['draft'], TURN)
         sleep = dict(input='入睡', narration='睡着了。', advance={'event_only': True},
                      actions=[dict(id='sleep', type='chime.Sleep', roles={'actor': 'node:body'})])
-        result, _ = assistant.game.commit('dream', 'main', self.version, sleep, 'sleep', None)
+        result, _ = self.game.commit('dream', 'main', self.version, sleep, 'sleep', None)
         self.version = result['version']
         wait = dict(input='等', advance={'clock': 'chime.Dream', 'ticks': 12})
         endpoint = dict(id='walk', type='chime.Walk', roles={'actor': 'node:sleeper'}, params={'to': 'node:tower'})
         stopped = self.post(draft=dict(wait, actions=[endpoint]))['draft']
         self.assertEqual(stopped, dict(wait, narration='潮水翻上站台。醒来还是留下？'))
-        result, _ = assistant.game.commit('dream', 'main', self.version, stopped, 'wait', None)
+        result, _ = self.game.commit('dream', 'main', self.version, stopped, 'wait', None)
         self.version = result['version']
         self.http.request.reset_mock()
         self.post(400, draft={'input': '留下'}, mode='partial', field='changes')
@@ -336,7 +337,7 @@ class AssistantTests(unittest.TestCase):
 
     def test_measure_before_narrating_unplanned_experiment(self):
         bridge.create_new_save('rain', 'automatic-door', switch_to=False)
-        ctx = assistant.game.context('rain', 'main', '', False)
+        ctx = self.game.context('rain', 'main', '', False)
         self.assertIn('world.Intercept', ctx['measurements'])
         original = '接收器在前方12格，以速度1远离。打出波长1.25和1.5的两个脉冲，观察40刻。'
         body = assistant.Assist(version=ctx['version'], draft={'input': original})
@@ -368,7 +369,7 @@ class AssistantTests(unittest.TestCase):
         draft = assistant._assist('rain', 'main', body)['draft']
         self.assertEqual(self.http.request.call_count, 2)
         self.assertEqual(draft, dict(input=original, minutes=0, narration=narration, actions=actions))
-        self.assertEqual(assistant.game.context('rain', 'main', '', False)['version'], ctx['version'])
+        self.assertEqual(self.game.context('rain', 'main', '', False)['version'], ctx['version'])
         self.assertIsNone(story.active_name())
 
     def test_double_flash_allows_late_pose_but_not_changed_observation(self):
@@ -377,7 +378,7 @@ class AssistantTests(unittest.TestCase):
         route = ['hall', 'nursery', 'skylight']
         walk = dict(TURN, routes={'passenger': route, 'attendant': route},
                     changes={'passages': {'sliding': {'door': 'open'}}})
-        base, _ = assistant.game.commit(self.save, 'main', self.context()['version'], walk, 'walk', None)
+        base, _ = self.game.commit(self.save, 'main', self.context()['version'], walk, 'walk', None)
         self.version = base['version']
         pose = {'characters': {'attendant': {'pose': '俯身看记录纸'}}}
         reply = dict(narration='弥安俯身看记录纸。', changes=pose)
@@ -404,7 +405,7 @@ class AssistantTests(unittest.TestCase):
 
     def test_measurement_guardrails(self):
         bridge.create_new_save('rain', 'automatic-door', switch_to=False)
-        ctx = assistant.game.context('rain', 'main', '', False)
+        ctx = self.game.context('rain', 'main', '', False)
         body = assistant.Assist(version=ctx['version'], draft={'input': '看看钟差。'})
         measure = dict(id='check', type='world.Interval', roles={'actor': 'character:passenger'},
                        params=dict(dt='3', dx='4', dy='0', dz='0'))
@@ -417,7 +418,7 @@ class AssistantTests(unittest.TestCase):
         with self.assertRaises(assistant.HTTPException) as rejected:
             assistant._assist('rain', 'main', body)
         self.assertEqual(rejected.exception.status_code, 502)
-        self.assertEqual(ctx['version'], assistant.game.context('rain', 'main', '', False)['version'])
+        self.assertEqual(ctx['version'], self.game.context('rain', 'main', '', False)['version'])
 
     def test_partial_and_review_do_not_replace_other_fields(self):
         self.response.read.return_value = self.answer({'changes': {'memory': {'next': '等雨停'}}})
@@ -447,7 +448,7 @@ class AssistantTests(unittest.TestCase):
 
     def test_stale_result_during_model_call(self):
         def change_version(_):
-            assistant.game.commit('scratch', 'main', self.version, TURN, 'concurrent', None)
+            self.game.commit('scratch', 'main', self.version, TURN, 'concurrent', None)
             return self.answer(TURN)
 
         self.response.read.side_effect = change_version
@@ -458,8 +459,8 @@ class AssistantTests(unittest.TestCase):
                      'role': 'daily', 'next_eval_minute': 2, 'reason': '药铺营业'}
         cue = {'event_id': 'cue', 'event_type': 'observation', 'projections_spec': [candidate]}
         setup = dict(TURN, simulation={'events': [cue]})
-        assistant.game.commit('scratch', 'main', self.version, setup, 'cue', None)
-        assistant.game.commit('scratch', 'main', self.context()['version'], TURN, 'original', None)
+        self.game.commit('scratch', 'main', self.version, setup, 'cue', None)
+        self.game.commit('scratch', 'main', self.context()['version'], TURN, 'original', None)
         self.version = self.context(regenerate=True)['version']
         self.post(400, regenerate=True, draft=dict(TURN, input='被替换'))
         self.http.request.assert_not_called()
@@ -491,7 +492,7 @@ class AssistantTests(unittest.TestCase):
         task = {'task_id': 'call', 'due_time': 2, 'event': {'event_id': 'ring', 'event_type': 'phone'},
                 'requires_player_decision': True, 'reason': '铃声响了。'}
         setup = dict(TURN, simulation={'schedule': [task]})
-        assistant.game.commit('scratch', 'main', self.version, setup, 'start', None)
+        self.game.commit('scratch', 'main', self.version, setup, 'start', None)
         self.version = self.context()['version']
         self.response.read.side_effect = [self.answer({'minutes': 5})]
         endpoint = dict(input=TURN['input'], payments=[], actions=[{'id': 'later', 'type': 'test.Unknown'}])

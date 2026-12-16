@@ -1,7 +1,6 @@
 """Exercise the real management and gameplay paths together on an isolated slot."""
 
 import json
-import os
 import subprocess
 import unittest
 
@@ -22,7 +21,8 @@ class AuthorIntegration(IsolatedHTTP):
         self.assertIn('magic.Caster', preview['installed_types']['magic']['declarations'])
         body = {'draft': draft, 'version': preview['version'], 'approval': preview['approval'], 'request_id': 'types'}
         self.call(MAIN + '/author/apply', body, expected=403)
-        result = self.call(MAIN + '/author/apply', body, 'admin', replayed=False)
+        self.call(MAIN + '/author/apply', body, 'admin', 403)
+        result = self.call(MAIN + '/author/apply', self.confirmed(MAIN, body), 'admin', replayed=False)
         self.assertEqual(self.call(MAIN + '/author/apply', body, 'admin', replayed=True), result)
         self.assertEqual(result['installed_types'], preview['installed_types'])
         self.assertIn('magic.Caster', self.call(MAIN + '/query', {
@@ -36,9 +36,11 @@ class AuthorIntegration(IsolatedHTTP):
         self.assertEqual(preview['version'], ctx['version'])
         body = {'draft': self.draft, 'version': ctx['version'], 'approval': preview['approval'], 'request_id': 'sun'}
         self.call(MAIN + '/author/apply', body, expected=403)
-        self.call(MAIN + '/author/apply', dict(body, approval='a' * 64), 'admin', 409)
-        self.call(SIDE + '/author/apply', body, 'admin', 409)
-        applied = self.call(MAIN + '/author/apply', body, 'admin', replayed=False)
+        self.call(MAIN + '/author/confirm', dict(body, approval='a' * 64, confirm=True), 'admin', 409)
+        self.call(SIDE + '/author/confirm', dict(body, confirm=True), 'admin', 409)
+        confirmed = self.confirmed(MAIN, body)
+        self.call(MAIN + '/author/apply', dict(confirmed, request_id='different'), 'admin', 403)
+        applied = self.call(MAIN + '/author/apply', confirmed, 'admin', replayed=False)
         self.assertEqual(applied, self.call(MAIN + '/author/apply', body, 'admin', replayed=True))
         self.assertEqual(applied['step'], ctx['step'] + 1)
         self.assertNotIn('晴朗', self.call(SIDE + '/context')['text'])
@@ -56,7 +58,7 @@ class AuthorIntegration(IsolatedHTTP):
     @unittest.skipUnless((ROOT / 'client/story').is_file(), 'build Go client first')
     def test_go_client_round_trip(self):
         def run(*args):
-            env = dict(os.environ, STORY_URL=self.url, STORY_TOKEN='game', STORY_AUTHOR_TOKEN='admin')
+            env = self.client_env(author=True)
             result = subprocess.run([ROOT / 'client/story', '--json', '--save', '测试档', '--branch', 'main',
                                      'author', *args], env=env, input=json.dumps(self.draft), text=True,
                                     capture_output=True, timeout=10)

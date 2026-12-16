@@ -11,12 +11,12 @@ type Props = {
   regenerate: boolean;
   draft: Draft;
   onDraft: (draft: Draft) => void;
-  onExecution?: (intent: TurnIntent) => void;
+  onExecution?: (intent: TurnIntent, quote: Draft) => void;
   stale?: boolean;
   player?: boolean;
   operations?: Draft;
 };
-type Answer = { version: string; status?: string; intent?: TurnIntent; draft?: Draft; report?: string };
+type Answer = { version: string; status?: string; intent?: TurnIntent; draft?: Draft; report?: string; quote?: Draft };
 
 const modes = { partial: '局部补全', full: '完整主持', check: '一致性检查' };
 const fields = {
@@ -97,7 +97,8 @@ function AssistantPanel({ base, version, regenerate, draft, onDraft, onExecution
       if (controller.signal.aborted) return;
       if (execution) {
         const intent = checkedIntent(result, version, draft.input);
-        if (intent) onExecution?.(intent);
+        if (intent && !result.quote) throw Error('缺少执行预算，请重新检查。');
+        if (intent && result.quote) onExecution?.(intent, result.quote);
         else setError('当前行动受阻，无法执行。');
         return;
       }

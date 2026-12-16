@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { api } from '../src/api.ts';
+import { login } from './session.mjs';
 import { bundleTarget, parseOverrides, parseRoot } from '../src/workshop.ts';
 
 const sources = [
@@ -39,6 +40,7 @@ test('bundle publication uses the locked site, including indirect dependencies a
 });
 
 test('workshop lock reads encode the profile path and bind to the exact lock', async (t) => {
+  await login(t);
   const paths = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     paths.push([init.method ?? 'GET', url]);
@@ -53,6 +55,7 @@ test('workshop lock reads encode the profile path and bind to the exact lock', a
 });
 
 test('attestation replaces the publish plan; trust and repair send only explicit confirmations', async (t) => {
+  await login(t);
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     calls.push([init.method, url, JSON.parse(init.body)]);

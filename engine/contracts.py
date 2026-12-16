@@ -4,6 +4,7 @@ import hashlib
 import json
 from functools import cached_property, lru_cache
 from pathlib import Path
+from threading import RLock
 from typing import Annotated, Literal
 
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, JsonValue, MISSING, PlainSerializer, RootModel,
@@ -415,6 +416,7 @@ class Contracts:
         self._reserved['item'] |= {'garment'}
         self.cache = {}
         self.building = set()
+        self._compile_lock = RLock()
         payment = self.resolve('core.Payment')
         spatial = 'spatial' in modules
         route_step = Annotated[Nonblank, Field(json_schema_extra={'x-target': 'scenes'})]
@@ -458,15 +460,20 @@ class Contracts:
 
     def resolve(self, name, patch=False):
         key = name, patch
-        if key in self.building:
-            raise ValueError(f'循环类型定义：{name}')
-        if key not in self.cache:
-            self.building.add(key)
-            try:
-                self.cache[key] = self.compile(name, patch)
-            finally:
-                self.building.remove(key)
-        return self.cache[key]
+        if key in self.cache:
+            return self.cache[key]
+        # The cached module contract is shared by concurrent saves. Only a
+        # recursive call in the compiling thread indicates a cycle.
+        with self._compile_lock:
+            if key in self.building:
+                raise ValueError(f'循环类型定义：{name}')
+            if key not in self.cache:
+                self.building.add(key)
+                try:
+                    self.cache[key] = self.compile(name, patch)
+                finally:
+                    self.building.remove(key)
+            return self.cache[key]
 
     def compile(self, name, patch):
         if name == 'core.Rewrites':

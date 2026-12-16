@@ -15,6 +15,7 @@ import setting
 import state
 import story
 import timeline
+from test_cli_fixtures import offline_environment
 from test_evolution import pulse, wait
 from test_package_fixtures import resource
 
@@ -288,10 +289,13 @@ class UpgradeTest(unittest.TestCase):
 
     def test_cli_explicit_scope_and_modes(self):
         self.start()
+        self.enterContext(offline_environment())
+        self.enterContext(story.user_scope.offline())
         opts = ['--save', 'fixture', '--branch', 'main', '--target', 'upgrade']
         with patch.object(archive, 'locked', return_value=nullcontext()) as lock, \
                 patch.object(story, 'database', return_value=nullcontext(self.db)) as database, \
-                setting.use_manifests(self.new), redirect_stderr(StringIO()):
+                patch('resource_library.scoped_manifests', side_effect=lambda: setting.use_manifests(self.new)), \
+                redirect_stderr(StringIO()):
             for args in [['preview'], ['apply', *opts]]:
                 with self.assertRaises(SystemExit):
                     upgrade.main(args)

@@ -140,7 +140,7 @@ export default function WorkshopPage({ onNotify, onCreated, onGuard }: {
       setProfiles(result);
       setAlias((current) => result.sources.some((s) => s.name === current) ? current : result.sources[0]?.name ?? '');
       setSelection((current) => current.mode === 'start' || (current.mode === 'installed' && !result.items.some((p) => p.profile_id === current.id))
-        ? { mode: result.sources.length ? 'new' : 'local' } : current);
+        ? { mode: 'local' } : current);
     }).catch((ex) => { if (!controller.signal.aborted) setError(ex.message); });
     return () => controller.abort();
   }, [revision]);
@@ -277,19 +277,19 @@ export default function WorkshopPage({ onNotify, onCreated, onGuard }: {
         <div className="toolbar-left workshop-modes">
           <button type="button" disabled={blocked || !profiles} className={`btn ${local ? 'btn-primary' : ''}`}
             onClick={() => select({ mode: 'local' })}><HardDrive size={14} />离线组合</button>
-          <button type="button" disabled={blocked || !profiles} className={`btn ${selection.mode === 'new' ? 'btn-primary' : ''}`}
+          <button type="button" disabled title="远程组合尚未开放" className={`btn ${selection.mode === 'new' ? 'btn-primary' : ''}`}
             onClick={() => select({ mode: 'new' })}><Plus size={14} />新建组合</button>
-          <button type="button" disabled={blocked || !profiles} className={`btn ${importing ? 'btn-primary' : ''}`}
+          <button type="button" disabled title="导入锁尚未开放" className={`btn ${importing ? 'btn-primary' : ''}`}
             onClick={() => select({ mode: 'import' })}><FileInput size={14} />导入组合</button>
-          <button type="button" disabled={blocked || !profiles} className={`btn ${publishing ? 'btn-primary' : ''}`}
+          <button type="button" disabled title="发布尚未开放" className={`btn ${publishing ? 'btn-primary' : ''}`}
             onClick={() => select({ mode: 'publish' })}><Upload size={14} />发布本地包</button>
-          <button type="button" disabled={blocked || !profiles} className={`btn sources-mode ${managing ? 'btn-primary' : ''}`}
+          <button type="button" disabled title="上游管理尚未开放" className={`btn sources-mode ${managing ? 'btn-primary' : ''}`}
             onClick={() => select({ mode: 'sources' })}><Server size={14} />上游管理</button>
         </div>
         <small className="muted">已安装组合 · {profiles?.items.length ?? '…'}</small>
       </div>
       <div className="sidebar-list">
-        {profiles?.items.map((item) => <button type="button" key={item.profile_id} disabled={blocked}
+        {profiles?.items.map((item) => <button type="button" key={item.profile_id} disabled={blocked || item.source !== '@local'}
           className={`list-item ${profile === item ? 'active' : ''}`} onClick={() => select({ mode: 'installed', id: item.profile_id })}>
           <span className="list-item-title">{item.profile_id}</span>
           <span className="list-item-sub">{item.source === '@local' ? '离线' : item.source} · {item.roots.length} 个根包</span>
@@ -332,8 +332,8 @@ export default function WorkshopPage({ onNotify, onCreated, onGuard }: {
           {error && !review && <div role="alert" className="alert alert-error">{error}</div>}
           {profile && !local && <LockActions key={profile.profile_id} profile={profile} sources={profiles.sources}
             onPreview={preview} onRepair={repair} />}
-          {profile && <InstalledSecurity key={profile.lock_id} profile={profile} onTrust={localBusy || error ? undefined : trust} />}
-          {local ? <LocalWorkshop key={localSession} profile={profile} items={profiles.items} sources={profiles.sources} onBusy={setLocalBusy} onDirty={setLocalDirty}
+          {profile && <InstalledSecurity key={profile.lock_id} profile={profile} />}
+          {local ? <LocalWorkshop key={localSession} profile={profile} items={profiles.items} sources={[]} onBusy={setLocalBusy} onDirty={setLocalDirty}
             onTarget={(id) => { setError(''); setSelection(id ? { mode: 'installed', id } : { mode: 'local' }); }}
             onApplied={(id) => {
               onNotify(`已${profile ? '更新' : '安装'}离线组合「${id}」`);

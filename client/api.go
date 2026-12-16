@@ -18,11 +18,13 @@ import (
 )
 
 type apiClient struct {
-	root, token string
-	http        http.Client
+	root, token     string
+	http            http.Client
+	loopback, local bool
+	secrets         []string
 }
 
-func newAPI(base, token string) (*apiClient, error) {
+func newAPI(base string) (*apiClient, error) {
 	u, err := url.Parse(base)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
 		u.User != nil || strings.ContainsAny(base, "?#") || strings.HasSuffix(u.Host, ":") {
@@ -33,29 +35,25 @@ func newAPI(base, token string) (*apiClient, error) {
 			return nil, errors.New("服务端口无效")
 		}
 	}
-	if strings.IndexFunc(token, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
-		return nil, errors.New("访问令牌含非法字符")
-	}
 	// Direct, fresh connections: no environment proxy or replay on a stale connection.
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: (&net.Dialer{}).DialContext}
-	if u.Scheme == "http" {
-		host := u.Hostname()
-		ip, _ := netip.ParseAddr(host)
-		if strings.EqualFold(host, "localhost") {
-			// Never trust DNS or a hosts entry to keep plaintext on this machine.
-			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				_, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, err
-				}
-				return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+	ip, _ := netip.ParseAddr(u.Hostname())
+	localhost := strings.EqualFold(u.Hostname(), "localhost")
+	loopback := localhost || (ip.IsLoopback() && ip.Zone() == "")
+	if localhost {
+		// Never trust DNS or a hosts entry to keep local login on this machine.
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
 			}
-		} else if !ip.IsLoopback() || ip.Zone() != "" {
-			return nil, errors.New("远程服务必须使用 HTTPS；HTTP 仅限回环地址或 localhost")
+			return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
 		}
+	} else if u.Scheme == "http" && !loopback {
+		return nil, errors.New("远程服务必须使用 HTTPS；HTTP 仅限回环地址或 localhost")
 	}
 	return &apiClient{
-		root: strings.TrimRight(u.String(), "/") + "/api/v1", token: token,
+		root: strings.TrimRight(u.String(), "/") + "/api/v1", loopback: loopback,
 		http: http.Client{
 			Transport: transport, Timeout: 60 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -73,13 +71,22 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 
 func (api *apiClient) call(path string, body, result any) ([]byte, error) {
 	method := http.MethodGet
+	if body != nil {
+		method = http.MethodPost
+	}
+	return api.do(method, path, body, result)
+}
+
+var errConfirmationRequired = errors.New("HTTP 403 confirmation_required")
+
+func (api *apiClient) do(method, path string, body, result any) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
 		if err != nil {
 			return nil, errors.New("请求 JSON 编码失败")
 		}
-		method, reader = http.MethodPost, bytes.NewReader(payload)
+		reader = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequest(method, api.root+path, reader)
 	if err != nil {
@@ -106,18 +113,21 @@ func (api *apiClient) call(path string, body, result any) ([]byte, error) {
 		data, err := readLimited(resp.Body, 64<<10)
 		var fields map[string]json.RawMessage
 		if err == nil && json.Unmarshal(data, &fields) == nil {
+			if resp.StatusCode == http.StatusForbidden && confirmationRequired(fields) {
+				return nil, errConfirmationRequired
+			}
 			for _, key := range []string{"detail", "message", "error"} {
 				var reason string
 				if json.Unmarshal(fields[key], &reason) == nil && reason != "" {
-					if api.token != "" {
-						reason = strings.ReplaceAll(reason, api.token, "[redacted]")
-					}
-					msg += ": " + strconv.Quote(reason)
+					msg += ": " + strconv.Quote(api.redact(reason))
 					break
 				}
 			}
 		}
 		return nil, errors.New(msg)
+	}
+	if resp.StatusCode == http.StatusNoContent && method == http.MethodDelete {
+		return nil, nil
 	}
 	data, err := readLimited(resp.Body, 64<<20)
 	if err != nil {

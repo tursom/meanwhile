@@ -128,6 +128,17 @@ button, input, textarea, select {
   white-space: nowrap;
 }
 
+.login-screen { min-height: 100%; display: grid; place-items: center; padding: 16px; }
+.login-screen .card { width: min(100%, 390px); padding: 24px; }
+.account-stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
+fieldset.account-stack { margin: 0; padding: 0; border: 0; }
+.account-stack .input { color-scheme: dark; min-width: 0; }
+.account-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--border); }
+.account-row > span { flex: 1 1 130px; }
+.topbar-meta { flex-wrap: wrap; }
+.topbar-meta button span { max-width: min(16ch, 30vw); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.nav-tab:disabled, .sub-tab:disabled { opacity: .45; cursor: not-allowed; }
+
 .workspace {
   flex: 1;
   min-height: 0;

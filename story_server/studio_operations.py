@@ -86,7 +86,7 @@ def _assistant(state):
 
     props = Assist.model_json_schema()['properties']
     try:
-        Model()  # Configuration validation only; no network or credentials in the response.
+        Model().close()  # Same grant, endpoint and quota checks as /assist; never send a prompt.
     except HTTPException:
         enabled = False
     else:

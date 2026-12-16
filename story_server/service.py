@@ -1,22 +1,52 @@
 """Transport-independent gameplay on pinned snapshots and staged writes."""
 
 import argparse
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from functools import partial
 import hashlib
 import io
 import json
-from threading import RLock
+from threading import local, RLock
+from weakref import WeakValueDictionary
 from typing import Protocol
 
 import archive
 import engine_bridge as bridge
 import story
+import user_scope
 from native_db import WorkspaceConflict
 from . import studio
 
 
-engine_lock = RLock()
+class _UserLocks:
+    """Coordinate synchronous engine adapters without locking unrelated users."""
+
+    def __init__(self):
+        self._guard = RLock()
+        self._locks = WeakValueDictionary()
+        self._held = local()
+
+    def __enter__(self):
+        scope = user_scope.current()
+        key = (scope.deployment_id, scope.user_id) if scope else None
+        with self._guard:
+            lock = self._locks.setdefault(key, RLock())
+        lock.acquire()
+        self._held.__dict__.setdefault('stack', []).append(lock)
+
+    def __exit__(self, *exc):
+        self._held.stack.pop().release()
+
+
+engine_lock = _UserLocks()
+
+
+def _manifests(args, revision=None):
+    if (user_scope.current() and args.command == 'author' and args.draft
+            and any(op.get('op') == 'install_types' for op in args.draft.get('operations', []))):
+        from resource_library import scoped_manifests
+        return scoped_manifests(revision)
+    return nullcontext()
 
 
 class QueryParser(argparse.ArgumentParser):
@@ -48,7 +78,7 @@ def render(db, path, args, branch):
 
 
 @contextmanager
-def workspace(save, *, write=False):
+def workspace(save, *, write=False, validate=None):
     """Pin the slot under the directory lock, then compute without it.
 
     Successful exit commits and closes the DB before publishing a cold file.
@@ -66,10 +96,14 @@ def workspace(save, *, write=False):
             db.begin(write=write, public_receipt=write, optimistic=True)
         yield db, path
         if write:
-            with archive.locked(path.parent):
-                if archive.stored(path) != source or archive._stamp(source)[:2] != identity:
-                    raise story.VersionConflict('存档文件已替换，请重新读取')
-                stack.close()
+            storage = user_scope.current()
+            with storage.publication() if storage else nullcontext(), ExitStack() as resources:
+                if validate:
+                    validate(resources)
+                with archive.locked(path.parent):
+                    if archive.stored(path) != source or archive._stamp(source)[:2] != identity:
+                        raise story.VersionConflict('存档文件已替换，请重新读取')
+                    stack.close()
 
 
 class SQLiteRepository:
@@ -81,31 +115,74 @@ class SQLiteRepository:
             if args.command == 'receipt':
                 story.tree.position(db, branch)
                 result = db.receipt(args.request_id)
-                if result is None:
+                if result is None or result.get('_source_branch', result['branch']) != branch:
                     return {'found': False}
+                if result.get('_operation') == 'execution':
+                    from .turn_execution import _result_guard
+                    with _result_guard(db, result):
+                        pass
                 return {'found': True, 'branch': result['branch'], 'node': result['node']}
-            return render(db, path, args, branch)
+            with _manifests(args):
+                return render(db, path, args, branch)
+
+    def confirm(self, save, branch, args, request_id, digest):
+        storage = user_scope.current()
+        with workspace(save) as (db, path), _manifests(args):
+            preview = render(db, path, args, branch)
+            if args.version != preview['version'] or args.approval != preview['approval']:
+                raise story.VersionConflict('创世预演已变化，请重新预演并确认')
+            save_id = db.info()['save_id']
+        return storage.accounts.confirm(storage.principal, 'author.apply', save_id, branch,
+                                        args.version, request_id, digest)
 
     def submit(self, save, branch, args, request_id, digest):
         # Only ordinary, deterministic commands are repeatable. A concurrent
         # branch may take the proposed node ID. Re-plan against the new ID only
         # if the original branch, revision and save still match. Never retry I/O.
+        storage = user_scope.current()
+        author = args.command == 'author'
         baseline = None
         for attempt in range(3):
+            confirmation = None
+            revision = None
+            extra = 0
+
+            def validate(resources):
+                if revision is not None:
+                    resources.enter_context(_manifests(args, revision))
+                if storage and extra:
+                    from .capacity import disk_check
+                    disk_check(storage.root, extra)
+                if confirmation:
+                    confirmation()
+
             try:
-                with workspace(save, write=True) as (db, path):
+                with workspace(save, write=True, validate=validate) as (db, path):
                     info = db.info()
                     position = info['save_id'], info['branches'].get(branch)
                     if baseline and baseline[0] != position[0]:
                         raise story.VersionConflict('存档已替换，请重新读取')
                     previous = db.receipt(request_id, digest)
                     if previous is not None:
+                        previous.pop('_source_branch', None)
+                        previous.pop('_operation', None)
                         return previous, True
                     if baseline and baseline != position:
                         raise story.VersionConflict('分支已变化，请重新读取')
                     baseline = position
-                    result = render(db, path, args, branch)
-                    db.store_receipt(request_id, digest, result)
+                    if storage and author and storage.principal.kind == 'session':
+                        if not args.confirmation:
+                            from fastapi import HTTPException
+                            raise HTTPException(403, 'confirmation_required')
+                        confirmation = partial(storage.accounts.check_confirmation, storage.principal,
+                                               args.confirmation, 'author.apply', info['save_id'], branch,
+                                               args.version, request_id, digest)
+                        confirmation()
+                    with _manifests(args) as revision:
+                        result = render(db, path, args, branch)
+                    operation = 'author.apply' if author else 'turns'
+                    db.store_receipt(request_id, digest, dict(result, _source_branch=branch, _operation=operation))
+                    extra = len(json.dumps(result, ensure_ascii=False).encode())
                     return result, False
             except WorkspaceConflict:
                 if attempt == 2:
@@ -165,15 +242,22 @@ class Gameplay:
                                   draft=draft or {}, version=None, approval=None, limit=limit)
         return self._read(save, branch, args)
 
-    def author_apply(self, save, branch, draft, version, approval, request_id):
-        args = argparse.Namespace(command='author', action='apply', draft=draft,
-                                  version=version, approval=approval, limit=20)
-        # Author and ordinary turns share the receipt table, never the digest domain.
-        return self._submit(save, branch, args, request_id, ['author.apply', save, branch, version, approval, draft])
+    def author_apply(self, save, branch, draft, version, approval, request_id, confirmation=None, *, confirm=False):
+        args = argparse.Namespace(command='author', action='preview' if confirm else 'apply', draft=draft,
+                                  version=version, approval=approval, limit=20, confirmation=confirmation)
+        # Login and confirmation secrets never participate in the business digest.
+        identity = ['author.apply', save, branch, version, approval, draft]
+        if confirm:
+            return self.repository.confirm(save, branch, args, request_id, self._digest(identity))
+        return self._submit(save, branch, args, request_id, identity)
+
+    @staticmethod
+    def _digest(identity):
+        raw = json.dumps(identity, sort_keys=True, allow_nan=False)
+        return hashlib.sha256(raw.encode()).hexdigest()
 
     def _submit(self, save, branch, args, request_id, identity):
-        raw = json.dumps(identity, sort_keys=True, allow_nan=False)
-        digest = hashlib.sha256(raw.encode()).hexdigest()
+        digest = self._digest(identity)
         with engine_lock:
             bridge.refresh_engine_caches()
         return self.repository.submit(save, branch, args, request_id, digest)

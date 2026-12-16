@@ -26,6 +26,8 @@ def letter():
 
 
 class SubjectiveHTTP(IsolatedHTTP):
+    features = frozenset({'export', 'maintenance'})
+
     def query(self, command, *args, draft=None, path=MAIN):
         body = dict(command=command, args=args, structured=True, draft=draft)
         return self.call(path + '/query', body)['data']
@@ -214,7 +216,8 @@ class SubjectiveHTTP(IsolatedHTTP):
 
         def go(*args, draft=None):
             return json.loads(subprocess.check_output([CLIENT, '--url', self.url, '--save', '测试档', '--branch',
-                                                       'main', '--json', *args], input=json.dumps(draft), encoding='utf-8'))
+                                                       'main', '--json', *args], input=json.dumps(draft), encoding='utf-8',
+                                                      env=self.client_env()))
 
         ctx = go('context')
         self.assertEqual(ctx['text'], self.call(MAIN + '/context')['text'])

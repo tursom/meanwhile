@@ -14,6 +14,7 @@ import { api } from '../api';
 import type { SaveDetail, SaveNodeDetail, SaveNodeSummary, SaveSummary } from '../types';
 import { Modal } from './FormPrimitives';
 import { NewSaveDialog } from './NewSaveDialog';
+import { useSession } from './Session';
 import { TypeBrowser } from './TypeBrowser';
 import { InstallTypes } from './InstallTypes';
 import { CharacterExport, OpeningLauncher } from './CharacterExport';
@@ -103,6 +104,7 @@ export function SavesPage({
   const [copyName, setCopyName] = useState('');
 
   const [newOpen, setNewOpen] = useState(false);
+  const canExport = useSession().config.features.includes('export');
 
   const [selection, setSelection] = useState<{ name?: string; list: boolean }>({ list: true });
   const loaded = useRef<{ selection: typeof selection; revision: number }>();
@@ -197,10 +199,10 @@ export function SavesPage({
         <div className="sidebar-header">
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'space-between', alignItems: 'center' }}>
             <strong>存档与故事线</strong>
-            <OpeningLauncher onCreated={name => {
+            {canExport && <OpeningLauncher onCreated={name => {
               onNotify(`已新建并切换到存档 ${name}`);
               setSelection({ name, list: true });
-            }} />
+            }} />}
             <button type="button" className="btn btn-sm btn-primary" onClick={() => setNewOpen(true)}>
               <Plus size={13} /> 开新档
             </button>
@@ -514,8 +516,8 @@ export function SavesPage({
                             )}
                           </span>
                           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                            <CharacterExport key={`${detail.name}:${nodeDetail.node}:${cid}`} save={detail.name}
-                              node={nodeDetail.node} who={cid} />
+                            {canExport && <CharacterExport key={`${detail.name}:${nodeDetail.node}:${cid}`} save={detail.name}
+                              node={nodeDetail.node} who={cid} />}
                             {snap.controlled_id !== cid && nodeDetail.node === detail.head_node && (
                               <button
                                 type="button"

@@ -31,7 +31,7 @@ export function parsePatch(text: string): Fields | undefined {
 export async function inspectInitial(id: string, input: Parameters<typeof api.previewCasting>[1], signal?: AbortSignal): Promise<Inspection> {
   const { initial: data, seed } = await api.previewCasting(id, { ...input, inspect: true }, signal);
   if (!isObject(data)) throw new Error('预览未返回开局数据');
-  const { initial, ...casting } = input.casting;
+  const { initial, ...casting } = input.casting ?? {};
   if (!initial) return { data, base: data, seed };
   const base = await api.previewCasting(id, { ...input, casting, seed, inspect: true }, signal);
   if (!isObject(base.initial) || base.seed !== seed) throw new Error('无法获取同一种子的开局基准数据');

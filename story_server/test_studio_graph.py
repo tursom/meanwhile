@@ -1,8 +1,6 @@
 """Studio discovery and topology contracts on isolated temporary slots."""
 
 from copy import deepcopy
-import os
-from unittest.mock import patch
 
 from .service import bridge, story
 from .studio_catalog import catalog
@@ -11,10 +9,6 @@ from worldgraph import WorldGraph
 
 
 class StudioGraphHTTP(IsolatedHTTP):
-    def start(self):
-        with patch.dict(os.environ, STORY_AUTHOR_TOKEN='author'):
-            super().start()
-
     def graph(self, base, path=MAIN, *, regenerate=False, token='admin', expected=200):
         url = f"{path}/studio/graph?version={base['version']}&regenerate={str(regenerate).lower()}"
         return self.call(url, token=token, expected=expected)
@@ -23,7 +17,7 @@ class StudioGraphHTTP(IsolatedHTTP):
         bridge.create_new_save('测试档', 'herbalist', switch_to=False)
         before = story.slot('测试档').read_bytes()
         base = self.call(MAIN + '/studio', token='admin')
-        for token, status in [(None, 401), ('bad', 401), ('game', 403), ('author', 403)]:
+        for token, status in [(None, 401), ('bad', 401), ('game', 403), ('author', 403), ('manage', 403)]:
             self.graph(base, token=token, expected=status)
         self.call(MAIN + '/studio/graph', token='admin', expected=422)
         self.graph({'version': 'bad'}, expected=422)

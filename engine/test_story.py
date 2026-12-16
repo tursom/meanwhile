@@ -2,34 +2,48 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 import yaml
 from pathlib import Path
 
+import user_scope
+from test_cli_fixtures import offline_environment
 from test_package_fixtures import resource
 
 
 class StoryTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        root = self.enterContext(offline_environment())
+        self.root = root / 'repo'
+        self.root.mkdir()
+        # Release the account lock before the child opens the same deployment.
+        with user_scope.offline() as storage:
+            self.slots = storage.saves
         source = Path(__file__).resolve().parent
-        self.python = source / '.venv' / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
-        if not self.python.exists():
-            self.python = sys.executable
         engine = self.root / 'engine'
         engine.mkdir()
         for path in source.glob('*.py'):
             shutil.copy(path, engine)
         for package in ('type_system', 'core', 'stdlib', 'compiler', 'domains', 'runtime'):
             shutil.copytree(source / package, engine / package, ignore=shutil.ignore_patterns('__pycache__'))
+        for folder, modules in (
+            ('admin', ('engine_bridge', 'resource_library')),
+            ('story_server', ('__init__', 'accounts', 'account_store', 'account_secrets')),
+        ):
+            target = self.root / folder
+            target.mkdir()
+            for module in modules:
+                shutil.copy(source.parent / folder / f'{module}.py', target)
         shutil.copytree(source.parent / 'content', self.root / 'content')
         self.cli('new', '原档')
+        self.assertTrue((self.slots / '原档.sqlite').is_file())
 
     def package_path(self, name):
         return self.root / 'content' / name / 'package.yaml'
+
+    def detach_content(self):
+        # The offline loader accepts an empty workspace, not dangling dependencies.
+        (self.root / 'content').rename(self.root.parent / 'detached-content')
 
     def package(self, name):
         return yaml.safe_load(self.package_path(name).read_bytes())
@@ -44,7 +58,7 @@ class StoryTest(unittest.TestCase):
         return entry['data']
 
     def cli(self, *args, fail=False, turn=None):
-        result = subprocess.run([self.python, '-E', 'engine/story.py', *args], cwd=self.root,
+        result = subprocess.run([sys.executable, '-E', 'engine/story.py', *args], cwd=self.root,
                                 input=json.dumps(turn), capture_output=True, encoding='utf-8')
         self.assertEqual(result.returncode, int(fail), result.stderr)
         return result.stderr if fail else result.stdout
@@ -80,7 +94,7 @@ class StoryTest(unittest.TestCase):
         self.assertIn('**你**　`25,000 卢布`', self.cli('show'))
         self.assertEqual(self.snapshot('原档')['characters']['tursom']['profile']['identity']['name'], 'tursom')
         self.commit(self.token(), changes={'characters': {'tursom': {'profile': card}}}, fail=True)
-        self.package_path('shared').unlink()
+        self.detach_content()
         self.cli('fork', '分线')
         self.commit(self.token())
         self.cli('copy', '带卡副本')
@@ -142,7 +156,7 @@ class StoryTest(unittest.TestCase):
                 self.cli('new', '失败', '--answers', '-', turn=data, fail=True)
         self.cli('new', '失败', '--start', '春节', '--answers', '-', turn={'cash': 1}, fail=True)
         self.assertIn('未装配的人物资源', self.cli('new', '失败', '--player', 'anna', fail=True))
-        self.assertFalse((self.root / 'saves/失败.sqlite').exists())
+        self.assertFalse((self.slots / '失败.sqlite').exists())
         self.assertEqual(self.token(), original)
 
     def test_fantasy_creation(self):
@@ -231,7 +245,7 @@ class StoryTest(unittest.TestCase):
         self.write_package(story)
         manifest = json.loads(self.cli('rulesets', 'demo.rest'))
         self.cli('new', '休息', '--story', 'old-town', '--start', '初遇')
-        self.package_path('demo').unlink()
+        self.detach_content()
         self.assertIn(manifest[0]['sha256'], self.cli('context'))
         token = self.token()
         draft = {'input': '稍等', 'narration': '片刻后。', 'minutes': 3}
@@ -356,7 +370,7 @@ class StoryTest(unittest.TestCase):
         self.cli('copy', '冷图')
         self.cli('archive', '冷图')
         self.assertEqual(json.loads(self.cli('graph', '--slot', '冷图', 'effects')), preview['effects'])
-        self.assertTrue((self.root / 'saves/冷图.sqlite.zst').exists())
+        self.assertTrue((self.slots / '冷图.sqlite.zst').exists())
         self.cli('undo')
         self.assertEqual(json.loads(self.cli('graph', 'effects')), [])
 
@@ -455,7 +469,7 @@ class StoryTest(unittest.TestCase):
     def test_travel_and_isolation(self):
         self.cli('new', '旧线', '--start', '春节')
         self.commit(self.token(), changes={'memory': {'recent': '只在新节点出现'}})
-        before = (self.root / 'saves/旧线.sqlite').read_bytes()
+        before = (self.slots / '旧线.sqlite').read_bytes()
         self.cli('new', '异界', '--story', 'herbalist')
         base = self.snapshot()
         self.cli('fork', '来访线')
@@ -477,9 +491,9 @@ class StoryTest(unittest.TestCase):
         self.assertIn('体力怪物', self.cli('context'))
         self.assertNotIn('只在新节点出现', self.cli('context'))
         self.assertNotIn('公寓与租约', self.cli('context'))
-        self.assertEqual((self.root / 'saves/旧线.sqlite').read_bytes(), before)
+        self.assertEqual((self.slots / '旧线.sqlite').read_bytes(), before)
         self.cli('copy', '带访客的副本')
-        (self.root / 'saves/旧线.sqlite').rename(self.root / '来源备份.sqlite')
+        (self.slots / '旧线.sqlite').rename(self.root / '来源备份.sqlite')
         self.cli('switch', '带访客的副本')
         self.assertIn('体力怪物', self.cli('context'))
         self.assertEqual(self.snapshot(), state)
@@ -693,8 +707,8 @@ class StoryTest(unittest.TestCase):
         self.cli('show', '--step', '2', fail=True)
         self.commit(self.cli('show').split()[1], minutes=20)
         self.assertEqual(self.snapshot()['world']['clock'], '00:23')
-        self.assertEqual(len(list((self.root / 'saves').glob('*.sqlite'))), 1)
-        marker = self.root / 'saves/CURRENT'
+        self.assertEqual(len(list(self.slots.glob('*.sqlite'))), 1)
+        marker = self.slots / 'CURRENT'
         self.assertFalse(marker.is_symlink())
         self.assertEqual(marker.read_text(encoding='utf-8').strip(), '原档')
         self.assertNotIn('原分支的消费', self.cli('history'))

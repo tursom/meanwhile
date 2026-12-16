@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from unittest.mock import patch
 
+from story_server import maintenance
 from story_server.service import bridge, story
 from story_server.test_http import IsolatedHTTP, MAIN, SAVE, SIDE
 
@@ -14,9 +15,7 @@ SOURCE = '/api/v1/saves/origin/maintenance/source'
 
 
 class MaintenanceHTTP(IsolatedHTTP):
-    def start(self):
-        with patch.dict(os.environ, STORY_AUTHOR_TOKEN='author'):
-            super().start()
+    features = frozenset({'maintenance'})
 
     def setUp(self):
         super().setUp()
@@ -39,7 +38,8 @@ class MaintenanceHTTP(IsolatedHTTP):
         return {**self.body, 'alias': 'guest', 'who': 'anna',
                 **{k: v for k, v in result.items() if k.startswith('source')}}
 
-    def test_admin_only_and_explicit_confirmation(self):
+    def test_manage_permissions_and_explicit_confirmation(self):
+        self.assertEqual(self.call(STATUS, token='manage')['sources'], ['origin'])
         for path in [STATUS, SOURCE, *(ACTION + op for op in ('archive', 'restore', 'visit', 'depart'))]:
             body = self.body if path.startswith(ACTION) else None
             for token, code in ((None, 401), ('game', 403), ('author', 403)):
@@ -49,6 +49,38 @@ class MaintenanceHTTP(IsolatedHTTP):
         for extra in ({'confirm': 1}, {'branch': 'side'}, {'inactive': True}, {'version': ''}):
             self.admin(ACTION + 'archive', {**self.body, **extra}, 422)
         self.assertTrue(self.hot.exists())
+
+    def test_archive_loan_and_failed_restore_preserve_original(self):
+        before = self.hot.read_bytes()
+        with patch.dict(os.environ, STORY_DISK_USER_BYTES='0'):
+            with patch.dict(os.environ, STORY_ARCHIVE_BYTES='0'):
+                self.admin(ACTION + 'archive', self.body, 507)
+            self.assertEqual(self.hot.read_bytes(), before)
+            self.call(ACTION + 'archive', self.body, 'manage')
+            cold = self.cold.read_bytes()
+            self.assertLess(len(cold), len(before))
+            self.admin(ACTION + 'restore', self.body, 507)
+            self.admin(STATUS + '/source', expected=507)
+            self.assertEqual(self.cold.read_bytes(), cold)
+            self.assertFalse(self.hot.exists())
+            self.assertTrue(self.admin(STATUS)['archived'])
+
+    def test_revocation_after_staging_does_not_thaw_or_append(self):
+        invite = self.invite()
+        self.admin(ACTION + 'archive', self.body)
+        before = self.cold.read_bytes()
+        append = maintenance.tree.append
+
+        def revoke(*args, **kwargs):
+            node = append(*args, **kwargs)
+            self.accounts.logout(self.principal)
+            return node
+
+        with patch.object(maintenance.tree, 'append', revoke):
+            self.admin(ACTION + 'visit', invite, 401)
+        self.assertEqual(self.cold.read_bytes(), before)
+        self.assertFalse(self.hot.exists())
+        self.assertFalse(any(path.is_dir() for path in self.slots.iterdir()))
 
     def test_whole_save_round_trip_preserves_checkout_and_versions(self):
         before = self.hot.read_bytes()

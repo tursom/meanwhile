@@ -5,6 +5,7 @@ import time
 
 from . import attest
 from .locks import Conflict, entries, serialize
+from .storage import plan_scope, scope, writing
 
 
 SCHEMA = '''
@@ -95,10 +96,10 @@ def _sources(lock):
     return [p for remote in lock.get('remote_locks', []) for p in entries(remote) if p['sha256'] in selected]
 
 
-def enforce(db, lock):
-    """Must run inside the profile's write transaction, including the second pass."""
+def enforce(db, lock, *, remember=True):
+    """On install also save new evidence, then check again against the combined history."""
     sources = _sources(lock)
-    for save in (True, False):
+    for save in ((True, False) if remember else (False,)):
         for entry in sources:
             details = security(db, entry, remember=save)
             if details['status'] == 'blocked':
@@ -107,6 +108,8 @@ def enforce(db, lock):
         for e in entries(lock):
             if not db.execute('SELECT 1 FROM trusted_packages WHERE package_id=?', (e['package_id'],)).fetchone():
                 continue
+            if scope() is not None:
+                raise Conflict(f"{e['id']}：个人组合缺少当前受信任的发行签名")
             if not db.execute('SELECT 1 FROM trusted_releases WHERE package_id=? AND version=? AND sha=?',
                               (e['package_id'], e['version'], e['sha256'])).fetchone():
                 raise Conflict(f"{e['id']}：本地原文不能替代受信任发行者的签名更新，请附上已签名的远程来源")
@@ -117,12 +120,16 @@ def pin(manager, package_id, issuer, basis):
     db = manager.db
     if not basis.strip():
         raise ValueError('请记录核对依据或明确标注首次信任')
-    with db:
-        db.execute('BEGIN IMMEDIATE')
+    user = scope()
+    with writing(db, 256 * 1024):
         if db.execute('SELECT 1 FROM trusted_packages WHERE package_id=?', (package_id,)).fetchone():
             raise Conflict('这个包已绑定发行者，不可覆盖')
-        rows = db.execute('''SELECT json_extract(data,'$.lock') FROM plans WHERE kind='profile'
-                           AND result IS NULL AND created>=? ORDER BY created DESC''', (time.time() - 1800,))
+        query = "SELECT json_extract(data,'$.lock') FROM plans WHERE kind='profile' AND result IS NULL AND created>=?"
+        params = [time.time() - 1800]
+        if user is not None:
+            query += ' AND owner=?'
+            params.append(plan_scope(user))
+        rows = db.execute(query + ' ORDER BY created DESC', params)
         installed = db.execute('SELECT data FROM locks JOIN profiles ON profiles.current_id=locks.id')
         import itertools
         for row in itertools.chain(rows, installed):
@@ -138,12 +145,11 @@ def pin(manager, package_id, issuer, basis):
 
 
 def update_history(db, issuer, history):
-    with db:
-        db.execute('BEGIN IMMEDIATE')
+    state = attest.authority(issuer, history)
+    with writing(db, len(serialize(history).encode())):
         if not db.execute('SELECT 1 FROM trusted_packages WHERE issuer=?', (issuer,)).fetchone():
             raise Conflict('发行者尚未受信任')
         old = _history(db, issuer)
-        state = attest.authority(issuer, history)
         if history[:len(old)] != old:
             raise Conflict('授权历史回退或分叉，未更改信任记录')
         _remember(db, issuer, state, history)

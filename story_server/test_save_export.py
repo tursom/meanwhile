@@ -3,18 +3,21 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
-from story_server.test_http import IsolatedHTTP, MAIN, SAVE, SIDE, story
+from story_server.accounts import Accounts
+from story_server.test_http import IsolatedHTTP, MAIN, SAVE, SIDE
 from story_server import save_export
 import engine_bridge as bridge
 import resource_catalog
 import resource_library as library
 import stdlib
+from user_scope import UserStorage, bind
 
 
 NEW = '/api/v1/saves/new'
@@ -37,11 +40,64 @@ def approval(plan):
     return {'preview_id': plan['preview_id'], 'manifest_sha256': plan['manifest_sha256'], 'confirm': True}
 
 
+class PrivateFeaturesHTTP(IsolatedHTTP):
+    features = frozenset({'export', 'maintenance'})
+
+    def fresh_user(self):
+        root = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, STORY_DATA_DIR=root, STORY_MODE='multi', STORY_OPEN_SIGNUP='1'))
+        os.environ.pop('STORY_ADMIN_TOKEN', None)
+        Accounts.initialize(password='test password only')
+        self.accounts = self.enterContext(Accounts.open())
+        self.tokens = {name: self.accounts.register(name, 'test password only')['token'] for name in ('alice', 'bob')}
+        self.users = {k: UserStorage(self.accounts, self.accounts.authenticate(v), self.features)
+                      for k, v in self.tokens.items()}
+        with bind(self.users['alice']):
+            bridge.create_new_save('测试档', 'daycare', casting=SOURCE['casting'])
+            bridge.create_new_save('origin', 'old-town')
+        # Byte-identical nodes/UUIDs make ownership the only distinguishing input.
+        shutil.copyfile(self.users['alice'].saves / '测试档.sqlite', self.users['bob'].saves / '测试档.sqlite')
+
+    def test_export_tokens_plans_replays_and_private_revisions_are_scoped(self):
+        path = endpoint()
+        token = self.call(path + '/options', {}, 'alice')['source_token']
+        self.call(path + '/preview', {'source_token': token}, 'bob', 409)
+        with patch.object(save_export, 'MAX_PLANS', 1):
+            a = self.call(path + '/preview', {'source_token': token}, 'alice')
+            b = self.call(path + '/preview', {}, 'bob')
+        ticket = approval(a)
+        self.call(path + '/apply', ticket, 'bob', 409)
+        self.call(path + '/target', {'preview_id': a['preview_id'], 'manifest_sha256': a['manifest_sha256'],
+                                     'story_id': 'daycare'}, 'bob', 409)
+        self.call(path + '/apply', ticket, 'alice', replayed=False)
+        self.call(path + '/apply', ticket, 'bob', 409)
+        self.call(path + '/apply', approval(b), 'bob', replayed=False)
+        for user, plan in [('alice', a), ('bob', b)]:
+            root = self.users[user].private
+            self.assertEqual(list(root.iterdir()), [root / plan['package']])
+            self.assertEqual((root / plan['package'] / 'package.yaml').read_text(), plan['manifest'])
+
+    def test_maintenance_sources_and_archive_are_scoped(self):
+        self.assertEqual(self.call(SAVE + '/maintenance', token='alice')['sources'], ['origin'])
+        self.assertEqual(self.call(SAVE + '/maintenance', token='bob')['sources'], [])
+        url = '/api/v1/saves/origin/maintenance/source'
+        self.call(url, token='bob', expected=404)
+        origin = self.call(url, token='alice')
+        body = {'confirm': True, 'version': self.call(MAIN + '/context', token='bob')['version']}
+        invite = {**body, 'alias': 'guest', 'who': 'anna',
+                  **{k: v for k, v in origin.items() if k.startswith('source')}}
+        self.call(MAIN + '/maintenance/visit', invite, 'bob', 404)
+        self.call(MAIN + '/maintenance/archive', body, 'bob')
+        self.assertTrue(self.call(SAVE + '/maintenance', token='bob')['archived'])
+        self.assertFalse(self.call(SAVE + '/maintenance', token='alice')['archived'])
+
+
 class ExportHTTP(IsolatedHTTP):
+    features = frozenset({'export'})
+
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.content = root / 'content'
-        self.players = root / 'player_content'
         self.builtin = resource_catalog.ROOT
         for key in ('daycare', 'narrative', 'shared'):
             shutil.copytree(resource_catalog.ROOT / key, self.content / key)
@@ -51,6 +107,7 @@ class ExportHTTP(IsolatedHTTP):
         for fn in (bridge.setting.library, bridge.setting.story, bridge.setting.world):
             self.addCleanup(fn.cache_clear)
         super().setUp()
+        self.players = self.storage.private
         self.call(NEW, SOURCE, 'admin')
 
     def preview(self, node=0, **selection):
@@ -66,9 +123,9 @@ class ExportHTTP(IsolatedHTTP):
         return self.call(MAIN + '/turns', {'version': version, 'request_id': height, 'turn': turn})['node']
 
     def test_default_is_private_preview_and_atomic_idempotent_publish(self):
-        before = {p.name: p.read_bytes() for p in story.SLOTS.iterdir() if p.is_file()}
+        before = {p.name: p.read_bytes() for p in self.slots.iterdir() if p.is_file()}
         plan = self.preview()
-        self.assertFalse(self.players.exists())
+        self.assertFalse(list(self.players.iterdir()))
         self.assertEqual((plan['kind'], plan['generation']), ('template', 1))
         raw = plan['manifest']
         parsed = resource_catalog.parse_manifest(raw)
@@ -90,7 +147,7 @@ class ExportHTTP(IsolatedHTTP):
         path = self.players / plan['package'] / 'package.yaml'
         self.assertEqual(list(self.players.glob('*/*')), [path])
         self.assertEqual(path.read_bytes(), raw.encode())
-        self.assertEqual(before, {p.name: p.read_bytes() for p in story.SLOTS.iterdir() if p.is_file()})
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.slots.iterdir() if p.is_file()})
         other = self.preview()
         self.assertNotEqual(self.apply(other)['package'], a['package'])
         self.assertEqual(path.read_bytes(), raw.encode())
@@ -142,7 +199,28 @@ class ExportHTTP(IsolatedHTTP):
         with patch.object(save_export, 'TTL', 0):
             expired = self.preview()
         self.apply(expired, expected=409)
-        self.assertFalse(self.players.exists())
+        self.assertFalse(list(self.players.iterdir()))
+
+    def test_manage_and_quota_failure_leave_plan_retryable(self):
+        plan = self.call(endpoint() + '/preview', {}, 'manage')
+        with patch.dict(os.environ, STORY_DISK_USER_BYTES='0'):
+            self.call(endpoint() + '/apply', approval(plan), 'manage', 507)
+        self.assertFalse(list(self.players.iterdir()))
+        result = self.call(endpoint() + '/apply', approval(plan), 'manage', replayed=False)
+        self.assertEqual(self.apply(plan, replayed=True), result)
+
+    def test_revocation_after_verification_prevents_publication(self):
+        plan = self.preview()
+        verify = save_export._verified
+
+        def revoke(*args):
+            candidate = verify(*args)
+            self.accounts.logout(self.principal)
+            return candidate
+
+        with patch.object(save_export, '_verified', revoke):
+            self.apply(plan, expected=401)
+        self.assertFalse(list(self.players.iterdir()))
 
     def test_changed_workspace_or_recreated_slot_requires_new_preview(self):
         plan = self.preview()
@@ -154,7 +232,7 @@ class ExportHTTP(IsolatedHTTP):
         self.apply(plan, expected=409)
         self.call(NEW, SOURCE, 'admin')
         self.apply(plan, expected=409)
-        self.assertFalse(self.players.exists())
+        self.assertFalse(list(self.players.iterdir()))
 
     def test_existing_target_directory_never_overwritten(self):
         plan = self.preview()
@@ -219,14 +297,11 @@ class ExportHTTP(IsolatedHTTP):
             self.assertNotIn(secret, plan['manifest'])
         self.apply(plan)
         self.call(SAVE, token='admin', method='DELETE')
-        # Nothing but narrative and the derived package exists in a fresh root.
+        # Keep only narrative in the public root; the export stays private.
         root = Path(self.enterContext(TemporaryDirectory()))
         shutil.copytree(self.content / 'narrative', root / 'content/narrative')
-        shutil.copytree(self.players / plan['package'], root / 'player_content' / plan['package'])
         self.enterContext(patch.object(resource_catalog, 'ROOT', root / 'content'))
         self.enterContext(patch.object(library, 'CONTENT', root / 'content'))
-        self.enterContext(patch.object(story, 'SLOTS', root / 'slots'))
-        self.enterContext(patch.object(story, 'ACTIVE', root / 'slots/CURRENT'))
         for fn in (bridge.setting.library, bridge.setting.story, bridge.setting.world):
             fn.cache_clear()
         detail = self.call(NEW, {'name': '测试档', 'story_id': plan['story_id']}, 'admin')['head_detail']
@@ -275,7 +350,7 @@ class ExportHTTP(IsolatedHTTP):
         tested = self.call(endpoint() + '/target', trial, 'admin')
         self.assertEqual(tested['openings']['guest']['bindings'], trial['bindings'])
         self.assertEqual(tested['seed'], 70)
-        self.assertFalse(self.players.exists())
+        self.assertFalse(list(self.players.iterdir()))
         self.apply(plan)
         options = self.call(CAST, token='admin')['openings'][plan['opening']]
         mount = {'resource': plan['opening'], 'revision': options['revision']}

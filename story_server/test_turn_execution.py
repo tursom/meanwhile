@@ -21,6 +21,8 @@ from tests.compiler.test_persistent import answer, reduce_record
 
 
 class BoundHTTP(IsolatedHTTP):
+    features = frozenset({'execution'})
+
     def setUp(self):
         super().setUp()
         self.calls = []
@@ -28,6 +30,7 @@ class BoundHTTP(IsolatedHTTP):
         self.resume.set()
         self.path = story.slot('测试档')
         self.intent = dict(input='询问\n等回复。', minutes=1)
+        self.grant_model('execution')
         self.setup_binding()
 
     def setup_binding(self, *, contextual=False):
@@ -60,14 +63,16 @@ class BoundHTTP(IsolatedHTTP):
                                            ref='example@1', validate=lambda i, f, n: n == self.render(i, f),
                                            project=lambda read: {'answered': bool(read('s2').get('interpretations'))},
                                            render=None if contextual else self.render)
-        with story.database(self.path, 'rwc') as db, db:
+        import resource_library
+        with resource_library.scoped_manifests(), story.database(self.path, 'rwc') as db, db:
             timeline.schema(db)
             self.identity = self.binding.start(db, story.initial(seed=1))
-        execution.install(self.identity, self.binding)
+        execution.install(self.identity, self.binding, model_id='test')
         self.addCleanup(execution.install, self.identity, None)
         self.base = self.call(MAIN + '/studio', token='admin')
         self.body = dict(version=self.base['version'], intent=self.intent, request_id='formal-1')
         self.preview = dict(version=self.base['version'], execution=True, draft=self.intent)
+        self.confirmed_body = self.confirmed_execution(MAIN, self.body)
 
     def host(self, generate):
         provider = LocalProvider(generate)
@@ -81,7 +86,8 @@ class BoundHTTP(IsolatedHTTP):
         return '收到答复。' if facts['answered'] else '房间里很安静。'
 
     def run_turn(self, status=200, **kwargs):
-        return self.call(MAIN + '/turn-executions', self.body, 'admin', status, **kwargs)
+        body = self.body if kwargs.get('replayed') else {**self.confirmed_body, **self.body}
+        return self.call(MAIN + '/turn-executions', body, 'admin', status, **kwargs)
 
     def snapshot(self):
         with story.database(self.path) as db:
@@ -94,11 +100,13 @@ class TurnExecutionTests(BoundHTTP):
         self.assertTrue(spec['execution'] and spec['enabled'])
         original = self.snapshot()
         self.call(MAIN + '/turn-executions', self.body, expected=403)
+        self.call(MAIN + '/turn-executions', self.body, 'admin', 403)
         with self.subTest(route='ordinary turn on a bound save'):
             self.call(MAIN + '/turns', dict(version=self.body['version'], request_id='bypass', turn=TURN), expected=400)
         self.call(MAIN + '/assist', dict(self.preview, execution=False), 'admin', 409)
         for _ in range(2):
             result = self.call(MAIN + '/assist', self.preview, 'admin')
+            self.assertEqual(result.pop('quote')['model_id'], 'test')
             self.assertEqual(result, dict(version=self.body['version'], status='requires_execution', intent=self.intent))
         self.assertEqual(self.snapshot(), original)
         with story.database(self.path) as db:
@@ -220,5 +228,6 @@ class ContextualExecution(TurnExecutionTests):
 class DeterministicExecution(BoundHTTP):
     def test_no_semantic_inference(self):
         self.body['intent'] = dict(input='静候', minutes=1)
+        self.confirmed_body = self.confirmed_execution(MAIN, self.body)
         self.assertIn('房间里很安静。', self.run_turn()['rendered'])
         self.assertFalse(self.calls)

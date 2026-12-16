@@ -14,6 +14,7 @@ import struct
 from time import monotonic
 
 from .remote import MAX_BYTES
+from .storage import scope, standalone
 
 
 BLOCK = 64 * 1024
@@ -27,6 +28,7 @@ _NETWORKS = tuple(map(IPv4Network, ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12'
 
 
 def home():
+    standalone()
     root = os.getenv('STORY_WORKSHOP_HOME')
     return Path(root) if root else Path.home() / '.local/share/meanwhile/workshop'
 
@@ -39,6 +41,8 @@ def local_ip(value):
 
 
 def _peers():
+    if scope() is not None:
+        return []
     try:
         values = json.loads(os.getenv('STORY_SWARM_PEERS') or '[]')
         if not isinstance(values, list) or len(values) > MAX_PEERS:

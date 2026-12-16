@@ -1,7 +1,6 @@
 """Exercise the wire protocol through the same endpoints as an external Agent."""
 
 import json
-import os
 import subprocess
 
 from story_server.test_http import CLIENT, IsolatedHTTP, MAIN
@@ -39,6 +38,5 @@ class BuildingHTTP(IsolatedHTTP):
         self.assertEqual(found['recent']['actions'][0]['roles']['product'], 'item:drink')
         if CLIENT.is_file():
             out = subprocess.run([CLIENT, '--save', '测试档', '--branch', 'main', 'graph', *locate],
-                                 check=True, capture_output=True, env={**os.environ, 'STORY_TOKEN': 'game',
-                                                                       'STORY_URL': self.url}, timeout=10)
+                                 check=True, capture_output=True, env=self.client_env(), timeout=10)
             self.assertEqual(json.loads(out.stdout), found)

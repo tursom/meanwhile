@@ -28,6 +28,8 @@ It was supposed to be a tavern.
 
 ### 1. 打开项目（推荐同时启动管理台）
 
+**账号版从新的私有目录开始，不会读取旧版仓库里的存档。** 默认 `single` 信任本机，自动登录本机管理员。多人或不互信的 Agent 请先按[部署说明](story_server/README.md#初始化与切换)初始化 `multi`，再启动服务。
+
 用支持终端与文件读写的 AI Agent 打开本仓库目录即可开始游玩（Agent 会自动读取 [AGENTS.md](AGENTS.md) 与 [engine/README.md](engine/README.md) 了解引擎规则）。
 
 完成[安装与构建](#安装与构建首次使用)后，从项目根目录启动常驻服务。Linux：
@@ -70,7 +72,7 @@ Windows（PowerShell 5.1 或 7）：
 
 ## 创意工坊
 
-在管理台的「创意工坊」中搜索、安装、更新或发布声明式资源包。不同组合可使用同一包的不同版本，组合开局不覆盖本地创作和已有存档。资源服务器独立运行，不需要游戏存档或 AI 密钥。
+账号版的「创意工坊」默认关闭，开启后可预览本地包、使用已缓存的便携组合、切换和移除组合。个人工坊不使用服务器的上游凭据，也不开放发布或节点取件。资源服务器独立运行，不需要游戏存档或 AI 密钥。
 
 - [本机配置、临时双服务演示与使用说明](workshop/README.md)
 - [部署独立资源服务器与网站](registry/README.md)
@@ -78,11 +80,11 @@ Windows（PowerShell 5.1 或 7）：
 
 ## 内容包与存档
 
-**个人创作**：管理台 → 资源库可离线建包，`player_content/` 默认由 Git 忽略，请自行备份。清单采用 [meanwhile.package/2](engine/RESOURCE_FORMAT.md)，包和资源分别有永久 UUID 和独立版本。可[从存档提取角色与场景](engine/SAVE_EXPORT.md)，在[工坊](workshop/README.md)预览本机包或远程包、手动处理冲突，再启用组合。可选[离线签名与密钥恢复](workshop/KEYS.md)、[私网分块传输](workshop/SWARM.md)和[站点治理](registry/POLICY_IR.md)。
+**个人创作**：管理台 → 资源库可建包，私有包在 `STORY_DATA_DIR/users/<user_id>/player_content/`。请备份部署数据根。清单采用 [meanwhile.package/2](engine/RESOURCE_FORMAT.md)，包和资源分别有永久 UUID 和独立版本。开启 `export` 后可[从存档提取角色与场景](engine/SAVE_EXPORT.md)。独立工坊工具另见[离线签名与密钥恢复](workshop/KEYS.md)、[私网分块传输](workshop/SWARM.md)和[站点治理](registry/POLICY_IR.md)。
 
 **内置资源**：`content/<package>/package.yaml` 随引擎维护，可以提交 Git。开档时，存档锁定故事、世界及其依赖包的内容。之后修改清单会影响新开局，不会改写已有存档或其分支。
 
-在项目根目录可用 Python CLI 只读查询（Windows 将 `python3` 换成 `& '.\admin\.venv\Scripts\python.exe' -X utf8`，仅安装 CLI 见[引擎说明](engine/README.md#windows-离线-cli)）：
+仅在可信本机 `single` 模式下，可在项目根目录用 Python CLI 只读查询（Windows 将 `python3` 换成 `& '.\admin\.venv\Scripts\python.exe' -X utf8`，仅安装 CLI 见[引擎说明](engine/README.md#windows-离线-cli)）：
 
 ```sh
 python3 engine/story.py resources saint_petersburg  # 展开这个包及其依赖；不传包名查全部
@@ -91,7 +93,7 @@ python3 engine/story.py card shared.anna           # 查人物资源
 python3 engine/story.py form --story old-town --start 初遇 --player shared.tursom
 ```
 
-`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。CLI、管理台和常驻服务只打开 Native 存档（SQLite `application_id=0x4d574c44`、`user_version=1`）。**升级前停机并[离线迁移及验证](engine/TIMELINE.md#离线迁移)**，不能直接复用旧存档目录。
+`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。新版仅使用当前账号的 [Native 存档](engine/TIMELINE.md)，不提供旧版数据导入。
 
 **正交世界**：新故事「隔岸钟声」的短名是 `chime`。见[演化域运行时](engine/EVOLUTION.md)、[图程序](engine/EVOLUTION_PROGRAM.md)、[竞争与持续动作](engine/EVOLUTION_JOBS.md)及[演化程序升级](engine/EVOLUTION_UPGRADE.md)。存档格式升级不会替换旧故事锁定的世界法则。
 
@@ -181,12 +183,11 @@ CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
 ├── client/         # 零第三方依赖 Go CLI 客户端 (client/story)
 ├── admin/          # Web 管理台后端及 React + Vite 前端 (admin/frontend)
 ├── content/        # 引擎内置包，纳入版本控制
-├── player_content/ # 个人创作，首次创建后出现，Git 默认忽略
 │   ├── narrative/  # 故事、世界、人物、地图、世界书等资源类型
 │   ├── shared/     # shared.anna、shared.tursom 等人物资源
 │   └── …           # saint_petersburg、fantasy、tide、life、demo 等包
 ├── examples/       # Rules SDK 示例脚本与测试向量
-└── saves/          # 本地存档目录（运行后生成，不纳入版本控制）
+└── workshop/       # 工坊组合与信任管理；个人数据在仓库外的 STORY_DATA_DIR
 ```
 
 ## 测试

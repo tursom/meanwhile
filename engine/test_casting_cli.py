@@ -3,13 +3,12 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import story
+from test_cli_fixtures import offline_cli
 
 
 CONFIG = {'replace': {'teacher': {'card': 'shared.anna', 'adaptation': 'role'}}}
@@ -17,18 +16,18 @@ CONFIG = {'replace': {'teacher': {'card': 'shared.anna', 'adaptation': 'role'}}}
 
 class CastingCLI(unittest.TestCase):
     def setUp(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
-        self.slots = root / 'saves'
+        storage = self.enterContext(offline_cli())
+        self.slots = storage.saves
+        # UserStorage creates this eagerly. Test whether the command itself creates it.
+        self.slots.rmdir()
         self.marker = self.slots / 'CURRENT'
-        self.enterContext(patch.multiple(story, SLOTS=self.slots, ACTIVE=self.marker))
-        self.config = root / '选角.json'
+        self.config = storage.root / '选角.json'
         self.config.write_text(json.dumps(CONFIG), encoding='utf-8')
 
     def cli(self, *args, stdin=''):
         output = StringIO()
-        with (patch.object(sys, 'argv', ['story.py', *map(str, args)]), redirect_stdout(output),
-              patch.object(sys, 'stdin', StringIO(stdin))):
-            story.main()
+        with redirect_stdout(output), patch.object(sys, 'stdin', StringIO(stdin)):
+            story._run_cli(story.command_parser().parse_args(list(map(str, args))))
         return output.getvalue()
 
     def test_options_and_preview_without_slot_access(self):

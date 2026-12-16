@@ -59,10 +59,14 @@ def stored(path):
     return path if hot_exists else cold if cold_exists else None
 
 
+class MissingSave(ValueError):
+    pass
+
+
 def existing(path):
     source = stored(path)
     if source is None:
-        raise ValueError(f'存档不存在：{path.stem}')
+        raise MissingSave(f'存档不存在：{path.stem}')
     return source
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import wraps
 import os
 from pathlib import Path
 import re
@@ -27,7 +28,9 @@ import setting  # noqa: E402
 import state as engine_state  # noqa: E402
 import story as engine_story  # noqa: E402
 import timeline as tree  # noqa: E402
+import user_scope  # noqa: E402
 from type_modules import reflect  # noqa: E402
+from type_system.registry import digest  # noqa: E402
 
 
 
@@ -68,6 +71,8 @@ def _files(root: Path, pattern: str, *, follow_symlinks: bool = True) -> dict[Pa
 
 
 def refresh_engine_caches(force: bool = False) -> None:
+    if user_scope.current() is not None:
+        return
     content = resource_catalog.ROOT
     current = {}
     for root in (content, resource_catalog.player_root(content)):
@@ -81,6 +86,19 @@ def refresh_engine_caches(force: bool = False) -> None:
         _resource_stamps['content'] = current
 
 
+def _local_library(fn):
+    """Direct bridge callers need a snapshot too. Never replace an explicit combination."""
+    @wraps(fn)
+    def call(*args, **kwargs):
+        if user_scope.current() is not None and not setting.has_library():
+            from resource_library import scoped_manifests
+            with scoped_manifests():
+                return fn(*args, **kwargs)
+        return fn(*args, **kwargs)
+    return call
+
+
+@_local_library
 def list_stories() -> list[dict[str, Any]]:
     refresh_engine_caches()
     items = []
@@ -96,6 +114,7 @@ def list_stories() -> list[dict[str, Any]]:
     return items
 
 
+@_local_library
 def get_overview() -> dict[str, Any]:
     refresh_engine_caches()
     library = setting.library()
@@ -118,15 +137,17 @@ def _dump_yaml(data: Any) -> str:
 
 
 def slots_lock():
-    return archive.locked(engine_story.SLOTS)
+    return archive.locked(engine_story.slots())
 
 
+@_local_library
 def story_creation_form(story_id: str, start: str | None = None, player: str | None = None) -> dict[str, Any]:
     refresh_engine_caches()
     config = setting.story(story_id)
     return creation.questionnaire(config, start or config.default_start, player)
 
 
+@_local_library
 def casting_options(story_id: str, start: str | None = None) -> dict:
     refresh_engine_caches()
     return casting_engine.options(story_id, start=start)
@@ -136,27 +157,32 @@ def _resolve_casting(casting: dict | None, preset: str | None) -> dict | None:
     if preset is not None:
         if casting is not None:
             raise ValueError('casting 和 preset 不能同时指定')
-        return casting_presets.get(engine_story.SLOTS, preset)
+        return casting_presets.get(engine_story.slots(), preset)
     return None if casting is None else casting_engine.validate(casting)
 
 
+@_local_library
 def preview_casting(story_id: str, start=None, player=None, answers=None, seed=None, casting=None, preset=None,
                     *, inspect: bool = False) -> dict:
     refresh_engine_caches()
-    return casting_engine.preview(story_id, start=start, player=player, answers=answers, seed=seed,
-                                  casting=_resolve_casting(casting, preset), inspect=inspect)
+    resolved = _resolve_casting(casting, preset)
+    result = casting_engine.preview(story_id, start=start, player=player, answers=answers, seed=seed,
+                                    casting=resolved, inspect=inspect)
+    if preset is not None:
+        result['preset_digest'] = digest([preset, resolved])
+    return result
 
 
 def list_casting_presets() -> dict:
-    return casting_presets.list_presets(engine_story.SLOTS)
+    return casting_presets.list_presets(engine_story.slots())
 
 
 def save_casting_preset(name: str, casting: dict, overwrite: bool = False) -> dict:
-    return casting_presets.save(engine_story.SLOTS, name, casting, overwrite)
+    return casting_presets.save(engine_story.slots(), name, casting, overwrite)
 
 
 def delete_casting_preset(name: str) -> dict:
-    return casting_presets.delete(engine_story.SLOTS, name)
+    return casting_presets.delete(engine_story.slots(), name)
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +277,7 @@ def list_saves() -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     with slots_lock():
         active_name = _active_slot_name()
-        for name in archive.names(engine_story.SLOTS):
+        for name in archive.names(engine_story.slots()):
             item = {'name': name, 'active': name == active_name}
             items.append(item)
             try:
@@ -329,7 +355,7 @@ def switch_save(name: str) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
     with slots_lock():
-        archive.regular(engine_story.ACTIVE)
+        archive.regular(engine_story.active_path())
         with _open_db(path, 'rw') as db, db:
             db.begin()
             tree.load(db, tree.active(db)[1])
@@ -337,6 +363,7 @@ def switch_save(name: str) -> dict[str, Any]:
     return {'active_slot': name}
 
 
+@_local_library
 def create_new_save(
     name: str,
     story_id: str,
@@ -348,13 +375,16 @@ def create_new_save(
     control: str | None = None,
     casting: dict | None = None,
     preset: str | None = None,
+    preset_digest: str | None = None,
 ) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
-    resolved = _resolve_casting(casting, preset)
     with slots_lock():
+        resolved = _resolve_casting(casting, preset)
+        if preset_digest is not None and preset_digest != digest([preset, resolved]):
+            raise casting_presets.PresetConflict('选角预设已变化，请重新预览')
         if switch_to:
-            archive.regular(engine_story.ACTIVE)
+            archive.regular(engine_story.active_path())
         ns = type('Args', (), {
             'command': 'new', 'name': name, 'story': story_id,
             'start': start, 'player': player, 'answers': answers or {}, 'seed': seed, 'control': control,
@@ -438,5 +468,5 @@ def delete_save(name: str) -> dict[str, Any]:
         active = _active_slot_name()
         archive.delete(path)
         if active == name:
-            engine_story.ACTIVE.unlink()
+            engine_story.active_path().unlink()
     return list_saves()
