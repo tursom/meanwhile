@@ -72,6 +72,53 @@ class LocalSpeechTest(IsolatedHTTP):
         self.assertIn(phrase, str(self.query('graph', 'memories', 'anna', path=SIDE)))
         self.assertIn(phrase, str(self.query('graph', 'memories')))
 
+    def test_ordered_action_accounts_and_replay(self):
+        give = dict(id='gift', type='inventory.Give', roles=dict(actor='character:anna',
+                    item='item:polar_bear_doll', recipient='character:tursom'))
+        door = dict(id='open', type='spatial.SetDoor', roles=dict(actor='character:anna'),
+                    params=dict(passage='front', door='open'))
+        draft = spoken(say(), give, door, say('again'))
+        draft['graph'] = dict(events={'gift_log': dict(summary='玩偶易手')}, event_sources={'gift_log': 'gift'})
+        ctx = self.call(MAIN + '/context')
+        self.assertIn('【动作经历】', ctx['text'])
+        preview = self.query('graph', 'preview', draft=draft)
+        self.assertFalse(self.query('graph', 'memories', 'anna'))
+        body = dict(turn=draft, version=ctx['version'], request_id='mixed')
+        result = self.call(MAIN + '/turns', body, replayed=False)
+        self.assertEqual(result, self.call(MAIN + '/turns', body, replayed=True))
+        self.assertEqual(preview['rendered'], result['rendered'])
+        giver = self.query('graph', 'memories', 'anna')
+        receiver = self.query('graph', 'memories', 'tursom')
+        self.assertEqual([e['event'] for e in giver], ['spoken_0', 'acted_1', 'acted_2', 'spoken_3'])
+        self.assertEqual([e['event'] for e in receiver], ['spoken_0', 'acted_1', 'spoken_2'])
+        self.assertEqual(giver[1]['summary'], '我交出了北极熊玩偶。')
+        self.assertEqual(receiver[1]['summary'], '我收到了北极熊玩偶。')
+        self.assertEqual(giver[2]['summary'], '我打开了门。')
+        self.assertEqual(json.loads(cli('graph', 'memories', 'anna')), giver)
+        cli('commit', cli('context').split()[1], draft=dict(TURN, actions=[door], graph=dict(recall={'anna': 'acted_2'})))
+        self.assertEqual(self.query('graph', 'memories', 'anna'), giver)
+        door['params']['door'] = 'closed'
+        cli('commit', cli('context').split()[1], draft=dict(TURN, actions=[door]))
+        self.assertEqual(self.query('graph', 'memories', 'anna')[-1]['summary'], '我关上了门。')
+
+    def test_duplicate_or_failed_action_cannot_publish_accounts(self):
+        give = dict(id='gift', type='inventory.Give', roles=dict(actor='character:anna',
+                    item='item:polar_bear_doll', recipient='character:tursom'))
+        version = self.call(MAIN + '/context')['version']
+        for i, graph in enumerate((
+                dict(events={'acted_0': dict(summary='重复')}),
+                dict(events={'e': dict(summary='重复', witnesses=['anna'])}, event_sources={'e': 'gift'}),
+                dict(events={'e': dict(summary='未知')}, event_sources={'e': 'missing'}),
+                dict(events={'e': dict(summary='重复'), 'f': dict(summary='重复')},
+                     event_sources={'e': 'gift', 'f': 'gift'}))):
+            self.submit(dict(TURN, actions=[give], graph=graph), f'duplicate{i}', 400)
+        self.submit(dict(TURN, actions=[give, dict(give, id='bad')]), 'fail', 400)
+        self.submit(dict(TURN, actions=[give], narration=[dict(type='narrative.Utterance', action='gift')]),
+                    'not-speech', 400)
+        self.assertEqual(self.call(MAIN + '/context')['version'], version)
+        for who in ('anna', 'tursom'):
+            self.assertFalse(self.query('graph', 'memories', who))
+
     def test_three_lines_use_their_own_speaker_and_one_delivery_each(self):
         reply = say('reply', words='我听见了。')
         reply['roles']['actor'] = 'character:tursom'
@@ -134,3 +181,59 @@ class LocalSpeechTest(IsolatedHTTP):
         self.assertNotIn('只在屋内说', receipt['rendered'])
         self.assertFalse(self.query('graph', 'memories'))
         self.assertIn('只在屋内说', str(self.query('graph', 'memories', 'anna')))
+
+    def test_reunion_after_ninety_days_in_another_room(self):
+        draft = spoken(say())
+        draft['narration'][0]['anonymous'] = True
+        self.submit(draft, 'meet')
+        initial = self.query('scene', '--as', 'tursom')['cognition']
+        self.assertEqual(initial['relevant_memories'], [])
+        heard, = initial['memories']
+        self.submit(dict(TURN, routes={'anna': ['cafe']}), 'away')
+        events = {f'errand_{i}': dict(summary=f'整理第{i}份文件', participants=['tursom']) for i in range(300)}
+        self.submit(dict(TURN, minutes=90 * 1440, graph=dict(events=events)), 'later')
+        self.submit(dict(TURN, minutes=0), 'pause')
+        before = self.call(MAIN + '/context')
+        self.assertIn('"relevant_memories":[]', before['text'])
+        self.assertFalse(self.query('scene', '--as', 'tursom')['cognition']['relevant_memories'])
+        result = self.submit(dict(TURN, routes={'tursom': ['cafe']}), 'reunion')
+        delta = self.call(MAIN + '/context?since=' + before['cursor'] + ':' + result['version'])
+        self.assertIn('我叫安娜', delta['text'])
+        self.assertIn('我叫安娜', cli('context'))
+        current = self.call(MAIN + '/context')
+        private = self.query('scene', '--as', 'tursom')['cognition']
+        self.assertTrue(private['relevant_complete'])
+        self.assertNotIn(heard, private['memories'])
+        self.assertEqual(private['relevant_memories'], [heard])
+        self.assertEqual(self.query('graph', 'memories', 'tursom', '--relevant'), private)
+        self.assertEqual(json.loads(cli('graph', 'memories', 'tursom', '--relevant')), private)
+        self.assertEqual(json.loads(cli('scene', '--as', 'tursom'))['cognition'], private)
+        self.assertFalse(self.query('scene', '--as', 'anna')['cognition']['relevant_memories'])
+        self.assertEqual(self.call(MAIN + '/context')['version'], current['version'])
+        self.submit(dict(TURN, changes={'characters': {'anna': {'extensions': {'visual_mark': None}}}}), 'hide')
+        self.assertFalse(self.query('scene', '--as', 'tursom')['cognition']['relevant_memories'])
+        self.assertIn('"relevant_memories":[]', self.call(MAIN + '/context')['text'])
+
+    def test_hearing_an_unseen_person_does_not_enable_visual_recall(self):
+        door = dict(id='open', type='spatial.SetDoor', roles=dict(actor='character:anna'),
+                    params=dict(passage='front', door='open'))
+        self.submit(dict(TURN, actions=[door], routes={'anna': ['entrance']}), 'leave')
+        self.submit(spoken(say(room='entrance')), 'voice')
+        self.assertIn('我叫安娜', self.query('graph', 'memories')[0]['summary'])
+        events = {f'job_{i}': dict(summary='工作', participants=['tursom']) for i in range(12)}
+        self.submit(dict(TURN, graph=dict(events=events), routes={'anna': ['street']}), 'meet')
+        self.assertEqual(self.query('scene', '--as', 'tursom')['cognition']['relevant_memories'], [])
+
+    def test_subjective_attribution_requires_a_prior_local_name(self):
+        draft = spoken(say(words='你好。'))
+        draft['narration'][0]['subjective'] = True
+        label = dict(type='core.Text', audience='self', label='称呼依据')
+        fields = {'address_mark_a': dict(label, value='湛蓝眼睛，左眼下有泪痣'),
+                  'address_name_a': dict(label, value='小蓝')}
+        first = self.submit(dict(draft, changes={'characters': {'tursom': {'extensions': fields}}}), 'learn')
+        self.assertIn('有人说：“你好。”', first['rendered'])
+        second = self.submit(dict(draft, changes={'characters': {'tursom': {'extensions': {'address_name_a': None}}}}),
+                             'forget')
+        self.assertIn('小蓝：“你好。”', second['rendered'])
+        self.assertIn('有人说：“你好。”', self.submit(draft, 'again')['rendered'])
+        self.assertNotIn('小蓝', str(self.query('graph', 'memories')))

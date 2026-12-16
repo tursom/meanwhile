@@ -1,6 +1,7 @@
 """Actor-local private records for one world snapshot."""
 
 from heapq import merge
+import json
 
 MANIFEST = '@scope/manifest'
 FORMAT = 'meanwhile.scopes/1'
@@ -53,20 +54,112 @@ def capture_speech(view, edits, state, utterances):
             edits[counter] = seq + 1
 
 
-def memories(view, who, limit):
+def memories(view, who, limit, *, selected=None):
     from domains.experience import project
 
     if (type(limit) is not int or not 1 <= limit <= 100 or not isinstance(who, str)
             or '/' in who or view.get('characters/' + who) is None):
         raise ValueError('人物或回忆数量无效')
     result = []
-    for _, record in _records(view, who):
+    for path, record in _records(view, who):
         item = project(record, turn=view.hot['tracking']['turn'], minute=view.now)
         if item is not None:
+            if selected is not None:
+                selected.add(path)
             result.append(item)
             if len(result) == limit:
                 break
     return result[::-1]
+
+
+_PRIORITY = {'visual/1': 3, 'item/1': 3, 'topic/1': 2, 'place/1': 1}
+
+
+def _cue_ids(row):
+    for kind, value in row.get('cues', {}).items():
+        if kind in _PRIORITY:
+            for proxy in value if isinstance(value, list) else [value]:
+                yield kind, proxy
+
+
+def _seeds(view, who, root, features, topic_filter):
+    from domains.experience import project
+
+    seeds = set()
+    for kind, values in features.items():
+        proxies = view.get(root + 'recognition/' + kind) or {}
+        seeds.update((kind, proxies[value]) for value in values if value in proxies)
+
+    # Only speech actually received this turn can activate a topic. The caller's
+    # words may narrow this set but must never create a seed, even in a forecast.
+    if view.now == view.hot['world']['elapsed_minutes']:
+        turn = view.hot['tracking']['turn']
+        topics = view.get(root + 'recognition/topic/1') or {}
+        if topics:
+            allowed = {proxy for word, proxy in topics.items() if not topic_filter or word in topic_filter}
+            for _, row in _stream(view, who, root + 'observations/rows/'):
+                if row['turn'] != turn:
+                    break
+                if project(row, turn=turn, minute=view.now) is not None:
+                    seeds.update((kind, n) for kind, n in _cue_ids(row) if kind == 'topic/1' and n in allowed)
+    return seeds
+
+
+def _matching(view, who, root, seeds, indexed):
+    prefix = root + 'observations/rows/'
+    index = root + 'cues/1/'
+    count = view.get(root + 'observations/next')
+    if indexed and count and view.get(index + 'next') == count:
+        postings = [view.get(f'{index}{kind}/{proxy}') for kind, proxy in sorted(seeds)]
+        if all(isinstance(ids, list) and ids for ids in postings):
+            previous = None
+            for seq in merge(*(reversed(ids) for ids in postings), reverse=True):
+                if seq == previous:
+                    continue
+                previous = seq
+                path = prefix + f'{seq:020}'
+                row = view.get(path)
+                if not row or row['subject'] != who or row['seq'] != seq:
+                    raise ValueError('主体经历索引归属或序号错误')
+                yield path, row
+            return
+    # Older branches and nodes missing any posting retain read-only scan semantics.
+    yield from _stream(view, who, prefix)
+
+
+def relevant(view, who, features, recent, *, topic_filter=(), indexed=True):
+    """Read the same authorized graph with postings or a reference scan."""
+    from domains.experience import project, _retention
+
+    empty = dict(relevant_memories=[], relevant_complete=True)
+    incomplete = dict(relevant_memories=[], relevant_complete=False)
+    root = _root(view.hot, who)
+    seeds = _seeds(view, who, root, features, topic_filter)
+    if len(seeds) > 16:
+        return incomplete
+    if not seeds:
+        return empty
+    turn = view.hot['tracking']['turn']
+    candidates = []
+    for path, row in _matching(view, who, root, seeds, indexed):
+        matches = seeds.intersection(_cue_ids(row))
+        if path in recent or not matches:
+            continue
+        item = project(row, turn=turn, minute=view.now)
+        if item is None:
+            continue
+        if len(candidates) >= 512:
+            return incomplete
+        priority = max(_PRIORITY[kind] for kind, _ in matches)
+        rank = (priority, _retention(row, turn, view.now), row['minute'], row['turn'], row['seq'])
+        candidates.append((rank, item))
+    result = []
+    for _, item in sorted(candidates, reverse=True)[:3]:
+        payload = dict(relevant_memories=[*result, item], relevant_complete=True)
+        if len(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()) > 4096:
+            break
+        result.append(item)
+    return dict(relevant_memories=result, relevant_complete=True)
 
 
 def _records(view, who):

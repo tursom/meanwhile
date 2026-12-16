@@ -165,6 +165,7 @@ class GraphData(Strict):
 class GraphEdits(Strict):
     # Replace one declaration at a time. The merged graph must be valid as a whole.
     events: dict[Key, Event | None] = Field(default={}, json_schema_extra={'x-key-target': ['graph', 'events']})
+    event_sources: dict[Key, Key] = Field(default_factory=dict, max_length=32, exclude_if=lambda v: not v)
     recall: dict[Key, Annotated[Key, Field(json_schema_extra={'x-target': ['graph', 'events']})]] = Field(
         default_factory=dict, max_length=32, json_schema_extra={'x-key-target': 'characters'})
     # Only graph.* is editable here; the registry owns all other namespaces.
@@ -204,7 +205,7 @@ class GraphEdits(Strict):
                         spec = resolve_value(definitions, fields[field]['type'])
                         check('set' in capabilities(spec), f'{group}:{key}.{field} 不允许直接赋值')
         tables = {group: dict(keys=list(data[group]), edits=[(k, v is not None) for k, v in edits.items()])
-                  for group in self.model_fields_set - {'property_edits', 'recall'}
+                  for group in self.model_fields_set - {'property_edits', 'recall', 'event_sources'}
                   if (edits := getattr(self, group))}
         if not properties and not tables:
             return

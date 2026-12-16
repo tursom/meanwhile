@@ -136,6 +136,8 @@ resources:
   type: core.ResourceType
   data:
     fields:
+      recognition:
+        type: object
       modeling:
         type: object
       domains:

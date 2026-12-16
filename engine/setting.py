@@ -16,7 +16,7 @@ import resource_runtime
 import stdlib
 import view_ir
 from action_contract import Rewrites
-from contracts import Nonblank, Strict
+from contracts import Nonblank, ShortText, Strict
 from profiles import Card
 from worldgraph import GraphData
 from type_system.capabilities import fields_for
@@ -132,7 +132,17 @@ class CastRule(Strict):
     max_age: int | None = Field(default=None, ge=1)
 
 
+class Recognition(Strict):
+    version: Literal['visual/1']
+    attribution: Literal['reader', 'subject'] = 'reader'
+    marks: dict[Qualified, ShortText] = {}
+    surroundings: bool = False
+    topics: list[ShortText] = Field(default_factory=list, max_length=64)
+    actions: list[Literal['inventory.Give', 'spatial.SetDoor']] = Field(default_factory=list, max_length=2)
+
+
 class Story(Presentation):
+    recognition: Recognition | None = Field(default=None, exclude_if=lambda value: value is None)
     name: Nonblank
     definitions: dict[str, Any] = {}
     world: Identifier

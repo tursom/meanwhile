@@ -51,6 +51,7 @@ class Utterance(_Block):
     type: Literal['narrative.Utterance']
     action: Text
     anonymous: NotRequired[bool]
+    subjective: NotRequired[bool]
 
 
 class AttributedText(_Block):
@@ -145,11 +146,13 @@ def resolve_utterances(state, utterances):
         item = utterances[key].get(state['controlled_id'])
         if item is None:
             continue
-        if item.get('display_speaker') and not block.get('anonymous'):
+        if item.get('display_speaker') and not block.get('anonymous') and not block.get('subjective'):
             resolved.append(dict(type='narrative.Dialogue', speaker=item['display_speaker'],
                                  text=_inline(item['words'])))
         else:
             prefix = '你说' if item['precision'] == 'self' else '有人说'
+            if item.get('address') and not block.get('anonymous'):
+                prefix = _inline(item['address'])
             line = f"{prefix}：“{_inline(item['words'])}”" if item['words'] else '你听见了模糊的人声。'
             resolved.append(dict(type='narrative.Paragraph', text=line))
     if not resolved:

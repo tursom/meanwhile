@@ -36,6 +36,7 @@ def _restriction(state, who, sense):
 
 def observe(state, outcome):
     """One common-language utterance, sampled before the next native action."""
+    from domains import recognition
     from observation import local_scene
     from worldgraph import WorldGraph
 
@@ -51,6 +52,8 @@ def observe(state, outcome):
     world = WorldGraph._from_validated(state)
     power = {key: int(intensity * (40 if voice == 'reduced' else 100))
              for key, _, intensity, _ in world._search('sound', 'scene:' + room, 2)}
+    policy = recognition.policy(state)
+    topics = recognition.topics(policy, words)
     deliveries = {}
     for who, person in state['characters'].items():
         here = local_scene(person)
@@ -66,10 +69,22 @@ def observe(state, outcome):
             precision = 'clear' if level >= 50 and sound != 'reduced' else 'muffled'
         deliveries[who] = dict(generation=state['generations']['character:' + who], precision=precision,
                                words=words if precision != 'muffled' else None, minute=outcome['at'])
+        people = {}
+        if policy:
+            people, cues = recognition.visible(state, who, policy.surroundings)
+            if topics and precision != 'muffled':
+                cues['topic/1'] = topics
+            deliveries[who]['context_cues'] = cues
         # A local display label is not evidence that the listener knows the speaker's name.
-        if (who == state['controlled_id'] and precision == 'clear' and here == room
-                and _restriction(state, who, 'sight') == 'open'):
-            deliveries[who]['display_speaker'] = actor
+        if precision == 'clear' and here == room and _restriction(state, who, 'sight') == 'open':
+            feature = people.get(actor)
+            if feature:
+                deliveries[who]['visual_mark'] = feature
+            if who == state['controlled_id']:
+                if not policy or policy.attribution == 'reader':
+                    deliveries[who]['display_speaker'] = actor
+                if feature:
+                    deliveries[who]['address'] = recognition.address(state, who, feature)
     return deliveries
 
 

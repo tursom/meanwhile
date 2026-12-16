@@ -161,10 +161,19 @@ class View:
     def memories(self, who, limit=10):
         return game.memories(self, who, limit)
 
-    def cognition(self, who, limit=10):
-        records = self.memories(who, limit)
-        return {'scope': {'actor': who, 'generation': self.hot['generations']['character:' + who]},
-                'memories': records}
+    def cognition(self, who, limit=10, *, state=None, topic_filter=()):
+        from domains import recognition
+
+        current = self._state if state is None else state
+        recent = set()
+        records = game.memories(self, who, limit, selected=recent)
+        result = {'scope': {'actor': who, 'generation': self.hot['generations']['character:' + who]},
+                  'memories': records}
+        if policy := recognition.policy(current):
+            people, features = recognition.visible(current, who, policy.surroundings)
+            features['visual/1'] = people.values()
+            result.update(game.relevant(self, who, features, recent, topic_filter=topic_filter))
+        return result
 
     def _add(self, state, group, key):
         if key not in state[group]:

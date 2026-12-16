@@ -6,6 +6,7 @@
 python3 engine/story.py graph neighbors character:anna
 python3 engine/story.py graph --slot 主线 path scene:kitchen scene:bedroom --projection smell
 python3 engine/story.py graph --step 0 memories tursom --limit 5
+python3 engine/story.py graph memories tursom --relevant --limit 5
 python3 engine/story.py graph effects
 python3 engine/story.py graph preview < draft.json
 python3 engine/story.py graph gc --dry-run --after 15
@@ -179,6 +180,11 @@ Pydantic 校验的快照是唯一事实源。`WorldGraph.commit(turn)` 原子返
 - `signal` 只以节点为目标，`scene` 包含该人及所在场景接收到的信号。`adjust.target` 写自定义节点或边的**类型名**，`field` 必须是支持增减（`additive`）的数值字段。按步前连接分段结算，命中时按固定 `per_minute`（−100 至 100 的非零整数）乘有效分钟数，不按强度缩放。同一属性的所有增量相加后按类型上下限截断一次，例如 `std.Percentage` 截断到 0 至 100。不要与[规则包](RULESETS.md)重复结算同一属性。禁止脚本、动态求值、写入人物意愿或绕开资金、控制权及场景校验。
 - 边目标必须能按投影方向实际穿过，计入该边自身的代价和透过率后仍须满足 `cost <= reach`、`intensity >= min_intensity`。未选入投影、禁用或已到期的边不参与传播或命中。边不必属于到终点的最短路径；平行边分别计算，同一条边经双向、环路或多条路径命中时每条规则只算一次。`effects` 用 `edge:ID` 返回目标，规则来源仍是节点。
 - `events` 每个事件一条 `summary`，只登记有意义的参与者和目击者，不自动扩散给同场所有人。人物 ID 不加前缀，两组互斥。登记即授权该人获得个人 `perspectives` 或没有覆盖时的 `summary`，因此有误解、秘密或信息不全时必须填个人视角。提交时分别写入主体作用域，角色关系为 `core.Participated` 或 `core.Witnessed`。移除客观事件、移除受众不抹掉既有经历；同名实例换代不继承。回退到事件前则该经历也不存在。
-- `graph memories` 默认当前受控者，按登记顺序取末尾 10 条仍可召回的经历，可设 1 至 100。`context` 仅附当前受控者最近 5 条，不展开全部事件；`scene --as` 只附指定观察者的投影。查询不巩固记忆。全局摘要、原始快照和图查询仅供叙述者核对，不能直接当成人物知识。
+- `graph memories` 默认当前受控者，按登记顺序取末尾 10 条仍可召回的经历，可设 1 至 100。`--relevant` 返回含最近列表和相关投影的认知对象，`--limit` 只控制最近列表。`context` 附当前受控者最近 5 条及可用的相关投影；`scene --as` 只附指定观察者的投影。查询不巩固记忆。全局摘要、原始快照和图查询仅供叙述者核对，不能直接当成人物知识。
 - 人物实际复述或主动回想时才随回合提交 `{"graph":{"recall":{"keeper":"glow"}}}`。每个主体每轮最多一条，必须是本人尚能召回且标识唯一的经历，不能与该事件的编辑并用。即使原事件已经回收，仍从主体自己的记录结算；预演不写回。
 - 安装 `speech.LocalSpokenV1` 规则的故事（如新版 `old-town` 新档）会按[现场发言](VIEWS.md#现场发言)动作的实际执行顺序自动登记发言和听觉经历。规则面向具备 `perception.Local`、`cognition.Memory` 和实际位置的实例；使用 `sound` 代价上限 2，强度至少 50 才能听清，受听觉或发言限制时降级或阻断。不经观察来源转发，不自动确认身份或写 `knowledge`。`spoken_数字` 是本人专用标签，可随 `graph.recall` 引用；不要用 `graph.events` 重复登记。旧档沿用锁定规则，不补写历史。
+- `context` 出现【动作经历】时，`recognition.actions` 中列出的 `inventory.Give` 会给直接交付双方记录各自经历，`spatial.SetDoor` 只给实际改变门状态的人记录。两者都要求有位置、`perception.Local` 和 `cognition.Memory`。动作失败、重复设置相同门状态、手动编辑字段或仅写正文不生成这些记录。`acted_数字` 与发言共用本人局部序号，实际回想仍用 `graph.recall`；正文 `Utterance` 只能引用发言。
+- 如需同时保留客观事件，可在同一回合写 `"graph":{"events":{"gift_log":{"summary":"玩偶完成交付"}},"event_sources":{"gift_log":"give1"}}`，其中 `give1` 是本轮实际产生经历的动作 ID。关联事件必须为新事件且不带参与者或见证者；同一动作只可绑定一次。未关联的手工事件不会按文本自动去重，另有主观解释时须与动作事实区分。
+- 新版 `old-town` 还声明了 `recognition.version: visual/1`。`recognition.marks` 按角色卡限定 ID 给新档人物设置可观察的 `core.Text` 扩展 `visual_mark`。只有发言时听清、同室、视线开放且特征无歧义才建立本人的视觉关联。重逢时从本人当前可见标记精确匹配，跨房间、借用感知、改名和主持关键词不能代替该证据。遮挡或伪装时应同步隐藏或更改可见标记；不会从正文猜测外观变化。
+- `recognition.surroundings:true` 时可用同室物品和所在场景的可观察 `visual_mark` 关联发言经历。`recognition.topics` 最多 64 个词，当前回合本人说过或听清的原话才能触发话题；主持关键词只能缩小受控者话题范围。现场线索按人物或物品、话题、地点的优先级检索，不从普通正文或全局历史推断。
+- `context` 的 `relevant_memories` 和 `scene --as` 的 `cognition.relevant_memories` 最多三条，排除该入口最近列表中的经历。`relevant_complete:false` 表示计算未完成，不能推断角色已经遗忘。查询不会巩固或建立身份知识，`graph memories` 原时间顺序不变。旧档未启用此规则时不返回新字段，不用旧署名补建关联。详见[交付设计](COGNITION_DELIVERY.md)。

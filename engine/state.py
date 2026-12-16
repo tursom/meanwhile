@@ -78,6 +78,9 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
             base = setting.cast_card(config, card_id, catalog=catalog)
         name, spec = setting.archetype(config, instance, base, definitions)
         person = character(setting.freeze_profile(base, story_id, origin), archetype=name, capabilities=spec.capabilities)
+        if config.recognition and (mark := config.recognition.marks.get(base.id)):
+            person['extensions']['visual_mark'] = dict(type='core.Text', label='辨认特征',
+                                                      audience='observable', value=mark)
         initial_values = clothing.prepare_start(start.characters.get(instance, {}), person)
         require('profile' not in initial_values, '起点不能替换人物档案')
         invalid = initial_values.keys() - (person.keys() - {'profile', 'archetype', 'capabilities'})

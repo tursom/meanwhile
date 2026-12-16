@@ -75,6 +75,10 @@ views:
 
 查看[个人经历](GRAPH.md)用 `graph memories` 或 `scene --as 实例ID`。`rendered` 是受控者看到的文字；原生 `actions`、`outcomes`、快照和主持接口仍含叙述者资料，不能把完整 API 对象直接交给角色。
 
+**严格发言署名**：在 `Utterance` 上加 `"subjective":true`，或由故事声明 `recognition.attribution: subject`。只有听清、当时能在同室唯一辨认且本人已有称呼依据时才显示别名，否则写「有人说」。`anonymous:true` 始终优先隐名。称呼在发言时固定，不由本轮稍后的修改或回看时资料决定。这只约束发言引用，不隐藏主持资料或其他控件中的姓名。
+
+启用 `visual/1` 时，称呼依据为听者身上一对 `audience: self` 的 `core.Text` 扩展：`address_mark_a` 为本人认得的可见特征，`address_name_a` 为本人使用的称呼；后缀 `a` 是任意本地配对标识。仅在剧情确有依据时登记。不同称呼冲突、缺少配对、特征不可见时不署名。台词文本不会自动建立称呼。
+
 ## 临场控件和视图包
 
 游戏中可在声明 `local.*` 组件的同一回合新增 `view_widgets`，例如在 [TYPES.md](TYPES.md) 的电池示例中同时提交：

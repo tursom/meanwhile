@@ -20,7 +20,7 @@ fn text(value: &Value) -> Checked<&str> {
     Ok(s)
 }
 
-fn encode(input: &Value, speech: bool, turn: i64, minute: i64) -> Checked<Value> {
+fn encode(input: &Value, op: &str, turn: i64, minute: i64) -> Checked<Value> {
     let who = text(&input["subject"])?;
     let seq = amount(&input["seq"])?;
     let [base, stability] = array(&input["channel"])? else {
@@ -28,7 +28,14 @@ fn encode(input: &Value, speech: bool, turn: i64, minute: i64) -> Checked<Value>
     };
     let mut row = json!({"subject":who, "seq":seq, "turn":turn, "minute":minute,
                          "base":amount(base)?, "stability":amount(stability)?, "last_strengthened":minute});
-    let participated = if speech {
+    let participated = if op == "observation" {
+        row["summary"] = text(&input["summary"])?.into();
+        row["source"] = text(&input["source"])?.into();
+        row["event"] = format!("acted_{seq}").into();
+        row["imported"] = false.into();
+        row["epistemic_source"] = "perceived".into();
+        true
+    } else if op == "speech" {
         let words = input.get("words").ok_or(INVALID)?;
         let precision = input["precision"].as_str().ok_or(INVALID)?;
         let summary = match precision {
@@ -81,8 +88,8 @@ fn retention(policy: &Value, row: &Value, turn: i64, minute: i64) -> Checked<i64
 pub(super) fn run(op: &str, input: &Value) -> Checked<Value> {
     let turn = amount(&input["turn"])?;
     let minute = amount(&input["minute"])?;
-    if matches!(op, "encode" | "speech") {
-        return encode(input, op == "speech", turn, minute);
+    if matches!(op, "encode" | "speech" | "observation") {
+        return encode(input, op, turn, minute);
     }
     let row = &input["record"];
     let policy = &input["policy"];

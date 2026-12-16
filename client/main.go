@@ -29,6 +29,7 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   graph locate --version 版本 (--name 名称|--ref 实例|--type 类型) [--scope observed|narrator] [--scene 场景] [--cursor 游标]
   graph [--step 步数|--node 编号|--tag 标签] outcomes [--limit 数量] [--ref 实例引用 [--generation 正整数]] [--role 角色名] [--type 变换名] [--id 请求ID]
   graph [--step 步数|--node 编号|--tag 标签] parts 父实体引用
+  graph [--step 步数|--node 编号|--tag 标签] memories [实例ID] [--limit 最近条数] [--relevant]
   types [--slot 档名] [--step 步数|--node 编号|--tag 标签] list|describe|dependencies|usages [限定ID]
   views [--slot 档名] [--step 步数|--node 编号|--tag 标签] [参数...]
   scene|map|cast|show|panel|player|graph|history|branches|tree|diff [参数...]

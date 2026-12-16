@@ -174,7 +174,7 @@ class Story(Management):
         if counted:
             updated.update(game.rehearsal(_Experience(before, private), after))
         journal = dict(channel=RULES['channels']['core'], events=list(after['graph']['events']),
-                       speech=list(settled.utterances.values()) if counted else [])
+                       observations=list(settled.observations.values()) if counted else [], visual_version=2)
         for key, value in edits.items():
             if value is None:
                 updated.pop(key, None)

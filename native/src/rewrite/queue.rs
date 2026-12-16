@@ -281,7 +281,7 @@ impl<'py> Queue<'py> {
         self.plan
             .getattr("outcomes")?
             .call_method1("append", (&outcome,))?;
-        if name == "speech.Say" {
+        if self.plan.getattr("observed_actions")?.contains(&name)? {
             self.plan.call_method1("_observe", (key, outcome))?;
         }
         if recording {

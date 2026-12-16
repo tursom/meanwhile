@@ -171,7 +171,7 @@ def observer_view(state, who, view):
         if view.now != state['world']['elapsed_minutes']:
             view = copy(view)
             view.now = state['world']['elapsed_minutes']
-        result['cognition'] = view.cognition(who)
+        result['cognition'] = view.cognition(who, state=state)
     return result
 
 
@@ -194,7 +194,7 @@ def _context_entities(data):
                          for key, row in data['items'].items()}
 
 
-def context_facts(state, view):
+def context_facts(state, view, *, topic_filter=()):
     who = state['controlled_id']
     facet = evolution_view.view(state, who)
     if facet and facet['space'] != 'native':
@@ -213,7 +213,7 @@ def context_facts(state, view):
     summary['graph'] = {k: v for k, v in state['graph'].items() if k not in ('events', 'node_types', 'edge_types')}
     summary['characters'] = state['characters']
     _context_entities(summary)
-    cognition = view.cognition(who, 5)
+    cognition = view.cognition(who, 5, state=state, topic_filter=topic_filter)
     if view.hot.get('$simulation'):
         from overlay import Overlay
         from simulation import entity_context
@@ -229,8 +229,7 @@ def context_facts(state, view):
         perception = scenes.view(state, observer, graph)
         perception.pop('observer')
         perceptions[observer] = perception
-    return {'perceptions': perceptions, 'memories': cognition['memories'], 'scope': cognition['scope'],
-            'state': summary}, graph
+    return {'perceptions': perceptions, **cognition, 'state': summary}, graph
 
 
 def _task_context(state, facts, selected):
@@ -274,7 +273,9 @@ def narration_hint(db):
 
 
 def context(db, path, branch, node, state, view, token, args, emit, *, length_hint=None):
-    ordinary, graph = context_facts(state, view)
+    from domains import recognition
+    topic_filter = recognition.topics(recognition.policy(state), args.keywords)
+    ordinary, graph = context_facts(state, view, topic_filter=topic_filter)
     facts = ordinary
     facet = facts['perceptions'][state['controlled_id']].get('evolution')
     native = not facet or facet['space'] == 'native'
@@ -289,6 +290,8 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
                       resources['catalog']['packages'] if resources else {}])
     if facet:
         scope.extend([facet['actor'], facet['facet'], facet['layer']])
+    if 'relevant_memories' in facts:
+        scope.extend(['cues/1', facts['scope'], topic_filter])
     scope_digest = hashlib.sha256(compact(scope).encode()).digest()
     lore_id = hashlib.sha256(compact(active).encode()).hexdigest()[:12]
 
@@ -373,22 +376,29 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
     if native:
         emit(f"【主观认知】memories、scope 仅属于 {state['controlled_id']}，可能有误。state.memory 和历史正文是叙述者资料。其他实例用 scene --as 或 graph memories 单独核对。")
         from domains import speech
+        if 'relevant_memories' in facts:
+            emit('【情境召回】relevant_memories 是受控者凭当前可见特征或亲历话题可能想起的本人经历，不证明姓名或身份。'
+                 'relevant_complete 为 false 时未完成检索，不能推断为遗忘。查询不触发实际回想。')
         if speech.enabled(state):
             emit('【现场发言】共同语言的实际台词用 actions 中的 {"id":"say1","type":"speech.Say",'
                  '"roles":{"actor":"character:实例ID","room":"scene:现场ID"},"params":{"words":"原话"}}，'
-                 '正文数组用 {"type":"narrative.Utterance","action":"say1"} 引用。同场看清并听清时自动署名，'
-                 '陌生人或需隐名时在引用加 "anonymous":true。不要另写 Dialogue 重抄台词或重复填 graph.events。'
+                 '正文数组用 {"type":"narrative.Utterance","action":"say1"} 引用。同场看清并听清时按故事策略署名，'
+                 '严格角色称呼用 "subjective":true，隐名用 "anonymous":true。不要另写 Dialogue 重抄台词或重复填 graph.events。'
                  '按动作顺序自动记录各自听见的内容；署名不授予角色姓名知识。普通正文、Dialogue 和指导不产生经历。')
+        if config.recognition and config.recognition.actions:
+            emit('【动作经历】' + '、'.join(config.recognition.actions) + ' 按实际效果自动登记当事人经历。'
+                 '不重复填写 graph.events；需要保留客观事件时不填受众，用 graph.event_sources:{事件标签:本轮动作ID} 关联。')
         emit('每轮复核其他值得保留的新经历，按实际参与者、见证者和各自所知填写 graph.events；knowledge 不代替经历。')
         emit('查询不会巩固记忆。实际回想时才用 graph.recall:{实例ID:本人记忆中的事件标签}，先预演。')
         if mode != 'delta':
-            emit(compact({k: facts[k] for k in ('memories', 'scope')}))
+            emit(compact({k: facts[k] for k in ('memories', 'scope', 'relevant_memories', 'relevant_complete')
+                          if k in facts}))
     if mode == 'delta':
         old, previous = state, ordinary
         if base != node:
             old_view = tree.reader(db, base)
             old = old_view.window(context=True)
-            previous, _ = context_facts(old, old_view)
+            previous, _ = context_facts(old, old_view, topic_filter=topic_filter)
             if not receipt and not facet:
                 emit('【最近一轮】', compact({k: state['turn'][k] for k in ('input', 'narration', 'minutes')}))
         if base == node and old_tasks == task_id:
@@ -894,7 +904,13 @@ def execute(db, path, args, *, branch=None, emit=print):
     if cmd == 'graph' and args.query == 'memories':
         view = tree.reader(db, node)
         who = args.who or view.hot['controlled_id']
-        records = subjective_memories(view, who, args.limit)
+        if args.relevant:
+            current = view.window(who)
+            facet = evolution_view.view(current, who)
+            require(not facet or facet['space'] == 'native', '当前形态不可查询原生经历')
+            records = view.cognition(who, args.limit, state=current)
+        else:
+            records = subjective_memories(view, who, args.limit)
         emit(json.dumps(records, ensure_ascii=False, indent=2))
         return
     if cmd == 'commit':
@@ -1107,6 +1123,7 @@ def command_parser(parser_type=argparse.ArgumentParser):
     memories = queries.add_parser('memories')
     memories.add_argument('who', nargs='?')
     memories.add_argument('--limit', type=int, default=10)
+    memories.add_argument('--relevant', action='store_true')
     preview = queries.add_parser('preview', help='从标准输入读取完整回合，试算但不写入')
     preview.add_argument('--director', action='store_true', help='仅查询本轮导演任务，输入 input 和 minutes')
     preview.add_argument('--brief', action='store_true', help='仅返回版本、效果、告警与模拟结算，不展开图')

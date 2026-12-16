@@ -25,9 +25,9 @@ fn array(value: &Value) -> Checked<&[Value]> {
 /// candidate, an ungranted field or the value read by an expression.
 pub fn run(input: &Value) -> Result<Value, String> {
     match input["op"].as_str() {
-        Some(op @ ("encode" | "speech" | "retention" | "project" | "strengthen")) => {
-            experience::run(op, input).map_err(str::to_owned)
-        }
+        Some(
+            op @ ("encode" | "speech" | "observation" | "retention" | "project" | "strengthen"),
+        ) => experience::run(op, input).map_err(str::to_owned),
         Some("share") => attention::share(input).map_err(|_| "invalid weights or capacity".into()),
         Some(op @ ("window" | "rank" | "settle")) => {
             attention::run(op, input).map_err(|_| "invalid or over-budget projection window".into())

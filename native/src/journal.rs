@@ -9,7 +9,9 @@ use std::collections::BTreeSet;
 #[serde(deny_unknown_fields)]
 pub struct Journal {
     channel: [i64; 2],
-    speech: Vec<Value>,
+    visual_version: Option<u8>,
+    #[serde(alias = "speech")]
+    observations: Vec<Value>,
     events: Vec<String>,
 }
 
@@ -50,8 +52,79 @@ fn role(event: &Value, who: &str) -> Option<bool> {
         .map(|name| *name == "participants")
 }
 
+fn add_cues(
+    rows: &mut Map<String, Value>,
+    root: &str,
+    observation: &Value,
+    account: &mut Value,
+) -> Result<()> {
+    let Some(features) = observation.get("context_cues") else {
+        return Ok(());
+    };
+    for (kind, values) in object(features)? {
+        if !matches!(kind.as_str(), "item/1" | "place/1" | "topic/1")
+            || (kind == "topic/1" && observation["precision"] == "muffled")
+        {
+            return Err(Error::Invalid("invalid context cue"));
+        }
+        let proxies = rows
+            .entry(format!("{root}recognition/{kind}"))
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(Error::Invalid("invalid context proxies"))?;
+        let mut ids = BTreeSet::new();
+        for value in values.as_array().ok_or(Error::Invalid("invalid cue set"))? {
+            let mark = value
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.chars().count() <= 360)
+                .ok_or(Error::Invalid("invalid cue value"))?;
+            let next = proxies.len();
+            ids.insert(number(proxies.entry(mark).or_insert(json!(next)))?);
+        }
+        account["cues"][kind] = json!(ids);
+    }
+    Ok(())
+}
+
+// Only actor-local observation numbers go in the rebuildable postings.
+fn index_observation(rows: &mut Map<String, Value>, root: &str, seq: u64) -> Result<()> {
+    let base = format!("{root}cues/1/");
+    let watermark = format!("{base}next");
+    let mut start = seq;
+    if rows.get(&watermark).and_then(Value::as_u64) != Some(seq) {
+        if seq > 0 {
+            rows.retain(|key, _| !key.starts_with(&base));
+        }
+        start = 0;
+    }
+    for n in start..=seq {
+        let path = format!("{root}observations/rows/{n:020}");
+        let Some(cues) = rows.get(&path).ok_or(Error::Missing)?.get("cues").cloned() else {
+            continue;
+        };
+        for (kind, value) in object(&cues)? {
+            let ids = match value {
+                Value::Array(list) => list.as_slice(),
+                _ => std::slice::from_ref(value), // visual/1 predates multi-cue observations
+            };
+            for id in ids {
+                rows.entry(format!("{base}{kind}/{}", number(id)?))
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .ok_or(Error::Invalid("invalid cue postings"))?
+                    .push(json!(n));
+            }
+        }
+    }
+    rows.insert(watermark, json!(increment(seq)?));
+    Ok(())
+}
+
 impl Journal {
     pub(crate) fn apply(self, before: &Value, after: &Value, private: &mut Value) -> Result<()> {
+        if !matches!(self.visual_version, None | Some(1 | 2)) {
+            return Err(Error::Invalid("unsupported visual cue version"));
+        }
         let rows = private
             .as_object_mut()
             .ok_or(Error::Invalid("invalid journal"))?;
@@ -123,22 +196,57 @@ impl Journal {
                 }
             }
         }
-        for audience in self.speech {
+        for audience in self.observations {
             for (who, observation) in object(&audience)? {
                 let root = actor(after, who)?;
                 if after["generations"][format!("character:{who}")] != observation["generation"] {
-                    return Err(Error::Invalid("stale speech endpoint"));
+                    return Err(Error::Invalid("stale observation endpoint"));
                 }
                 let counter = format!("{root}observations/next");
                 let seq = rows.get(&counter).map(number).transpose()?.unwrap_or(0);
                 let path = format!("{root}observations/rows/{seq:020}");
-                let evidence = json!({"op":"speech","subject":who,"seq":seq,"turn":turn,"minute":observation["minute"],
-                    "words":observation["words"],"precision":observation["precision"],"channel":self.channel});
-                if rows
-                    .insert(path, cognition::run(&evidence).map_err(Error::Execution)?)
-                    .is_some()
-                {
-                    return Err(Error::Invalid("speech sequence collision"));
+                let mut evidence = json!({"subject":who,"seq":seq,"turn":turn,"minute":observation["minute"],
+                    "channel":self.channel});
+                if let Some(source) = observation.get("source") {
+                    evidence["op"] = "observation".into();
+                    evidence["source"] = source.clone();
+                    evidence["summary"] = observation["summary"].clone();
+                } else {
+                    evidence["op"] = "speech".into();
+                    evidence["words"] = observation["words"].clone();
+                    evidence["precision"] = observation["precision"].clone();
+                }
+                let mut account = cognition::run(&evidence).map_err(Error::Execution)?;
+                if let Some(value) = observation.get("visual_mark") {
+                    let mark = value
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty() && s.chars().count() <= 360)
+                        .ok_or(Error::Invalid("invalid visual feature"))?;
+                    if self.visual_version.is_none()
+                        || (observation["precision"] != "clear"
+                            && observation["source"] != "inventory.Give")
+                    {
+                        return Err(Error::Invalid("unattributable observation"));
+                    }
+                    // The first local observation number is the proxy, never a world ID.
+                    let proxies = rows
+                        .entry(format!("{root}recognition/visual/1"))
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                        .ok_or(Error::Invalid("invalid visual proxies"))?;
+                    let proxy = number(proxies.entry(mark).or_insert(json!(seq)))?;
+                    account["cues"] = json!({"visual/1":proxy});
+                }
+                if self.visual_version == Some(2) {
+                    add_cues(rows, &root, observation, &mut account)?;
+                } else if observation.get("context_cues").is_some() {
+                    return Err(Error::Invalid("missing context cue version"));
+                }
+                if rows.insert(path, account).is_some() {
+                    return Err(Error::Invalid("observation sequence collision"));
+                }
+                if self.visual_version == Some(2) {
+                    index_observation(rows, &root, seq)?;
                 }
                 rows.insert(counter, increment(seq)?.into());
             }

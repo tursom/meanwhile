@@ -88,6 +88,8 @@ def validate(state):
     if 'speech.Say' in config['transforms']:
         from domains import speech
         speech.validate(state)
+    from domains import occurrences
+    occurrences.validate(state)
     seen = set()
     for result in state['turn']['outcomes']:
         check(result['id'] not in seen and result['at'] <= state['world']['elapsed_minutes'], '动作结果重复或时间无效')
@@ -172,6 +174,11 @@ class Plan:
         if recorder is not None:
             self._claims = set()
         self.outcomes = state['turn']['outcomes'] = []
+        from domains import occurrences, speech
+        self.observed_actions = occurrences.enabled(state)
+        if speech.enabled(state):
+            self.observed_actions.add('speech.Say')
+        self.observations = {}
         self.utterances = {}
         self.ids = set()
         self.writes = set()
@@ -191,11 +198,16 @@ class Plan:
         rewrite_record(self, action, at, key)
 
     def _observe(self, key, outcome):
-        from domains import speech
-        if speech.enabled(self.state):
-            self.utterances[key] = speech.observe(self.state, outcome)
-            if self.recorder is not None:
-                self.recorder.record('dispatch', ('speech', key), self.utterances[key])
+        from domains import occurrences, speech
+        if outcome['type'] == speech.LOCAL:
+            audience = self.utterances[key] = speech.observe(self.state, outcome)
+            channel = 'speech'
+        else:
+            audience = occurrences.observe(self.state, outcome)
+            channel = 'observation'
+        self.observations[key] = audience
+        if self.recorder is not None:
+            self.recorder.record('dispatch', (channel, key), audience)
 
     def _witness(self, trace, action, key, at, reads, writes):
         # The event type and timer ID need not identify the original action.
@@ -220,4 +232,7 @@ class Plan:
 
     def finish(self, timer_writes):
         from meanwhile_native import rewrite_finish
-        return rewrite_finish(self, timer_writes)
+        from domains import occurrences
+        writes = rewrite_finish(self, timer_writes)
+        occurrences.check_sources(self)
+        return writes

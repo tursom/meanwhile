@@ -56,6 +56,7 @@ def render(turn):
 def result(turn, graph, report):
     graph.gc_report = report
     graph.utterances = turn.utterances
+    graph.observations = turn.actions.observations if hasattr(turn, 'actions') else {}
     graph.rule_effects = turn.effects
     graph.dirty = frozenset(worldgraph._changed(turn.previous, graph._facts))
     return graph
