@@ -14,6 +14,7 @@ from worldgraph import GraphData, GraphEdits, Transmission
 from domains.lifecycle import DetailEdits, Details, EntityLife, Key, Lifecycle, Tracking
 from timers import PendingTimers, TimerEdits
 from action_contract import Actions, Generation, Outcome, Rewrites
+from clothing import Attire, Garment
 from author_contract import AuthorState, Value as StatusValue
 from narrative import Narration, RecordedNarration
 from simulation import SimulationEdits
@@ -35,7 +36,7 @@ def source_digest():
     files = [root / name for name in ('contracts.py', 'property_types.py', 'properties.py', 'worldgraph.py',
                                       'type_modules.py', 'observation.py', 'timers.py',
                                       'domains/property_lifecycle.py', 'domains/lifecycle.py', 'runtime/lifecycle.py',
-                                      'action_contract.py', 'generations.py', 'relation_constraints.py', 'rewrite_index.py',
+                                      'action_contract.py', 'clothing.py', 'generations.py', 'relation_constraints.py', 'rewrite_index.py',
                                       'rewriting.py', 'transforms.py', 'transform_ledger.py', 'transform_units.py')]
     files.extend(root.glob('author*.py'))
     for folder in ('compiler', 'runtime', 'domains'):
@@ -88,6 +89,8 @@ class Actor(Strict):
     def check_components(self):
         expected = fields_for(self.capabilities)
         actual = self.model_fields_set - CORE_TYPES['core.Character']['fields'].keys()
+        if 'equipment.Wearable' in self.capabilities:
+            actual.discard('attire')
         if actual != expected:
             raise ValueError(f'原生能力与字段不匹配：{sorted(actual ^ expected)}')
         return self
@@ -408,6 +411,8 @@ class Contracts:
         self._reserved = {kind: frozenset(spec.fields.keys() | spec.properties.keys() | {'payments'})
                           for kind, name in {**GROUPS, 'intimacy': 'social.Intimacy'}.items()
                           if (spec := self.types.get(name)) is not None}
+        self._reserved['character'] |= {'attire'}
+        self._reserved['item'] |= {'garment'}
         self.cache = {}
         self.building = set()
         payment = self.resolve('core.Payment')
@@ -527,6 +532,12 @@ class Contracts:
                 fields[key] = annotation if patch else (annotation, default)
             if patch:
                 return partial(name, fields)
+            if actor and 'equipment.Wearable' in self.capabilities:
+                fields['attire'] = (Annotated[Attire, PlainSerializer(lambda x: x.model_dump(exclude_none=True))]
+                                    | MISSING, MISSING)
+            if name == 'core.Item' and 'equipment.Wearable' in self.capabilities:
+                fields['garment'] = (Annotated[Garment, PlainSerializer(lambda x: x.model_dump(exclude_none=True))]
+                                     | MISSING, MISSING)
             if name == 'core.Snapshot':
                 # Engine-owned state, never available through a turn's changes.
                 fields['evolution'] = (dict[str, JsonValue], ...)

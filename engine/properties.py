@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass
 
 import composition
+import clothing
 from property_types import GROUPS, Audience, Importance
 from type_modules import extension_field
 from type_system.expressions import unwrap_optional
@@ -73,7 +74,12 @@ def _bindings(state, owner):
     elif owner == 'world':
         yield from _struct(definitions, GROUPS[kind], state['world'])
     elif kind in GROUPS and kind != 'world' and key in state[kind + 's']:
-        yield from _struct(definitions, GROUPS[kind], state[kind + 's'][key])
+        obj = state[kind + 's'][key]
+        yield from _struct(definitions, GROUPS[kind], obj)
+        if kind == 'character' and 'attire' in obj:
+            text = clothing.summary(state, key)
+            if text:
+                yield 'outerwear', definitions['properties']['core.outerwear'], text, None
     else:
         raise ValueError(f'无效属性主体：{owner}')
     for component, values in state['components'].get(owner, {}).items():

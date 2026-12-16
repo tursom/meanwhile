@@ -20,6 +20,7 @@ import worldgraph
 import resource_runtime
 import rewriting
 import composition
+import clothing
 import generations
 import type_modules
 import narrative
@@ -77,11 +78,11 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
             base = setting.cast_card(config, card_id, catalog=catalog)
         name, spec = setting.archetype(config, instance, base, definitions)
         person = character(setting.freeze_profile(base, story_id, origin), archetype=name, capabilities=spec.capabilities)
-        initial_values = start.characters.get(instance, {})
+        initial_values = clothing.prepare_start(start.characters.get(instance, {}), person)
         require('profile' not in initial_values, '起点不能替换人物档案')
         invalid = initial_values.keys() - (person.keys() - {'profile', 'archetype', 'capabilities'})
         require(not invalid, f'{instance} 原型不支持起点字段：{sorted(invalid)}')
-        setting.overlay(person, deepcopy(initial_values))
+        setting.overlay(person, initial_values)
         if spec.components:
             owner = 'character:' + instance
             attached = deepcopy(spec.components)
@@ -111,6 +112,7 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         'memory': {'long_term': start.long_term, 'recent': start.recent, 'next': start.next, 'accounts': start.accounts},
         'turn': {'input': '', 'narration': '', 'minutes': 0, 'payments': [], 'changes': {}},
     }
+    clothing.prepare_items(state['items'])
     creation.apply(state, edits, player=config.initial_control)
     if catalog['packages']:
         resource_runtime.initialize(state, catalog, seed, setting.lore(config.world, catalog))
@@ -120,6 +122,9 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
         portable.assemble(state, mounts, waiting)
         resource_runtime.settle(state, [], [])
     base = setting.world(config.world)
+    if 'resources' in state:
+        import modeling
+        state['resources']['modeling'] = modeling.policy(base, config, start)
     if base.domains or config.domains or base.bindings or config.bindings:
         from domains import evolution
         state['evolution'] = evolution.initialize(state, base, config)
@@ -222,6 +227,7 @@ def _validated(state, *, local=False, writes=None):
         held = [v for v in person.get('hands', {}).values() if v is not None]
         require(len(held) == len(set(held)), '同一物品不能重复占用两只手')
         require(set(held) <= set(inventory), f'{key} 手中物品不在随身物品中')
+        clothing.validate(result, person)
     for pair in result['relationships']:
         participants = pair.split('->')
         require(len(participants) == 2 and set(participants) <= people.keys(), f'关系目标无效：{pair}')

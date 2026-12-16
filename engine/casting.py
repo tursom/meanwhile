@@ -259,6 +259,10 @@ def preview(story_id, start=None, player=None, answers=None, seed=None, casting=
     result = {'cast': cast, 'warnings': runtime['catalog'].get('casting', {}).get('warnings', []), 'seed': seed,
               'packages': {name: p['version'] for name, p in runtime['catalog']['packages'].items()},
               'controlled_id': snap['controlled_id']}
+    if 'modeling' in runtime:
+        result['modeling'] = {**runtime['modeling'], 'modules': sorted(snap['definitions']['stdlib']),
+                              'rules': sorted(k for k, v in runtime['catalog']['resources'].items()
+                                              if v['type'] == 'core.Rule')}
     if plan := runtime['catalog'].get('casting', {}).get('openings'):
         result['openings'] = {}
         for prefix, report in plan.items():

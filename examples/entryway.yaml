@@ -1,0 +1,18 @@
+id: entryway
+package_id: 34d617ef-6a51-4226-8a90-ab7d62a513b4
+name: 回到玄关
+preset: reality.Basic
+modeling: {preset: daily}
+places:
+  hall: {name: 玄关}
+clothing:
+  - {key: shirt, type: wardrobe.ButtonShirt, color: 白色, fit: oversized}
+  - {type: wardrobe.AnkleBoots, color: 棕色, fastening: closed}
+items:
+  slipper_l:
+    name: 左拖鞋
+    clothing: {type: wardrobe.HouseSlippers, side: left, color: 灰色}
+  slipper_r:
+    name: 右拖鞋
+    clothing: {type: wardrobe.HouseSlippers, side: right, color: 灰色}
+    modeling: {domains: {footwear: detailed}}

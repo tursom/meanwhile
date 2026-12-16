@@ -90,6 +90,8 @@ resources:
   type: core.ResourceType
   data:
     fields:
+      modeling:
+        type: object
       domains:
         type: object
       bindings:
@@ -134,6 +136,8 @@ resources:
   type: core.ResourceType
   data:
     fields:
+      modeling:
+        type: object
       domains:
         type: object
       bindings:

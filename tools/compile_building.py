@@ -20,6 +20,8 @@ from pydantic import Field
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
 
 import building_catalog as building
+import clothing as clothes
+import modeling as detail
 from domains.lifecycle import Detail, Details, EntityLife, Key
 import resource_catalog as resources
 import scenes
@@ -47,6 +49,8 @@ class Material(Strict):
 
 class Item(Strict):
     name: Detail
+    clothing: clothes.Template | None = None
+    modeling: detail.Override | None = None
     carried: bool = False
     scene: Key | None = None
     anchor: Key | None = None
@@ -60,6 +64,8 @@ class Draft(Strict):
     version: Version = '1.0.0'
     name: Detail = '日常生活'
     player: Detail = '住户'
+    clothing: str | list[clothes.Template] | None = None
+    modeling: detail.Options = Field(default_factory=dict)
     preset: Qualified
     places: dict[Key, Place] = Field(min_length=1, max_length=building.MAX_SCENES)
     passages: dict[Key, Passage] = Field(default_factory=dict, max_length=256)
@@ -80,7 +86,8 @@ def _start(draft):
     first = draft.start or next(iter(draft.places))
     inventory, items, components = [], {}, {}
     for key, item in draft.items.items():
-        data = items[key] = item.model_dump(include={'name', 'lifecycle'}, exclude_none=True)
+        data = items[key] = item.model_dump(include={'name', 'lifecycle', 'clothing', 'modeling'},
+                                            exclude_none=True, exclude_unset=True)
         if item.carried:
             if item.scene or item.anchor:
                 raise ValueError(f'{key} 随身物品不能另设位置')
@@ -91,7 +98,10 @@ def _start(draft):
                 location.update(anchor=item.anchor, relation='on')
         if item.material:
             components['item:' + key] = {'reality.Material': item.material.model_dump()}
-    return dict(scene=first, clock='08:00', characters={'player': {'inventory': inventory}},
+    player = {'inventory': inventory}
+    if draft.clothing is not None:
+        player.update(draft.model_dump(include={'clothing'}, exclude_unset=True))
+    return dict(scene=first, clock='08:00', characters={'player': player},
                 items=items, components=components)
 
 
@@ -110,6 +120,17 @@ def _expand(draft, catalog):
     scenes.graph(dict(scenes=layout, passages=passages))
 
     prefix = draft.id + '.'
+    modules = list(preset.modules)
+    options = {'modeling': draft.modeling} if draft.modeling else {}
+    if draft.clothing is not None or any(item.clothing is not None for item in draft.items.values()):
+        # Add the requested ability only to this generated story, not the shared preset.
+        actor = building.resource(catalog['resources'], preset.actor, 'core.Archetype')
+        if 'equipment' not in modules:
+            modules.append('equipment')
+        if 'equipment.Wearable' not in actor['capabilities']:
+            local = {**actor, 'capabilities': [*actor['capabilities'], 'equipment.Wearable']}
+            options.update(archetypes={'story.DressedResident': local},
+                           cast_archetypes={'player': 'story.DressedResident'})
 
     def entry(suffix, kind, **data):
         return dict(id=prefix + suffix, resource_id=str(uuid5(UUID(draft.package_id), suffix)),
@@ -121,10 +142,10 @@ def _expand(draft, catalog):
                     entry('Player', 'narrative.Character', identity={'name': draft.player}, archetype=preset.actor),
                     entry('Map', 'narrative.Map', scenes=layout, passages=passages),
                     entry('World', 'narrative.World', slug=draft.id, name=draft.name, layout=prefix + 'Map',
-                          lore={}, stdlib=preset.modules),
+                          lore={}, stdlib=modules),
                     entry('Story', 'narrative.Story', slug=draft.id, name=draft.name, world=prefix + 'World',
                           cast={'player': prefix + 'Player'}, initial_control='player', default_start='清晨',
-                          starts={'清晨': _start(draft)}),
+                          starts={'清晨': _start(draft)}, **options),
                     entry('Policy', 'building.Policy', layout=prefix + 'Map', scenes=policies),
                     entry('Binding', 'building.Binding', story=prefix + 'Story', preset=draft.preset,
                           contract=preset.contract, policy=prefix + 'Policy'),
@@ -142,7 +163,8 @@ def preview(raw, *, root=None):
     with setting.use_manifests(closed):
         resources.validate_workspace(setting.library())
         opening = state.initial(story_id=draft.id, seed=0)
-        return {'manifest': manifest, 'building': opening['resources']['building']}
+        return {'manifest': manifest, 'building': opening['resources']['building'],
+                'modeling': opening['resources']['modeling'], 'modules': sorted(opening['definitions']['stdlib'])}
 
 
 def main():

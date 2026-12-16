@@ -34,6 +34,7 @@ import building_protocol as building
 import timeline as tree
 import creation
 from domains import evolution_view
+import modeling_context
 import setting
 import scenes
 import visits
@@ -183,6 +184,16 @@ def subjective_memories(view, who, limit):
     return view.memories(who, limit)
 
 
+def _context_entities(data):
+    """Hide modeling records in both narrator state and recorded turn edits."""
+    if data.get('characters'):
+        data['characters'] = {key: {k: v for k, v in row.items() if k not in ('profile', 'attire')} if row else row
+                              for key, row in data['characters'].items()}
+    if data.get('items'):
+        data['items'] = {key: {k: v for k, v in row.items() if k != 'garment'} if row and 'garment' in row else row
+                         for key, row in data['items'].items()}
+
+
 def context_facts(state, view):
     who = state['controlled_id']
     facet = evolution_view.view(state, who)
@@ -200,8 +211,8 @@ def context_facts(state, view):
     summary['rulesets'] = rulebook.manifest(state['rulesets'])
     # Registered graph types also contain expanded copies of property definitions.
     summary['graph'] = {k: v for k, v in state['graph'].items() if k not in ('events', 'node_types', 'edge_types')}
-    summary['characters'] = {who: {k: v for k, v in person.items() if k != 'profile'}
-                             for who, person in state['characters'].items()}
+    summary['characters'] = state['characters']
+    _context_entities(summary)
     cognition = view.cognition(who, 5)
     if view.hot.get('$simulation'):
         from overlay import Overlay
@@ -220,6 +231,14 @@ def context_facts(state, view):
         perceptions[observer] = perception
     return {'perceptions': perceptions, 'memories': cognition['memories'], 'scope': cognition['scope'],
             'state': summary}, graph
+
+
+def _task_context(state, facts, selected):
+    if selected:
+        local = facts['perceptions'][state['controlled_id']]
+        if task := modeling_context.project(state, local, selected):
+            return {**facts, 'state': {**facts['state'], 'modeling': task}}
+    return facts
 
 
 def native_material(state, keywords, *, staged=False):
@@ -255,13 +274,15 @@ def narration_hint(db):
 
 
 def context(db, path, branch, node, state, view, token, args, emit, *, length_hint=None):
-    facts, graph = context_facts(state, view)
+    ordinary, graph = context_facts(state, view)
+    facts = ordinary
     facet = facts['perceptions'][state['controlled_id']].get('evolution')
     native = not facet or facet['space'] == 'native'
     scope = [path.name, tree.context_scope(db, branch, state['step']), bool(args.regenerate), view.rules.digest,
              state['controlled_id']]
     active = []
     if native:
+        facts = _task_context(state, ordinary, modeling_context.tasks(args.keywords))
         config, world, profiles, lore, active = native_material(state, args.keywords)
         resources = state.get('resources')
         scope.extend([config.model_dump(), world.model_dump(), lore, profiles, facts['state']['rulesets'],
@@ -275,7 +296,10 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
         prefix = f'{key}.{lore_hash}'
         return prefix + '.' + hashlib.sha256(scope_digest + prefix.encode()).hexdigest()[:20]
 
-    cursor = cursor_for(node, lore_id)
+    # Remember the previous selector, not the input or any private measurements.
+    # A task can change even on the same node, independently of active lore.
+    task_id = ','.join(facts['state'].get('modeling', {}).get('tasks', ()))
+    cursor = cursor_for(node, lore_id + ('~' + task_id if task_id else ''))
     since, _, receipt = (getattr(args, 'since', None) or '').partition(':')
     mode = getattr(args, 'mode', None) or ('delta' if since else 'full')
     base = None
@@ -288,6 +312,8 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
                 base = parent
     if base is None or (base != node and (state['turn'].get('evolution_report') or {}).get('switch')):
         mode = 'full'
+    else:
+        old_lore, _, old_tasks = parts[1].partition('~')
     emit(f'【上下文】{mode} cursor={cursor}')
     emit('【意图理解】用户控制角色，也能直接指导你。结合语境区分同一句中的角色言行与叙事指导；指导只影响写法，人物听不到也不记得。input 是用户原文，不等同于角色台词。')
     metadata = {'mode': mode, 'cursor': cursor}
@@ -334,7 +360,7 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
         emit('用 instance_id 区分同卡实体。来客回忆只属于来客，不是本地经历或本地实体的知识。')
         for profile in profiles:
             emit(compact(profile))
-    if native and (mode != 'delta' or since != cursor_for(base, lore_id)):
+    if native and (mode != 'delta' or old_lore != lore_id):
         emit('【当前世界书】以下为本轮全部激活条目。')
         for entry in active:
             emit(entry)
@@ -358,13 +384,17 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
         if mode != 'delta':
             emit(compact({k: facts[k] for k in ('memories', 'scope')}))
     if mode == 'delta':
-        previous = facts
+        old, previous = state, ordinary
         if base != node:
             old_view = tree.reader(db, base)
             old = old_view.window(context=True)
             previous, _ = context_facts(old, old_view)
             if not receipt and not facet:
                 emit('【最近一轮】', compact({k: state['turn'][k] for k in ('input', 'narration', 'minutes')}))
+        if base == node and old_tasks == task_id:
+            previous = facts
+        elif native and old_tasks:
+            previous = _task_context(old, previous, old_tasks.split(','))
         emit(f'【相对 #{base}】仅 perceptions 是各自感知；removed 路径移出局部视图，未列项沿用。')
         emit(compact(tree.context_changes(previous, facts)))
     else:
@@ -388,6 +418,7 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
             omitted = ('graph', 'definitions', 'components', 'view_widgets', 'rewrites', 'actions', 'outcomes', 'author')
             turn = {k: v for k, v in state['turn'].items() if k not in omitted}
             turn['changes'] = {k: v for k, v in turn['changes'].items() if k not in omitted}
+            _context_entities(turn['changes'])
             emit('【最近一轮】', compact(turn))
         if mode == 'full':
             emit(views.render(state, graph=graph, body=False))
@@ -777,6 +808,7 @@ def _assistant_read(db, path, args, branch, node, original_input):
             result = projection.facet_draft(state, reader, args, facet)
         else:
             facts, _ = context_facts(state, reader)
+            facts = _task_context(state, facts, modeling_context.tasks(args.draft['input'][:8192]))
             config, world, profiles, _, active = native_material(state, args.draft['input'][:8192], staged=True)
             facts.update(story=config.name, world=world.name, currency=world.currency, profiles=profiles)
             if not facet:

@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from action_contract import Action
 from contracts import for_registry
+import clothing
 import scenes
 from scenes import check
 
@@ -11,7 +12,7 @@ from scenes import check
 actions = frozenset({
     'spatial.Move', 'spatial.SetDoor',
     'inventory.PickUp', 'inventory.Drop', 'inventory.Give', 'inventory.Hold', 'inventory.Release',
-    'equipment.Wear', 'equipment.TakeOff',
+    'equipment.Wear', 'equipment.TakeOff', *clothing.ACTIONS,
 })
 
 
@@ -65,6 +66,7 @@ def _plan(state, request):
     changes = {'characters': people}
     if kind in ('equipment.Wear', 'equipment.TakeOff'):
         check('outfit' in actor, f'{who} 没有穿戴能力')
+        check('attire' not in actor, '结构衣着请使用 clothing 动作')
         slot = params.get('slot')
         check(_text(slot), '穿戴部位不能为空')
         outfit = edits['outfit'] = actor['outfit'].copy()
@@ -75,6 +77,7 @@ def _plan(state, request):
         elif 'item' in roles:
             expect(['item'], ['slot'])
             item = _ref(state, roles, 'item', 'item')
+            check('garment' not in state['items'][item], '衣物实例请使用 clothing.Wear')
             check(item in actor.get('inventory', ()), '只能穿戴本人持有的物品')
             outfit[slot] = state['items'][item]['name']
         else:
@@ -94,6 +97,8 @@ def _plan(state, request):
         return {}, changes
 
     check(key in inventory, f'{who} 未持有该物品')
+    if kind != 'inventory.Release':
+        check(not clothing.wearing(actor, key), '请先脱下穿着中的物品')
     if kind in ('inventory.Hold', 'inventory.Release'):
         expect(['item'], ['hand'])
         hand = params['hand']
@@ -126,6 +131,12 @@ def _plan(state, request):
 def execute(state: dict, action: dict, *, trace=None) -> list[dict]:
     """Apply one action atomically. The caller owns authorization and queue rollback."""
     request = Action.model_validate(action)
+    if request.type in clothing.ACTIONS:
+        _ref(state, request.roles, 'actor', 'character')
+        if request.type == 'clothing.ChangeFootwear':
+            import footwear_action
+            return footwear_action.execute(state, request, trace=trace)
+        return clothing.execute(state, request, trace=trace)
     routes, changes = _plan(state, request)
     # Native settlement replaces whole fields (including gaze and location), never
     # mutates their contents. Share profiles, graph, extensions and unrelated data.

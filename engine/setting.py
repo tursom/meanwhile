@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, TypeAdapter, model_validator
 
 from domains import rulebook
+import modeling as detail
 import resource_catalog
 import resource_runtime
 import stdlib
@@ -30,6 +31,7 @@ _SLUG = TypeAdapter(Identifier)
 
 
 class Presentation(Strict):
+    modeling: detail.Options = Field(default_factory=dict, exclude_if=lambda value: not value)
     domains: dict[str, Any] = Field(default_factory=dict)
     bindings: dict[Qualified, Qualified] = Field(default_factory=dict)
     content: list[Namespace] = Field(default_factory=list, max_length=64)
@@ -110,12 +112,18 @@ class Start(Strict):
     clock: str | None = None
     items: dict[Identifier, dict[str, Any]] = {}
     characters: dict[Identifier, dict[str, Any]] = {}
+    modeling: dict[detail.PartRef, detail.Override] = Field(default_factory=dict, exclude_if=lambda value: not value)
     relationships: dict[str, dict[str, Any]] = {}
     creation: dict[Identifier, CreationField] = {}
     accounts: str = ''
     long_term: str = ''
     recent: str = ''
     next: str = ''
+
+    @model_validator(mode='after')
+    def check_modeling(self):
+        detail.overrides(self)
+        return self
 
 
 class CastRule(Strict):
@@ -352,6 +360,11 @@ def type_definitions(config, *, catalog=None):
         registry.install_archetypes(source.archetypes, namespace)
     for spec in registry.data['archetypes'].values():
         fields_for(spec['capabilities'], modules)
+    for origin, start in config.starts.items():
+        for ref in start.modeling:
+            node = start.graph.nodes[ref.removeprefix('node:')]
+            if registry.data['nodes'].get(node.type, {}).get('role') != 'part':
+                raise ValueError(f'starts.{origin}.modeling 需要部位节点：{ref}')
     return registry.data
 
 

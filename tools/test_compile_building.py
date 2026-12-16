@@ -12,6 +12,9 @@ else:
     import compile_building as tool
 
 import resource_catalog
+import scenes
+import setting
+import state
 
 
 EXAMPLE = '''
@@ -25,6 +28,37 @@ passages:
 
 
 class CompileBuilding(unittest.TestCase):
+    def test_entryway_example_through_native_queue(self):
+        source = Path(__file__).resolve().parents[1] / 'examples' / 'entryway.yaml'
+        draft = tool.preview(source.read_text(encoding='utf-8'))
+        manifests = {key: resource_catalog._manifest(resource_catalog.ROOT, key, {})
+                     for key in draft['manifest']['requires']}
+        manifests['entryway'] = draft['manifest']
+        with setting.use_manifests(manifests):
+            initial = state.initial(story_id='entryway', seed=1)
+        self.assertEqual(draft['modeling']['overrides'], {'item:slipper_r': {'footwear': 'detailed'}})
+        after = state.advance(initial, {'input': '换上拖鞋', 'narration': '换好了。', 'minutes': 1, 'actions': [{
+            'id': 'change_shoes', 'type': 'clothing.ChangeFootwear',
+            'roles': {'actor': 'character:player', 'left': 'item:slipper_l', 'right': 'item:slipper_r'},
+            'params': {'previous': 'at_feet', 'previous_ids': {'left': 'boot_l', 'right': 'boot_r'}}}]})
+        self.assertEqual(scenes.owners(after), {'slipper_l': 'player', 'slipper_r': 'player'})
+        self.assertEqual(after['items']['boot_l']['location']['scene'], 'hall')
+        self.assertEqual(after['items']['boot_r']['garment']['fastening'], 'open')
+        self.assertIn('白色宽大衬衫', scenes.view(after, 'player')['outerwear']['player'])
+
+    def test_one_line_clothing_and_per_shoe_override(self):
+        result = tool.preview(EXAMPLE + '''
+modeling: {preset: daily}
+clothing: 穿着一件宽大的白色衬衫
+items:
+  left: {name: 拖鞋, clothing: {type: wardrobe.HouseSlippers, side: left}, modeling: {domains: {footwear: detailed}}}
+''')
+        self.assertIn('equipment', result['modules'])
+        self.assertEqual(result['modeling']['overrides'], {'item:left': {'footwear': 'detailed'}})
+        story = next(row['data'] for row in result['manifest']['resources'] if row['type'] == 'narrative.Story')
+        self.assertEqual(story['starts']['清晨']['characters']['player']['clothing'], '穿着一件宽大的白色衬衫')
+        self.assertNotIn('equipment', tool.preview(EXAMPLE)['modules'])
+
     def test_document_example(self):
         result = tool.preview(EXAMPLE)
         manifest, b = result['manifest'], result['building']

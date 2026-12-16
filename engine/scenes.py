@@ -181,6 +181,24 @@ def _check_action_edits(previous, state, changes):
             for dest in route:
                 check(links[here][dest] not in doors, '不能手写调整动作途经的门')
                 here = dest
+        elif kind == 'clothing.ChangeFootwear':
+            # Kept shoes and already-worn targets may not have item effects.
+            roles = outcome['roles']
+            bound_items.update(roles[s][5:] for s in ('left', 'right') if s in roles)
+            bound_items.update(outcome['params'].get('previous_ids', {}).values())
+            for effect in outcome['effects']:
+                if effect['field'] == 'attire':
+                    worn = (effect['before'] or {}).get('worn', {})
+                    for side in ('left', 'right'):
+                        if side in roles and (key := worn.get(side + '_shoe', {}).get('item')):
+                            bound_items.add(key)
+        elif kind == 'clothing.TakeOff':
+            if key := outcome['params'].get('item'):
+                bound_items.add(key)
+            else:
+                for effect in outcome['effects']:
+                    if effect['field'] == 'attire':
+                        bound_items.add(effect['before']['worn'][outcome['params']['key']]['item'])
         elif kind in ('inventory.PickUp', 'inventory.Drop', 'inventory.Give', 'inventory.Hold',
                       'inventory.Release', 'equipment.Wear') and 'item' in outcome['roles']:
             bound_items.add(outcome['roles']['item'].removeprefix('item:'))
@@ -263,8 +281,13 @@ def _room_view(state, observer, here, world, links, witness=None):
         return [text for _, _, _, text in rows]
 
     room = state['scenes'][here] if here is not None else {}
-    occupants = {key: next((value for prop, value in observer.visible('character:' + key) if prop.key == 'pose'), '')
-                 for key in observer.people_by_room.get(here, {})}
+    occupants, outfits = {}, {}
+    for key in observer.people_by_room.get(here, {}):
+        visible = dict((prop.key, value) for prop, value in observer.visible('character:' + key)
+                       if prop.key in ('pose', 'outerwear'))
+        occupants[key] = visible.get('pose', '')
+        if 'attire' in state['characters'][key] and visible.get('outerwear'):
+            outfits[key] = visible['outerwear']
     positions = {key: state['characters'][key]['spatial'] for key in observer.people_by_room.get(here, {})}
     extensions = observer.scene_extensions(here)
     if witness is not None:
@@ -276,6 +299,7 @@ def _room_view(state, observer, here, world, links, witness=None):
     return {
         'scene': here, 'name': room.get('name'), 'environment': room.get('environment'),
         'facilities': room.get('facilities'), **attributes(people=occupants),
+        **({'outerwear': outfits} if outfits else {}),
         'items': observer.items_by_room.get(here, {}), **attributes(details=room.get('details', {}).copy()),
         'positions': positions, **attributes(locals=room.get('locals'), menu=room.get('menu')),
         'exits': {dest: {'passage': key, 'door': state['passages'][key]['door']}

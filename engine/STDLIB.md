@@ -1,5 +1,7 @@
 # 标准库：按世界或故事选用领域数据
 
+[渐进式建模](PROGRESSIVE_MODELING.md)已支持五种 `modeling` 预设、衣着简写、局部细化和换鞋动作。它与下列模块选择分开，不授予能力。
+
 `stdlib` 决定本档**可用的定义**。原型的 `capabilities` 决定人物有哪些原生字段，`components` 决定哪个主体实际有哪组附加值。例如启用 `economy` 可以给展品挂标价，不会给任何人开户；`economy.Wallet` 才提供 `cash`，支付仍走 `payments`。
 
 ## 配置与挂载
