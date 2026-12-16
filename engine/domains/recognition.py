@@ -11,7 +11,8 @@ def policy(state):
 
     # A legacy snapshot without a catalog cannot opt in via today's template.
     catalog = state.get('resources', {}).get('catalog')
-    if not catalog or not ('casting' in catalog or setting._index('Story', catalog)):
+    if not isinstance(catalog, dict) or not ('casting' in catalog or
+            ('resources' in catalog and setting._index('Story', catalog))):
         return None
     return setting.pinned_story(state).recognition
 

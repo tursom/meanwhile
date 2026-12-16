@@ -1,6 +1,6 @@
 # Native 时间线与停机迁移
 
-CLI、常驻服务和管理台通过 `story.database()` 打开同一种存档。`NativeDB` 提供调用方事务，`timeline` 做版本、分支和历史投影，`blocks.View` 提供只读、分观察者的逻辑视图。写入只能通过 Rust WorldStore；数据库不再有 `nodes.snapshot`、`turn_receipts` 等 SQL 表，也没有旧格式读取分支。
+CLI、常驻服务和管理台通过 `story.database()` 打开同一种存档。`NativeDB` 提供调用方事务，`timeline` 做版本、分支和历史投影，`blocks.View` 提供只读、分观察者的逻辑视图。Rust WorldStore 负责所有写入。仅支持 Native 记录格式，更早的 `nodes.snapshot` 等 SQL 表需离线迁移。
 
 ## 存储契约
 
@@ -11,6 +11,41 @@ CLI、常驻服务和管理台通过 `story.database()` 打开同一种存档。
 - 服务端按存档身份、分支、头和修订校验；CLI 还受本地 checkout 影响。撤销不删除历史或成功回执。重新生成在同一事务内从父节点分支；发布失败连新建分支一起回滚。复制只携带指定节点的祖先、私有记录和偏好，保留原节点编号，重建身份，不转移授权或回执。
 - 绑定执行冻结输入后结束读事务，模型调用不持写锁。正式发布前复查存档文件身份、节点、修订和权限。重放绑定回执检查原结果节点的授权。
 - `timeline.reader` 当前会解码完整逻辑状态及私有记录。`View.window` 的可见性不等于存储局部性。不要向非受信调用者返回 `World`、`Candidate`、完整私有树或块地址。
+
+## 节点计数和分页
+
+新建、导入、另存和升级得到的 Native 档在 `C` 目录中保存 `node_count`，节点键为 `N` 加八字节大端无符号 ID。目录与新增节点一起发布。计数包含起点及脱离分支的节点，撤销不减，创建分支不增。复制或导入后 ID 可以跳号。`next` 只决定下一次分配的编号。
+
+- `timeline.node_count(db)` 读取计数。对新布局，成本与历史节点数无关，目录本身仍随分支、标签数量增长。
+- `timeline.node_page(db, limit=128, cursor=None, ancestor=None, reverse=True, summaries=True)` 返回 `(rows, next_cursor)`。每页 1–256 条。按 ID 倒序，传 `reverse=False` 改为升序。传 `ancestor` 从指定节点沿父链回溯，需倒序。游标限定原目录版本、方向、范围及是否读取摘要，失效后从首页重新查询。游标仅用于读取。
+- `timeline.nodes` 与 `timeline.summaries` 保留按 ID 升序迭代的语义，每次只向 Native 请求一页。底层对应 `node_count`、`node_page` 和 `check_timeline`。旧 `nodes` 命令仅接受至多 256 个节点，超限明确报错。归档校验流式检查全部节点，遇到非连续父节点时按 ID 补读，核对根、步数、目录计数及所有分支和标签。
+- 故事宿主将节点展示字段和输入、正文各至多 256 字的节选存入摘要块。页面批量读取摘要。旧节点缺少节选时按原字段回读，不修改原记录。管理台接口见[服务文档](../story_server/README.md)。
+
+### 从十进制节点键升级
+
+原 Native 档的目录没有 `node_count`，沿用十进制节点键。当前版本可以继续读写，计数会扫描节点区间，稀疏历史的分页也可能需要扫描。常规读取不会转换布局。两种布局使用同一个 SQLite 容器版本，旧扩展无法打开带新目录字段的档。更新所有使用者的 Native 扩展后再使用新档。
+
+如需升级已有 Native 档，停止写入并准备一致的热档副本，冷档先在副本上恢复。在仓库根目录对副本执行以下命令。第二个路径必须不存在。
+
+```sh
+umask 077
+cargo build --release --locked --manifest-path native/Cargo.toml
+native/target/release/world-store upgrade-nodes "$WORK/old.sqlite" "$WORK/upgraded.sqlite"
+printf '%s\n' '{"op":"check_timeline"}' | native/target/release/world-store run "$WORK/upgraded.sqlite"
+```
+
+命令以只读方式打开 SQLite 源文件，保留存档身份、分支修订、标签、全部节点、内容块和回执。只转换节点键及目录，校验源和目标时间线，不核验所有世界块。失败时隔离目标并重新选用新路径。另行核对历史快照和回执后再切换，同一身份不能并行续玩。实验 LSM 后端可在隔离目录上使用 `--backend 名称 upgrade-nodes 旧目录 新目录`，源目录需要独占打开，目标写集暂存在内存中。
+
+### 规模验证
+
+Linux 下使用安装好新扩展的引擎环境执行 `engine/.venv/bin/python -B tools/bench_timeline.py --sizes 1000 10000 100000 1000000`。生成独立 SQLite 临时档，按节点数启动新读进程。计数取 101 次中位数，首页取 21 次中位数。完整遍历与校验各一次。峰值增量涵盖这四项操作，使用 Linux 读取进程自身的 `VmHWM` 减去打开目录后的常驻内存。摘要仅含步数，时间不含 HTTP、管理台和完整故事渲染。
+
+| 历史节点 | 计数 µs | 首屏 128 条 ms | 全量分页遍历 ms | 父链校验 ms | 峰值增量 KiB |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 5.26 | 0.35 | 1.97 | 1.02 | 596 |
+| 10,000 | 5.21 | 0.38 | 16.24 | 16.67 | 1,340 |
+| 100,000 | 5.74 | 0.39 | 148.73 | 110.96 | 1,336 |
+| 1,000,000 | 5.49 | 0.42 | 1,560.47 | 1,185.44 | 1,336 |
 
 ## 离线迁移
 

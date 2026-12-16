@@ -129,11 +129,21 @@ admin/.venv/bin/python -m story_server.accounts init --login admin
 | `GET /casting-presets`、`POST /casting-presets`、`DELETE /casting-presets/{name}` | 列出、保存、删除本机选角预设，均返回 `{"presets":{"预设名":选角配置}}` |
 | `GET /saves`、`POST /saves/new` | 列档、建档；建档传 `name`、`story_id` 及故事列表或预览的 `revision`，工坊组合改传 `profile_id` 和 `lock_id`。使用预设还要回传 `preset_digest` |
 | `GET /saves/{name}`、`GET /saves/{name}/nodes/{node_id}`、`GET /saves/{name}/diff?left=7&right=8` | 读取存档详情、节点或差异 |
+| `GET /saves/{name}/timeline?limit=128&ancestor=42&q=雨` | [分页读取节点摘要](#存档时间线)，可选 `limit`、`cursor`、`ancestor`、`q` |
 | `POST /saves/{name}/…`、`DELETE /saves/{name}` | 分别用 `switch`、`checkout`、`fork`、`tag`、`undo`、`copy`、`control` 管理进度；删除整档不可撤销 |
 
 资源校验和保存使用相同请求体：`revision` 字段传入 `GET /resources` 返回的个人视图 `revision`（管理员编辑公共包时改传 `public_revision`），再二选一提交整份 YAML 字符串 `raw` 或单个完整 `resource` 对象。新增单个资源时附 `create: true`。编辑以原始声明为准，不把继承和默认值展开后的结果写回。全库版本冲突返回 409，保留草稿并重新读取、核对。`revision` 不是存档回合的 `version`。详见[资源清单格式](../engine/RESOURCE_FORMAT.md)。
 
 例如 `GET /api/v1/stories/old-town/form?start=初遇&player=shared.tursom`。`player` 取问卷 `templates` 中的人物资源限定 ID，范围限于故事包及其依赖，默认取 `cast[initial_control]`。建档沿用问卷的故事短名、起点和人物资源；另传 `control: "anna"` 才指定初始接管实例，问卷仍应用于创角实例 `tursom`。见[创角流程](../engine/README.md#新开局与角色创建)。
+
+### 存档时间线
+
+管理台与服务端共用 `admin/routes.py` 下的 `/api/v1` 管理接口，存档详情和时间线均限本人会话或 `manage` 令牌。
+
+- `GET /api/v1/saves/{name}` 及其他返回 `SaveDetail` 的操作保留完整的 `branches`、`tags`、`head_node` 和 `head_detail`。`nodes` 取最新 128 个节点，按 ID 升序排列。活动分支头可能在这一页之外。新增 `node_count` 和 `next_cursor`，可将游标直接用于时间线接口续读更早的节点。
+- `GET /api/v1/saves/{name}/timeline` 返回 `{nodes: SaveNodeSummary[], node_count: number, next_cursor: string | null}`，节点按 ID 降序排列。两处的 `node_count` 都是整档节点总数，筛选时也保持这一含义。
+- `limit` 默认 128，可取 1 至 256。`ancestor` 指定起始节点 ID，包含该节点，沿父链向前读取。`q` 去除首尾空白后，按不区分大小写的子串匹配节点 ID、输入、叙述预览、地点、时间标签、标签名或指向该节点的分支名。每次最多扫描 `limit` 个候选节点，**空页仍可能有下一页**。
+- 续读时把 `next_cursor` 原样作为 `cursor` 参数传回，保持 `ancestor` 和 `q` 一致，允许调整 `limit`。以 `next_cursor` 为 `null` 判断结束。游标绑定账号下的存档、节点基线、活动分支、分支位置、标签和筛选条件。游标非法、基线变化或服务进程重启后返回 400，需从首页重读。`limit` 越界或 `ancestor` 为负数等参数校验错误返回 422。
 
 ### 选角与本机预设
 

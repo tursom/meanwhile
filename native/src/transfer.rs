@@ -44,11 +44,15 @@ pub(crate) fn ingest(tx: &mut dyn Records, mut reader: impl BufRead) -> Result<V
     let mut digest = Sha256::new();
     digest.update(&raw);
     let mut header: Value = serde_json::from_slice(&raw)?;
-    if header["format"] != "meanwhile.transfer/1" || header.get("next").is_some() {
+    if header["format"] != "meanwhile.transfer/1"
+        || header.get("next").is_some()
+        || header.get("node_count").is_some()
+    {
         return Err(Error::Invalid("transfer header"));
     }
     header.as_object_mut().unwrap().remove("format");
     header["next"] = 0.into();
+    header["node_count"] = 0.into();
     let mut catalog: Catalog = serde_json::from_value(header)?;
     world::name(&catalog.save_id)?;
     if !catalog.branches.contains_key(&catalog.active) || !catalog.preferences.is_object() {
@@ -81,7 +85,8 @@ pub(crate) fn ingest(tx: &mut dyn Records, mut reader: impl BufRead) -> Result<V
             match s.parent {
                 None if s.node == 0 && s.step == 0 => (),
                 Some(id)
-                    if id < s.node && world::node(tx, id)?.step.checked_add(1) == Some(s.step) => {}
+                    if id < s.node && catalog.node(tx, id)?.step.checked_add(1) == Some(s.step) => {
+                }
                 _ => return Err(Error::Invalid("invalid ancestry")),
             }
             let record = Node {
@@ -91,7 +96,7 @@ pub(crate) fn ingest(tx: &mut dyn Records, mut reader: impl BufRead) -> Result<V
                 private: blocks::store(tx, s.private)?,
                 summary: blocks::single(tx, &s.summary)?,
             };
-            world::insert(tx, s.node, record)?;
+            catalog.insert(tx, s.node, record)?;
             catalog.next = s
                 .node
                 .checked_add(1)
@@ -104,8 +109,9 @@ pub(crate) fn ingest(tx: &mut dyn Records, mut reader: impl BufRead) -> Result<V
                 return Err(Error::Invalid("invalid receipt result"));
             }
             if let Some(id) = r.result.get("node") {
-                let step =
-                    world::node(tx, id.as_u64().ok_or(Error::Invalid("receipt node"))?)?.step;
+                let step = catalog
+                    .node(tx, id.as_u64().ok_or(Error::Invalid("receipt node"))?)?
+                    .step;
                 if r.result.get("step").is_some_and(|v| *v != step) {
                     return Err(Error::Invalid("receipt step"));
                 }
@@ -116,11 +122,11 @@ pub(crate) fn ingest(tx: &mut dyn Records, mut reader: impl BufRead) -> Result<V
     }
     for (branch, pos) in &catalog.branches {
         world::name(branch)?;
-        world::node(tx, pos.head)?;
+        catalog.node(tx, pos.head)?;
     }
     for (tag, id) in &catalog.tags {
         world::name(tag)?;
-        world::node(tx, *id)?;
+        catalog.node(tx, *id)?;
     }
     world::publish(tx, &catalog)
 }

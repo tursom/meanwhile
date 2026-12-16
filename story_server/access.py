@@ -53,7 +53,7 @@ _allow('POST', 'session game author', BRANCH + '/author/preview')
 _allow('POST', 'session author', BRANCH + '/author/apply', change=True)
 _allow('GET', MANAGE, '/overview', '/catalog/inspect', '/resources', '/stories', '/stories/{story_id}/form',
        '/stories/{story_id}/casting', '/casting-presets', SAVE, SAVE + '/nodes/{node_id}', SAVE + '/diff',
-       SAVE + '/maintenance', SAVE + '/maintenance/source')
+       SAVE + '/timeline', SAVE + '/maintenance', SAVE + '/maintenance/source')
 _allow('POST', MANAGE, '/stories/{story_id}/casting/preview', '/resources/{package_id}/validate',
        EXPORT + 'options', EXPORT + 'preview', EXPORT + 'target')
 _allow('POST', MANAGE, '/saves/new', '/resources', '/casting-presets', EXPORT + 'apply', change=True)

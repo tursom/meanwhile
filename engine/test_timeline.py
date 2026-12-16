@@ -86,6 +86,42 @@ class TimelineTest(unittest.TestCase):
                 self.assertEqual(tree.narration_length(dest), length)
                 self.assertEqual(tree.load(dest, 0), self.root)
 
+    def test_immutable_summary_pages_and_stale_cursor(self):
+        self.play(3)
+        tree.mark(self.db, 'side', 1, branch=True)
+        tree.play(self.db, turn(4))
+        with patch.object(self.db, '_call', wraps=self.db._call) as calls:
+            self.assertEqual(tree.node_count(self.db), 5)
+            self.assertEqual([call.args[0] for call in calls.call_args_list], ['node_count'])
+            rows, cursor = tree.node_page(self.db, limit=2, ancestor=4)
+            self.assertEqual([r[0] for r in rows], [4, 1])
+            self.assertEqual(rows[0][3]['turn'], turn(4))
+            self.assertEqual([call.args[0] for call in calls.call_args_list], ['node_count', 'node_page'])
+        self.assertIsNotNone(cursor)
+        rows, end = tree.node_page(self.db, cursor=cursor, ancestor=4)
+        self.assertEqual([r[0] for r in rows], [0])
+        self.assertIsNone(end)
+        tree.move(self.db, 1)
+        self.assertEqual(tree.node_count(self.db), 5)
+        with self.assertRaises(ValueError):
+            tree.node_page(self.db, cursor=cursor, ancestor=4)
+
+    def test_page_in_staged_workspace_and_pinned_snapshot(self):
+        self.play(2)
+        with closing(NativeDB(self.path, 'ro')) as reader, reader:
+            reader.begin(optimistic=True)
+            rows, cursor = tree.node_page(reader, limit=1)
+            self.assertEqual(rows[0][0], 2)
+            with self.db:
+                self.db.begin(write=True, optimistic=True)
+                tree.play(self.db, turn(3))
+                self.assertEqual(tree.node_count(self.db), 4)
+                self.assertEqual([r[0] for r in tree.node_page(self.db)[0]], [3, 2, 1, 0])
+            self.assertEqual(tree.node_count(reader), 3)
+            self.assertEqual([r[0] for r in tree.node_page(reader, cursor=cursor)[0]], [1, 0])
+            self.assertEqual([r[0] for r in tree.nodes(reader)], [0, 1, 2])
+        self.assertEqual(tree.node_count(self.db), 4)
+
     def test_reject_invalid_facts_before_initialization(self):
         root = self.root
         self.assertEqual(root['schema_version'], 14)
@@ -197,6 +233,8 @@ class TimelineTest(unittest.TestCase):
             self.assertEqual(dest.info()['tags'], {})
             self.assertEqual(dest.info()['branches'], {'main': {'head': 8, 'revision': 0}})
             self.assertEqual(list(tree.nodes(dest)), [(0, None, 0), (1, 0, 1), (2, 1, 2), (6, 2, 3), (8, 6, 4)])
+            self.assertEqual(tree.node_count(dest), 5)
+            self.assertEqual(dest.info()['next'], 9)
             self.assertEqual(list(tree.history(dest, 8, -1)), expected)
             self.assertEqual(tree.play(dest, turn(5)), 9)
             self.assertEqual(tree.load(dest, 9), state.advance(last, turn(5)))
@@ -321,7 +359,7 @@ class TimelineTest(unittest.TestCase):
         states = self.play(3)
         self.db.close()
         with closing(sqlite3.connect(self.path)) as raw, raw:
-            self.assertEqual(raw.execute('UPDATE records SET v=? WHERE k=?', (b'broken', b'N2')).rowcount, 1)
+            self.assertEqual(raw.execute('UPDATE records SET v=? WHERE k=?', (b'broken', b'N' + (2).to_bytes(8))).rowcount, 1)
         self.reopen('ro')
         self.assertEqual(list(tree.history(self.db, 3, 1)), [(3, states[3])])
         with self.assertRaises(ValueError):
@@ -339,7 +377,7 @@ class TimelineTest(unittest.TestCase):
     def test_missing_catalog_or_node_is_never_reconstructed(self):
         self.db.close()
         original = self.path.read_bytes()
-        for key in (b'C', b'N0'):
+        for key in (b'C', b'N' + bytes(8)):
             with self.subTest(key=key):
                 self.path.write_bytes(original)
                 with closing(sqlite3.connect(self.path)) as raw, raw:

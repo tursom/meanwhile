@@ -83,6 +83,10 @@ class MultiUser(API):
                 self.assertIn(data[i]['turn']['narration'], result['rendered'])
                 self.assertEqual(result, submit(i))
                 self.api('POST', BRANCH + '/turns', users[i], data[1 - i], 409)
+        timeline = SLOT + '/timeline'
+        page = self.api('GET', timeline + '?limit=1', users[0])
+        self.assertEqual(page['nodes'][0]['narration_preview'], '甲的雨。')
+        self.api('GET', timeline + '?cursor=' + page['next_cursor'], users[1], status=400)
         self.api('GET', SLOT, self.admin, status=404)
         self.api('DELETE', SLOT, users[0])
         self.assertEqual(submit(1), results[1])
@@ -103,6 +107,7 @@ class MultiUser(API):
             self.api('GET', '/me/tokens', token, status=403)
             self.api('GET', BRANCH + '/context', token, status=200 if kind == 'game' else 403)
             self.api('GET', SLOT, token, status=200 if kind == 'manage' else 403)
+            self.api('GET', SLOT + '/timeline', token, status=200 if kind == 'manage' else 403)
             self.api('GET', BRANCH + '/author/history', token, status=403 if kind == 'manage' else 200)
         for status in ('disabled', 'active'):
             self.api('PATCH', '/admin/users/' + uid, self.admin, dict(status=status))

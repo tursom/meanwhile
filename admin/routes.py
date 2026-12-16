@@ -244,6 +244,17 @@ def api_get_save(name: str):
     return _guard(bridge.get_save_detail, name)
 
 
+@app.get('/saves/{name}/timeline')
+def api_get_save_timeline(
+    name: str,
+    limit: Annotated[int, Query(ge=1, le=bridge.TIMELINE_MAX)] = bridge.TIMELINE_DEFAULT,
+    cursor: str | None = None,
+    ancestor: Annotated[int | None, Query(ge=0)] = None,
+    q: str | None = None,
+):
+    return _guard(bridge.get_save_timeline, name, limit=limit, cursor=cursor, ancestor=ancestor, q=q)
+
+
 @app.get('/saves/{name}/nodes/{node_id}')
 def api_get_save_node(name: str, node_id: int):
     return _guard(bridge.get_save_node, name, node_id)

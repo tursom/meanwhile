@@ -10,17 +10,18 @@ import {
   graphUrl, linkCategory, searchProjection, vertexCategory, vertexMatches,
 } from '../src/studio/atlasGraph.ts';
 
-// Load just the TSX component in memory, without a Vite server or a browser.
+// Load the TSX components in memory, without a Vite server or a browser.
 const hook = registerHooks({
   resolve(specifier, context, next) {
     if (specifier === '../api' || specifier === './atlasGraph') specifier += '.ts';
+    if (specifier === '../components/TimelinePager') specifier += '.tsx';
     return next(specifier, context);
   },
   load(url, context, next) {
     if (url.endsWith('/atlas.css')) return { format: 'module', source: '', shortCircuit: true };
-    if (!url.endsWith('/Atlas.tsx')) return next(url, context);
+    if (!url.endsWith('.tsx')) return next(url, context);
     const compilerOptions = { jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext };
-    const { outputText } = ts.transpileModule(readFileSync(new URL(url), 'utf8'), { compilerOptions, fileName: 'Atlas.tsx' });
+    const { outputText } = ts.transpileModule(readFileSync(new URL(url), 'utf8'), { compilerOptions, fileName: url });
     return { format: 'module', source: outputText, shortCircuit: true };
   },
 });

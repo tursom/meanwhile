@@ -14,6 +14,7 @@ import type {
   SaveDetail,
   SaveNodeDetail,
   SaveSummary,
+  SaveTimelinePage,
   StoryItem,
   ValidationStatus,
   WorkshopPlan,
@@ -341,11 +342,18 @@ export const api = {
   // Saves & Storylines
   listSaves: (signal?: AbortSignal) => request<{ active_slot: string | null; saves: SaveSummary[] }>('/saves', { signal }),
   getSave: (name: string, signal?: AbortSignal) => request<SaveDetail>(`/saves/${encodeURIComponent(name)}`, { signal }),
-  getSaveNode: (name: string, nodeId: number) =>
-    request<SaveNodeDetail>(`/saves/${encodeURIComponent(name)}/nodes/${nodeId}`),
-  diffSaveNodes: (name: string, left: number, right: number) =>
+  getSaveTimeline: (name: string, options: { limit?: number; cursor?: string; ancestor?: number; q?: string }, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined && value !== '') query.set(key, String(value));
+    }
+    return request<SaveTimelinePage>(`/saves/${encodeURIComponent(name)}/timeline${query.size ? `?${query}` : ''}`, { signal });
+  },
+  getSaveNode: (name: string, nodeId: number, signal?: AbortSignal) =>
+    request<SaveNodeDetail>(`/saves/${encodeURIComponent(name)}/nodes/${nodeId}`, { signal }),
+  diffSaveNodes: (name: string, left: number, right: number, signal?: AbortSignal) =>
     request<{ left: number; right: number; diffs: string[] }>(
-      `/saves/${encodeURIComponent(name)}/diff?left=${left}&right=${right}`,
+      `/saves/${encodeURIComponent(name)}/diff?left=${left}&right=${right}`, { signal },
     ),
   createSave: (payload: Partial<ProfileLock> & {
     name: string;

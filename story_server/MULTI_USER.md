@@ -78,7 +78,7 @@ SQLite 使用仓库和 Web 静态目录之外的 `STORY_DATA_DIR`，本机新部
 | 分支 `POST /author/preview`、`GET /author/history` | 是 | 是 | 否 | 是 |
 | 分支 `POST /author/apply` | 首次写入须先 `/author/confirm` | 否 | 否 | 需确认摘要 |
 | `GET /overview`、`/catalog/inspect`、`/resources`，私有包创建、校验、编辑、删除 | 是 | 否 | 是 | 否 |
-| `GET /saves/{name}`、其下 `/nodes/{node_id}`、`/diff`，角色 `POST …/export/{options,preview,target,apply}` | 是 | 否 | 是 | 否 |
+| `GET /saves/{name}`、其下 `/timeline`、`/nodes/{node_id}`、`/diff`，角色 `POST …/export/{options,preview,target,apply}` | 是 | 否 | 是 | 否 |
 | 故事、预设、建档、切档、分支、复制、接管、删档、维护、已开放的个人工坊操作 | 是 | 否 | 是 | 否 |
 | 分支 `GET /studio`、`/studio/graph`、`/studio/receipts/{request_id}`、`POST /studio/preview` | 是 | 否 | 否 | 否 |
 | `GET /events`、个人设置、签发与撤销个人令牌、退出、会话确认接口 | 是 | 否 | 否 | 否 |

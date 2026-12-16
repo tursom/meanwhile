@@ -51,10 +51,20 @@ impl Engine {
             }
             self.backend.run(true, |dst| {
                 fresh(dst)?;
+                let mut copy = Catalog {
+                    save_id: identity,
+                    active: "main".into(),
+                    active_revision: 0,
+                    branches: BTreeMap::from([("main".into(), Position { head, revision: 0 })]),
+                    tags: BTreeMap::new(),
+                    preferences: original.preferences.clone(),
+                    next: increment(head)?,
+                    node_count: Some(0),
+                };
                 let mut cursor = Some(head);
                 let mut expected = None;
                 while let Some(id) = cursor {
-                    let mut rec = node(src, id)?;
+                    let mut rec = original.node(src, id)?;
                     if expected.is_some_and(|n| n != rec.step)
                         || rec.parent.is_some_and(|p| p >= id)
                         || rec.parent.is_none() != (id == 0 && rec.step == 0)
@@ -69,20 +79,9 @@ impl Engine {
                     rec.state = blocks::store(dst, blocks::read(src, &rec.state, &[])?)?;
                     rec.private = blocks::store(dst, blocks::read(src, &rec.private, &[])?)?;
                     rec.summary = blocks::single(dst, &blocks::read(src, &rec.summary, &[])?)?;
-                    insert(dst, id, rec)?;
+                    copy.insert(dst, id, rec)?;
                 }
-                publish(
-                    dst,
-                    &Catalog {
-                        save_id: identity,
-                        active: "main".into(),
-                        active_revision: 0,
-                        branches: BTreeMap::from([("main".into(), Position { head, revision: 0 })]),
-                        tags: BTreeMap::new(),
-                        preferences: original.preferences,
-                        next: increment(head)?,
-                    },
-                )
+                publish(dst, &copy)
             })
         })
     }

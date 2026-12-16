@@ -193,6 +193,8 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         head = self._create_branched_save()
         with (
             patch.object(bridge.tree, 'summary', wraps=bridge.tree.summary) as summary,
+            patch.object(bridge.tree, 'node_count', wraps=bridge.tree.node_count) as count,
+            patch.object(bridge.tree, 'nodes') as nodes,
             patch.object(bridge.tree, 'summaries') as summaries,
             patch.object(bridge.tree, 'iter_nodes') as iter_nodes,
             patch.object(bridge.tree, 'load') as load,
@@ -201,6 +203,8 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         self.assertIsNone(item['error'])
         summary.assert_called_once()
         self.assertEqual(summary.call_args.args[1], 1)
+        count.assert_called_once()
+        nodes.assert_not_called()
         summaries.assert_not_called()
         iter_nodes.assert_not_called()
         load.assert_not_called()
@@ -213,12 +217,16 @@ class AdminIsolatedTest(PrivateAdminTestCase):
     def test_save_detail_loads_only_full_head(self):
         head = self._create_branched_save()
         with (
-            patch.object(bridge.tree, 'summaries', wraps=bridge.tree.summaries) as summaries,
+            patch.object(bridge.tree, 'node_page', wraps=bridge.tree.node_page) as page,
+            patch.object(bridge.tree, 'summaries') as summaries,
             patch.object(bridge.tree, 'iter_nodes') as iter_nodes,
             patch.object(bridge.tree, 'reader', wraps=bridge.tree.reader) as load,
         ):
             detail = bridge.get_save_detail('摘要测试')
-        summaries.assert_called_once()
+        page.assert_called_once()
+        summaries.assert_not_called()
+        self.assertEqual(detail['node_count'], 3)
+        self.assertIsNone(detail['next_cursor'])
         iter_nodes.assert_not_called()
         load.assert_called_once()
         self.assertEqual(load.call_args.args[1], 1)
@@ -232,6 +240,70 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         self.assertEqual(nodes[1]['narration_preview'], head['turn']['narration'][:120])
         self.assertEqual(detail['head_detail']['snapshot'], head)
         self.assertEqual(bridge.get_save_node('摘要测试', 2)['snapshot']['controlled_id'], 'keeper')
+
+    def test_timeline_large_page_off_page_references_and_sparse_search(self):
+        head = self._create_branched_save()
+        # Keep real off-page references and head reads. Simulate 257 newer records.
+        with bridge.engine_story.database(bridge.engine_story.slot('摘要测试')) as db:
+            rows = list(bridge.tree.summaries(db))
+        summary = dict(head, turn={'input': '继续', 'narration': '风起。'})
+        rows.extend((i, i - 1, i, summary) for i in range(3, 260))
+        rows.reverse()
+
+        def page(db, *, limit, cursor, ancestor, reverse, summaries):
+            self.assertEqual((ancestor, reverse, summaries), (None, True, True))
+            start = 0 if cursor is None else int(cursor.removeprefix('位置.'))
+            end = start + limit
+            return rows[start:end], f'位置.{end}' if end < len(rows) else None
+
+        with (
+            patch.object(bridge.tree, 'node_page', side_effect=page, create=True) as read,
+            patch.object(bridge.tree, 'node_count', return_value=len(rows), create=True),
+            patch.object(bridge.tree, 'ancestors', wraps=bridge.tree.ancestors) as refs,
+            patch.object(bridge.tree, 'summaries', side_effect=AssertionError('full scan')),
+            patch.object(bridge.tree, 'nodes', side_effect=AssertionError('full scan')),
+        ):
+            detail = bridge.get_save_detail('摘要测试')
+            self.assertEqual(detail['node_count'], 260)
+            self.assertEqual([n['id'] for n in detail['nodes']], list(range(132, 260)))
+            self.assertEqual(detail['head_detail']['snapshot'], head)
+            self.assertEqual([(b['head'], b['step']) for b in detail['branches']], [(1, 1), (2, 1)])
+            self.assertEqual(detail['tags'], [{'name': '雨停', 'node': 1, 'step': 1}])
+            self.assertEqual(refs.call_count, 2)
+            self.assertTrue(all(call.kwargs['limit'] == 1 for call in refs.call_args_list))
+            with patch.object(bridge.tree, 'reader', side_effect=AssertionError('full snapshot')):
+                older = bridge.get_save_timeline('摘要测试', cursor=detail['next_cursor'], limit=256)
+                self.assertEqual([n['id'] for n in older['nodes']], list(range(131, -1, -1)))
+                self.assertIsNone(older['next_cursor'])
+                self.assertTrue(older['nodes'][-2]['is_head'])
+                read.reset_mock()
+                empty = bridge.get_save_timeline('摘要测试', q='雨声渐弱', limit=256)
+                read.assert_called_once()
+                self.assertEqual(read.call_args.kwargs['limit'], 256)
+                self.assertEqual(empty['nodes'], [])
+                self.assertIsInstance(empty['next_cursor'], str)
+                last = bridge.get_save_timeline('摘要测试', q='雨声渐弱', cursor=empty['next_cursor'])
+                self.assertEqual(last, dict(nodes=[older['nodes'][-2]], node_count=260, next_cursor=None))
+                self.assertEqual([n['id'] for n in bridge.get_save_timeline('摘要测试', q='259')['nodes']], [259])
+
+    def test_timeline_ancestor_and_summary_fields(self):
+        self._create_branched_save()
+        timeline = bridge.get_save_timeline
+        name = '摘要测试'
+        bridge.tag_node(name, '独有标签', 1)
+        nodes = timeline(name)['nodes']
+        self.assertEqual([n['id'] for n in nodes], [2, 1, 0])
+        for query in ('我等雨', '渐弱', nodes[1]['location'], nodes[1]['time_label'], '独有标签', ' MAIN '):
+            with self.subTest(query=query):
+                self.assertTrue(query)
+                self.assertIn(nodes[1], timeline(name, q=query)['nodes'])
+        first = timeline(name, ancestor=2, limit=1)
+        self.assertEqual(first['nodes'], nodes[:1])
+        self.assertIsInstance(first['next_cursor'], str)
+        second = timeline(name, ancestor=2, cursor=first['next_cursor'])
+        self.assertEqual(second, dict(nodes=nodes[-1:], node_count=3, next_cursor=None))
+        self.assertEqual(timeline(name, ancestor=0), second)
+        self.assertEqual(timeline(name, ancestor=2, q='雨停')['nodes'], [])
 
     def test_list_rejects_other_versions_before_reading_heads(self):
         template = self.base / 'native.sqlite'

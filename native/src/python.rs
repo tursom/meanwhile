@@ -74,6 +74,21 @@ impl World {
         };
         Ok(Self(Some(Handle::new(engine))))
     }
+    #[cfg(feature = "lsm")]
+    #[staticmethod]
+    #[pyo3(signature=(path, backend, *, create=false))]
+    fn lsm(py: Python<'_>, path: PathBuf, backend: &str, create: bool) -> PyResult<Self> {
+        let kind = backend.parse().map_err(error)?;
+        let db = py
+            .detach(move || Engine::lsm(path, create, kind))
+            .map_err(error)?;
+        Ok(Self(Some(Handle::new(db))))
+    }
+    #[cfg(feature = "lsm")]
+    fn flush_lsm(&mut self, py: Python<'_>) -> PyResult<()> {
+        let db = self.engine()?;
+        py.detach(move || db.flush_lsm()).map_err(error)
+    }
     fn transaction(&mut self, py: Python<'_>, action: String) -> PyResult<()> {
         let db = self.engine()?;
         py.detach(move || db.transaction(&action)).map_err(error)

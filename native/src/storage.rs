@@ -1,10 +1,23 @@
 //! Private adapter for immutable blocks and mutable references. A single transaction
 //! covers both. No connection, address or SQL crosses the WorldStore boundary.
 use crate::{Error, Result};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::ControlFlow};
+
+#[cfg(feature = "lsm")]
+pub(crate) mod lsm;
+
+type Visitor<'a> = dyn FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + 'a;
+
+/// Half-open byte range, in key order. Visitors may stop the scan at any row.
+#[derive(Clone, Copy)]
+pub(crate) struct Scan<'a> {
+    pub start: &'a [u8],
+    pub end: &'a [u8],
+    pub reverse: bool,
+}
 
 pub(crate) trait Records {
-    fn node_keys(&self) -> Result<Vec<Vec<u8>>>;
+    fn scan(&self, range: Scan<'_>, visit: &mut Visitor<'_>) -> Result<()>;
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>>;
     fn put(&mut self, key: &[u8], bytes: &[u8]) -> Result<()>;
     fn required(&self, key: &[u8]) -> Result<Vec<u8>> {
@@ -29,13 +42,72 @@ struct Overlay<'a> {
     edits: Rows,
 }
 
+fn range_rows<'a>(
+    rows: &'a Rows,
+    range: Scan<'_>,
+) -> impl Iterator<Item = (&'a Vec<u8>, &'a Vec<u8>)> {
+    use std::ops::Bound::{Excluded, Included};
+    let mut it = rows.range::<[u8], _>((Included(range.start), Excluded(range.end)));
+    std::iter::from_fn(move || {
+        if range.reverse {
+            it.next_back()
+        } else {
+            it.next()
+        }
+    })
+}
+
+/// Merge sorted streams without cloning the write set. A pending value shadows
+/// the committed value, including when the scan ends on that exact key.
+fn scan_overlay(
+    range: Scan<'_>,
+    edits: &Rows,
+    visit: &mut Visitor<'_>,
+    base: impl FnOnce(&mut Visitor<'_>) -> Result<()>,
+) -> Result<()> {
+    let mut pending = range_rows(edits, range).peekable();
+    let mut stopped = false;
+    base(&mut |key, value| {
+        while let Some(&(k, v)) = pending.peek() {
+            let order = if range.reverse {
+                key.cmp(k.as_slice())
+            } else {
+                k.as_slice().cmp(key)
+            };
+            if order.is_gt() {
+                break;
+            }
+            pending.next();
+            if visit(k, v)?.is_break() {
+                stopped = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            if order.is_eq() {
+                return Ok(ControlFlow::Continue(()));
+            }
+        }
+        let flow = visit(key, value)?;
+        stopped = flow.is_break();
+        Ok(flow)
+    })?;
+    if !stopped {
+        for (k, v) in pending {
+            if visit(k, v)?.is_break() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Records for Rows {
-    fn node_keys(&self) -> Result<Vec<Vec<u8>>> {
-        Ok(self
-            .keys()
-            .filter(|k| k.starts_with(b"N"))
-            .cloned()
-            .collect())
+    fn scan(&self, range: Scan<'_>, visit: &mut Visitor<'_>) -> Result<()> {
+        for (k, v) in range_rows(self, range) {
+            if visit(k, v)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
     }
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         Ok(BTreeMap::get(self, key).cloned())
@@ -47,12 +119,10 @@ impl Records for Rows {
 }
 
 impl Records for Overlay<'_> {
-    fn node_keys(&self) -> Result<Vec<Vec<u8>>> {
-        let mut keys = self.base.node_keys()?;
-        keys.extend(self.edits.node_keys()?);
-        keys.sort_unstable();
-        keys.dedup();
-        Ok(keys)
+    fn scan(&self, range: Scan<'_>, visit: &mut Visitor<'_>) -> Result<()> {
+        scan_overlay(range, &self.edits, visit, |visitor| {
+            self.base.scan(range, visitor)
+        })
     }
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         if let Some(value) = self.edits.get(key) {
@@ -152,15 +222,12 @@ pub(crate) mod sqlite {
                 .optional()?)
         }
 
-        fn node_keys(&self) -> Result<Vec<Vec<u8>>> {
-            let mut stmt = self
-                .0
-                .prepare_cached("SELECT k FROM records WHERE k>=x'4e' AND k<x'4f' AND rowid<=?")?;
-            let mut keys = stmt
-                .query_map([self.1.fence], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            keys.extend(self.1.changes.node_keys()?);
-            Ok(keys)
+        fn scan(&self, range: Scan<'_>, visit: &mut Visitor<'_>) -> Result<()> {
+            scan_overlay(range, &self.1.changes, visit, |visitor| {
+                scan_sql(self.0, self.1.fence, range, &mut |k, v| {
+                    visitor(k, if k == b"C" { &self.1.catalog } else { v })
+                })
+            })
         }
 
         fn put(&mut self, _: &[u8], _: &[u8]) -> Result<()> {
@@ -430,13 +497,34 @@ pub(crate) mod sqlite {
 
     struct SqlRows<'a>(&'a Connection);
 
+    fn scan_sql(
+        conn: &Connection,
+        fence: i64,
+        range: Scan<'_>,
+        visit: &mut Visitor<'_>,
+    ) -> Result<()> {
+        let mut stmt = conn.prepare_cached(if range.reverse {
+            "SELECT k,v FROM records WHERE k>=? AND k<? AND rowid<=? ORDER BY k DESC"
+        } else {
+            "SELECT k,v FROM records WHERE k>=? AND k<? AND rowid<=? ORDER BY k"
+        })?;
+        let mut rows = stmt.query((range.start, range.end, fence))?;
+        while let Some(row) = rows.next()? {
+            let blob = |i| {
+                row.get_ref(i)?
+                    .as_blob()
+                    .map_err(|_| Error::Invalid("non-blob record"))
+            };
+            if visit(blob(0)?, blob(1)?)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     impl Records for SqlRows<'_> {
-        fn node_keys(&self) -> Result<Vec<Vec<u8>>> {
-            let mut stmt = self
-                .0
-                .prepare_cached("SELECT k FROM records WHERE k>=x'4e' AND k<x'4f'")?;
-            let rows = stmt.query_map([], |row| row.get(0))?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        fn scan(&self, range: Scan<'_>, visit: &mut Visitor<'_>) -> Result<()> {
+            scan_sql(self.0, i64::MAX, range, visit)
         }
         fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
             Ok(self
@@ -549,7 +637,20 @@ pub(crate) mod sqlite {
             })?;
             reader.transaction(false, |r| {
                 assert_eq!(r.required(b"C")?, b"first");
-                assert_eq!(r.node_keys()?, vec![b"N0"]);
+                let mut count = 0;
+                r.scan(
+                    Scan {
+                        start: b"N",
+                        end: b"O",
+                        reverse: false,
+                    },
+                    &mut |key, value| {
+                        assert_eq!((key, value), (b"N0".as_slice(), b"base".as_slice()));
+                        count += 1;
+                        Ok(ControlFlow::Continue(()))
+                    },
+                )?;
+                assert_eq!(count, 1);
                 assert!(r.get(b"N1")?.is_none());
                 assert!(r.get(b"R1")?.is_none());
                 Ok(())

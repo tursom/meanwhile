@@ -248,8 +248,8 @@ class ArchiveTest(unittest.TestCase):
         original = self.hot.read_bytes()
         for change in ('PRAGMA application_id=0', 'ALTER TABLE records RENAME TO nodes',
                        'ALTER TABLE records RENAME COLUMN v TO data',
-                       "UPDATE records SET v=x'00' WHERE k=x'43'", "DELETE FROM records WHERE k=x'4e30'",
-                       "UPDATE records SET v=x'00' WHERE k=x'4e30'"):
+                       "UPDATE records SET v=x'00' WHERE k=x'43'", "DELETE FROM records WHERE k=x'4e0000000000000000'",
+                       "UPDATE records SET v=x'00' WHERE k=x'4e0000000000000000'"):
             with self.subTest(change=change):
                 self.hot.write_bytes(original)
                 with closing(sqlite3.connect(self.hot)) as db, db:
@@ -272,7 +272,7 @@ class ArchiveTest(unittest.TestCase):
             self.cli('control', who, '--version', self.show()['version'])
         head = self.show()
         with closing(sqlite3.connect(self.hot)) as db, db:
-            self.assertEqual(db.execute('DELETE FROM records WHERE k=?', (b'N1',)).rowcount, 1)
+            self.assertEqual(db.execute('DELETE FROM records WHERE k=?', (b'N' + (1).to_bytes(8),)).rowcount, 1)
         raw = self.hot.read_bytes()
         self.assertEqual(self.show(), head)
         with self.assertRaises(ValueError):

@@ -226,14 +226,19 @@ export interface SaveNodeDetail {
   };
 }
 
-export interface SaveDetail {
+export interface SaveTimelinePage {
+  nodes: SaveNodeSummary[];
+  node_count: number;
+  next_cursor: string | null;
+}
+
+export interface SaveDetail extends SaveTimelinePage {
   name: string;
   active: boolean;
   active_branch: string;
   head_node: number;
   branches: { name: string; head: number; step: number; active: boolean }[];
   tags: { name: string; node: number; step: number }[];
-  nodes: SaveNodeSummary[];
   head_detail: SaveNodeDetail;
 }
 

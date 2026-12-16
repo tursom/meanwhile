@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from functools import wraps
+import hmac
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import sys
 from typing import Any
@@ -201,27 +204,60 @@ def _open_db(path: Path, mode: str = 'ro'):
     return engine_story.database(path, mode=mode)
 
 
-def _node_summaries(db) -> tuple[str, int, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    info = db.info()
-    branch = info['active']
-    head = info['branches'][branch]['head']
-    branches = [{'name': name, 'head': pos['head'], 'active': name == branch}
-                for name, pos in sorted(info['branches'].items())]
-    tags = [{'name': name, 'node': node} for name, node in sorted(info['tags'].items())]
+TIMELINE_DEFAULT = 128
+TIMELINE_MAX = 256
+_CURSOR_KEY = secrets.token_bytes(32)
+
+
+def _matches_node(node, query):
+    fields = (str(node['id']), node['input'], node['narration_preview'], node['location'],
+              node['time_label'], *node['tags'], *node['branches'])
+    return any(value and query in value.casefold() for value in fields)
+
+
+def _timeline_rows(path, db, info, limit, cursor, ancestor, query):
+    if not 1 <= limit <= TIMELINE_MAX:
+        raise ValueError(f'分页大小须在 1 到 {TIMELINE_MAX} 之间')
+    if ancestor is not None and not 0 <= ancestor < info['next']:
+        raise ValueError('时间线起始节点无效')
+    # Include the scoped path even for identical copies of the same database.
+    scope = digest([str(path), info['save_id'], info['next'], info['active'], info.get('active_revision'),
+                    info['branches'], info['tags'], ancestor, query])
+
+    def sign(token):
+        return hmac.digest(_CURSOR_KEY, (scope + token).encode(), 'sha256').hex()
+
+    position = None
+    if cursor is not None:
+        signature, separator, token = cursor.partition('.')
+        if not separator or not cursor.isascii() or not hmac.compare_digest(signature, sign(token)):
+            raise ValueError('时间线游标无效或已过期，请从首页重新读取')
+        position = urlsafe_b64decode(token).decode()
+
+    # Filter one bounded source page. Even an empty result can have a continuation.
+    rows, following = tree.node_page(db, limit=limit, cursor=position, ancestor=ancestor,
+                                     reverse=True, summaries=True)
+    if following is None:
+        return rows, None
+    token = urlsafe_b64encode(following.encode()).decode()
+    return rows, f'{sign(token)}.{token}'
+
+
+def _timeline_page(path, db, info, *, limit=TIMELINE_DEFAULT, cursor=None, ancestor=None, q=None):
+    query = (q or '').strip().casefold()
+    rows, next_cursor = _timeline_rows(path, db, info, limit, cursor, ancestor, query)
+    head = info['branches'][info['active']]['head']
     by_node_branches: dict[int, list[str]] = {}
-    for b in branches:
-        by_node_branches.setdefault(b['head'], []).append(b['name'])
+    for name, pos in sorted(info['branches'].items()):
+        by_node_branches.setdefault(pos['head'], []).append(name)
     by_node_tags: dict[int, list[str]] = {}
-    for t in tags:
-        by_node_tags.setdefault(t['node'], []).append(t['name'])
+    for name, node_id in sorted(info['tags'].items()):
+        by_node_tags.setdefault(node_id, []).append(name)
 
     nodes: list[dict[str, Any]] = []
-    steps = {}
-    for node_id, parent_id, step, summary in tree.summaries(db):
-        if node_id in by_node_branches or node_id in by_node_tags:
-            steps[node_id] = step
+    for node_id, parent_id, step, summary in rows:
         turn = summary.get('turn') or {}
-        nodes.append({
+        node = {
             'id': node_id,
             'parent_id': parent_id,
             'step': step,
@@ -232,12 +268,25 @@ def _node_summaries(db) -> tuple[str, int, list[dict[str, Any]], list[dict[str, 
             'branches': by_node_branches.get(node_id, []),
             'tags': by_node_tags.get(node_id, []),
             'is_head': node_id == head,
-        })
-    for b in branches:
-        b['step'] = steps[b['head']]
-    for t in tags:
-        t['step'] = steps[t['node']]
-    return branch, head, branches, tags, nodes
+        }
+        if not query or _matches_node(node, query):
+            nodes.append(node)
+    return {'nodes': nodes, 'node_count': tree.node_count(db), 'next_cursor': next_cursor}
+
+
+def _references(db, info, nodes):
+    steps = {node['id']: node['step'] for node in nodes}
+
+    def step(node_id):
+        if node_id not in steps:
+            # Off-page branch heads and tags need only the referenced record.
+            steps[node_id] = next(tree.ancestors(db, node_id, limit=1))[1]
+        return steps[node_id]
+
+    branches = [{'name': name, 'head': pos['head'], 'active': name == info['active'], 'step': step(pos['head'])}
+                for name, pos in sorted(info['branches'].items())]
+    tags = [{'name': name, 'node': node, 'step': step(node)} for name, node in sorted(info['tags'].items())]
+    return branches, tags
 
 
 def _build_node_detail(path: Path, db, node_id: int) -> dict[str, Any]:
@@ -288,7 +337,7 @@ def list_saves() -> dict[str, Any]:
                     item['user_version'] = archive.DB_VERSION
                     branch, head, _ = tree.active(db)
                     summary = tree.summary(db, head)
-                    node_count = sum(1 for _ in tree.nodes(db))
+                    node_count = tree.node_count(db)
                     branch_count = len(db.info()['branches'])
                 item.update({
                     'story_id': summary.get('story_id'),
@@ -317,7 +366,12 @@ def get_save_detail(name: str) -> dict[str, Any]:
         db.begin()
         active_name = _active_slot_name()
         archived = archive.existing(path) != path
-        branch, head, branches, tags, nodes = _node_summaries(db)
+        info = db.info()
+        branch = info['active']
+        head = info['branches'][branch]['head']
+        page = _timeline_page(path, db, info)
+        page['nodes'].reverse()
+        branches, tags = _references(db, info, page['nodes'])
         head_detail = _build_node_detail(path, db, head)
     return {
         'name': name,
@@ -327,9 +381,18 @@ def get_save_detail(name: str) -> dict[str, Any]:
         'head_node': head,
         'branches': branches,
         'tags': tags,
-        'nodes': nodes,
+        **page,
         'head_detail': head_detail,
     }
+
+
+def get_save_timeline(name: str, *, limit: int = TIMELINE_DEFAULT, cursor: str | None = None,
+                      ancestor: int | None = None, q: str | None = None) -> dict[str, Any]:
+    refresh_engine_caches()
+    path = _slot_path(name)
+    with slots_lock(), _open_db(path) as db, db:
+        db.begin()
+        return _timeline_page(path, db, db.info(), limit=limit, cursor=cursor, ancestor=ancestor, q=q)
 
 
 def get_save_node(name: str, node_id: int) -> dict[str, Any]:

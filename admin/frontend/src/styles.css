@@ -702,6 +702,7 @@ pre.json-pre {
 
 .dag-wrap {
   overflow: auto;
+  max-height: 50vh;
   background: #0b0d12;
   border: 1px solid var(--border);
   border-radius: var(--radius);

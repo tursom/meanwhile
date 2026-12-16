@@ -97,25 +97,9 @@ def _check(db):
 def _check_nodes(path):
     """Check references on a private file, never reopen the exclusively locked source."""
     from native_db import NativeDB
-    import timeline as tree
-
     with closing(NativeDB(path, 'ro')) as db, db:
         db.begin()
-        info = db.info()
-        if not info['save_id'] or info['active'] not in info['branches']:
-            raise ValueError('存档没有有效的当前分支')
-        steps = {}
-        for node, parent, step in tree.nodes(db):
-            if node == 0:
-                if parent is not None or step != 0:
-                    raise ValueError('存档起点无效')
-            elif parent not in steps or step != steps[parent] + 1:
-                raise ValueError('存档节点父链无效')
-            steps[node] = step
-        if (not steps or info['next'] != max(steps) + 1
-                or any(pos['head'] not in steps for pos in info['branches'].values())
-                or any(node not in steps for node in info['tags'].values())):
-            raise ValueError('存档节点引用无效')
+        db._call('check_timeline')
 
 
 @contextmanager

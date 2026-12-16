@@ -205,6 +205,42 @@ class IsolatedHTTP(ScopedUser, unittest.TestCase):
 
 
 class AdminHTTP(IsolatedHTTP):
+    def test_save_timeline_permissions_and_cursor_scope(self):
+        path = SAVE + '/timeline'
+        for token, status in ((None, 401), ('game', 403), ('author', 403), ('manage', 404)):
+            self.call(path, token=token, expected=status)
+        self.call('/api/v1/saves/new', dict(name='测试档', story_id='tide'), 'manage')
+        self.call(SAVE + '/control', {'who': 'harbor'}, 'admin')
+        detail = self.call(SAVE, token='manage')
+        self.assertEqual(detail['node_count'], 2)
+        self.assertIsNone(detail['next_cursor'])
+        page = self.call(path, token='admin')
+        self.assertEqual(page, dict(nodes=detail['nodes'][::-1], node_count=2, next_cursor=None))
+        for args in ('limit=0', 'limit=257', 'ancestor=-1', 'ancestor=bad'):
+            self.call(path + '?' + args, token='manage', expected=422)
+        self.call(path + '?ancestor=2', token='manage', expected=400)
+        for invalid in ('', 'bad', quote('非法')):
+            self.call(path + '?cursor=' + invalid, token='admin', expected=400)
+
+        first = self.call(path + '?limit=1&ancestor=1&q=main', token='manage')
+        self.assertEqual(first['nodes'], page['nodes'][:1])
+        cursor = quote(first['next_cursor'], safe='')
+        more = '?ancestor=1&q=main&cursor=' + cursor
+        self.assertEqual(self.call(path + more, token='admin'), dict(nodes=[], node_count=2, next_cursor=None))
+        for args in (more + 'x', '?ancestor=1&cursor=' + cursor, '?q=main&cursor=' + cursor,
+                     '?ancestor=1&q=other&cursor=' + cursor, '?ancestor=0&q=main&cursor=' + cursor):
+            self.call(path + args, token='manage', expected=400)
+        self.call(SAVE + '/copy', {'target_name': 'copy'}, 'manage')
+        self.call('/api/v1/saves/copy/timeline' + more, token='manage', expected=400)
+        self.call(SAVE + '/tag', {'tag': 'old', 'node_id': 0}, 'manage')
+        self.call(path + more, token='manage', expected=400)
+        tagged = self.call(path + '?limit=1', token='manage')['next_cursor']
+        self.call(SAVE + '/fork', {'branch': 'side', 'node_id': 1}, 'manage')
+        self.call(path + '?cursor=' + quote(tagged, safe=''), token='manage', expected=400)
+        fresh = self.call(path + '?limit=1', token='manage')['next_cursor']
+        self.call(SAVE + '/control', {'who': 'city'}, 'manage')
+        self.call(path + '?cursor=' + quote(fresh, safe=''), token='manage', expected=400)
+
     def test_create_requires_current_scoped_revision(self):
         path = '/api/v1/saves/new'
         body = dict(name='测试档', story_id='daycare')

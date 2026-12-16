@@ -48,8 +48,15 @@ class _Experience:
 class Story(Management):
     """One local trusted owner. Raw views and edits are never player input."""
 
-    def __init__(self, path=None, *, create=False, binding=None, mode=None):
-        self._world = World(path, create=create, mode=mode)
+    def __init__(self, path=None, *, create=False, binding=None, mode=None, backend='sqlite'):
+        if backend == 'sqlite':
+            self._world = World(path, create=create, mode=mode)
+        elif mode is not None or path is None:
+            raise ValueError('LSM requires an exclusive local directory without a slot mode')
+        elif not hasattr(World, 'lsm'):
+            raise ValueError('Rebuild meanwhile_native with --features python,lsm')
+        else:
+            self._world = World.lsm(path, backend, create=create)
         self.binding = binding
 
     def close(self):
@@ -93,8 +100,9 @@ class Story(Management):
         if self.binding is not None:
             import native_scopes
             native_scopes.initialize(self.binding, facts, records, save_id)
+        from timeline import excerpt
         return self._call('start', save_id=save_id, state=facts, private=records,
-                          summary={'step': 0, 'story': facts['story_id']})
+                          summary={'step': 0, 'story': facts['story_id'], 'timeline': excerpt(facts)})
 
     def fork(self, name, node):
         return self._call('fork', name=name, node=node)
@@ -139,8 +147,12 @@ class Story(Management):
         return json.loads(self._world.settle(candidate, outcome, preview))
 
     def _finish(self, candidate, after, private, result, preview, guard=nullcontext, journal=None):
+        from timeline import excerpt
+        summary = dict(step=after['step'], minutes=after['turn']['minutes'])
+        if 'input' in after['turn'] and 'narration' in after['turn']:
+            summary['timeline'] = excerpt(after)
         outcome = _json(dict(state=after, private=private, result=result, journal=journal,
-                             summary=dict(step=after['step'], minutes=after['turn']['minutes'])))
+                             summary=summary))
         with guard():
             receipt = self._settle(candidate, outcome, preview)
         # A concurrent publisher may have won while this candidate was running.
@@ -229,13 +241,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('path', type=Path)
     parser.add_argument('command', choices=['new', 'info', 'preview', 'commit'])
+    parser.add_argument('--backend', choices=['sqlite', 'rocksdb', 'blobdb', 'fjall', 'fjall-blob'],
+                        default='sqlite')
     parser.add_argument('--story', default='old-town')
     parser.add_argument('--branch', default='main')
     parser.add_argument('--head', type=int)
     parser.add_argument('--revision', type=int)
     parser.add_argument('--request-id')
     args = parser.parse_args()
-    with closing(Story(args.path, create=args.command == 'new')) as world:
+    with closing(Story(args.path, create=args.command == 'new', backend=args.backend)) as world:
         if args.command == 'new':
             output = world.start(story_id=args.story)
         elif args.command == 'info':

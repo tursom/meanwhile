@@ -145,12 +145,18 @@ fn transfer() -> Vec<u8> {
 #[test]
 fn import_is_atomic() {
     let mut db = Engine::memory();
+    check_import(&mut db);
+}
+
+fn check_import(db: &mut Engine) {
     let data = transfer();
     let mut bad = data.clone();
     bad[12] = b' ';
     assert!(db.import(bad.as_slice()).is_err());
     assert!(db.import(&data[..data.len() - 1]).is_err());
     assert_eq!(db.import(data.as_slice()).unwrap()["next"], 4);
+    assert_eq!(db.request(json!({"op":"node_count"})).unwrap(), 2);
+    assert_eq!(db.request(json!({"op":"check_timeline"})).unwrap(), 2);
     assert!(db.import(data.as_slice()).is_err());
     assert_eq!(
         db.request(json!({"op":"read","section":"private","node":3}))
@@ -164,10 +170,186 @@ fn import_is_atomic() {
     );
 }
 
+fn pages(db: &mut Engine) {
+    let start = json!({"op":"start", "state":{"step":0},"save_id":"pages"});
+    assert_eq!(db.request(start).unwrap()["node_count"], 1);
+    for i in 0..260 {
+        let request = json!({"op":"commit","turn":{"branch":"main","expected":{"head":i,"revision":i},
+            "request_id":i.to_string(),"summary":{"timeline":{"step":i+1}}}});
+        db.request(request).unwrap();
+    }
+    assert_eq!(db.request(json!({"op":"node_count"})).unwrap(), 261);
+    assert_eq!(db.request(json!({"op":"check_timeline"})).unwrap(), 261);
+    assert!(db.request(json!({"op":"nodes"})).is_err());
+    for bad in [0, 257] {
+        assert!(db.request(json!({"op":"node_page","limit":bad})).is_err());
+    }
+    for reverse in [false, true] {
+        let mut cursor = Value::Null;
+        let mut ids = Vec::new();
+        loop {
+            let page = db
+                .request(json!({"op":"node_page","reverse":reverse,"limit":19,
+                "summaries":true,"cursor":cursor}))
+                .unwrap();
+            let rows = page["rows"].as_array().unwrap();
+            assert!(!rows.is_empty() && rows.len() <= 19);
+            for row in rows {
+                let id = row[0].as_u64().unwrap();
+                if id != 0 {
+                    assert_eq!(row[3]["step"], id);
+                }
+                ids.push(id);
+            }
+            cursor = page["next_cursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+        if reverse {
+            ids.reverse();
+        }
+        assert_eq!(ids, (0..=260).collect::<Vec<_>>());
+    }
+    let request = json!({"op":"node_page","limit":2,"reverse":true,"ancestor":101});
+    let page = db.request(request.clone()).unwrap();
+    assert_eq!(page["rows"], json!([[101, 100, 101], [100, 99, 100]]));
+    let mut more = request;
+    more["cursor"] = page["next_cursor"].clone();
+    assert_eq!(db.request(more.clone()).unwrap()["rows"][0][0], 99);
+    let mut changed = more.clone();
+    changed["ancestor"] = json!(100);
+    assert!(db.request(changed).is_err());
+    db.request(json!({"op":"tag","name":"old","node":8}))
+        .unwrap();
+    assert!(db.request(more).is_err());
+    let mut copy = Engine::memory();
+    copy.copy_lineage(db, 10, "other".into()).unwrap();
+    assert_eq!(copy.request(json!({"op":"node_count"})).unwrap(), 11);
+}
+
+#[test]
+fn paged_history() {
+    pages(&mut Engine::memory());
+    #[cfg(feature = "sqlite")]
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = Engine::sqlite(temp.path().join("timeline"), true).unwrap();
+        db.transaction("write").unwrap();
+        pages(&mut db);
+        db.transaction("commit").unwrap();
+    }
+    #[cfg(feature = "lsm")]
+    for kind in meanwhile_native::LsmKind::ALL {
+        let temp = tempfile::tempdir().unwrap();
+        pages(&mut Engine::lsm(temp.path().join("timeline"), true, kind).unwrap());
+    }
+}
+
+#[cfg(feature = "lsm")]
+#[test]
+fn lsm_contracts() {
+    for kind in meanwhile_native::LsmKind::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("白夜");
+        let open = |create| Engine::lsm(&path, create, kind);
+        assert!(open(false).is_err());
+        assert!(!path.exists());
+        let mut db = open(true).unwrap();
+        assert!(open(true).is_err());
+        assert!(open(false).is_err());
+        contract(&mut db);
+        let info = db.request(json!({"op":"info"})).unwrap();
+        let mut bad = commit();
+        bad["turn"]["expected"] = info["branches"]["main"].clone();
+        bad["turn"]["request_id"] = json!("bad");
+        bad["turn"]["result"] = json!(false);
+        assert!(db.request(bad).is_err());
+        drop(db);
+        for other in meanwhile_native::LsmKind::ALL {
+            if other != kind {
+                assert!(Engine::lsm(&path, false, other).is_err());
+            }
+        }
+        let mut db = open(false).unwrap();
+        assert_eq!(db.request(json!({"op":"info"})).unwrap(), info);
+        assert_eq!(db.request(commit()).unwrap()["replayed"], true);
+        assert!(db
+            .request(json!({"op":"receipt","request_id":"bad"}))
+            .is_err());
+        db.flush_lsm().unwrap();
+        drop(db);
+        let mut db = open(false).unwrap();
+        assert_eq!(
+            db.request(json!({"op":"nodes"})).unwrap(),
+            json!([[0, null, 0], [1, 0, 1], [2, 0, 1]])
+        );
+        let mut copy = Engine::memory();
+        copy.copy_lineage(&mut db, 2, "copy".into()).unwrap();
+        assert_eq!(
+            copy.request(json!({"op":"nodes"})).unwrap(),
+            json!([[0, null, 0], [2, 0, 1]])
+        );
+        let mut imported = Engine::lsm(dir.path().join("import"), true, kind).unwrap();
+        check_import(&mut imported);
+    }
+}
+
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn legacy_decimal_store_is_readable_and_upgrades_without_changing_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("source.db");
+        let mut db = Engine::sqlite(&path, true).unwrap();
+        contract(&mut db);
+        let mut catalog = db.request(json!({"op":"info"})).unwrap();
+        let expected = catalog.clone();
+        let receipt = db
+            .request(json!({"op":"receipt","request_id":"one"}))
+            .unwrap();
+        drop(db);
+        // Construct the decimal format using the original catalog fields.
+        catalog.as_object_mut().unwrap().remove("node_count");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute(
+            "UPDATE records SET v=? WHERE k=x'43'",
+            [meanwhile_codec::encode(10, &catalog).unwrap()],
+        )
+        .unwrap();
+        for id in 0u64..3 {
+            let from = [b"N".as_slice(), &id.to_be_bytes()].concat();
+            raw.execute(
+                "UPDATE records SET k=? WHERE k=?",
+                (format!("N{id}").into_bytes(), from),
+            )
+            .unwrap();
+        }
+        drop(raw);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut source = Engine::open_slot(&path, "ro").unwrap();
+        assert_eq!(source.request(json!({"op":"node_count"})).unwrap(), 3);
+        let page = source
+            .request(json!({"op":"node_page","limit":2,"reverse":true}))
+            .unwrap();
+        assert_eq!(page["rows"], json!([[2, 0, 1], [1, 0, 1]]));
+        let mut dest = Engine::sqlite(temp.path().join("new"), true).unwrap();
+        assert_eq!(dest.upgrade_nodes(&mut source).unwrap(), expected);
+        assert!(dest.upgrade_nodes(&mut source).is_err());
+        assert_eq!(
+            dest.request(json!({"op":"receipt","request_id":"one"}))
+                .unwrap(),
+            receipt
+        );
+        assert_eq!(
+            dest.request(json!({"op":"nodes"})).unwrap(),
+            source.request(json!({"op":"nodes"})).unwrap()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
 
     #[test]
     fn unrelated_generations_are_shared_and_receipt_is_factored() {
@@ -211,7 +393,10 @@ mod sqlite {
         assert_eq!(db.request(commit()).unwrap()["replayed"], true);
         let external = Connection::open(&p).unwrap();
         external
-            .execute("UPDATE records SET v=zeroblob(16) WHERE k=x'4e31'", [])
+            .execute(
+                "UPDATE records SET v=zeroblob(16) WHERE k=x'4e0000000000000001'",
+                [],
+            )
             .unwrap();
         assert!(db.request(json!({"op":"read","node":1})).is_err());
         let foreign = dir.path().join("other.db");

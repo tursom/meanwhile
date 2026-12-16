@@ -5,7 +5,8 @@ import {
   RotateCcw, Search, Share2, Tag, Users, Volume2, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { api, request } from '../api';
-import type { SaveDetail, SaveNodeSummary } from '../types';
+import { TimelinePager, useTimeline } from '../components/TimelinePager';
+import type { SaveNodeSummary } from '../types';
 import {
   checkGraph, collectNeighborhood, computeFullLayout, computeGroupedLayout, displayLinks, doorLabel, entries,
   graphFocus, graphFor, graphUrl, linkCategory, nameOf, searchProjection, vertexCategory, vertexMatches,
@@ -918,43 +919,17 @@ function Memories({ records, scope }: { records: RecordData[]; scope?: RecordDat
 }
 
 function Timeline({ save, node, branch }: AtlasProps) {
-  const [detail, setDetail] = useState<SaveDetail>();
-  const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
-  const [whole, setWhole] = useState(false);
-  const [page, setPage] = useState(0);
-  const [filter, setFilter] = useState('');
-  useEffect(() => {
-    const controller = new AbortController();
-    setError('');
-    api.getSave(save, controller.signal).then(value => {
-      if (!controller.signal.aborted) setDetail(value);
-    }).catch(err => { if (!controller.signal.aborted) setError(String(err)); });
-    return () => controller.abort();
-  }, [save, retry]);
-  if (error) return <div className="alert alert-error">{error}<button className="btn" onClick={() => setRetry(retry + 1)}>重试</button></div>;
-  if (!detail) return <Empty>读取时间线…</Empty>;
-  const index = new Map(detail.nodes.map(n => [n.id, n]));
-  const ancestors = new Set<number>();
-  let cursor = index.get(node);
-  while (cursor && !ancestors.has(cursor.id)) {
-    ancestors.add(cursor.id);
-    cursor = cursor.parent_id == null ? undefined : index.get(cursor.parent_id);
-  }
-  const keyword = filter.trim().toLowerCase();
-  const rows = (whole ? [...detail.nodes].sort((a, b) => b.id - a.id) : [...ancestors].map(id => index.get(id)!))
-    .filter(n => [`#${n.id}`, n.input, n.narration_preview, n.location, n.time_label, ...n.tags, ...n.branches].join(' ').toLowerCase().includes(keyword));
+  const timeline = useTimeline({ save, startAncestor: node, limit: 15 });
   return <>
-    <div className="at-row"><GitBranch size={16} /><strong>{branch}</strong><code>#{node}</code><span className="at-muted">{rows.length} 个节点</span>
-      <Pages page={page} pages={Math.ceil(rows.length / 15)} change={setPage} /></div>
-    <div className="at-row at-controls">
-      <select className="select" aria-label="时间线范围" value={whole ? 'all' : 'line'} onChange={e => { setWhole(e.target.value === 'all'); setPage(0); }}>
+    <div className="at-row"><GitBranch size={16} /><strong>{branch}</strong><code>#{node}</code>
+      {timeline.page && <span className="at-muted">全档 {timeline.page.node_count} 个节点</span>}</div>
+    <TimelinePager timeline={timeline}>
+      <select className="select" aria-label="时间线范围" value={timeline.ancestor === undefined ? 'all' : 'line'}
+        onChange={e => timeline.setAncestor(e.target.value === 'all' ? undefined : node)}>
         <option value="line">当前节点及祖先</option><option value="all">全部分支</option>
       </select>
-      <input type="search" className="input" placeholder="搜索输入、摘要或标签" aria-label="搜索时间线" value={filter} onChange={e => { setFilter(e.target.value); setPage(0); }} />
-    </div>
-    {!rows.length && <Empty>没有匹配的历史节点</Empty>}
-    <div>{rows.slice(page * 15, page * 15 + 15).map(row =>
+    </TimelinePager>
+    <div>{timeline.page?.nodes.map(row =>
       <HistoryRow key={row.id} row={row} current={row.id === node} save={save} />)}</div>
   </>;
 }
@@ -967,7 +942,7 @@ function HistoryRow({ row, current, save }: { row: SaveNodeSummary; current: boo
     if (!open || text != null) return;
     const controller = new AbortController();
     setError('');
-    request<{ narration_plain: string }>(`/saves/${encodeURIComponent(save)}/nodes/${row.id}`, { signal: controller.signal })
+    api.getSaveNode(save, row.id, controller.signal)
       .then(value => { if (!controller.signal.aborted) setText(value.narration_plain); })
       .catch(err => { if (!controller.signal.aborted) setError(String(err)); });
     return () => controller.abort();

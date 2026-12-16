@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -16,6 +16,7 @@ import { Modal } from './FormPrimitives';
 import { NewSaveDialog } from './NewSaveDialog';
 import { useSession } from './Session';
 import { TypeBrowser } from './TypeBrowser';
+import { TimelinePager, useTimeline } from './TimelinePager';
 import { InstallTypes } from './InstallTypes';
 import { CharacterExport, OpeningLauncher } from './CharacterExport';
 
@@ -35,10 +36,10 @@ function layoutDag(nodes: SaveNodeSummary[]): { items: LayoutNode[]; width: numb
   if (!nodes.length) return { items: [], width: 400, height: 180 };
   const children: Record<number, number[]> = {};
   const roots: number[] = [];
-  const byId = new Map<number, SaveNodeSummary>();
+  const byId = new Map(nodes.map(n => [n.id, n]));
   for (const n of nodes) {
-    byId.set(n.id, n);
-    if (n.parent_id === null) roots.push(n.id);
+    // 分页和搜索都可能截断父链。页外父节点的子树也要独立排版。
+    if (n.parent_id === null || !byId.has(n.parent_id)) roots.push(n.id);
     else (children[n.parent_id] ||= []).push(n.id);
   }
 
@@ -73,6 +74,25 @@ function layoutDag(nodes: SaveNodeSummary[]): { items: LayoutNode[]; width: numb
   };
 }
 
+function validNodeId(value = '') {
+  return /^\d+$/.test(value) && Number.isSafeInteger(Number(value));
+}
+
+function DiffEndpoint({ label, value, onChange, detail, selected }: {
+  label: string; value: string; onChange: (value: string) => void; detail: SaveDetail; selected?: number;
+}) {
+  return <div className="toolbar-left">
+    <span>{label}</span>
+    {detail.next_cursor ? <>
+      <input className="input" aria-label={label} style={{ width: 140 }} list="diff-nodes" inputMode="numeric"
+        value={value} placeholder="任意节点 ID" onChange={e => onChange(e.target.value)} />
+      {selected !== undefined && <button className="btn btn-sm" onClick={() => onChange(String(selected))}>使用 #{selected}</button>}
+    </> : <select className="select" aria-label={label} style={{ width: 160 }} value={value} onChange={e => onChange(e.target.value)}>
+      {detail.nodes.map(n => <option key={n.id} value={n.id}>#{n.id} (步 {n.step})</option>)}
+    </select>}
+  </div>;
+}
+
 export function SavesPage({
   onNotify,
   onActiveSlot,
@@ -91,10 +111,14 @@ export function SavesPage({
   const selectedNodeId = pinned?.id ?? detail?.head_node;
   const nodeDetail = pinned ? pinned.data : detail?.head_detail;
   const [inspectTab, setInspectTab] = useState<InspectTab>('summary');
+  const [lookup, setLookup] = useState('');
+  const nodeRequest = useRef<AbortController>();
 
-  const [diffLeft, setDiffLeft] = useState<number>(0);
-  const [diffRight, setDiffRight] = useState<number>(0);
+  const [diffLeft, setDiffLeft] = useState<string>();
+  const [diffRight, setDiffRight] = useState('');
   const [diffLines, setDiffLines] = useState<string[] | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const diffRequest = useRef<AbortController>();
 
   const [forkOpen, setForkOpen] = useState(false);
   const [forkName, setForkName] = useState('');
@@ -109,6 +133,15 @@ export function SavesPage({
   const [selection, setSelection] = useState<{ name?: string; list: boolean }>({ list: true });
   const loaded = useRef<{ selection: typeof selection; revision: number }>();
   const editing = newOpen || forkOpen || tagOpen || copyOpen;
+  const switching = loaded.current?.selection !== selection;
+  const source = switching || loadError ? undefined : detail ?? undefined;
+  const timeline = useTimeline({ save: source?.name, initial: source });
+  const nodes = timeline.page?.nodes;
+
+  useEffect(() => () => {
+    nodeRequest.current?.abort();
+    diffRequest.current?.abort();
+  }, [selection, selectedName]);
 
   useEffect(() => {
     const manual = loaded.current?.selection !== selection;
@@ -116,6 +149,7 @@ export function SavesPage({
     if (editing || (!manual && !changed)) return;
     const controller = new AbortController();
     const { signal } = controller;
+    setLoadError('');
     const load = async () => {
       const list = changed || selection.list ? await api.listSaves(signal) : null;
       if (signal.aborted) return;
@@ -139,9 +173,12 @@ export function SavesPage({
       setSelectedName(target?.name ?? null);
       setDetail(d);
       if (manual || target?.name !== selectedName) {
+        setLookup('');
         setPinned(null);
-        setDiffRight(d?.head_node ?? 0);
-        setDiffLeft(d?.nodes.find((n) => n.id === d.head_node)?.parent_id ?? d?.head_node ?? 0);
+        const head = d?.nodes.find(n => n.id === d.head_node);
+        setDiffRight(String(d?.head_node ?? ''));
+        setDiffLeft(head ? String(head.parent_id ?? head.id) : undefined);
+        setComparing(false);
         setDiffLines(null);
       }
     };
@@ -151,43 +188,79 @@ export function SavesPage({
     return () => controller.abort();
   }, [selection, revision, editing, selectedName, saves, onActiveSlot]);
 
-  const selectNode = async (nodeId: number) => {
+  // 分支头可能在首页之外。仅打开对比时补取父 ID，手动编辑（包括清空）后不再覆盖。
+  useEffect(() => {
+    if (!source || inspectTab !== 'diff' || diffLeft !== undefined) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    api.getSaveTimeline(source.name, { ancestor: source.head_node, limit: 1 }, signal).then(({ nodes }) => {
+      const head = nodes[0];
+      if (!signal.aborted) setDiffLeft(current => current ?? (head ? String(head.parent_id ?? head.id) : ''));
+    }).catch(error => {
+      if (!signal.aborted) onNotify(`读取默认对比节点失败，可手动输入 ID。${error.message}`, 'error');
+    });
+    return () => controller.abort();
+  }, [source, inspectTab, diffLeft, onNotify]);
+
+  const selectNode = async (nodeId?: number) => {
+    nodeRequest.current?.abort();
+    if (nodeId === undefined) return setPinned(null);
     if (!selectedName) return;
+    const controller = new AbortController();
+    nodeRequest.current = controller;
     const pin = { id: nodeId };
     setPinned(pin);
     try {
-      const nd = await api.getSaveNode(selectedName, nodeId);
+      const nd = await api.getSaveNode(selectedName, nodeId, controller.signal);
       setPinned((current) => current === pin ? { ...pin, data: nd } : current);
     } catch (ex: any) {
+      if (controller.signal.aborted) return;
       setPinned((current) => current === pin ? null : current);
       onNotify(ex.message, 'error');
     }
   };
 
-  const dag = useMemo(() => layoutDag(detail?.nodes || []), [detail?.nodes]);
-  const posMap = useMemo(() => {
-    const m = new Map<number, LayoutNode>();
-    for (const item of dag.items) m.set(item.node.id, item);
-    return m;
-  }, [dag]);
+  const dag = useMemo(() => layoutDag(nodes ?? []), [nodes]);
+  const posMap = useMemo(() => new Map(dag.items.map(item => [item.node.id, item])), [dag]);
+  const dagWrap = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const wrap = dagWrap.current;
+    if (!wrap) return;
+    const target = selectedNodeId === undefined ? undefined : posMap.get(selectedNodeId);
+    wrap.scrollLeft = target ? target.col * 190 + 104 - wrap.clientWidth / 2 : 0;
+    wrap.scrollTop = target ? target.row * 84 + 50 - wrap.clientHeight / 2 : 0;
+  }, [posMap, selectedNodeId]);
 
   const handleAction = async (fn: () => Promise<any>, okMsg: string) => {
     try {
       await fn();
       onNotify(okMsg, 'ok');
-      setSelection({ name: selectedName ?? undefined, list: true });
+      setSelection(current => current === selection ? { name: selectedName ?? undefined, list: true } : current);
     } catch (ex: any) {
       onNotify(ex.message, 'error');
     }
   };
 
+  const changeDiff = (set: (value: string) => void, value: string) => {
+    diffRequest.current?.abort();
+    setComparing(false);
+    setDiffLines(null);
+    set(value);
+  };
+
   const handleDiff = async () => {
-    if (!selectedName) return;
+    if (!selectedName || !validNodeId(diffLeft) || !validNodeId(diffRight)) return;
+    const controller = new AbortController();
+    diffRequest.current = controller;
+    setComparing(true);
+    setDiffLines(null);
     try {
-      const res = await api.diffSaveNodes(selectedName, diffLeft, diffRight);
+      const res = await api.diffSaveNodes(selectedName, Number(diffLeft), Number(diffRight), controller.signal);
       setDiffLines(res.diffs);
     } catch (ex: any) {
-      onNotify(ex.message, 'error');
+      if (!controller.signal.aborted) onNotify(ex.message, 'error');
+    } finally {
+      if (!controller.signal.aborted) setComparing(false);
     }
   };
 
@@ -245,8 +318,8 @@ export function SavesPage({
               <RefreshCw size={14} /> 重试
             </button></div>
           </div>
-        ) : !selectedName ? (
-          <div className="empty-state">{loaded.current ? '暂无存档' : '正在加载存档…'}</div>
+        ) : switching || !selectedName ? (
+          <div className="empty-state">{switching ? '正在加载存档…' : '暂无存档'}</div>
         ) : detail ? (
           <div className="page-container">
             <div className="toolbar">
@@ -271,10 +344,10 @@ export function SavesPage({
                 <button type="button" className="btn btn-sm" onClick={() => setSelection({ name: detail.name, list: true })}>
                   <RefreshCw size={13} /> 刷新
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => setForkOpen(true)}>
+                <button type="button" className="btn btn-sm" disabled={!nodeDetail} onClick={() => setForkOpen(true)}>
                   <GitBranch size={13} /> 从 #{selectedNodeId} 开分支
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => setTagOpen(true)}>
+                <button type="button" className="btn btn-sm" disabled={!nodeDetail} onClick={() => setTagOpen(true)}>
                   <Tag size={13} /> 给 #{selectedNodeId} 打标签
                 </button>
                 <button
@@ -284,7 +357,7 @@ export function SavesPage({
                 >
                   <Undo2 size={13} /> 撤销上一步
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => setCopyOpen(true)}>
+                <button type="button" className="btn btn-sm" disabled={!nodeDetail} onClick={() => setCopyOpen(true)}>
                   <Copy size={13} /> 另存为
                 </button>
                 <button
@@ -333,10 +406,29 @@ export function SavesPage({
             </div>
 
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="card-title">
-                <span>故事线分支树 ({detail.nodes.length} 节点)</span>
+              <div className="toolbar-left">
+                <strong>故事线分支树 ({detail.node_count} 节点)</strong>
+                <form className="toolbar-left" onSubmit={e => {
+                  e.preventDefault();
+                  if (validNodeId(lookup)) selectNode(Number(lookup));
+                }}>
+                  <input className="input" style={{ width: 115 }} aria-label="节点 ID" inputMode="numeric"
+                    placeholder="节点 ID" value={lookup} onChange={e => setLookup(e.target.value)} />
+                  <button className="btn btn-sm" disabled={!validNodeId(lookup)}>查看节点</button>
+                </form>
+                {pinned && <button className="btn btn-sm" onClick={() => selectNode()}>跟随分支头 #{detail.head_node}</button>}
+                {!nodeDetail ? <span role="status">读取节点 #{selectedNodeId}…</span>
+                  : nodes && !nodes.some(n => n.id === selectedNodeId) && <span className="muted">已选 #{selectedNodeId} 不在本页</span>}
               </div>
-              <div className="dag-wrap">
+              <TimelinePager timeline={timeline} refresh={() => setSelection({ name: detail.name, list: true })}>
+                <button className={`btn btn-sm ${timeline.ancestor === undefined ? 'btn-primary' : ''}`}
+                  onClick={() => timeline.setAncestor()}>全部分支</button>
+                {timeline.ancestor !== undefined && <span className="badge badge-accent">#{timeline.ancestor} 及祖先</span>}
+                <button className="btn btn-sm" disabled={!nodeDetail} onClick={() => timeline.setAncestor(selectedNodeId, '')}>
+                  展开 #{selectedNodeId} 的祖先
+                </button>
+              </TimelinePager>
+              {!!nodes?.length && <div className="dag-wrap" ref={dagWrap}>
                 <svg width={dag.width} height={dag.height}>
                   {dag.items.map(({ node, col, row }) => {
                     if (node.parent_id === null) return null;
@@ -365,10 +457,18 @@ export function SavesPage({
                     return (
                       <g
                         key={node.id}
+                        role="button" tabIndex={0} aria-label={`节点 #${node.id}`} aria-pressed={isSel}
                         transform={`translate(${x}, ${y})`}
                         style={{ cursor: 'pointer' }}
                         onClick={() => selectNode(node.id)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            selectNode(node.id);
+                          }
+                        }}
                       >
+                        <title>{[node.input, node.narration_preview, node.location, node.time_label].filter(Boolean).join('\n')}</title>
                         <rect
                           width={136}
                           height={48}
@@ -384,14 +484,16 @@ export function SavesPage({
                           {(node.branches.length ? node.branches.join(',') : node.tags.map((t) => `@${t}`).join(',')) ||
                             node.time_label.slice(0, 16)}
                         </text>
+                        {node.parent_id !== null && !posMap.has(node.parent_id) &&
+                          <text x={0} y={64} fill="#9aa3b2" fontSize={11}>← 父节点 #{node.parent_id} 在页外</text>}
                       </g>
                     );
                   })}
                 </svg>
-              </div>
+              </div>}
             </div>
 
-            {(nodeDetail || inspectTab === 'types') && (
+            {(nodeDetail || inspectTab === 'types' || inspectTab === 'diff') && (
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <div>
@@ -434,10 +536,10 @@ export function SavesPage({
                   <TypeBrowser
                     key={detail.name}
                     reflection={nodeDetail?.types}
-                    nodes={detail.nodes}
+                    nodes={nodes ?? []}
                     head={detail.head_node}
                     pinned={pinned?.id}
-                    onSelectNode={(id) => id === undefined ? setPinned(null) : selectNode(id)}
+                    onSelectNode={selectNode}
                   />
                 )}
 
@@ -573,20 +675,16 @@ export function SavesPage({
                 {inspectTab === 'diff' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <span>左节点：</span>
-                      <select className="select" style={{ width: 160 }} value={diffLeft} onChange={(e) => setDiffLeft(Number(e.target.value))}>
-                        {detail.nodes.map((n) => (
-                          <option key={n.id} value={n.id}>#{n.id} (步 {n.step})</option>
-                        ))}
-                      </select>
-                      <span>右节点：</span>
-                      <select className="select" style={{ width: 160 }} value={diffRight} onChange={(e) => setDiffRight(Number(e.target.value))}>
-                        {detail.nodes.map((n) => (
-                          <option key={n.id} value={n.id}>#{n.id} (步 {n.step})</option>
-                        ))}
-                      </select>
-                      <button type="button" className="btn btn-primary" onClick={handleDiff}>
-                        <GitCompare size={14} /> 对比状态差异
+                      {detail.next_cursor && <datalist id="diff-nodes">
+                        {nodes?.map(n => <option key={n.id} value={n.id}>步 {n.step}</option>)}
+                      </datalist>}
+                      <DiffEndpoint label="左节点" detail={detail} selected={nodeDetail?.node}
+                        value={diffLeft ?? ''} onChange={value => changeDiff(setDiffLeft, value)} />
+                      <DiffEndpoint label="右节点" detail={detail} selected={nodeDetail?.node}
+                        value={diffRight} onChange={value => changeDiff(setDiffRight, value)} />
+                      <button type="button" className="btn btn-primary" onClick={handleDiff}
+                        disabled={comparing || !validNodeId(diffLeft) || !validNodeId(diffRight)}>
+                        <GitCompare size={14} /> {comparing ? '对比中…' : '对比状态差异'}
                       </button>
                     </div>
                     {diffLines && (

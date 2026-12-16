@@ -162,25 +162,62 @@ def play(db, turn, *, branch=None, report=None, agent_version=None):
     return result['node']
 
 
-def summary(db, node):
-    keys = ('story_id', 'world_id', 'origin', 'step', 'controlled_id', 'world')
-    paths = [[k] for k in keys] + [['turn', k] for k in ('input', 'narration', 'minutes')]
-    fields = db._call('batch', node=node, paths=paths)
-    meta = dict(zip(keys, fields))
-    meta['world'].pop('extensions', None)
-    text, body, minutes = fields[-3:]
-    meta['turn'] = dict(input=text[:256], narration=narrative.plain(body)[:256], minutes=minutes)
+_META = ('story_id', 'world_id', 'origin', 'step', 'controlled_id', 'world')
+_TURN = ('input', 'narration', 'minutes')
+
+
+def excerpt(state):
+    """Bounded story preview stored in the immutable summary block at publication."""
+    meta = {k: state[k] for k in _META}
+    meta['world'] = {k: v for k, v in meta['world'].items() if k != 'extensions'}
+    turn = state['turn']
+    meta['turn'] = dict(input=turn['input'][:256], narration=narrative.plain(turn['narration'])[:256],
+                        minutes=turn['minutes'])
     return meta
 
 
+def _legacy_summary(db, node):
+    fields = db._call('batch', node=node, paths=[[k] for k in _META] + [['turn', k] for k in _TURN])
+    return excerpt(dict(zip(_META, fields), turn=dict(zip(_TURN, fields[len(_META):]))))
+
+
+def summary(db, node):
+    stored = db._call('read', node=node, section='summary')
+    if isinstance(stored, dict) and 'timeline' in stored:
+        return stored['timeline']
+    return _legacy_summary(db, node)
+
+
+def node_count(db):
+    return db._call('node_count')
+
+
+def node_page(db, *, limit=128, cursor=None, ancestor=None, reverse=True, summaries=True):
+    page = db._call('node_page', limit=limit, cursor=cursor, ancestor=ancestor,
+                    reverse=reverse, summaries=summaries)
+    rows = page['rows']
+    if summaries:
+        for row in rows:
+            if row[3] is None:
+                row[3] = _legacy_summary(db, row[0])
+    return [tuple(row) for row in rows], page['next_cursor']
+
+
+def _pages(db, summaries):
+    cursor = None
+    while True:
+        rows, cursor = node_page(db, limit=256, cursor=cursor, reverse=False, summaries=summaries)
+        yield from rows
+        if cursor is None:
+            return
+
+
 def nodes(db):
-    for row in db._call('nodes'):
-        yield tuple(row)
+    yield from _pages(db, False)
 
 
 def summaries(db):
-    for node, parent_id, step in nodes(db):
-        yield node, parent_id, step, summary(db, node)
+    yield from _pages(db, True)
 
 
 def ancestors(db, node, limit=None):

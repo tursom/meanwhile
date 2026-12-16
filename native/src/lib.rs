@@ -34,6 +34,8 @@ mod world;
 pub mod world_graph;
 
 use serde_json::Value;
+#[cfg(feature = "lsm")]
+pub use storage::lsm::LsmKind;
 pub use world::{Candidate, Command, Engine, Intent, Outcome, Position, WorldStore};
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +57,12 @@ pub enum Error {
     #[cfg(feature = "sqlite")]
     #[error(transparent)]
     Database(#[from] rusqlite::Error),
+    #[cfg(feature = "lsm")]
+    #[error("RocksDB: {0}")]
+    Rocks(#[from] rocksdb::Error),
+    #[cfg(feature = "lsm")]
+    #[error("Fjall: {0}")]
+    Fjall(#[from] fjall::Error),
 }
 pub type Result<T> = std::result::Result<T, Error>;
 

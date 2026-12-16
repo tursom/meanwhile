@@ -67,6 +67,8 @@ export function TypeBrowser({ reflection, nodes, head, pinned, onSelectNode }: {
         <select className="select" aria-label="节点历史" value={pinned ?? ''}
           onChange={(e) => onSelectNode(e.target.value === '' ? undefined : Number(e.target.value))}>
           <option value="">跟随分支头 #{head}</option>
+          {pinned !== undefined && !nodes.some(n => n.id === pinned) &&
+            <option value={pinned}>#{pinned} · 已选节点</option>}
           {nodes.map((node) => (
             <option key={node.id} value={node.id}>
               #{node.id} · 步 {node.step} {node.branches.join(', ')} {node.tags.map((t) => `@${t}`).join(' ')}

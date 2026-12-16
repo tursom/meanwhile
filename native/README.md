@@ -4,6 +4,8 @@ Rust 工作区提供寄存器 VM、有界图查询、二进制块、内存与 SQ
 
 **当前范围**：CLI、常驻服务和管理台共用 [NativeDB](../engine/native_db.py) 与 [Story](../engine/native_story.py)。世界操作不再经 Python SQL 时间线或 CAS。旧格式必须[停机离线迁移](../engine/TIMELINE.md#离线迁移)，不得混用发行物和存档。
 
+**实验后端** `--features lsm` 为本机 `Story` 和 `world-store` 提供 RocksDB、集成 BlobDB、Fjall 及 Fjall 键值分离。SQLite 仍是默认后端。见[独占目录用法与性能测试](LSM.md)。
+
 ## 构建与验证
 
 从仓库根目录执行。Rust stable、Cargo 和 C 编译工具用于构建（SQLite 随库编译），Python 宿主使用 3.14。使用预编译 wheel 的环境无须 Rust。每个使用引擎的虚拟环境均须安装扩展；改动 Rust 后重新构建安装。
