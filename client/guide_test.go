@@ -16,7 +16,11 @@ import (
 
 func TestHelpIncludesGuidedEntry(t *testing.T) {
 	text := guideRun(t, "", "--help")
-	guideContains(t, text, "client/story --guide list", "多个关键词合成一个参数", "用法:")
+	entry := "client/story --guide list"
+	if runtime.GOOS == "windows" {
+		entry = `argv: ["client/story","--guide","list"]`
+	}
+	guideContains(t, text, entry, "多个关键词合成一个参数", "用法:")
 }
 
 func TestGuideCopyGenerated(t *testing.T) {
