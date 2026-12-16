@@ -2,7 +2,7 @@
 //! binding, canonical input budgets and publication belong to the host.
 
 mod attention;
-mod experience;
+pub(crate) mod experience;
 
 use serde_json::Value;
 
@@ -25,6 +25,9 @@ fn array(value: &Value) -> Checked<&[Value]> {
 /// candidate, an ungranted field or the value read by an expression.
 pub fn run(input: &Value) -> Result<Value, String> {
     match input["op"].as_str() {
+        Some("retained_projection") => {
+            crate::journal::layers::forecast(input).map_err(|_| INVALID.to_owned())
+        }
         Some(
             op @ ("encode" | "speech" | "observation" | "retention" | "project" | "strengthen"),
         ) => experience::run(op, input).map_err(str::to_owned),

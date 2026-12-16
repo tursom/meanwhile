@@ -18,10 +18,11 @@ def _native_policy():
                             metrics={metric['axis']: 'elapsed_minutes'}, params={})
     gist, = (lo for lo, _, name in metric['states'] if name == 'gist')
     ceiling, = (s['max'] for s in package['slots'] if s['id'] == 'stability')
-    return ast, gist, ceiling
+    vivid, = (lo for lo, _, name in metric['states'] if name == 'vivid')
+    return ast, gist, ceiling, vivid
 
 
-_RETENTION, _GIST, _MAX_STABILITY = _native_policy()
+_RETENTION, _GIST, _MAX_STABILITY, _VIVID = _native_policy()
 # Native policy: one stability unit is a game day, not an inferred sleep.
 _MINUTES_PER_UNIT = 24 * 60
 _POLICY = dict(ast=_RETENTION, gist=_GIST, ceiling=_MAX_STABILITY,

@@ -9,12 +9,17 @@ pub const CONTRIBUTION_FORMAT: &str = "meanwhile.scopes/3";
 
 fn journal_owned(key: &str) -> bool {
     key == "$serial"
+        || key == crate::journal::UNBOUND
+        || key == crate::journal::layers::POLICY
         || key.starts_with("events/")
         || key.starts_with("@order/")
         || key.starts_with("@scope/event_sources/")
         || key.starts_with("@scope/ingress/")
         || (key.starts_with("@scope/actors/")
             && (key.contains("/contributions/")
+                || key.ends_with("/recall/1")
+                || key.ends_with("/retained/1")
+                || key.ends_with("/matters/1")
                 || key.contains("/recognition/")
                 || key.contains("/cues/")
                 || key.ends_with("/observations/next")))
@@ -54,15 +59,23 @@ pub fn validate(
     private: &Value,
     outcome: &Outcome,
     preview: bool,
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let mut rehearsed = Vec::new();
     if private.get(MANIFEST).is_none() {
-        return Ok(());
+        return Ok(rehearsed);
     }
     let next = &outcome.state;
     let updated = &outcome.private;
     if !matches!(
         private[MANIFEST].as_str(),
-        Some("meanwhile.scopes/1" | SOURCE_FORMAT | CONTRIBUTION_FORMAT)
+        Some(
+            "meanwhile.scopes/1"
+                | SOURCE_FORMAT
+                | CONTRIBUTION_FORMAT
+                | crate::recall::FORMAT
+                | crate::journal::layers::FORMAT
+                | crate::journal::matters::FORMAT
+        )
     ) || updated[MANIFEST] != private[MANIFEST]
         || ["story_id", "world_id", "schema_version"]
             .iter()
@@ -72,6 +85,7 @@ pub fn validate(
     }
     let play = match intent.kind.as_str() {
         "play" => true,
+        "play.matters" if private[MANIFEST] == crate::journal::matters::FORMAT => true,
         "author.preview" if preview => false,
         "author.apply" if !preview => false,
         "visit" | "depart" | "control" | "evolution.upgrade" => false,
@@ -83,11 +97,15 @@ pub fn validate(
     // These tables can change only inside Journal::apply, never via host edits.
     let baseline = private.as_object().ok_or(Error::Missing)?;
     let proposed = updated.as_object().ok_or(Error::Missing)?;
-    if baseline.iter().any(|(k, v)| {
-        (journal_owned(k) || observation(k))
-            && proposed.get(k) != Some(v)
-            && !(play && observation(k) && rehearsal(v, &updated[k], next))
-    }) || proposed
+    for (key, old) in baseline {
+        if (journal_owned(key) || observation(key)) && proposed.get(key) != Some(old) {
+            if !play || !observation(key) || !rehearsal(old, &updated[key], next) {
+                return Err(Error::Invalid("event journal is engine-owned"));
+            }
+            rehearsed.push(key.clone());
+        }
+    }
+    if proposed
         .keys()
         .any(|k| (journal_owned(k) || observation(k)) && !baseline.contains_key(k))
         || (!play && state["graph"]["events"] != next["graph"]["events"])
@@ -97,7 +115,7 @@ pub fn validate(
     let old_turn = amount(&state["tracking"]["turn"])?;
     let now = amount(&state["world"]["elapsed_minutes"])?;
     let minutes = amount(&next["turn"]["minutes"])?;
-    let draft = if intent.payload["protocol"] == "building/1" {
+    let draft = if intent.kind == "play.matters" || intent.payload["protocol"] == "building/1" {
         &intent.payload["draft"]
     } else {
         &intent.payload
@@ -145,5 +163,5 @@ pub fn validate(
     {
         return Err(Error::Invalid("scope binding changed"));
     }
-    Ok(())
+    Ok(rehearsed)
 }

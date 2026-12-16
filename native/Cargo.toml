@@ -12,6 +12,7 @@ publish = false
 default = ["sqlite"]
 sqlite = ["dep:rusqlite"]
 python = ["sqlite", "dep:pyo3"]
+stage-timing = ["python"]
 
 [lib]
 name = "meanwhile_native"

@@ -16,16 +16,20 @@ pub mod journal;
 pub mod life;
 #[cfg(feature = "python")]
 mod python;
+mod recall;
 pub mod resources;
 pub mod rewrite;
 mod settlement;
 pub mod simulation;
 pub mod spatial;
+#[cfg(feature = "stage-timing")]
+mod stages;
 pub mod standard;
 mod storage;
 pub mod time;
 mod transfer;
 pub mod turn;
+mod window;
 mod world;
 pub mod world_graph;
 

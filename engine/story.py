@@ -139,7 +139,7 @@ def create(path, args):
 
 def version(path, db, node, state, regenerate=False, *, branch=None):
     # Callers may supply just the hot frame or a node summary.
-    return view_version(path, db, node, state, tree.reader(db, node), regenerate, branch=branch)
+    return view_version(path, db, node, state, tree.local_reader(db, node), regenerate, branch=branch)
 
 
 def view_version(path, db, node, state, reader, regenerate=False, *, branch=None):
@@ -303,10 +303,13 @@ def narration_hint(db):
 
 
 def context(db, path, branch, node, state, view, token, args, emit, *, length_hint=None):
-    from domains import recognition
+    from domains import recognition, retained
+    from runtime import game
     topic_filter = recognition.topics(recognition.policy(state), args.keywords)
     ordinary, graph = context_facts(state, view, topic_filter=topic_filter)
     facts = ordinary
+    manifest = view.get(game.MANIFEST)
+    layered = manifest in retained.FORMATS
     facet = facts['perceptions'][state['controlled_id']].get('evolution')
     native = not facet or facet['space'] == 'native'
     scope = [path.name, tree.context_scope(db, branch, state['step']), bool(args.regenerate), view.rules.digest,
@@ -321,7 +324,8 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
     if facet:
         scope.extend([facet['actor'], facet['facet'], facet['layer']])
     if 'relevant_memories' in facts:
-        scope.extend(['cues/1', facts['scope'], topic_filter])
+        protocol = {game.INDEXED_FORMAT: 'cues/2', retained.FORMAT: 'cues/3', retained.MATTERS_FORMAT: 'cues/4'}
+        scope.extend([protocol.get(manifest, 'cues/1'), facts['scope'], topic_filter])
     scope_digest = hashlib.sha256(compact(scope).encode()).digest()
     lore_id = hashlib.sha256(compact(active).encode()).hexdigest()[:12]
 
@@ -406,6 +410,10 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
     if native:
         emit(f"【主观认知】memories、scope 仅属于 {state['controlled_id']}，可能有误。state.memory 和历史正文是叙述者资料。其他实例用 scene --as 或 graph memories 单独核对。")
         from domains import speech
+        if layered:
+            emit('【分层保留】只有 verbatim 可逐字引用；gist 只可转述要点，account 是本人记录。impressions 是对当前特征的印象，不能据此确认姓名、关系或承诺，也不要求人物主动提起。')
+        if 'matters' in facts:
+            emit('【本人事项】matters 只属于本人。give 是待交付，receive 是待接收；due 仅指到期，disputed 仅提示核对。不自动执行或断定违约，普通台词和交付不单独证明约定状态。')
         if 'relevant_memories' in facts:
             emit('【情境召回】relevant_memories 是受控者凭当前可见特征或亲历话题可能想起的本人经历，不证明姓名或身份。'
                  'relevant_complete 为 false 时未完成检索，不能推断为遗忘。查询不触发实际回想。')
@@ -422,15 +430,15 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
         emit('每轮复核其他值得保留的新经历，按实际参与者、见证者和各自所知填写 graph.events；knowledge 不代替经历。')
         emit('查询不会巩固记忆。实际回想时才用 graph.recall:{实例ID:本人记忆中的事件标签}，先预演。')
         if mode != 'delta':
-            emit(compact({k: facts[k] for k in ('memories', 'scope', 'relevant_memories', 'relevant_complete')
+            emit(compact({k: facts[k] for k in ('memories', 'scope', 'relevant_memories', 'relevant_complete', 'impressions', 'matters')
                           if k in facts}))
     if mode == 'delta':
         old, previous = state, ordinary
         if base != node:
-            old_view = tree.reader(db, base)
+            old_view = tree.local_reader(db, base)
             old = old_view.window(context=True)
             previous, _ = context_facts(old, old_view, topic_filter=topic_filter)
-            if not receipt and not facet:
+            if not receipt and not facet and not layered:
                 emit('【最近一轮】', compact({k: state['turn'][k] for k in ('input', 'narration', 'minutes')}))
         if base == node and old_tasks == task_id:
             previous = facts
@@ -450,12 +458,12 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
         emit('【回合视图】只写正文或叙事块，不写状态栏。有 pose_brief 字段时长动作同步简述；排版用 views describe ui.Turn 查看，回复使用提交结果 rendered。')
         emit('临场细节按需建模：修辞留正文，轻量事实用场景 details，互动时再实例化。临时对象设 lifecycle；实际关注可用 touch。')
         emit(compact(facts['state']))
-        if mode == 'full' and node and not facet:
+        if mode == 'full' and node and not facet and not layered:
             excerpts = recent_excerpts(db, node)
             if excerpts:
                 emit('【此前本线节选】', compact(excerpts))
         # Recorded edits can repeat declarations and off-screen component values.
-        if not facet:
+        if not facet and not layered:
             omitted = ('graph', 'definitions', 'components', 'view_widgets', 'rewrites', 'actions', 'outcomes', 'author')
             turn = {k: v for k, v in state['turn'].items() if k not in omitted}
             turn['changes'] = {k: v for k, v in turn['changes'].items() if k not in omitted}
@@ -853,7 +861,8 @@ def _assistant_read(db, path, args, branch, node, original_input):
             facts = _task_context(state, facts, modeling_context.tasks(args.draft['input'][:8192]))
             config, world, profiles, _, active = native_material(state, args.draft['input'][:8192], staged=True)
             facts.update(story=config.name, world=world.name, currency=world.currency, profiles=profiles)
-            if not facet:
+            from runtime import game
+            if not facet and reader.get(game.MANIFEST) not in game.retained.FORMATS:
                 facts['history'] = recent_excerpts(db, node) if node else []
                 facts['last_turn'] = {k: state['turn'][k] for k in ('input', 'narration', 'minutes')}
             result = projection.native_draft(state, reader, args, facts, active)
@@ -934,7 +943,7 @@ def execute(db, path, args, *, branch=None, emit=print):
         emit(compact({'version': token, 'simulation': brief_simulation(report) if args.brief else report}))
         return
     if cmd == 'graph' and args.query == 'memories':
-        view = tree.reader(db, node)
+        view = tree.local_reader(db, node)
         who = args.who or view.hot['controlled_id']
         if args.relevant:
             current = view.window(who)
@@ -948,19 +957,19 @@ def execute(db, path, args, *, branch=None, emit=print):
     if cmd == 'commit':
         state = tree.summary(db, node)
     elif cmd == 'scene' and args.after is None:
-        view = tree.reader(db, node)
+        view = tree.local_reader(db, node)
         state = view.window(args.observer)
     elif cmd == 'context':
-        view = tree.reader(db, node)
+        view = tree.local_reader(db, node)
         state = view.window(context=True)
     elif cmd == 'scene' and args.after is not None:
         preview = {'input': '[预览]', 'narration': '场景预览', 'minutes': args.after}
-        view = tree.reader(db, node)
+        view = tree.local_reader(db, node)
         if view.hot.get('$simulation'):
             from simulation import SimulationPipeline
             _, preview, simulation_report = SimulationPipeline().plan(
                 view, preview, db.info()['next'],
-                agent_version=version(path, db, node, view.hot, branch=branch))
+                agent_version=view_version(path, db, node, view.hot, view, branch=branch))
         state = view.preview(preview, args.observer)
     elif cmd in ('cast', 'map', 'visit', 'depart', 'control', 'graph') or (cmd == 'show' and args.json):
         state = tree.load(db, node)
@@ -991,7 +1000,8 @@ def execute(db, path, args, *, branch=None, emit=print):
             data['item_rooms'] = scenes.item_rooms(state)
         emit(json.dumps(data, ensure_ascii=False, indent=2))
         return
-    token = version(path, db, node, state, bool(retry), branch=branch)
+    token = (view_version(path, db, node, state, view, bool(retry), branch=branch) if cmd == 'context'
+             else version(path, db, node, state, bool(retry), branch=branch))
     if cmd == 'cast':
         for who, person in state['characters'].items():
             profile = person['profile']
@@ -1022,8 +1032,9 @@ def execute(db, path, args, *, branch=None, emit=print):
             if branch is not None:
                 branch = retry
         node = tree.play(db, args.turn, branch=branch, report=simulation_report, agent_version=token)
-        state = tree.window(db, node)
-        token = version(path, db, node, state, branch=branch)
+        view = tree.local_reader(db, node)
+        state = view.window()
+        token = view_version(path, db, node, state, view, branch=branch)
     requested_branch = branch
     branch = tree.position(db, branch)[0]
     if cmd == 'show' and args.json:

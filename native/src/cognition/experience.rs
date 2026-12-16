@@ -68,7 +68,7 @@ fn encode(input: &Value, op: &str, turn: i64, minute: i64) -> Checked<Value> {
     Ok(row)
 }
 
-fn retention(policy: &Value, row: &Value, turn: i64, minute: i64) -> Checked<i64> {
+pub(crate) fn retention(policy: &Value, row: &Value, turn: i64, minute: i64) -> Checked<i64> {
     let anchor = amount(&row["last_strengthened"])?;
     let since = amount(row.get("strengthened_turn").unwrap_or(&row["turn"]))?;
     if turn < since || minute < anchor {

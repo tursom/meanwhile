@@ -1,7 +1,7 @@
 """Read-only projections of one native node's logical facts and private records."""
 
 from bisect import bisect_left, bisect_right
-from copy import deepcopy
+from copy import copy, deepcopy
 from functools import cached_property
 from heapq import merge
 from itertools import islice
@@ -54,6 +54,8 @@ class View:
         self.root = None  # timeline.reader attaches the native node identity.
         self.now = state['world']['elapsed_minutes']
         require(private.get(game.MANIFEST) in game.READABLE_FORMATS, '作用域清单无效')
+        if private.get(game.MANIFEST) in game.retained.FORMATS:
+            game.retained.check_policy(private)
 
     @property
     def store(self):
@@ -152,6 +154,10 @@ class View:
     def scan_prefix(self, prefix):
         return self.items(prefix)
 
+    def prefetch(self, keys):
+        if hasattr(self._private, 'prefetch'):
+            self._private.prefetch(keys)
+
     def full(self):
         return deepcopy(self._state)
 
@@ -161,18 +167,49 @@ class View:
     def memories(self, who, limit=10):
         return game.memories(self, who, limit)
 
-    def cognition(self, who, limit=10, *, state=None, topic_filter=()):
-        from domains import recognition
+    def _matter_frames(self, who):
+        """Trusted query on this node only, not part of a player's draft or prompt."""
+        from domains import evolution_view, recognition, retained
 
+        require(self.get(game.MANIFEST) == retained.MATTERS_FORMAT and isinstance(who, str)
+                and who in self._state['characters']
+                and self.now == self._state['world']['elapsed_minutes'], '需要当前节点的本人事项视图')
+        facet = evolution_view.view(self._state, who)
+        require(not facet or facet['space'] == 'native', '当前形态不可查询原生事项')
+        visible = recognition.marks(self._state, who)
+        return retained.matter_frames(self, game._root(self.hot, who), visible, self._state, who)
+
+    def delivery_candidates(self, who):
+        from runtime import candidates
+        return candidates.eligible(game.retained.MATTER_CHOICES, self._matter_frames(who),
+                                   complete=True, kind='consider_delivery')
+
+    def behavior_candidates(self, who, *, limit=1):
+        """Compete over authorized local proposals without selecting an action target."""
+        from runtime import candidates
+        return candidates.select(game.retained.MATTER_CHOICES, self._matter_frames(who), complete=True, limit=limit)
+
+    def cognition(self, who, limit=10, *, state=None, topic_filter=()):
+        from domains import recognition, retained
+
+        # Only one forecast per actor and instant; never share it with a later query.
+        query = copy(self)
+        query._retained_query = {}
         current = self._state if state is None else state
         recent = set()
-        records = game.memories(self, who, limit, selected=recent)
+        records = game.memories(query, who, limit, selected=recent)
         result = {'scope': {'actor': who, 'generation': self.hot['generations']['character:' + who]},
                   'memories': records}
         if policy := recognition.policy(current):
             people, features = recognition.visible(current, who, policy.surroundings)
             features['visual/1'] = people.values()
-            result.update(game.relevant(self, who, features, recent, topic_filter=topic_filter))
+            result.update(game.relevant(query, who, features, recent, topic_filter=topic_filter))
+            manifest = self.get(game.MANIFEST)
+            if manifest in retained.FORMATS:
+                root = game._root(self.hot, who)
+                result['impressions'] = retained.impressions(query, root, people.values())
+                if manifest == retained.MATTERS_FORMAT:
+                    result['matters'] = retained.matters(self, root, people.values())
         return result
 
     def _add(self, state, group, key):
@@ -265,7 +302,11 @@ class View:
         state = deepcopy({k: v for k, v in facts.items() if k not in (*GROUPS, 'pending', 'graph')})
         state.update({group: {} for group in GROUPS})
         state['graph'] = {group: {} for group in facts['graph']}
-        state['pending'] = [task for _, task in islice(self.items('@due/'), 8)] if context else []
+        if context and self.get(game.MANIFEST) in game.PAGED_FORMATS:
+            # @due sorts by numeric due time, breaking ties in queue order.
+            state['pending'] = deepcopy(sorted(facts['pending'], key=lambda task: task['due'])[:8])
+        else:
+            state['pending'] = [task for _, task in islice(self.items('@due/'), 8)] if context else []
         library = state['rewrites']
         require(not library['constraints'], '约束需要完整拓扑')
         config = setting.pinned_story(state)

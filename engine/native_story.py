@@ -65,12 +65,20 @@ class Story(Management):
         info = self.info()
         return _version(info['save_id'], branch, info['branches'][branch])
 
-    def start(self, **options):
-        return self.start_facts(state.initial(**options))
+    def start(self, *, indexed_recall=False, layered_recall=False, local_matters=False, **options):
+        return self.start_facts(state.initial(**options), indexed_recall=indexed_recall,
+                                layered_recall=layered_recall, local_matters=local_matters)
 
-    def start_facts(self, facts):
+    def start_facts(self, facts, *, indexed_recall=False, layered_recall=False, local_matters=False):
+        if any(type(flag) is not bool for flag in (indexed_recall, layered_recall, local_matters)):
+            raise ValueError('recall options must be boolean')
         save_id = uuid.uuid4().hex
-        records = {game.MANIFEST: game.FORMAT, '$serial': 0, **native_simulation.initialize(facts)}
+        manifest = game.INDEXED_FORMAT if indexed_recall else game.FORMAT
+        records = {game.MANIFEST: manifest, '$serial': 0, **native_simulation.initialize(facts)}
+        if layered_recall or local_matters:
+            from domains import retained
+            records[game.MANIFEST] = retained.MATTERS_FORMAT if local_matters else retained.FORMAT
+            records[retained.POLICY] = retained.policy()
         for key, event in facts['graph']['events'].items():
             seq = records['$serial']
             records['events/' + key] = [seq, event]
@@ -98,14 +106,24 @@ class Story(Management):
         return self._call('read', node=node, path=path)
 
     def memories(self, node, who, limit=5):
-        return game.memories(_Experience(self.read(node), self._call('read', node=node, section='private')), who, limit)
+        from timeline import local_reader
+        return local_reader(self, node).memories(who, limit)
+
+    def _local_play(self, kind, payload):
+        # These host-side operations require private reads outside the journal.
+        return (kind == 'play' and self.binding is None and 'simulation' not in payload
+                and 'protocol' not in payload and payload.keys() != {'input', 'minutes'}
+                and not (isinstance(payload.get('graph'), dict) and payload['graph'].get('recall')))
 
     def _begin(self, kind, payload, branch, expected, request_id):
+        local = self._local_play(kind, payload)
         candidate = self._world.begin(_json(dict(kind=kind, payload=payload, branch=branch,
-                                                  expected=expected, request_id=request_id)))
+                                                  expected=expected, request_id=request_id)), local_private=local)
         frame = json.loads(candidate.inputs())
         if not frame['replayed'] and frame['private'].get(game.MANIFEST) not in game.READABLE_FORMATS:
             raise ValueError('Invalid world scope manifest')
+        if not frame['replayed'] and frame['private'][game.MANIFEST] in game.retained.FORMATS:
+            game.retained.check_policy(frame['private'])
         return candidate, self._authorize_replay(frame)
 
     def _authorize_replay(self, frame):
@@ -138,16 +156,29 @@ class Story(Management):
         after, records, result = apply(frame['state'], frame['private'])
         return self._finish(candidate, after, records, result, preview)
 
-    def play(self, draft, *, branch, expected, request_id, preview=False, agent_version=None, publish=None):
+    def play(self, draft, *, branch, expected, request_id, preview=False, agent_version=None, publish=None,
+             matter_evidence=None):
         if type(preview) is not bool:
             raise ValueError('Explicit preview mode required')
         if not isinstance(draft, dict):
             raise ValueError('Expected a turn object')
-        candidate, frame = self._begin('play', draft, branch, expected, request_id)
+        if matter_evidence is None:
+            candidate, frame = self._begin('play', draft, branch, expected, request_id)
+        else:
+            # Trusted trial input, included in the intent digest, never in turn history.
+            if self.binding is not None or 'protocol' in draft or 'advance' in draft:
+                raise ValueError('事项证据仅支持未绑定的普通回合')
+            payload = dict(draft=draft, evidence=matter_evidence)
+            candidate, frame = self._begin('play.matters', payload, branch, expected, request_id)
         if frame['replayed']:
             return frame
         before, private = frame['state'], frame['private']
         version = agent_version or _version(frame['save_id'], branch, expected)
+        witnesses = None
+        if matter_evidence is not None:
+            if private[game.MANIFEST] != game.retained.MATTERS_FORMAT or any(k.startswith('scope/program/') for k in private):
+                raise ValueError('事项证据需要未绑定的事项试用档')
+            witnesses = game.retained.MatterWitnesses(matter_evidence)
 
         def settle(turn, recorder=None):
             return native_simulation.settle(before, private, turn, head=expected['head'],
@@ -162,7 +193,7 @@ class Story(Management):
                     self.binding, before, private, draft, branch=branch, expected=expected,
                     save_id=frame['save_id'], preview=preview, settle=settle)
             else:
-                settled, edits, report = settle(draft)
+                settled, edits, report = settle(draft, recorder=witnesses)
         except native_simulation.PreviewOnly as probe:
             if not preview:
                 raise ValueError('Preview required') from probe
@@ -177,6 +208,8 @@ class Story(Management):
                        deliveries=[dict(source=dict(action=key), audience=audience)
                                    for key, audience in settled.observations.items()] if counted else [],
                        visual_version=3)
+        if witnesses is not None:
+            journal['matter_witnesses'] = witnesses.items
         for key, value in edits.items():
             if value is None:
                 updated.pop(key, None)

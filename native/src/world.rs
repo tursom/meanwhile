@@ -41,6 +41,7 @@ pub struct Outcome {
 }
 
 pub struct Candidate {
+    local_private: bool,
     #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub(crate) external_receipt: bool,
     intent: Intent,
@@ -146,6 +147,10 @@ pub enum Command {
     Batch {
         node: u64,
         paths: Vec<Vec<String>>,
+    },
+    PrivateBatch {
+        node: u64,
+        keys: Vec<String>,
     },
     Fork {
         name: String,
@@ -358,8 +363,10 @@ fn receipt(tx: &dyn Records, id: &str, expected: Option<&str>) -> Result<Option<
     Ok(Some(result))
 }
 
-impl WorldStore for Engine {
-    fn begin(&mut self, intent: Intent) -> Result<Candidate> {
+impl Engine {
+    pub(crate) fn begin_mode(&mut self, intent: Intent, local: bool) -> Result<Candidate> {
+        #[cfg(feature = "stage-timing")]
+        crate::stages::start();
         name(&intent.request_id)?;
         name(&intent.branch)?;
         name(&intent.kind)?;
@@ -371,18 +378,33 @@ impl WorldStore for Engine {
                 &intent,
             ))?));
             let replay = receipt(tx, &intent.request_id, Some(&digest))?;
-            let (baseline, state, private) = if replay.is_some() {
-                (None, Value::Null, Value::Null)
+            let (baseline, state, private, local_private) = if replay.is_some() {
+                (None, Value::Null, Value::Null, false)
             } else {
                 if catalog.branches.get(&intent.branch) != Some(&intent.expected) {
                     return Err(Error::Conflict("stale position"));
                 }
                 let base = node(tx, intent.expected.head)?;
                 let state = blocks::read(tx, &base.state, &[])?;
-                let private = blocks::read(tx, &base.private, &[])?;
-                (Some(base), state, private)
+                #[cfg(feature = "stage-timing")]
+                crate::stages::mark("public_base");
+                let header = if local && intent.kind == "play" {
+                    crate::journal::local_header(tx, &base.private, &state)?
+                } else {
+                    None
+                };
+                let local_private = header.is_some();
+                let private = match header {
+                    Some(header) => header,
+                    None => blocks::read(tx, &base.private, &[])?,
+                };
+                crate::journal::layers::check_policy(&private)?;
+                #[cfg(feature = "stage-timing")]
+                crate::stages::mark("private_base");
+                (Some(base), state, private, local_private)
             };
             Ok(Candidate {
+                local_private,
                 external_receipt: false,
                 intent,
                 digest,
@@ -395,6 +417,12 @@ impl WorldStore for Engine {
             })
         })
     }
+}
+
+impl WorldStore for Engine {
+    fn begin(&mut self, intent: Intent) -> Result<Candidate> {
+        self.begin_mode(intent, false)
+    }
 
     fn settle(
         &mut self,
@@ -402,7 +430,10 @@ impl WorldStore for Engine {
         mut outcome: Outcome,
         preview: bool,
     ) -> Result<Value> {
+        #[cfg(feature = "stage-timing")]
+        crate::stages::start();
         let Candidate {
+            local_private,
             external_receipt,
             intent,
             digest,
@@ -410,7 +441,7 @@ impl WorldStore for Engine {
             next,
             baseline,
             state,
-            private,
+            mut private,
             ..
         } = candidate;
         if external_receipt {
@@ -433,14 +464,47 @@ impl WorldStore for Engine {
         {
             return Err(Error::Invalid("invalid candidate state"));
         }
-        crate::settlement::validate(&intent, &state, &private, &outcome, preview)?;
-        if let Some(journal) = outcome.journal {
-            journal.apply(&state, &outcome.state, &mut outcome.private, &save_id, next)?;
+        if local_private && outcome.private != private {
+            return Err(Error::Invalid("local play cannot edit private records"));
         }
+        let rehearsed = crate::settlement::validate(&intent, &state, &private, &outcome, preview)?;
+        #[cfg(feature = "stage-timing")]
+        crate::stages::mark("validate");
+        if let Some(mut journal) = outcome.journal {
+            if local_private {
+                private = self.backend.run(false, |tx| {
+                    journal.working_set(tx, &base.private, &state, &outcome.state, &save_id, next)
+                })?;
+                outcome.private = private.clone();
+            }
+            let witnesses = journal.matter_witnesses.take();
+            let accepted =
+                journal.apply(&state, &outcome.state, &mut outcome.private, &save_id, next)?;
+            crate::journal::layers::publish(
+                &mut outcome.private,
+                &outcome.state,
+                rehearsed,
+                &accepted,
+            )?;
+            if intent.kind == "play.matters" {
+                crate::journal::matters::apply(
+                    &intent.payload["evidence"],
+                    &witnesses,
+                    &outcome.state,
+                    &mut outcome.private,
+                    &accepted,
+                )?;
+            }
+        }
+        crate::recall::refresh(&private, &mut outcome.private)?;
+        #[cfg(feature = "stage-timing")]
+        crate::stages::mark("journal");
         // Compute the edit trie before requesting a database write lock.
         let changes = blocks::Changes::between(&state, outcome.state)?;
         let scoped = blocks::Changes::between(&private, outcome.private)?;
-        self.backend.run(!preview, |tx| {
+        #[cfg(feature = "stage-timing")]
+        crate::stages::mark("diff");
+        let result = self.backend.run(!preview, |tx| {
             let mut catalog: Catalog =
                 serde_json::from_value(decode(META, &tx.required(CATALOG)?)?)?;
             if catalog.save_id != save_id {
@@ -469,7 +533,10 @@ impl WorldStore for Engine {
                 outcome.result,
                 !preview,
             )
-        })
+        });
+        #[cfg(feature = "stage-timing")]
+        crate::stages::mark("publish");
+        result
     }
 
     fn execute(&mut self, command: Command) -> Result<Value> {
@@ -480,6 +547,7 @@ impl WorldStore for Engine {
                 | Command::LookupReceipt { .. }
                 | Command::Read { .. }
                 | Command::Batch { .. }
+                | Command::PrivateBatch { .. }
                 | Command::Receipt { .. }
                 | Command::Preview { .. }
                 | Command::FindReceipt { .. }
@@ -503,7 +571,7 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
         if !state.is_object() || state.get("step").is_some_and(|s| s != 0) {
             return Err(Error::Invalid("invalid opening state"));
         }
-        let private = if private.is_null() {
+        let mut private = if private.is_null() {
             json!({})
         } else {
             private
@@ -511,6 +579,18 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
         if !private.is_object() {
             return Err(Error::Invalid("private must be an object"));
         }
+        crate::journal::layers::initialize(&mut private, &state)?;
+        crate::recall::refresh(&Value::Null, &mut private)?;
+        if private[crate::settlement::MANIFEST] == crate::journal::matters::FORMAT
+            && private
+                .as_object()
+                .ok_or(Error::Missing)?
+                .keys()
+                .any(|key| key.ends_with("/matters/1"))
+        {
+            return Err(Error::Invalid("unexpected initial matter records"));
+        }
+        crate::journal::mark_unbound(&mut private)?;
         let first = Node {
             parent: None,
             step: 0,
@@ -603,6 +683,9 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
                 }
             };
             return blocks::read(tx, &root, &path);
+        }
+        PrivateBatch { node: id, keys } => {
+            return blocks::read_keys(tx, &node(tx, id)?.private, &keys);
         }
         Batch { node: id, paths } => {
             let root = node(tx, id)?.state;

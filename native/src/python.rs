@@ -100,10 +100,16 @@ impl World {
         })
         .map_err(error)
     }
-    fn begin(&mut self, py: Python<'_>, intent: String) -> PyResult<Candidate> {
+    #[pyo3(signature=(intent, *, local_private=false))]
+    fn begin(
+        &mut self,
+        py: Python<'_>,
+        intent: String,
+        local_private: bool,
+    ) -> PyResult<Candidate> {
         let db = self.engine()?;
         let frame = py
-            .detach(move || db.begin(serde_json::from_str(&intent)?))
+            .detach(move || db.begin_mode(serde_json::from_str(&intent)?, local_private))
             .map_err(error)?;
         Ok(Candidate(Some(frame)))
     }
@@ -206,6 +212,8 @@ fn action_overlaps(manual: Vec<Claim>, targets: Vec<Claim>) -> Vec<Claim> {
 
 #[pymodule]
 fn meanwhile_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(feature = "stage-timing")]
+    m.add_function(wrap_pyfunction!(crate::stages::take_stages, m)?)?;
     m.add_class::<World>()?;
     m.add_class::<Candidate>()?;
     m.add_class::<Program>()?;

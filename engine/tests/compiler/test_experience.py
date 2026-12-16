@@ -97,7 +97,7 @@ class ExperienceTest(unittest.TestCase):
         world = WorldGraph._from_validated(dict(characters={'keeper': {}, 'traveler': {}},
                                                 tracking=dict(turn=3), world=dict(elapsed_minutes=600 * DAY),
                                                 graph=dict(events=NoEvents())))
-        self.assertEqual(world.memories('keeper', scope=[]), [])
+        self.assertEqual(world.audit_accounts('keeper', scope=[]), [])
 
         def account(who, seq, day):
             return encode(who, f'e{seq}', dict(summary=str(seq), witnesses=[who]), seq,
@@ -106,9 +106,9 @@ class ExperienceTest(unittest.TestCase):
         # A stronger old account can outlive a more recent one.
         old = strengthen(account('keeper', 0, 0), turn=1, minute=120 * DAY)
         records = [account('keeper', 3, 600), account('traveler', 2, 200), account('keeper', 1, 1), old]
-        views = world.memories('keeper', 2, scope=iter(records))
+        views = world.audit_accounts('keeper', 2, scope=iter(records))
         self.assertEqual([v['event'] for v in views], ['e0', 'e3'])
-        self.assertEqual(world.memories('keeper', 1, scope=records), views[-1:])
+        self.assertEqual(world.audit_accounts('keeper', 1, scope=records), views[-1:])
 
 
 if __name__ == '__main__':

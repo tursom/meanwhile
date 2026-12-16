@@ -5,24 +5,32 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize)]
+pub(crate) mod layers;
+mod local;
+pub(crate) mod matters;
+pub(crate) type Accepted = BTreeMap<(u64, String), u64>;
+pub(crate) use local::{local_header, mark_unbound, UNBOUND};
+
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Journal {
     channel: [i64; 2],
     visual_version: Option<u8>,
     #[serde(alias = "speech", alias = "observations")]
     deliveries: Vec<Delivery>,
+    #[serde(default)]
+    pub(crate) matter_witnesses: Value,
     events: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Delivery {
     source: Source,
     audience: Map<String, Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Source {
     Action(String),
@@ -224,7 +232,8 @@ impl Journal {
         private: &mut Value,
         save_id: &str,
         node: u64,
-    ) -> Result<()> {
+    ) -> Result<Accepted> {
+        let mut accepted = Accepted::new();
         if !matches!(self.visual_version, None | Some(1 | 2 | 3)) {
             return Err(Error::Invalid("unsupported visual cue version"));
         }
@@ -422,14 +431,19 @@ impl Journal {
                 {
                     return Err(Error::Invalid("observation sequence collision"));
                 }
-                rows.insert(
-                    crate::settlement::MANIFEST.into(),
-                    crate::settlement::CONTRIBUTION_FORMAT.into(),
-                );
+                if !crate::recall::indexed(&rows[crate::settlement::MANIFEST]) {
+                    rows.insert(
+                        crate::settlement::MANIFEST.into(),
+                        crate::settlement::CONTRIBUTION_FORMAT.into(),
+                    );
+                }
                 if matches!(self.visual_version, Some(2 | 3)) {
                     index_observation(rows, &root, seq)?;
                 }
                 rows.insert(counter, increment(seq)?.into());
+                if !historical && layers::enabled(&rows[crate::settlement::MANIFEST]) {
+                    accepted.insert((number(&origin["ordinal"])?, who.clone()), seq);
+                }
             }
         }
         if before["pending"] != after["pending"] {
@@ -447,6 +461,6 @@ impl Journal {
             }
         }
         rows.insert("$serial".into(), serial.into());
-        Ok(())
+        Ok(accepted)
     }
 }

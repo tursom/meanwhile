@@ -59,8 +59,8 @@ class ReceiptTest(unittest.TestCase):
         def accounts(who):
             return [encode(who, key, event, i, imported=False, turn=0, minute=8)
                     for i, (key, event) in enumerate(self.data['graph']['events'].items())]
-        actor, = graph.memories('anna', scope=accounts('anna'))
-        witness, = graph.memories('tursom', scope=accounts('tursom'))
+        actor, = graph.audit_accounts('anna', scope=accounts('anna'))
+        witness, = graph.audit_accounts('tursom', scope=accounts('tursom'))
         self.assertEqual(actor['event'], witness['event'])
         self.assertEqual((actor['role'], actor['summary']), ('core.Participated', '收据已交付'))
         self.assertEqual((witness['role'], witness['summary']), ('core.Witnessed', '看见一张纸'))

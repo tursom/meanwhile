@@ -52,7 +52,7 @@ printf '%s\n' "$TURN" | "$PY" -B engine/native_story.py "$DB" commit --head 0 --
 | 绑定回合 | [native_scopes](../engine/native_scopes.py) 提供 `Story(path, binding=Binding(...))`。绑定由部署方装配，玩家只能传意图。执行、发布、重放都要验证授权，撤权与发布应共用部署锁。重放检查原结果节点，不重跑模型 |
 | 管理 | [native_management](../engine/native_management.py) 提供 `control`、`visit`、`depart`、`author_preview`、`author_apply`、`author_history`。仅限未绑定世界。创世摘要绑定目标、版本和实际变更，宿主仍须先取得玩家明确确认 |
 
-**边界**：[回合主计划](src/turn.rs)、[动作重写](src/rewrite.rs)、[十进制公式](src/formula.rs)、[图结构与路径](src/world_graph.rs)、[场外模拟](src/simulation.rs) 由 Rust 执行。PyO3 适配器仍使用 Python 宿主的模型、资源绑定、领域回调、作用域程序、授权与 AI 编排、叙事和展示。`Story` 仍传输完整逻辑快照，不是脱离 Python 的独立游戏可执行文件。不要把 `Candidate.inputs()` 或 `Outcome` 暴露给客户端。
+**边界**：[回合主计划](src/turn.rs)、[动作重写](src/rewrite.rs)、[十进制公式](src/formula.rs)、[图结构与路径](src/world_graph.rs)、[场外模拟](src/simulation.rs) 由 Rust 执行。PyO3 适配器仍使用 Python 宿主的模型、资源绑定、领域回调、作用域程序、授权与 AI 编排、叙事和展示。`Story` 仍传输完整公开状态；显式试用 `/4` 新档的普通回合可由 Native 选择[局部私有工作集](../engine/LONG_HORIZON.md#6-l5普通回合的增量发布)。不要把 `Candidate.inputs()`、`private_batch` 或 `Outcome` 暴露给客户端。
 
 ## Rust 存储与计算
 

@@ -128,6 +128,52 @@ pub(crate) fn read(tx: &dyn Records, cid: &str, path: &[String]) -> Result<Value
     read_at(tx, cid, path, 0, 0)
 }
 
+/// Read selected top-level keys, decoding each shared shard only once. An absent
+/// field is omitted; a missing referenced block is still an integrity error.
+pub(crate) fn read_keys(tx: &dyn Records, cid: &str, keys: &[String]) -> Result<Value> {
+    fn collect(
+        tx: &dyn Records,
+        cid: &str,
+        keys: Vec<&String>,
+        depth: usize,
+        out: &mut Object,
+    ) -> Result<()> {
+        let (kind, value) = load(tx, cid)?;
+        let Value::Object(mut entries) = value else {
+            return Err(Error::Invalid("invalid key directory"));
+        };
+        if kind == SHARDS {
+            let mut groups = BTreeMap::<String, Vec<&String>>::new();
+            for name in keys {
+                groups.entry(bucket(name, depth)?).or_default().push(name);
+            }
+            for (slot, group) in groups {
+                if let Some(link) = entries.get(&slot) {
+                    collect(tx, address(link)?, group, depth + 1, out)?;
+                }
+            }
+        } else {
+            for name in keys {
+                if let Some(item) = entries.remove(name) {
+                    let result = if kind == LEAF {
+                        item
+                    } else {
+                        read_at(tx, address(&item)?, &[], 1, 0)?
+                    };
+                    out.insert(name.clone(), result);
+                }
+            }
+        }
+        Ok(())
+    }
+    if keys.is_empty() || keys.len() > 256 {
+        return Err(Error::Invalid("invalid batch key count"));
+    }
+    let mut out = Object::new();
+    collect(tx, cid, keys.iter().collect(), 0, &mut out)?;
+    Ok(Value::Object(out))
+}
+
 fn read_at(
     tx: &dyn Records,
     cid: &str,

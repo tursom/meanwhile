@@ -2,6 +2,8 @@
 
 **基线：`7d5bc9a` 及审计时工作区。** 这是现行实现的调用链和复用评估，不是新的执行协议。范围为故事引擎、正式回合宿主和相关读路径；不把编辑器画图、包依赖解析、CAS 树遍历算作世界内计算。下文标明实测、代码推断和待验证项。
 
+**更新**：§1–19 按各节基线保留。Native 迁移后的普通回合、`/4` 至 `/6` 试用实现及上线前问题见 §20，修复和当前调用顺序见 §21；不要按 §2 的历史调用图寻找当前写入口。
+
 ## 1. 结论
 
 普通故事缺少的是让**发生时仍可验证的事实进入已有计算**的完整路径。没有证据表明需要另一套订阅、路由、传播、队列或发布机制。暂停 [OUTCOME_BINDINGS](OUTCOME_BINDINGS.md) 的独立绑定表和执行路径，保留其场景作为验收输入。
@@ -439,3 +441,102 @@ PYTHONPATH=engine engine/.venv/bin/python -B -m unittest -q tests.compiler.test_
 **结论。** 现有算子配合受信宿主足以完成有界实验，尚未证明仅靠声明可维护任意动态来源。下一步优先在正式写入边界验证：以真实发生实例、接收者代次和通道确定稳定凭据，在实际接收后、发布前强制核对；自动和手工路径须能解析到同一贡献身份。区分无受众客观来源关联与已投递凭据。日志可裁剪时还需要证明去重依据能独立保留。当前实验没有改变普通故事的提交行为。
 
 复跑：`PYTHONPATH=engine engine/.venv/bin/python -B -m unittest -v tests.compiler.test_conditional_reduction tests.compiler.test_reception_rules`。
+
+## 19. 长期运行：历史规模是否决定每次计算量
+
+见[长期运行审计与万条输入对照](LONG_HORIZON.md)。重点区分历史证据、独立保留的主体状态和可丢弃的查询目录。现有归约和降级算子可复用；巩固不会增加追加序号，仅凭日志长度复用排序上界会漏掉旧经历。实验使用测试目录，未改变普通故事的查询预算或存档格式。
+
+后续 [L3 工程设计](INFORMATION_LIFECYCLE.md)约定情景降级、独立关系和未完成事项的生命周期，规定哪些变化属于领域规则、哪些查询加速必须保持等价。
+
+## 20. L4–L6 复核：一次接收，多个局部结果
+
+**基线 `6219a33` 加本次未提交的 L4–L6 试用实现。** 仅审计，不改运行时。结论：已有接收、计算和事务能力足以支撑试用，不需要再建记忆引擎。当前普通故事的局部状态仍主要由专用代码更新，不等同于已接通通用作用域程序。建议在默认启用、迁移旧档或新增领域之前先修正 A、B，并明确 C 的调用边界。
+
+### 20.1 发现与复现
+
+以下使用 `seed=19`、[事项夹具](test_local_matters.py)与独立临时 `/6` 档。不是对玩家或 HTTP 接口权限的推断。
+
+**A · 高：指定物品按回合结束时的状态绑定。** [回合顺序](../native/src/turn.rs)先 `dispatch` 再 `apply_edits`；[事项确认](../native/src/journal/matters.rs)却用最终 `state.items` 和 `generations` 获取标的，发言的角色绑定不包含该物品。向 `tursom` 定向说「还你蓝色笔记本。」，宿主关联 `evidence(item='new_book')`。父节点没有 `new_book`，只提交发言会拒绝；同轮另加 `changes.items.new_book={name:'蓝色笔记本'}` 则成功绑定第 1 代并产生待接收提示。已有物品直接改名的对照被身份校验拒绝，不属于同一缺陷。
+
+当前契约是指定实例的交付。应在[动作采样](rewriting.py)时为受信标注固定标的存在性、代次和可用标签，缺少见证时拒绝整批。若允许「将来再找一本」，应单独定义按描述匹配的条件，不得把句子里的名称偷偷升级成事后对象身份。验收要同时覆盖同轮后建、同名替代、先有标的和失败后零发布。
+
+**B · 高，升级风险：策略相容性只在部分读取时检查。** [宿主开档和提交](native_story.py)保存策略但 `_begin` 主要核对格式；[读取](domains/retained.py)比较当前 `policy()` 与私有策略。临时档建好后，仅用测试替身将 `policy()['gists']` 改为 0 模拟版本漂移，`Story.play` 仍从节点 0 发布到 1，随后 `view.cognition('tursom')` 报「分层试用策略与当前引擎不符」。不是现有匹配发行物必然报错。另有 `1440`、30 日段、36 段窗口、3 日阈值和模板未全部包含在策略对象中；仅比较这个对象也不足以识别所有语义变化。
+
+把计算、失效边界、投影和允许用途绑定到一致的版本。读、预演、普通提交和局部输入共用相容性判断；能运行旧版就使用该版本，否则在执行规则和发布前拒绝。请求重放仍按原节点授权取原回执。不要把本机新默认当作历史策略。
+
+**C · 中：底层主行与角色允许读取的表示仍可混用。** 同一条确认在第 248 天经 [View.memories](blocks.py) 只剩「听人提过北极熊。」；将同一主行显式送入 [WorldGraph.memories(scope=…)](worldgraph.py) 却得到带 `8731` 的完整引语。后者只按主体名与旧强度投影，不知道代次、容量和不可逆上限。检查到的正式 `scene`、`context`、`graph memories` 走前者；没有证明玩家可经这些入口读取原话。风险在后续接入图规则、任务和导出时误用低层接口。
+
+让角色消费者只接收限域且已经裁剪的投影；原始证据接口明确限定为受信审计。验收需用两个仅在已失效原文上不同的输入，对比提示、排名、任务和后续动作。第 248 天 12 条发言的实测还显示：一次 `cognition('tursom', 5)` 触发 4 次 `retained_projection`，并批读 12 个观察主行键，最终输出全是梗概。可以先在单次请求内复用一次限域结果，再验证梗概是否可以脱离主行求值。
+
+**D · 中，结构耦合：权威状态的形成依赖目录维护。** [发布](../native/src/world.rs)在 `Journal.apply` 后调用 [recall::refresh](../native/src/recall.rs)，后者通过主行差异触发 `layers::reduce`。目前同事务能保证同步；但将来跳过目录刷新可能同时跳过频率与容量结算。`before.get(path)` 是否存在也是从物理输入推断首次接收的依据。相比之下，事项已经消费日志返回的 `Accepted`。目录重建不得产生新印象或再次消耗容量。此项是代码推断，未观察到当前路径重复计数。
+
+### 20.2 当前执行与职责
+
+```text
+Story.play → WorldStore.begin → native_simulation.settle → WorldGraph.commit
+  → Plan._observe 在动作点采样 → Native 校验 → Journal.apply 首次接收
+  → play.matters 才按 Accepted 核对受信标注 → recall::refresh 内更新保留状态和页摘要
+  → 同一事务复核分支、写差分、发布回执
+读：固定节点 → 本人代次 → 允许表示、当前线索、事项有效性 → 排序与展示
+```
+
+| 职责 | 已复用或适合共享 | 不能混在一起的语义 |
+|---|---|---|
+| 发生与接收 | [动作见证](rewriting.py)、[日志](../native/src/journal.rs)、[贡献判重](../native/src/contributions.rs) | 发生不等于接收；已接收不等于获准建立义务。显式巩固也不是一次新投递 |
+| 时间和竞争 | [保留 VM](../native/src/cognition/experience.rs)、[度量断点](runtime/metrics.py)、[生命周期](runtime/lifecycle.py) 的参考契约 | VM 已复用；`loss` 是特定阶梯公式的逆，不能对任意 AST 套用。日段、频率阈值、细节竞争与能否转述属于领域策略 |
+| 表示与排名 | [Collapse](runtime/transforms.py) 可裁已有表示，[通用归约](runtime/reducers.py) 可处理完整集合，[页上界](runtime/recall.py) 负责少读 | `Collapse` 不理解台词。通用 `top_k` 按分数、优先级和特征等价类归约；情境召回按线索优先、强度、发生顺序选独立记录。不能直接替换 |
+| 后续反应 | [绑定程序](native_scopes.py)已有受信采样、`prepare_turn`、授权及同事务暂存 | 普通故事的 `retained/1`、`matters/1` 不会自动进入 `scope/program/`。显示两条提醒不等于完整的动作选择器，`due` 也不等于违约 |
+| 存储与版本 | [局部工作集](../native/src/journal/local.rs)、不可变根、分支 CAS、回执 | `/4` 目录可重建；`/5` 精度上限和日计数、`/6` 事项是事实。存储协议、领域装配和投影版本不宜长期绑定成一个递增编号 |
+
+### 20.3 建议的最小调整
+
+1. 先按 A–C 补负向验收。让写端锁定见证和策略，读端只暴露按用途裁剪的值。保留 `due`、`expired` 的惰性语义：实测到失效时主记录仍是 `open`，提示消失且决定被拒。只有消费方把原始状态当有效状态时才会错；不要为展示强制全档逐分钟落盘。
+2. 在已有 `Journal` 返回值上区分首次接受和已验证的原地巩固，保留动作顺序、域及代次、本地引用和生效时点。保留归约与事项归约各负责自己的输出，完成后才维护索引。继续使用同一候选和发布屏障，不新增总线、事务或全局可写图。
+3. 用「人物跨日听闻」与「仪表跨日超限」两种真实接收做同算子对照，验证分组窗口、失效、重投及撤回。只有两者的约束和结果真的一致，才提取共享实现。把人物代理、词表、交付角色、方向、语义确认与核对措辞留在领域里。
+4. 用未进入展示前两名的有效事项触发一次只读行为候选计算；对照争议、刚失效、无权和重放。证明后续程序能安全读取完整授权状态，再讨论自动行为。不要从主持提示反解析图事实。
+
+本次另跑 45 项相关测试通过；上述对照是独立临时档探针，不是已有测试已覆盖这些问题。复跑现有测试：
+
+```sh
+PYTHONPATH=engine engine/.venv/bin/python -B -m unittest -q test_local_matters test_layered_recall test_recall_pages test_local_publish tests.compiler.test_conditional_reduction tests.compiler.test_frame_contributions tests.compiler.test_scope_feedback
+```
+
+## 21. 接收归约与目录维护分离
+
+§20 是修复前的审计记录。本轮仍使用 `/4` 至 `/6` 的原事务与请求回执，未迁移既有节点。当前普通提交顺序如下：
+
+```text
+固定父节点 → 核对策略 → 动作执行处采样 → 验证受管写入并识别巩固
+  → Journal.apply 返回本轮首次接受的局部引用（按发生序号、主体）
+  → layers.publish 消费巩固和首次接收 → 事项归约核对首次接收与动作见证
+  → recall::refresh 只计算目录 → 统一差分、复核、发布
+```
+
+| 问题 | 处理与验收 |
+|---|---|
+| A 发生点 | [MatterWitnesses](domains/retained.py) 用已有 `Recorder.capture` 在指定动作处采集物品名称、代次和分钟。[Native](../native/src/journal/matters.rs) 核对见证、实际回执和后态。缺失见证、同轮事后创建均拒绝，前一轮已存在的物品通过。限受信宿主，不向玩家开放见证写入。 |
+| B 版本 | [Native 开档和候选入口](../native/src/world.rs) 核对冻结的 `retention/1` 规范 JSON 摘要，局部头也读取该策略。[宿主](native_story.py) 和 [View](blocks.py) 核对当前实现。漂移时在规则执行前拒绝，既有请求仍按原授权回放。此摘要只覆盖已入档字段；窗口、阈值和模板仍由 `/5`、`/6` 代码契约锁定，改变其语义须另行版本化。 |
+| C 读取 | 角色统一经 `View.memories`、`View.cognition`。旧 `WorldGraph.memories(scope=原始行)` 更名为明确的受信 `audit_accounts`，不作角色投影。每次认知查询复用一次本域本刻的保留投影。新梗概保留必要的角色类别和本地视觉代理，旧槽缺字段时走原行裁剪。第 248 天 12 句对照：预测 4 → 1 次，读取观察主行键 12 → 0，最近及相关仍只输出梗概。 |
+| D 权威状态 | [日志层](../native/src/journal/layers.rs) 接收区分首次接收和巩固的输入。初始记录在独立的初始化阶段处理；[目录重算](../native/src/recall.rs) 不接收世界时钟，不调用保留归约。重建测试核对除目录外的数据不变，同轮巩固与新发言仅计一次新贡献。 |
+
+**跨域对照。** [BucketWindow](../native/src/window.rs) 只负责按组、逻辑刻计数和整段移出。人物用实际听清且可辨认的发言；仪表在测试里用超阈值读数，先经现有贡献判重，再用同一个窗口。覆盖同日重复、重投、冲突、迟到、过期、溢出和测试性冲销。仪表和撤回目前为算子验证，没有接入故事写入口。
+
+**后续行为。** `/6` 的受信只读 `View.delivery_candidates(who)` 与提醒共享[完整局部选择](domains/retained.py)，核对当前可见特征、接收方代次、物品代次和持有关系。前两条是待接收、第三条是待交付的对照中，第三条未展示但成为候选；争议、失效、对方离场均不入选。只输出考虑交付的提示，不自动发动作，不产生履约证据，不代表已装配 NPC 决策程序。
+
+复跑：`PYTHONPATH=engine engine/.venv/bin/python -B -m unittest -q test_layered_recall test_local_matters test_local_publish test_recall_pages test_action_projection tests.compiler.test_experience`；`cargo test --manifest-path native/Cargo.toml --locked -p meanwhile-native`。两组万句脚本见 [L6 试用记录](INFORMATION_LIFECYCLE.md)。
+
+## 22. 行为候选：从完整局部输入到只读竞争
+
+**试用结论**：资格、评分、同分竞争和依据投影可以共享；输入的授权、接收去重、时效、世界引用解析及动作可执行性仍由领域负责。没有新增存档格式、执行队列、HTTP 写入口或自动行动。这里的一个名额表示考虑一项建议，不分配行动时间或实际物品。
+
+1. 受信领域从同一节点、本人的完整有效集合取数，不读取展示列表。将私有引用、代次、许可等条件在域内核验完，仅传允许用于决策的局部标量与文本。来源不完整时拒绝整次求值；原始证据去重必须已由上游完成。
+2. [CandidatePlan](compiler/candidates.py) 绑定输入槽和规则：`when` 为布尔条件，`score` 为整数表达式，`priority` 是同分优先级，`emit` 是建议所需字段，`basis` 是可展示依据。复用 v8 表达式解析、类型和数值范围验证。文本只能投影，不能用作表达式；声明来自受信 Python 装配，不是玩家、模型或世界书提供的程序。
+3. [select](runtime/candidates.py) 验证完整输入，以现有寄存器 VM 求值，所有种类在一次 `reduce_values('top_k')` 中竞争。依次按分数降序、优先级降序、许可元组规范字节序升序排列。许可元组是行为种类及按声明顺序排列的输出和依据。不可区分的入选项保留 `count`，不返回可反查的获胜记录。`complete=true` 表示已完整计算；`truncated=true` 表示仍有合格项未入选。缺字段、额外字段、错误类型、超预算或不完整输入拒绝，不能视为空集。
+
+**人物对照。** `/6` 的受信 `View.behavior_candidates(who, limit=1)` 要求当前原生节点。[领域适配](domains/retained.py) 核验对方可见特征、实例代次及物品代次，并采样本人是否持有物品。已失效或没有对应现场特征不参与。`consider_delivery` 要求是交付方、持有且无争议；`consider_clarification` 要求有争议。试用配置按到期与否计 1/0 分，同分核对争议优先。仅返回获准的物品名、特征与依据，不暴露分支、身份、来源序号或事项键。原 `delivery_candidates` 仍按完整来源顺序返回全部交付建议，共用同一资格声明。
+
+**仪表对照。** [测试夹具](tests/compiler/test_candidates.py) 使用已退出明细的仪表日汇总。峰值 14、总量 24 时，超过各自阈值 10、20 的幅度同为 4，峰值检查按优先级获选；新增读数 3 后总量检查获选。另一路撤回峰值且没有直方图，`available=false` 使峰值规则失效并建议重新采样。输入换序不影响竞争；不同读数的回执键不进入规则。
+
+**边界**：仅支持同一许可输入类型、一个窗口、等成本名额，每批至多 32 个字段、32 条规则、4,096 次帧与规则组合，另受规范 JSON 限制。不同领域各自竞争，不能把不同单位分数直接混排。执行时仍需重新验权、消歧和核验最新状态。候选只读，不是命令，也不表明角色决定执行。
+
+复跑：`PYTHONPATH=engine engine/.venv/bin/python -B -m unittest -v tests.compiler.test_candidates test_local_matters`。

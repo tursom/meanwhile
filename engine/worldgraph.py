@@ -564,8 +564,8 @@ class WorldGraph:
         return {**counts, 'items': len(self._facts['items']), 'limits': limits,
                 'tracked': len(self._facts['tracking']['stamps']), 'warnings': sorted(warnings)}
 
-    def memories(self, who, limit=10, *, scope):
-        """Project authorized newest-first records. World events are not memory."""
+    def audit_accounts(self, who, limit=10, *, scope):
+        """Trusted offline inspection only. For actor output use blocks.View.memories."""
         from domains.experience import project
 
         check(who in self._facts['characters'] and 1 <= limit <= 100, '人物或回忆数量无效')

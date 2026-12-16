@@ -3,16 +3,20 @@
 from heapq import merge
 import json
 
+from domains import retained
+
 MANIFEST = '@scope/manifest'
 FORMAT = 'meanwhile.scopes/1'
 SOURCE_FORMAT = 'meanwhile.scopes/2'
 CONTRIBUTION_FORMAT = 'meanwhile.scopes/3'
-READABLE_FORMATS = (FORMAT, SOURCE_FORMAT, CONTRIBUTION_FORMAT)
+INDEXED_FORMAT = 'meanwhile.scopes/4'
+PAGED_FORMATS = (INDEXED_FORMAT, *retained.FORMATS)
+READABLE_FORMATS = (FORMAT, SOURCE_FORMAT, CONTRIBUTION_FORMAT, *PAGED_FORMATS)
 
 
 def check_linked_events(view, after):
     """Mirror the Native journal guard for detached previews without publishing."""
-    if view.get(MANIFEST) not in (SOURCE_FORMAT, CONTRIBUTION_FORMAT):
+    if view.get(MANIFEST) not in (SOURCE_FORMAT, CONTRIBUTION_FORMAT, *PAGED_FORMATS):
         return
     for key, event in after['turn'].get('graph', {}).get('events', {}).items():
         if not event or not (event['participants'] or event['witnesses'] or event['perspectives']):
@@ -69,15 +73,23 @@ def capture_speech(view, edits, state, utterances):
             edits[counter] = seq + 1
 
 
-def memories(view, who, limit, *, selected=None):
-    from domains.experience import project
+def _active(view, root, *, minute=None):
+    if view.get(MANIFEST) in retained.FORMATS:
+        return retained.local(view, root, minute=minute)['active']
 
+
+def memories(view, who, limit, *, selected=None, indexed=True):
     if (type(limit) is not int or not 1 <= limit <= 100 or not isinstance(who, str)
             or '/' in who or view.get('characters/' + who) is None):
         raise ValueError('人物或回忆数量无效')
     result = []
-    for path, record in _records(view, who):
-        item = project(record, turn=view.hot['tracking']['turn'], minute=view.now)
+    active = _active(view, _root(view.hot, who))
+    turn = view.hot['tracking']['turn']
+    for path, record in _records(view, who, readable=indexed, active=active):
+        record = retained.available(record, active, automatic='/observations/rows/' in path, turn=turn, minute=view.now)
+        if record is None:
+            continue
+        item = retained.project(record, layered=active is not None, turn=turn, minute=view.now)
         if item is not None:
             if selected is not None:
                 selected.add(path)
@@ -97,7 +109,7 @@ def _cue_ids(row):
                 yield kind, proxy
 
 
-def _seeds(view, who, root, features, topic_filter):
+def _seeds(view, who, root, features, topic_filter, *, indexed=True):
     from domains.experience import project
 
     seeds = set()
@@ -112,10 +124,17 @@ def _seeds(view, who, root, features, topic_filter):
         topics = view.get(root + 'recognition/topic/1') or {}
         if topics:
             allowed = {proxy for word, proxy in topics.items() if not topic_filter or word in topic_filter}
-            for _, row in _stream(view, who, root + 'observations/rows/'):
+            active = _active(view, root)
+            if indexed and view.get(MANIFEST) in PAGED_FORMATS:
+                from . import recall
+                records = recall.stream(view, who, root, recall.ROWS, current_turn=True, active=active)
+            else:
+                records = _stream(view, who, root + 'observations/rows/')
+            for _, row in records:
                 if row['turn'] != turn:
                     break
-                if project(row, turn=turn, minute=view.now) is not None:
+                row = retained.available(row, active, automatic=True, turn=turn, minute=view.now)
+                if row is not None and project(row, turn=turn, minute=view.now) is not None:
                     seeds.update((kind, n) for kind, n in _cue_ids(row) if kind == 'topic/1' and n in allowed)
     return seeds
 
@@ -144,30 +163,46 @@ def _matching(view, who, root, seeds, indexed):
 
 def relevant(view, who, features, recent, *, topic_filter=(), indexed=True):
     """Read the same authorized graph with postings or a reference scan."""
-    from domains.experience import project, _retention
+    from domains.experience import _retention
 
     empty = dict(relevant_memories=[], relevant_complete=True)
     incomplete = dict(relevant_memories=[], relevant_complete=False)
     root = _root(view.hot, who)
-    seeds = _seeds(view, who, root, features, topic_filter)
+    seeds = _seeds(view, who, root, features, topic_filter, indexed=indexed)
     if len(seeds) > 16:
         return incomplete
     if not seeds:
         return empty
     turn = view.hot['tracking']['turn']
-    candidates = []
-    for path, row in _matching(view, who, root, seeds, indexed):
-        matches = seeds.intersection(_cue_ids(row))
-        if path in recent or not matches:
-            continue
-        item = project(row, turn=turn, minute=view.now)
+    active = _active(view, root)
+
+    def priority(cues):
+        return max((_PRIORITY[kind] for kind, _ in seeds.intersection(cues)), default=0)
+
+    def rank(path, row):
+        if path in recent:
+            return None
+        row = retained.available(row, active, automatic=True, turn=turn, minute=view.now)
+        if row is None or not (hit := priority(_cue_ids(row))):
+            return None
+        item = retained.project(row, layered=active is not None, turn=turn, minute=view.now)
         if item is None:
-            continue
-        if len(candidates) >= 512:
+            return None
+        return (hit, _retention(row, turn, view.now), row['minute'], row['turn'], row['seq']), item
+
+    paged = view.get(MANIFEST) in PAGED_FORMATS
+    if indexed and paged:
+        from . import recall
+        candidates = recall.top(view, who, root, priority, rank, 3, active=active)
+        if candidates is None:
             return incomplete
-        priority = max(_PRIORITY[kind] for kind, _ in matches)
-        rank = (priority, _retention(row, turn, view.now), row['minute'], row['turn'], row['seq'])
-        candidates.append((rank, item))
+    else:
+        candidates = []
+        for path, row in _matching(view, who, root, seeds, indexed):
+            if item := rank(path, row):
+                if not paged and len(candidates) >= 512:
+                    return incomplete
+                candidates.append(item)
     result = []
     for _, item in sorted(candidates, reverse=True)[:3]:
         payload = dict(relevant_memories=[*result, item], relevant_complete=True)
@@ -177,10 +212,16 @@ def relevant(view, who, features, recent, *, topic_filter=(), indexed=True):
     return dict(relevant_memories=result, relevant_complete=True)
 
 
-def _records(view, who):
+def _records(view, who, *, readable=False, active=None):
     root = _root(view.hot, who)
-    yield from merge(_stream(view, who, root + 'episodes/'), _stream(view, who, root + 'observations/rows/'),
-                     key=lambda item: (item[1]['turn'], item[1]['minute']), reverse=True)
+    if readable and view.get(MANIFEST) in PAGED_FORMATS:
+        from . import recall
+        manual = recall.stream(view, who, root, 'episodes')
+        automatic = recall.stream(view, who, root, recall.ROWS, active=active)
+    else:
+        manual = _stream(view, who, root + 'episodes/')
+        automatic = _stream(view, who, root + 'observations/rows/')
+    yield from merge(manual, automatic, key=lambda item: (item[1]['turn'], item[1]['minute']), reverse=True)
 
 
 def _stream(view, who, prefix):
@@ -203,6 +244,10 @@ def rehearsal(view, after):
         if len(matches) != 1:
             raise ValueError('没有唯一可回忆的经历')
         path, record = matches[0]
+        active = _active(view, _root(view.hot, who), minute=after['world']['elapsed_minutes'])
+        if retained.available(record, active, automatic='/observations/rows/' in path,
+                              turn=view.hot['tracking']['turn'] + 1, minute=after['world']['elapsed_minutes']) is None:
+            raise ValueError('没有唯一可回忆的经历')
         item = strengthen(record, turn=view.hot['tracking']['turn'] + 1,
                           minute=after['world']['elapsed_minutes'])
         if item is None:

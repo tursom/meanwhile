@@ -7,6 +7,7 @@ import uuid
 import blocks
 from meanwhile_native import ConflictError
 import narrative
+from runtime import game
 from state import normalize, require
 
 
@@ -27,8 +28,9 @@ def narration_length(db):
     return db.info()['preferences'].get('narration_length')
 
 
-def start(db, state):
-    db.start_facts(normalize(state))
+def start(db, state, *, indexed_recall=False, layered_recall=False, local_matters=False):
+    db.start_facts(normalize(state), indexed_recall=indexed_recall, layered_recall=layered_recall,
+                   local_matters=local_matters)
 
 
 def active(db):
@@ -88,6 +90,51 @@ def context_changes(before, after):
 
 def reader(db, node):
     view = blocks.View(db.read(node), db._call('read', node=node, section='private'))
+    view.root = db._call('read', node=node, section='record')['root']
+    return view
+
+
+class _PrivateKeys:
+    """Borrow a single immutable node. Cache raw keys, never projected answers."""
+
+    def __init__(self, db, node, manifest):
+        self.db, self.node = db, node
+        self.values = {game.MANIFEST: manifest}
+        self.missing = set()
+        self.complete = False
+
+    def prefetch(self, keys):
+        if self.complete:
+            return
+        needed = [k for k in keys if k not in self.values and k not in self.missing]
+        if needed:
+            self.values.update(self.db._call('private_batch', node=self.node, keys=needed))
+            self.missing.update(k for k in needed if k not in self.values)
+
+    def get(self, key, default=None):
+        self.prefetch([key])
+        return self.values.get(key, default)
+
+    def __getitem__(self, key):
+        self.prefetch([key])
+        return self.values[key]
+
+    def __iter__(self):
+        # General prefix scans (e.g. simulation programs) lack page directories.
+        if not self.complete:
+            self.values = self.db._call('read', node=self.node, section='private')
+            self.complete = True
+        return iter(self.values)
+
+
+def local_reader(db, node):
+    """Request-scoped reader; use reader() when the view must outlive db."""
+    manifest = db._call('read', node=node, section='private', path=[game.MANIFEST])
+    if manifest not in game.PAGED_FORMATS:
+        return reader(db, node)
+    private = _PrivateKeys(db, node, manifest)
+    private.prefetch(['$serial', '$simulation'])
+    view = blocks.View(db.read(node), private)
     view.root = db._call('read', node=node, section='record')['root']
     return view
 
