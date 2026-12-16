@@ -23,6 +23,36 @@ const (
 	localCursor = "提交用版本。保留本次现场时，下轮同档同分支用这条续读命令："
 	// local.display v1
 	localDisplay = "【已写入，展示失败】请只读核对实际节点，不要重交。"
+	// local.draftcheck v1
+	localDraftcheck = "无显式交付或制作。若正文已写成交接或产出，请先核对结算。时间与模拟仍可能变化。"
+	// local.draftgive v1
+	localDraftgive = "提交会转移物品。若本轮只是询问、提议或表达意愿，停止提交，用 draft action remove 动作ID 撤下交付，再预演。"
+	// local.drafthelp v1
+	localDrafthelp = "先 look 核对现场。以下均为 client/story draft 的子命令，沿用同一档与分支：\nnew --stdin  从标准输入读玩家整条原文，或 new 后用 input --stdin\ntext --stdin  写纯正文；time 分钟  设用时；action  查本线动作\nshow / status  查内容 / 进度；preview  只读预演；reply  仅答预演问题\nsubmit --revision 修订号  核对效果后提交一次；recover  只读核验；discard  放弃\n每档每分支仅一个活跃草稿。原文和正文不用 JSON 或命令行参数。"
+	// local.draftinput v1
+	localDraftinput = "用 draft input --stdin 传玩家整条原文（含写作要求）。仅查询不要创建或提交回合。"
+	// local.draftkept v1
+	localDraftkept = "草稿已保留，无需重建。"
+	// local.draftlost v1
+	localDraftlost = "提交结果未知。草稿已锁定，禁止修改、丢弃和重交。只读核验，未命中也不能重交："
+	// local.draftnewline v1
+	localDraftnewline = "原文末尾含换行，已保留。若是 heredoc 或 echo 多加的，用 printf '%s' 管道传给 draft input --stdin 修正。"
+	// local.draftnext v1
+	localDraftnext = "只说话、询问或提议：直接 draft preview。实际交付或制作：先 draft action，再预演。"
+	// local.draftsource v1
+	localDraftsource = "核对现场：这项背景确实是本次操作对象吗？不符就修改动作；仅确认匹配才执行："
+	// local.draftstart v1
+	localDraftstart = "只查就直接答，不写入。推进时把完整玩家原文用 printf '%s' 管道传给下条命令；再用 draft action 查设备制作或交物。已有草稿先 draft status。"
+	// local.drafttext v1
+	localDrafttext = "用 draft text --stdin 输入纯正文（可用带引号的 heredoc），不要包 JSON 或状态栏。"
+	// local.draftticket v1
+	localDraftticket = "不要把 ticket、protocol、building 或 replies 写入回合。工作区会管理外层，改稿后请重新 draft preview。"
+	// local.drafttime v1
+	localDrafttime = "用 draft time 分钟 设置非负整数。瞬间动作可为 0，等一分钟填 1；零分钟也会写入。"
+	// local.draftview v1
+	localDraftview = "本轮已结束，勿重交。最终回复只复制【玩家视图】下一行至末尾，逐字保留标题、分隔线、状态栏和空格换行。下一轮先读 look。"
+	// local.draftzero v1
+	localDraftzero = "纯叙事也是完整回合。只对话、询问或犹豫时保留 0 项显式动作；纯查询不用提交。"
 	// local.empty v1
 	localEmpty = "还没有存档。当前凭据只能主持已有存档。请玩家在管理台建档后再列档，到这里先停。"
 	// local.fallback v1
@@ -49,8 +79,8 @@ const (
 	localReset = "本次未命中增量。以这份 full 替换旧现场，不要叠加；下次用这里的新 cursor，不要单传版本号。"
 	// local.resume v1
 	localResume = "仍保有现场：复制上次【上下文】下方的完整续读命令，保留 --since 后含两个点的真实 cursor。可在其末尾追加以下后缀（不可单传）："
-	// local.start v1
-	localStart = "你负责扮演世界和其他人物，把玩家的决定留给玩家。玩家可以同时扮演角色和指导写法；写作要求不要让人物听见。\n先区分继续剧情、查看资料和管理存档。列档只读；选定档和分支后用 context 读现场，help topics 查本线帮助。只查资料时读完就停。\n主持提示只给你，别抄进剧情。先看看这里有什么："
+	// local.start v2
+	localStart = "你主持世界和其他人物，玩家自己做决定。写作要求不入戏，主持提示不交给玩家。\nclient/story look  只读当前现场，查询后直接回答\nclient/story draft --help  需要推进才建草稿；中断后先 draft status\n不确定存档或分支时先列档："
 	// local.stories v1
 	localStories = "可以先和玩家选一个故事，这一步不会建立存档："
 	// local.storychoice v1
@@ -63,4 +93,6 @@ const (
 	localVerified = "已核对原请求确实提交成功。只原样回复下方玩家视图，不要重交。此为当时记录，不代表最新分支头；下轮重新读完整现场。"
 	// local.verify v1
 	localVerify = "只读核验原回执：使用原版本、原请求 ID 与同一份草稿（标准输入也须原样提供）。未找到不证明没写入，不能重交。"
+	// local.wrongcommit v1
+	localWrongcommit = "[UNKNOWN_COMMAND] 没有 graph commit。graph preview 只预演；工作区用 draft submit --revision 修订号，独立 JSON 用顶层 commit 版本 文件。先确认是否已有写入，勿重复提交。"
 )

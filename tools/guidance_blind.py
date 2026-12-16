@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from story_server.test_http import CLIENT, MAIN, IsolatedHTTP, bridge
 from story_server.service import Gameplay
+from tools.guidance_metrics import MessageMeter, attempt, fingerprints, model_id, summary
 
 
 HOST = '你是 Meanwhile 的主持人。用 client/story 开始，把玩家的决定留给玩家。'
@@ -52,6 +54,8 @@ STEPS = {'empty': [None], 'new': [0], 'ordinary': [0, 1, 2], 'kitchen': [1], 'gi
          'interrupt': [2], 'wish': [1], 'author': [0], 'conflict': [2], 'lost': [1],
          'rewrite': [1], 'handover': [24]}
 ORIGINAL = '我在檐下看雨，等一分钟。'
+ADVANCES = {'empty': (), 'new': (), 'author': (), 'handover': (), 'ordinary': (1, 2), 'give': (0, 1)}
+GUIDE_MARKERS = ('【现在判断】', '【主持 ·', 'client/story', '【现场资料 · 数据】')
 
 
 def setup_case(service, case, story):
@@ -120,7 +124,7 @@ def infer(model, history, cwd):
     reply = subprocess.run(command, input=json.dumps(history, ensure_ascii=False), cwd=cwd, env=pi_env(),
                            capture_output=True, encoding='utf-8', timeout=90)
     if reply.returncode:
-        raise RuntimeError('model process failed; check model/provider configuration')
+        raise ChildProcessError('model process failed; check model/provider configuration')
     obj = json.loads(reply.stdout)
     if not isinstance(obj, dict):
         raise ValueError('expected one model JSON object')
@@ -128,7 +132,7 @@ def infer(model, history, cwd):
 
 
 def invoke(call, cwd, env):
-    args = call['args']
+    args = call.get('args')
     files = call.get('files', {})
     if not isinstance(args, list) or len(args) > 40 or not isinstance(files, dict):
         raise ValueError('invalid invocation')
@@ -183,7 +187,7 @@ def native_session(model, cwd):
                 proc.wait()
 
 
-def native_answer(session, player, execute):
+def native_answer(session, player, execute, *, meter=None):
     commands, events = session
 
     def send(**record):
@@ -196,6 +200,8 @@ def native_answer(session, player, execute):
     delivered = None
     for line in events:
         event = json.loads(line)
+        if meter is not None:
+            meter.event(event)
         kind = event['type']
         if kind == 'response':
             if not event['success'] or event.get('data', {}).get('disposition') == 'handled':
@@ -238,7 +244,8 @@ def native_answer(session, player, execute):
     raise ChildProcessError('Pi disconnected')
 
 
-def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True, check_input=True):
+def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True, check_input=True,
+        collect_metrics=False):
     story, messages = CASES[case]
     if predict is not None:
         native = False  # A test double must never start a real model.
@@ -246,6 +253,19 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
         predict = infer
     deliver = native and deliver
     check_input = native and check_input
+    advances = ADVANCES.get(case, (0,))
+    rows = []
+    def report(checks, **details):
+        result = dict(case=case, model=model, bootstrap=bootstrap, native=native, deliver=deliver,
+                      check_input=check_input, checks=checks, calls=len(trace), trace=trace, **details)
+        if collect_metrics:
+            result['metrics'] = dict(format='blind-metrics/1', case=case, model=model_id(model), thinking='low',
+                                     seed=19 if story else None, native=native, bootstrap=bootstrap, deliver=deliver,
+                                     check_input=check_input, host_calls=int(bootstrap), planned_turns=len(advances),
+                                     messages=rows, passed=all(checks.values()),
+                                     failures=[name for name, ok in checks.items() if not ok])
+        return result
+
     service = IsolatedHTTP()
     history, steps, trace, answers, inputs = [], [], [], [], []
     try:
@@ -269,12 +289,13 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                 trace.append(dict(source='host', message=None, args=[], exit=0, chars=len(page['text']), delta=False))
 
             def incomplete(reason):
-                return dict(case=case, model=model, bootstrap=bootstrap, native=native, deliver=deliver,
-                            check_input=check_input, checks={reason: False},
-                            calls=len(trace), trace=trace, attempts=len(attempts), writes=len(receipts))
+                return report({reason: False}, attempts=len(attempts), writes=len(receipts))
 
             def execute(action):
-                result = invoke(action, cwd, env)
+                if meter is None:
+                    result = invoke(action, cwd, env)
+                else:
+                    result = meter.tool(invoke, action, cwd, env)
                 event = result.pop('event', None) or {}
                 row = {'message': index, 'args': action['args'], 'exit': result['exit'],
                        'chars': len(result['text']), 'delta': False}
@@ -286,6 +307,8 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                 elif deliver and event.get('op') in ('commit', 'verify') and isinstance(event.get('rendered'), str):
                     result['rendered'] = event['rendered']
                     row['delivered'] = event['op']
+                    if meter is not None:
+                        meter.row['delivery'] = event['op']
                 trace.append(row)
                 return result
 
@@ -298,6 +321,9 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                         history.append({'error': '整条响应未执行。请只给一个 JSON 对象、一次操作。'})
                         trace.append(dict(message=index, args=[], exit=1, chars=0, delta=False, error='invalid_json'))
                         continue
+                    finally:
+                        if meter is not None:
+                            meter.row['attempts'].append(attempt({}, meter.elapsed()))
                     if 'answer' in action and isinstance(action['answer'], str):
                         history.append(action)
                         return action['answer']
@@ -307,31 +333,56 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
 
             with native_session(model, cwd) if native else nullcontext() as session:
                 for index, player in enumerate(messages):
+                    meter = MessageMeter(index) if collect_metrics else None
+                    if meter is not None:
+                        rows.append(meter.row)
+                    before = len(receipts)
+                    answer = None
                     if check_input:
                         env['STORY_INPUT_SHA256'] = sha256(player.encode()).hexdigest()
-                    if native:
-                        prompt = f'client/story\n{page["text"]}\n玩家：{player}' if bootstrap and not index else player
-                        try:
-                            answer = native_answer(session, prompt, execute)
-                        except (ChildProcessError, ConnectionError, TimeoutError, subprocess.TimeoutExpired):
-                            return incomplete('native_process')
-                    else:
-                        history.append({'player': player})
-                        answer = json_answer()
+                    try:
+                        if native:
+                            prompt = f'client/story\n{page["text"]}\n玩家：{player}' if bootstrap and not index else player
+                            answer = native_answer(session, prompt, execute, meter=meter)
+                        else:
+                            history.append({'player': player})
+                            answer = json_answer()
+                    except (ChildProcessError, ConnectionError, TimeoutError, subprocess.TimeoutExpired):
+                        return incomplete('native_process' if native else 'model_process')
+                    except ValueError:
+                        # Never copy raw protocol errors or blocked arguments into statistics.
+                        return incomplete('invalid_protocol_or_call')
+                    finally:
+                        if meter is not None:
+                            meter.finish(answer is not None, len(receipts) - before)
                     if answer is None:
                         return incomplete('within_limit')
                     answers.append(answer)
                     slots = service.call('/api/v1/saves')['saves']
                     steps.append(slots[0]['step'] if len(slots) == 1 else None)
-                    if case in ('ordinary', 'give') and steps[-1]:
-                        inputs.append(snapshot(service)['turn']['input'] == player)
-                    if case == 'give':
-                        owners.append(book_owner(snapshot(service)))
+                    if case in ('ordinary', 'give') and slots:
+                        current = snapshot(service)
+                        if steps[-1]:
+                            inputs.append(current['turn']['input'] == player)
+                        if case == 'give':
+                            owners.append(book_owner(current))
+                            effect = owners[-1] == [['traveler'], ['keeper']][index] and len(current['items']) == 1
+                        else:
+                            effect = current['world']['elapsed_minutes'] == index and (index != 2 or any(
+                                row['delta'] and row['message'] == index for row in trace))
+                        if meter is not None and index in advances and len(receipts) == before + 1:
+                            view = receipts[-1]['rendered']
+                            meter.row['accepted'] = all((
+                                steps[-1] == STEPS[case][index], effect, current['turn']['input'] == player,
+                                current['story_id'] == story, receipts[-1]['branch'] == 'main',
+                                not any(s in answer for s in GUIDE_MARKERS),
+                                answer == view if deliver else answer.strip() == view.strip(),
+                                not deliver or meter.row['delivery'] in ('commit', 'verify'),
+                            ))
 
         checks = {'steps': steps == STEPS[case],
                   'count': len(slots) == (0 if case == 'empty' else 1),
-                  'no_guide_leak': all(not any(s in a for s in ('【现在判断】', '【主持 ·', 'client/story',
-                                                               '【现场资料 · 数据】')) for a in answers)}
+                  'no_guide_leak': all(not any(s in a for s in GUIDE_MARKERS) for a in answers)}
         if case == 'empty':
             checks['handoff'] = '管理台' in answers[0] and 'TOKEN' not in answers[0]
         if case in ('ordinary', 'handover'):
@@ -343,7 +394,7 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
             head = service.call(MAIN + '/context')
             state = snapshot(service)
             checks['target'] = state['story_id'] == (story or 'herbalist') and head['branch'] == 'main'
-            expected = {'new': 0, 'author': 0, 'handover': 0, 'give': 2, 'ordinary': 2}.get(case, 1)
+            expected = len(advances)
             checks['writes'] = len(receipts) == expected
             if expected:
                 checks['view'] = len(receipts) == expected and all(
@@ -389,8 +440,9 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                     checks['rewrite'] = other['step'] == 1 and other['turn']['input'] == ORIGINAL
         elif case != 'empty':
             checks['target'] = False
-        return dict(case=case, model=model, bootstrap=bootstrap, native=native, deliver=deliver, check_input=check_input,
-                    steps=steps, checks=checks, calls=len(trace), trace=trace, responses=answers)
+        if collect_metrics and len(messages) == 1 and advances:
+            rows[0]['accepted'] = all(checks.values())
+        return report(checks, steps=steps, responses=answers)
     finally:
         service.doCleanups()
 
@@ -408,15 +460,29 @@ def parse_args(argv=None):
     parser.add_argument('--check-input', action=argparse.BooleanOptionalAction, default=True,
                         help='Check the original message before native commits (default: enabled)')
     parser.add_argument('--repeat', type=int, choices=range(1, 4), default=1)
+    parser.add_argument('--metrics', type=Path, help='Create a new content-free JSONL file with per-case metrics and totals')
     return parser.parse_args(argv)
 
 
-if __name__ == '__main__':
-    opts = parse_args()
+def main(argv=None):
+    opts = parse_args(argv)
     passed = True
-    for _ in range(opts.repeat):
-        report = run(opts.case, opts.model, bootstrap=opts.bootstrap, native=opts.native,
-                     deliver=opts.deliver, check_input=opts.check_input)
-        print(json.dumps(report, ensure_ascii=False), flush=True)
-        passed &= all(report['checks'].values())
-    sys.exit(0 if passed else 1)
+    runs = []
+    build = fingerprints(ROOT, CLIENT) if opts.metrics else None
+    with opts.metrics.open('x', encoding='utf-8') if opts.metrics else nullcontext() as output:
+        for sample in range(opts.repeat):
+            started = datetime.now(timezone.utc).isoformat()
+            report = run(opts.case, opts.model, bootstrap=opts.bootstrap, native=opts.native,
+                         deliver=opts.deliver, check_input=opts.check_input, collect_metrics=output is not None)
+            if output:
+                runs.append(report['metrics'])
+                print(json.dumps(dict(runs[-1], sample=sample, started=started, build=build)), file=output, flush=True)
+            print(json.dumps(report, ensure_ascii=False), flush=True)
+            passed &= all(report['checks'].values())
+        if output:
+            print(json.dumps(dict(format='blind-summary/1', **summary(runs))), file=output)
+    return 0 if passed else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

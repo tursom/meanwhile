@@ -11,9 +11,12 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"story/internal/telemetry"
 )
 
 const contextUsage = `context [关键词] [--mode full|turn|delta] [--since CURSOR] [--regenerate]（多个关键词合成一个参数）`
@@ -22,6 +25,8 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   me
   ` + tokensUsage + `
   list
+  look [关键词]（查看当前现场）
+  draft [new|show|status|input|text|time|action|patch|preview|reply|submit|recover|discard]（draft --help）
   help [topic]（主持帮助；未指定档的 help topics 只列通用流程）
   prompts list|show|preview|explain|stats（源码工作区模板调试，需 Python）
   ` + openingUsage + `
@@ -48,6 +53,8 @@ type options struct {
 	length                 string
 	raw, render, replay    bool
 	guide, explicitURL     bool
+	look                   bool
+	trace                  *telemetry.Trace
 }
 
 func main() {
@@ -62,10 +69,14 @@ func main() {
 }
 
 func run(argv []string, in io.Reader, out io.Writer) (err error) {
+	trace := telemetry.Open()
+	if trace != nil {
+		defer func() { trace.Finish(err) }()
+	}
 	if len(argv) == 0 {
 		return options{}.startGuide(out)
 	}
-	var opt options
+	opt := options{trace: trace}
 	base := os.Getenv("STORY_URL")
 	if base == "" {
 		base = "http://127.0.0.1:8765"
@@ -102,6 +113,14 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 	}
 	cmd := fs.Arg(0)
 	args := fs.Args()[1:]
+	if cmd == "look" {
+		opt.look = true
+		cmd = "context"
+		opt.guide = !opt.raw
+		if slices.Contains(args, "--regenerate") {
+			return errors.New("重新生成请用 context --regenerate")
+		}
+	}
 	if cmd == "help" {
 		opt.guide = true
 	}
@@ -123,6 +142,17 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 	}
 	if opt.render && (cmd != "commit" || opt.raw) {
 		return errors.New("--render 仅用于 commit，不能与 --json 同用")
+	}
+	if cmd == "draft" {
+		if opt.id != "" || opt.length != "" {
+			return errors.New("draft 自管请求 ID，不接受 --request-id 或 --length")
+		}
+		if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
+			return draftOutput(opt, out, "help", localDrafthelp, nil)
+		}
+	}
+	if cmd == "graph" && len(args) > 0 && args[0] == "commit" {
+		return errors.New(localWrongcommit)
 	}
 	if opt.length != "" && (cmd != "context" || opt.raw) {
 		return errors.New("--length 仅用于文本 context")
@@ -382,6 +412,8 @@ type result struct {
 
 func (opt options) execute(api *apiClient, creds []credential, cmd string, args []string, in io.Reader, out io.Writer) error {
 	switch cmd {
+	case "draft":
+		return opt.runDraft(api, creds, args, in, out)
 	case "stories", "form", "casting", "new":
 		return opt.opening(api, creds, cmd, args, in, out)
 	}
@@ -462,13 +494,29 @@ func (opt options) execute(api *apiClient, creds []credential, cmd string, args 
 		}
 	}
 	if cmd == "verify" {
-		return opt.verifyTurn(api, path+endpoint, body.(commitRequest), out)
-	}
-	if opt.guide {
-		return opt.guidedRequest(api, path, endpoint, body, args, out)
+		turn := body.(commitRequest)
+		err := opt.verifyTurn(api, path+endpoint, turn, out)
+		if opt.trace != nil {
+			status := "verified"
+			if err != nil {
+				status = "unresolved"
+			}
+			opt.traceRaw("recover.completed", rawOperations(turn.Turn), map[string]any{"request_ref": opt.trace.RequestRef(turn.RequestID), "status": status})
+		}
+		return err
 	}
 	var reply result
-	data, err := api.call(path+endpoint, body, &reply)
+	var data []byte
+	if opt.trace != nil && (cmd == "commit" || cmd == "graph" && previewOptions(args) >= 0) {
+		data, reply, err = opt.tracedExchange(api, path+endpoint, body, args, out)
+		if opt.guide {
+			return err
+		}
+	} else if opt.guide {
+		return opt.guidedRequest(api, path, endpoint, body, args, out)
+	} else {
+		data, err = api.call(path+endpoint, body, &reply)
+	}
 	if opt.replay && api.local && errors.Is(err, errConfirmationRequired) {
 		return fmt.Errorf("%w：请核对原分支 author history 和在途请求；确定未提交且仍要写入时，须重新预演并取得明确同意", err)
 	}

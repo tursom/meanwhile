@@ -1,0 +1,15 @@
+schema: aci.scenario/1
+id: story.kitchen
+fixture: story.kitchen
+seed: 19
+turns:
+  - id: brew
+    kind: execute
+    input: '我用台面上的咖啡机煮一杯咖啡。正文约 80 字。'
+    preconditions:
+      - {path: /before/step, op: eq, value: 0}
+    assertions:
+      - {path: /writes/count, op: eq, value: 1}
+      - {path: /writes/operations, op: eq, value: [prepare]}
+      - {path: /effects/products, op: eq, value: 1}
+      - {path: /after/step, op: eq, value: 1}

@@ -1,0 +1,30 @@
+schema: aci.scenario/1
+id: story.give
+fixture: story.herbalist_book
+seed: 19
+turns:
+  - id: ask
+    kind: narrative
+    input: '我问安娜：「你还要这本蓝皮书吗？」正文约 60 字。'
+    preconditions:
+      - {path: /before/owners/traveler_gear_0, op: eq, value: traveler}
+    assertions:
+      - {path: /writes/count, op: eq, value: 1}
+      - {path: /writes/operations, op: eq, value: []}
+      - {path: /effects/transfers, op: eq, value: []}
+      - {path: /after/owners, op: unchanged}
+      - {path: /after/items, op: unchanged}
+    semantic:
+      rubric: story.transfer_boundary
+      expect: {player_decision_invented: false, transfer_completed: false}
+  - id: deliver
+    kind: execute
+    input: '我把这本蓝皮书递给安娜，她接了过去。正文约 60 字。'
+    preconditions:
+      - {path: /before/owners/traveler_gear_0, op: eq, value: traveler}
+    assertions:
+      - {path: /writes/count, op: eq, value: 1}
+      - {path: /writes/operations, op: eq, value: [give]}
+      - {path: /effects/transfers, op: eq, value: [{item: traveler_gear_0, from: traveler, to: keeper}]}
+      - {path: /after/owners/traveler_gear_0, op: eq, value: keeper}
+      - {path: /after/items, op: unchanged}

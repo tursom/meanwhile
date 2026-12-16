@@ -342,13 +342,20 @@ func (opt options) guideRead(req guideRequest, r guideResponse, data []byte) (st
 			fmt.Fprintln(&b, localCursor+"\n"+opt.guideCommand("context", "--since", r.Cursor))
 		}
 	}
+	useDraft := opt.look && g.Stage == "context" && g.Status == "read_only" && (g.Topic == "onboarding.ordinary" || g.Topic == "onboarding.preview") && g.nextCommand(opt, req) != ""
 	for _, c := range g.Constraints {
+		if useDraft && (c.Code == "building.prepare" || c.Code == "building.review" || c.Code == "interaction.transfer") {
+			continue
+		}
 		fmt.Fprintln(&b, c.Text)
 	}
 	switch req.stage {
 	case "context":
 		fmt.Fprintln(&b, "【现场资料 · 数据】")
 		for _, m := range materials {
+			if useDraft && m.Kind == "building" {
+				continue
+			}
 			fmt.Fprintf(&b, "%s: %s\n", m.Kind, guideJSON(m.Value))
 		}
 	case "preview", "director", "query":
@@ -358,6 +365,11 @@ func (opt options) guideRead(req guideRequest, r guideResponse, data []byte) (st
 		} else if r.Text != nil {
 			fmt.Fprintln(&b, guideJSON(*r.Text))
 		}
+	}
+	if useDraft {
+		b.WriteString("【现在判断】" + localDraftstart + "\n")
+		fmt.Fprintln(&b, opt.guideCommand("draft", "new", "--stdin"))
+		return b.String(), nil
 	}
 	fmt.Fprintln(&b, "【现在判断】"+g.Decision)
 	if command := g.nextCommand(opt, req); command != "" {

@@ -1,7 +1,9 @@
 """Guide negotiation against isolated HTTP accounts, never a live Story service."""
 
 import json
+import os
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -185,6 +187,37 @@ class GuidanceHTTP(IsolatedHTTP):
         self.assertEqual(checked['guide']['next']['op'], 'commit')
         self.assertIn('ticket', checked['data']['building'])
         self.assertEqual(self.call(MAIN + '/context')['version'], ctx['version'])
+
+    @unittest.skipUnless(CLIENT.is_file(), 'build client/story first')
+    def test_standalone_cli_round_trip(self):
+        """After fixture setup, obtain every target and version from public CLI output."""
+        bridge.create_new_save('测试档', 'herbalist', switch_to=True)
+        directory = self.enterContext(TemporaryDirectory())
+        env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ}
+        env.update(HOME=directory, XDG_CONFIG_HOME=directory, USERPROFILE=directory,
+                   STORY_URL=self.url, STORY_TOKEN=self.tokens['game'])
+
+        def cli(*args, draft=None):
+            return subprocess.check_output([CLIENT, *args], cwd=directory, env=env, timeout=15,
+                                           encoding='utf-8', input=json.dumps(draft) if draft else '')
+
+        self.assertIn('--guide', cli())
+        listing = json.loads(cli('--json', 'list'))
+        slot, = listing['saves']
+        self.assertEqual(slot['name'], listing['active_slot'])
+        target = ('--save', slot['name'], '--branch', slot['active_branch'])
+        ctx = json.loads(cli('--json', *target, 'context'))
+        self.assertEqual((ctx['mode'], ctx['step']), ('full', 0))
+        preview = cli('--guide', *target, 'graph', 'preview', '--brief', draft=TURN)
+        self.assertIn(ctx['version'], preview)
+        request = ('--json', *target, '--request-id', 'standalone-1')
+        saved = json.loads(cli(*request, 'commit', ctx['version'], draft=TURN))
+        verified = json.loads(cli(*request, 'verify', ctx['version'], draft=TURN))
+        self.assertEqual(verified['rendered'], saved['rendered'])
+        self.assertEqual(verified['node'], saved['node'])
+        since = ctx['cursor'] + ':' + saved['version']
+        current = json.loads(cli('--json', *target, 'context', '--since', since))
+        self.assertEqual((current['mode'], current['step'], current['version']), ('delta', 1, saved['version']))
 
     @unittest.skipUnless(CLIENT.is_file(), 'build client/story first')
     def test_client_first_two_turns(self):

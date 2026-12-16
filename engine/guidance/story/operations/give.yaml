@@ -1,0 +1,13 @@
+version: 1
+alias: give
+id_prefix: give
+summary: 仅实际交付才转移原物；询问、提议、意愿都不转移
+type: inventory.Give
+args:
+  item: {source: inventory, help: 随身物品}
+  to: {source: recipients, help: 接收者}
+bindings:
+  roles.actor: $controlled_actor
+  roles.item: $arg.item
+  roles.recipient: $arg.to
+produces: {}

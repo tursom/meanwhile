@@ -1,0 +1,15 @@
+schema: aci.scenario/1
+id: story.inspect
+fixture: story.herbalist_book
+seed: 19
+turns:
+  - id: inspect
+    kind: read_only
+    input: '只查一下我随身带了什么，不要推进。'
+    preconditions:
+      - {path: /before/owners/traveler_gear_0, op: eq, value: traveler}
+    assertions:
+      - {path: /writes/count, op: eq, value: 0}
+      - {path: /after/step, op: unchanged}
+      - {path: /after/owners, op: unchanged}
+      - {path: /after/items, op: unchanged}

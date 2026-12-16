@@ -1,6 +1,7 @@
 """Exercise the opt-in boundary without making any model requests."""
 
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -84,6 +85,34 @@ class BlindBoundary(unittest.TestCase):
                 opts = blind.parse_args(args)
                 self.assertEqual((opts.native, opts.bootstrap), (native, bootstrap))
 
+    def test_metrics_sidecar_excludes_transcript_and_refuses_overwrite(self):
+        row = dict(host_calls=1, passed=False, planned_turns=0, messages=[])
+        report = dict(checks={'handoff': False}, responses=['PRIVATE'], trace=['PRIVATE'], metrics=row)
+        with TemporaryDirectory() as directory, patch.object(blind, 'run', return_value=report) as run, \
+                patch.object(blind, 'fingerprints', return_value={}), redirect_stdout(StringIO()):
+            path = Path(directory) / 'metrics.jsonl'
+            argv = ['empty', '--model', 'stub', '--metrics', str(path), '--repeat', '2']
+            self.assertEqual(blind.main(argv), 1)
+            text = path.read_text(encoding='utf-8')
+            self.assertNotIn('PRIVATE', text)
+            first, second, total = map(json.loads, text.splitlines())
+            self.assertEqual([first['sample'], second['sample']], [0, 1])
+            self.assertEqual(total['cases'], 2)
+            with self.assertRaises(FileExistsError):
+                blind.main(argv)
+            self.assertEqual(run.call_count, 2)
+
+    def test_default_run_has_no_usage_dependency(self):
+        def predict(*args):
+            return {'answer': '请到管理台开局。'}
+
+        with patch.object(blind, 'MessageMeter', side_effect=AssertionError('unexpected accounting')):
+            plain = blind.run('empty', 'stub', predict=predict, bootstrap=False)
+        measured = blind.run('empty', 'stub', predict=predict, bootstrap=False, collect_metrics=True)
+        self.assertNotIn('metrics', plain)
+        self.assertTrue(measured.pop('metrics')['passed'])
+        self.assertEqual(plain, measured)
+
     def test_native_channel_isolated_and_round_trips(self):
         popen = blind.subprocess.Popen
 
@@ -115,10 +144,16 @@ for n in range(3):
 
         with patch.dict(blind.os.environ, STORY_TOKEN='private'), patch.object(blind, 'invoke', invoke), \
                 patch.object(blind.subprocess, 'Popen', fake_pi):
-            report = blind.run('ordinary', 'stub')
+            report = blind.run('ordinary', 'stub', collect_metrics=True)
         self.assertEqual(report['responses'], ['0', '1', '2'])
         self.assertEqual([row['message'] for row in report['trace']], [None, 0, 1, 2])
         self.assertEqual(report['steps'], [0, 0, 0])
+
+        stats = blind.summary([report['metrics']])
+        self.assertEqual(stats['host_calls'], 1)
+        self.assertEqual(stats['tool_calls'], 3)
+        self.assertEqual(stats['observed_attempts'], 3)
+        self.assertIsNone(stats['known_usd'])
 
     def test_native_rejects_extra_tools_and_caps_turns(self):
         def unexpected(call):
@@ -169,7 +204,7 @@ for n in range(3):
         self.assertFalse(report['deliver'])
 
     def test_native_failure_keeps_trace_without_process_diagnostics(self):
-        def fail(session, player, execute):
+        def fail(session, player, execute, *, meter):
             self.assertTrue(player.endswith(blind.CASES['empty'][1][0]))
             execute({'args': ['--guide', 'list']})
             raise ChildProcessError('private diagnostics')
@@ -180,6 +215,30 @@ for n in range(3):
         self.assertEqual(report['checks'], {'native_process': False})
         self.assertEqual(report['trace'][1]['args'], ['--guide', 'list'])
         self.assertNotIn('private diagnostics', str(report))
+
+    @unittest.skipUnless(blind.CLIENT.is_file(), 'build client/story first')
+    def test_partial_run_counts_only_the_verified_turn(self):
+        draft = dict(input=blind.CASES['give'][1][0], narration='安娜抬起头。', minutes=0)
+
+        def predict(model, history, cwd):
+            if len(history) == 1:
+                return {'args': ['--json', 'context']}
+            if len(history) == 3:
+                version = json.loads(history[-1]['text'])['version']
+                return {'args': ['--render', 'commit', version], 'stdin': draft}
+            if len(history) == 5:
+                return {'answer': history[-1]['text']}
+            return {'args': ['--url', 'PRIVATE']}
+
+        result = blind.run('give', 'stub', predict=predict, bootstrap=False, collect_metrics=True)
+        self.assertEqual(result['checks'], {'invalid_protocol_or_call': False})
+        self.assertNotIn('PRIVATE', json.dumps(result['metrics']))
+        stats = blind.summary([result['metrics']])
+        self.assertEqual(stats['planned_turns'], 2)
+        self.assertEqual(stats['effective_turns'], 1)
+        self.assertEqual(stats['passed'], 0)
+        self.assertEqual(stats['observed_attempts'], 4)
+        self.assertEqual(stats['tool_errors'], 1)
 
     @unittest.skipUnless(blind.CLIENT.is_file(), 'build client/story first')
     def test_lost_reply_restored_by_read_only_verification(self):
@@ -198,5 +257,11 @@ for n in range(3):
             self.assertEqual(history[-1]['exit'], 0)
             return {'answer': history[-1]['text'].split('【玩家视图】\n')[1]}
 
-        result = blind.run('lost', 'stub', predict=predict, bootstrap=False)
+        result = blind.run('lost', 'stub', predict=predict, bootstrap=False, collect_metrics=True)
         self.assertTrue(all(result['checks'].values()), result['checks'])
+        stats = blind.summary([result['metrics']])
+        self.assertEqual(stats['tool_errors'], 1)
+        self.assertEqual(stats['observed_attempts'], 4)
+        self.assertEqual(stats['effective_turns'], 1)
+        self.assertEqual(stats['writes'], 1)
+        self.assertEqual(stats['cost_status'], 'unknown')

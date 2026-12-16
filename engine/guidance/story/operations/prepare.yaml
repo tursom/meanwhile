@@ -1,0 +1,21 @@
+version: 1
+alias: prepare
+id_prefix: prepare
+summary: 用现场背景设备和已有材料按配方制作，须预演核对来源与实际产出
+type: building.Prepare
+args:
+  device: {source: devices, help: 背景设备}
+  ingredient: {source: materials, help: 可用材料}
+  recipe: {source: recipes, help: 已装配配方}
+  item: {source: 'new:item', help: 自动分配设备实例}
+  product: {source: 'new:item', help: 自动分配产物实例}
+bindings:
+  roles.actor: $controlled_actor
+  params.detail: $arg.device
+  roles.ingredient: $arg.ingredient
+  params.recipe: $arg.recipe
+  params.item: $arg.item
+  params.product: $arg.product
+produces:
+  item: item
+  product: item

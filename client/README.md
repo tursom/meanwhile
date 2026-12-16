@@ -13,6 +13,8 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 
 ## 主持引导
 
+**外部 Agent 统一通过本 CLI 接入。** 在用户选择的 Agent 内运行推理，使用它已有的命令执行能力调用 `story`。草稿经标准输入或私有 JSON 文件传递。无需专用插件、自研 Agent、模型 API 密钥或费用数据。Story 游戏账号仍需[独立认证](#身份与个人令牌)。见[接入边界](HOST_DESIGN.md#21-接入边界)。
+
 无参数 `./story` 是本地入门页，`./story --help` 列完整语法。全局 `--guide` 开启主持输出，和 `--json`、`--render` 互斥。提示里生成的 `client/story` 命令以仓库根目录为起点。详情见[交互设计](GUIDANCE.md)。
 
 ```sh
@@ -25,7 +27,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 
 帮助和预演只读。仅当玩家要求推进且已核对实际效果时，用同一目标、原版本和同稿执行一次 `--guide commit 版本号 turn.json`。只把回执中的玩家视图交给玩家，不转述后台资料或提示。`--guide` 不会自动执行推荐命令。普通脚本仍可用原有 `--json` 或 `--render`。服务端不支持引导时按兼容提示核对，切勿重试已发出的写入。
 
-**工具宿主接入（可选）**：仅在启动客户端子进程时设置 `STORY_HOST_PROTOCOL=1`。成功时 stdout 为一个 `{"format":"story-host/1","text":"原命令输出","event":null}` 对象；`text` 仅给主持，错误仍走非零退出码和 stderr。宿主应核对协议和目标，不能按文字标题识别回执。未设置此变量时原 CLI 格式不变。
+**CLI 结构化输出（可选）**：仅在启动客户端子进程时设置 `STORY_HOST_PROTOCOL=1`。成功时 stdout 为一个 `{"format":"story-host/1","text":"原命令输出","event":null}` 对象；`text` 仅给主持，错误仍走非零退出码和 stderr。宿主应核对协议和目标，不能按文字标题识别回执。未设置此变量时原 CLI 格式不变。
 
 - 当前 `context` 的事件含 `op: "context"`、`save`、`branch`、`version`、`mode`，重新生成的现场不算当前现场。
 - 成功 `commit` 或只读 `verify` 的事件含对应 `op`、`save`、`branch`、`version` 和 `rendered`。宿主直接交付 `rendered` 字符串，保留首尾空白及换行，结束本轮。无事件或出现错误时不得从 `text` 中截取视图；写入结果未知时仍按原请求核验，不自动重交。
@@ -43,6 +45,36 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 确认玩家要开局且已收集必填项后才使用 `./story --guide new 雾松 opening.json`。本地库文件需含 `story_id` 和查询返回的 `revision`；用过选角预览时保持配置与 `seed` 一致。不要把问卷答案、私密资料放入命令行。建档不是幂等回合，结果不明时先核对列表。管理令牌不能替代游戏令牌主持。
 
 **模板开发**：在受信源码工作区用 `./story prompts list`、`./story prompts show interaction.give`、`./story prompts preview interaction.give --fixture give_same_room`、`./story prompts explain --fixture give_remote`、`./story prompts stats --fixture ordinary_delta`。使用静态样例，不登录、不读取玩家数据。也可运行 `python3 -I -B -S ../tools/story_prompts.py --help`。更改 `engine/guidance/story/local/` 后执行 `go generate` 并重新构建；`python3 ../tools/generate_client_guidance.py --check` 核验生成物。场景模板由服务进程缓存，更新后重新加载服务。
+
+## 草稿工作区
+
+`./story look` 只读现场；查询到此为止。普通推进可使用 `draft`，无需自己构造 `ticket` 或 `replies`。从 `look` 确认目标后，实际调用时每条命令固定同一 `--save 档名 --branch 分支`（下例省略，假设当前档不变）。导演、待决选择、独立领域和重新生成仍走相应专项流程。
+
+```sh
+./story look
+printf '%s' '我用台面上的咖啡机煮一杯咖啡。' | ./story draft new --stdin
+./story draft action
+./story draft action prepare --help
+# 仅当本档现场候选与示例一致
+./story draft action prepare --device brewer --ingredient grounds --recipe brew
+./story draft time 2
+./story draft text --stdin <<'EOF'
+咖啡一滴滴落进杯里，热气在杯沿聚成了一圈小水珠。
+EOF
+./story draft preview
+# 只在预演询问且确实匹配时答复，随后再次预演
+./story draft reply source_1 --match
+./story draft preview
+# 核对实际产出，照预演给出的草稿 ID 和修订号执行一次（下例为首次建稿）
+./story draft submit d1 --revision 5
+```
+
+- 原文和正文均为 UTF-8 纯文本，保留末尾换行。也可先 `draft new`，后用 `draft input --stdin` 补原文。`draft patch --stdin` 仅替换 `input`、`minutes`、`narration`。改稿会使预演和回答失效。
+- `draft status` 查下一步，`draft show` 看原文和动作 ID。`draft action` 只列现场候选齐全的动作，`draft action give --help` 看具体参数。歧义时改用 ID 重跑，不用 `reply`。局部修改用 `draft action update 动作ID --to keeper`、`draft patch --action 动作ID --stdin`，删除用 `draft action remove 动作ID`。
+- 工作区按服务、部署、用户、存档、分支隔离。在系统用户配置目录的 `meanwhile/drafts` 保存私有的**明文**草稿、现场投影和回执。每个目标只保留一份，子命令后可省略草稿 ID。已提交后 `new` 会替换旧回执。版本漂移时先 `look` 核对，确认放弃才 `draft discard`，不会自动重放。
+- 断线或进程中断先查 `draft status`。`submit_unknown` 只用 `draft recover` 以原请求只读核验，未查到仍锁定，勿删除文件或另走 `commit`。已确认后可用 `recover` 取本地原回执。`--json draft submit` 和 `--json draft recover` 的 `rendered` 是玩家视图。
+
+开发时在仓库根运行 `admin/.venv/bin/python tools/generate_story_operations.py` 编译动作描述符，`python3 tools/generate_client_guidance.py` 编译本地教学文案；二者均支持 `--check`。运行时无需 Python 或 YAML 库。
 
 ## 配置和选档
 
