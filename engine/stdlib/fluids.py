@@ -186,6 +186,8 @@ MODULE = StandardModule(
         'fluids.Eject': behavior.eject,
         'fluids.SetSecretion': behavior.set_secretion,
         'fluids.TriggerSecretionBurst': behavior.trigger_secretion_burst,
+        'fluids.Ejaculate': behavior.ejaculate,
+        'fluids.Urinate': behavior.urinate,
     },
     time=behavior.settle_fluids,
 )

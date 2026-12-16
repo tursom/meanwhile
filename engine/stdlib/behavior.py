@@ -120,8 +120,12 @@ def chastity(state, roles, params, *, unlock):
 def intensity(state, roles, params):
     _keys(roles, {'device'})
     _keys(params, {'intensity'})
-    _nonnegative(params['intensity'])
-    return _action('intensity', state, roles['device'], DEVICE_CONTROL, params)
+    value = _nonnegative(params['intensity'])
+    device = roles['device']
+    safety = state['components'].get(device, {}).get('devices.DeviceSafety')
+    if safety is not None and value > safety['safe_limit']:
+        raise ValueError('强度超过设备安全上限')
+    return _action('intensity', state, device, DEVICE_CONTROL, params)
 
 
 def clean_device(state, roles, params):
@@ -1393,4 +1397,89 @@ def coupling_flow(state, roles, params):
     edits = writer.edits()
     target_current = writer.get(target, component)['row']['current']
     _merge_edits(edits, {target: _projection_edits(state, target, component, target_current)})
+    return edits
+
+
+def ejaculate(state, roles, params):
+    _keys(roles, {'source', 'target'})
+    _keys(params, {'amount'}, {'substance'})
+    amount = _positive(params['amount'])
+    substance = params.get('substance', 'semen')
+    source, target = roles['source'], roles['target']
+    if source == target:
+        raise ValueError('转移双方不能相同')
+    if not _exists_owner(state, target):
+        raise ValueError('目标实体不存在')
+    component = _account_key(substance)
+    writer = _Accounts(state)
+    writer.flow(source, component, 'emit', amount)
+    writer.flow(target, component, 'receive', amount)
+    edits = writer.edits()
+    target_current = writer.get(target, component)['row']['current']
+    _merge_edits(edits, {target: _projection_edits(state, target, component, target_current)})
+    record = state.get('components', {}).get(source, {}).get('play.Ejaculation')
+    if record is not None:
+        values = {'last_volume': amount, 'requested_volume': amount, 'actual_volume': amount,
+                  'state': 'spent'}
+        patch = _changed(record, values)
+        if patch:
+            _merge_edits(edits, {source: {'play.Ejaculation': patch}})
+    return edits
+
+
+def urinate(state, roles, params):
+    _keys(roles, {'source', 'target'})
+    _keys(params, {'amount'})
+    amount = _positive(params['amount'])
+    return ejaculate(state, roles, {'amount': amount, 'substance': 'urine'})
+
+
+def fill_lactation(state, roles, params):
+    _keys(roles, {'owner'})
+    _keys(params, {'amount'})
+    amount = _positive(params['amount'])
+    owner = roles['owner']
+    lactation = state['components'].get(owner, {}).get('reproduction.Lactation')
+    if lactation is None:
+        raise ValueError('目标未挂载 reproduction.Lactation')
+    old = lactation['milk']['current']
+    capacity = lactation['milk']['capacity']
+    current = min(old + amount, capacity)
+    added = current - old
+    if added <= 0:
+        raise ValueError('乳汁储量已满，没有可填入容量')
+    values = {'milk': {'current': current, 'capacity': capacity}, 'state': 'producing'}
+    patch = _changed(lactation, values)
+    edits = {owner: {'reproduction.Lactation': patch}}
+    from .fluids import ACCOUNT_COMPONENTS
+    writer = _Accounts(state)
+    account = ACCOUNT_COMPONENTS['breast_milk']
+    writer.seed(owner, account, old, capacity)
+    writer.flow(owner, account, 'receive', added)
+    _merge_edits(edits, writer.edits())
+    return edits
+
+
+def drain_lactation(state, roles, params):
+    _keys(roles, {'owner'})
+    _keys(params, {'amount'})
+    amount = _positive(params['amount'])
+    owner = roles['owner']
+    lactation = state['components'].get(owner, {}).get('reproduction.Lactation')
+    if lactation is None:
+        raise ValueError('目标未挂载 reproduction.Lactation')
+    old = lactation['milk']['current']
+    if old < amount:
+        raise ValueError('乳汁储量不足')
+    capacity = lactation['milk']['capacity']
+    current = old - amount
+    values = {'milk': {'current': current, 'capacity': capacity}}
+    patch = _changed(lactation, values)
+    edits = {owner: {'reproduction.Lactation': patch}}
+    from .fluids import ACCOUNT_COMPONENTS
+    writer = _Accounts(state)
+    account = ACCOUNT_COMPONENTS['breast_milk']
+    writer.seed(owner, account, old, capacity)
+    writer.flow(owner, account, 'emit', amount)
+    _merge_edits(edits, writer.edits())
     return edits

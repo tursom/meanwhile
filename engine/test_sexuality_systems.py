@@ -301,6 +301,35 @@ class Systems(unittest.TestCase):
         self.assertNotIn('devices.ToyAttachment', self.attached['node:part'])
         self.assertEqual(self.attached['node:second']['devices.ToyAttachment']['end'], 'b')
 
+    def test_ejaculate_urinate_and_lactation_actions(self):
+        self.setup_state(('fluids', 'play', 'reproduction', 'body'), {
+            ACTOR: {
+                'fluids.SemenAccount': account(current=10, produced=10),
+                'fluids.UrineAccount': account(current=8, produced=8),
+                'play.Ejaculation': {'last_volume': 0, 'requested_volume': 0, 'actual_volume': 0,
+                                     'force': 'normal', 'state': 'ready'},
+            },
+            OTHER: {
+                'reproduction.Lactation': {'state': 'producing',
+                                           'milk': {'current': 20, 'capacity': 100}},
+            },
+        })
+        self.act('fluids.Ejaculate', {'source': ACTOR, 'target': 'node:part'}, amount=6)
+        self.assertEqual(self.attached[ACTOR]['fluids.SemenAccount']['current'], 4)
+        self.assertEqual(self.attached[ACTOR]['fluids.SemenAccount']['emitted'], 6)
+        self.assertEqual(self.attached['node:part']['fluids.SemenAccount']['current'], 6)
+        self.assertEqual(self.attached[ACTOR]['play.Ejaculation']['actual_volume'], 6)
+        self.assertEqual(self.attached[ACTOR]['play.Ejaculation']['state'], 'spent')
+        self.act('fluids.Urinate', {'source': ACTOR, 'target': 'node:floor'}, amount=3)
+        self.assertEqual(self.attached[ACTOR]['fluids.UrineAccount']['current'], 5)
+        self.assertEqual(self.attached[ACTOR]['fluids.UrineAccount']['emitted'], 3)
+        self.act('reproduction.DrainMilk', {'owner': OTHER}, amount=5)
+        self.assertEqual(self.attached[OTHER]['reproduction.Lactation']['milk']['current'], 15)
+        self.assertEqual(self.attached[OTHER]['fluids.BreastMilkAccount']['emitted'], 5)
+        self.act('reproduction.FillMilk', {'owner': OTHER}, amount=10)
+        self.assertEqual(self.attached[OTHER]['reproduction.Lactation']['milk']['current'], 25)
+        self.assertEqual(self.attached[OTHER]['fluids.BreastMilkAccount']['received'], 10)
+
     def test_apply_eject_projection_and_item_barrier(self):
         self.setup_state(('fluids', 'exposure', 'body'), {
             ACTOR: {'fluids.SemenAccount': account(current=20, produced=20)},

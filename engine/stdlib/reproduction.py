@@ -1,6 +1,7 @@
 """周期、妊娠与泌乳的可选状态。数值为虚构游戏数据，不构成现实医学判断。"""
 
 from .declarations import StandardModule
+from . import behavior
 
 
 def build(m):
@@ -55,4 +56,10 @@ def build(m):
                 notes=plan_notes)
 
 
-MODULE = StandardModule(build=build)
+MODULE = StandardModule(
+    build=build,
+    actions={
+        'reproduction.FillMilk': behavior.fill_lactation,
+        'reproduction.DrainMilk': behavior.drain_lactation,
+    },
+)

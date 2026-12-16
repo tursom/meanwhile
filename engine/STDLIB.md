@@ -7,13 +7,13 @@
 在 `worlds/<世界>/world.yaml` 或 `stories/<故事>.yaml` 顶层选模块。故事显式给出的列表替换世界列表，不做追加。两处均未指定时用[默认列表](stdlib/__init__.py)；`stdlib: []` 只保留基础定义，不选择可选模块。不要把标准库名写进 `type_packages`，也不要列出 `core` 或 `std`。
 
 ```yaml
-# 世界片段：默认启用性/亲密内容模块；body、环境、组织、成长和生产按需加入。
+# 世界片段：默认启用性/亲密内容模块；body、excretion、环境、组织、成长和生产按需加入。
 stdlib: [anatomy, biology, cognition, devices, economy, equipment, exposure, fluids, inventory,
          intimacy, perception, physiology, play, psychology, reproduction, sexuality, social,
-         spatial, body, environment, organization, progression, production]
+         spatial, body, environment, excretion, organization, progression, production]
 ```
 
-模块名不能重复。`anatomy` 需要同时列出 `inventory`，`perception` 需要同时列出 `spatial`。选用已有原型或类型包时也要覆盖其依赖。默认清单已包含 `devices`、`exposure`、`fluids`、`intimacy`、`physiology`、`play`、`reproduction`、`sexuality` 等性/亲密内容模块；`body`、`environment`、`organization`、`progression`、`production` 按需选用。旧存档的 `definitions.stdlib` 保持原固定清单，不会自动追加新默认模块，需要时手动导入或迁移。除下文十八个领域外，`anatomy`（手、姿势和表情）、`biology`（身体）、`psychology`（心理）、`social`（关系与亲密状态）、`spatial`（地图、位置和路线）的原生字段见[类型与组件](TYPES.md#实体原型)。选模块与把所需能力授予具体实例是两个步骤。
+模块名不能重复。`anatomy` 需要同时列出 `inventory`，`perception` 需要同时列出 `spatial`。选用已有原型或类型包时也要覆盖其依赖。默认清单已包含 `devices`、`exposure`、`fluids`、`intimacy`、`physiology`、`play`、`reproduction`、`sexuality` 等性/亲密内容模块；`body`、`environment`、`excretion`、`organization`、`progression`、`production` 按需选用。旧存档的 `definitions.stdlib` 保持原固定清单，不会自动追加新默认模块，需要时手动导入或迁移。除下文十八个领域外，`anatomy`（手、姿势和表情）、`biology`（身体）、`psychology`（心理）、`social`（关系与亲密状态）、`spatial`（地图、位置和路线）的原生字段见[类型与组件](TYPES.md#实体原型)。选模块与把所需能力授予具体实例是两个步骤。
 
 ```yaml
 # 故事片段：独立的最小工坊示例。假设已在 cast 声明 apprentice，使用 core.Entity。
@@ -78,6 +78,10 @@ components:
 批量用于无需分别追踪的同类物品。独立物品的持有仍看 `inventory`，容器嵌套看物品 `location`。标称容量不限制取放，封签不等于锁。
 
 ### equipment · 穿戴规格与损耗
+
+设计提案（尚未实现）：[衣物标准库与基础衣橱](CLOTHING.md)定义穿戴和观察机制；[基础清单](CLOTHING_CATALOG.md)列出 220 款和 16 套搭配，其中 40 款鞋靴可选用[鞋履模块](FOOTWEAR.md)；可选[成人亲密衣橱](INTIMATE_WARDROBE.md)另含 80 款和 27 套搭配。
+
+成人故事可独立启用[穿搭吸引](CLOTHING.md#穿搭吸引)（提案）：按观察者所见和个人偏好结算针对特定对象的短时欲望，不要求加载成人亲密衣橱。
 
 | 组件 | 字段、类型和意义 | 受众 |
 |---|---|---|
@@ -167,10 +171,13 @@ components:
 | `Recovery` | `fatigue` 疲劳、`soreness` 酸痛百分数、`cooldown` 冷却分钟 | `self` |
 | `Clitoris` | `engorgement` 充血百分数、`sensitivity` 敏感度百分数 | `self` |
 | `Mouth` | `lubrication: Lubrication` 湿润度；`sensitivity` 敏感度百分数 | `self` |
+| `Stimulation` | `intensity` 局部刺激强度百分数；由 `sexuality.SetStimulation` 写入，可触发行配置的 `fluids.Secretion` 反射爆发 | `self` |
 
 按角色实际身体结构挂载相应部位组件，不必为不存在的部位挂载。首次挂载要填齐该组件全部字段，例如 `sexuality.Arousal: {arousal: 30, pleasure: 20, overstimulation: 0}`；后续可只写变化项，如 `arousal: {increase: 10}`。组件只在回合中由叙述者按本线事件更新，不自动升温、衰减或触发高潮；场景结束后可卸载临时组件，或继续保留在该线状态中。
 
 ### body · 身体配置、部位语义与缺失声明
+
+扩展提案（尚未实现）：[人体建模](BODY_MODEL.md)定义可选的人体模板、全身测量、局部状态及衣物和鞋履共用的试穿判定。下表仅列现有契约。
 
 按需启用的身体模型，不要求人物具有同一套器官，也不把身份认同、身体部位和生殖功能互相推导。`Profile` 挂在人物上、字段均为 `self`；实际部位使用带 `role: part` 的 `body.Part` 节点，通过故事声明的组合槽位挂接。没有部位节点不自动代表缺失，明确缺失或未确定用 `body.PartStatus` 节点和 `body.Declares` 边记录。
 
@@ -194,6 +201,7 @@ components:
 | `Subspace` | `depth` 顺从空间深度百分数；`drop_risk` 事后低落风险百分数 | `self` |
 | `RelationshipStructure` | `structure: RelationshipForm` 为 `monogamy/polyamory/open/swinging/group/ownership/other`；`exclusivity` 为 `exclusive/limited/open`；`state` 为 `negotiating/active/paused/ended`；`agreement` 关系约定 | `endpoints` |
 | `RiskAgreement` | `risk_level` 为 `low/moderate/high/extreme`；`scope` 范围；`consent` 为 `pending/confirmed/revoked`；`safe_limit`、`stop_signal`、`recovery_plan` 安全与恢复约定；`state` 为 `draft/active/paused/ended` | `endpoints` |
+| `PartUsage` | `uses: PartUseCount` 部位完成使用的累计次数；只增不清零，由领域动作写入 | `self` |
 
 ### devices · 设备、玩具与束缚物
 
@@ -212,6 +220,8 @@ components:
 | `DeviceHygiene` | `state: HygieneState` 为 `clean/used/soiled/needs_cleaning`；`uses_since_clean` 未清洁使用次数；`note` 清洁备注 | `self` |
 | `SensationTool` | `kind: SensationKind` 为 `impact/temperature/electrical/edge/needle/blood/breath/other`；`material`；`intensity`/`max_intensity`；`state` | 种类/材质 `observable`，强度/状态 `self` |
 | `Catheter` | `kind: CatheterType` 为 `straight/indwelling/other`；`size` 口径（mm）；`balloon_volume` 球囊容量（ml）；`drainage` 为 `none/open/closed`；`state` 为 `stored/inserted/removed` | 种类/口径 `observable`，其余 `self` |
+| `ToyAttachment` | 挂在身体部位或穿戴者上的挂载记录：`device: core.ItemRef` 玩具、`end` 为 `a/b`、`mode` 为 `inserted/coupled/worn` | `self` |
+| `Coupling` | `ends` 端数（1–2）、`state` 为 `unlocked/locked`、`span` 内端面间距（mm）、`flexibility` 为 `rigid/flexible`、`max_extension`（mm）、`through` 贯通通道、`channel_state` 为 `open/blocked`、`pressure`/`max_pressure` 百分数、每端口径/长度范围 `a_min_girth/a_max_girth/a_length/b_min_girth/b_max_girth/b_length`、`key_item`/`keyholder` 钥匙引用 | 外观/锁闭状态 `observable`，通道、压力与钥匙 `self` |
 
 ### fluids · 体液、分泌物与储备
 
@@ -227,6 +237,21 @@ components:
 | `FluidProduction` | `substance`；`rate` 产生速率（ml/分钟）；`cooldown` 冷却分钟；`trigger` 触发条件 | `self` |
 | `Cleanup` | `state: CleanupState` 为 `not_needed/pending/in_progress/complete`；`method` 清理方式；`notes` 备注 | `self` |
 | `Enema` | `solution` 灌肠液；`volume` 量（ml）；`temperature`（°C）；`retention_minutes` 保留分钟；`state: EnemaState` 为 `prepared/administered/retained/expelled` | `self` |
+| `Secretion` | `substance` 物质；`baseline_rate`/`response`/`max_rate` 为 0.01 ml/分钟速率（`max_rate=0` 不限）；`threshold` 触发阈值百分数；`burst` 基础爆发量、`burst_response` 每 100% 刺激增量、`max_bolus` 单次上限（ml，0 不限）；`cooldown_minutes`/`cooldown_remaining` 反射冷却与剩余；`progress` 0–99 积分余数；`outlet` 出口引用或 `self` 表示自身储留 | `self` |
+
+另为 16 种物质各提供一个独立账户组件（`fluids.SemenAccount`、`PrecumAccount`、`VaginalFluidAccount`、`SquirtingFluidAccount`、`SalivaAccount`、`UrineAccount`、`SweatAccount`、`TearsAccount`、`BreastMilkAccount`、`BloodAccount`、`MucusAccount`、`IntestinalFluidAccount`、`LubricantAccount`、`WaxAccount`、`OilAccount`、`OtherFluidAccount`）。每个账户字段相同：`current` 当前存量、`capacity` 容量（0 表示不限）、`produced`、`received`、`emitted`、`leaked`、`transferred_out`、`removed` 累计流量，单位均为 ml；全部字段为 `hidden`。账户按 `(持有者, 物质)` 分开挂载，同一持有者可同时拥有多种物质账户；累计字段只增，现行量由单一记账动作维护，溢出计入 `leaked`。
+
+### excretion · 固态排泄与残留（可选）
+
+按需启用。粪便等固态物使用克（g）与独立累计字段，不进入 `fluids.*Account`，也不与灌肠液体积混算。`Bowel` 挂在肠道部位节点，默认按普通回合经过分钟推进；`Stool`/`Residue` 可挂在物品、场景或部位上表示可互动的世界残留。全部数值为虚构游戏数据。
+
+| 组件 | 字段、类型和意义 | 受众 |
+|---|---|---|
+| `Bowel` | `current` 当前积存量（g）、`capacity` 容量（g）、`fill_amount` 每周期产生量、`cycle_minutes` 周期（≥1）、`progress_minutes` 周期进度、`urgency` 便意百分数、`consistency` 为 `hard/formed/soft/loose`、`overflowing` 满溢、`produced`/`expelled`/`leaked` 累计产生/排出/漏出量（g） | `self` |
+| `Stool` | 固态残留：`kind` 为 `feces/other`、`amount` 数量（g，隐藏）、`consistency`、`condition` 为 `fresh/dry/contaminated/cleaned`、`notes` 说明 | 数量 `hidden`，其余 `observable` |
+| `Residue` | 与 `Stool` 字段相同，用于表面/衣物等污物残留 | 同上 |
+
+时间结算按 `divmod(progress_minutes + 实际分钟, cycle_minutes)` 累积产生量，超过容量截断并把超出量计入 `leaked`，同时同步 `urgency`/`overflowing`。显式动作提供 `FillBowel`、`Defecate`/`Expel`、`LeakBowel`、`TransferStool`、`CleanResidue`，排便与漏出在目标实体建立或增加 `Stool` 残留。
 
 ### physiology · 周期储备、膀胱与满溢
 
@@ -238,6 +263,8 @@ components:
 | `Bladder` | `volume: std.Resource` 膀胱总储量与容量（ml）；`urine_amount` 每周期产生尿量（ml）；`cycle_minutes` 蓄尿周期分钟（≥1）；`progress_minutes` 当前周期进度（自动维护）；`other_volume` 非尿液灌入量（ml，计入总容量）；`other_content` 非尿液内容物描述（如奶茶，无则填 `无`）；`overflowing` 是否满溢漏液 | `self` |
 
 每个周期按 `divmod(progress_minutes + 实际分钟, 周期)` 补入 `次数 × 单次产量`，达到容量后截断并把 `overflowing` 设为真；储量降到容量以下后下一次结算自动清除满溢。`Bladder` 的时间结算只增加尿液总量，非尿液量保持在 `other_volume` 并计入同一总容量；用 `physiology.FillBladder` 灌入其他液体，用 `physiology.DrainBladder` 排尿或排空（排空后 `other_content` 回到 `无`）。`Reservoir` 用 `physiology.FillReservoir` / `physiology.DrainReservoir` 填写或释放储量；动作同样按容量截断并维护满溢标记。
+
+`reproduction.FillMilk` / `DrainMilk` 用于显式补充或排出 `Lactation.milk`，并同步 `fluids.BreastMilkAccount` 的累计接收/排出量。
 
 ### exposure · 覆盖与可见表现
 

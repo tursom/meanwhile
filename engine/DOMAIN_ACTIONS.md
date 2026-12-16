@@ -105,17 +105,25 @@ actions:
 |---|---|
 | `intimacy.SetConsent` | `roles.actor` 挂载/更新 `intimacy.Consent`；可更新 `state`、`scope`、`note` 的任意非空子集，首次挂载需给齐三字段。 |
 | `intimacy.SetAftercare` | `roles.actor` 挂载/更新 `intimacy.Aftercare`；可更新 `level`、`state`、`notes` 的任意非空子集，首次挂载需给齐。 |
+| `intimacy.RecordUse` | `roles.actor` 为人物、`roles.part` 为身体部位；按 `times`（正整数，默认 1）累加 `intimacy.PartUsage.uses`，首次挂载写入完整初值。 |
 | `sexuality.Stimulate` | `roles.subject` 须有 `sexuality.Arousal`；`arousal`、`pleasure`、`overstimulation` 至少一项正整数增量，全部受 0–100 范围约束。 |
 | `sexuality.RecordClimax` | `roles.subject` 处于 `sexuality.Climax` 的 `aroused` 或 `edging` 阶段；转为 `climax` 并累计高潮次数，不能从其他阶段直接结算。 |
 | `sexuality.Recover` | `roles.subject` 有 `sexuality.Recovery`；`minutes` 为正整数，减少冷却并恢复疲劳/酸痛，不得低于零。 |
 | `sexuality.Stretch` | `roles.subject` 有 `sexuality.Dilation`；`diameter` 不超过 `trained` 且确实变化，更新当前口径。 |
 | `sexuality.Insert` | `roles.subject` 尚无 `sexuality.Insertion`，`roles.object` 是已有物品；`depth`、`girth` 为正整数；有 `Dilation` 时检查 `girth <= trained`，挂载插入状态。 |
 | `sexuality.Withdraw` | `roles.subject` 有 `sexuality.Insertion`，移除整个插入组件。 |
+| `sexuality.SetStimulation` | `roles.subject` 挂载/更新 `sexuality.Stimulation.intensity`（0–100，须变化）；若跨越阈值、冷却为零且存在 `fluids.Secretion`，同轮结算反射爆发并进入冷却。 |
 | `devices.LockChastity` / `UnlockChastity` | `roles.actor` 必须是 `roles.device` 上 `devices.Chastity.keyholder`，并在 `unlocked` 与 `locked` 之间转换。 |
 | `devices.SetDeviceIntensity` | `roles.device` 有 `devices.DeviceControl`；`intensity` 为非负整数且不超过 `max_intensity`，必须发生变化。 |
-| `devices.CleanDevice` | `roles.device` 有 `devices.DeviceHygiene`；清为 `clean` 并把未清洁使用次数归零，已清洁时拒绝。 |
+| `devices.SetDeviceMode` | `roles.device` 有 `devices.DeviceControl`；设置变化的 `mode`，并同步 `off` 与 `active/stored` 状态。 |
+| `devices.CleanDevice` | `roles.device` 有 `devices.DeviceHygiene`；清为 `clean` 并把未清洁使用次数归零，已清洁时拒绝；同时把设备上各 `*Account.current` 归零并计入 `removed`。 |
 | `devices.ApplyRestraint` / `RemoveRestraint` | `roles.device` 有 `devices.Restraint`；在 `stored/removed` 与 `applied` 之间转换。 |
-| `devices.ApplyInsertable` / `RemoveInsertable` | `roles.device` 有 `devices.Insertable`；在 `stored/removed` 与 `applied` 之间转换。 |
+| `devices.ApplyInsertable` / `RemoveInsertable` | `roles.device` 有 `devices.Insertable`；兼容旧接口，在 `stored/removed` 与 `applied` 之间转换；仍有 `ToyAttachment` 时 `RemoveInsertable` 拒绝，须改用 `RemoveToy`。 |
+| `devices.InsertToy` / `RemoveToy` | `roles.actor` 为人物、`roles.device` 为物品、`roles.target` 为身体部位；检查 `receptive`、`Dilation.trained`、`Insertable.girth` 与重复挂载，同时写入/移除目标的 `sexuality.Insertion` 和 `devices.ToyAttachment`，同步玩具状态与卫生计数（按会话计数）。双端玩具用 `end=a/b` 分别插入不同部位。 |
+| `devices.AttachCouplingEnd` / `DetachCouplingEnd` | `devices.AttachCouplingEnd` 把 `item:<device>` 的某一端 `a/b` 通过 `devices.ToyAttachment(mode=coupled)` 绑定到兼容部位并检查口径范围；锁定后不能拆除。 |
+| `devices.LockCoupling` / `UnlockCoupling` | `roles.actor` 须为 `devices.Coupling.keyholder`；锁定要求所需两端都已连接且不同部位，解锁要求当前已锁定。 |
+| `devices.ApplyCouplingPressure` / `SetCouplingChannel` | 前者要求两端已连接并设置变化的 `pressure`，受 `max_pressure` 与 `DeviceSafety.safe_limit` 约束；后者仅在 `through=true` 时切换 `open/blocked`。 |
+| `devices.TransferThroughCoupling` | `roles.source/device/target`；仅当耦合装置 `through=true` 且通道 `open` 时，按显式 `substance/amount` 将流体从来源 `emitted` 经装置 `received/transferred_out` 转到目标 `received/current`。 |
 | `devices.AttachWeight` / `RemoveWeight` | `roles.device` 有 `devices.Weight`，`roles.target` 有 `sexuality.Scrotum`；按设备 `mass` 增减目标 `load`，并同步设备 `stored/removed` 与 `applied` 状态。 |
 
 ## 体液、暴露与高风险协议
@@ -124,14 +132,32 @@ actions:
 |---|---|
 | `fluids.TransferDeposit` | `roles.source`、`roles.target` 挂载同一种 `FluidDeposit` 或 `FluidBatch` 且物质相同；`amount` 为正整数且不超过来源量，两端同增同减保持总量守恒。 |
 | `fluids.ConsumeDeposit` | `roles.owner` 有 `fluids.FluidDeposit`；按 `amount` 减少残留，耗尽时把状态记为 `absorbed`。 |
-| `fluids.CleanDeposit` | `roles.owner` 有 `fluids.FluidDeposit`；把状态设为 `cleaned` 并将数量归零，重复清理拒绝。 |
-| `physiology.FillReservoir` / `DrainReservoir` | `roles.owner` 有 `physiology.Reservoir`；按正整数 `amount` 填入或释放储量，按容量截断并维护 `overflowing`，已满溢无法填入或已空无法释放时拒绝。 |
-| `physiology.FillBladder` / `DrainBladder` | `roles.owner` 有 `physiology.Bladder`；`FillBladder` 还要求 `content` 非空文本，把非尿液灌入量计入总容量；`DrainBladder` 按 `amount` 排空总量并同步 `other_volume`，非尿液量归零时把 `other_content` 重置为 `无`。 |
+| `fluids.CleanDeposit` | `roles.owner` 有 `fluids.FluidDeposit`；把状态设为 `cleaned` 并将数量归零，重复清理拒绝；残留量同步从对应账户 `current` 扣减并计入 `removed`。 |
+| `fluids.ApplyFlow` | `roles.owner` 按 `substance` 选定账户，以 `flow` 为 `produce/receive/emit/leak/transfer_out/remove` 流入或流出 `amount`；流入自动受容量限制并把溢出计入 `leaked`，流出要求当前存量充足。 |
+| `fluids.SetAccountCapacity` | `roles.owner` 按 `substance` 设置账户 `capacity`（0 为不限），容量值须发生变化；账户不存在时挂载零存量账户。 |
+| `fluids.TransferAccount` | `roles.source`、`roles.target` 不同，按 `substance` 转出正整数 `amount`；来源须有足够存量，目标容量不足时整笔拒绝，成功时来源减少并累计 `transferred_out`、目标增加并累计 `received`。 |
+| `fluids.Apply` / `fluids.Ingest` | `roles.source`、`roles.target` 不同；需提供 `substance/amount/route/mode`。体液路径要求目标为 `composition.is_part`，`Apply` 的 `skin/mucosa` 也可落到物品/场景（衣物阻隔由目标选择表达）；`Ingest` 仅接受 `oral` 与 `drink/eat`。复用账户双边记账，并在目标已有 `exposure.VisibleState`/`Coverage` 时更新湿痕/潮湿投影。 |
+| `fluids.Eject` | `roles.source/target` 不同；按 `flow`（`emitted/leaked/transferred_out`，默认 `emitted`）从来源账户排出到已存在的物品/场景/部位/实体账户，目标计入 `received/current` 并更新可见投影；不会自动创建新物品。 |
+| `fluids.Ejaculate` / `fluids.Urinate` | `roles.source/target`；从来源账户按 `emitted` 排出到目标账户（`Ejaculate` 默认精液，可指定 `substance`；`Urinate` 固定尿液），并更新已有可见投影与 `play.Ejaculation` 记录（射精时）。 |
+| `fluids.SetSecretion` / `TriggerSecretionBurst` | 首次挂载 `fluids.Secretion` 需给齐除 `progress/cooldown_remaining` 外的全部字段；后续可部分更新但物质不可变。`TriggerSecretionBurst` 要求刺激达到 `threshold` 且冷却为零，按 `burst + burst_response×强度/100`（受 `max_bolus` 限制）排入自身或 `outlet` 账户并设置冷却。 |
+| `physiology.FillReservoir` / `DrainReservoir` | `roles.owner` 有 `physiology.Reservoir`；按正整数 `amount` 填入或释放储量，按容量截断并维护 `overflowing`，已满溢无法填入或已空无法释放时拒绝；实际增加量计入对应物质账户 `received`，实际释放量计入 `emitted`。 |
+| `physiology.FillBladder` / `DrainBladder` | `roles.owner` 有 `physiology.Bladder`；`FillBladder` 还要求 `content` 非空文本，把非尿液灌入量计入总容量并记入对应物质账户（未知内容归 `other`）；`DrainBladder` 按 `amount` 排空总量并同步 `other_volume`，尿液与非尿液分别计入各自账户 `emitted`，非尿液量归零时把 `other_content` 重置为 `无`。 |
 | `exposure.DisplaceCoverage` / `RestoreCoverage` | `roles.owner` 有 `exposure.Coverage`；在 `worn` 与 `displaced` 之间转换，湿透、移除等其他状态不会被自动还原。 |
 | `exposure.WetCoverage` | `roles.owner` 有 `exposure.Coverage`；按 `increase` 增加 `wetness`，不得超过 100，达到 100 时记为 `soaked`。 |
 | `exposure.SetVisibleState` | `roles.owner` 挂载/更新 `exposure.VisibleState`；`bulge`、`outline`、`wet_patch`、`visible_device` 可全量或部分更新。 |
 | `play.StartEdgePlay` / `EndEdgePlay` | `roles.subject` 有 `play.EdgePlay`；仅从已声明启动、从运行/暂停结束。 |
 | `play.SetSuspensionTension` | `roles.subject` 有运行中或紧急状态的 `play.Suspension`；设置变化的 `tension`，不得超过 100。 |
+
+### 固态排泄与残留（`excretion` 可选模块）
+
+| 动作 | 条件与结果 |
+|---|---|
+| `reproduction.FillMilk` / `DrainMilk` | `roles.owner` 有 `reproduction.Lactation`；按正整数 `amount` 填入/排出 `milk` 储量（填入受容量截断并置 `producing`，排出不足拒绝），并同步 `fluids.BreastMilkAccount` 的 `received`/`emitted`。 |
+| `excretion.FillBowel` | `roles.owner` 有 `excretion.Bowel`；按 `amount`（g）增加内容物并记录 `produced`，超过容量截断并记 `leaked`，同步 `urgency`/`overflowing`，要求 `consistency`。 |
+| `excretion.Defecate` / `excretion.Expel` | `roles.owner` 有 `Bowel`，`roles.target` 为已存在实体；按 `amount`（`mode=exact` 默认或 `up_to`）扣减 `current`、累计 `expelled`，并在目标创建或增加 `excretion.Stool`。 |
+| `excretion.LeakBowel` | 同上但计入 `leaked`，用于非主动失禁/溢出。 |
+| `excretion.TransferStool` | `roles.source/target` 之间转移已有 `excretion.Stool` 的 `amount`（`exact/up_to`），清空来源时移除该组件。 |
+| `excretion.CleanResidue` | `roles.owner` 至少挂载 `excretion.Stool` 或 `excretion.Residue`；移除这些残留组件。 |
 
 这些动作只返回组件前后值，不写余额、图边、位置或结果历史；需要图关系、组合部件、守恒账本和定时结算的行为继续使用世界/故事声明的变换与约束。标准库模块启动时由 `stdlib.rewrites(selected_modules)` 合并声明式约束与变换，与世界的声明及故事的声明顺序依次合并；任意两层出现同名项会拒绝启动，避免静默覆盖。
 
