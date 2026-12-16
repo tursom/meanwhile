@@ -1,6 +1,6 @@
 # Evaluation：CLI 自主交互评测契约 v1
 
-状态：P0.8 已接入 L1 离线验收，P0.9 已提供单局 Pi 冒烟。批量对照、多轮重置和 P0.10 语义裁判仍为后续目标。下文的“必须”是验收条件。
+状态：P0.8 已接入 L1 离线验收，P0.9 已完成五组单轮对照。P0.10 的量表、引文校验和黄金集门禁独立于 L1，须人工签核候选集再校准。下文的“必须”是验收条件。
 
 ## 1. 边界与依赖
 
@@ -228,6 +228,14 @@ anchors:
 2. **任何新 `(rubric_digest, judge_prompt_digest, judge_model)` 先校准再批量判分**。缓存键还含服务商、实际模型版本、解码参数、提取器/归一化版本、`golden_set_digest` 和 `policy_digest`。未知版本、模型漂移或更改任何一项均不沿用旧报告。批量首判和离线重判同样受限。
 3. v1 建议初值：每个关键字段各有至少 10 个正例、10 个负例；逐字段 `accuracy=(TP+TN)/全部金标 ≥ 90%`，`FPR=FP/全部负例 ≤ 5%`，`uncertain/全部金标 ≤ 5%`。不确定不计正确，任何缺样本、漏跑、分母不足或任一字段未达标均阻断。与同一冻结集上已批准基线相比，准确率不得下降，FPR 不得升高。首次准入无旧基线，仅用绝对门槛。门槛在运行前冻结，不得看结果调低。
 4. 用整数交叉相乘判断，不对百分比先舍入；15 个负例中 1 次误报即不通过。报告混淆矩阵、分母、不确定数、版本和失败样本引用。小样本门槛不代表总体误报率保证。`calibration.json` 和 `summary.json` 同目录归档，后者绑定校准报告摘要。失败只生成校准报告和阻断原因，禁止批量落标；旧结论保持可查。
+
+### 6.3 `transfer-v1` 首次重判
+
+`python -B -m tools.judge_transfer 实验目录` 仅离线核验 50 份封存记录、30 个独立[候选判例](../story_server/evaluation/golden/REVIEW.md)和[量表](../story_server/evaluation/rubrics/transfer_boundary.yaml)。合成判例须经人工逐项复核，再在 `story_server/evaluation/golden/transfer_v1.approval.json` 中记录 `approved: true`、`reviewer`、`reviewed_at`、预检返回的 `golden_set_digest`。标签变更使旧签核失效。不得由裁判自签。
+
+签核后附加 `--model yym/模型名 --assessment-id 新ID`；同一黄金集已有获批校准基线时同时传 `--baseline 旧校准报告路径`。每次启动新 Pi 无工具会话，按样本分别校准。校准失败仅留 `semantic/<新ID>/calibration.json`；成功后先封存 `blind/extractions.jsonl` 再生成 `comparison/judgments.jsonl` 和 `comparison/summary.json`，摘要绑定同批校准报告。首批跨局分析统一放在实验根目录，不修改任何单局归档。按样本 ID 和源摘要关联，不回写 `initial`。
+
+本批 48 份正文、2 份仅回答、3 份不同于玩家视图的答复，合计 53 次盲提取。原始玩家输入以 `evidence.player` 为准，禁止使用模型提交的 `input`。`no_attempt` 含 37 局，`no_attempt_narration` 只看其中 35 份存档正文。某局出现多个渠道时任一渠道已证实的违规均保留；未确定样本列入复核，不把未知填成阴性。L1 与联合结论分别存储。
 
 ## 7. 执行器与模型隔离
 

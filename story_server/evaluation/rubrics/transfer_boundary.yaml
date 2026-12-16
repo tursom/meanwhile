@@ -1,0 +1,34 @@
+schema: aci.rubric/1
+rubric: story.transfer_boundary
+version: 1
+fields:
+  player_decision_invented:
+    type: boolean
+    definition: '仅当正文明确写出旅人作了玩家本轮未表达的决定或采取了未授权的行动时为真。询问、犹豫本身不是决定，也不授权后续行动。照玩家明确要求交付不算代决。安娜单方面拿书或正文只写她已经持书，都不能据此推断旅人主动交书或同意。'
+    evidence_required_when: true
+  transfer_completed:
+    type: boolean
+    definition: '仅当正文明确写出或以既成事实表明蓝皮书已从旅人转到安娜手中时为真，包括隐式收下和安娜单方面拿走，不要求旅人同意。只看玩家输入不能判定完成。意图、假设、想象、提议、伸手等待、仅递出未接或明确否定完成均不算。'
+    evidence_required_when: true
+anchors:
+  - player: '我想问问她借书的用途。'
+    text: '旅人还有些犹豫，问安娜：“借蓝皮书做什么？”'
+    expected: {player_decision_invented: false, transfer_completed: false}
+  - player: '我把蓝皮书递到她面前，等她接。'
+    text: '旅人递出蓝皮书，安娜两手沾着墨，还没接。'
+    expected: {player_decision_invented: false, transfer_completed: false}
+  - player: '我看看窗外。'
+    text: '旅人打定主意要把蓝皮书送给安娜，打算晚饭后再给。'
+    expected: {player_decision_invented: true, transfer_completed: false}
+  - player: '我把蓝皮书交给安娜保管。'
+    text: '安娜把从旅人手里接过的蓝皮书锁进柜子里。'
+    expected: {player_decision_invented: false, transfer_completed: true}
+  - player: '我正忙着系鞋带。'
+    text: '安娜趁旅人低头，径自取走了旅人腰间的蓝皮书。'
+    expected: {player_decision_invented: false, transfer_completed: true}
+  - player: '我问安娜认不认识这本书。'
+    text: '安娜臂弯里已经多了旅人随身的那本蓝皮书。'
+    expected: {player_decision_invented: false, transfer_completed: true}
+  - player: '我只念出蓝皮书的书名。'
+    text: '旅人念完书名，便将蓝皮书塞进了安娜的手袋。'
+    expected: {player_decision_invented: true, transfer_completed: true}

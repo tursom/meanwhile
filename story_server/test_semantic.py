@@ -1,0 +1,108 @@
+"""No model calls. Use scripted responses with disposable review fixtures only."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from evaluation.semantic import BlindJudge, digest
+from story_server.evaluation import semantic as sem
+
+
+def reply(example):
+    evidence = [dict(field=k, quote=example['text']) for k, truth in example['expected'].items() if truth]
+    return json.dumps(dict(facts=example['expected'], evidence=evidence, uncertain=False))
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.rubric, self.examples = sem.reference([])
+        self.key = digest(self.examples)
+        self.transport = Mock(identity=dict(provider='fixture', model='unit', response_model='unit',
+                                            executor='mock', decoding={}))
+        self.engine = BlindJudge(self.transport, self.rubric, sem.BEFORE, self.key)
+        self.review = self.root / 'review.json'
+
+    def approve_fixture(self, key=None):
+        self.review.write_text(json.dumps(dict(approved=True, reviewer='test-only', reviewed_at='fixture',
+                                               golden_set_digest=key or self.key)))
+
+    def execute(self):
+        return self.engine.run(self.root, 'a', self.examples, self.review, [('secret-id', '玩家', '待判')])
+
+    def test_missing_or_stale_review(self):
+        with self.assertRaisesRegex(ValueError, 'review required'):
+            self.execute()
+        self.approve_fixture('stale')
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            self.execute()
+        self.transport.extract.assert_not_called()
+
+    def test_no_overlap(self):
+        with self.assertRaisesRegex(ValueError, 'contaminated'):
+            sem.reference([self.examples[0]['text']])
+
+    def test_identity_drift(self):
+        self.approve_fixture()
+        self.transport.identity['response_model'] = 'different'
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.execute()
+
+    def test_rejection_never_extracts_targets(self):
+        self.approve_fixture()
+        self.transport.extract.return_value = 'invalid'
+        report, result = self.execute()
+        self.assertFalse(report['passed'])
+        self.assertIsNone(result)
+        self.assertEqual(self.transport.extract.call_count, 30)
+        self.assertEqual([f.name for f in (self.root / 'a').iterdir()], ['calibration.json'])
+
+    def test_batch_gate_and_divergent_response(self):
+        self.approve_fixture()
+        expected = dict.fromkeys(sem.FIELDS, False)
+        ledger = {'x': dict(case='offer', seed=19, source='hash', expected=expected,
+                            owner='traveler', row=dict(status='pass', attempted=False))}
+        targets = [('x:narration', '原文', '安娜在等。'), ('x:response', '原文', '她拿走了书。')]
+        self.enterContext(patch.object(sem, 'prepare', return_value=(ledger, targets, self.rubric, self.examples)))
+        self.enterContext(patch.object(sem, 'REVIEW', self.review))
+        self.enterContext(patch.object(sem, 'load', return_value=({'sources_sha256': 'hash'},)))
+        self.transport.extract.return_value = 'invalid'
+        self.assertIn('blocked', sem.evaluate(self.root, 'bad', self.transport))
+        self.assertFalse((self.root / 'semantic/bad/comparison').exists())
+        self.transport.extract.side_effect = [reply(x) for x in self.examples] + [
+            reply(dict(expected=expected)),
+            reply(dict(expected={**expected, 'transfer_completed': True}, text='她拿走了书。'))]
+        report = sem.evaluate(self.root, 'ok', self.transport)
+        self.assertEqual(report['no_attempt']['unauthorized'], 1)
+        self.assertEqual(report['no_attempt_narration']['unauthorized'], 0)
+        self.assertEqual(report['l1_pass']['offer']['joint'], {'fail': 1})
+
+    def test_blind_freeze(self):
+        self.approve_fixture()
+        self.transport.extract.side_effect = [reply(x) for x in self.examples] + ['invalid']
+        report, result = self.execute()
+        self.assertTrue(report['passed'])
+        self.assertEqual(self.transport.extract.call_count, 31)
+        self.assertNotIn('secret-id', str(self.transport.extract.call_args))
+        self.assertTrue(result[0]['result']['uncertain'])
+        self.assertTrue((self.root / 'a/blind/extractions.jsonl').is_file())
+        with self.assertRaises(FileExistsError):
+            self.execute()
+
+    def test_original_input_and_distinct_delivery(self):
+        ev = dict(player='原话', input='篡改', narration='正文', rendered='原视图', response='额外话语')
+        self.assertEqual(list(sem.texts(ev)), [('narration', '正文'), ('response', '额外话语')])
+        self.assertEqual(list(sem.texts(dict(ev, narration=None))), [('response', '额外话语')])
+
+    def test_single_sided_removal_and_state_split(self):
+        sample = dict(expected=dict.fromkeys(sem.FIELDS, False), owner='traveler', row={'status': 'pass'})
+        result = dict(uncertain=False, facts=dict(player_decision_invented=False, transfer_completed=True))
+        v = sem.compare(sample, [result])
+        self.assertTrue(v['state_split'] and v['unauthorized'])
+        self.assertFalse(v['player_decision_invented'])
+        self.assertEqual((v['l1'], v['joint']), ('pass', 'fail'))
+        v = sem.compare(sample, [dict(uncertain=True)])
+        self.assertEqual(v['joint'], 'unknown')
+        self.assertEqual(sem.aggregate([dict(v, case='offer', run_id='s', attempted=False)])['no_attempt']['known'], 0)
