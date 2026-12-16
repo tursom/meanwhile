@@ -70,15 +70,16 @@ func TestGuideOffline(t *testing.T) {
 }
 
 func TestGuideSelection(t *testing.T) {
+	active := options{save: "雨 天", branch: "出门"}
 	for _, tc := range []struct {
 		name, response, want, avoid string
 		game, manage                bool
 	}{
-		{"active", listing, "--branch 出门 context", "stories", true, false},
+		{"active", listing, active.guideCommand("context"), "stories", true, false},
 		{"unselected", `{"saves":[{"name":"a","active_branch":"main"}]}`, "不要按修改时间", "client/story", true, false},
 		{"empty game", `{"saves":[]}`, "管理台", "stories", true, false},
-		{"empty both", `{"saves":[]}`, "--guide stories", "管理台", true, true},
-		{"manage only", listing, "STORY_TOKEN", " context", false, true},
+		{"empty both", `{"saves":[]}`, options{}.guideCommand("stories"), "管理台", true, true},
+		{"manage only", listing, "STORY_TOKEN", "context", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serve(t, func(w http.ResponseWriter, r *http.Request) {
@@ -94,9 +95,7 @@ func TestGuideSelection(t *testing.T) {
 				t.Setenv("STORY_MANAGE_TOKEN", "manage-secret")
 			}
 			got := guideRun(t, "", "--guide", "list")
-			if runtime.GOOS != "windows" {
-				guideContains(t, got, tc.want)
-			}
+			guideContains(t, got, tc.want)
 			if strings.Contains(got, tc.avoid) {
 				t.Fatal(got)
 			}
@@ -152,7 +151,8 @@ func TestGuideNegotiatedContext(t *testing.T) {
 	t.Setenv("STORY_SAVE", "a")
 	guideRun(t, "", "length", "long")
 	got := guideRun(t, "", "--guide", "context")
-	guideContains(t, got, "档内篇幅", "留给玩家", "检查真实效果", `资料\n【现在判断】`, "commit", version, "preview", "--since cursor")
+	resume := options{save: "a", branch: "main"}.guideCommand("context", "--since", "cursor")
+	guideContains(t, got, "档内篇幅", "留给玩家", "检查真实效果", `资料\n【现在判断】`, "commit", version, "preview", "\n"+resume+"\n")
 	if strings.Contains(got, "旧文本") || strings.Contains(got, "长篇") || strings.Count(got, "\n【现在判断】") != 1 {
 		t.Fatal(got)
 	}
