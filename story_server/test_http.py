@@ -40,7 +40,8 @@ class ScopedUser:
     def fresh_user(self, *, bind_engine=True):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.assertFalse(root.is_relative_to(ROOT))
-        self.enterContext(patch.dict(os.environ, STORY_MODE='single', STORY_DATA_DIR=str(root)))
+        self.enterContext(patch.dict(os.environ, STORY_MODE='single', STORY_DATA_DIR=str(root),
+                                     STORY_SAVE_BACKEND='sqlite'))
         for key in ('STORY_TOKEN', 'STORY_ADMIN_TOKEN', 'STORY_MANAGE_TOKEN', 'STORY_AUTHOR_TOKEN',
                     'STORY_WORKSHOP_HOME', 'STORY_SWARM_PEERS', 'STORY_FEATURES', 'STORY_ALLOWED_ORIGINS'):
             os.environ.pop(key, None)

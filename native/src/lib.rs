@@ -36,6 +36,8 @@ pub mod world_graph;
 use serde_json::Value;
 #[cfg(feature = "lsm")]
 pub use storage::lsm::LsmKind;
+#[cfg(feature = "sqlite")]
+pub use world::copy::{copy_store, store_digest};
 pub use world::{Candidate, Command, Engine, Intent, Outcome, Position, WorldStore};
 
 #[derive(Debug, thiserror::Error)]

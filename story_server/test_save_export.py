@@ -45,7 +45,8 @@ class PrivateFeaturesHTTP(IsolatedHTTP):
 
     def fresh_user(self):
         root = self.enterContext(TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, STORY_DATA_DIR=root, STORY_MODE='multi', STORY_OPEN_SIGNUP='1'))
+        self.enterContext(patch.dict(os.environ, STORY_DATA_DIR=root, STORY_MODE='multi', STORY_OPEN_SIGNUP='1',
+                                     STORY_SAVE_BACKEND='sqlite'))
         os.environ.pop('STORY_ADMIN_TOKEN', None)
         Accounts.initialize(password='test password only')
         self.accounts = self.enterContext(Accounts.open())

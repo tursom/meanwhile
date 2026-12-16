@@ -1,6 +1,7 @@
 """Cold storage for story slots. Callers hold locked() for the whole operation.
 
-The logical path is always NAME.sqlite, even while only NAME.sqlite.zst exists.
+The logical path is NAME.sqlite or NAME.blobdb. Both cold formats contain one
+verified SQLite WorldStore frame. The suffix selects the backend on restore.
 """
 
 from compression import zstd
@@ -12,6 +13,7 @@ import sqlite3
 import stat
 from tempfile import TemporaryDirectory
 
+import blob_slots
 import local_files as files
 from timeline import DB_VERSION
 
@@ -28,9 +30,46 @@ def locked(folder):
         yield
 
 
+SUFFIXES = ('.sqlite', '.blobdb')
+
+
 def names(folder):
-    return sorted({p.name.removesuffix('.zst').removesuffix('.sqlite')
-                   for p in folder.iterdir() if p.name.endswith(('.sqlite', '.sqlite.zst'))})
+    return sorted({p.name.removesuffix('.zst').removesuffix(suffix)
+                   for p in folder.iterdir() for suffix in SUFFIXES
+                   if p.name.endswith((suffix, suffix + '.zst'))})
+
+
+def _present(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _has_slot(path):
+    return _present(path) or _present(path.with_name(path.name + '.zst'))
+
+
+def creation_backend():
+    backend = os.environ.get('STORY_SAVE_BACKEND')
+    if backend is None:
+        return 'blobdb' if blob_slots.available() else 'sqlite'
+    if '.' + backend not in SUFFIXES:
+        raise ValueError('STORY_SAVE_BACKEND 只能是 sqlite 或 blobdb')
+    if backend == 'blobdb':
+        blob_slots.require_native()
+    return backend
+
+
+def slot_path(folder, name):
+    # Prefer the persisted format even if the creation policy changed. stored()
+    # checks collisions again under the directory lock before every operation.
+    for suffix in SUFFIXES:
+        path = folder / (name + suffix)
+        if _has_slot(path):
+            return path
+    return folder / f'{name}.{creation_backend()}'
 
 
 def regular(path):
@@ -44,16 +83,25 @@ def regular(path):
 
 
 def stored(path):
-    cold = path.with_suffix('.sqlite.zst')
-    hot_exists, cold_exists = regular(path), regular(cold)
+    if path.suffix in SUFFIXES and any(_has_slot(path.with_suffix(s)) for s in SUFFIXES if s != path.suffix):
+        raise ValueError(f'{path.stem} 存在同名的其他存储格式，请人工核对')
+    cold = path.with_name(path.name + '.zst')
+    if path.suffix == '.blobdb':
+        hot_exists = _present(path)
+        if hot_exists:
+            blob_slots.inspect(path)
+    else:
+        hot_exists = regular(path)
+    cold_exists = regular(cold)
     if hot_exists and cold_exists:
         raise ValueError(f'{path.stem} 同时存在数据库和归档，请人工核对')
     if os.name == 'nt' and (hot_exists or cold_exists):
         actual = path if hot_exists else cold
         if actual.name not in os.listdir(path.parent):
             raise ValueError(f'请使用存档原名（含大小写）：{path.stem}')
+    sqlite = path.with_suffix('.sqlite') if path.suffix == '.blobdb' else path
     for suffix in ('-journal', '-wal', '-shm'):
-        sidecar = path.with_name(path.name + suffix)
+        sidecar = sqlite.with_name(sqlite.name + suffix)
         if regular(sidecar):
             raise ValueError(f'存在 {sidecar.name}，请先关闭数据库并确认日志已合并')
     return path if hot_exists else cold if cold_exists else None
@@ -129,6 +177,10 @@ def _inspect(path, *, full=False):
 @contextmanager
 def reserve(path, *, check=False):
     """Prevent concurrent database access while retiring a hot file."""
+    if path.suffix == '.blobdb':
+        with blob_slots.reserve(path):
+            yield None
+        return
     stamp = _stamp(path)
     with _container(path, exclusive=True) as db:
         if check:
@@ -198,25 +250,77 @@ def _stamp(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def revision(path):
+    """Directory timestamps alone do not track branch or tag changes."""
+    stamp = _stamp(path)
+    if path.suffix != '.blobdb':
+        return stamp
+    from native_db import NativeDB
+    with closing(NativeDB(path, 'ro')) as db:
+        return stamp, db.info()
+
+
+def publish_blob(staging, target):
+    blob_slots.publish(staging, target)
+
+
+def thaw_budget(path, size, *, write):
+    # During a BlobDB restore the portable image, write log and flushed data
+    # can coexist. Always recheck actual disk usage before publication.
+    return 3 * size + 2**20 if write and path.suffix == '.blobdb' else size
+
+
 def _publish(path, staging, source, stamp):
     """Publish without replacement. A crash may leave both names, never neither."""
-    target = path.with_suffix('.sqlite.zst') if source == path else path
-    staging.chmod(0o600)
-    files.sync_file(staging)
+    target = path.with_name(path.name + '.zst') if source == path else path
     if stored(path) != source or _stamp(source) != stamp:
         raise ValueError(f'存档已变化：{path.stem}')
+    if target.suffix == '.blobdb':
+        publish_blob(staging, target)
+        if source is not None:
+            source.unlink()
+            with files.directory(path.parent) as folder:
+                files.sync_directory(folder)
+        return
+    staging.chmod(0o600)
+    files.sync_file(staging)
     with files.directory(path.parent) as folder:
         os.link(staging, target)
         staging.unlink()
         files.sync_directory(folder)
-        if source is not None:
+        if source is not None and source.suffix == '.blobdb':
+            blob_slots.retire(source)
+        elif source is not None:
             source.unlink()
             files.sync_directory(folder)
+
+
+def compress_blob(path, staging):
+    """Convert logical records offline, never archive a live RocksDB directory."""
+    native = blob_slots.require_native()
+    blob_slots.release(path)
+    with TemporaryDirectory(dir=staging.parent) as tmp:
+        portable = Path(tmp) / 'image.sqlite'
+        digest = native.copy_store(path, portable, 'blobdb', 'sqlite')
+        _inspect(portable, full=True)
+        with portable.open('rb') as src:
+            checksum = _compress(src, staging)
+        if _decode(staging) != checksum:
+            raise ValueError('归档回读与源文件不一致')
+        return digest
 
 
 def pack(path):
     if existing(path) != path:
         raise ValueError(f'已经归档：{path.stem}')
+    if path.suffix == '.blobdb':
+        with TemporaryDirectory(dir=path.parent) as tmp:
+            stamp = _stamp(path)
+            staging = Path(tmp) / 'archive.zst'
+            compress_blob(path, staging)
+            with reserve(path):
+                _publish(path, staging, path, stamp)
+        return
     with TemporaryDirectory(dir=path.parent) as tmp, reserve(path, check=True) as src:
         staging = Path(tmp) / 'archive.zst'
         stamp = _stamp(path)
@@ -234,7 +338,10 @@ def pack(path):
 
 @contextmanager
 def materialize(path, mode):
-    """Yield a SQLite path. Publish cold writes only after commit and close."""
+    """Yield the physical store. Publish cold writes only after commit and close."""
+    blob = path.suffix == '.blobdb'
+    if blob:
+        blob_slots.require_native()
     if mode == 'rwc':
         source = stored(path)
         if source is not None:
@@ -242,7 +349,8 @@ def materialize(path, mode):
     elif mode in ('ro', 'rw'):
         source = existing(path)
         if source == path:
-            _inspect(path)
+            if not blob:
+                _inspect(path)
             yield path
             return
     else:
@@ -253,7 +361,10 @@ def materialize(path, mode):
         stamp = _stamp(source)
         if source is None:
             # Only this private staging name may be initialized as an empty file.
-            staging.touch(mode=0o600, exist_ok=False)
+            if blob:
+                staging = Path(tmp) / 'slot.blobdb'
+            else:
+                staging.touch(mode=0o600, exist_ok=False)
         else:
             try:
                 with staging.open('xb') as dst:
@@ -265,11 +376,17 @@ def materialize(path, mode):
                     raise ValueError('解档回读与归档内容不一致')
             _inspect(staging, full=True)
             _check_nodes(staging)
+            if blob and mode != 'ro':
+                hot = Path(tmp) / 'slot.blobdb'
+                blob_slots.require_native().copy_store(staging, hot, 'sqlite', 'blobdb')
+                staging.unlink()
+                staging = hot
         yield staging
         if mode != 'ro':
             if existing(staging) != staging:
                 raise ValueError('存档暂存文件无效')
-            _inspect(staging)
+            if not blob:
+                _inspect(staging)
             if source is None:
                 _check_nodes(staging)  # A schema without a committed root is not a save.
             _publish(path, staging, source, stamp)
@@ -286,6 +403,9 @@ def delete(path):
     source = existing(path)
     if source == path:
         with reserve(path):
-            source.unlink()
+            if path.suffix == '.blobdb':
+                blob_slots.retire(source)
+            else:
+                source.unlink()
     else:
         source.unlink()

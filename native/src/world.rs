@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+#[cfg(feature = "sqlite")]
+pub(crate) mod copy;
 mod host;
 mod timeline;
 
@@ -73,6 +75,8 @@ enum Store {
     Memory(Memory),
     #[cfg(feature = "lsm")]
     Lsm(Box<crate::storage::lsm::Lsm>),
+    #[cfg(feature = "lsm")]
+    BlobSlot(Box<crate::storage::lsm::BlobSlot>),
     #[cfg(feature = "sqlite")]
     Sqlite(crate::storage::sqlite::Sqlite),
 }
@@ -133,6 +137,8 @@ impl Store {
             Store::Memory(db) => db.transaction(write, run),
             #[cfg(feature = "lsm")]
             Store::Lsm(db) => db.transaction(write, run),
+            #[cfg(feature = "lsm")]
+            Store::BlobSlot(db) => db.transaction(write, run),
             #[cfg(feature = "sqlite")]
             Store::Sqlite(db) => db.transaction(write, run),
         }
@@ -473,10 +479,13 @@ impl WorldStore for Engine {
             ..
         } = candidate;
         if external_receipt {
-            #[cfg(feature = "sqlite")]
-            let allowed = matches!(&self.backend, Store::Sqlite(db) if db.writing());
-            #[cfg(not(feature = "sqlite"))]
-            let allowed = false;
+            let allowed = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                Store::Sqlite(db) => db.writing(),
+                #[cfg(feature = "lsm")]
+                Store::BlobSlot(db) => db.writing(),
+                _ => false,
+            };
             if !allowed {
                 return Err(Error::Invalid(
                     "external receipt requires a write transaction",

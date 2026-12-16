@@ -232,7 +232,7 @@ def _verified(plan):
         try:
             origin, state, recall = _read(plan.target, plan.selection.characters)
             source = bridge.archive.existing(bridge._slot_path(plan.target[0]))
-            stamp = bridge.archive._stamp(source)
+            stamp = bridge.archive.revision(source)
         except HTTPException as exc:
             if exc.status_code not in (400, 404):
                 raise
@@ -356,7 +356,7 @@ def router():
                       engine_lock, bridge.slots_lock()):
                     lookup(body, target)
                     workspace.check_revision(plan.revision)
-                    if (bridge.archive.stored(bridge._slot_path(name)) != slot or bridge.archive._stamp(slot) != stamp
+                    if (bridge.archive.stored(bridge._slot_path(name)) != slot or bridge.archive.revision(slot) != stamp
                             or key in workspace.sources or source.namespace is None):
                         raise HTTPException(409, '来源或目标已变化，请重新预览')
                     library._store(parent, workspace, key, source)

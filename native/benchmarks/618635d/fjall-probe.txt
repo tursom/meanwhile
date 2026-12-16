@@ -1,0 +1,90 @@
+100000 nodes, same database, cache sweep
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=106445 rchar/get=1461889 syscr/get=2 read_bytes=0 cache_size=5481
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=44
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=107040 rchar/get=1461889 syscr/get=2 read_bytes=0 cache_size=5481
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=45
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=58776 rchar/get=873873 syscr/get=1 read_bytes=0 cache_size=593497
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=64
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=58632 rchar/get=873873 syscr/get=1 read_bytes=0 cache_size=593497
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=66
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=58374 rchar/get=873873 syscr/get=1 read_bytes=0 cache_size=593497
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=67
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=867 rchar/get=0 syscr/get=0 read_bytes=0 cache_size=1467370
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=96
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=897 rchar/get=0 syscr/get=0 read_bytes=0 cache_size=1467370
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=107064 rchar/get=1461889 syscr/get=2 read_bytes=0 cache_size=5481
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+
+100000 nodes, copy then reopen
+default
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=958556 pinned_index=646434 blobs=0
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=958556 pinned_index=646434 blobs=0
+ns/get=101024 rchar/get=1461889 syscr/get=2 read_bytes=0 cache_size=33418098
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=105529 rchar/get=1461889 syscr/get=2 read_bytes=0 cache_size=5481
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+pin
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=958556 pinned_index=646434 blobs=0
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=958556 pinned_index=646434 blobs=0
+ns/get=102424 rchar/get=1461889 syscr/get=2 read_bytes=0 cache_size=33418098
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=958556 pinned_index=646434 blobs=0
+ns/get=752 rchar/get=0 syscr/get=0 read_bytes=0 cache_size=5478
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=958556 pinned_index=646434 blobs=0
+partition
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=11204 blobs=0
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=11204 blobs=0
+ns/get=102531 rchar/get=1461889 syscr/get=2 read_bytes=0 cache_size=33418098
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=0 blobs=0
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=11204 blobs=0
+ns/get=1214 rchar/get=0 syscr/get=0 read_bytes=0 cache_size=11401
+levels=[0, 0, 0, 0, 0, 0, 2] pinned_filter=0 pinned_index=11204 blobs=0
+
+1000000 nodes, after three reader processes
+fjall default
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 12] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=98312 rchar/get=1380203 syscr/get=2 read_bytes=0 cache_size=5696
+levels=[0, 0, 0, 0, 0, 0, 12] pinned_filter=0 pinned_index=0 blobs=0
+fjall partition
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 12] pinned_filter=0 pinned_index=111820 blobs=0
+ns/get=1004 rchar/get=0 syscr/get=0 read_bytes=0 cache_size=12132
+levels=[0, 0, 0, 0, 0, 0, 12] pinned_filter=0 pinned_index=111820 blobs=0
+fjall-blob default
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 12] pinned_filter=0 pinned_index=0 blobs=0
+ns/get=96181 rchar/get=1380203 syscr/get=2 read_bytes=0 cache_size=5961
+levels=[0, 0, 0, 0, 0, 0, 12] pinned_filter=0 pinned_index=0 blobs=0
+fjall-blob partition
+cpus=12 cache_mib=32
+levels=[0, 0, 0, 0, 0, 0, 12] pinned_filter=0 pinned_index=111820 blobs=0
+ns/get=1092 rchar/get=0 syscr/get=0 read_bytes=0 cache_size=12397
+levels=[0, 0, 0, 0, 0, 0, 12] pinned_filter=0 pinned_index=111820 blobs=0

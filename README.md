@@ -114,7 +114,7 @@ python3 engine/story.py form --story old-town --start 初遇 --player shared.tur
 
 ### 世界与叙事工具
 
-- **时间线与分支（CAS 存储）**：每个存档对应一个 `saves/<档名>.sqlite` 文件，支持任意节点分叉（`fork`）、标签（`tag`）、撤销（`undo`）、差异对比（`diff`）、独立导出（`copy`）与 Zstd 冷归档（`archive` / `restore`）。
+- **时间线与分支（CAS 存储）** 每个存档对应一个 `saves/<档名>.sqlite` 文件或 `saves/<档名>.blobdb` 目录，支持任意节点分叉（`fork`）、标签（`tag`）、撤销（`undo`）、差异对比（`diff`）、独立导出（`copy`）与 Zstd 冷归档（`archive` / `restore`）。详见[存储后端与构建配置](native/LSM.md)。
 - **类型注册表与按需增量**：[模块化类型与组件](engine/TYPES.md)随时间线固定，使用 Pydantic v2 校验回合提交与快照状态；支持 `full` / `turn` / `delta` 增量上下文读取及 `control` 受控人物切换。
 - **故事自定义回合视图**：[TurnView](engine/VIEWS.md) 组合场景、正文、对白、交易记录与人物状态。可以在故事资源中声明视图，也能用 Python SDK 编译可复用视图包。
 - **空间、物品与感官隔离**：支持场景连通图、门锁状态、声音与气味跨房间衰减传播、人物独立感知（`scene --as`）与按需定时结算（`schedule`）。
@@ -227,7 +227,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 - [Native 构建、本地故事试跑与存档验证](native/README.md)
 - [Rust 世界内核：图计算、事务与持久化（设计提案）](engine/NATIVE_ENGINE.md)
 - [存档设计：版本化图、类型化数据块与叙事存储（设计提案）](engine/SAVE_STORAGE.md)
-- [SQLite 存档冷归档](engine/ARCHIVE.md)
+- [存档冷归档](engine/ARCHIVE.md)与[停服迁移、备份和恢复](native/BLOB_MIGRATION.md)
 
 ## 许可证
 

@@ -1,35 +1,52 @@
 //! File ownership and multi-command transactions for local CLI/HTTP hosts.
 use super::*;
 
-#[cfg(feature = "sqlite")]
+#[cfg(all(test, feature = "lsm"))]
+mod blob_tests;
+
+#[cfg(any(feature = "sqlite", feature = "lsm"))]
 impl Engine {
+    /// BlobDB host handles share a process-exclusive directory owner. `blobdb-create`
+    /// requires an absent path. `blobdb-ro` is a logical read-only handle on the
+    /// same recoverable database as `blobdb-rw`. Direct Engine::lsm stays exclusive.
     pub fn open_slot(path: &std::path::Path, mode: &str) -> Result<Self> {
+        #[cfg(feature = "sqlite")]
         use crate::storage::sqlite::Sqlite;
-        let db = match mode {
-            "ro" => Sqlite::open_readonly(path)?,
-            "rw" => Sqlite::open(path, false)?,
-            "empty" => Sqlite::initialize_empty(path)?,
+        let backend = match mode {
+            #[cfg(feature = "lsm")]
+            "blobdb-create" | "blobdb-ro" | "blobdb-rw" => {
+                Store::BlobSlot(Box::new(crate::storage::lsm::BlobSlot::open(path, mode)?))
+            }
+            #[cfg(feature = "sqlite")]
+            "ro" => Store::Sqlite(Sqlite::open_readonly(path)?),
+            #[cfg(feature = "sqlite")]
+            "rw" => Store::Sqlite(Sqlite::open(path, false)?),
+            #[cfg(feature = "sqlite")]
+            "empty" => Store::Sqlite(Sqlite::initialize_empty(path)?),
             _ => return Err(Error::Invalid("invalid slot mode")),
         };
         Ok(Self {
-            backend: Store::Sqlite(db),
+            backend,
             plans: PlanCache::default(),
         })
     }
 
     pub fn transaction(&mut self, action: &str) -> Result<()> {
-        let Store::Sqlite(db) = &mut self.backend else {
-            return Err(Error::Invalid("expected a file-backed slot"));
-        };
-        match action {
-            "snapshot" => db.workspace(false),
-            "stage" => db.workspace(true),
-            "read" => db.begin(false),
-            "write" => db.begin(true),
-            "commit" => db.end(true),
-            "rollback" => db.end(false),
-            "group" | "accept" | "discard" => db.group(action),
-            _ => Err(Error::Invalid("invalid transaction operation")),
+        match &mut self.backend {
+            #[cfg(feature = "lsm")]
+            Store::BlobSlot(db) => db.control(action),
+            #[cfg(feature = "sqlite")]
+            Store::Sqlite(db) => match action {
+                "snapshot" => db.workspace(false),
+                "stage" => db.workspace(true),
+                "read" => db.begin(false),
+                "write" => db.begin(true),
+                "commit" => db.end(true),
+                "rollback" => db.end(false),
+                "group" | "accept" | "discard" => db.group(action),
+                _ => Err(Error::Invalid("invalid transaction operation")),
+            },
+            _ => Err(Error::Invalid("expected a file-backed slot")),
         }
     }
 }

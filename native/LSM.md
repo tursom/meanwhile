@@ -1,6 +1,27 @@
 # WorldStore 本机 LSM 后端与性能测试
 
-`lsm` 是按需编译的实验功能。一个独占目录对应一个世界。`Engine::lsm`、`native_story.Story` 和离线 `world-store` 可以选后端。既有 SQLite 单文件、常驻服务、管理台、存档发现、冷归档和 HTTP 多命令事务保持原样。请使用受信私有目录，保留原档。LSM 路径不可交给 SQLite 的归档或迁移工具。
+最新的[全层分块回测](benchmarks/fjall-partition/README.md)覆盖随机读、写入量、重开及多档资源占用。分块前的数据见 [618635d 性能回测](benchmarks/618635d/README.md)和[重开慢读诊断](benchmarks/618635d/FJALL_REOPEN.md)。下方保留早期基线。
+
+`lsm` 按需编译。启用后，CLI、管理台和服务的新档默认使用集成 BlobDB。已有档按物理格式打开。`STORY_SAVE_BACKEND=sqlite` 可让新档继续使用 SQLite。未编入 `lsm` 的兼容包默认创建 SQLite，显式指定 BlobDB 时拒绝启动。其他三种 LSM 配置仍限 `Engine::lsm`、`native_story.Story` 和离线 `world-store` 实验。请使用可信私有目录，保留原档。
+
+## 服务和管理台
+
+构建一次带 BlobDB 的 wheel，安装到使用同一存档目录的所有宿主环境。使用 Python 3.14、Rust stable、C++ 工具链和 libclang。仓库根目录下的 Linux 示例使用独立 wheel 目录，避免误装同版本号的兼容包。
+
+```sh
+export CXX=clang++
+wheel=$(mktemp -d)
+admin/.venv/bin/python -m pip wheel --no-deps --no-cache-dir \
+  --config-settings='build-args=--locked --features python,lsm' --wheel-dir "$wheel" ./native
+admin/.venv/bin/python -m pip install --no-deps --force-reinstall "$wheel"/*.whl
+engine/.venv/bin/python -m pip install --no-deps --force-reinstall "$wheel"/*.whl
+export STORY_SAVE_BACKEND=blobdb
+export STORY_BLOBDB_IDLE_SLOTS=8
+```
+
+- `saves/NAME.blobdb` 是一个独立目录。`WORLDSTORE` 标识格式，`data/` 由 RocksDB 管理。已有 `NAME.sqlite` 文件继续使用 SQLite。四种热冷名称同名时拒绝操作。具体转换和恢复步骤见[离线迁移](BLOB_MIGRATION.md)与[冷归档](../engine/ARCHIVE.md)。账号、预算和工坊数据库不随存档切换。
+- 单进程服务中的请求各自拥有事务，同一档共享底层数据库。`STORY_BLOBDB_IDLE_SLOTS` 控制每个服务实例最多额外保留多少个最近访问的热档，跨用户共用总上限，范围 0–1024，默认 8，0 表示请求结束即释放。缓存仅持有无事务只读句柄，按完整路径索引。快照、账号授权和回执仍逐请求处理。淘汰不会关闭活跃请求。维护操作先释放缓存，仍被其他请求占用时拒绝退役。离线工具与服务不要并发打开同一档。
+- BlobDB 的 `ro` 限制逻辑写入。底层开库可以恢复 WAL、更新诊断日志或触发合并，需可写目录。单档诊断日志保留上限设置为 2，级别为 Warn，提交仍同步 WAL。历史块大量共享，默认关闭主动 Blob GC 搬迁，见[压力与退出测试](BLOB_GC.md)。
 
 | 名称 | 实现 | 大值处理 |
 |---|---|---|
@@ -11,6 +32,8 @@
 | `fjall-blob` | 同一 Fjall 的 KV separation | 4 KiB 起分离 |
 
 两种 LSM 都使用 16 MiB 写缓冲目标，关闭额外的数据库压缩。分离阈值作用于引擎编码后的记录，保留 MWBL 的校验、内容寻址与压缩。后台合并、缓存和日志保留沿用各库默认配置。
+
+新建的 `fjall` 和 `fjall-blob` 从 L0 开始分块写入 Bloom 过滤器和块索引。这样即使 SST 直接移动到深层，重开后也能按需缓存元数据。旧库沿用创建时持久化的策略，可以继续读写。要应用新策略，请保留原目录，另建新库导入并核验。重开或只替换程序不会转换旧库。
 
 ## 使用
 
@@ -37,7 +60,7 @@ Python 使用 `Story(path, create=True, backend='fjall')` 新建，关闭后用 
 - [适配器](src/storage/lsm.rs) 对 `WORLDSTORE` 文件持独占锁，目录标记记录格式版本及后端。引擎持有唯一数据库句柄，不允许另一个实例同时打开。写入者必须遵守这套目录约定。
 - 每条命令先在内存中暂存修改，可读到自己的写入。预演或校验失败直接丢弃修改。成功时通过单个 RocksDB `WriteBatch` 加 `sync=true` 或 Fjall `batch` 加 `SyncAll` 持久化。候选发布仍检查基线和回执。存储 I/O 失败后须重开并核对请求结果。
 - [契约测试](tests/world.rs) 覆盖分支、撤销、预演、冲突、回执、导入失败回滚、复制、重开和排他打开。[进程退出测试](tests/test_lsm.py) 在成功提交和分叉后直接退出写进程，重新核对分支、个人经历与回执。未模拟断电、写入中途设备故障或文件系统损坏。
-- 大型导入会在内存中暂存整批数据。LSM 尚未实现 SQLite 宿主的外层 `stage`、`snapshot`、保存点和独立公开回执事务。接入服务之前需要解决并发句柄、归档、备份和迁移。
+- BlobDB 宿主的 `snapshot` 与 `stage` 固定 RocksDB 快照，`stage` 发布前检查序列号。普通写事务持有写入许可并支持嵌套保存点，最终用一个同步批次发布全部记录和回执。低层直接打开仍要求独占目录。`import_file` 仍暂存整批数据，已有 Native 档跨后端转换使用有界批次复制到私有临时目标，完整校验后再发布。
 
 ## 复测
 

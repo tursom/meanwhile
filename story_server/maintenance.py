@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 import archive
+import blob_slots
 import composition
 import setting
 import story
@@ -80,12 +81,12 @@ def _locked():
 
 def _pin(path):
     source = archive.existing(path)
-    return source, archive._stamp(source)
+    return source, archive.revision(source)
 
 
 def _unchanged(path, pin):
     source, stamp = pin
-    if archive.stored(path) != source or archive._stamp(source) != stamp:
+    if archive.stored(path) != source or archive.revision(source) != stamp:
         raise story.VersionConflict('存档已变化，请重新读取并确认')
 
 
@@ -171,27 +172,43 @@ def _storage(name, branch, body, *, cold):
     with ExitStack() as stack:
         with _locked():
             path = _path(name)
-            source, stamp = pin = _pin(path)
+            source, _ = pin = _pin(path)
+            stamp = archive._stamp(source)
+            blob = path.suffix == '.blobdb'
             if cold != (source == path):
                 raise ValueError('已经归档' if cold else '未归档')
             if cold:
-                size = source.stat().st_size
-                # Zstandard's compression bound, including small frame overhead.
-                stack.enter_context(storage.reserve(size + (size >> 8) + 65536, archive=True))
+                size = blob_slots.inspect(path) if blob else source.stat().st_size
+                # BlobDB also needs a portable SQLite image during compression.
+                peak = 4 * size + 2**20 if blob else size + (size >> 8) + 65536
+                stack.enter_context(storage.reserve(peak, archive=True))
                 staging = Path(stack.enter_context(TemporaryDirectory(dir=path.parent))) / 'archive.zst'
                 physical = path
             else:
-                stack.enter_context(storage.reserve(_thaw_size(path, source)))
+                size = _thaw_size(path, source)
+                stack.enter_context(storage.reserve(archive.thaw_budget(path, size, write=True)))
                 physical = staging = stack.enter_context(archive.materialize(path, 'ro'))
             with story.database(physical) as db, db:
                 db.begin()
                 node = _head(path, db, branch, body)
-            if cold:
+            if cold and blob:
+                digest = archive.compress_blob(path, staging)
+                if staging.stat().st_size >= size:
+                    raise HTTPException(507, '归档不能减少占用，已保留原档')
+            elif cold:
                 _compress(path, staging)
+            elif blob:
+                staging = physical.with_name('restored.blobdb')
+                blob_slots.require_native().copy_store(physical, staging, 'sqlite', 'blobdb')
         # Preparation released the directory lock. Refuse any intervening change,
         # including a different branch write or a same-name replacement.
         with storage.publication(), _locked():
             _unchanged(path, pin)
+            if cold and blob:
+                blob_slots.release(path)
+                if blob_slots.require_native().store_digest(path, 'blobdb') != digest:
+                    # A receipt-only write can leave the catalog unchanged.
+                    raise story.VersionConflict('存档已变化，请重新读取并确认')
             disk_check(storage.root)
             with archive.reserve(path) if cold else nullcontext():
                 archive._publish(path, staging, source, stamp)
@@ -226,7 +243,8 @@ def _change_cast(name, branch, body):
             if origin == path:
                 raise ValueError('请从另一个存档邀请')
             pins = {p: _pin(p) for p in (path, origin) if p is not None}
-            thaw = sum(_thaw_size(p, source) for p, (source, _) in pins.items())
+            thaw = sum(archive.thaw_budget(p, _thaw_size(p, source), write=p == path)
+                       for p, (source, _) in pins.items() if p != source)
             if thaw:
                 claims.enter_context(storage.reserve(thaw))
             db = stack.enter_context(story.database(path, 'rw'))

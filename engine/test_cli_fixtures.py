@@ -16,7 +16,7 @@ def offline_environment():
     with TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         env = {k: v for k, v in os.environ.items() if not k.startswith('STORY_')}
-        env.update(STORY_MODE='single', STORY_DATA_DIR=str(root / 'data'))
+        env.update(STORY_MODE='single', STORY_DATA_DIR=str(root / 'data'), STORY_SAVE_BACKEND='sqlite')
         # Direct runs from engine/ also need the server package and the admin loader.
         with (patch.dict(os.environ, env, clear=True),
               patch.object(sys, 'path', [str(repo), str(repo / 'admin'), *sys.path])):

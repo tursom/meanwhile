@@ -57,7 +57,7 @@
 | 找回节点 7 | `fork 恢复 --node 7` | 从指定节点开启新分支；仅回看用 `show --node 7` |
 | 比较两个节点 | `diff 7 8` | 查看动态状态差异，不比较本轮文本和操作记录 |
 
-每个存档对应 `saves/档名.sqlite` 或 `saves/档名.sqlite.zst` 一个文件，`saves/CURRENT` 是只记录当前档名的文本文件。每个档记住自己的当前分支，默认 `main`。只用引擎提供的接口操作，同类名称不覆盖。归档要求所有读写端均已升级，详见 [Zstd 冷归档](ARCHIVE.md)。
+每个存档对应 `saves/档名.sqlite` 文件或 `saves/档名.blobdb` 目录。冷档在对应名称后加 `.zst`。`saves/CURRENT` 是只记录当前档名的文本文件。每个档记住自己的当前分支，默认 `main`。只用引擎提供的接口操作，同名不覆盖。归档要求所有读写端均已升级，详见 [Zstd 冷归档](ARCHIVE.md)。
 
 第 0 步表示导入或开局。每次正式互动在同一个事务中追加节点并移动分支头。各节点直接引用世界、私有记录和摘要，未修改的数据块由本档各节点共享。新档独立记录节点总数，时间线按游标分页。开档时将故事、世界和依赖包的资源目录及世界书锁定在 `resources.catalog`。`resources`、`stories`、`card`、`form` 查的是当前清单。续玩以本档 `context` 为准，核对锁定内容用 `show --json`。详见 [存储与时间线](TIMELINE.md)。
 
@@ -324,7 +324,7 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 
 可复用玩法优先查 `types list`，再用[类型包、组件和分支声明](TYPES.md)。临时单体状态仍可使用带生命周期的 `extensions`。普通回合用顶层 `definitions` 声明 `local.*`，顶层 `components` 挂载或更新，不写入 `changes`。先做完整预演。未挂载原生能力时对应字段不存在，不能用 `null` 代替缺席或借普通回合新增。
 
-运行时只接受 Native SQLite（`application_id=0x4d574c44`、`user_version=1`），逻辑世界仍为 `schema_version=14`。原 v14/12 存档请按[时间线迁移说明](TIMELINE.md)停机离线迁移并校验，更早版本先用对应历史发行物升级到 v14/12。不能只改版本号。角色经历已独立存储，普通读档不运行历史叙事或补写角色判断。
+运行时接受 Native SQLite（`application_id=0x4d574c44`、`user_version=1`）以及[配套扩展](../native/LSM.md)提供的 BlobDB。逻辑世界仍为 `schema_version=14`。原 v14/12 存档请按[时间线迁移说明](TIMELINE.md)停机离线迁移并校验，更早版本先用对应历史发行物升级到 v14/12。不能只改版本号。角色经历已独立存储，普通读档不运行历史叙事或补写角色判断。
 
 ## Windows 离线 CLI
 

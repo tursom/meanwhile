@@ -28,7 +28,11 @@ class NativeDB(Story):
         self._pending_node = None
         self.in_transaction = False
         self.creating = mode == 'rwc'
-        if self.creating and not path.exists():
+        if Path(path).suffix == '.blobdb':
+            from blob_slots import require_native
+            require_native()
+            super().__init__(path, mode='blobdb-create' if self.creating else f'blobdb-{mode}')
+        elif self.creating and not path.exists():
             super().__init__(path, create=True)
         else:
             super().__init__(path, mode='empty' if self.creating else mode)
@@ -71,10 +75,12 @@ class NativeDB(Story):
     @contextmanager
     def group(self):
         self._world.transaction('group')
+        pending = self._pending_node
         try:
             yield
         except BaseException:
             self._world.transaction('discard')
+            self._pending_node = pending
             raise
         else:
             self._world.transaction('accept')

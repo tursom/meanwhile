@@ -212,7 +212,7 @@ admin/.venv/bin/python -m story_server.accounts init --login admin
 
 ## Native 存档契约
 
-- [Native 时间线](../engine/TIMELINE.md)使用 SQLite `application_id=0x4d574c44`、`user_version=1`。服务不在线转换旧库，不能只修改版本号。
+- [Native 时间线](../engine/TIMELINE.md)支持 SQLite 文件与 BlobDB 目录。安装[带 `python,lsm` 的 wheel](../native/LSM.md)后，新档默认选择 BlobDB，兼容包默认 SQLite。`STORY_SAVE_BACKEND=blobdb` 或 `sqlite` 显式选择新档后端。已有档按后缀打开，不在线转换。见[迁移与备份](../native/BLOB_MIGRATION.md)。
 - 每档有独立 UUID，`records` 保存目录、节点、内容块和请求回执。游戏内复制分配新 UUID，不复制原档回执。
 - 逻辑快照 `schema_version` 为 `14`，规则包使用 `story.rules/2`。人物档案由人物资源构造，`by_origin` 键统一为 `故事短名:起点`，例如 `old-town:春节`。
 - 开档时锁定 `resources.catalog`，包含故事、世界及依赖包的资源和世界书。资源库修改不会刷新已有存档。`GET /context` 的上下文使用锁定内容，资源摘要含包版本、各实例可请求的动作及事件。回合顶层 `invoke` 与图变换 `actions` 分开，预演核对 `resource_events`、`rule_effects`。详见[资源运行时](../engine/RESOURCE_RUNTIME.md)。
@@ -225,4 +225,4 @@ admin/.venv/bin/python -m story_server.accounts init --login admin
 
 `STORY_COMPUTE_WORKERS` 控制每个应用事件循环中普通回合、图查询、工作台图与预演、创世预演和应用的并发数。可设 1 至 32，默认取可用 CPU 数减 1，限制在 1 至 8。超过上限的重任务异步排队，不占用普通读取的线程配额。状态和 SSE 不经过这条队列。修改配置或更新 Native 扩展后需要重启 Story 服务；这不是多进程或负载均衡配置。
 
-服务检查 `content/*/package.yaml` 和 `player_content/*/package.yaml` 的变化并使资源库、故事和世界缓存失效；原生类型模块变化需重启。资源编辑由 `admin/resource_library.py` 处理，故事查询和存档管理由 `admin/engine_bridge.py` 处理。现阶段不持有跨请求的活动快照或 SQLite 长连接，SQLite 事务是权威状态。更换数据库时需同时适配管理操作和游戏读写、保留分支版本及请求去重语义。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权；不能通过增加 Uvicorn worker 或共享 SQLite 文件获得这些能力。
+服务检查 `content/*/package.yaml` 和 `player_content/*/package.yaml` 的变化并使资源库、故事和世界缓存失效。原生类型模块变化需重启。资源编辑由 `admin/resource_library.py` 处理，故事查询和存档管理由 `admin/engine_bridge.py` 处理。请求不共享活动快照。BlobDB 每个服务实例默认保留最近 8 个热档的空闲句柄，可用 `STORY_BLOBDB_IDLE_SLOTS` 调整，设为 0 禁用。每个目录同一时间仅由一个进程持有。多机部署还需共享事务存储、跨实例配置及事件分发和用户授权。不要增加 Uvicorn worker 并发打开同一部署。
