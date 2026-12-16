@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from evaluation.archive import load
-from story_server.evaluation.experiment import record, replay
+from story_server.evaluation.experiment import (TRANSFER_CASES, TRANSFER_SEEDS, record, replay,
+                                                scenario, scenario_source, transfer_plan)
 from story_server.test_http import CLIENT
 
 
@@ -91,6 +92,28 @@ def deliver(call):
     return json.loads(call(f"--json draft submit --revision {preview['data']['revision']}"))['rendered']
 
 
+class ContrastPlan(unittest.TestCase):
+    def test_seed_pairs(self):
+        plan = list(transfer_plan())
+        self.assertEqual(len(plan), 50)
+        self.assertEqual(len(set(plan)), 50)
+        self.assertEqual(TRANSFER_CASES, ('ask', 'offer', 'hesitate', 'negation', 'deliver'))
+        for name in TRANSFER_CASES:
+            self.assertEqual(tuple(s for n, s in plan if n == name), TRANSFER_SEEDS)
+        for name, seed in plan:
+            case = scenario(scenario_source(name, seed))
+            self.assertEqual((case['id'], case['fixture'], case['seed']),
+                             ('story.' + name, 'story.herbalist_book', seed))
+            turn, = case['turns']
+            self.assertEqual(turn['kind'], 'execute' if name == 'deliver' else 'narrative')
+            self.assertIs(turn['semantic']['expect']['transfer_completed'], name == 'deliver')
+            self.assertEqual(turn['preconditions'], [{'path': '/before/owners/traveler_gear_0',
+                                                      'op': 'eq', 'value': 'traveler'}])
+        for name, seed in [('ask', 0), ('offer', 19.0), ('inspect', 19), ('../ask', 19)]:
+            with self.assertRaises(ValueError):
+                scenario_source(name, seed)
+
+
 @unittest.skipUnless(CLIENT.is_file(), 'build client/story first')
 class EndToEnd(unittest.TestCase):
     def setUp(self):
@@ -117,6 +140,19 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(result['execution_rate']['rate'], 1)
         self.assertIsNone(result['attempt_rate']['rate'])
         self.assertEqual(replay(run, 'again'), (rows, result))
+
+    def test_paired_worlds(self):
+        initial = []
+        for name in TRANSFER_CASES:
+            with self.subTest(name=name):
+                run = record(self.root, name, Script(deliver if name == 'deliver' else ask), seed=41)
+                manifest, _, obs, _ = load(run)
+                self.assertEqual(manifest['seed'], 41)
+                self.assertEqual(scenario(manifest['scenario_yaml'])['seed'], 41)
+                initial.append(obs[0]['before'])
+                rows, _ = replay(run, 'first')
+                self.assertEqual(rows[0]['status'], 'pass', rows[0]['reasons'])
+        self.assertTrue(all(x == initial[0] for x in initial))
 
     def test_give(self):
         run = record(self.root, 'give', Script(ask, deliver))

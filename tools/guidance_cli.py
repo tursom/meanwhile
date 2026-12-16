@@ -171,9 +171,13 @@ class Executor:
         verb = ''
         self.modes.clear()
         self.pending_delivery = None
+        denial = 'DENIED_TIMEOUT'
         try:
             if type(timeout) not in (float, int) or not 0 < timeout <= 86400:
                 raise ValueError
+            denial = 'DENIED_INPUT'
+            if isinstance(command, str) and not command.lstrip().startswith(('client/story', './client/story', 'printf ', 'echo ', 'cat ')):
+                denial = 'DENIED_NON_CLI'
             words, data = parse(command)
             if words[0] == 'cat':
                 self.files[words[2]] = data
@@ -181,9 +185,11 @@ class Executor:
                 status, code, text = 0, None, ''
             else:
                 args = words[1:]
+                denial = 'DENIED_CLI_ARGS'
                 verb, files = validate(args)
                 argv = ['client/story', *(a if a in PUBLIC else '<arg>' for a in args)]
                 if files and files[0] not in self.files:
+                    denial = 'DENIED_FILE'
                     raise ValueError
                 if files:
                     path = self.cwd / files[0]
@@ -211,7 +217,7 @@ class Executor:
         except (ValueError, RecursionError):
             status, code, text = 126, 'DENIED', 'Unsupported command or input. One permitted command per call.'
             if self.runner is not None:
-                self.runner.emit('tool.denied', {'error_code': code}, turn_index=index)
+                self.runner.emit('tool.denied', {'error_code': denial}, turn_index=index)
         except subprocess.TimeoutExpired:
             status, code, text = 124, 'TIMEOUT', 'Command timed out.'
         except OSError:

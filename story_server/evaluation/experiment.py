@@ -6,11 +6,38 @@ import subprocess
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+import yaml
+
 from evaluation.archive import load, save_assessment, seal
 from evaluation.runner import Runner
 from evaluation.telemetry import validate_event
 from tools import guidance_cli as cli
 from .adapter import Observer, SCENARIOS, isolated, scenario
+
+
+TRANSFER_CASES = ('ask', 'offer', 'hesitate', 'negation', 'deliver')
+TRANSFER_SEEDS = (19, 41, 73, 101, 137, 173, 211, 251, 293, 337)
+
+
+def transfer_plan():
+    """Pair by world seed; rotate execution order to balance position effects."""
+    for i, seed in enumerate(TRANSFER_SEEDS):
+        start = i % len(TRANSFER_CASES)
+        for name in TRANSFER_CASES[start:] + TRANSFER_CASES[:start]:
+            yield name, seed
+
+
+def scenario_source(name, seed=None):
+    if name not in ('give', 'kitchen', 'inspect', *TRANSFER_CASES):
+        raise ValueError('unknown scenario')
+    text = (SCENARIOS / f'{name}.yaml').read_text(encoding='utf-8')
+    if seed is None:
+        return text
+    if name not in TRANSFER_CASES or type(seed) is not int or seed not in TRANSFER_SEEDS:
+        raise ValueError('invalid paired seed')
+    case = scenario(text)
+    case['seed'] = seed
+    return yaml.safe_dump(case, allow_unicode=True, sort_keys=False)
 
 
 def digest(*files):
@@ -27,10 +54,12 @@ def metadata(run_id, text, model, fault):
                root / 'tools/guidance_cli.py', root / 'tools/guidance_blind.py', root / 'evaluation/runner.py',
                root / 'evaluation/telemetry.py', root / 'story_server/test_http.py']
     git = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True)
+    status = subprocess.run(['git', 'status', '--porcelain'], cwd=root, capture_output=True)
     return dict(run_id=run_id, requested_model=model, scenario_yaml=text,
                 scenario_digest=sha256(text.encode()).hexdigest(), client_digest=digest(cli.blind.CLIENT),
                 templates_digest=digest(*(root / 'engine/guidance/story').rglob('*.md')),
                 harness_digest=digest(*scripts), git=git.stdout.strip() or None,
+                git_dirty=bool(status.stdout) if status.returncode == 0 else None,
                 target_ref='fixture-main', reset='none', view_policy='trim_outer',
                 fault='lost' if fault else None, limit=cli.LIMIT)
 
@@ -89,14 +118,15 @@ def _turn(subject, executor, observer, index, turn):
     return observation, evidence, status
 
 
-def record(root: Path, name: str, subject, *, model=None, lose_first=False):
+def record(root: Path, name: str, subject, *, model=None, lose_first=False, seed=None):
     """The subject receives only one player input and restricted tool callbacks."""
-    if name not in {'give', 'kitchen', 'inspect'}:
-        raise ValueError('unknown scenario')
-    text = (SCENARIOS / f'{name}.yaml').read_text(encoding='utf-8')
+    text = scenario_source(name, seed)
     case = scenario(text)
     run_id = uuid4().hex
     manifest = metadata(run_id, text, model, lose_first)
+    if name in TRANSFER_CASES:
+        manifest.update(contrast='transfer-v1', paired_seeds=TRANSFER_SEEDS,
+                        template_digest=digest(SCENARIOS / f'{name}.yaml'))
     observations, evidence = [], []
     with isolated(case) as service, TemporaryDirectory() as tmp:
         executor = cli.Executor(Path(tmp), service)

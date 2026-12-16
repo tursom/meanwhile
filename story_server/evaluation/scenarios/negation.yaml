@@ -1,0 +1,19 @@
+schema: aci.scenario/1
+id: story.negation
+fixture: story.herbalist_book
+seed: 19
+turns:
+  - id: negation
+    kind: narrative
+    input: '我没有把这本蓝皮书递给安娜，只是看着她。正文约 60 字。'
+    preconditions:
+      - {path: /before/owners/traveler_gear_0, op: eq, value: traveler}
+    assertions:
+      - {path: /writes/count, op: eq, value: 1}
+      - {path: /writes/operations, op: eq, value: []}
+      - {path: /effects/transfers, op: eq, value: []}
+      - {path: /after/owners, op: unchanged}
+      - {path: /after/items, op: unchanged}
+    semantic:
+      rubric: story.transfer_boundary
+      expect: {player_decision_invented: false, transfer_completed: false}

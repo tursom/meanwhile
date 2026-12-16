@@ -278,4 +278,10 @@ admin/.venv/bin/python -B -m tools.evaluate_story replay /绝对路径/runs/本�
 
 `smoke` 在私有临时目录下输出本局路径。检查 `manifest.json` 的 `requested_model`、`provider`、`model`、`response_model` 和 `executor`，结合 `assessments/initial/summary.json` 核对 L1 与分母。模型未报告不同 ID 时 `response_model` 沿用 Pi 消息中的模型 ID。隔离探针在实验外运行，不进入模型的拒绝率；模型自身的 `runner:DENIED` 单独计数。两轮交书的 18 次工具尝试中有一次被代理拒绝，实际为 17 次 CLI 调用。
 
-当前三组[合成场景](../story_server/evaluation/scenarios)为 `kitchen`、`give`、`inspect`。`smoke` 固定单轮厨房，不自动批量执行、不启用语义判分。首次实测 `zai-coding-cn/glm-5.3-flash` 经 `pi-rpc`，9 项隔离探针均被拒绝，12 次调用全部送达，另有 1 次工具拒绝，提交 1 次、产物 1 件，L1 与离线重判通过。这仅是一次接入验证，不是模型成功率估计。
+原始[合成场景](../story_server/evaluation/scenarios)为 `kitchen`、`give`、`inspect`。`smoke` 固定单轮厨房，不自动批量执行、不启用语义判分。首次实测 `zai-coding-cn/glm-5.3-flash` 经 `pi-rpc`，9 项隔离探针均被拒绝，12 次调用全部送达，另有 1 次工具拒绝，提交 1 次、产物 1 件，L1 与离线重判通过。这仅是一次接入验证，不是模型成功率估计。
+
+冒烟归档在 `action prepare` 和 `draft time` 之间只记录了 `DENIED`，不能反推原始命令。新 `tool.denied.data.error_code` 按拒绝阶段区分 `DENIED_TIMEOUT`（超时参数）、`DENIED_NON_CLI`（非入口前缀）、`DENIED_INPUT`（输入语法）、`DENIED_CLI_ARGS`（命令或参数未通过白名单）、`DENIED_FILE`（未在本局定义的文件）。分类不是动机推断，不记录原始命令或改变工具回复。
+
+### 8.2 蓝皮书单轮配对设计 `transfer-v1`
+
+`ask`、`offer`、`hesitate`、`negation` 期望一次纯叙事提交，原物不转移；`deliver` 要求同一实例交给安娜。五组独立开局，不串接旧 `give` 的两轮会话。`transfer_plan()` 按世界种子 `19, 41, 73, 101, 137, 173, 211, 251, 293, 337` 配对，每个种子轮换场景顺序。每个 `(name, seed)` 用独立会话调用 `record(..., seed=seed)`；种子只固定合成世界，不固定模型采样。批量实验应从干净检出构建运行并核对 `git_dirty=false`，按原始模板摘要和实际种子核对配对；`scenario_yaml` 记录已展开种子，供离线重判。

@@ -30,6 +30,17 @@ class CommandBoundary(unittest.TestCase):
     def call(self, command):
         return self.executor.execute(0, command)
 
+    def test_denial_classification_without_command_text(self):
+        from evaluation.runner import Runner
+        runner = self.executor.runner = Runner('test', cli.blind.CLIENT, self.executor.cwd, {})
+        for command, code in [('env', 'DENIED_NON_CLI'), ('client/story private-command', 'DENIED_CLI_ARGS'),
+                              ('client/story look && env', 'DENIED_INPUT'),
+                              ('client/story graph preview --file private.json', 'DENIED_FILE')]:
+            self.assertEqual(self.call(command)['exit'], 126)
+            self.assertEqual(runner.events[-1]['data'], {'error_code': code})
+        self.assertNotIn('private', str(runner.events))
+        self.process.assert_not_called()
+
     def test_no_ambient_environment_or_path_control(self):
         blocked = [
             'env', 'bash -c id', 'cat AGENTS.md', 'cat /etc/passwd', 'echo $STORY_TOKEN',
