@@ -59,6 +59,18 @@ class ScriptedCLI(unittest.TestCase):
         self.assertEqual(self.judge.identity, expected)
         self.run.assert_called_once()
 
+    def test_astra_explicit_low(self):
+        judge = pi.Judge('yym/gpt-6.3-astra')
+        self.assertEqual(judge.identity['decoding']['thinking'], 'low')
+        def reject(cmd, **kw):
+            self.assertEqual(cmd[cmd.index('--thinking') + 1], 'low')
+            self.assertEqual(kw['env']['JUDGE_THINKING'], 'low')
+            return subprocess.CompletedProcess(cmd, 1, b'')
+        self.run.side_effect = reject
+        with self.assertRaises(ChildProcessError):
+            judge.extract(SYSTEM, USER)
+        self.run.assert_called_once()
+
     def test_no_implicit_provider_or_cli_patterns(self):
         for model in (None, '', MODEL, 'other/' + MODEL, 'yym/', 'yym/*', SPEC + ':low', SPEC + '\n',
                       'yym/--help', SPEC + ',other', 'yym/../file', 'yym/a b'):

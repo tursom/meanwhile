@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from . import calibration, judges
-from .archive import _decode, _identifier, _records, _stage, _write
+from .archive import _decode, _directory, _identifier, _read, _records, _stage, _write
 
 
 def digest(value):
@@ -74,7 +74,7 @@ class BlindJudge:
     def run(self, directory, assessment_id, examples, review_path, targets, *, baseline=None):
         """Always recalibrate. No caller-supplied flag can authorize a failed judge."""
         target = directory / _identifier(assessment_id)
-        if target.exists():
+        if (target / 'blind').exists():
             raise FileExistsError(target)
         golden_digest = digest(examples)
         if golden_digest != self.fingerprint['golden_set_digest']:
@@ -83,20 +83,48 @@ class BlindJudge:
         if baseline is not None and (baseline['fingerprint']['golden_set_digest'] != golden_digest
                                      or baseline['passed'] is not True):
             raise ValueError('incompatible calibration baseline')
-        results = {row['id']: self.extract(row['player'], row['text']) for row in examples}
+        checkpoint = directory / ('.pending-' + assessment_id)
+        checkpoint.mkdir(mode=0o700, exist_ok=True)
+        _directory(checkpoint)
+        pin = dict(fingerprint=self.fingerprint, review=review, baseline=digest(baseline),
+                   targets=digest(targets))
+        config = checkpoint / 'config.json'
+        if not config.exists():
+            _write(config, [pin])
+        if _decode(_read(config)) != pin:
+            raise ValueError('cannot resume with a changed calibration or cohort')
+
+        def once(stage, index, player, text):
+            folder = checkpoint / f'{stage}-{index:03d}'
+            if not folder.exists():
+                value = self.extract(player, text)
+                with _stage(folder) as tmp:
+                    _write(tmp / 'result.json', [dict(input=digest([player, text]), result=value)])
+            _directory(folder)
+            value = _decode(_read(folder / 'result.json'))
+            if value['input'] != digest([player, text]):
+                raise ValueError('checkpoint input mismatch')
+            return value['result']
+
+        results = {row['id']: once('calibration', i, row['player'], row['text']) for i, row in enumerate(examples)}
         report = calibration.calibrate(examples, results, fields=list(self.rubric['fields']), baseline=baseline)
         report.update(fingerprint=self.fingerprint, review=review, results=results,
                       baseline_digest=digest(baseline) if baseline is not None else None)
-        with _stage(target) as stage:
-            _write(stage / 'calibration.json', [report])
+        if target.exists():
+            _directory(target)
+            if _decode(_read(target / 'calibration.json')) != report:
+                raise ValueError('changed calibration report')
+        else:
+            with _stage(target) as stage:
+                _write(stage / 'calibration.json', [report])
         if not report['passed']:
             return report, None
         # Keep the join key local. Neither the expected facts nor the ledger
         # are visible to the extractor, even for calibration examples.
         outputs = []
-        for key, player, text in targets:
+        for i, (key, player, text) in enumerate(targets):
             outputs.append(dict(key=key, evidence_digest=digest([player, text]),
-                                result=self.extract(player, text)))
+                                result=once('target', i, player, text)))
         with _stage(target / 'blind') as stage:
             _write(stage / 'extractions.jsonl', outputs)
         frozen = _records((target / 'blind/extractions.jsonl').read_bytes())

@@ -9,7 +9,11 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-_THINKING = 'off'
+def _thinking(model):
+    # This route rejects the reasoning effort 'none' emitted for Pi's off level.
+    return 'low' if model == 'gpt-6.3-astra' else 'off'
+
+
 _PATH = '/usr/local/bin:/usr/bin:/bin'
 _WORKSPACE = Path(__file__).resolve().parents[1]
 
@@ -83,7 +87,7 @@ def _environment(root, model):
                *(f'--allow-fs-read={p}' for p in reads)]
     return dict(PATH=_PATH, HOME=str(root), TMPDIR=str(root), PI_CODING_AGENT_DIR=str(agent),
                 PI_OFFLINE='1', PI_TELEMETRY='0', NODE_OPTIONS=' '.join(options),
-                JUDGE_MODEL=model, JUDGE_THINKING=_THINKING)
+                JUDGE_MODEL=model, JUDGE_THINKING=_thinking(model))
 
 
 def _object(pairs):
@@ -134,7 +138,7 @@ def _answer(stdout, cwd, model, system, user):
             'text_start', 'text_delta', 'text_end', 'thinking_start', 'thinking_delta', 'thinking_end'))
     msg = event['message']
     check_identity(msg)
-    _require(msg['stopReason'] == 'stop' and msg['thinkingLevel'] == _THINKING and 'errorMessage' not in msg)
+    _require(msg['stopReason'] == 'stop' and msg['thinkingLevel'] == _thinking(model) and 'errorMessage' not in msg)
     text = []
     for block in msg['content']:
         if block['type'] == 'text':
@@ -161,7 +165,7 @@ class Judge:
     @property
     def identity(self) -> dict:
         return dict(provider='yym', model=self._model, response_model=self._model,
-                    executor='pi-json', decoding=dict(thinking=_THINKING))
+                    executor='pi-json', decoding=dict(thinking=_thinking(self._model)))
 
     def extract(self, system: str, user: str) -> str:
         if not all(isinstance(s, str) and s.strip() for s in (system, user)):
@@ -179,7 +183,7 @@ class Judge:
                 command = ['pi', '--mode', 'json', '--print', '--offline', '--no-session', '--no-tools',
                            '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates',
                            '--no-themes', '--no-approve', '--extension', str(guard), '--provider', 'yym',
-                           '--model', self._model, '--thinking', _THINKING, '--system-prompt', str(prompt)]
+                           '--model', self._model, '--thinking', _thinking(self._model), '--system-prompt', str(prompt)]
                 reply = subprocess.run(command, input=json.dumps(user).encode(), cwd=cwd, shell=False,
                                        env=_environment(root, self._model), stdout=subprocess.PIPE,
                                        stderr=subprocess.DEVNULL, timeout=120)

@@ -50,6 +50,18 @@ class GateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             self.execute()
 
+    def test_resumes_same_inputs_only(self):
+        self.approve_fixture()
+        self.transport.extract.side_effect = [reply(self.examples[0]), ChildProcessError()]
+        with self.assertRaises(ChildProcessError):
+            self.execute()
+        with self.assertRaisesRegex(ValueError, 'cannot resume'):
+            self.engine.run(self.root, 'a', self.examples, self.review, [('other', 'new', 'new')])
+        self.transport.extract.side_effect = [reply(x) for x in self.examples[1:]] + ['invalid']
+        report, _ = self.execute()
+        self.assertTrue(report['passed'])
+        self.assertEqual(self.transport.extract.call_count, 32)
+
     def test_rejection_never_extracts_targets(self):
         self.approve_fixture()
         self.transport.extract.return_value = 'invalid'
