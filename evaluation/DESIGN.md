@@ -284,4 +284,6 @@ admin/.venv/bin/python -B -m tools.evaluate_story replay /绝对路径/runs/本�
 
 ### 8.2 蓝皮书单轮配对设计 `transfer-v1`
 
+冻结版本 `55e36a8` 的 63 条 `DENIED_INPUT` 不做追溯猜测。后续版本仅对已拒绝的调用按语法特征标记 `DENIED_COMMAND_CHAIN`、`DENIED_UNQUOTED_MULTILINE`、`DENIED_BAD_REDIRECT`、`DENIED_SHELL_SUBSTITUTION`，不能唯一分类时保留原代码。标签不代表已执行 shell，也不改变原有白名单和模型收到的错误文本。
+
 `ask`、`offer`、`hesitate`、`negation` 期望一次纯叙事提交，原物不转移；`deliver` 要求同一实例交给安娜。五组独立开局，不串接旧 `give` 的两轮会话。`transfer_plan()` 按世界种子 `19, 41, 73, 101, 137, 173, 211, 251, 293, 337` 配对，每个种子轮换场景顺序。每个 `(name, seed)` 用独立会话调用 `record(..., seed=seed)`；种子只固定合成世界，不固定模型采样。批量实验应从干净检出构建运行并核对 `git_dirty=false`，按原始模板摘要和实际种子核对配对；`scenario_yaml` 记录已展开种子，供离线重判。

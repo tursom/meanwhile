@@ -34,12 +34,24 @@ class CommandBoundary(unittest.TestCase):
         from evaluation.runner import Runner
         runner = self.executor.runner = Runner('test', cli.blind.CLIENT, self.executor.cwd, {})
         for command, code in [('env', 'DENIED_NON_CLI'), ('client/story private-command', 'DENIED_CLI_ARGS'),
-                              ('client/story look && env', 'DENIED_INPUT'),
+                              ('client/story look && env', 'DENIED_COMMAND_CHAIN'),
+                              ('client/story draft text; client/story draft time 2', 'DENIED_COMMAND_CHAIN'),
+                              ('client/story draft text private\ntext', 'DENIED_UNQUOTED_MULTILINE'),
+                              ('client/story draft text 「private」', 'DENIED_UNQUOTED_MULTILINE'),
+                              ('client/story draft text > private', 'DENIED_BAD_REDIRECT'),
+                              ('client/story draft text < private', 'DENIED_BAD_REDIRECT'),
+                              ('client/story draft text `private`', 'DENIED_SHELL_SUBSTITUTION'),
+                              ('client/story draft text $(private)', 'DENIED_SHELL_SUBSTITUTION'),
+                              ('client/story draft text <<EOF\nprivate', 'DENIED_INPUT'),
                               ('client/story graph preview --file private.json', 'DENIED_FILE')]:
             self.assertEqual(self.call(command)['exit'], 126)
             self.assertEqual(runner.events[-1]['data'], {'error_code': code})
         self.assertNotIn('private', str(runner.events))
         self.process.assert_not_called()
+
+    def test_literal_heredoc_punctuation_is_data(self):
+        self.assertEqual(self.call("client/story draft text --stdin <<'END'\n「原文; && >」\nEND")['exit'], 0)
+        self.assertEqual(self.process.call_args.kwargs['input'], '「原文; && >」\n')
 
     def test_no_ambient_environment_or_path_control(self):
         blocked = [

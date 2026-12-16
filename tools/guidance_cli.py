@@ -141,6 +141,24 @@ def parse(command):
     return words, data or ''
 
 
+def denied_syntax(command, fallback):
+    """Classify already rejected input only. Never emit text or retry parsing it."""
+    if fallback not in ('DENIED_INPUT', 'DENIED_CLI_ARGS') or not isinstance(command, str) or len(command) > 65536:
+        return fallback
+    line, nl, rest = command.strip(' \t\n').partition('\n')
+    if '`' in command or '$(' in command or '${' in command:
+        return 'DENIED_SHELL_SUBSTITUTION'
+    if '&&' in line or ';' in line or '||' in line:
+        return 'DENIED_COMMAND_CHAIN'
+    if nl and '<<' not in line:
+        return 'DENIED_UNQUOTED_MULTILINE'
+    if '>' in line or re.search(r'(?<!<)<(?!<)', line):
+        return 'DENIED_BAD_REDIRECT'
+    if re.search(r'\bdraft\s+(?:input|text)\s+(?:d\d+\s+)?[“「]', line):
+        return 'DENIED_UNQUOTED_MULTILINE'
+    return fallback
+
+
 class Executor:
     def __init__(self, root, service, *, runner=None):
         if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', service.url) or not service.tokens['game']:
@@ -217,7 +235,7 @@ class Executor:
         except (ValueError, RecursionError):
             status, code, text = 126, 'DENIED', 'Unsupported command or input. One permitted command per call.'
             if self.runner is not None:
-                self.runner.emit('tool.denied', {'error_code': denial}, turn_index=index)
+                self.runner.emit('tool.denied', {'error_code': denied_syntax(command, denial)}, turn_index=index)
         except subprocess.TimeoutExpired:
             status, code, text = 124, 'TIMEOUT', 'Command timed out.'
         except OSError:
