@@ -41,7 +41,7 @@ def _private(info, directory=False):
 
 
 def _root(create):
-    raw = os.getenv('STORY_DATA_DIR', str(Path.home() / '.local' / 'share' / 'meanwhile'))
+    raw = os.getenv('STORY_DATA_DIR', '~/.local/share/meanwhile')
     if not raw:
         raise AccountError(503, 'invalid_data_directory')
     root = Path(raw).expanduser().absolute()

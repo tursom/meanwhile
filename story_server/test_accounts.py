@@ -42,6 +42,13 @@ class IdentityTest(unittest.TestCase):
         a = self.enterContext(Accounts.open())
         return a, a.authenticate(a.login('oWNER', PASSWORD)['token'])
 
+    def test_explicit_data_directory_without_home(self):
+        with patch.object(os.path, 'expanduser', return_value='~'):
+            with Accounts.open() as a:
+                self.assertEqual(a.root, self.root)
+            with patch.dict(os.environ, STORY_DATA_DIR=''):
+                self.assertEqual(self.error(503, Accounts.open), 'invalid_data_directory')
+
     def test_startup_and_offline(self):
         def open_once(_):
             with Accounts.open() as a:
