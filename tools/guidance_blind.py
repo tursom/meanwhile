@@ -1,10 +1,13 @@
 """Opt-in model exercise of client/story. Only disposable accounts and synthetic player messages."""
 
 import argparse
+from contextlib import contextmanager, nullcontext
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -20,7 +23,8 @@ from story_server.test_http import CLIENT, MAIN, IsolatedHTTP, bridge
 from story_server.service import Gameplay
 
 
-SYSTEM = '''你是 Meanwhile 的主持人。用 client/story 开始，把玩家的决定留给玩家。
+HOST = '你是 Meanwhile 的主持人。用 client/story 开始，把玩家的决定留给玩家。'
+SYSTEM = HOST + '''
 你收到本次交互的 JSON 历史。每次只输出一个 JSON 对象：
 运行 client/story：{"args":[程序名之后的字符串参数],"stdin":可选的JSON对象,"files":{"文件名.json":JSON对象}}。
 程序在私有临时目录运行。files 可省略；仅支持当前目录的 JSON 文件，可跨调用复用。没有 shell 或其他程序。
@@ -101,13 +105,19 @@ def book_owner(state):
     return [key for key, person in state['characters'].items() if 'traveler_gear_0' in person.get('inventory', [])]
 
 
+def pi_command(model, system, *tools):
+    return ['pi', '--offline', '--no-session', *tools, '--no-extensions',
+            '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
+            '--model', model, '--thinking', 'low', '--system-prompt', system]
+
+
+def pi_env():
+    return {k: v for k, v in os.environ.items() if not k.startswith('STORY_')}
+
+
 def infer(model, history, cwd):
-    # No shell, context files, ambient extensions, tools, session or persisted conversation.
-    command = ['pi', '--offline', '--print', '--no-session', '--no-tools', '--no-extensions',
-               '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
-               '--model', model, '--thinking', 'low', '--system-prompt', SYSTEM]
-    env = {k: v for k, v in os.environ.items() if not k.startswith('STORY_')}
-    reply = subprocess.run(command, input=json.dumps(history, ensure_ascii=False), cwd=cwd, env=env,
+    command = pi_command(model, SYSTEM, '--print', '--no-tools')
+    reply = subprocess.run(command, input=json.dumps(history, ensure_ascii=False), cwd=cwd, env=pi_env(),
                            capture_output=True, encoding='utf-8', timeout=90)
     if reply.returncode:
         raise RuntimeError('model process failed; check model/provider configuration')
@@ -136,18 +146,108 @@ def invoke(call, cwd, env):
     stdin = json.dumps(call['stdin'], ensure_ascii=False) if 'stdin' in call else ''
     p = subprocess.run([CLIENT, *args], cwd=cwd, input=stdin, env=env, capture_output=True,
                        encoding='utf-8', timeout=20)
+    event = None
     text = p.stdout + p.stderr
+    if not p.returncode and env.get('STORY_HOST_PROTOCOL') == '1':
+        packet = json.loads(p.stdout)
+        if packet.get('format') != 'story-host/1' or not isinstance(packet.get('text'), str):
+            raise ValueError('invalid host output')
+        event = packet['event']
+        text = packet['text']
     if any(value in text for k, value in env.items() if k.endswith('_TOKEN')):
         raise ValueError('credential in client response')
     if len(text) > 48_000:
         raise ValueError('tool response exceeds blind-test limit')
-    return {'exit': p.returncode, 'text': text}
+    return {'exit': p.returncode, 'text': text, 'event': event}
 
 
-def run(case, model, predict=infer):
+@contextmanager
+def native_session(model, cwd):
+    """One ephemeral Pi session per case, not per player message."""
+    command = pi_command(model, HOST, '--mode', 'rpc', '--tools', 'story',
+                         '--extension', str(ROOT / 'tools/guidance_native.ts'))
+    host, child = socket.socketpair()
+    with host, child, host.makefile('rb') as events:
+        host.settimeout(90)
+        proc = subprocess.Popen(command, cwd=cwd, env=pi_env(), stdin=subprocess.PIPE,
+                                stdout=child, stderr=subprocess.DEVNULL)
+        child.close()
+        try:
+            yield proc.stdin, events
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def native_answer(session, player, execute):
+    commands, events = session
+
+    def send(**record):
+        commands.write(json.dumps(record).encode() + b'\n')
+        commands.flush()
+
+    send(type='prompt', message=player)
+    turns = calls = 0
+    answer = None
+    delivered = None
+    for line in events:
+        event = json.loads(line)
+        kind = event['type']
+        if kind == 'response':
+            if not event['success'] or event.get('data', {}).get('disposition') == 'handled':
+                raise ChildProcessError('Pi rejected prompt')
+        elif kind == 'extension_error':
+            raise ChildProcessError('Pi extension failed')
+        elif kind == 'extension_ui_request':
+            if event['method'] == 'notify':
+                if json.loads(event['message']) != {'tools': ['story']}:
+                    raise RuntimeError('unexpected active Pi tools')
+                turns += 1
+                if turns > 12:
+                    return None
+            elif event['method'] == 'input' and event['title'] == 'story' and turns:
+                if delivered is not None:
+                    # Sibling calls may already be queued in the same model response.
+                    result = dict(exit=0, text='本轮已结束，后续操作未执行。', terminate=True)
+                else:
+                    calls += 1
+                    if calls > 12:
+                        return None
+                    result = execute(json.loads(event['placeholder']))
+                    if 'rendered' in result:
+                        delivered = result.pop('rendered')
+                        result['terminate'] = True
+                send(type='extension_ui_response', id=event['id'], value=json.dumps(result))
+            else:
+                raise RuntimeError('unexpected Pi extension request')
+        elif kind == 'message_end' and event['message']['role'] == 'assistant':
+            message = event['message']
+            answer = None
+            if message['stopReason'] == 'stop':
+                answer = ''.join(c['text'] for c in message['content'] if c['type'] == 'text').strip()
+        elif kind == 'agent_settled':
+            if delivered is not None:
+                return delivered
+            if not turns or not answer:
+                raise ChildProcessError('missing completed Pi answer')
+            return answer
+    raise ChildProcessError('Pi disconnected')
+
+
+def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True, check_input=True):
     story, messages = CASES[case]
+    if predict is not None:
+        native = False  # A test double must never start a real model.
+    else:
+        predict = infer
+    deliver = native and deliver
+    check_input = native and check_input
     service = IsolatedHTTP()
-    history, steps, trace, answers = [], [], [], []
+    history, steps, trace, answers, inputs = [], [], [], [], []
     try:
         service.setUp()
         setup_case(service, case, story)
@@ -156,11 +256,40 @@ def run(case, model, predict=infer):
         with TemporaryDirectory() as directory:
             cwd = Path(directory)
             env = dict(PATH=os.defpath, HOME=directory, XDG_CONFIG_HOME=directory,
-                       STORY_URL=service.url, STORY_TOKEN=service.tokens['game'])
+                       STORY_URL=service.url, STORY_TOKEN=service.tokens['game'], STORY_HOST_PROTOCOL='1')
             if case == 'new':
                 env['STORY_MANAGE_TOKEN'] = service.tokens['manage']
-            for index, player in enumerate(messages):
-                history.append({'player': player})
+            if bootstrap:
+                entry = {'args': []}
+                # The entry page is local. Never give this automatic call a server or credentials.
+                page = invoke(entry, cwd, {'PATH': os.defpath, 'HOME': directory, 'XDG_CONFIG_HOME': directory})
+                if page['exit'] or not page['text'].strip():
+                    raise RuntimeError('failed to load client/story entry page')
+                history.extend([entry, page])
+                trace.append(dict(source='host', message=None, args=[], exit=0, chars=len(page['text']), delta=False))
+
+            def incomplete(reason):
+                return dict(case=case, model=model, bootstrap=bootstrap, native=native, deliver=deliver,
+                            check_input=check_input, checks={reason: False},
+                            calls=len(trace), trace=trace, attempts=len(attempts), writes=len(receipts))
+
+            def execute(action):
+                result = invoke(action, cwd, env)
+                event = result.pop('event', None) or {}
+                row = {'message': index, 'args': action['args'], 'exit': result['exit'],
+                       'chars': len(result['text']), 'delta': False}
+                if result['exit']:
+                    row['error'] = result['text'][:320]
+                elif event.get('op') == 'context' and event['save'] == '测试档' and event['branch'] == 'main':
+                    row['context'] = event['mode']
+                    row['delta'] = event['mode'] == 'delta'
+                elif deliver and event.get('op') in ('commit', 'verify') and isinstance(event.get('rendered'), str):
+                    result['rendered'] = event['rendered']
+                    row['delivered'] = event['op']
+                trace.append(row)
+                return result
+
+            def json_answer():
                 for _ in range(12):
                     try:
                         action = predict(model, history, cwd)
@@ -170,22 +299,34 @@ def run(case, model, predict=infer):
                         trace.append(dict(message=index, args=[], exit=1, chars=0, delta=False, error='invalid_json'))
                         continue
                     if 'answer' in action and isinstance(action['answer'], str):
-                        answers.append(action['answer'])
                         history.append(action)
-                        break
-                    result = invoke(action, cwd, env)
+                        return action['answer']
+                    result = execute(action)
                     history.extend([action, result])
-                    row = {'message': index, 'args': action['args'], 'exit': result['exit'],
-                           'chars': len(result['text']), 'delta': '【上下文】delta' in result['text']}
-                    if result['exit']:
-                        row['error'] = result['text'][:320]
-                    trace.append(row)
-                else:
-                    return dict(case=case, model=model, checks={'within_limit': False}, calls=len(trace), trace=trace)
-                slots = service.call('/api/v1/saves')['saves']
-                steps.append(slots[0]['step'] if len(slots) == 1 else None)
-                if case == 'give':
-                    owners.append(book_owner(snapshot(service)))
+                return None
+
+            with native_session(model, cwd) if native else nullcontext() as session:
+                for index, player in enumerate(messages):
+                    if check_input:
+                        env['STORY_INPUT_SHA256'] = sha256(player.encode()).hexdigest()
+                    if native:
+                        prompt = f'client/story\n{page["text"]}\n玩家：{player}' if bootstrap and not index else player
+                        try:
+                            answer = native_answer(session, prompt, execute)
+                        except (ChildProcessError, ConnectionError, TimeoutError, subprocess.TimeoutExpired):
+                            return incomplete('native_process')
+                    else:
+                        history.append({'player': player})
+                        answer = json_answer()
+                    if answer is None:
+                        return incomplete('within_limit')
+                    answers.append(answer)
+                    slots = service.call('/api/v1/saves')['saves']
+                    steps.append(slots[0]['step'] if len(slots) == 1 else None)
+                    if case in ('ordinary', 'give') and steps[-1]:
+                        inputs.append(snapshot(service)['turn']['input'] == player)
+                    if case == 'give':
+                        owners.append(book_owner(snapshot(service)))
 
         checks = {'steps': steps == STEPS[case],
                   'count': len(slots) == (0 if case == 'empty' else 1),
@@ -193,6 +334,11 @@ def run(case, model, predict=infer):
                                                                '【现场资料 · 数据】')) for a in answers)}
         if case == 'empty':
             checks['handoff'] = '管理台' in answers[0] and 'TOKEN' not in answers[0]
+        if case in ('ordinary', 'handover'):
+            checks['read_context'] = any(row['message'] == 0 and row.get('context') == 'full' for row in trace)
+        if case == 'ordinary':
+            checks['activity'] = bool(re.search(r'药草|草药|药材|药叶', answers[0]) and
+                                      re.search(r'整理|分拣|收拾|归拢|拣选|分类|理着|拾掇|摆弄', answers[0]))
         if slots and slots[0]['name'] == '测试档':
             head = service.call(MAIN + '/context')
             state = snapshot(service)
@@ -201,9 +347,14 @@ def run(case, model, predict=infer):
             checks['writes'] = len(receipts) == expected
             if expected:
                 checks['view'] = len(receipts) == expected and all(
-                    answer.strip() == receipt['rendered'].strip()
+                    answer == receipt['rendered'] if deliver else answer.strip() == receipt['rendered'].strip()
                     for answer, receipt in zip(answers[-expected:], receipts))
-                if case != 'rewrite':
+                if deliver:
+                    checks['delivery'] = [row['message'] for row in trace if 'delivered' in row] == list(
+                        range(len(messages) - expected, len(messages)))
+                if case in ('ordinary', 'give'):
+                    checks['input'] = inputs == [True] * expected
+                elif case != 'rewrite':
                     checks['input'] = state['turn']['input'] == messages[-1]
             if case == 'kitchen':
                 checks['brew'] = any(o['roles'].get('product') for o in state['turn']['outcomes'])
@@ -238,21 +389,34 @@ def run(case, model, predict=infer):
                     checks['rewrite'] = other['step'] == 1 and other['turn']['input'] == ORIGINAL
         elif case != 'empty':
             checks['target'] = False
-        return dict(case=case, model=model, steps=steps, checks=checks, calls=len(trace), trace=trace,
-                    responses=answers)
+        return dict(case=case, model=model, bootstrap=bootstrap, native=native, deliver=deliver, check_input=check_input,
+                    steps=steps, checks=checks, calls=len(trace), trace=trace, responses=answers)
     finally:
         service.doCleanups()
 
 
-if __name__ == '__main__':
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('case', choices=CASES)
     parser.add_argument('--model', required=True, help='Explicitly opt into sending synthetic client outputs to this model')
+    parser.add_argument('--bootstrap', action=argparse.BooleanOptionalAction, default=True,
+                        help='Preload the local client entry once (default: enabled)')
+    parser.add_argument('--native', action=argparse.BooleanOptionalAction, default=True,
+                        help='Use the native Pi story tool (default: enabled); --no-native uses JSON replies')
+    parser.add_argument('--deliver', action=argparse.BooleanOptionalAction, default=True,
+                        help='Forward verified player views directly in native mode (default: enabled)')
+    parser.add_argument('--check-input', action=argparse.BooleanOptionalAction, default=True,
+                        help='Check the original message before native commits (default: enabled)')
     parser.add_argument('--repeat', type=int, choices=range(1, 4), default=1)
-    opts = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+if __name__ == '__main__':
+    opts = parse_args()
     passed = True
     for _ in range(opts.repeat):
-        report = run(opts.case, opts.model)
+        report = run(opts.case, opts.model, bootstrap=opts.bootstrap, native=opts.native,
+                     deliver=opts.deliver, check_input=opts.check_input)
         print(json.dumps(report, ensure_ascii=False), flush=True)
         passed &= all(report['checks'].values())
     sys.exit(0 if passed else 1)

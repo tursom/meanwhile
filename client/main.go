@@ -51,7 +51,11 @@ type options struct {
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
+	entry := run
+	if os.Getenv("STORY_HOST_PROTOCOL") == "1" {
+		entry = runHosted
+	}
+	if err := entry(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "story:", err)
 		os.Exit(1)
 	}
@@ -371,6 +375,7 @@ type result struct {
 	NarrationHint         string  `json:"narration_hint"`
 	Approval              string  `json:"approval"`
 	Rendered              any     `json:"rendered"`
+	Mode                  string  `json:"mode"`
 	Version, Branch, Save string
 	Node, Step            *int64
 }
@@ -407,6 +412,11 @@ func (opt options) execute(api *apiClient, creds []credential, cmd string, args 
 	}
 	if err != nil {
 		return err
+	}
+	if _, hosted := out.(*hostOutput); hosted && cmd == "commit" {
+		if err := checkHostInput(body.(commitRequest)); err != nil {
+			return err
+		}
 	}
 	me, err := api.authenticate(creds, cmd == "me")
 	if err != nil {
@@ -493,6 +503,18 @@ func (opt options) execute(api *apiClient, creds []credential, cmd string, args 
 		text, ok = reply.Rendered.(string)
 		if !ok {
 			return errors.New("回合已提交，但响应缺少有效的 rendered 字符串，请核对存档，勿重试")
+		}
+	}
+	if cmd == "commit" {
+		if branch := body.(commitRequest).Regenerate; branch != "" {
+			opt.branch = branch
+		}
+		if err := opt.hostEvent(api, out, cmd, reply); err != nil {
+			return err
+		}
+	} else if cmd == "context" && !strings.Contains(endpoint, "regenerate=true") {
+		if err := opt.hostEvent(api, out, cmd, reply); err != nil {
+			return err
 		}
 	}
 	return api.output(out, opt.raw, data, text)

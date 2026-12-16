@@ -41,12 +41,13 @@ type guidePlan struct {
 type guideResponse struct {
 	result
 	Guide, Material, Data json.RawMessage
-	Mode, Cursor          string
+	Cursor                string
 }
 
 type guideRequest struct {
 	stage, file string
 	regenerate  bool
+	resuming    bool
 }
 
 // Derive the operation from the request we actually sent, not from report text.
@@ -56,6 +57,7 @@ func guideOperation(endpoint string, body any, args []string) guideRequest {
 	case strings.HasPrefix(endpoint, "/context?"):
 		u, _ := url.Parse(endpoint)
 		r.stage, r.regenerate = "context", u.Query().Get("regenerate") == "true"
+		r.resuming = u.Query().Get("since") != "" && u.Query().Get("mode") != "full" && !r.regenerate
 	case strings.HasPrefix(endpoint, "/guide?"):
 		r.stage = "help"
 	case endpoint == "/query":
@@ -272,7 +274,8 @@ func (g guidePlan) nextCommand(opt options, req guideRequest) string {
 			switch c.Code {
 			case "narration.control", "narration.material", "narration.view", "authoring.status", "cognition.memory",
 				"cognition.layered", "cognition.matters", "cognition.relevant", "cognition.speech", "cognition.recognition",
-				"simulation.resources", "simulation.regenerate", "simulation.switch", "simulation.results", "building.ticket":
+				"simulation.resources", "simulation.regenerate", "simulation.switch", "simulation.results", "building.ticket",
+				"interaction.transfer", "interaction.transfer_review", "simulation.no_actions":
 			default:
 				return ""
 			}
@@ -332,8 +335,11 @@ func (opt options) guideRead(req guideRequest, r guideResponse, data []byte) (st
 	fmt.Fprintf(&b, "【主持 · %s / %s · %s · %s · 只读】\n", guideJSON(opt.save), guideJSON(opt.branch), g.Target.Version, g.Stage)
 	if req.stage == "context" {
 		fmt.Fprintf(&b, "【上下文】%s cursor=%s\n", r.Mode, guideJSON(r.Cursor))
-		if r.Mode == "full" {
-			fmt.Fprintln(&b, "保留 cursor 供下轮读取；提交用版本，不用 cursor。")
+		if req.resuming && r.Mode == "full" {
+			fmt.Fprintln(&b, localReset)
+		}
+		if !req.regenerate && plainArg.MatchString(r.Cursor) && !strings.HasPrefix(r.Cursor, "-") {
+			fmt.Fprintln(&b, localCursor+"\n"+opt.guideCommand("context", "--since", r.Cursor))
 		}
 	}
 	for _, c := range g.Constraints {

@@ -124,6 +124,13 @@ def preview_plan(report, *, director=False, regenerate=False):
     elif complete:
         topic, status = 'simulation.review', 'review'
         evidence.insert(0, ('data', 'outcomes'))
+        if not facet and not receipt:
+            if not report['outcomes']:
+                limits.append('simulation.no_actions')
+            for i, outcome in enumerate(report['outcomes']):
+                if isinstance(outcome, dict) and outcome.get('type') == 'inventory.Give':
+                    block('interaction.transfer_review', 'outcomes', i, 'type')
+                    break
     else:
         return stop(stage)
     if topic in limits:

@@ -152,7 +152,7 @@ func TestGuideNegotiatedContext(t *testing.T) {
 	t.Setenv("STORY_SAVE", "a")
 	guideRun(t, "", "length", "long")
 	got := guideRun(t, "", "--guide", "context")
-	guideContains(t, got, "档内篇幅", "留给玩家", "检查真实效果", `资料\n【现在判断】`, "commit", version, "preview")
+	guideContains(t, got, "档内篇幅", "留给玩家", "检查真实效果", `资料\n【现在判断】`, "commit", version, "preview", "--since cursor")
 	if strings.Contains(got, "旧文本") || strings.Contains(got, "长篇") || strings.Count(got, "\n【现在判断】") != 1 {
 		t.Fatal(got)
 	}
@@ -276,7 +276,7 @@ func TestGuidePreviewBoundaries(t *testing.T) {
 
 func TestGuideReceiptAndRecovery(t *testing.T) {
 	for _, tc := range []struct{ name, errorBody, want string }{
-		{"ok", "", "--since 游标:" + version}, {"replayed", "", "没有再次推进"}, {"regenerate", "", "新线"},
+		{"ok", "", localResume + ":" + version}, {"replayed", "", "没有再次推进"}, {"regenerate", "", "新线"},
 		{"missing_view", "", "已写入，展示失败"}, {"corrupt", "", "写入结果未知"},
 		{"conflict", `{"code":"version_conflict","written":false}`, "--mode"},
 		{"preview", `{"code":"preview_required","written":false}`, "专项预演"},

@@ -13,12 +13,14 @@ const (
 	localChoose = "没有有效的当前目标。请按玩家指定的档和分支选择，用 --save 和 --branch 明确指定；不要按修改时间猜测。"
 	// local.conflict v1
 	localConflict = "版本冲突。保留私有草稿，重新读取同档同分支的完整现场，按新事实重新判断；不要替换版本强推旧稿。"
-	// local.continue v2
-	localContinue = "玩家要继续这条线吗？如果是，先读现场。可在 context 后加本轮关键词，多个词合成一个参数，如 context '门口 等雨'。只查档或讨论时，读完就停。"
+	// local.continue v3
+	localContinue = "列档只说明有哪些存档。问人物在做什么、物品归谁，即使要求“不推进”，也要先读下面的 context，按现场直接回答，不提交。仅问存档列表到这里就停。多个关键词合成一个参数。"
 	// local.create v1
 	localCreate = "确认开局后才可建档；文件含 story_id、上述来源、同一 start、player 和按题目 ID 填写的 answers。默认会切到新档，不切档传 switch_to:false。"
 	// local.created v1
 	localCreated = "只要求建档就停在第 0 步，不自动演出第一轮。玩家另行要求继续时，先核对主持权限、档名和分支，再读完整 context。"
+	// local.cursor v1
+	localCursor = "提交用版本。保留本次现场时，下轮同档同分支用这条续读命令："
 	// local.display v1
 	localDisplay = "【已写入，展示失败】请只读核对实际节点，不要重交。"
 	// local.empty v1
@@ -29,18 +31,24 @@ const (
 	localForm = "只预览就停。请宿主合并询问未回答的开放题和必要选择，不重复问已回答项，不外发隐藏字段。默认值见 detail；明确默认开局可跳过可选题，必填未齐先停。"
 	// local.handoff v1
 	localHandoff = "本次未建档。请玩家在管理台完成开局后再列档。不要向玩家索取令牌、建议给主持提升权限或改走离线写入。"
+	// local.input v1
+	localInput = "本次提交未发出。input 缺失或与玩家本轮原文不一致。逐字复制整条消息，保留引号、标点、空格、换行和篇幅要求，不含宿主入口说明或“玩家：”前缀。修正后重新预演。"
 	// local.invalid v1
 	localInvalid = "【预演未通过 · 只读】没有推进。先核对身份、目标和字段；按本档时间方式选择 minutes 或 advance，不要机械补字段。修正后重新预演。"
 	// local.manage v1
 	localManage = "管理凭据不能主持已有存档。继续游戏前请配置同一账号的 STORY_TOKEN。"
 	// local.preview v1
 	localPreview = "对照原阵容和草稿说明身份、关系变化及警告，不外发私密初值。预览不等于确认；有待决定项时停止，等待玩家明确答复。改稿或来源变化后重新预览。\n仅明确要求开局、必填齐全且必要确认完成后，才建档一次。沿用同稿、seed 和上述来源，移除 inspect；使用预设还须带回 preset_digest。默认会切到新档。"
-	// local.receipt v1
-	localReceipt = "只把下方玩家视图原样回复，等下一条玩家输入。不要再次提交。下一轮读现场："
+	// local.receipt v2
+	localReceipt = "本轮只原样回复下方玩家视图，勿重交。收到下一条剧情输入后，第一步必须读 context 更新现场，再写草稿。预演不能替代读取。"
 	// local.replayed v1
 	localReplayed = "已返回原回执，没有再次推进。原回执不代表最新头，不要再提交或重复交付。独立核对当前分支："
 	// local.required v1
 	localRequired = "需要专项预演。先按同一基线预演原草稿，处理全部核对项，改稿后重新预演。"
+	// local.reset v1
+	localReset = "本次未命中增量。以这份 full 替换旧现场，不要叠加；下次用这里的新 cursor，不要单传版本号。"
+	// local.resume v1
+	localResume = "仍保有现场：复制上次【上下文】下方的完整续读命令，保留 --since 后含两个点的真实 cursor。可在其末尾追加以下后缀（不可单传）："
 	// local.start v1
 	localStart = "你负责扮演世界和其他人物，把玩家的决定留给玩家。玩家可以同时扮演角色和指导写法；写作要求不要让人物听见。\n先区分继续剧情、查看资料和管理存档。列档只读；选定档和分支后用 context 读现场，help topics 查本线帮助。只查资料时读完就停。\n主持提示只给你，别抄进剧情。先看看这里有什么："
 	// local.stories v1

@@ -32,6 +32,9 @@ func (opt options) verifyTurn(api *apiClient, path string, body commitRequest, o
 		view = fmt.Sprintf("【原回执 · %s / %s · #%d · 只读】\n%s\n【玩家视图】\n%s",
 			guideJSON(opt.save), guideJSON(opt.branch), *r.Node, localVerified, view)
 	}
+	if err := opt.hostEvent(api, out, "verify", r); err != nil {
+		return err
+	}
 	return api.output(out, opt.raw, data, view)
 }
 
@@ -72,6 +75,11 @@ func (opt options) guidedRequest(api *apiClient, path, endpoint string, body any
 	text, err := opt.guideRead(req, r, data)
 	if err != nil {
 		return err
+	}
+	if req.stage == "context" && !req.regenerate {
+		if err := opt.hostEvent(api, out, "context", r.result); err != nil {
+			return err
+		}
 	}
 	return api.output(out, false, nil, text)
 }
@@ -146,7 +154,7 @@ func (opt options) guideReceipt(api *apiClient, out io.Writer, r result, body an
 	}
 	if ordinary {
 		view, ok := r.Rendered.(string)
-		if !ok {
+		if !ok || target.hostEvent(api, out, "commit", r) != nil {
 			return failure()
 		}
 		if !info.replayed {
@@ -155,8 +163,8 @@ func (opt options) guideReceipt(api *apiClient, out io.Writer, r result, body an
 		if info.replayed || turn.Regenerate != "" {
 			fmt.Fprintln(&text, target.fullRead(false))
 		} else {
-			fmt.Fprintln(&text, target.guideCommand("context"))
-			fmt.Fprintf(&text, "仍保有上次现场时，可在末尾加 --since 游标:%s，将游标替换为上次 context 的 cursor。\n", r.Version)
+			fmt.Fprintln(&text, localResume+":"+r.Version)
+			fmt.Fprintln(&text, "仅当缺少上次现场时重读：\n"+target.fullRead(false))
 		}
 		text.WriteString("【玩家视图】\n")
 		text.WriteString(view)

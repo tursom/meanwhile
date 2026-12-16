@@ -98,6 +98,14 @@ def context_plan(state, *, mode, metadata, flags, regenerate=False):
             limits.append('simulation.' + flag)
 
     more = ('turn', 'locate') if 'building' in metadata else ('turn',)
+    if not facet and not regenerate:
+        actor = state['characters'][who]
+        if (isinstance(actor.get('inventory'), list) and actor['inventory']
+                and {'inventory.Carrier', 'spatial.Located'}.issubset(actor['capabilities'])
+                and (actor.get('spatial') or {}).get('scene')):
+            if mode == 'full':
+                limits.append('interaction.transfer')
+            more += ('give',)
     if 'director' in flags:
         topic, op = 'simulation.director', 'director'
     elif evidence or flags.intersection({'rulesets', 'waiting'}) or facet or regenerate:
@@ -106,6 +114,8 @@ def context_plan(state, *, mode, metadata, flags, regenerate=False):
         topic, op = 'onboarding.ordinary', 'commit'
     else:
         topic, op = 'onboarding.ordinary', 'help'
+        if 'give' in more:
+            topic, more = 'interaction.transfer', ('give', 'turn')
     return GuidePlan(**base, topic=topic, op=op, requires=() if op == 'help' else ('same_base',),
                      more=more, constraints=tuple(limits), evidence=tuple(evidence))
 

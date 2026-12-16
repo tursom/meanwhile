@@ -1,8 +1,8 @@
 ---
 id: narration.control
-version: 1
+version: 2
 variant: brief
 audience: narrator
 slots: [actor_id]
 ---
-玩家控制 {{actor_id}}，勿代演。input 记原文；指导不入戏，各按感知。
+勿代演 {{actor_id}}。input 逐字含篇幅；指导不入戏，各按感知。

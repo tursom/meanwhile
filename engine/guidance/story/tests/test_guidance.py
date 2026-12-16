@@ -40,6 +40,7 @@ class Guidance(TestCase):
             self.assertIn('traveler', text(result))
             self.assertEqual(context_guide(dict(LOCAL, turn={'input': '【导演】'}, lore='private'), **args), result)
             if mode == 'full':
+                self.assertIn('零分钟也会写入', text(result))
                 self.assertEqual(result['next'], {'op': 'commit', 'requires': ['same_base']})
                 self.assertEqual(json.loads(result['decision'].splitlines()[1]),
                                  {'input': '等一分钟', 'narration': '雨声渐弱。', 'minutes': 1})
@@ -81,6 +82,15 @@ class Guidance(TestCase):
             self.assertNotIn('advance', text(output))
 
     def test_give_and_variants(self):
+        def full(state):
+            return context_guide(state, mode='full', flags=set(), metadata={})
+
+        self.assertIn('help give', text(full(LOCAL)))
+        delta = context_guide(LOCAL, mode='delta', flags=set(), metadata={})
+        self.assertEqual(delta['more'][0], 'give')
+        self.assertIn('真交物', delta['decision'])
+        self.assertNotIn('help give', text(full(REMOTE)))
+        self.assertNotIn('help give', text(full(dict(LOCAL, characters={'traveler': dict(ACTOR, inventory=[])}))))
         plan = help_plan(LOCAL, 'give')
         normal = guide(plan)
         action = json.loads(normal['decision'].splitlines()[1])
@@ -106,6 +116,17 @@ class Guidance(TestCase):
         self.assertIn('confirmed', help_guide(LOCAL, 'author-apply')['next']['requires'])
         self.assertNotIn('private', str(help_guide(LOCAL, '../private')))
         self.assertEqual(query_guide('graph')['next']['op'], 'stop')
+
+    def test_action_review_uses_structured_results(self):
+        empty = preview_guide(OK)
+        self.assertIn('outcomes 为空', text(empty))
+        self.assertIn('逐字核对 input', text(empty))
+        self.assertNotIn('help give', text(preview_guide(dict(OK, evolution=FACET))))
+        self.assertNotIn('help give', text(preview_guide(dict(OK, simulation=SIM), director=True)))
+        give = preview_guide(dict(OK, outcomes=[{'type': 'inventory.Give'}]))
+        self.assertIn('同一原物', text(give))
+        self.assertIn(['data', 'outcomes', 0, 'type'], give['evidence'])
+        self.assertNotIn('同一原物', text(preview_guide(dict(OK, outcomes=[{'id': 'inventory.Give'}]))))
 
     def test_complete_vs_probe(self):
         for result in (OK, dict(version=VERSION, stats={}, graph={}, outcomes=[])):

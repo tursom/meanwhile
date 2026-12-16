@@ -25,6 +25,12 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 
 帮助和预演只读。仅当玩家要求推进且已核对实际效果时，用同一目标、原版本和同稿执行一次 `--guide commit 版本号 turn.json`。只把回执中的玩家视图交给玩家，不转述后台资料或提示。`--guide` 不会自动执行推荐命令。普通脚本仍可用原有 `--json` 或 `--render`。服务端不支持引导时按兼容提示核对，切勿重试已发出的写入。
 
+**工具宿主接入（可选）**：仅在启动客户端子进程时设置 `STORY_HOST_PROTOCOL=1`。成功时 stdout 为一个 `{"format":"story-host/1","text":"原命令输出","event":null}` 对象；`text` 仅给主持，错误仍走非零退出码和 stderr。宿主应核对协议和目标，不能按文字标题识别回执。未设置此变量时原 CLI 格式不变。
+
+- 当前 `context` 的事件含 `op: "context"`、`save`、`branch`、`version`、`mode`，重新生成的现场不算当前现场。
+- 成功 `commit` 或只读 `verify` 的事件含对应 `op`、`save`、`branch`、`version` 和 `rendered`。宿主直接交付 `rendered` 字符串，保留首尾空白及换行，结束本轮。无事件或出现错误时不得从 `text` 中截取视图；写入结果未知时仍按原请求核验，不自动重交。
+- 知道精确原文的宿主可另设 `STORY_INPUT_SHA256`，值为本条玩家消息 UTF-8 原始字节的 SHA-256 小写十六进制，不含入口和宿主前缀。普通提交在联网前核对 `input`（`building/1` 核对 `draft.input`），不一致时拒绝本次请求，不自动改稿。重新生成、预演和 `verify` 不受该摘要约束。摘要按消息更新，不要全局设置或写入日志。
+
 **开局**：受信本机短会话或 `STORY_MANAGE_TOKEN` 可用以下入口。只有游戏令牌时请玩家先在管理台建档。问卷、选角预览都不写档。`--answers` 是已知答案的私有 JSON 文件，供主持避免重复询问。
 
 ```sh
