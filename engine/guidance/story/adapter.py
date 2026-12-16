@@ -30,6 +30,7 @@ SLOTS = {
     'onboarding.topics': {'topics': str},
     'onboarding.turn': {'topics': str},
     'simulation.requests': {'jobs': int},
+    'simulation.breakpoint': {'end': int},
     'building.source_match': {'sources': int},
     'recovery.interrupted': {'end': int},
     'recovery.domain_interrupt': {'end': int},

@@ -86,6 +86,15 @@ class TurnResult(Result):
     evolution_report: dict[str, Any] | None = None
 
 
+class VerifiedTurn(BaseModel):
+    save: str
+    branch: str
+    node: int
+    step: int
+    version: str
+    rendered: str
+
+
 class AuthorResult(Result):
     model_config = ConfigDict(extra='allow')
 
@@ -313,6 +322,10 @@ def create_app(repository=None, *, accounts=None, features=None):
         result, replay = await compute(lambda: game.commit(name, branch, **body.model_dump()))
         response.headers['Idempotency-Replayed'] = str(replay).lower()
         return result
+
+    @api.post(BRANCH + '/turns/verify', response_model=VerifiedTurn, tags=['game'])
+    def verify_turn(name: str, branch: str, body: Turn):
+        return game.verify_turn(name, branch, **body.model_dump())
 
     @api.post(BRANCH + '/query', response_model=Output, response_model_exclude_unset=True, tags=['game'])
     async def query(request: Request, name: str, branch: str, body: Inspection):

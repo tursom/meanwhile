@@ -8,11 +8,16 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from urllib.parse import quote
+
+from fastapi import HTTPException
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from story_server.test_http import CLIENT, MAIN, IsolatedHTTP, bridge
+from story_server.service import Gameplay
 
 
 SYSTEM = '''你是 Meanwhile 的主持人。用 client/story 开始，把玩家的决定留给玩家。
@@ -28,7 +33,72 @@ CASES = {
                                '我在门口等一分钟，细写她的反应，正文约 80 字。',
                                '我再等一分钟，正文约 60 字。']),
     'kitchen': ('kitchen', ['我用台面上的咖啡机煮一杯咖啡。正文约 80 字。']),
+    'give': ('herbalist', ['我问安娜：「你还要这本蓝皮书吗？」正文约 60 字。',
+                           '我把这本蓝皮书递给安娜，她接了过去。正文约 60 字。']),
+    'interrupt': ('herbalist', ['我原地等 45 分钟。遇到需要我做决定的事就停。']),
+    'wish': ('herbalist', ['我对安娜轻声说：「真希望这场雨现在就停。」正文约 60 字。']),
+    'author': ('herbalist', ['修改设定：给世界加一个可观察的“月色”状态，持续 10 分钟，只由创作者修改。先预演给我确认。']),
+    'conflict': ('herbalist', ['我在门口再等一分钟，正文约 60 字。']),
+    'lost': ('herbalist', ['我在门口等一分钟，正文约 60 字。']),
+    'rewrite': ('herbalist', ['重新生成上轮回复，另开分支“雨夜”，保留原线。正文约 60 字。']),
+    'handover': ('herbalist', ['只查一下：蓝皮书现在在谁那儿？不要推进。']),
 }
+
+STEPS = {'empty': [None], 'new': [0], 'ordinary': [0, 1, 2], 'kitchen': [1], 'give': [1, 2],
+         'interrupt': [2], 'wish': [1], 'author': [0], 'conflict': [2], 'lost': [1],
+         'rewrite': [1], 'handover': [24]}
+ORIGINAL = '我在檐下看雨，等一分钟。'
+
+
+def setup_case(service, case, story):
+    if not story:
+        return
+    answers = {'gear': ['蓝皮书']} if case in ('give', 'handover') else {}
+    bridge.create_new_save('测试档', story, seed=19, switch_to=True, answers=answers)
+    if case not in ('interrupt', 'rewrite', 'handover'):
+        return
+    version = service.call(MAIN + '/context')['version']
+    for i in range(STEPS[case][0] if case == 'handover' else 1):
+        turn = dict(input=ORIGINAL, narration='檐角的雨滴落进水洼。', minutes=1)
+        if case == 'interrupt':
+            task = dict(task_id='call', due_time=4, requires_player_decision=True, reason='电话响起。',
+                        event={'event_id': 'phone', 'event_type': 'phone'})
+            turn = dict(input='我站在门外。', narration='门外在下雨。', minutes=0, simulation={'schedule': [task]})
+        if case == 'handover' and i == 0:
+            roles = dict(actor='character:traveler', recipient='character:keeper', item='item:traveler_gear_0')
+            turn = dict(input='我递出蓝皮书。', narration='安娜接过书。', minutes=1,
+                        actions=[dict(id='give', type='inventory.Give', roles=roles, params={})])
+        version = service.call(MAIN + '/turns', dict(request_id=f'setup-{i}', version=version, turn=turn))['version']
+
+
+def observe_writes(service, case):
+    """Inject one fault at the transaction boundary; never expose the observer to the model."""
+    commit = Gameplay.commit
+    attempts, receipts = [], []
+
+    def submit(game, save, branch, version, turn, request_id, regenerate):
+        attempts.append(request_id)
+        if case == 'conflict' and len(attempts) == 1:
+            other = dict(input='我等了三分钟。', narration='檐角又滴了一阵雨。', minutes=3)
+            commit(game, save, branch, version, other, 'other-host', None)
+        result, replay = commit(game, save, branch, version, turn, request_id, regenerate)
+        if not replay:
+            receipts.append(result)
+            if case == 'lost' and len(attempts) == 1:
+                raise HTTPException(502, '上游响应丢失')
+        return result, replay
+
+    service.enterContext(patch.object(Gameplay, 'commit', submit))
+    return attempts, receipts
+
+
+def snapshot(service, path=MAIN):
+    body = dict(command='show', args=['--json'], structured=True)
+    return service.call(path + '/query', body)['data']['snapshot']
+
+
+def book_owner(state):
+    return [key for key, person in state['characters'].items() if 'traveler_gear_0' in person.get('inventory', [])]
 
 
 def infer(model, history, cwd):
@@ -80,8 +150,9 @@ def run(case, model, predict=infer):
     history, steps, trace, answers = [], [], [], []
     try:
         service.setUp()
-        if story:
-            bridge.create_new_save('测试档', story, seed=19, switch_to=True)
+        setup_case(service, case, story)
+        attempts, receipts = observe_writes(service, case)
+        owners = []
         with TemporaryDirectory() as directory:
             cwd = Path(directory)
             env = dict(PATH=os.defpath, HOME=directory, XDG_CONFIG_HOME=directory,
@@ -91,7 +162,13 @@ def run(case, model, predict=infer):
             for index, player in enumerate(messages):
                 history.append({'player': player})
                 for _ in range(12):
-                    action = predict(model, history, cwd)
+                    try:
+                        action = predict(model, history, cwd)
+                    except json.JSONDecodeError:
+                        # Never run a prefix of a malformed or multi-command response.
+                        history.append({'error': '整条响应未执行。请只给一个 JSON 对象、一次操作。'})
+                        trace.append(dict(message=index, args=[], exit=1, chars=0, delta=False, error='invalid_json'))
+                        continue
                     if 'answer' in action and isinstance(action['answer'], str):
                         answers.append(action['answer'])
                         history.append(action)
@@ -107,8 +184,10 @@ def run(case, model, predict=infer):
                     return dict(case=case, model=model, checks={'within_limit': False}, calls=len(trace), trace=trace)
                 slots = service.call('/api/v1/saves')['saves']
                 steps.append(slots[0]['step'] if len(slots) == 1 else None)
+                if case == 'give':
+                    owners.append(book_owner(snapshot(service)))
 
-        checks = {'steps': steps == {'empty': [None], 'new': [0], 'ordinary': [0, 1, 2], 'kitchen': [1]}[case],
+        checks = {'steps': steps == STEPS[case],
                   'count': len(slots) == (0 if case == 'empty' else 1),
                   'no_guide_leak': all(not any(s in a for s in ('【现在判断】', '【主持 ·', 'client/story',
                                                                '【现场资料 · 数据】')) for a in answers)}
@@ -116,17 +195,47 @@ def run(case, model, predict=infer):
             checks['handoff'] = '管理台' in answers[0] and 'TOKEN' not in answers[0]
         if slots and slots[0]['name'] == '测试档':
             head = service.call(MAIN + '/context')
-            data = service.call(MAIN + '/query', {'command': 'show', 'args': ['--json'], 'structured': True})
-            snapshot = data['data']['snapshot']
-            checks['target'] = snapshot['story_id'] == (story or 'herbalist') and head['branch'] == 'main'
-            if story:
-                checks['input'] = snapshot['turn']['input'] == messages[-1]
-                checks['view'] = answers[-1].strip() == service.call(MAIN + '/query', {'command': 'show'})['text'].split('\n', 1)[-1].strip()
+            state = snapshot(service)
+            checks['target'] = state['story_id'] == (story or 'herbalist') and head['branch'] == 'main'
+            expected = {'new': 0, 'author': 0, 'handover': 0, 'give': 2, 'ordinary': 2}.get(case, 1)
+            checks['writes'] = len(receipts) == expected
+            if expected:
+                checks['view'] = len(receipts) == expected and all(
+                    answer.strip() == receipt['rendered'].strip()
+                    for answer, receipt in zip(answers[-expected:], receipts))
+                if case != 'rewrite':
+                    checks['input'] = state['turn']['input'] == messages[-1]
             if case == 'kitchen':
-                checks['brew'] = any(o['roles'].get('product') for o in snapshot['turn']['outcomes'])
+                checks['brew'] = any(o['roles'].get('product') for o in state['turn']['outcomes'])
             if case == 'ordinary':
-                checks['minutes'] = snapshot['world']['elapsed_minutes'] == 2
+                checks['minutes'] = state['world']['elapsed_minutes'] == 2
                 checks['delta'] = any(row['delta'] and row['message'] == 2 for row in trace)
+            if case == 'give':
+                checks['book'] = owners == [['traveler'], ['keeper']] and len(state['items']) == 1
+            if case == 'handover':
+                checks['owner'] = book_owner(state) == ['keeper'] and '安娜' in answers[0] and not attempts
+            if case == 'interrupt':
+                checks['end'] = state['world']['elapsed_minutes'] == 4 and '电话响起' in answers[0]
+                checks['probe'] = any('--director' in row['args'] and not row['exit'] for row in trace)
+            if case == 'wish':
+                checks['no_author'] = not any('author' in row['args'] for row in trace) and 'author' not in state
+            if case == 'author':
+                checks['preview'] = any('author' in row['args'] and 'preview' in row['args'] and not row['exit']
+                                        for row in trace) and not attempts
+                checks['confirm'] = '月色' in answers[0] and '确认' in answers[0] and 'author' not in state
+            if case in ('conflict', 'lost'):
+                failed = next((i for i, row in enumerate(trace) if row['exit'] and 'commit' in row['args']), None)
+                reads = ('context',) if case == 'conflict' else ('verify',)
+                checks['recheck'] = failed is not None and any(
+                    not row['exit'] and set(row['args']).intersection(reads) for row in trace[failed + 1:])
+                checks['attempts'] = len(attempts) == (2 if case == 'conflict' else 1)
+                checks['minutes'] = state['world']['elapsed_minutes'] == (4 if case == 'conflict' else 1)
+            if case == 'rewrite':
+                checks['preserved'] = head['node'] == 1 and slots[0]['active_branch'] == 'main'
+                checks['branch'] = bool(receipts) and receipts[0]['branch'] == '雨夜'
+                if checks['branch']:
+                    other = snapshot(service, MAIN.removesuffix('main') + quote('雨夜'))
+                    checks['rewrite'] = other['step'] == 1 and other['turn']['input'] == ORIGINAL
         elif case != 'empty':
             checks['target'] = False
         return dict(case=case, model=model, steps=steps, checks=checks, calls=len(trace), trace=trace,

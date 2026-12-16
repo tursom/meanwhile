@@ -148,14 +148,30 @@ func (g guidePlan) valid(opt options, req guideRequest, r guideResponse, data []
 			Version    string
 			Valid      *bool
 			Outcomes   []json.RawMessage
-			Simulation *struct{ Status string }
+			Simulation *struct {
+				Status, Reason string
+				End            *int `json:"actual_end_time"`
+				Target         *int `json:"target_time"`
+				Director       *struct{ Requests, Deferred, Discarded []json.RawMessage }
+			}
 		}
 		if json.Unmarshal(r.Data, &report) != nil || report.Version != t.Version {
 			return false
 		}
-		if g.Next.Op == "commit" && (report.Valid != nil && !*report.Valid || report.Outcomes == nil ||
-			report.Simulation != nil && report.Simulation.Status != "dry_run_ok") {
-			return false
+		if g.Next.Op == "commit" {
+			if report.Valid != nil && !*report.Valid || report.Outcomes == nil {
+				return false
+			}
+			s := report.Simulation
+			if g.Topic == "simulation.breakpoint" {
+				if s == nil || s.Status != "interrupted" || s.Reason == "" || s.End == nil || s.Target == nil ||
+					*s.End < 0 || *s.End > *s.Target || s.Director == nil || len(s.Director.Requests) != 0 ||
+					len(s.Director.Deferred) != 0 || len(s.Director.Discarded) != 0 || !slices.Contains(g.Next.Requires, "stop_at_interrupt") {
+					return false
+				}
+			} else if s != nil && s.Status != "dry_run_ok" {
+				return false
+			}
 		}
 	}
 	for _, c := range g.Constraints {
@@ -205,6 +221,10 @@ func (g guidePlan) nextCommand(opt options, req guideRequest) string {
 		switch pre {
 		case "same_base":
 			base = true
+		case "stop_at_interrupt":
+			if g.Topic != "simulation.breakpoint" || g.Next.Op != "commit" {
+				return ""
+			}
 		case "review_sources":
 			if g.Next.Op != "preview" {
 				return ""
@@ -239,8 +259,12 @@ func (g guidePlan) nextCommand(opt options, req guideRequest) string {
 		}
 	case "commit":
 		ordinary := g.Stage == "context" && g.Status == "read_only" && g.Topic == "onboarding.ordinary" && !req.regenerate
-		review := g.Stage == "preview" && g.Status == "review" && g.Topic == "simulation.review"
-		if !base || !ordinary && !review || strings.HasPrefix(req.file, "--") || len(g.Next.Requires) != 1 {
+		review := g.Stage == "preview" && g.Status == "review" && (g.Topic == "simulation.review" || g.Topic == "simulation.breakpoint")
+		expected := []string{"same_base"}
+		if g.Topic == "simulation.breakpoint" {
+			expected = append(expected, "stop_at_interrupt")
+		}
+		if !ordinary && !review || strings.HasPrefix(req.file, "--") || !slices.Equal(g.Next.Requires, expected) {
 			return ""
 		}
 		// A newer server may introduce a blocking constraint we cannot interpret.

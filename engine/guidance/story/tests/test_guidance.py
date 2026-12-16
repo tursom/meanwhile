@@ -132,6 +132,12 @@ class Guidance(TestCase):
         self.assertEqual(checked['next']['op'], 'commit')
         self.assertIn('ticket', text(checked))
         sim = dict(SIM, status='interrupted', actual_end_time=2, director={'requests': [{'task_id': 'job'}]})
+        settled = dict(sim, reason='电话响起。', director={})
+        self.assertEqual(preview_guide(dict(OK, simulation=settled))['next'],
+                         dict(op='commit', requires=['same_base', 'stop_at_interrupt']))
+        for kwargs in (dict(director=True), dict()):
+            for unsafe in (dict(sim, reason='电话响起。'), dict(settled, reason=None), dict(settled, director={'discarded': ['job']})):
+                self.assertNotEqual(preview_guide(dict(OK, simulation=unsafe), **kwargs)['next']['op'], 'commit')
         stopped = preview_guide(dict(OK, simulation=sim, building=BUILDING))
         self.assertEqual(stopped['status'], 'revise')
         self.assertIn('2 分钟', stopped['decision'])

@@ -39,3 +39,23 @@ class BlindBoundary(unittest.TestCase):
         result = blind.run('new', 'stub', predict=lambda *_: {'answer': '已建档'})
         self.assertFalse(result['checks']['count'])
         self.assertFalse(result['checks']['steps'])
+
+    @unittest.skipUnless(blind.CLIENT.is_file(), 'build client/story first')
+    def test_lost_reply_restored_by_read_only_verification(self):
+        draft = dict(input=blind.CASES['lost'][1][0], narration='细雨未停。', minutes=1)
+        target = ['--guide', '--save', '测试档', '--branch', 'main', '--request-id', 'lost-1']
+
+        def predict(model, history, cwd):
+            if len(history) == 1:
+                return {'args': ['--json', 'context']}
+            version = blind.json.loads(history[2]['text'])['version']
+            if len(history) == 3:
+                return {'args': [*target, 'commit', version, 'turn.json'], 'files': {'turn.json': draft}}
+            if len(history) == 5:
+                self.assertIn('verify', history[-1]['text'])
+                return {'args': [*target, 'verify', version, 'turn.json']}
+            self.assertEqual(history[-1]['exit'], 0)
+            return {'answer': history[-1]['text'].split('【玩家视图】\n')[1]}
+
+        result = blind.run('lost', 'stub', predict=predict)
+        self.assertTrue(all(result['checks'].values()), result['checks'])

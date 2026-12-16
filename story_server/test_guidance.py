@@ -71,6 +71,46 @@ class GuidanceHTTP(IsolatedHTTP):
         self.assertNotIn('snapshot', help_result)
         self.assertEqual(help_result['version'], self.call(MAIN + '/context')['version'])
 
+    def test_verify_matches_original_request_only_and_never_appends(self):
+        bridge.create_new_save('测试档', 'herbalist', switch_to=False)
+        version = self.call(MAIN + '/context')['version']
+        request = dict(request_id='verify-1', version=version, turn=TURN)
+        path = MAIN + '/turns/verify'
+        self.call(path, request, expected=404)
+        self.assertEqual(self.call(MAIN + '/context')['node'], 0)
+        saved = self.call(MAIN + '/turns', request)
+        for token in ('author', 'manage'):
+            self.call(path, request, token=token, expected=403)
+        for change in (dict(version='a' * 16), dict(turn=dict(TURN, minutes=54)), dict(regenerate='side')):
+            self.call(path, dict(request, **change), expected=409)
+        retry = self.call(MAIN + '/context?regenerate=true')
+        regen = dict(request_id='retry', turn=TURN, version=retry['version'], regenerate='side')
+        side = self.call(MAIN + '/turns', regen)
+        self.assertEqual(self.call(path, regen)['node'], side['node'])
+        self.call(path.replace('/main/', '/side/'), regen, expected=409)
+        moved = self.call(MAIN + '/turns', dict(request, version=saved['version'], request_id='next'))
+        original = self.call(path, request)
+        self.assertEqual(original, {k: saved[k] for k in ('save', 'branch', 'node', 'step', 'version', 'rendered')})
+        self.assertEqual(self.call(MAIN + '/context')['node'], moved['node'])
+
+    @unittest.skipUnless(CLIENT.is_file(), 'build client/story first')
+    def test_client_interrupt_distinguishes_probe_and_rehearsal(self):
+        bridge.create_new_save('测试档', 'herbalist', switch_to=False)
+        task = dict(task_id='call', due_time=4, requires_player_decision=True, reason='电话响起。',
+                    event={'event_id': 'phone', 'event_type': 'phone'})
+        setup = dict(TURN, minutes=0, simulation=dict(schedule=[task]))
+        base = self.call(MAIN + '/turns', dict(request_id='start', turn=setup,
+                                               version=self.call(MAIN + '/context')['version']))
+        cmd = [CLIENT, '--guide', '--save', '测试档', '--branch', 'main', 'graph', 'preview', '--brief']
+        def run(*extra):
+            return subprocess.check_output([*cmd, *extra], input=json.dumps(dict(TURN, minutes=45)),
+                                           env=self.client_env(), encoding='utf-8', timeout=10)
+        self.assertNotIn(' commit ', run('--director'))
+        checked = run()
+        self.assertIn(' commit ' + base['version'], checked)
+        self.assertIn('第 4 分钟', checked)
+        self.assertEqual(self.call(MAIN + '/context')['version'], base['version'])
+
     def test_preview_and_history_are_read_only(self):
         bridge.create_new_save('测试档', 'herbalist', switch_to=False)
         before = self.call(MAIN + '/context')

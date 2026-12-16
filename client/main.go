@@ -28,6 +28,7 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   ` + lengthUsage + `
   ` + contextUsage + `
   commit 版本号 [文件或 -] [--regenerate 新分支名]
+  verify 原版本 [同稿文件或 -] [--regenerate 原目标分支]（只读，须指定 --save --branch --request-id）
   ` + authorUsage + `
   ` + workshopUsage + `
   graph preview [--file 本地路径] [--brief] [--director] [--regenerate]
@@ -186,7 +187,7 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 	if err := opt.execute(api, creds, cmd, args, in, out); err != nil {
 		msg := err.Error()
 		if cmd == "commit" || apply {
-			msg += fmt.Sprintf(" (request_id=%q)", opt.id)
+			msg += fmt.Sprintf("\n(request_id=%q)", opt.id)
 		}
 		var sent *submittedError
 		if errors.As(err, &sent) {
@@ -274,8 +275,11 @@ func (opt options) request(cmd string, args []string, in io.Reader) (string, any
 	case "context":
 		path, err := contextPath(args)
 		return path, nil, err
-	case "commit":
+	case "commit", "verify":
 		body := commitRequest{RequestID: opt.id}
+		if cmd == "verify" && (!requestID.MatchString(opt.id) || !validName(opt.save) || !validName(opt.branch)) {
+			return "", nil, errors.New("只读 verify 需要原 --request-id、--save 和来源 --branch")
+		}
 		if n := len(args); n >= 3 && args[n-2] == "--regenerate" {
 			if !validName(args[n-1]) || strings.HasPrefix(args[n-1], "--") {
 				return "", nil, errors.New("--regenerate 需要有效的新分支名")
@@ -285,7 +289,7 @@ func (opt options) request(cmd string, args []string, in io.Reader) (string, any
 		}
 		if len(args) < 1 || len(args) > 2 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") ||
 			(len(args) == 2 && strings.HasPrefix(args[1], "--")) {
-			return "", nil, errors.New("用法: commit 版本号 [文件或 -] [--regenerate 新分支名]")
+			return "", nil, fmt.Errorf("用法: %s 版本号 [文件或 -] [--regenerate 新分支名]", cmd)
 		}
 		path := "-"
 		if len(args) == 2 {
@@ -293,6 +297,9 @@ func (opt options) request(cmd string, args []string, in io.Reader) (string, any
 		}
 		turn, err := readObject(path, in)
 		body.Turn, body.Version = turn, args[0]
+		if cmd == "verify" {
+			return "/turns/verify", body, err
+		}
 		return "/turns", body, err
 	case "scene", "map", "cast", "show", "panel", "player", "graph", "types", "views", "history", "branches", "tree", "diff":
 		body := map[string]any{"command": cmd, "args": args}
@@ -443,6 +450,9 @@ func (opt options) execute(api *apiClient, creds []credential, cmd string, args 
 		if err := api.confirmAuthor(path, apply); err != nil {
 			return err
 		}
+	}
+	if cmd == "verify" {
+		return opt.verifyTurn(api, path+endpoint, body.(commitRequest), out)
 	}
 	if opt.guide {
 		return opt.guidedRequest(api, path, endpoint, body, args, out)

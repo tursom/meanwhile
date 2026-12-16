@@ -290,16 +290,17 @@ python3 engine/story.py graph --slot 主线 --tag 出门前 outcomes --id rent
 | --- | --- |
 | `GET /context` | `keywords`，可选 `mode`、`since`，重新生成时加 `regenerate=true` |
 | `POST /turns` | JSON：`version`、`turn` 对象、`request_id`，重新生成时加 `regenerate` 新分支名 |
+| `POST /turns/verify` | 与原 `/turns` 请求相同的参数，只核对原回执，不写入 |
 | `POST /query` | JSON：`command`、`args` 数组，`graph preview` 另加 `draft` 对象；响应含 `text` |
 | `POST /author/preview` | JSON：`draft` 对象；回执含 `version` 和 `approval` |
 | `POST /author/confirm` | 本机首次提交：`draft`、`version`、`approval`、`request_id`、`confirm: true` |
 | `POST /author/apply` | JSON：`draft`、`version`、`approval`、`request_id`；仅本机首次提交加 `confirmation` |
 | `GET /author/history` | `limit`，不读草稿 |
 
-非 2xx、网络故障、响应损坏或缺少必要字段时退出非零，错误写入标准错误。`commit` 失败会显示 `request_id`。超时或断线不代表服务端一定没有提交，先核对原档和分支的 `show --json`、`history`。确认需要重发时，保持原目标、版本、回合和重新生成参数不变：
+非 2xx、网络故障、响应损坏或缺少必要字段时退出非零，错误写入标准错误。`commit` 失败会显示 `request_id`。超时或断线不代表服务端一定没有提交。优先用**原服务、来源分支、原版本、请求 ID、同稿**只读核对，重新生成时还要带回原 `--regenerate 新分支名`：
 
 ```sh
-./story --save 主线 --branch 出门 --request-id 原请求ID commit 原版本号 turn.json
+./story --guide --save 主线 --branch 出门 --request-id 原请求ID verify 原版本号 turn.json
 ```
 
-版本冲突请重新读取上下文，不要换成新版本号强推旧稿。新的一轮使用新的 ID。
+匹配时恢复提交当时的玩家视图，不代表最新进度；未命中可能仍在处理，不能据此重交。旧服务不支持时用 `show --json`、`history` 核实线索。版本冲突请重新读取上下文，不要换成新版本号强推旧稿。新的一轮使用新的 ID。

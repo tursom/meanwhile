@@ -122,6 +122,13 @@ class SQLiteRepository:
                             version=version, node=node, step=state['step'])
             if args.command in ('studio', 'studio_graph'):
                 return studio.read(db, path, branch, args, QUERIES)
+            if args.command == 'verify_turn':
+                # Match the exact business request without re-running it, even after the head moves.
+                result = db.receipt(args.request_id, args.digest)
+                if (not result or result.get('_operation') != 'turns' or result.get('_source_branch') != branch
+                        or result['branch'] != args.destination or result['save'] != save):
+                    raise FileNotFoundError('没有匹配的回执，可能仍在处理。请停止并核对，不要重新提交。')
+                return {k: result[k] for k in ('save', 'branch', 'version', 'node', 'step', 'rendered')}
             if args.command == 'receipt':
                 story.tree.position(db, branch)
                 result = db.receipt(args.request_id)
@@ -265,6 +272,11 @@ class Gameplay:
                 guide = query_guide(command)
             result['guide'] = {**guide, 'target': target}
         return result
+
+    def verify_turn(self, save, branch, version, turn, request_id, regenerate):
+        digest = self._digest([save, branch, version, turn, regenerate])
+        return self._read(save, branch, argparse.Namespace(command='verify_turn', request_id=request_id,
+                                                           digest=digest, destination=regenerate or branch))
 
     def commit(self, save, branch, version, turn, request_id, regenerate):
         args = argparse.Namespace(command='commit', version=version, turn=turn, regenerate=regenerate)

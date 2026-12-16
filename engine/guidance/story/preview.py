@@ -98,7 +98,17 @@ def preview_plan(report, *, director=False, regenerate=False):
 
     requires = ('review_sources', 'same_base') if 'sources' in args else ('same_base',)
     more = ('locate',) if 'sources' in args else ()
-    if 'end' in args:
+    # Native interruption already drops endpoint edits and replaces the narration.
+    # The director probe still needs a real rehearsal; independent clocks differ.
+    complete = isinstance(report.get('outcomes'), list) and (report.get('valid') or (
+        isinstance(report.get('stats'), dict) and isinstance(report.get('graph'), dict)))
+    if (not director and complete and sim.get('status') == 'interrupted' and sim.get('reason')
+            and not {'jobs', 'sources'}.intersection(args) and 'recovery.discarded' not in limits
+            and report.get('valid') is not False and not receipt):
+        limits.remove('recovery.interrupted')
+        topic, status = 'simulation.breakpoint', 'review'
+        requires = ('same_base', 'stop_at_interrupt')
+    elif 'end' in args:
         topic = 'recovery.interrupted' if 'recovery.interrupted' in limits else 'recovery.domain_interrupt'
         status = 'revise'
     elif 'sources' in args:
@@ -111,8 +121,7 @@ def preview_plan(report, *, director=False, regenerate=False):
         topic, status = 'recovery.invalid', 'revise'
     elif director:
         topic, status = 'simulation.probe', 'read_only'
-    elif isinstance(report.get('outcomes'), list) and (report.get('valid') or (
-            isinstance(report.get('stats'), dict) and isinstance(report.get('graph'), dict))):
+    elif complete:
         topic, status = 'simulation.review', 'review'
         evidence.insert(0, ('data', 'outcomes'))
     else:

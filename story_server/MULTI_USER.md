@@ -72,7 +72,7 @@ SQLite 使用仓库和 Web 静态目录之外的 `STORY_DATA_DIR`，本机新部
 |---|---|---|---|---|
 | `/me` 查询当前身份 | 是 | 是 | 是 | 是 |
 | 列档 `GET /saves` | 是 | 是 | 是 | 否 |
-| 分支 `GET /context`、`POST /query`、未绑定档 `POST /turns` | 是 | 是 | 否 | 否 |
+| 分支 `GET /context`、`GET /guide`、`POST /query`、普通回合 `POST /turns/verify`、未绑定档 `POST /turns` | 是 | 是 | 否 | 否 |
 | 助手起草或绑定意图预检 `/assist` | 明确请求 | 否 | 否 | 否 |
 | 绑定档正式执行 `/turn-executions` | 独立确认 | 否 | 否 | 否 |
 | 分支 `POST /author/preview`、`GET /author/history` | 是 | 是 | 否 | 是 |

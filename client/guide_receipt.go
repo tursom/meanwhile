@@ -15,6 +15,26 @@ type submittedError struct{ message string }
 
 func (e *submittedError) Error() string { return e.message }
 
+func (opt options) verifyTurn(api *apiClient, path string, body commitRequest, out io.Writer) error {
+	var r result
+	data, err := api.call(path, body, &r)
+	if err != nil {
+		return fmt.Errorf("只读核验失败，不能断定未写入，不要重交：%w", err)
+	}
+	if body.Regenerate != "" {
+		opt.branch = body.Regenerate
+	}
+	view, ok := r.Rendered.(string)
+	if !opt.matches(r) || !ok {
+		return errors.New("未能核对原回执的目标和视图，停止，勿重交")
+	}
+	if opt.guide {
+		view = fmt.Sprintf("【原回执 · %s / %s · #%d · 只读】\n%s\n【玩家视图】\n%s",
+			guideJSON(opt.save), guideJSON(opt.branch), *r.Node, localVerified, view)
+	}
+	return api.output(out, opt.raw, data, view)
+}
+
 func (opt options) guidedRequest(api *apiClient, path, endpoint string, body any, args []string, out io.Writer) error {
 	method := http.MethodGet
 	if body != nil {
@@ -28,7 +48,7 @@ func (opt options) guidedRequest(api *apiClient, path, endpoint string, body any
 			return err
 		}
 		if err != nil {
-			return &submittedError{opt.writeRecovery(info, body, err)}
+			return &submittedError{opt.writeRecovery(info, body, err, args...)}
 		}
 		return opt.guideReceipt(api, out, r.result, body, info)
 	}
@@ -67,16 +87,15 @@ func (info exchangeInfo) diagnostic(err error) string {
 	return msg
 }
 
-func (opt options) writeRecovery(info exchangeInfo, body any, err error) string {
+func (opt options) writeRecovery(info exchangeInfo, body any, err error, args ...string) string {
 	turn, ordinary := body.(commitRequest)
 	base, check := turn.Version, opt.guideCommand("history", "--limit", "3")
 	if !ordinary {
 		base, check = body.(*authorApply).Version, opt.guideCommand("author", "history")
 	}
-	if turn.Regenerate != "" {
-		destination := opt
-		destination.branch = turn.Regenerate
-		check = destination.guideCommand("history", "--limit", "3")
+	if ordinary && len(args) > 0 && requestID.MatchString(opt.id) {
+		verify := append([]string{"--request-id", opt.id, "verify"}, args...)
+		check = localVerify + "\n" + opt.guideCommand(verify...)
 	}
 	msg := fmt.Sprintf("%s\n原目标 %s / %s 版本 %s", info.diagnostic(err), guideJSON(opt.save), guideJSON(opt.branch), guideJSON(base))
 	switch {
