@@ -412,6 +412,7 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
         if speech.enabled(state):
             emit('【现场发言】共同语言的实际台词用 actions 中的 {"id":"say1","type":"speech.Say",'
                  '"roles":{"actor":"character:实例ID","room":"scene:现场ID"},"params":{"words":"原话"}}，'
+                 '明确向同室某人说话时可在 roles 加 "addressee":"character:对方ID"，尤其是跨轮对话；不代表对方听见。'
                  '正文数组用 {"type":"narrative.Utterance","action":"say1"} 引用。同场看清并听清时按故事策略署名，'
                  '严格角色称呼用 "subjective":true，隐名用 "anonymous":true。不要另写 Dialogue 重抄台词或重复填 graph.events。'
                  '按动作顺序自动记录各自听见的内容；署名不授予角色姓名知识。普通正文、Dialogue 和指导不产生经历。')

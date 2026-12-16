@@ -82,9 +82,7 @@ class ReceptionRulesTest(ReceptionFixture, unittest.TestCase):
                     self.assertEqual(labels, [expected] if expected else [])
                     if not expected:
                         self.assertNotIn(mark, str(rt.view(self.target)))
-                    # Baseline discrepancy: the room view does not use the sight gate.
-                    if local and sight == 'blocked':
-                        self.assertIn('anna', scenes.view(root, 'tursom')['people'])
+                    self.assertEqual('anna' in scenes.view(root, 'tursom')['people'], local and sight == 'open')
 
     def test_post_selection_guard_is_not_an_authorization_boundary(self):
         rt = Runtime(self.ir, lambda: self.access)

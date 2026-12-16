@@ -184,12 +184,28 @@ impl<'py> Queue<'py> {
         let state = &self.state;
         let name: String = action.get_item("type")?.extract()?;
         let mut roles = action.get_item("roles")?;
+        let observed = self.plan.getattr("observed_actions")?.contains(&name)?;
+        // The optional local interlocutor is bound on the receipt, not a new
+        // input to the story's pinned two-role transform.
+        let directed = observed && name == "speech.Say" && roles.contains("addressee")?;
+        let dispatch = if directed {
+            let row = action.call_method0("copy")?;
+            let core = roles.call_method0("copy")?;
+            core.del_item("addressee")?;
+            row.set_item("roles", core)?;
+            row
+        } else {
+            action.clone()
+        };
         let spec = state
             .get_item("rewrites")?
             .get_item("transforms")?
             .call_method1("get", (&name,))?;
         let graph = state.get_item("graph")?;
-        let mut reads = dependencies(&spec, &roles, &graph)?;
+        let mut reads = dependencies(&spec, &dispatch.get_item("roles")?, &graph)?;
+        if directed {
+            reads.insert((roles.get_item("addressee")?.extract()?, "spatial".into()));
+        }
         let all_reads = self.plan.getattr("reads")?;
         all_reads.call_method1("update", (&reads,))?;
         let building = self.building.getattr("actions")?.contains(&name)?;
@@ -216,7 +232,7 @@ impl<'py> Queue<'py> {
         let old = (recording && structural)
             .then(|| state.get_item("generations")?.call_method0("copy"))
             .transpose()?;
-        let result = rewrite_dispatch(state, action, &trace)?;
+        let result = rewrite_dispatch(state, &dispatch, &trace)?;
         if let Some(previous) = identities {
             generations.call_method1("advance", (state, previous))?;
             if name == "composition.Attach" {
@@ -281,7 +297,7 @@ impl<'py> Queue<'py> {
         self.plan
             .getattr("outcomes")?
             .call_method1("append", (&outcome,))?;
-        if self.plan.getattr("observed_actions")?.contains(&name)? {
+        if observed {
             self.plan.call_method1("_observe", (key, outcome))?;
         }
         if recording {

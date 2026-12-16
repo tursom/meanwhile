@@ -176,7 +176,7 @@ class Story(Management):
         journal = dict(channel=RULES['channels']['core'], events=list(after['graph']['events']),
                        deliveries=[dict(source=dict(action=key), audience=audience)
                                    for key, audience in settled.observations.items()] if counted else [],
-                       visual_version=2)
+                       visual_version=3)
         for key, value in edits.items():
             if value is None:
                 updated.pop(key, None)

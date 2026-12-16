@@ -187,6 +187,6 @@ Pydantic 校验的快照是唯一事实源。`WorldGraph.commit(turn)` 原子返
 - 如需同时保留客观事件，可在同一回合写 `"graph":{"events":{"gift_log":{"summary":"玩偶完成交付"}},"event_sources":{"gift_log":"give1"}}`，其中 `give1` 是本轮实际产生经历的动作 ID。关联事件必须为新事件且不带参与者或见证者；同一动作只可绑定一次。未关联的手工事件不会按文本自动去重，另有主观解释时须与动作事实区分。
 - 关联随事件实例保存。以后可修正客观摘要，不得换绑、补参与者、见证者或个人视角。删除不撤销当事人经历；之后复用标签会创建独立事件。首次接受新自动经历把该历史线的私有清单升级到 `meanwhile.scopes/3`，需配套新版 Native 和宿主；预演不升级，旧历史不补绑。详见[来源保护](CONDITIONAL_REDUCTION.md#21-发生和客观事件)。
 - 同一发生向同一主体代次重复投递相同内容时不重复记录、建立线索或巩固。内容冲突则整批拒绝。另一次实际执行即使动作 ID 和原话都相同，仍是新经历。重投只在受信宿主内部核对，没有新的回合字段。
-- 新版 `old-town` 还声明了 `recognition.version: visual/1`。`recognition.marks` 按角色卡限定 ID 给新档人物设置可观察的 `core.Text` 扩展 `visual_mark`。只有发言时听清、同室、视线开放且特征无歧义才建立本人的视觉关联。重逢时从本人当前可见标记精确匹配，跨房间、借用感知、改名和主持关键词不能代替该证据。遮挡或伪装时应同步隐藏或更改可见标记；不会从正文猜测外观变化。
+- 新版 `old-town` 还声明了 `recognition.version: visual/1`。`recognition.marks` 按角色卡限定 ID 给新档人物设置可观察的 `core.Text` 扩展 `visual_mark`。听者可关联听清的发言者，说话者可关联明确指定或紧邻应答的[交谈对象](VIEWS.md#现场发言)。两者都要求本人当时同室、视线开放且特征无歧义。重逢时从本人当前可见标记精确匹配，跨房间、借用感知、改名和主持关键词不能代替该证据。遮挡或伪装时应同步隐藏或更改可见标记；不会从正文猜测外观变化。
 - `recognition.surroundings:true` 时可用同室物品和所在场景的可观察 `visual_mark` 关联发言经历。`recognition.topics` 最多 64 个词，当前回合本人说过或听清的原话才能触发话题；主持关键词只能缩小受控者话题范围。现场线索按人物或物品、话题、地点的优先级检索，不从普通正文或全局历史推断。
 - `context` 的 `relevant_memories` 和 `scene --as` 的 `cognition.relevant_memories` 最多三条，排除该入口最近列表中的经历。`relevant_complete:false` 表示计算未完成，不能推断角色已经遗忘。查询不会巩固或建立身份知识，`graph memories` 原时间顺序不变。旧档未启用此规则时不返回新字段，不用旧署名补建关联。详见[交付设计](COGNITION_DELIVERY.md)。

@@ -237,6 +237,39 @@ class LocalSpeechTest(IsolatedHTTP):
         self.assertFalse(self.query('scene', '--as', 'tursom')['cognition']['relevant_memories'])
         self.assertIn('"relevant_memories":[]', self.call(MAIN + '/context')['text'])
 
+    def test_both_sides_recall_their_own_account_of_a_reply_at_reunion(self):
+        reply = say('reply', words='我叫林舟。')
+        reply['roles']['actor'] = 'character:tursom'
+        words = '我答应你，九十天后在咖啡馆还你蓝色笔记本。'
+        self.submit(dict(TURN, actions=[say(), reply, say('promise', words=words)]), 'meet')
+        self.submit(dict(TURN, routes={'anna': ['cafe']}), 'separate')
+        events = {f'work{i}': dict(summary=f'日常{i}', participants=['anna', 'tursom']) for i in range(300)}
+        self.submit(dict(TURN, minutes=90 * 1440, graph=dict(events=events)), 'later')
+        for who in ('anna', 'tursom'):
+            self.assertFalse(self.query('scene', '--as', who)['cognition']['relevant_memories'])
+        self.submit(dict(TURN, routes={'tursom': ['cafe']}), 'reunion')
+        for who, summary, intro in [('anna', f'我说过：“{words}”', '我叫林舟。'),
+                                    ('tursom', f'听到有人说：“{words}”', '我叫安娜。')]:
+            projected = self.query('scene', '--as', who)['cognition']
+            self.assertEqual([r['summary'] for r in projected['relevant_memories']],
+                             [summary, f'听到有人说：“{intro}”'])
+            self.assertEqual(json.loads(cli('graph', 'memories', who, '--relevant')), projected)
+            self.assertNotIn(words, str(projected['memories']))
+
+    def test_explicit_addressee_across_turns_is_bound_at_the_action(self):
+        line = say(words='约好了。')
+        line['roles'] = dict(actor='character:tursom', room='scene:street', addressee='character:anna')
+        draft = spoken(line)
+        self.assertEqual(self.query('graph', 'preview', draft=draft)['rendered'],
+                         self.submit(draft, 'promise')['rendered'])
+        events = {f'work{i}': dict(summary='日常', participants=['tursom']) for i in range(12)}
+        self.submit(dict(TURN, graph=dict(events=events), routes={'anna': ['cafe']}), 'leave')
+        self.assertFalse(self.query('scene', '--as', 'tursom')['cognition']['relevant_memories'])
+        self.submit(draft, 'distant', 400)
+        self.submit(dict(TURN, routes={'anna': ['street']}), 'return')
+        recalled, = self.query('scene', '--as', 'tursom')['cognition']['relevant_memories']
+        self.assertEqual(recalled['summary'], '我说过：“约好了。”')
+
     def test_hearing_an_unseen_person_does_not_enable_visual_recall(self):
         door = dict(id='open', type='spatial.SetDoor', roles=dict(actor='character:anna'),
                     params=dict(passage='front', door='open'))

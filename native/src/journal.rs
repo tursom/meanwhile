@@ -181,7 +181,13 @@ impl Journal {
             if !delivery.audience.is_empty() {
                 observed.insert(ordinal);
             }
-            for item in delivery.audience.values() {
+            for (who, item) in &delivery.audience {
+                if item["precision"] == "self"
+                    && (outcome["roles"]["actor"] != format!("character:{who}")
+                        || outcome["generations"]["actor"] != item["generation"])
+                {
+                    return Err(Error::Invalid("speech subject is not the speaker"));
+                }
                 let kind = item
                     .get("source")
                     .map_or(Some("speech.LocalSpokenV1"), Value::as_str);
@@ -219,7 +225,7 @@ impl Journal {
         save_id: &str,
         node: u64,
     ) -> Result<()> {
-        if !matches!(self.visual_version, None | Some(1 | 2)) {
+        if !matches!(self.visual_version, None | Some(1 | 2 | 3)) {
             return Err(Error::Invalid("unsupported visual cue version"));
         }
         let ordinals = self.sources(before, after)?;
@@ -382,6 +388,8 @@ impl Journal {
                         .ok_or(Error::Invalid("invalid visual feature"))?;
                     if self.visual_version.is_none()
                         || (observation["precision"] != "clear"
+                            && !(self.visual_version == Some(3)
+                                && observation["precision"] == "self")
                             && observation["source"] != "inventory.Give")
                     {
                         return Err(Error::Invalid("unattributable observation"));
@@ -399,7 +407,7 @@ impl Journal {
                     let proxy = number(proxies.entry(mark).or_insert(json!(seq)))?;
                     account["cues"] = json!({"visual/1":proxy});
                 }
-                if self.visual_version == Some(2) {
+                if matches!(self.visual_version, Some(2 | 3)) {
                     add_cues(rows, &root, observation, &mut account, prior.is_some())?;
                 } else if observation.get("context_cues").is_some() {
                     return Err(Error::Invalid("missing context cue version"));
@@ -418,7 +426,7 @@ impl Journal {
                     crate::settlement::MANIFEST.into(),
                     crate::settlement::CONTRIBUTION_FORMAT.into(),
                 );
-                if self.visual_version == Some(2) {
+                if matches!(self.visual_version, Some(2 | 3)) {
                     index_observation(rows, &root, seq)?;
                 }
                 rows.insert(counter, increment(seq)?.into());

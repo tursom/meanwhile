@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from domains import recognition, speech
 from native_db import temporary
+from projection import panel, turn_projection
 from runtime import game
 import state
 import story
@@ -73,6 +74,84 @@ class RecognitionTest(unittest.TestCase):
         meta, gone = self.context('留学', '--since', switched['cursor'])
         self.assertEqual(meta['mode'], 'delta')
         self.assertEqual(gone['relevant_memories'], [])
+
+    def test_restricted_sight_hides_room_fields_but_preserves_authorized_sound(self):
+        room = self.root['scenes']['street']
+        room['environment'].update(noise='风声', lighting='霓虹灯')
+        room['details'] = {'sign': '店招'}
+        for sight in ('reduced', 'blocked'):
+            self.root['components']['character:tursom']['play.SensoryDeprivation'] = dict(
+                sight=sight, sound='open', touch='open', speech='open', mobility='limited',
+                state='active', safe_signal='暂停', duration=10)
+            self.start()
+            view = self.play(say(0))
+            current = view.full()
+            local = story.observer_view(current, 'tursom', view)
+            facts, _ = story.context_facts(current, view)
+            for source in (local, facts['perceptions']['tursom']):
+                self.assertNotIn('anna', source['people'])
+                self.assertNotIn('anna', source.get('outerwear', {}))
+                self.assertNotIn('anna', source['positions'])
+                self.assertIn('tursom', source['positions'])
+                self.assertEqual(source['environment']['noise'], '风声')
+                self.assertNotIn('lighting', source['environment'])
+                self.assertFalse(source['details'])
+                self.assertFalse(source['items'])
+            self.assertFalse(any(r['owner'] == 'character:anna' for r in panel(current)))
+            self.assertNotIn('character:anna', turn_projection(current)[0])
+            self.assertEqual(local['cognition']['memories'][0]['summary'], '听到有人说：“第0句。”')
+            self.assertFalse(recognition.marks(current, 'tursom'))
+
+    def test_directed_speech_is_not_a_hearing_grant(self):
+        self.people['anna']['gaze'] = None
+        self.root['components']['character:tursom']['play.SensoryDeprivation'] = dict(
+            sight='open', sound='blocked', touch='open', speech='open', mobility='limited',
+            state='active', safe_signal='暂停', duration=10)
+        self.start()
+        line = say(0)
+        line['roles']['addressee'] = 'character:tursom'
+        line['expected_generations'] = {'addressee': 1}
+        view = self.play(line)
+        self.assertFalse(view.memories('tursom'))
+        self.assertEqual(view.full()['turn']['outcomes'][0]['generations']['addressee'], 1)
+        path = '@scope/actors/anna/1/observations/rows/' + '0' * 20
+        row = view.get(path)
+        self.assertEqual(row['cues'], {'visual/1': 0})
+        self.assertNotIn('tursom', str(row))
+        before = self.db.info()
+        for ref, gen in [('character:anna', 1), ('character:tursom', 2), ('scene:street', 1)]:
+            invalid = dict(line, roles=dict(line['roles'], addressee=ref), expected_generations={'addressee': gen})
+            with self.assertRaises(ValueError):
+                self.play(invalid)
+            self.assertEqual(self.db.info(), before)
+        self.play(routes={'tursom': ['cafe']})
+        with self.assertRaisesRegex(ValueError, '同室'):
+            self.play(line)
+
+    def test_directed_speech_uses_only_the_speakers_unambiguous_visual_evidence(self):
+        line = dict(say(0), at=0)
+        line['roles']['addressee'] = 'character:tursom'
+        self.people['other'] = deepcopy(self.people['tursom'])
+        self.root['generations']['character:other'] = 1
+        self.assertNotIn('visual_mark', speech.observe(self.root, line)['anna'])
+        self.people['other']['extensions']['visual_mark']['value'] = '白发'
+        self.people['anna']['gaze'] = 'other'
+        recipient = recognition.marks(self.root, 'anna')['tursom']
+        frame = speech.observe(self.root, line)
+        self.assertEqual(frame['anna']['visual_mark'], recipient)
+        self.assertNotEqual(frame['other'].get('visual_mark'), recipient)
+        self.root['components']['character:anna']['play.SensoryDeprivation'] = dict(sight='blocked')
+        self.assertNotIn('visual_mark', speech.observe(self.root, line)['anna'])
+
+    def test_gaze_does_not_link_a_monologue_or_a_nonadjacent_reply(self):
+        self.start()
+        first = say(0)
+        first['roles']['actor'] = 'character:tursom'
+        door = dict(id='open', type='spatial.SetDoor', roles=dict(actor='character:tursom'),
+                    params=dict(passage='front', door='open'))
+        view = self.play(say(1), first, door, say(2))
+        rows = [row for _, row in view.items('@scope/actors/anna/1/observations/rows/')]
+        self.assertEqual([bool(r.get('cues')) for r in rows], [False, True, False])
 
     def test_location_item_and_visual_postings_match_scan_and_fallback(self):
         self.people['anna']['inventory'].remove('polar_bear_doll')

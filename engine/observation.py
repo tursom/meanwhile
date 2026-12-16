@@ -18,6 +18,11 @@ def local_scene(person):
     return position(person) if 'perception.Local' in person['capabilities'] else None
 
 
+def sense_level(state, who, sense):
+    components = state['components'].get('character:' + who, {})
+    return components.get('play.SensoryDeprivation', {}).get(sense, 'open')
+
+
 def observation_sources(state, who):
     """Only direct grants: a sensor lends its room, not its identity or grants."""
     people = state['characters']
@@ -43,8 +48,11 @@ class ObserverContext:
         self.sources = observation_sources(state, who)
         person = state['characters'][who]
         self.scene = local_scene(person)
-        rooms = set(self.sources.values())
-        if self.scene is not None:
+        self.sight = sense_level(state, who, 'sight') == 'open'
+        self.sound = sense_level(state, who, 'sound') != 'blocked'
+        self.visual_sources = {key for key in self.sources if self.sight and sense_level(state, key, 'sight') == 'open'}
+        rooms = {self.sources[key] for key in self.visual_sources}
+        if self.scene is not None and self.sight:
             rooms.add(self.scene)
         self.me = 'character:' + who
         self.here = 'scene:' + self.scene if self.scene is not None else None
@@ -52,6 +60,8 @@ class ObserverContext:
         self.items_by_room = {room: {} for room in rooms}
         self.people = {}
         self.items = {}
+        if self.scene is not None and not self.sight:
+            self.people_by_room[self.scene] = {who: person['profile']['identity']['name']}
         for key, other in state['characters'].items():
             here = position(other)
             if here in rooms:

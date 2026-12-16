@@ -29,15 +29,10 @@ def validate(state):
         raise ValueError('spoken_数字 是现场发言保留的个人经历标签')
 
 
-def _restriction(state, who, sense):
-    components = state['components'].get('character:' + who, {})
-    return components.get('play.SensoryDeprivation', {}).get(sense, 'open')
-
-
-def observe(state, outcome):
+def observe(state, outcome, *, previous=None):
     """One common-language utterance, sampled before the next native action."""
     from domains import recognition
-    from observation import local_scene
+    from observation import local_scene, position, sense_level
     from worldgraph import WorldGraph
 
     actor = outcome['roles']['actor'].removeprefix('character:')
@@ -46,9 +41,16 @@ def observe(state, outcome):
         raise ValueError('现场发言需 1 至 240 个字符')
     speaker = state['characters'][actor]
     room = local_scene(speaker)
-    voice = _restriction(state, actor, 'speech')
+    voice = sense_level(state, actor, 'speech')
     if not room or 'cognition.Memory' not in speaker['capabilities'] or voice == 'blocked':
         raise ValueError('发言者缺少本地发言能力')
+    ref = outcome['roles'].get('addressee')
+    target = None
+    if ref is not None:
+        target = ref.removeprefix('character:')
+        if (not ref.startswith('character:') or target == actor or target not in state['characters']
+                or position(state['characters'][target]) != room):
+            raise ValueError('现场发言的交谈对象必须是同室的另一实例')
     world = WorldGraph._from_validated(state)
     power = {key: int(intensity * (40 if voice == 'reduced' else 100))
              for key, _, intensity, _ in world._search('sound', 'scene:' + room, 2)}
@@ -62,7 +64,7 @@ def observe(state, outcome):
         if who == actor:
             precision = 'self'
         else:
-            sound = _restriction(state, who, 'sound')
+            sound = sense_level(state, who, 'sound')
             level = power.get('scene:' + here, 0)
             if sound == 'blocked' or not level:
                 continue
@@ -75,8 +77,14 @@ def observe(state, outcome):
             if topics and precision != 'muffled':
                 cues['topic/1'] = topics
             deliveries[who]['context_cues'] = cues
+        if precision == 'self':
+            # Only the speaker's observations count. Gaze alone is not dialogue.
+            feature = people.get(target or speaker.get('gaze'))
+            reply = (previous and previous['precision'] == 'clear' and previous.get('visual_mark') == feature)
+            if feature and (target or reply):
+                deliveries[who]['visual_mark'] = feature
         # A local display label is not evidence that the listener knows the speaker's name.
-        if precision == 'clear' and here == room and _restriction(state, who, 'sight') == 'open':
+        if precision == 'clear' and here == room and sense_level(state, who, 'sight') == 'open':
             feature = people.get(actor)
             if feature:
                 deliveries[who]['visual_mark'] = feature

@@ -3,7 +3,7 @@
 from collections import Counter
 from unicodedata import normalize
 
-from observation import ObserverContext, local_scene
+from observation import ObserverContext, local_scene, sense_level
 
 
 def policy(state):
@@ -39,8 +39,7 @@ def visible(state, who, surroundings):
     """Only direct local sight. Never include borrowed feeds, hidden contents or other inventories."""
     person = state['characters'][who]
     room = local_scene(person)
-    limits = state['components'].get('character:' + who, {}).get('play.SensoryDeprivation', {})
-    if not room or 'cognition.Memory' not in person['capabilities'] or limits.get('sight', 'open') != 'open':
+    if not room or 'cognition.Memory' not in person['capabilities'] or sense_level(state, who, 'sight') != 'open':
         return {}, {}
     ctx = ObserverContext(state, who)
     people = _distinct(ctx, 'character', ctx.people_by_room[room].keys() - {who})
@@ -63,8 +62,7 @@ def handled_item(state, who, item):
     """The receipt grants access to this object at handoff, never to its contents."""
     from properties import properties
 
-    limits = state['components'].get('character:' + who, {}).get('play.SensoryDeprivation', {})
-    if limits.get('sight', 'open') != 'open':
+    if sense_level(state, who, 'sight') != 'open':
         return '一件物品', None
     mark = next((_key(p.value) for p in properties(state, 'item:' + item)
                  if p.key == 'visual_mark' and p.type == 'core.Text' and p.audience == 'observable'

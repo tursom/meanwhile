@@ -47,6 +47,16 @@ class ContributionTests(unittest.TestCase):
         with patch.object(self.world, '_finish', side_effect=stage):
             return self.world.play(turn, branch=branch, expected=pos, request_id=uuid4().hex, preview=preview)
 
+    def test_listener_cannot_claim_the_speakers_own_visual_account(self):
+        def forged(frames):
+            frames[0]['audience']['tursom']['precision'] = 'self'
+
+        before = self.world.info()
+        for preview in (True, False):
+            with self.assertRaisesRegex(ValueError, 'speech subject is not the speaker'):
+                self.play(draft(('a', '你好')), forged, preview=preview)
+        self.assertEqual(self.world.info(), before)
+
     def test_ordered_first_deliveries_against_python_reference(self):
         turn = draft(('a', '房租一'), ('b', '房租二'), ('c', '房租三'))
         order = [0, 2, 1, 0]

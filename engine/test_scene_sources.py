@@ -21,6 +21,9 @@ class SceneSourcesTest(unittest.TestCase):
         self.config = config = install_story(self, 'old-town', package)
         layout = setting.world(config.world).layout
         self.map_data = next(r['data'] for r in package['resources'] if r['id'] == layout)
+        # This fixture tests a bare hub and explicit sensor fields, not human recognition.
+        config.recognition = None
+        self.map_data['scenes']['cafe'].get('extensions', {}).pop('visual_mark', None)
         config.creation = {}
         config.cast.update(dict.fromkeys(('back', 'far', 'spare'), config.cast['anna']))
         local = ['spatial.Located', 'perception.Local']
@@ -150,6 +153,18 @@ class SceneSourcesTest(unittest.TestCase):
             play(state, changes={'characters': {'tursom': {'inventory': ['book']}}})
         reached = play(state, routes={'tursom': ['cafe']}, changes={'characters': {'tursom': {'inventory': ['book']}}})
         self.assertEqual(scenes.owners(reached)['book'], 'tursom')
+
+    def test_same_room_sources_do_not_share_visual_authority(self):
+        state = initial()
+        state['characters']['back']['spatial']['scene'] = 'street'
+        state['components']['character:back'] = {'play.SensoryDeprivation': dict(sight='blocked')}
+        for sources in (['anna', 'back'], ['back', 'anna']):
+            state['characters']['tursom']['observation_sources'] = sources
+            feeds = scenes.view(state, 'tursom')['sources']
+            self.assertEqual(feeds['anna']['people']['anna'], '灯光闪烁')
+            self.assertFalse(feeds['back']['people'])
+            self.assertFalse(feeds['back']['positions'])
+            self.assertFalse(feeds['back']['exits'])
 
     def test_signals_belong_to_the_recipient(self):
         state = initial()

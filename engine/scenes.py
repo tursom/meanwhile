@@ -7,7 +7,7 @@ from functools import cached_property
 from copy import deepcopy
 
 import meanwhile_native as _native
-from observation import ObserverContext, observation_sources, position
+from observation import ObserverContext, observation_sources, position, sense_level
 from type_modules import extension_field
 from worldgraph import WorldGraph
 
@@ -235,16 +235,16 @@ def signals(state, here, world, sense):
 class _RoomWitness:
     """The authorized room query, independent of its display rows."""
 
-    def __init__(self, state, observer, here, links):
+    def __init__(self, state, observer, here, links, visual):
         self.columns = set()
         self.bindings = {}
         self.origins = {}
-        people = observer.people_by_room.get(here, {})
-        items = observer.items_by_room.get(here, {})
+        people = observer.people_by_room.get(here, {}) if visual else {}
+        items = observer.items_by_room.get(here, {}) if visual else {}
         self.placements = {key: state['items'][key]['location'] for key in items}
-        self.passages = {key: state['passages'][key] for key in links.get(here, {}).values()}
+        self.passages = {key: state['passages'][key] for key in links.get(here, {}).values()} if visual else {}
         refs = {'character:' + key for key in people} | {'item:' + key for key in items}
-        if here is not None:
+        if here is not None and visual:
             refs.add('scene:' + here)
             refs.update(f'facility:{here}:{key}' for key in state['scenes'][here]['facilities'] or {})
             refs.update('scene:' + dest for dest in links[here])
@@ -266,13 +266,15 @@ class _RoomWitness:
                                            origins=self.origins, signals=signals, exact=exact))
 
 
-def _room_view(state, observer, here, world, links, witness=None):
+def _room_view(state, observer, here, world, links, witness=None, *, visual=True, audio=True):
     def attributes(**columns):
         if witness is not None:
             witness.columns.update(columns)
         return columns
 
     def received(sense):
+        if sense == 'noise' and not audio:
+            return []
         if witness is None:
             return signals(state, here, world, sense)
         rows = list(_ambient(state, here, world, sense))
@@ -281,15 +283,24 @@ def _room_view(state, observer, here, world, links, witness=None):
         return [text for _, _, _, text in rows]
 
     room = state['scenes'][here] if here is not None else {}
+    environment = room.get('environment')
+    if environment and (not visual or not audio):
+        environment = {k: v for k, v in environment.items() if (visual or k not in ('lighting', 'privacy'))
+                       and (audio or k not in ('noise', 'noise_range'))}
+    if not visual:
+        room = {}
+    people = observer.people_by_room.get(here, {})
+    if not visual:
+        people = {k: v for k, v in people.items() if 'character:' + k == observer.me}
     occupants, outfits = {}, {}
-    for key in observer.people_by_room.get(here, {}):
+    for key in people:
         visible = dict((prop.key, value) for prop, value in observer.visible('character:' + key)
                        if prop.key in ('pose', 'outerwear'))
         occupants[key] = visible.get('pose', '')
         if 'attire' in state['characters'][key] and visible.get('outerwear'):
             outfits[key] = visible['outerwear']
-    positions = {key: state['characters'][key]['spatial'] for key in observer.people_by_room.get(here, {})}
-    extensions = observer.scene_extensions(here)
+    positions = {key: state['characters'][key]['spatial'] for key in people}
+    extensions = observer.scene_extensions(here) if visual else {}
     if witness is not None:
         for key in extensions:
             entry = room['extensions'][key]
@@ -297,13 +308,14 @@ def _room_view(state, observer, here, world, links, witness=None):
             witness.bindings['extensions', key] = [entry.get('property'), field['type'], field['audience'],
                                                    field.get('unit')]
     return {
-        'scene': here, 'name': room.get('name'), 'environment': room.get('environment'),
+        'scene': here, 'name': room.get('name'), 'environment': environment,
         'facilities': room.get('facilities'), **attributes(people=occupants),
         **({'outerwear': outfits} if outfits else {}),
-        'items': observer.items_by_room.get(here, {}), **attributes(details=room.get('details', {}).copy()),
+        'items': observer.items_by_room.get(here, {}) if visual else {},
+        **attributes(details=room.get('details', {}).copy()),
         'positions': positions, **attributes(locals=room.get('locals'), menu=room.get('menu')),
         'exits': {dest: {'passage': key, 'door': state['passages'][key]['door']}
-                  for dest, key in links.get(here, {}).items()},
+                  for dest, key in links.get(here, {}).items()} if visual else {},
         'heard': received('noise'), 'smelled': received('smell'),
         **attributes(extensions=extensions),
     }
@@ -324,13 +336,14 @@ def _project(state, who, world=None, witnesses=None):
     world = world or WorldGraph._from_validated(state)
     links = graph(state)
 
-    def room(here):
-        witness = None
-        if witnesses is not None:
-            witness = witnesses[here] = _RoomWitness(state, observer, here, links)
-        return _room_view(state, observer, here, world, links, witness)
+    def room(here, visual, audio):
+        witness = _RoomWitness(state, observer, here, links, visual) if witnesses is not None else None
+        return _room_view(state, observer, here, world, links, witness, visual=visual, audio=audio), witness
 
-    local = room(observer.scene)
+    local_key = observer.scene, observer.sight, observer.sound
+    local, local_witness = room(*local_key)
+    if witnesses is not None:
+        witnesses[who, 'local'] = local_witness
     local['signals'] = world.perceive(who, observer.scene)
     if facet:
         local['evolution'] = facet
@@ -338,17 +351,25 @@ def _project(state, who, world=None, witnesses=None):
         local['statuses'] = [{'owner': p.owner, 'label': p.label, 'value': value}
                              for p, _, value in observer.candidates() if p.key.startswith('status:')]
     feeds = {}
-    for here in dict.fromkeys(observer.sources.values()):
-        if here == observer.scene:
-            feed = local.copy()
-            received = local['signals']
-        else:
-            feed = room(here)
-            received = world.perceive(who, here)
-        # Personal signals belong to the observer, never to a room feed.
-        feed['signals'] = [s for s in received if s['target'] == 'scene:' + here]
-        feeds[here] = feed
-    return {'observer': who, **local, 'sources': {k: feeds[v] for k, v in observer.sources.items()}}
+    sources = {}
+    for source, here in observer.sources.items():
+        visual = source in observer.visual_sources
+        audio = observer.sound and sense_level(state, source, 'sound') != 'blocked'
+        key = here, visual, audio
+        if key not in feeds:
+            if key == local_key:
+                feed, witness = local.copy(), local_witness
+                received = local['signals']
+            else:
+                feed, witness = room(*key)
+                received = world.perceive(who, here)
+            # Personal signals belong to the observer, never to a room feed.
+            feed['signals'] = [s for s in received if s['target'] == 'scene:' + here]
+            feeds[key] = feed, witness
+        sources[source], witness = feeds[key]
+        if witnesses is not None:
+            witnesses[who, 'source', source] = witness
+    return {'observer': who, **local, 'sources': sources}
 
 
 _MISSING = object()
@@ -383,7 +404,7 @@ def trial_observation(before, after, who, recorder):
         target[path[-1]] = deepcopy(value)
 
     def room(old, new, prefix, key):
-        witness = witnesses[new['scene']]
+        witness = witnesses[key]
         witness.record(after, recorder, key, new)
         if old is None:
             # First grant: each visible cell is new, not one replacement of a

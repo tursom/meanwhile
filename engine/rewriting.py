@@ -200,7 +200,10 @@ class Plan:
     def _observe(self, key, outcome):
         from domains import occurrences, speech
         if outcome['type'] == speech.LOCAL:
-            audience = self.utterances[key] = speech.observe(self.state, outcome)
+            previous = self.outcomes[-2] if len(self.outcomes) > 1 else None
+            heard = self.utterances.get(previous['id'], {}) if previous else {}
+            speaker = outcome['roles']['actor'].removeprefix('character:')
+            audience = self.utterances[key] = speech.observe(self.state, outcome, previous=heard.get(speaker))
             channel = 'speech'
         else:
             audience = occurrences.observe(self.state, outcome)
