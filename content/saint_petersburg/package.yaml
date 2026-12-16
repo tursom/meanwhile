@@ -395,11 +395,19 @@ resources:
     name: 圣彼得堡旧城区
 - id: saint_petersburg.Story
   resource_id: 82919441-400c-5f03-89a1-b43d9a001f72
-  resource_version: 1.0.0
+  resource_version: 1.0.1
   type: narrative.Story
   data:
     name: 圣彼得堡旧城区同居日常
     world: saint_petersburg.World
+    rewrites:
+      transforms:
+        speech.Say:
+          roles: {actor: core.Character, room: core.Scene}
+          params: {words: core.Text}
+          require: [{edge: {type: core.LocatedIn, source: actor, target: room}}]
+          effects: []
+          record: {type: speech.LocalSpokenV1}
     views:
       blocks:
         story.TextMessage: quote

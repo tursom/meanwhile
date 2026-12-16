@@ -1,9 +1,9 @@
-import sqlite3
 import unittest
 from copy import deepcopy
 
 from jsonschema import Draft202012Validator
 
+from native_db import temporary
 import timeline
 from contracts import default_rules
 from scenes import view
@@ -151,7 +151,7 @@ class WorldGraphTest(unittest.TestCase):
                'perspectives': {'keeper': '以为是药方'}}
         two = {'summary': '收起信', 'participants': ['traveler']}
         world = WorldGraph(self.start).commit(turn({'events': {'letter': one, 'hide': two}}))
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, self.start)
@@ -347,7 +347,7 @@ class WorldGraphTest(unittest.TestCase):
                 world.commit(turn({'rules': {'bad': bad}}))
 
     def test_property_edits_and_adjust_in_blocks(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         base = normalize({**self.start, 'graph': charged()})

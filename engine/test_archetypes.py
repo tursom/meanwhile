@@ -1,9 +1,9 @@
 """Archetypes across authoring, snapshot validation and local timeline turns."""
 
-import sqlite3
 import unittest
 from unittest.mock import patch
 
+from native_db import temporary
 import scenes
 import setting
 import state
@@ -34,7 +34,7 @@ def empty_story(case, slug, modules=None, **packages):
 
 class ArchetypesTest(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         timeline.schema(self.db)
 

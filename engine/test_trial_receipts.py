@@ -1,7 +1,6 @@
 """Full re-evaluation against a shared baseline, without publication or inference."""
 
 import json
-import sqlite3
 from types import SimpleNamespace
 import unittest
 
@@ -10,6 +9,7 @@ import authoring
 import draft_projection
 import state
 import story
+from native_db import temporary
 import timeline
 from test_author_rules import rule, status, SCORE, STAMINA, TURN
 from trial_receipts import Recorder, InconsistentTrial
@@ -17,7 +17,7 @@ from trial_receipts import Recorder, InconsistentTrial
 
 class TrialReceiptTest(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         timeline.schema(self.db)
         self.initial = state.initial(seed=1)
@@ -26,8 +26,18 @@ class TrialReceiptTest(unittest.TestCase):
     def start(self, initial=None):
         self.initial = initial or self.initial
         timeline.start(self.db, self.initial)
-        self.writes = self.db.total_changes
-        self.addCleanup(lambda: self.assertEqual(self.writes, self.db.total_changes))
+        self.db.commit()
+        before = self.db.info()
+        baseline = timeline.load(self.db, 0)
+        self.db.begin()
+
+        def check_read_only():
+            self.assertTrue(self.db.in_transaction)
+            self.assertEqual(self.db.info(), before)
+            self.assertEqual(list(timeline.nodes(self.db)), [(0, None, 0)])
+            self.assertEqual(timeline.load(self.db, 0), baseline)
+
+        self.addCleanup(check_read_only)
 
     def run_trial(self, *, baseline='current', replace_field=None, **fields):
         recorder = Recorder(baseline, replace_field=replace_field)

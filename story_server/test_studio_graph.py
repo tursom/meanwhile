@@ -21,6 +21,7 @@ class StudioGraphHTTP(IsolatedHTTP):
 
     def test_admin_only_and_required_version(self):
         bridge.create_new_save('测试档', 'herbalist', switch_to=False)
+        before = story.slot('测试档').read_bytes()
         base = self.call(MAIN + '/studio', token='admin')
         for token, status in [(None, 401), ('bad', 401), ('game', 403), ('author', 403)]:
             self.graph(base, token=token, expected=status)
@@ -28,14 +29,14 @@ class StudioGraphHTTP(IsolatedHTTP):
         self.graph({'version': 'bad'}, expected=422)
         self.graph(base, SIDE, expected=404)
         self.graph(base, regenerate=True, expected=400)
+        self.assert_unchanged_root(before)
         self.call(SAVE + '/fork', {'branch': 'side'}, 'admin')
+        before = story.slot('测试档').read_bytes()
         self.graph(base, SIDE, expected=409)
         side = self.call(SIDE + '/studio', token='admin')
         self.assertEqual(self.graph(side, SIDE)['version'], side['version'])
         self.assertEqual(self.graph(base)['node'], base['node'])
-        with story.database(story.slot('测试档')) as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM nodes').fetchone(), (1,))
-            self.assertEqual(db.execute('SELECT count(*) FROM turn_receipts').fetchone(), (0,))
+        self.assert_unchanged_root(before)
         self.assertIsNone(story.active_name())
 
     def test_regenerated_parent_and_multigraph(self):

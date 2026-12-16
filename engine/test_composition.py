@@ -2,11 +2,11 @@
 
 from copy import deepcopy
 import json
-import sqlite3
 import unittest
 from unittest.mock import patch
 
 import composition
+from native_db import temporary
 from observation import ObserverContext
 from projection import panel, turn_projection
 from properties import properties
@@ -276,7 +276,7 @@ class CompositionTest(unittest.TestCase):
 
     def test_history_preview_and_visits(self):
         first = self.pair()
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, self.start)

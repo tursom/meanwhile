@@ -1,6 +1,7 @@
-"""Opt-in native speech example. Only the deployment binds a speaker and a listener."""
+"""Local speech in ordinary stories and a separately bound scope-program example."""
 
 from dataclasses import dataclass
+import re
 
 
 def say_transform():
@@ -8,6 +9,68 @@ def say_transform():
     return dict(roles={'actor': 'core.Character', 'room': 'core.Scene'}, params={'words': 'core.Text'},
                 require=[dict(edge=dict(type='core.LocatedIn', source='actor', target='room'))],
                 effects=[], record=dict(type='speech.Spoken'))
+
+
+LOCAL = 'speech.LocalSpokenV1'
+
+
+def enabled(state):
+    return state['rewrites']['transforms'].get('speech.Say') == dict(say_transform(), record=dict(type=LOCAL))
+
+
+def validate(state):
+    library = state['rewrites']
+    if library['transforms'].get('speech.Say', {}).get('record', {}).get('type') != LOCAL:
+        return
+    if not enabled(state) or library['projections'].get(LOCAL, {}).get('event'):
+        raise ValueError('现场发言变换不匹配或重复登记动作事件投影')
+    events = state['graph']['events'] if state['step'] == 0 else state['turn'].get('graph', {}).get('events', {})
+    if any(re.fullmatch(r'spoken_[0-9]+', key) for key in events):
+        raise ValueError('spoken_数字 是现场发言保留的个人经历标签')
+
+
+def _restriction(state, who, sense):
+    components = state['components'].get('character:' + who, {})
+    return components.get('play.SensoryDeprivation', {}).get(sense, 'open')
+
+
+def observe(state, outcome):
+    """One common-language utterance, sampled before the next native action."""
+    from observation import local_scene
+    from worldgraph import WorldGraph
+
+    actor = outcome['roles']['actor'].removeprefix('character:')
+    words = outcome['params']['words']
+    if not words.strip() or len(words) > 240:
+        raise ValueError('现场发言需 1 至 240 个字符')
+    speaker = state['characters'][actor]
+    room = local_scene(speaker)
+    voice = _restriction(state, actor, 'speech')
+    if not room or 'cognition.Memory' not in speaker['capabilities'] or voice == 'blocked':
+        raise ValueError('发言者缺少本地发言能力')
+    world = WorldGraph._from_validated(state)
+    power = {key: int(intensity * (40 if voice == 'reduced' else 100))
+             for key, _, intensity, _ in world._search('sound', 'scene:' + room, 2)}
+    deliveries = {}
+    for who, person in state['characters'].items():
+        here = local_scene(person)
+        if not here or 'cognition.Memory' not in person['capabilities']:
+            continue
+        if who == actor:
+            precision = 'self'
+        else:
+            sound = _restriction(state, who, 'sound')
+            level = power.get('scene:' + here, 0)
+            if sound == 'blocked' or not level:
+                continue
+            precision = 'clear' if level >= 50 and sound != 'reduced' else 'muffled'
+        deliveries[who] = dict(generation=state['generations']['character:' + who], precision=precision,
+                               words=words if precision != 'muffled' else None, minute=outcome['at'])
+        # A local display label is not evidence that the listener knows the speaker's name.
+        if (who == state['controlled_id'] and precision == 'clear' and here == room
+                and _restriction(state, who, 'sight') == 'open'):
+            deliveries[who]['display_speaker'] = actor
+    return deliveries
 
 
 @dataclass(frozen=True)

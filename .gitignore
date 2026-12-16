@@ -42,6 +42,10 @@ node_modules/
 /client/*.test
 
 # Local tools and logs
+/native/target/
+/native/**/target/
+/native/*.so
+/native/*.pyd
 *.log
 .idea/
 .vscode/

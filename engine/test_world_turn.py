@@ -1,7 +1,7 @@
 """The in-memory world transaction shared by preview and publication."""
 
 from copy import deepcopy
-import sqlite3
+from native_db import temporary
 import unittest
 from unittest.mock import patch
 
@@ -23,7 +23,7 @@ def draft(minutes=0, **edits):
 class WorldTurnTest(unittest.TestCase):
     def test_preview_and_publication_each_run_one_plan_even_with_gc(self):
         root = state.initial(story_id='harbor', seed=1)
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, root)
@@ -31,7 +31,7 @@ class WorldTurnTest(unittest.TestCase):
             schedule=[dict(after=30, kind='lighting', scene='studio', value='明亮')],
             changes={'items': {'slip': {'name': '便签', 'lifecycle': {'policy': 'temporary', 'turns': 1}}}}))
         before = timeline.load(db, node)
-        changes = db.total_changes
+        changes = db.info()
         request = draft(60, invoke=[dict(actor='reporter', action='investigation.Spot')])
         with (patch.object(runtime, 'execute', wraps=runtime.execute) as execute,
               patch.object(rules, 'settle', wraps=rules.settle) as settle,
@@ -39,7 +39,7 @@ class WorldTurnTest(unittest.TestCase):
               patch.object(stdlib, 'settle_time', wraps=stdlib.settle_time) as clock,
               patch.object(lifecycle, 'collect', wraps=lifecycle.collect) as sweep):
             preview, report = story.preview_turn(before, request, db=db, node=node, agent_version='test')
-            self.assertEqual(changes, db.total_changes)
+            self.assertEqual(changes, db.info())
             self.assertIn('item:slip', report['gc']['removed'])
             actual = timeline.load(db, timeline.play(db, request))
             for operation in (execute, settle, due, sweep):

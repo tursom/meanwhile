@@ -2,7 +2,6 @@
 
 import asyncio
 from copy import deepcopy
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +12,7 @@ import setting
 import state
 from test_package_fixtures import manifest, manifest_for, resource
 from test_visits import invite
+from native_db import temporary
 import timeline
 
 
@@ -60,7 +60,7 @@ class ManifestIsolation(unittest.TestCase):
         return dict(story_id='harbor', casting=plan, seed=preview['seed'])
 
     def save(self, args):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, state.initial(**args))

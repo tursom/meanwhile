@@ -1,7 +1,6 @@
 """Cross-entry scheduling, write barriers and branch-local delayed rewrites."""
 
 from copy import deepcopy
-import sqlite3
 import unittest
 
 from contracts import for_registry
@@ -9,6 +8,7 @@ from state import advance, initial, normalize
 from test_blocks import turn
 from test_simulation import task as interrupt
 from test_timers import graph, task
+from native_db import temporary
 import timeline as tree
 import timers
 
@@ -167,7 +167,7 @@ class ScheduledAction(unittest.TestCase):
         self.assertFalse(gc['timers'])
 
     def test_interrupt_replay_and_fork(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, self.data)

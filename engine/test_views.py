@@ -1,5 +1,4 @@
 import json
-import sqlite3
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -8,10 +7,11 @@ from jsonschema import Draft202012Validator
 
 from contracts import default_rules
 import setting
-from state import advance, initial, switch_control
+from state import advance, initial, normalize, switch_control
 import story
 from test_package_fixtures import manifest, manifest_for, package_uuid, resource
 from test_solo import edit_story
+from native_db import temporary
 import timeline as tree
 import view_ir as ir
 from view_sdk import Module, field
@@ -27,7 +27,7 @@ class ViewTest(unittest.TestCase):
         return edit_story(self, story, **packages)
 
     def timeline(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, initial())
@@ -132,14 +132,15 @@ class ViewTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '未声明'):
             advance(initial(), draft)
         # A damaged block contract is not a layout failure. Neither case can invent a format.
-        reader = tree.reader(db, first)
-        del reader.hot['turn']['narrative_blocks']
+        damaged = tree.load(db, first)
+        del damaged['turn']['narrative_blocks']
         with self.assertRaisesRegex(ValueError, '契约'):
-            reader.full()
-        self.assertNotIn('narrative_blocks', reader.hot['turn'])
-        reader.hot['turn']['narrative_blocks'] = {}
+            normalize(damaged)
+        self.assertNotIn('narrative_blocks', damaged['turn'])
+        damaged['turn']['narrative_blocks'] = {}
         with self.assertRaisesRegex(ValueError, '契约'):
-            reader.full()
+            normalize(damaged)
+        self.assertEqual(tree.load(db, first), old)
 
     def test_missing_package_does_not_block_show_context_or_plain_turn(self):
         module = Module('demo', '1.0.0')

@@ -1,13 +1,17 @@
 """Trusted selector-owner experiment. No production command, external IDs or save migration."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 import unittest
 
+from native_db import NativeDB
+from native_facts import NativeFacts
 from runtime import Conflict
 from runtime.graph import rewrite
 from runtime.persistent import PersistentRuntime
+from runtime.program_store import ProgramStore
 from runtime.tasks import barrier
-from test_native_facts import close, say
+from test_native_facts import close, recorded_play, say
 import timeline
 
 from .test_scope_feedback import FeedbackFixture, SIGNAL
@@ -16,6 +20,61 @@ from .test_scoped_graph import node, ref, span
 
 class DynamicFixture(FeedbackFixture):
     selectors = ('history',)
+
+    # These experimental selector/GC operations are not bound story commands.
+    # Run a disposable unbound Story for action evidence and own the graph separately.
+    def start(self, root, initial):
+        self.connect()
+        self.db.start_facts(root)
+        PersistentRuntime.create(self.ir, lambda: self.full, self.store, initial=initial)
+
+    def connect(self):
+        self.db = NativeDB(self.path, 'rw' if self.path.exists() else 'rwc')
+        self.addCleanup(self.db.close)
+        self.store = ProgramStore(self.path.with_suffix('.program'))
+        self.addCleanup(self.store.close)
+
+    def reopen(self):
+        self.db.close()
+        self.store.close()
+        self.connect()
+
+    def fork(self, name, revision):
+        super().fork(name, revision)
+        self.store.fork('main', name, revision)
+
+    def rewind(self, head, revision):
+        self.store.rewind('main', head, revision)
+        position = self.db.info()['branches']['main']
+        self.assertEqual(position['revision'], revision)
+        while position['head'] != head:
+            position = self.db.undo('main', position)['branches']['main']
+
+    @contextmanager
+    def trial(self, branch, revision):
+        before = self.db.info()
+        if before['branches'][branch]['revision'] != revision:
+            raise Conflict('stale revision')
+        self.db.begin(write=True)
+        try:
+            with self.db, self.store.transaction():
+                timeline.checkout(self.db, branch)
+                yield
+                self.assertEqual(self.db.info()['branches'], self.store.info()['branches'])
+                self.assertEqual(self.store.load(branch)['revision'], revision + 1)
+        except BaseException:
+            self.assertEqual(self.db.info(), before)
+            raise
+
+    def speak(self, branch, *actions):
+        rt = PersistentRuntime.open(self.ir, lambda: self.full, self.store, branch)
+        turn = dict(input='发言', narration='门边传来人声。', minutes=0, actions=list(actions))
+        trace = NativeFacts(self.channel.sample)
+        rev = rt.revision
+        with self.trial(branch, rev):
+            recorded_play(self.db, turn, trace)
+            rt.commit(self.channel.plan('tursom', turn, trace.rows), expected_revision=rev)
+        return rt.view(self.target)
 
     def bindings(self):
         self.slot = self.slots['history']
@@ -98,7 +157,7 @@ class DynamicFixture(FeedbackFixture):
     def step(self, rule=None, causes=(), *, collect=(), branch='main', revoke=False, expected=None):
         rt = self.listener(branch)
         rev = rt.revision if expected is None else expected
-        with self.store.bind(branch, expected_revision=rev), rt._guard():
+        with self.trial(branch, rev), rt._guard():
             rt._engine._authorize([self.target], write=True)
             snapshot = rt._load()
             barrier(snapshot['execution']['pending'], self.target, writes=None)
@@ -145,8 +204,7 @@ class DynamicOccurrencesTest(DynamicFixture, unittest.TestCase):
         self.assertEqual(len(graph['edges']), 5)
         self.assertEqual([n['attrs']['receipt'] for n in graph['nodes'] if n['type'] == 'Response'],
                          ['reply6', 'reply7'])
-        self.db.close()
-        self.connect()
+        self.reopen()
         self.assertEqual(self.graph(), graph)
         with self.assertRaisesRegex(ValueError, 'already responded'):
             self.step('ack', group[::-1])
@@ -205,7 +263,7 @@ class DynamicOccurrencesTest(DynamicFixture, unittest.TestCase):
         self.speak('main', say(words=SIGNAL))
         self.step()
         old = self.store.load('main')
-        self.store.rewind('main', 0, old['revision'])
+        self.rewind(0, old['revision'])
         self.speak('main', say(words=SIGNAL))
         self.assertEqual(self.step()['nodes'][0]['id'], 'n1')
         with self.assertRaises(Conflict):

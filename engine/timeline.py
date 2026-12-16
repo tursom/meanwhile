@@ -1,103 +1,56 @@
-"""Keyframes, state deltas and branch references, inside a caller transaction."""
-
+"""Story projection and reference operations on the native WorldStore."""
 import hashlib
 import json
-import math
 import re
-import sqlite3
 import uuid
 
 import blocks
-import cas
+from meanwhile_native import ConflictError
 import narrative
-from core import TYPES, VERSION
 from state import normalize, require
 
 
-DB_VERSION = 12
-INTERVAL = 20
-MARKER = '$timeline'
-DELTA = 'delta/1'
-
-
-def create_auxiliary_tables(db):
-    """Create auxiliary tables for fresh slots; never repair an open slot."""
-    db.execute('''CREATE TABLE IF NOT EXISTS branch_revisions (
-        branch TEXT PRIMARY KEY REFERENCES branches(name), revision INTEGER NOT NULL)''')
-    db.execute('''CREATE TABLE IF NOT EXISTS turn_receipts (
-        request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL)''')
+DB_VERSION = 1
 
 
 def schema(db):
-    db.execute('''CREATE TABLE nodes (
-        id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES nodes(id),
-        step INTEGER NOT NULL, snapshot TEXT NOT NULL,
-        CHECK ((id=0 AND parent_id IS NULL AND step=0) OR
-               (parent_id IS NOT NULL AND parent_id<id AND step>0)))''')
-    db.execute('CREATE TABLE branches (name TEXT PRIMARY KEY, head INTEGER NOT NULL REFERENCES nodes(id))')
-    db.execute('CREATE TABLE tags (name TEXT PRIMARY KEY, node INTEGER NOT NULL REFERENCES nodes(id))')
-    db.execute('''CREATE TABLE active (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                branch TEXT NOT NULL REFERENCES branches(name), revision INTEGER NOT NULL)''')
-    db.execute('CREATE TABLE save_identity (id TEXT PRIMARY KEY)')
-    db.execute('INSERT INTO save_identity VALUES (?)', (uuid.uuid4().hex,))
-    cas.schema(db)
-    db.execute('CREATE TABLE summaries (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
-    db.execute('CREATE INDEX parent_nodes ON nodes(parent_id)')
-    create_auxiliary_tables(db)
-    db.execute(f'PRAGMA user_version={DB_VERSION}')
-
-
-def initialize(db, head):
-    db.execute("INSERT INTO branches VALUES ('main', ?)", (head,))
-    db.execute("INSERT INTO active VALUES (1,'main',0)")
+    require(db.creating, '只能初始化一个新存档')
+    if not db.in_transaction:
+        db.begin(write=True)
 
 
 def init_narration_length(db, length):
-    # Slot preferences are independent of the world and its branch history.
-    db.execute('CREATE TABLE save_preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
-    db.execute("INSERT INTO save_preferences VALUES ('narration_length', ?)", (length,))
+    db._call('preference', name='narration_length', value=length)
 
 
 def narration_length(db):
-    # Existing slots have no preferences. Reading one must not upgrade it.
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='save_preferences'").fetchone():
-        return None
-    row = db.execute("SELECT value FROM save_preferences WHERE name='narration_length'").fetchone()
-    return row[0] if row else None
+    return db.info()['preferences'].get('narration_length')
 
 
 def start(db, state):
-    state = normalize(state)
-    require(state['step'] == 0, '起点步数必须为 0')
-    frame = _frame(blocks.pack(db, state), 0)
-    db.execute('INSERT INTO nodes VALUES (0,NULL,0,?)', (_json(frame),))
-    _summarize(db, 0, frame)
-    initialize(db, 0)
+    db.start_facts(normalize(state))
 
 
 def active(db):
-    return db.execute('SELECT branch,head,revision FROM active JOIN branches ON name=branch').fetchone()
+    info = db.info()
+    name = info['active']
+    return name, info['branches'][name]['head'], info['active_revision']
 
 
 def position(db, branch=None):
-    """Explicit clients track only their branch, independent of local checkout."""
     if branch is None:
         return active(db)
-    row = db.execute('''SELECT head, (SELECT id FROM save_identity), coalesce(revision, 0)
-                        FROM branches LEFT JOIN branch_revisions ON branch=name WHERE name=?''',
-                     (branch,)).fetchone()
-    if not row:
+    info = db.info()
+    pos = info['branches'].get(branch)
+    if pos is None:
         raise FileNotFoundError('分支不存在')
-    head, identity, revision = row
-    require(identity, '缺少存档标识')
-    return branch, head, (identity, revision)
+    return branch, pos['head'], (info['save_id'], pos['revision'])
 
 
 def context_scope(db, branch, step):
-    """A normal append increments both counters. Checkout/rewind invalidate reuse."""
     name, _, stamp = position(db, branch)
     if branch is None:
-        return name, 'local', position(db, name)[2][0], stamp - step
+        return name, 'local', db.info()['save_id'], stamp - step
     identity, revision = stamp
     return name, 'server', identity, revision - step
 
@@ -106,396 +59,171 @@ def _json(value, *, sort_keys=False):
     return json.dumps(value, sort_keys=sort_keys, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
 
-def _finite(text):
-    value = float(text)
-    require(math.isfinite(value), '快照含非有限数值')
-    return value
-
-
-def _object(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs), '快照含重复键')
-    return result
-
-
-def _changes(before, after):
-    # At each key: [] deletes, [value] replaces (including null), an object descends.
-    patch = {key: [] for key in before if key not in after}
-    for key, value in after.items():
-        old = before.get(key)
-        if key not in before or type(old) is not type(value):
-            patch[key] = [value]
-        elif isinstance(value, dict):
-            # Deleting and appending keys normally preserves the desired iteration order.
-            if list(old) != list(value) and [k for k in old | value if k in value] != list(value):
-                patch[key] = [value]
-            elif nested := _changes(old, value):
-                patch[key] = nested
-        elif isinstance(value, (list, float)):
-            # Python considers [True] == [1], even inside nested containers.
-            if _json(old) != _json(value):
-                patch[key] = [value]
-        elif old != value:
-            patch[key] = [value]
-    return patch
+def _digest(value):
+    return hashlib.sha256(_json(value, sort_keys=True).encode()).hexdigest()
 
 
 def context_changes(before, after):
-    """Expose changes to rendered facts, not the internal storage envelopes."""
-    changed, removed = {}, []
+    removed = []
 
-    def collect(patch, target, path):
-        for key, operation in patch.items():
-            if isinstance(operation, dict):
-                nested = {}
-                collect(operation, nested, [*path, key])
-                if nested:
-                    target[key] = nested
-            elif operation:
-                target[key] = operation[0]
-            else:
-                removed.append([*path, key])
+    def collect(left, right, path):
+        changed = {}
+        removed.extend([*path, k] for k in left if k not in right)
+        for key, value in right.items():
+            old = left.get(key)
+            if key not in left or type(old) is not type(value):
+                changed[key] = value
+            elif key == 'components' and path == ['state'] and old != value:
+                changed[key] = value
+                collect(old, value, [*path, key])
+            elif isinstance(value, dict):
+                if nested := collect(old, value, [*path, key]):
+                    changed[key] = nested
+            elif _json(old) != _json(value):
+                changed[key] = value
+        return changed
 
-    collect(_changes(before, after), changed, [])
-    return {'changed': changed, 'removed': removed}
-
-
-def _apply(target, patch):
-    """Consume a decoded patch into a private replay buffer, never a caller's state."""
-    require(isinstance(patch, dict) and patch, '无效的增量对象')
-    for key, operation in patch.items():
-        if isinstance(operation, dict):
-            require(isinstance(target.get(key), dict), '增量路径不是对象')
-            _apply(target[key], operation)
-        elif isinstance(operation, list) and len(operation) == 1:
-            target[key] = operation[0]
-        else:
-            require(operation == [] and key in target, '无效的增量操作或删除目标')
-            del target[key]
-
-
-def _digest(value):
-    data = _json(value, sort_keys=True)
-    return hashlib.sha256(data.encode()).hexdigest()
-
-
-_ROWS = '''SELECT n.id,n.parent_id,n.step,n.snapshot,b.step
-           FROM nodes n LEFT JOIN nodes b ON b.id=n.parent_id '''
-
-
-def _decode(row):
-    require(row is not None, '节点不存在')
-    node, base, step, raw, base_step = row
-    require(type(step) is int and ((node == 0 and base is None and step == 0) or
-            (type(base) is int and 0 <= base < node and type(base_step) is int and step == base_step + 1)),
-            '节点父链或步数无效')
-    require(isinstance(raw, str), '快照必须是文本')
-    try:
-        data = json.loads(raw, object_pairs_hook=_object, parse_constant=_finite, parse_float=_finite)
-    except RecursionError as exc:
-        raise ValueError('快照嵌套过深') from exc
-    require(isinstance(data, dict), '快照必须是对象')
-    if MARKER in data:
-        require(data.keys() == {MARKER, 'parent', 'patch', 'result', 'sha256'} and data[MARKER] == DELTA
-                and type(data['parent']) is int and data['parent'] == base and step % INTERVAL
-                and isinstance(data['patch'], dict), '无效的增量封套、父节点或关键帧位置')
-        require(_digest([base, data['patch'], data['result']]) == data['sha256'], '增量校验失败')
-    return data
-
-
-_HOT_KEYS = (TYPES['core.Snapshot']['fields'].keys() - blocks.COLD) | {
-    blocks.ROOT, '$serial', '$custom', '$types', 'evolution'}
-_FLAGS = {'$rulesets', '$simulation'}
-
-
-def _frame(data, step):
-    require(type(data.get('schema_version')) is int and data['schema_version'] == VERSION, '不支持的快照版本')
-    resources = data.get('resources', {})
-    require(_HOT_KEYS <= data.keys() <= _HOT_KEYS | _FLAGS | {'author', 'resources'} and
-            isinstance(data.get('author', {}), dict) and isinstance(data.get('evolution'), dict) and isinstance(resources, dict) and
-            resources.get('catalog') is None, '区块清单无效')
-    cas.root_digest(data[blocks.ROOT])
-    require(isinstance(data['$types'], str) and re.fullmatch('[0-9a-f]{64}', data['$types'])
-            and type(data['$serial']) is int and data['$serial'] >= 0
-            and type(data['$custom']) is bool and all(data.get(k, True) is True for k in _FLAGS)
-            and all(isinstance(data[k], dict) for k in ('world', 'turn', 'tracking', 'memory', 'components', 'generations'))
-            and type(data['tracking'].get('turn')) is int and 0 <= data['tracking']['turn'] <= step
-            and isinstance(data['tracking'].get('expiry'), dict) and isinstance(data['tracking'].get('stamps'), dict)
-            and type(data['world'].get('elapsed_minutes')) is int and data['world']['elapsed_minutes'] >= 0,
-            '区块清单无效')
-    require(type(data['step']) is int and data['step'] == step, '节点与快照步数不一致')
-    return data
-
-
-def _verify(delta, state):
-    require(_digest(state) == delta['result'], '还原状态校验失败')
-
-
-def _chain(db, node):
-    """Return one replay segment, newest first, never crossing a full frame."""
-    chain = []
-    for _ in range(INTERVAL):
-        row = db.execute(_ROWS + 'WHERE n.id=?', (node,)).fetchone()
-        data = _decode(row)
-        chain.append((*row[:3], data))
-        if MARKER not in data:
-            return chain
-        node = row[1]
-    raise ValueError('增量链过长')
-
-
-def _restore(state, step, data):
-    """Apply one decoded delta before validating the resulting frame."""
-    _apply(state, data['patch'])
-    require(type(state.get('step')) is int and state['step'] == step, '增量步数不一致')
-    return state
-
-
-def _replay(state, step, data):
-    return _frame(_restore(state, step, data) if MARKER in data else data, step)
-
-
-def _materialize(chain):
-    state = None
-    for _, _, step, data in reversed(chain):
-        state = _replay(state, step, data)
-    if len(chain) > 1:
-        _verify(chain[0][3], state)
-    return state
-
-
-def _expand(db, frame):
-    return blocks.View(db, frame).full()
+    return {'changed': collect(before, after, []), 'removed': removed}
 
 
 def reader(db, node):
-    return blocks.View(db, _materialize(_chain(db, node)))
+    view = blocks.View(db.read(node), db._call('read', node=node, section='private'))
+    view.root = db._call('read', node=node, section='record')['root']
+    return view
 
 
 def load(db, node):
-    return reader(db, node).full()
+    return normalize(db.read(node))
 
 
 def window(db, node, observer=None, *, context=False):
     return reader(db, node).window(observer, context=context)
 
 
-def play(db, turn, *, branch=None, report=None, agent_version=None, recorder=None):
-    """Commit against the locked branch head, using a local slice when closed."""
-    from building_protocol import Review
-    head = position(db, branch)[1]
-    chain = _chain(db, head)
-    hot = _materialize(chain)
-    review = Review.prepare(hot, turn, agent_version)
-    if review:
-        turn = review.draft
-    if hot.get('$simulation') or (isinstance(turn, dict) and 'simulation' in turn):
-        from simulation import SimulationPipeline
-        result = SimulationPipeline().execute_turn(branch, None, db, turn=turn, agent_version=agent_version,
-                                                   review=review, recorder=recorder)
-        if report is not None:
-            report.update(result)
-        return result['node']
-    return _play(db, turn, branch, head, hot, len(chain) > 1, review=review, recorder=recorder)
-
-
-def _play(db, turn, branch, head, hot, is_delta, simulation=None, *, review=None, report=None, recorder=None):
-    from runtime.store import require_publication
-    from state import advance
-    view = blocks.View(db, hot)
-    require_publication(db, branch, head, view)
-    if hot.get('resources', {}).get('building', {}).get('enabled') and not review:
-        raise ValueError('世界构建回合须通过 timeline.play 提交')
-    # A host observation may depend on off-screen paths. No speculative local capture.
-    result = view.commit(turn, simulation=simulation, review=review) if recorder is None else None
-    if result is None:
-        before = view.full()
-        after = advance(before, turn, recorder=recorder)
-        if review:
-            review.evaluate(before, after, report, commit=True)
-        if after['rewrites']['projections']:
-            from action_projection import project_causal
-            next_id = db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0]
-            project_causal(simulation, after, next_id)
-        result = view.update(before, after, simulation=simulation)
-    return _append(db, head, hot, result, is_delta, branch, simulation)
-
-
-def _summarize(db, node, frame):
-    meta = {k: frame[k] for k in ('story_id', 'world_id', 'origin', 'step', 'controlled_id')}
-    meta['world'] = {k: v for k, v in frame['world'].items() if k != 'extensions'}
-    turn = frame['turn']
-    meta['turn'] = {'input': turn['input'][:256], 'narration': narrative.plain(turn['narration'])[:256],
-                    'minutes': turn['minutes']}
-    db.execute('INSERT INTO summaries VALUES (?,?)', (node, _json(meta)))
+def play(db, turn, *, branch=None, report=None, agent_version=None):
+    from native_scopes import MissingBinding
+    info = db.info()
+    branch = branch or info['active']
+    try:
+        receipt = db.play(turn, branch=branch, expected=info['branches'][branch],
+                          request_id='internal-' + uuid.uuid4().hex, agent_version=agent_version)
+    except MissingBinding as exc:
+        raise ValueError('本档需要确认行动并通过正式回合执行入口发布。') from exc
+    result = receipt['result']
+    if report is not None:
+        report.update(result.get('simulation', {}))
+    return result['node']
 
 
 def summary(db, node):
-    row = db.execute('SELECT data FROM summaries WHERE id=?', (node,)).fetchone()
-    require(row, '节点摘要缺失')
-    return json.loads(row[0])
+    keys = ('story_id', 'world_id', 'origin', 'step', 'controlled_id', 'world')
+    paths = [[k] for k in keys] + [['turn', k] for k in ('input', 'narration', 'minutes')]
+    fields = db._call('batch', node=node, paths=paths)
+    meta = dict(zip(keys, fields))
+    meta['world'].pop('extensions', None)
+    text, body, minutes = fields[-3:]
+    meta['turn'] = dict(input=text[:256], narration=narrative.plain(body)[:256], minutes=minutes)
+    return meta
+
+
+def nodes(db):
+    for row in db._call('nodes'):
+        yield tuple(row)
 
 
 def summaries(db):
-    sql = 'SELECT n.id,n.parent_id,n.step,s.data FROM nodes n LEFT JOIN summaries s ON s.id=n.id ORDER BY n.id'
-    for node, parent_id, step, raw in db.execute(sql):
-        require(raw is not None, '节点摘要缺失')
-        yield node, parent_id, step, json.loads(raw)
+    for node, parent_id, step in nodes(db):
+        yield node, parent_id, step, summary(db, node)
+
+
+def ancestors(db, node, limit=None):
+    while node is not None and limit != 0:
+        rec = db._call('read', node=node, section='record')
+        yield node, rec['step']
+        parent = rec['parent']
+        require(parent is None or 0 <= parent < node, '无效的祖先节点')
+        node = parent
+        if limit is not None:
+            limit -= 1
 
 
 def recent(db, node, limit):
-    for key, in db.execute(ANCESTORS + 'SELECT id FROM path LIMIT ?', (node, limit)):
+    for key, _ in ancestors(db, node, limit):
         yield key, summary(db, key)
 
 
 def history(db, head, limit):
-    """Newest first. Buffer at most one segment, including for unlimited history."""
-    while head is not None and limit != 0:
-        chain = _chain(db, head)
-        state, segment = None, []
-        for index in reversed(range(len(chain))):
-            node, _, step, data = chain[index]
-            state = _replay(state, step, data)
-            if limit < 0 or index < limit:
-                if MARKER in data:
-                    _verify(data, state)
-                segment.append((node, _expand(db, state)))
-        for item in reversed(segment):
-            yield item
-            limit -= 1
-            if limit == 0:
-                return
-        head = chain[-1][1]
+    for key, _ in ancestors(db, head, limit):
+        yield key, load(db, key)
 
 
 def parent(db, node):
-    result = db.execute('SELECT parent_id FROM nodes WHERE id=?', (node,)).fetchone()
-    require(result and result[0] is not None, '已经是起点')
-    return result[0]
-
-
-# Walk only node metadata; snapshots are loaded only for the requested rows.
-ANCESTORS = '''WITH RECURSIVE path(id,parent_id,step) AS (
-    SELECT id,parent_id,step FROM nodes WHERE id=?
-    UNION ALL SELECT n.id,n.parent_id,n.step FROM nodes n JOIN path p ON n.id=p.parent_id AND n.id<p.id
-) '''
+    base = db._call('read', node=node, section='record')['parent']
+    require(base is not None, '已经是起点')
+    return base
 
 
 def resolve(db, args, *, branch=None):
     head = position(db, branch)[1]
-    if getattr(args, 'node', None) is not None:
-        row = db.execute('SELECT id FROM nodes WHERE id=?', (args.node,)).fetchone()
+    if (node := getattr(args, 'node', None)) is not None:
+        db._call('read', node=node, section='record')
     elif getattr(args, 'tag', None) is not None:
-        row = db.execute('SELECT node FROM tags WHERE name=?', (args.tag,)).fetchone()
+        node = db.info()['tags'].get(args.tag)
     elif getattr(args, 'step', None) is not None:
-        row = db.execute(ANCESTORS + 'SELECT id FROM path WHERE step=?', (head, args.step)).fetchone()
+        node = next((key for key, step in ancestors(db, head) if step == args.step), None)
     else:
         return head
-    require(row is not None, '找不到指定节点、标签或本分支的步数')
-    return row[0]
-
-
-def _forward(db, rows):
-    # Keep one private buffer. In id order the previous row may be on another branch.
-    last, state = None, None
-    for row in rows:
-        node, base, step = row[:3]
-        data = _decode(row)
-        if MARKER in data and base != last:
-            state = _materialize(_chain(db, base))
-        state = _replay(state, step, data)
-        if MARKER in data:
-            _verify(data, state)
-        last = node
-        yield row, state
+    require(node is not None, '找不到指定节点、标签或本分支的步数')
+    return node
 
 
 def iter_nodes(db):
-    for row, state in _forward(db, db.execute(_ROWS + 'ORDER BY n.id')):
-        yield row[0], row[1], row[2], _expand(db, state)
+    for node, parent_id, step in nodes(db):
+        yield node, parent_id, step, load(db, node)
 
 
 def export(source, dest, node):
-    rows = source.execute(ANCESTORS + _ROWS + 'JOIN path p ON n.id=p.id ORDER BY n.id', (node,))
-    store = cas.Store(source)
-    copied = 0
-    for row, frame in _forward(source, rows):
-        store.copy_to(frame[blocks.ROOT], dest)
-        dest.execute('INSERT INTO nodes VALUES (?,?,?,?)', row[:4])
-        _summarize(dest, row[0], frame)
-        copied += 1
-    if not copied:
-        raise sqlite3.IntegrityError('导出节点不存在')
-    initialize(dest, node)
-    if (length := narration_length(source)) is not None:
-        init_narration_length(dest, length)
+    dest._world.copy_lineage(source._world, node, uuid.uuid4().hex)
 
 
 def checkout(db, name):
-    require(db.execute('SELECT 1 FROM branches WHERE name=?', (name,)).fetchone(), '分支不存在')
-    db.execute('UPDATE active SET branch=?, revision=revision+1', (name,))
-
-
-def _promote(db, node, state):
-    db.execute('UPDATE nodes SET snapshot=? WHERE id=?', (_json(state), node))
+    require(name in db.info()['branches'], '分支不存在')
+    db._call('checkout', branch=name)
 
 
 def mark(db, name, node, *, branch, activate=True):
     require(re.fullmatch(r'[\w-][\w -]{0,47}', name) and not name.endswith(' '), '名称无效')
-    if branch:
-        chain = _chain(db, node)
-        state = _materialize(chain)
-        db.execute('INSERT INTO branches VALUES (?,?)', (name, node))
-        if len(chain) > 1:
-            _promote(db, node, state)
-        if activate:
-            checkout(db, name)
-    else:
-        db.execute('INSERT INTO tags VALUES (?,?)', (name, node))
+    try:
+        db._call('fork' if branch else 'tag', name=name, node=node)
+    except ConflictError as exc:
+        from native_db import VersionConflict
+        raise VersionConflict('分支已存在' if branch else '标签已存在') from exc
+    if branch and activate:
+        checkout(db, name)
 
 
 def move(db, node, *, branch=None):
-    target = active(db)[0] if branch is None else branch
-    changed = db.execute('UPDATE branches SET head=? WHERE name=?', (node, target))
-    require(changed.rowcount == 1, '分支不存在')
-    db.execute('UPDATE active SET revision=revision+1 WHERE branch=?', (target,))
-    db.execute('''INSERT INTO branch_revisions VALUES (?,1)
-                  ON CONFLICT(branch) DO UPDATE SET revision=revision+1''', (target,))
+    info = db.info()
+    branch = branch or info['active']
+    pos = info['branches'][branch]
+    db._call('move_head', branch=branch, expected=pos, target=node)
 
 
-def append(db, state, previous=None, *, branch=None, simulation=None):
-    """Full validation for imports, management operations and global graph edits."""
-    head = position(db, branch)[1]
-    state = normalize(state)
-    chain = _chain(db, head)
-    frame = _materialize(chain)
-    view = blocks.View(db, frame)
-    before = view.full()
-    if previous is not None:
-        require(_digest(previous) == _digest(before), '前态与分支头不符')
-    after = view.update(before, state, simulation=simulation)
-    return _append(db, head, frame, after, len(chain) > 1, branch, simulation)
+def append(db, state, previous=None, *, branch=None, kind='control'):
+    """Publish a validated, zero-duration management operation."""
+    from native_management import _finish
+    info = db.info()
+    branch = branch or info['active']
+    after = normalize(state)
 
+    def apply(before, private):
+        if previous is not None:
+            require(_digest(previous) == _digest(before), '前态与分支头不符')
+        return _finish(before, private, after, {})
 
-def _append(db, head, previous, state, is_delta, branch=None, simulation=None):
-    step = state['step']
-    require(step == previous['step'] + 1, '追加步数不连续')
-    if simulation is not None or previous.get('$simulation'):
-        state['$simulation'] = True
-    payload = _frame(state, step)
-    if step % INTERVAL:
-        patch = _changes(previous, state)
-        result = _digest(state)
-        payload = {MARKER: DELTA, 'parent': head, 'patch': patch, 'result': result,
-                   'sha256': _digest([head, patch, result])}
-    # Appending after undo also creates a fork. At the latest id this range is empty.
-    if is_delta and db.execute('SELECT 1 FROM nodes WHERE id>? AND parent_id=? LIMIT 1', (head, head)).fetchone():
-        _promote(db, head, previous)
-    result = db.execute('INSERT INTO nodes(parent_id,step,snapshot) VALUES (?,?,?)',
-                        (head, step, _json(payload)))
-    _summarize(db, result.lastrowid, state)
-    move(db, result.lastrowid, branch=branch)
-    return result.lastrowid
+    receipt = db._manage(kind, {'digest': _digest(after)}, branch=branch, expected=info['branches'][branch],
+                         request_id='internal-' + uuid.uuid4().hex, preview=False, apply=apply)
+    return receipt['result']['node']
 
 
 def diff(left, right, path=''):

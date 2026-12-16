@@ -1,5 +1,3 @@
-import json
-import sqlite3
 import unittest
 
 from jsonschema import Draft202012Validator
@@ -7,6 +5,7 @@ from jsonschema import Draft202012Validator
 import scenes
 import timeline as tree
 from contracts import default_rules
+from native_db import temporary
 from state import advance, initial, switch_control
 from test_worldgraph import magic
 from worldgraph import WorldGraph
@@ -168,7 +167,7 @@ class LifetimeTest(unittest.TestCase):
         self.assertEqual(world.snapshot, self.start)
 
     def test_remote_extension_keeps_item_until_release(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, self.start)
@@ -181,7 +180,7 @@ class LifetimeTest(unittest.TestCase):
         self.assertNotIn('tea', tree.load(db, released)['items'])
 
     def test_timeline_and_remote_roots(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, self.start)
@@ -197,17 +196,19 @@ class LifetimeTest(unittest.TestCase):
         self.assertEqual(tree.load(db, first)['tracking']['turn'], 1)
         self.assertNotIn('tea', tree.load(db, second)['items'])
 
-    def test_reject_delta_removing_tracking_even_with_valid_digest(self):
-        db = sqlite3.connect(':memory:')
+    def test_reject_native_candidate_removing_tracking(self):
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, self.start)
-        hot = tree.reader(db, 0).hot
-        del hot['tracking']
-        patch = {'tracking': [], 'step': [1]}
-        result = tree._digest({**hot, 'step': 1})
-        delta = {tree.MARKER: tree.DELTA, 'parent': 0, 'patch': patch, 'result': result,
-                 'sha256': tree._digest([0, patch, result])}
-        db.execute('INSERT INTO nodes VALUES(1,0,1,?)', (json.dumps(delta),))
-        with self.assertRaisesRegex(ValueError, '区块清单'):
-            tree.reader(db, 1)
+        info = db.info()
+        # Use a real candidate so that only the missing lifecycle counters are invalid.
+        candidate, frame = db._begin('control', {'who': 'anna'}, 'main', info['branches']['main'], 'no-tracking')
+        after = switch_control(frame['state'], 'anna')
+        del after['tracking']
+        with self.assertRaisesRegex(ValueError, 'invalid world counter'):
+            db._finish(candidate, after, frame['private'], {}, False)
+        self.assertEqual(db.info(), info)
+        self.assertIsNone(db.receipt('no-tracking'))
+        self.assertEqual(list(tree.nodes(db)), [(0, None, 0)])
+        self.assertEqual(tree.reader(db, 0).hot['tracking'], self.start['tracking'])

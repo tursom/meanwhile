@@ -2,6 +2,8 @@
 
 Web：[世界工作台与能力覆盖](STUDIO.md) · [可选模型、数据范围与配置](ASSISTANT.md)。
 
+设计草案：[多用户与个人数据隔离](MULTI_USER.md) · [集群与节点互联](CLUSTER.md)。当前版本仍使用实例级令牌，运行于单机单进程，不提供用户间隔离或集群能力。
+
 在项目根目录启动 `./admin/start.sh`（Linux）或 `.\admin\start.ps1`（Windows）。服务前台运行，Ctrl+C 停止。管理台 http://127.0.0.1:8765/ ，交互文档 `/docs`，机器可读契约 `/openapi.json`。默认只允许本机访问。无需启动第二个 Admin 后端。
 
 ## 安装与验证
@@ -40,7 +42,7 @@ Invoke-RestMethod -Uri "$env:STORY_URL/api/v1/system/status"
 
 ```sh
 python3 -m venv --copies admin/.venv
-admin/.venv/bin/python -m pip install -r admin/requirements.txt
+admin/.venv/bin/python -m pip install ./native -r admin/requirements.txt
 npm --prefix admin/frontend ci
 npm --prefix admin/frontend run build
 CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .

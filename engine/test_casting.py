@@ -1,12 +1,12 @@
 """Opening rosters, including the boundary between a template and a native actor."""
 
 from copy import deepcopy
-import sqlite3
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import casting
+from native_db import temporary
 import resource_runtime
 import scenes
 import setting
@@ -98,7 +98,7 @@ class CastingTests(unittest.TestCase):
         self.assertIn('a', controlled['characters'])
         self.assertNotIn('a', controlled['resources']['waiting'])
         s = state.initial(story_id='daycare', casting=plan)
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, s)

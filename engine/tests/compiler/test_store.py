@@ -1,274 +1,342 @@
-"""Program persistence in isolated, native SQLite timelines."""
+"""A bound program, its story and its receipt share one native publication."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
+import json
 from pathlib import Path
 import sqlite3
-import tempfile
-from threading import Barrier
+from tempfile import TemporaryDirectory
+from threading import Barrier, RLock
 import unittest
 
+from meanwhile_native import ConflictError
+from native_db import NativeDB
+import native_scopes as scopes
+from native_story import Story
+from runtime import Access, Conflict
+from runtime.host import Admission, Contract as Prompt, Host, LocalProvider, Narrator
+from runtime.store import TimelineStore, turn_policy
+from runtime.tasks import Contract
+import state
+from story_server.turn_binding import TurnBinding
 import timeline
-from runtime.store import ARTIFACT, CONTENT, EXEC, META, Conflict, TimelineStore
+from .test_compilation import approve, bindings, compile_fixture, fixture
+from .test_host import CAPS
+from .test_persistent import answer, reduce_record
 
 
-class StoreTest(unittest.TestCase):
+class BoundStoryTest(unittest.TestCase):
+    """Offline deployment. Only the local provider supplies semantic answers."""
+
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
-        self.addCleanup(self.db.close)
-        self.db.execute('PRAGMA foreign_keys=ON')
+        self.path = Path(self.enterContext(TemporaryDirectory())) / 'bound.mw'
+        self.db = self.enterContext(closing(NativeDB(self.path, 'rwc')))
+        self.calls = []
+        self.allowed = True
+        self.bad_answer = False
+
+    def generate(self, request):
+        self.assertFalse(self.db.in_transaction)
+        data = json.loads(request.input_json)
+        self.calls.append(data)
+        if self.bad_answer:
+            return '{}'
+        return json.dumps(answer(dict(payload=data), 'private-assessment'))
+
+    def start(self, name='reports', *, plan=None, project=None, initial=None):
+        source, packages = fixture(name)
+        ir, report = compile_fixture(source, packages)
+        meta = ir['meta_topology']
+        refs = frozenset((s['id'], s['gen']) for s in meta['scopes'])
+        routes = frozenset((r['out_grant'], r['in_grant']) for r in meta['routes'])
+        self.access = Access(approve(ir), refs, refs, routes)
+        provider = LocalProvider(self.generate)
+        narrator = Narrator(lambda *_: Admission({}, authorized=True, accepts_priors=True),
+                            list, provider, lambda: True)
+        levels = {t['contract_ref']: t['execution'] for bp in ir['scope_blueprints'].values()
+                  for t in bp['semantic_tasks']}
+        prompts = {ref: Prompt(levels[slot], 'Observe.') for ref, slot in report['contracts'].items()}
+        host = Host(attest=lambda: replace(CAPS, max_timeout_ms=15000), provider=provider,
+                    narrator=narrator, contracts=prompts)
+        turn = TurnBinding.assemble(source, packages, bindings=bindings(source), authority=lambda: self.access,
+            host=host, policies={ref: Contract(ref, reduce_record) for ref in prompts}, ref=name + '/1',
+            plan=plan or self.plan, project=project or self.project,
+            render=lambda intent, facts: facts['text'], validate=lambda intent, facts, text: text == facts['text'])
+        self.db.binding = scopes.Binding('compiler-test', turn, lambda sid: self.allowed, RLock())
+        self.save_id = turn.start(self.db, state.initial(seed=1), initial=initial)
+        self.binding = self.db.binding
+        self.opening = self.db.info()
+        self.base = self.opening['branches']['main']
         self.store = TimelineStore(self.db)
-        self.db.execute('CREATE TABLE host (step INTEGER)')
-        self.state = {'A': {'fields': {'n': 1, 'nullable': None}}, 'B': {'items': [1, True]}}
-        self.meta = {'scopes': [{'id': 'A', 'gen': 2}, {'id': 'B', 'gen': 1}]}
-        self.pending = {'pending': {'k': {'frozen': ['x'], 'timestamp': 77}}}
-        self.start = self.store.create('main', 'plan', self.state, {}, self.meta)
 
-    def counts(self):
-        return tuple(self.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
-                     for table in ('nodes', 'branches', 'tags', 'cas_objects'))
+    @staticmethod
+    def plan(actor, intent, evidence):
+        priority = 60 if intent['input'] == 'urgent' else 40
+        commands = [dict(scope='s2', op='assign', fields={'f0': 1, 'f1': priority})]
+        if intent['input'] == 'assess':
+            commands.append(dict(scope='s2', op='invoke', rule='r0'))
+        return commands
 
-    def test_independent_roots_no_mutable_aliases(self):
-        start = self.start
-        self.assertEqual(start['revision'], 0)
-        self.assertEqual(start['artifact'], 'plan')
-        start['state']['B']['items'].append('not persisted')
-        self.assertEqual(self.store.load('main')['state'], self.state)
-        pending = self.store.publish('main', 0, {}, self.pending, self.meta, changed=[])
-        self.assertEqual(pending['scope_map_root'], start['scope_map_root'])
-        self.assertEqual(pending['meta_root'], start['meta_root'])
-        self.assertNotEqual(pending['execution_root'], start['execution_root'])
-        self.pending['pending']['k']['frozen'].clear()
-        self.assertEqual(pending['execution']['pending']['k']['frozen'], ['x'])
-        moved = self.store.publish('main', 1, {'A': {'': None, 'n': 3}, 'B': object()},
-                                   pending['execution'], self.meta, changed={'A'})
-        self.assertEqual(moved['state'], {'A': {'': None, 'n': 3}, 'B': self.state['B']})
-        self.assertEqual(moved['scope_roots']['B'], start['scope_roots']['B'])
-        self.assertNotEqual(moved['scope_roots']['A'], start['scope_roots']['A'])
-        self.assertEqual(moved['execution_root'], pending['execution_root'])
-        self.assertEqual(moved['delivery_revision'], start['delivery_revision'])
-        self.assertEqual(self.store.load('main', head=start['head'])['state'], self.state)
+    @staticmethod
+    def project(read):
+        read('s0')  # Read-only dependency, including on replay.
+        hq = read('s2')
+        return dict(text='Assessed.' if hq.get('interpretations') else 'Filed.')
 
-    def test_scope_identity_changes_and_removal(self):
-        meta = {'scopes': [{'id': 'A', 'gen': 3}, {'id': 'B', 'gen': 1}]}
-        with self.assertRaisesRegex(ValueError, 'generation'):
-            self.store.publish('main', 0, {}, {}, meta, changed=[])
-        updated = self.store.publish('main', 0, self.state, {}, meta, changed=['A'])
-        self.assertEqual(updated['scope_roots'], self.start['scope_roots'])
-        self.assertNotEqual(updated['scope_map_root'], self.start['scope_map_root'])
-        self.assertNotEqual(updated['meta_root'], self.start['meta_root'])
-        next_meta = {'scopes': [meta['scopes'][1]]}
-        removed = self.store.publish('main', 1, {'C': {}}, {}, next_meta, changed={'A', 'C'})
-        self.assertEqual(removed['state'], {'B': self.state['B'], 'C': {}})
-        reset = self.store.publish('main', 2, {}, {}, {})
-        self.assertEqual(reset['state'], {})
-        self.assertEqual(self.store.load('main', head=updated['head'])['meta'], meta)
+    def private(self, node):
+        return self.db._call('read', node=node, section='private')
 
-    def test_fork_pending_rewind_aba_and_history(self):
-        pending = self.store.publish('main', 0, self.state, self.pending, self.meta)
-        before = self.counts()
-        child = self.store.fork('main', 'child', 1)
-        self.assertEqual(self.counts(), (before[0], before[1] + 1, *before[2:]))
-        self.assertEqual(child['execution'], self.pending)
-        self.assertEqual(child['head'], pending['head'])
-        self.assertNotEqual(child['delivery_revision'], pending['delivery_revision'])
-        self.assertEqual(self.store.load('main'), pending)
-        answer = {'receipts': {'k': 'accepted'}}
-        done = self.store.publish('main', 1, {'A': {'n': 2}}, answer, self.meta, changed=['A'])
-        self.assertEqual(self.store.load('child'), child)
-        self.assertEqual(self.store.history('main'), [done['head'], pending['head'], self.start['head']])
-        for action in (lambda: self.store.load('child', head=done['head']),
-                       lambda: self.store.rewind('child', done['head'], child['revision'])):
-            with self.assertRaises(ValueError):
-                action()
-        undone = self.store.rewind('main', pending['head'], 2)
-        self.assertEqual(undone['execution'], self.pending)
-        self.assertEqual(undone['revision'], 3)
-        self.assertNotEqual(undone['delivery_revision'], child['delivery_revision'])
-        self.assertEqual(self.store.history('main'), [pending['head'], self.start['head']])
-        archived = self.store.load('main', head=done['head'])
-        self.assertEqual(archived['execution'], answer)
-        self.assertEqual(archived['delivery_revision'], -1)
-        again = self.store.publish('main', 3, done['state'], answer, self.meta)
-        self.assertNotEqual(again['head'], done['head'])
-        for key in ('scope_map_root', 'meta_root', 'execution_root'):
-            self.assertEqual(again[key], done[key])
-        self.assertNotEqual(again['delivery_revision'], done['delivery_revision'])
-        for stale in (2, archived['revision'], True, None, 4.0):
-            with self.assertRaises(Conflict):
-                self.store.publish('main', stale, {}, {}, {})
-            with self.assertRaises(Conflict):
-                self.store.fork('main', 'stale', stale)
-            with self.assertRaises(Conflict):
-                self.store.rewind('main', self.start['head'], stale)
-        before_capture = self.store.rewind('child', self.start['head'], child['revision'])
-        self.assertEqual(before_capture['execution'], {})
-        same = self.store.rewind('child', self.start['head'], before_capture['revision'])
-        self.assertNotEqual(same['delivery_revision'], before_capture['delivery_revision'])
-        self.assertEqual(self.store.load('main'), again)
+    def play(self, request_id, text='file', *, branch='main', expected=None, **options):
+        if expected is None:
+            expected = self.db.info()['branches'][branch]
+        return self.db.play(dict(input=text, minutes=1), branch=branch, expected=expected,
+                            request_id=request_id, **options)
 
-    def test_nested_atomicity_and_namespace(self):
-        db = self.db
-        self.assertFalse(db.in_transaction)
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (timeline.DB_VERSION,))
-        self.assertTrue(db.execute('SELECT 1 FROM cas_objects').fetchone())
-        self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'v8_%'").fetchone())
-        before = self.counts()
-        db.execute('BEGIN IMMEDIATE')
-        db.execute('INSERT INTO host VALUES (1)')
-        result = self.store.publish('main', 0, {'new': {}}, self.pending, {})
-        self.store.fork('main', 'temp', 1)
-        self.store.rewind('main', self.start['head'], 1)
-        self.assertTrue(db.in_transaction)
-        db.rollback()
-        self.assertEqual(self.counts(), before)
-        self.assertEqual(db.execute('SELECT * FROM host').fetchall(), [])
-        self.assertEqual(self.store.load('main'), self.start)
+
+class ScopeSharingTest(BoundStoryTest):
+    def test_small_write_preserves_large_scope_and_equivalent_turns_share_root(self):
+        reports = {f'r{i}': dict(n=i, fields={'b': 2, 'a': 1}) for i in range(500)}
+        self.start(initial={'s0': dict(selections={'f3': reports})})
+        side = self.db.fork('side', 0)['branches']['side']
+        first = self.play('first')['result']
+        second = self.db.play(dict(minutes=1, input='file'), branch='side', expected=side,
+                              request_id='second')['result']
+        self.assertNotEqual(first['node'], second['node'])
+        left = timeline.reader(self.db, first['node'])
+        right = timeline.reader(self.db, second['node'])
+        self.assertEqual(left.root, right.root)
+        self.assertNotEqual(left.root, timeline.reader(self.db, 0).root)
+        self.assertEqual(left.get(scopes.CONTENT + 's0')[1]['selections']['f3'], reports)
+        self.assertEqual(left.get(scopes.META)['receipt']['writes'], ['s2'])
+
+
+class StoreTest(BoundStoryTest):
+    def setUp(self):
+        super().setUp()
+        self.start()
+
+    def test_opening_and_turn_share_nodes_without_mutable_aliases(self):
+        first = self.store.load('main')
+        view = timeline.reader(self.db, 0)
+        self.assertEqual(first['artifact'], self.binding.turn.ir['artifact_digest'])
+        self.assertEqual(turn_policy(view), self.binding.turn.key)
+        self.assertEqual(first['meta']['bindings'], dict(self.binding.check(self.save_id), story=view.hot['story_id']))
+        for scope in first['meta']['scopes']:
+            sid = scope['id']
+            self.assertEqual(view.get(scopes.CONTENT + sid), [scope['gen'], first['state'][sid]])
+        detached = self.store.load('main')
+        detached['state']['s2']['fields']['f1'] = 99
+        detached['execution']['pending'].append('bad')
+        detached['meta']['scopes'].clear()
+        self.assertEqual(self.store.load('main'), first)
+
+        receipt = self.play('first')['result']
+        self.assertEqual(self.db.receipt('first'), receipt)
+        self.assertEqual(list(timeline.nodes(self.db)), [(0, None, 0), (1, 0, 1)])
+        snap = self.store.load('main', head=receipt['node'])
+        self.assertEqual((snap['head'], snap['revision']), (1, receipt['revision']))
+        self.assertEqual(self.db.read(1, 'turn', 'narration'), 'Filed.')
+        self.assertEqual(snap['state']['s2']['fields']['f1'], 40)
+        self.assertEqual(snap['execution'], first['execution'])
+        self.assertEqual(snap['meta']['receipt']['writes'], ['s2'])
+        self.assertNotEqual(timeline.reader(self.db, 1).root, view.root)
+        self.assertEqual(timeline.reader(self.db, 0).root, view.root)
+        for sid in ('s0', 's1'):
+            self.assertEqual(snap['state'][sid], first['state'][sid])
+
+    def test_fork_undo_history_and_aba(self):
+        self.play('first', 'assess')
+        before = self.db.info()['branches']['main']
+        shared = self.private(1)
+        side = self.db.fork('side', 1)['branches']['side']
+        self.assertEqual(side, dict(head=1, revision=0))
+        self.assertEqual(self.db.info()['next'], 2)
+        self.assertEqual(self.store.load('side')['execution'], shared[scopes.EXEC])
+        result = self.play('second', 'urgent')['result']
+        archived = self.private(2)
+        self.assertEqual(self.store.load('side')['state']['s2']['fields']['f1'], 40)
+        with self.assertRaises(Conflict):
+            self.store.load('side', head=2)
+        current = self.db.info()['branches']['main']
+        restored = self.db.undo('main', current)['branches']['main']
+        self.assertEqual(restored, dict(head=1, revision=3))
+        self.assertEqual(self.private(restored['head']), shared)
+        with self.assertRaises(ConflictError):
+            self.play('aba', expected=before)
+        with self.assertRaises(ConflictError):
+            self.db.undo('main', before)
+        self.assertIsNone(self.db.receipt('aba'))
+        self.assertEqual(self.play('second', 'urgent', expected=before), dict(replayed=True, result=result))
+        self.assertEqual(self.db.info()['branches']['main'], restored)
+        again = self.play('again', 'urgent')['result']
+        self.assertEqual((again['node'], again['revision']), (3, 4))
+        self.assertEqual(self.private(2), archived)
+        self.assertEqual(self.private(3)[scopes.CONTENT + 's2'], archived[scopes.CONTENT + 's2'])
+        self.play('child', 'assess', branch='side')
+        self.assertEqual(list(timeline.ancestors(self.db, 4)), [(4, 2), (1, 1), (0, 0)])
+        self.assertEqual(list(timeline.ancestors(self.db, 3)), [(3, 2), (1, 1), (0, 0)])
+        self.assertEqual(len(self.store.load('side')['execution']['resolved']), 2)
+        self.assertEqual(self.store.load('main')['execution'], shared[scopes.EXEC])
+
+    def test_outer_rollback_discards_story_scope_receipt_and_fork(self):
+        opening = self.private(0)
+        self.db.begin(write=True)
+        staged = self.play('atomic')['result']
+        self.db.fork('temp', 1)
+        self.db.undo('main', self.db.info()['branches']['main'])
+        self.assertEqual(self.db.receipt('atomic'), staged)
+        self.assertEqual(self.store.load('temp')['state']['s2']['fields']['f1'], 40)
+        self.assertTrue(self.db.in_transaction)
+        self.db.rollback()
+        self.assertEqual(self.db.info(), self.opening)
+        self.assertEqual(self.private(0), opening)
+        self.assertIsNone(self.db.receipt('atomic'))
         with self.assertRaises(ValueError):
-            self.store.load('main', head=result['head'])
-        db.execute('INSERT INTO host VALUES (2)')
-        db.execute("""CREATE TEMP TRIGGER fail_move AFTER UPDATE ON branches
-                      BEGIN SELECT RAISE(ABORT, 'late failure'); END""")
-        with self.assertRaisesRegex(sqlite3.IntegrityError, 'late failure'):
-            self.store.publish('main', 0, {'new': {}}, self.pending, {})
-        self.assertTrue(db.in_transaction)
-        self.assertEqual(self.counts(), before)
-        self.assertEqual(self.store.load('main'), self.start)
-        db.execute('DROP TRIGGER fail_move')
-        retry = self.store.publish('main', 0, {'new': {}}, self.pending, {})
-        db.commit()
-        self.assertEqual(result, retry)
-        self.assertEqual(db.execute('SELECT * FROM host').fetchall(), [(2,)])
-        self.assertEqual(TimelineStore(db).load('main'), retry)
+            self.private(1)
+        with self.db:
+            self.db.begin(write=True)
+            self.db.fork('keep', 0)
+            with self.assertRaises(ConflictError):
+                self.db.fork('keep', 0)
+            retry = self.play('atomic')
+            self.assertTrue(retry['published'])
+            self.assertEqual(retry['result'], staged)
+        with closing(Story(self.path, binding=self.binding)) as peer:
+            self.assertEqual(peer.info()['branches']['keep']['head'], 0)
+            self.assertEqual(TimelineStore(peer).load('main'), self.store.load('main'))
 
-    def test_duplicate_or_invalid_writes_leave_no_objects(self):
-        before = self.counts()
-        with self.assertRaises(Conflict):
-            self.store.create('main', 'another', {'X': {}}, self.pending, {})
-        with self.assertRaises(Conflict):
-            self.store.fork('main', 'main', 0)
-        for bad in (float('nan'), {1: 'key'}, (1,), object()):
+    def test_duplicate_start_and_invalid_intents_leave_no_node_or_receipt(self):
+        original = self.private(0)
+        with self.assertRaises(ConflictError):
+            self.db.start(seed=2)
+        for extra in (dict(minutes=True), dict(minutes=-1), dict(commands=[]), dict(narration='bypass'),
+                      dict(scope='s2'), dict(proposal={}), dict(actions=[float('nan')])):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.db.play(dict(input='assess', **extra), branch='main', expected=self.base, request_id='invalid')
+        self.assertFalse(self.calls)
+        self.assertEqual(self.db.info(), self.opening)
+        self.assertEqual(self.private(0), original)
+        self.assertIsNone(self.db.receipt('invalid'))
+
+    def test_binding_cannot_be_bypassed_by_management_or_raw_edits(self):
+        original = self.private(0)
+        with closing(Story(self.path)) as unbound:
+            with self.assertRaisesRegex(ValueError, 'dedicated execution host'):
+                timeline.append(unbound, unbound.read(0))
+            raw = dict(branch='main', expected=self.base, request_id='raw',
+                       edits=[dict(op='delete_private', path=[scopes.META])], result={})
+            with self.assertRaisesRegex(ValueError, 'validated candidate'):
+                unbound._call('commit', turn=raw)
+        self.assertEqual(self.db.info(), self.opening)
+        self.assertEqual(self.private(0), original)
+        self.assertIsNone(self.db.receipt('raw'))
+
+    def test_corrupt_private_frames_fail_replay_authorization(self):
+        self.play('file')
+        key = scopes.CONTENT + 's2'
+        for edit, error in [({scopes.ARTIFACT: 'wrong'}, PermissionError),
+                            ({scopes.EXEC: {}}, ValueError),
+                            ({scopes.META: {}}, PermissionError),
+                            ({key: [999, {}]}, PermissionError),
+                            ({scopes.CONTENT + 'unknown': [1, {}]}, PermissionError)]:
+            with self.subTest(edit=edit), self.assertRaises(error):
+                with scopes.replay_guard(self.binding, self.private(1) | edit, save_id=self.save_id):
+                    self.fail('accepted damaged scope records')
+        missing = self.private(1)
+        del missing[key]
+        with self.assertRaises(PermissionError), scopes.replay_guard(self.binding, missing, save_id=self.save_id):
+            self.fail('accepted missing scope')
+        self.assertTrue(self.play('file', expected=self.base)['replayed'])
+
+    def test_copy_has_no_authority_to_resume_original_program(self):
+        self.play('original')
+        with closing(NativeDB(self.path.with_name('copy.mw'), 'rwc')) as copy:
+            timeline.export(self.db, copy, 1)
+            copy.binding = self.binding
+            info = copy.info()
+            self.assertNotEqual(info['save_id'], self.save_id)
+            self.assertIsNone(copy.receipt('original'))
+            with self.assertRaises(PermissionError):
+                timeline.play(copy, dict(input='assess'))
+            self.assertEqual(copy.info(), info)
+            self.assertFalse(self.calls)
+
+    def test_cold_read_only_reopen(self):
+        receipt = self.play('cold', 'assess')['result']
+        expected = self.store.load('main')
+        self.db.close()
+        with closing(NativeDB(self.path, 'ro')) as db:
+            db.binding = self.binding
+            self.assertEqual(db.info()['save_id'], self.save_id)
+            self.assertEqual(TimelineStore(db).load('main'), expected)
+            self.assertEqual(db.play(dict(input='assess', minutes=1), branch='main', expected=self.base,
+                                     request_id='cold'), dict(replayed=True, result=receipt))
+            self.assertFalse(timeline.reader(db, 0).get(scopes.EXEC)['resolved'])
+            with self.assertRaisesRegex(ValueError, 'read-only'):
+                timeline.play(db, dict(input='file'))
+            self.assertEqual(TimelineStore(db).load('main'), expected)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_damaged_head_blocks_reads_publication_and_receipt_replay(self):
+        self.play('first')
+        self.store.load('main')
+        # Fault injection only, against this test's synthetic native slot.
+        with closing(sqlite3.connect(self.path)) as raw, raw:
+            self.assertEqual(raw.execute('UPDATE records SET v=? WHERE k=?', (b'broken', b'N1')).rowcount, 1)
+        for operation in (lambda: self.store.load('main'), lambda: self.db.read(1),
+                          lambda: self.play('first', expected=self.base), lambda: self.play('next')):
             with self.assertRaises(ValueError):
-                self.store.publish('main', 0, {'A': {'item': bad}}, self.pending, {})
-        self.assertEqual(self.counts(), before)
-        self.assertEqual(self.store.load('main'), self.start)
+                operation()
+        self.assertEqual(self.db.info()['next'], 2)
+        self.assertIsNone(self.db.receipt('next'))
 
-    def test_corruption_detected_even_with_warm_cache(self):
-        db = self.db
-        view = timeline.reader(db, 0)
-        for field in (ARTIFACT, EXEC, META, CONTENT + 'A'):
-            with self.subTest(root=field):
-                node = view.store._node(bytes.fromhex(view.root))
-                while node.key != field:
-                    node = view.store._node(node.left if field < node.key else node.right)
-                key = node.value
-                data, = db.execute('SELECT data FROM cas_objects WHERE digest=?', (key,)).fetchone()
-                self.store.load('main')
-                db.execute('UPDATE cas_objects SET data=zeroblob(120) WHERE digest=?', (key,))
-                db.commit()
-                with self.assertRaisesRegex(ValueError, 'hash mismatch'):
-                    self.store.load('main')
-                db.execute('DELETE FROM cas_objects WHERE digest=?', (key,))
-                with self.assertRaisesRegex(ValueError, 'Missing CAS'):
-                    self.store.load('main')
-                db.rollback()
-                db.execute('UPDATE cas_objects SET data=? WHERE digest=?', (data, key))
-                db.commit()
-                self.assertEqual(self.store.load('main'), self.start)
-        db.execute("UPDATE save_identity SET id='corrupted'")
-        with self.assertRaisesRegex(Conflict, 'identity'):
-            self.store.load('main')
-        db.rollback()
-        self.store.publish('main', 0, self.state, {}, self.meta)
-        db.execute("UPDATE nodes SET snapshot=json_set(snapshot,'$.sha256','bad') WHERE id=1")
-        with self.assertRaisesRegex(ValueError, '校验'):
-            self.store.load('main')
+    def test_missing_parent_blocks_history_and_lineage_copy(self):
+        self.play('first')
+        with closing(sqlite3.connect(self.path)) as raw, raw:
+            self.assertEqual(raw.execute('DELETE FROM records WHERE k=?', (b'N0',)).rowcount, 1)
+        self.assertEqual(self.store.load('main')['head'], 1)
+        with self.assertRaises(ValueError):
+            list(timeline.history(self.db, 1, 2))
+        with closing(NativeDB(self.path.with_name('broken.mw'), 'rwc')) as dest:
+            with self.assertRaises(ValueError):
+                timeline.export(self.db, dest, 1)
+            self.assertEqual(dest.start(seed=1)['next'], 1)
 
-    def test_small_write_reuses_paths_and_canonical_order(self):
-        state = {f's{i}': {'n': i, 'fields': {'b': 2, 'a': 1}} for i in range(500)}
-        first = self.store.create('large', 'plan', state, {}, {})
-        before = self.counts()[-1]
-        trace = []
-        self.db.set_trace_callback(trace.append)
-        changed = self.store.publish('large', first['revision'], {'s1': {'fields': {'a': 1, 'b': 2}, 'n': -1}},
-                                     {}, {}, changed={'s1'})
-        self.db.set_trace_callback(None)
-        self.assertLess(self.counts()[-1] - before, 50)
-        self.assertLess(sum('INSERT INTO cas_objects' in s for s in trace), 50)
-        self.assertLess(sum('FROM cas_objects' in s for s in trace), 50)
-        state['s1']['n'] = -1
-        rebuilt = self.store.create('rebuilt', 'plan', dict(reversed(state.items())), {}, {})
-        self.assertEqual(changed['scope_map_root'], rebuilt['scope_map_root'])
-        self.assertEqual(first['scope_roots']['s499'], changed['scope_roots']['s499'])
+    def test_stale_prepared_turn_does_not_overwrite_winner(self):
+        def race(finish):
+            with closing(Story(self.path, binding=self.binding)) as peer:
+                peer.play(dict(input='urgent'), branch='main', expected=self.base, request_id='winner')
+            return finish()
 
-    def test_cold_reopen_read_only(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'isolated.sqlite'
-            with closing(sqlite3.connect(path, autocommit=True)) as db:
-                store = TimelineStore(db)
-                identity = store.save_id
-                self.assertNotEqual(identity, self.store.save_id)
-                first = store.create('main', 'plan', self.state, {}, self.meta)
-                second = store.publish('main', 0, {'B': {'text': 'abc' * 5000}}, self.pending,
-                                       self.meta, changed=['B'])
-            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-                db.row_factory = sqlite3.Row
-                store = TimelineStore(db)
-                self.assertEqual(store.save_id, identity)
-                self.assertEqual(store.history('main'), [second['head'], first['head']])
-                self.assertEqual(store.load('main'), second)
-                self.assertEqual(store.load('main', head=first['head'])['state'], self.state)
-                self.assertEqual(db.total_changes, 0)
-
-    def test_missing_parent_fails_closed_without_foreign_keys(self):
-        self.store.publish('main', 0, {}, self.pending, {})
-        self.db.execute('PRAGMA foreign_keys=OFF')
-        self.db.execute('DELETE FROM nodes WHERE id=?', (self.start['head'],))
-        self.db.commit()
-        cold = TimelineStore(self.db)
-        with self.assertRaisesRegex(ValueError, '父链'):
-            cold.load('main')
-        with self.assertRaisesRegex(ValueError, '父链'):
-            cold.publish('main', 1, {}, {}, {})
-
-    def test_stale_wal_transaction_does_not_overwrite_winner(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'stale.sqlite'
-            with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(path)) as peer:
-                db.execute('PRAGMA journal_mode=WAL')
-                first = TimelineStore(db)
-                first.create('main', 'plan', self.state, {}, self.meta)
-                other = TimelineStore(peer)
-                db.execute('BEGIN')
-                baseline = first.load('main')
-                winner = other.publish('main', 0, self.state, self.pending, self.meta)
-                with self.assertRaises(Conflict):
-                    first.publish('main', baseline['revision'], {}, {}, {})
-                self.assertTrue(db.in_transaction)
-                db.rollback()
-                self.assertEqual(first.load('main'), winner)
+        with self.assertRaises(ConflictError):
+            self.play('stale', 'assess', publish=race)
+        self.assertIsNone(self.db.receipt('stale'))
+        self.assertEqual(self.db.read(1, 'turn', 'input'), 'urgent')
+        self.assertEqual(self.store.load('main')['state']['s2']['fields']['f1'], 60)
+        self.assertFalse(self.private(1)[scopes.EXEC]['resolved'])
+        self.assertEqual(len(self.calls), 1)
 
     def test_two_connections_one_publication(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'race.sqlite'
-            ready = Barrier(2, timeout=10)
+        ready = Barrier(2, timeout=10)
 
-            def attempt(n):
-                with closing(sqlite3.connect(path)) as db:
-                    store = TimelineStore(db)
-                    baseline = store.load('main')
-                    ready.wait()
-                    try:
-                        return store.publish('main', baseline['revision'], {'A': {'n': n}}, {'n': n}, {})
-                    except Conflict:
-                        return None
+        def publish(finish):
+            ready.wait()
+            return finish()
 
-            with closing(sqlite3.connect(path)) as db:
-                store = TimelineStore(db)
-                start = store.create('main', 'plan', {}, {}, {})
-                with ThreadPoolExecutor(2) as workers:
-                    winners = [x for x in workers.map(attempt, (1, 2)) if x]
-                self.assertEqual(len(winners), 1)
-                self.assertEqual(store.load('main'), winners[0])
-                self.assertEqual(store.history('main'), [winners[0]['head'], start['head']])
-                self.assertEqual(db.execute('SELECT count(*) FROM nodes').fetchone()[0], 2)
+        def attempt(text):
+            with closing(Story(self.path, binding=self.binding)) as peer:
+                try:
+                    return peer.play(dict(input=text), branch='main', expected=self.base,
+                                     request_id=text, publish=publish)['result']
+                except ConflictError:
+                    return None
+
+        with ThreadPoolExecutor(2) as workers:
+            results = list(workers.map(attempt, ('file', 'urgent')))
+        winner, = [r for r in results if r is not None]
+        self.assertEqual(list(timeline.nodes(self.db)), [(0, None, 0), (1, 0, 1)])
+        text = self.db.read(1, 'turn', 'input')
+        self.assertEqual(self.db.receipt(text), winner)
+        self.assertIsNone(self.db.receipt('file' if text == 'urgent' else 'urgent'))
+        self.assertEqual(self.store.load('main')['state']['s2']['fields']['f1'], 60 if text == 'urgent' else 40)

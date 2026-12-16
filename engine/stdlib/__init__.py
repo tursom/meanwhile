@@ -20,7 +20,7 @@ from .declarations import StandardModule
 DEFAULT = ('anatomy', 'biology', 'cognition', 'devices', 'economy', 'equipment', 'exposure',
            'fluids', 'inventory', 'intimacy', 'perception', 'physiology', 'play', 'psychology',
            'reproduction', 'sexuality', 'social', 'spatial')
-MODULES = (*DEFAULT, 'body', 'environment', 'organization', 'progression', 'production')
+MODULES = (*DEFAULT, 'body', 'environment', 'excretion', 'organization', 'progression', 'production')
 # 当前各标准库包共用的声明版本，独立于 core.VERSION 所表示的快照格式版本。
 VERSION = '1.0.0'
 REWRITE_GROUPS = frozenset(('constraints', 'quantities', 'transforms', 'ledgers', 'scheduled', 'projections'))
@@ -98,28 +98,14 @@ def capabilities(names):
 
 def settle_time(state, minutes, effects=()):
     """按实际经过分钟结算已选标准模块的时间行为，返回写入字段集合。"""
-    edits = {}
-    for name in pinned(state['definitions']):
-        handler = module(name).time
-        if handler is None:
-            continue
-        for owner, components in handler(state, minutes).items():
-            for component, patch in components.items():
-                target = edits.setdefault(owner, {}).setdefault(component, {})
-                overlap = target.keys() & patch.keys()
-                if overlap:
-                    raise ValueError(f'标准库时间结算字段重复：{owner} {component}.{sorted(overlap)}')
-                target.update(patch)
-    if not edits:
-        return set()
-    import type_modules
-    writes = {(owner, f'{component}.{alias}') for owner, components in edits.items()
-              for component, patch in components.items() for alias in patch}
-    claimed = {(row['actor'], row['field']) for row in effects}
-    if overlap := writes & claimed:
-        owner, field = sorted(overlap)[0]
-        raise ValueError(f'标准库时间结算与规则包重复写入：{owner}.{field}')
-    type_modules.apply_components(state, edits, [])
+    from meanwhile_native import standard_time_edits
+
+    handlers = (module(name).time for name in pinned(state['definitions']))
+    edits, writes = standard_time_edits(
+        (handler(state, minutes) for handler in handlers if handler is not None), effects)
+    if edits:
+        import type_modules
+        type_modules.apply_components(state, edits, [])
     return writes
 
 

@@ -4,6 +4,7 @@ The event label is for display, not a resolvable reference. The caller owns
 scope authorization, generations and publication of the returned JSON values.
 """
 
+import json
 from pathlib import Path
 
 from compiler import expressions, schema
@@ -23,6 +24,14 @@ def _native_policy():
 _RETENTION, _GIST, _MAX_STABILITY = _native_policy()
 # Native policy: one stability unit is a game day, not an inferred sleep.
 _MINUTES_PER_UNIT = 24 * 60
+_POLICY = dict(ast=_RETENTION, gist=_GIST, ceiling=_MAX_STABILITY,
+               minutes_per_unit=_MINUTES_PER_UNIT, reinforcement=RULES['reinforcement'])
+
+
+def _native(op, **data):
+    from meanwhile_native import cognition
+    return json.loads(cognition(json.dumps(dict(op=op, **data), ensure_ascii=False,
+                                           allow_nan=False, separators=(',', ':'))))
 
 
 def _clock(turn, minute):
@@ -38,42 +47,40 @@ def encode(who: str, event_id: str, event: dict, seq: int, *, imported: bool, tu
     participants, witnesses = event.get('participants', []), event.get('witnesses', [])
     require(type(participants) is list and type(witnesses) is list)
     require(participants.count(who) + witnesses.count(who) == 1)
-    role = 'core.Participated' if who in participants else 'core.Witnessed'
     views = event.get('perspectives', {})
     require(isinstance(views, dict))
     summary = text(views[who] if who in views else event['summary'])
 
     # The subject owns the account, not necessarily the action it describes.
     # Neither role proves that a proposition in free text was directly sensed.
-    base, stability = RULES['channels']['core']
-    return dict(subject=who, event=event_id, seq=seq, role=role, summary=summary,
-                imported=imported, epistemic_source='imported' if imported else 'reported',
-                turn=turn, minute=minute, base=base, stability=stability, last_strengthened=minute)
+    return _native('encode', subject=who, event=event_id, seq=seq, participated=who in participants,
+                   summary=summary, imported=imported, turn=turn, minute=minute, channel=RULES['channels']['core'])
+
+
+def encode_speech(who, observation, seq, turn):
+    """Record a perception, not a claim that the contents of the quote are true."""
+    minute, words = observation['minute'], observation['words']
+    _clock(turn, minute)
+    precision = observation['precision']
+    require(words is None or type(words) is str)
+    return _native('speech', subject=who, seq=seq, turn=turn, minute=minute, precision=precision,
+                   words=words, channel=RULES['channels']['core'])
+
+
+def _memory(op, record, turn, minute):
+    _clock(turn, minute)
+    return _native(op, record=record, turn=turn, minute=minute, policy=_POLICY)
 
 
 def _retention(record, turn, minute):
-    _clock(turn, minute)
-    if turn < record.get('strengthened_turn', record['turn']) or minute < record['last_strengthened']:
-        return 0
-    return expressions.evaluate(_RETENTION, dict(elapsed_minutes=minute, last_strengthened=record['last_strengthened'],
-                                                 base=record['base'], stability=record['stability'] * _MINUTES_PER_UNIT))
+    return _memory('retention', record, turn, minute)
 
 
 def project(record: dict, *, turn: int, minute: int) -> dict | None:
     """Read a detached public value. An impression no longer has a summary."""
-    if _retention(record, turn, minute) < _GIST:
-        return None
-    return {key: record[key] for key in ('event', 'role', 'summary')}
+    return _memory('project', record, turn, minute)
 
 
 def strengthen(record: dict, *, turn: int, minute: int) -> dict | None:
     """Explicit rehearsal, at most once per turn. Never revive a lost gist."""
-    value = _retention(record, turn, minute)
-    if value < _GIST:
-        return None
-    if record.get('strengthened_turn') == turn:
-        return record.copy()
-    policy = RULES['reinforcement']
-    return dict(record, base=min(100, value + policy['bonus']),
-                stability=min(_MAX_STABILITY, record['stability'] + policy['stability_gain']),
-                last_strengthened=minute, strengthened_turn=turn)
+    return _memory('strengthen', record, turn, minute)

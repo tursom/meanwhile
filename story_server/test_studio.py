@@ -96,6 +96,7 @@ class StudioHTTP(IsolatedHTTP):
         self.assertIsNone(story.active_name())
 
     def test_read_only_preview_and_sse(self):
+        before = story.slot('测试档').read_bytes()
         base = self.studio()
         draft = dict(TURN, narration=[{'type': 'narrative.Event', 'payment': 0}],
                      payments=[{'from': 'traveler', 'to': 'keeper', 'amount': 3, 'reason': '草药'}])
@@ -111,9 +112,7 @@ class StudioHTTP(IsolatedHTTP):
                 self.call(MAIN + '/assist', body, 'admin')
             self.assertIn('余额 9 金币', preview['rendered'])
             self.assertEqual(self.studio(), base)
-            with story.database(story.slot('测试档')) as db:
-                self.assertEqual(db.execute('SELECT count(*) FROM nodes').fetchone(), (1,))
-                self.assertEqual(db.execute('SELECT count(*) FROM turn_receipts').fetchone(), (0,))
+            self.assert_unchanged_root(before)
             self.assertFalse(select.select([stream], [], [], .1)[0])
             self.assert_settlement(base, draft, preview)
             self.assertIn(b'changed', stream.readline())

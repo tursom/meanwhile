@@ -3,8 +3,7 @@
 from collections import defaultdict
 from copy import deepcopy
 from functools import cached_property
-from heapq import heappop, heappush
-from itertools import count
+import json
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -15,7 +14,13 @@ from domains.lifecycle import EdgeLife, EntityLife, Key
 from property_types import Importance, Audience, Label, Unit
 from type_system.graph import EDGES, NODES, edge_types, node_types
 from type_system.registry import PropertyLife, Qualified
-from type_system.values import resolve_value, validate_value, capabilities, adjust_value
+from type_system.values import resolve_value, validate_value, capabilities
+
+
+def _run(op, **data):
+    from meanwhile_native import world_graph
+    return json.loads(world_graph(json.dumps(dict(op=op, **data), ensure_ascii=False,
+                                             allow_nan=False, separators=(',', ':'))))
 
 
 class Strict(BaseModel):
@@ -185,19 +190,8 @@ class GraphEdits(Strict):
     def _apply(self, data, definitions):
         composition.check_edits(data, definitions, self)
         # Resolve against existing facts after settlement, before replacing any declarations.
-        for ref, edits in self.property_edits.items():
-            obj, types = _fact(data, ref)
-            props = obj['properties']
-            for field, value in edits.items():
-                check(field in props, f'{ref} 没有属性 {field}')
-                spec = resolve_value(definitions, types[obj['type']]['fields'][field]['type'])
-                if isinstance(value, dict):
-                    delta = value.get('increase', 0) - value.get('decrease', 0)
-                    value = adjust_value(spec, props[field], delta, clamp=False)
-                else:
-                    check('set' in capabilities(spec), f'{ref}.{field} 不允许直接赋值')
-                    validate_value(spec, value)
-                props[field] = value
+        properties = [_bind(data, definitions, ref, field, value)
+                      for ref, edits in self.property_edits.items() for field, value in edits.items()]
         # Replacing a fact to change its links or lifecycle must not bypass write permissions.
         for group in ('node', 'edge'):
             for key, replacement in getattr(self, group + 's').items():
@@ -209,14 +203,18 @@ class GraphEdits(Strict):
                     if field in fields and value != old['properties'][field]:
                         spec = resolve_value(definitions, fields[field]['type'])
                         check('set' in capabilities(spec), f'{group}:{key}.{field} 不允许直接赋值')
-        for group in self.model_fields_set - {'property_edits', 'recall'}:
-            entries = data[group]
-            for key, value in getattr(self, group).items():
-                if value is None:
-                    check(key in entries, f'图中不存在 {group}.{key}')
-                    del entries[key]
-                else:
-                    entries[key] = value.model_dump()
+        tables = {group: dict(keys=list(data[group]), edits=[(k, v is not None) for k, v in edits.items()])
+                  for group in self.model_fields_set - {'property_edits', 'recall'}
+                  if (edits := getattr(self, group))}
+        if not properties and not tables:
+            return
+        result = _run('apply', properties=properties, tables=tables)
+        merged = {group: {key: getattr(self, group)[key].model_dump() if replace else data[group][key]
+                          for key, replace in slots} for group, slots in result['tables'].items()}
+        _publish(data, properties, result['writes'])
+        for group, entries in merged.items():
+            data[group].clear()
+            data[group].update(entries)
 
 
 SPATIAL = {'movement', 'sound', 'smell'}
@@ -232,6 +230,37 @@ def _fact(data, ref):
     obj = data[prefix + 's'].get(key)
     check(obj is not None, f'图中不存在 {ref}')
     return obj, data[prefix + '_types']
+
+
+def _bind(data, definitions, ref, field, edit=None):
+    obj, types = _fact(data, ref)
+    props = obj['properties']
+    check(field in props, f'{ref} 没有属性 {field}')
+    spec = resolve_value(definitions, types[obj['type']]['fields'][field]['type'])
+    caps = capabilities(spec)
+    slot = dict(ref=ref, field=field, type=spec['type'])
+    if edit is not None and not isinstance(edit, dict):
+        check('set' in caps, f'{ref}.{field} 不允许直接赋值')
+        validate_value(spec, edit)
+        return dict(slot, op='set', value=str(edit) if type(edit) is int else edit)
+    validate_value(spec, props[field])
+    operation = next(iter(edit)) if edit else 'additive'
+    check('numeric' in caps and operation in caps, '类型不支持该增减操作')
+    if edit:
+        slot.update(op=operation, value=str(edit[operation]))
+    slot.update(before=str(props[field]))
+    for bound in ('min', 'max'):
+        if spec.get(bound) is not None:
+            slot[bound] = str(spec[bound])
+    return slot
+
+
+def _publish(data, properties, writes):
+    bound = [(_fact(data, slot['ref'])[0]['properties'], slot['field'],
+              int(value) if slot['type'] in ('Integer', 'Bounded') else value)
+             for slot, value in zip(properties, writes, strict=True)]
+    for props, field, value in bound:
+        props[field] = value
 
 
 def _field_specs(definitions, types):
@@ -439,98 +468,50 @@ class WorldGraph:
             else:
                 check(target in kinds, f'{key} 的目标节点类型无效')
 
+    @cached_property
+    def _routing(self):
+        # NetworkX groups parallel arcs and orders successors and predecessors
+        # independently. Bind both orders to the same immutable arc slots.
+        index = self._index
+        arcs, slots = [], {}
+        for source, target, edge in index.edges(data=True):
+            slots[id(edge)] = len(arcs)
+            enabled = edge['type'] in EDGES or self._data['edges'][edge['id']]['enabled']
+            arcs.append((source, target, edge, enabled))
+        doors = {key: {k: v for k, v in door.items() if k == 'door' or k.endswith('_transmission')}
+                 for key, door in self._facts['passages'].items()}
+        return dict(types=dict(index.nodes(data='type')), arcs=arcs, doors=doors,
+                    incoming=[slots[id(edge)] for _, _, edge in index.in_edges(data=True)],
+                    projections=self._data['projections'])
+
     def _projection(self, name):
+        spec = _run('projection', projections=self._data['projections'], name=name)
         if name in SPATIAL:
-            return {'edges': ('core.Passage',), 'direction': 'forward', 'passage': name, 'min_intensity': 0.05}
-        spec = self._data['projections'].get(name)
-        check(spec, f'未知投影：{name}')
+            spec['edges'] = tuple(spec['edges'])
         return spec
 
     def _links(self, source, spec, incoming=False):
-        direction = spec['direction'] if spec else 'forward'
-        backward = (direction == 'reverse') != incoming
-        for reverse in ([False, True] if direction == 'both' else [backward]):
-            edges = self._index.in_edges if reverse else self._index.out_edges
-            for a, b, edge in edges(source, data=True):
-                dest = a if reverse else b
-                kind = edge['type']
-                if spec is None:
-                    yield dest, edge
-                    continue
-                if kind not in spec['edges']:
-                    continue
-                if kind == 'core.Passage':
-                    if direction == 'both' and reverse:
-                        continue  # Native passages already have two arcs.
-                    door = self._facts['passages'][edge['id']]
-                    sense = spec['passage']
-                    closed = door['door'] != 'open'
-                    if closed and sense != 'sound':
-                        continue
-                    factor = door.get(sense + '_transmission')
-                    if factor is None:
-                        factor = 1.0 if sense == 'movement' else 0.35 if closed else 0.8
-                    edge = {**edge, 'cost': 2 if closed else 1, 'transmittance': factor}
-                elif kind not in EDGES and not self._data['edges'][edge['id']]['enabled']:
-                    continue
-                yield dest, edge
+        for dest, edge in _run('links', graph=self._routing, source=source, spec=spec, incoming=incoming):
+            yield dest, edge
 
     def _search(self, name, source, reach, paths=False, target_type=None, excluded=()):
-        """Cost-ordered labels: keep a longer route only if it improves intensity."""
-        spec = self._projection(name)
-        check(source in self._index, f'未知实体：{source}')
-        if source in excluded:
-            return
-        serial = count()
-        queue = [(0, -1.0, next(serial), source, None)]
-        best = {}
-        hits = {}
-        while queue:
-            cost, negative, _, node, parent = heappop(queue)
-            intensity = -negative
-            if intensity <= best.get(node, 0):
-                continue
-            if node not in best and (target_type is None or (cost and self._index.nodes[node]['type'] == target_type)):
-                yield node, cost, intensity, parent
-            best[node] = intensity
-            if cost >= reach:
-                continue
-            for dest, edge in self._links(node, spec):
-                if dest in excluded:
-                    continue
-                distance = cost + edge.get('cost', 1)
-                power = intensity * edge.get('transmittance', 1.0)
-                if distance > reach or power < spec['min_intensity']:
-                    continue
-                # A parallel or returning edge can qualify even if its destination is already settled.
-                if edge['type'] == target_type:
-                    key = edge['id']
-                    candidate = (distance, -power)
-                    if key not in hits or candidate < hits[key]:
-                        hits[key] = candidate
-                if power <= best.get(dest, 0):
-                    continue
-                heappush(queue, (distance, -power, next(serial), dest, (node, parent) if paths else None))
-        for key, (cost, negative) in sorted(hits.items(), key=lambda item: item[1]):
-            yield 'edge:' + key, cost, -negative, None
+        result = _run('search', graph=self._routing, name=name, source=source, paths=paths,
+                      reach=None if reach == float('inf') else max(0, int(reach)),
+                      target_type=target_type, excluded=list(excluded))
+        parents = []
+        for node, prev in result['parents']:
+            parents.append((node, None if prev is None else parents[prev]))
+        for node, cost, intensity, parent in result['hits']:
+            yield node, cost, intensity, None if parent is None else parents[parent]
 
     def distances(self, name, source, reach):
         return {node: cost for node, cost, _, _ in self._search(name, source, reach)}
 
     def path(self, name, source, target):
-        check(target in self._index, f'未知实体：{target}')
-        for node, cost, intensity, parent in self._search(name, source, float('inf'), paths=True):
-            if node == target:
-                path = [node]
-                while parent:
-                    node, parent = parent
-                    path.append(node)
-                return {'path': path[::-1], 'cost': cost, 'intensity': intensity}
-        return {'path': [], 'cost': None, 'intensity': 0.0}
+        return _run('path', graph=self._routing, name=name, source=source, target=target)
 
     def neighbors(self, name, source):
-        check(source in self._index, f'未知实体：{source}')
-        spec = None if name == 'all' else self._projection(name)
+        outgoing, incoming = _run('neighbors', graph=self._routing, name=name, source=source)
         def describe(edge):
             kind, key = edge['type'], edge.get('id')
             if kind == 'core.Feelings':
@@ -543,8 +524,8 @@ class WorldGraph:
                         'strength': obj['strength'], 'lifecycle': deepcopy(obj['lifecycle'])}
             return edge.copy()
         result = {'id': source, **self._index.nodes[source],
-                  'outgoing': [dict(describe(e), target=b) for b, e in self._links(source, spec)],
-                  'incoming': [dict(describe(e), source=a) for a, e in self._links(source, spec, True)]}
+                  'outgoing': [dict(describe(e), target=b) for b, e in outgoing],
+                  'incoming': [dict(describe(e), source=a) for a, e in incoming]}
         if source.startswith('node:'):
             result['properties'] = self._data['nodes'][source[5:]]['properties'].copy()
             result['lifecycle'] = deepcopy(self._data['nodes'][source[5:]]['lifecycle'])
@@ -625,48 +606,38 @@ class WorldGraph:
         return deepcopy(result)
 
     def effects(self, kind=None, *, excluded=()):
-        for key, rule in sorted(self._data['rules'].items()):
-            if kind and rule['kind'] != kind:
-                continue
-            details = {k: v for k, v in rule.items() if k in ('kind', 'message', 'field', 'per_minute')}
-            for target, cost, power, _ in self._search(rule['projection'], rule['source'], rule['reach'],
-                                                       target_type=rule['target'], excluded=excluded):
-                yield {'rule': key, 'target': target, 'cost': cost,
-                       'strength': rule['reach'] - cost + 1, 'intensity': power, **details}
+        if self._data['rules']:
+            yield from _run('effects', graph=self._routing, rules=self._data['rules'],
+                            kind=kind or None, excluded=list(excluded))
 
 
 def settle(graph, state, minutes):
     """Integrate the pre-turn graph simultaneously. Newly created links have no retroactive effect."""
     if not minutes or not any(rule['kind'] == 'adjust' for rule in state['graph']['rules'].values()):
         return set()
-    deltas = defaultdict(int)
+    deltas = []
     for active, duration in intervals(graph, minutes):
-        for effect in active.effects('adjust'):
-            deltas[effect['target'], effect['field']] += duration * effect['per_minute']
-    for (ref, field), delta in deltas.items():
-        obj, types = _fact(state['graph'], ref)
-        spec = resolve_value(state['definitions'], types[obj['type']]['fields'][field]['type'])
-        props = obj['properties']
-        props[field] = adjust_value(spec, props[field], delta, clamp=True)
-    return set(deltas)
+        deltas = _run('integrate', graph=active._routing, rules=active._data['rules'],
+                      duration=duration, deltas=deltas)
+    if not deltas:
+        return set()
+    properties = [dict(_bind(state['graph'], state['definitions'], ref, field), delta=delta)
+                  for ref, field, delta in deltas]
+    _publish(state['graph'], properties, _run('settle', properties=properties))
+    return {(ref, field) for ref, field, _ in deltas}
 
 
 def intervals(graph, minutes):
     """Split only at minute deadlines; no per-minute walk for long jumps."""
     before = graph._facts
-    start = before['world']['elapsed_minutes']
-    stop = start + minutes
-    cuts = set()
-    for ref, entries, key in lifecycle.records(before):
-        stamp = before['tracking']['stamps'].get(ref)
-        if stamp:
-            end = lifecycle.deadline(entries[key]['lifecycle'], stamp, 'minute')
-            if end is not None and start < end < stop:
-                cuts.add(end)
-    for end in sorted(cuts):
-        yield graph, end - start
-        active = graph.snapshot
-        active['world']['elapsed_minutes'] = start = end
-        lifecycle.collect(active)
-        graph = WorldGraph._from_validated(active)
-    yield graph, stop - start
+    stamps = before['tracking']['stamps']
+    records = [(entries[key]['lifecycle'], stamps[ref]) for ref, entries, key in lifecycle.records(before)
+               if ref in stamps] if stamps else []
+    slices = _run('intervals', start=before['world']['elapsed_minutes'], minutes=minutes, records=records)
+    for index, (start, duration) in enumerate(slices):
+        if index:
+            active = graph.snapshot
+            active['world']['elapsed_minutes'] = start
+            lifecycle.collect(active)
+            graph = WorldGraph._from_validated(active)
+        yield graph, duration

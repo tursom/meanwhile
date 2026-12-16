@@ -1,14 +1,14 @@
-"""Timeline-bound simulation. Planning is read-only; publishing uses one SQLite writer."""
+"""Model, projection and agent adapters for native offstage settlement."""
 
+from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import replace
-import heapq
-from itertools import count
+import json
+import uuid
 
 from pydantic import Field, JsonValue, model_validator
 
-from director import AgentExchange, DirectorConfig, GhostDirector, Id, Minute, Strict, WindowCandidate, queue_key
-from overlay import Overlay, thaw
+from director import AgentExchange, DirectorCandidate, DirectorConfig, Id, Minute, Strict
+from overlay import Overlay, canonical_freeze, thaw
 
 
 class Profile(Strict):
@@ -69,288 +69,209 @@ def entity_context(store, target, minute):
             'constraints': ConstraintEngine().resolve_effective_constraints(store, target)}
 
 
-def _task_key(task):
-    return f"@schedule/{task['due_time']:018}/{task['task_id']}"
+def _apply(store, edits):
+    child = store.fork_child()
+    for key, value in edits.items():
+        if value is None:
+            child.delete(key)
+        else:
+            child.put(key, value)
+    child.merge_into_parent()
 
 
-def _schedule(store, task, now):
-    if task['due_time'] <= now:
-        raise ValueError('定时事件必须晚于登记时刻')
-    key = 'scheduled/' + task['task_id']
-    if store.get(key) is not None:
-        raise ValueError('定时事件 ID 重复')
-    store.put(key, task)
-    store.put(_task_key(task), key)
-
-
-def _check_schedule(store, tasks, node):
-    from causality import EventProjector
-    # Check proposed chains on a disposable branch; do not publish future facts.
-    validation = store.fork_child()
-    pending = list(tasks)
-    for task in pending:
-        pending.extend(task.followups)
-    seen = set()
-    for task in sorted(pending, key=lambda t: (t.due_time, t.task_id)):
-        if task.task_id in seen or store.get('scheduled/' + task.task_id):
-            raise ValueError('定时事件 ID 重复')
-        seen.add(task.task_id)
-        EventProjector().project(validation, {**task.event, 'valid_time': task.due_time}, node)
+def _native(store, op, *, adapter=None, **data):
+    from meanwhile_native import simulation, simulation_plan
+    from causality import ImmutableFactConflict
+    raw = json.dumps({'op': op, **data}, ensure_ascii=False, allow_nan=False)
+    try:
+        result = json.loads(simulation(raw) if adapter is None else simulation_plan(raw, adapter))
+    except ValueError as exc:
+        if str(exc).startswith('Conflicting event_id:'):
+            raise ImmutableFactConflict(str(exc)) from exc
+        raise
+    if edits := result.pop('edits'):
+        _apply(store, edits)
+    return result
 
 
 class _Window:
-    """Drain deterministic work through the actual endpoint; never inspect later outcomes."""
+    """Adapt lazy snapshot reads, domain projections and agent calls for Rust."""
 
-    def __init__(self, store, start, end, node, controlled_id, generator, dry_run, exchange):
-        self.store = store
-        self.start, self.end, self.node = start, end, node
-        self.skip = end - start > SimulationPipeline.MACRO_SKIP_THRESHOLD
-        self.generator, self.dry_run = generator, dry_run
-        self.queue, self.serial = [], count()
-        self.pool = {}
+    def __init__(self, store, evolution=None, generator=None, version=None, player_input=None):
+        self.base = store
+        self.domain = store.fork_child()
+        self.evolution, self.generator = evolution, generator
+        self.version, self.player_input = version, player_input
         self.reason = None
-        self.budget = {'beats_attempted': 0}
-        self.executed = []
-        self.menu = {}
-        config = DirectorConfig.model_validate(thaw(store.get('simulation/config') or {}))
-        self.director = GhostDirector(node, controlled_id, config, exchange)
-
-    def push(self, minute, priority, payload):
-        if minute <= self.end:
-            heapq.heappush(self.queue, (max(minute, self.start), priority, next(self.serial), payload))
-
-    def event(self, raw, tick):
-        from causality import EventProjector
-        event = {'valid_time': tick, **raw}
-        if type(event['valid_time']) is not int or event['valid_time'] > tick:
-            raise ValueError('未来事实请登记为定时事件')
-        if not EventProjector().project(self.store, event, self.node):
-            return
-        if event['event_type'] == 'menu_update':
-            scene = event.get('location_id')
-            menu = event.get('facts', {}).get('menu')
-            if event['valid_time'] != tick:
-                raise ValueError('历史商品记录不能覆盖当前菜单')
-            self.menu.setdefault(scene[6:], {}).update(menu)
-        for spec in event.get('projections_spec', []):
-            if spec['type'] == 'director_candidate':
-                key = spec['candidate_id']
-                candidate = self.store.get('director/' + key)
-                if candidate['resolved']:
-                    if key in self.pool:
-                        self.pool[key] = replace(self.pool[key], final_score=0, resolved_at=tick)
-                else:
-                    self.push(max(tick, candidate['next_eval_minute']), 1, key)
-
-    def task(self, path, tick):
-        task = thaw(self.store.get(path))
-        self.store.delete(path)
-        self.store.delete(_task_key(task))
-        self.executed.append(task['task_id'])
-        self.event(task['event'], tick)
-        for follow in task['followups']:
-            _schedule(self.store, follow, tick)
-            self.push(follow['due_time'], 0, 'scheduled/' + follow['task_id'])
-        if task['requires_player_decision']:
-            self.reason = self.reason or task['reason']
-
-    def beat(self, key, tick, window=None):
-        candidate = self.store.get('director/' + key)
-        reserved = len(self.director.exchange.pending) if self.director.exchange else 0
-        if self.budget['beats_attempted'] + reserved >= self.director.config.max_beats_per_commit:
-            return
-        context = entity_context(self.store, candidate['subgraph_root_id'], tick)
-        self.director.run_step(self.store, key, tick, self.budget, self.generator, self.dry_run,
-                               window=window, context=context)
 
     def run(self):
-        for priority, prefix in enumerate(('@schedule/', '@evaluate/')):
-            for path, key in self.store.scan_prefix(prefix):
-                minute = int(path.split('/')[1])
-                if minute > self.end:
+        if self.evolution:
+            from domains.evolution import native
+            forecast = native(deepcopy(self.evolution), self.minutes)
+            if forecast['interrupted']:
+                self.end, self.reason = forecast['actual_until'], forecast['reason']
+
+    def __call__(self, raw):
+        return json.dumps(self._adapt(json.loads(raw)), ensure_ascii=False, allow_nan=False)
+
+    def _adapt(self, msg):
+        op = msg['op']
+        if op == 'get':
+            value = thaw(self.base.get(msg['key']))
+            if msg['key'] == 'simulation/config':
+                return DirectorConfig.model_validate(value or {}).model_dump()
+            return value
+        if op == 'scan':
+            rows = {}
+            for key, value in self.base.scan_prefix(msg['prefix']):
+                if key > msg['upper']:
                     break
-                self.push(minute, priority, key)
-        while self.queue:
-            tick = self.queue[0][0]
-            ready = {}
-            while self.queue and self.queue[0][0] == tick:
-                _, priority, _, key = heapq.heappop(self.queue)
-                if priority == 0:
-                    self.task(key, tick)
-                    continue
-                candidate = self.store.get('director/' + key)
-                if not candidate or candidate['resolved'] or candidate['next_eval_minute'] > tick:
-                    continue  # replaced wakeup, not a second activation
-                wake = queue_key(candidate['next_eval_minute'], key)
-                if self.store.get(wake) is None:
-                    continue
-                if candidate['requires_player_decision']:
-                    self.reason = self.reason or candidate['reason']
-                    self.store.delete(wake)
-                    self.store.delete(f"@watch/{candidate['subgraph_root_id']}/{key}")
-                    self.store.put('director/' + key, {**candidate, 'resolved': True})
-                else:
-                    ready[key] = candidate
-            if self.reason:
-                self.end = tick
-                break
-            for key, candidate in sorted(ready.items(), key=lambda pair: (-pair[1]['total_score'], pair[0])):
-                if self.skip:
-                    self.pool[key] = WindowCandidate.observe(self.pool.get(key), candidate, tick)
-                else:
-                    self.beat(key, tick)
-        for window in sorted(self.pool.values(), key=lambda c: (-c.peak_score, -c.final_score, c.candidate_id)):
-            self.beat(window.candidate_id, self.end, window)
+                rows[key] = thaw(value)
+            return rows
+        if op == 'forecast':
+            self.target = self.end = msg['target']
+            self.run()
+            return dict(interrupted=self.reason is not None, reason=self.reason, actual_until=self.end)
+        if op == 'identity':
+            return AgentExchange.identity((self.version, self.player_input, self.target), msg['payload'])
+        if op == 'generate':
+            try:
+                proposal = getattr(self.generator, 'generate_beat', self.generator)(msg['payload'])
+                json.dumps(proposal, allow_nan=False)
+                return proposal
+            except Exception:
+                return None
+        if op == 'begin':
+            self.domain = self.domain.fork_child()
+        elif op == 'finish':
+            if msg['accept']:
+                self.domain.merge_into_parent()
+            self.domain = self.domain.parent
+        elif op == 'context':
+            return entity_context(self.domain, msg['target'], msg['time'])
+        elif op == 'event':
+            from causality import _event
+            event = _event(msg['event'], msg['event']['recorded_at'])
+            return thaw(canonical_freeze(event))
+        elif op == 'candidate':
+            return DirectorCandidate.model_validate(msg['spec']).model_dump()
+        elif op == 'project':
+            from causality import CausalEvent, _project_specs
+            event = CausalEvent(**msg['event'])
+            # Belief projections require the admitted source. Only domain
+            # indexes, never this temporary source, go back to the planner.
+            self.domain.put('causal/events/' + event.event_id, event)
+            child = self.domain.fork_child()
+            _project_specs(child, event, candidates=False)
+            child.merge_into_parent()
+            return child.edits()
+        elif op == 'macro':
+            from macro import MacroFieldEngine
+            macro = MacroFieldEngine()
+            child = self.domain.fork_child()
+            for key, spec in msg['field_types'].items():
+                macro.declare(child, key, spec)
+            for interval in msg['fields']:
+                macro.add(child, interval)
+            for target, profile in msg['profiles'].items():
+                child.put('profiles/' + target, profile)
+                entity_context(child, target, msg['time'])
+            child.merge_into_parent()
+            return child.edits()
+        elif op == 'admit':
+            from constraints import ConstraintEngine
+            menu, target = msg['menu'], msg['target']
+            names = menu if menu is not None else [r['value'] for r in
+                ConstraintEngine.resolve_effective_constraints(self.domain, target)
+                if r['predicate'] in ('menu', 'menu_contains')]
+            facts = [dict(target_id=target, kind='HARD', granularity='point', valid_from=msg['time'],
+                          predicate='menu', op='not_contains' if menu is None else 'contains', value=name)
+                     for name in names]
+            ConstraintEngine.validate_retroactive_admission(self.domain, facts)
+        else:
+            raise RuntimeError(f'Unknown simulation adapter request: {op}')
 
 
 class InterruptedDraft(dict):
     """Only the planner may include already-effective scene changes at a breakpoint."""
 
 
+# Story.play owns publication and accepts JSON only. Pass the local generator
+# and capture the actual preview exactly once, outside the serialized intent.
+_execution = ContextVar('simulation_execution', default=None)
+
+
 class SimulationPipeline:
     MACRO_SKIP_THRESHOLD = 7 * 1440
 
     def plan(self, view, turn, node_id, *, generator=None, dry_run=True, agent_version=None):
-        from macro import MacroFieldEngine
         request = view.rules.turn.model_validate(turn)
-        store = Overlay(None, view.store, view.root)
-        start, player = view.now, view.hot['controlled_id']
-        target = start + request.minutes
-        if 'advance' in request.model_fields_set:
-            # Independent pulses never consume native tasks or director candidates.
-            return store, deepcopy(turn), {'status': 'dry_run_ok' if dry_run else 'committed',
-                'actual_end_time': start, 'target_time': start, 'reason': None, 'executed': [], 'director': {}}
-        if target >= 10**18:
-            raise ValueError('超出模拟时间范围')
-        edits = request.simulation or SimulationEdits()
-        exchange = None
-        if agent_version is not None:
-            exchange = AgentExchange(agent_version, request.input, target, edits.director_replies)
-        elif edits.director_replies:
-            raise ValueError('导演答复需要与客户端预演相同的版本')
-        stop = target
-        interruption = None
-        if view.hot.get('evolution'):
-            from domains.evolution import native
-            forecast = native(deepcopy(view.hot['evolution']), request.minutes)
-            if forecast['interrupted']:
-                stop, interruption = forecast['actual_until'], forecast['reason']
-        window = _Window(store, start, stop, node_id, player, generator, dry_run, exchange)
-        window.run()
-        if window.end == stop and interruption:
-            window.reason = interruption
-        if exchange:
-            exchange.finish(window.budget, dry_run)
-        end = window.end
-        if window.reason:
-            # Nothing supplied for the requested endpoint is true at the breakpoint yet.
-            draft = InterruptedDraft(input=request.input, narration=window.reason, minutes=end - start)
-            if request.start_clock is not None:
-                draft['start_clock'] = request.start_clock
-        else:
-            draft = deepcopy(turn)
-            draft.pop('simulation', None)
-            if view.hot.get('evolution'):
-                # The closed graph cannot prove independence of a native backfill.
-                # Permit historical annotations, never new projections or recomputation.
-                for event in edits.events:
-                    at = event.get('valid_time', end)
-                    if type(at) is not int or at < end and (event.get('event_type') != 'note'
-                            or event.get('projections_spec') or event.get('causal_parents')):
-                        raise ValueError('无法证明历史补录不影响已结算事实，请从影响发生前分叉')
-                for field in edits.fields:
-                    at = field.get('valid_from', end)
-                    if type(at) is not int or at < end:
-                        raise ValueError('不能追溯修改已结算区间的宏观场，请从更早节点分叉')
-            macro = MacroFieldEngine()
-            for key, spec in edits.field_types.items():
-                macro.declare(store, key, spec)
-            for interval in edits.fields:
-                macro.add(store, {'valid_from': end, 'valid_to': None, **interval})
-            for target_id, profile in edits.profiles.items():
-                store.put('profiles/' + target_id, profile.model_dump())
-                entity_context(store, target_id, end)
-            if edits.director_config:
-                store.put('simulation/config', edits.director_config.model_dump())
-            for event in edits.events:
-                window.event(event, end)
-            _check_schedule(store, edits.schedule, node_id)
-            for scheduled in edits.schedule:
-                _schedule(store, scheduled.model_dump(), end)
-        for room, menu in window.menu.items():
-            scene = draft.setdefault('changes', {}).setdefault('scenes', {}).setdefault(room, {})
-            current = scene.get('menu', {})
-            if current is None or any(k in current and current[k] != v for k, v in menu.items()):
-                raise ValueError('手动菜单与已生效上新冲突')
-            scene['menu'] = {**menu, **current}
-        from constraints import ConstraintEngine
-        for room, changes in draft.get('changes', {}).get('scenes', {}).items():
-            if 'menu' not in changes:
-                continue
-            target_id = 'scene:' + room
-            facts = [dict(target_id=target_id, kind='HARD', granularity='point', valid_from=end,
-                          predicate='menu', op='contains', value=name) for name in changes['menu'] or {}]
-            if changes['menu'] is None:
-                for record in ConstraintEngine.resolve_effective_constraints(store, target_id):
-                    if record['predicate'] in ('menu', 'menu_contains'):
-                        facts.append(dict(target_id=target_id, kind='HARD', granularity='point', valid_from=end,
-                                          predicate='menu', op='not_contains', value=record['value']))
-            ConstraintEngine.validate_retroactive_admission(store, facts)
-        report = {'status': 'interrupted' if window.reason else ('dry_run_ok' if dry_run else 'committed'),
-                  'actual_end_time': end, 'target_time': target, 'reason': window.reason,
-                  'executed': window.executed, 'director': window.budget}
+        store = Overlay(view, root_hash=view.root) if hasattr(view, 'scan_prefix') else Overlay(None, view.store, view.root)
+        return self.plan_overlay(store, view.hot, view.now,
+                                 request, turn, node_id, generator=generator,
+                                 dry_run=dry_run, agent_version=agent_version)
+
+    @staticmethod
+    def plan_overlay(store, hot, start, request, turn, node_id, *, generator=None,
+                     dry_run=True, agent_version=None):
+        """Plan a validated turn against one snapshot; publication belongs to the caller."""
+        execution = _execution.get()
+        if execution is not None:
+            _execution.set(None)  # nested turns, including generator callbacks, are independent
+            generator, agent_version = execution['generator'], execution['version']
+        adapter = _Window(store, hot.get('evolution'), generator, agent_version, request.input)
+        adapter.minutes = request.minutes
+        payload = dict(start=start, node=node_id, controlled_id=hot['controlled_id'],
+                       threshold=SimulationPipeline.MACRO_SKIP_THRESHOLD, dry_run=dry_run,
+                       agent_version=agent_version, generator=generator is not None,
+                       evolution=bool(adapter.evolution),
+                       turn={k: v for k, v in turn.items() if k != 'simulation'},
+                       simulation=(request.simulation or SimulationEdits()).model_dump())
+        result = _native(store, 'plan', adapter=adapter, **payload)
+        draft, report = result['draft'], result['report']
+        if report['status'] == 'interrupted':
+            draft = InterruptedDraft(draft)
+        if execution is not None:
+            execution.update(draft=draft, report=report)
         return store, draft, report
 
     def execute_turn(self, branch_name, target_time, timeline, generator=None, dry_run=False, *, turn=None,
                      agent_version=None, review=None, recorder=None):
-        import timeline as tree
-        from worldgraph import WorldGraph
+        from meanwhile_native import ConflictError
         db = timeline
-        position = tree.position(db, branch_name)
-        head = position[1]
-        view = tree.reader(db, head)
-        if target_time is not None and (type(target_time) is not int or target_time < view.now):
+        info = db.info()
+        branch = branch_name or info['active']
+        expected = info['branches'][branch]
+        now = db.read(expected['head'], 'world', 'elapsed_minutes')
+        if target_time is not None and (type(target_time) is not int or target_time < now):
             raise ValueError('目标时间无效')
         if turn is None:
             if target_time is None:
                 raise ValueError('需要目标时间或完整回合')
-            turn = {'minutes': target_time - view.now, 'input': '等待', 'narration': '时间流逝。'}
-        if target_time is not None and turn.get('minutes') != target_time - view.now:
+            turn = {'minutes': target_time - now, 'input': '等待', 'narration': '时间流逝。'}
+        if target_time is not None and turn.get('minutes') != target_time - now:
             raise ValueError('目标时间与回合时长不符')
-        if not dry_run and generator is not None and db.in_transaction:
+        if not dry_run and generator is not None and getattr(db, 'in_transaction', False):
             raise ValueError('外部生成器不能在写事务内运行')
-        # SQLite node IDs are slot-wide. A fork's head+1 may already be another branch.
-        next_id = db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0]
-        store, draft, report = self.plan(view, turn, next_id, generator=generator, dry_run=dry_run,
-                                         agent_version=agent_version)
-        if dry_run:
-            from action_projection import project_causal
-            settled = WorldGraph._from_validated(view.full()).commit(draft, recorder=recorder)
-            from runtime.game import rehearsal
-            rehearsal(view, settled._facts)
-            project_causal(store, settled._facts, next_id)
-            return {**report, 'preview': draft}
-        owns_transaction = not db.in_transaction
-        if owns_transaction:
-            db.execute('BEGIN IMMEDIATE')
-        db.execute('SAVEPOINT simulation_turn')
+        if recorder is not None:
+            raise ValueError('绑定回合请使用带作用域的 Story.play')
+        if review is not None:
+            turn = review.envelope.model_dump(exclude_none=True)
+            agent_version = review.version
+        elif 'advance' not in turn and 'protocol' not in turn:
+            turn = {'simulation': {}, **turn}
+        execution = dict(generator=generator, version=agent_version)
+        token = _execution.set(execution)
         try:
-            if (tree.position(db, branch_name) != position or
-                    db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0] != next_id):
-                raise ValueError('分支或存档已变化，请重新预演')
-            chain = tree._chain(db, head)
-            node = tree._play(db, draft, branch_name, head, view.hot, len(chain) > 1, store,
-                              review=review, report=report, recorder=recorder)
-            if node != next_id:
-                raise ValueError('节点编号冲突')
-            root = tree.reader(db, node).root
-            db.execute('RELEASE simulation_turn')
-        except BaseException:
-            db.execute('ROLLBACK TO simulation_turn')
-            db.execute('RELEASE simulation_turn')
-            if owns_transaction:
-                db.rollback()
-            raise
-        if owns_transaction:
-            db.commit()
-        return {**report, 'node': node, 'root': root}
+            receipt = db.play(turn, branch=branch, expected=expected, request_id='simulation-' + uuid.uuid4().hex,
+                              preview=dry_run, agent_version=agent_version)
+        except ConflictError as exc:
+            raise ValueError('分支或存档已变化，请重新预演') from exc
+        finally:
+            _execution.reset(token)
+        result = receipt['result']
+        report = {**execution.get('report', {}), **result.get('simulation', {})}
+        if dry_run:
+            return {**report, 'preview': execution.get('draft', turn)}
+        node = result['node']
+        return {**report, 'node': node, 'root': db._call('read', node=node, section='record')['root']}

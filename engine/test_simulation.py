@@ -1,5 +1,5 @@
 """P0 acceptance: use both an in-memory CAS double and the actual SQLite timeline."""
-import sqlite3
+from native_db import temporary
 import unittest
 
 import timeline as tree
@@ -58,7 +58,7 @@ class Generator:
 
 class SimulationTest(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         tree.schema(self.db)
         tree.start(self.db, initial(seed=5))
@@ -74,7 +74,7 @@ class SimulationTest(unittest.TestCase):
 
     def store(self, node=None):
         view = tree.reader(self.db, tree.active(self.db)[1] if node is None else node)
-        return Overlay(None, view.store, view.root)
+        return Overlay(view, root_hash=view.root)
 
     def test_nested_scan(self):
         base = MockCAS({'a/b': 1, 'a/d': 2, 'a/z': {'v': [1]}, 'b/e': 4})
@@ -98,9 +98,9 @@ class SimulationTest(unittest.TestCase):
         evt = event('known', fact(), valid_time=0)
         projector = EventProjector()
         projector.project(store, evt, 1)
-        root = store.cas_backend.update(store.root_hash, store.edits())
+        root = tree._digest(store.edits())
         self.assertFalse(projector.project(store, evt, 5))
-        self.assertEqual(store.cas_backend.update(root, store.edits()), root)
+        self.assertEqual(tree._digest(store.edits()), root)
         with self.assertRaises(ValueError):
             projector.project(store, {**evt, 'facts': {'changed': True}}, 1)
 
@@ -219,11 +219,11 @@ class SimulationTest(unittest.TestCase):
     def test_dry_run_ten_times(self):
         first = self.play(simulation={'events': [event('start', candidate('npc', 1))]})
         gen = Generator()
-        before = self.db.total_changes
+        before = self.db.info()
         root = self.store().root_hash
         results = [self.run_to(5, gen, dry_run=True) for _ in range(10)]
         self.assertEqual(results, [results[0]] * 10)
-        self.assertEqual(self.db.total_changes, before)
+        self.assertEqual(self.db.info(), before)
         self.assertEqual(tree.active(self.db)[1], first)
         self.assertEqual(self.store().root_hash, root)
         self.assertFalse(gen.calls)
@@ -239,7 +239,7 @@ class SimulationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '分支'):
             self.run_to(10, concurrent)
         self.assertIsNone(self.store().get('causal/events/wrong'))
-        self.assertEqual(self.db.execute('SELECT count(*) FROM nodes').fetchone()[0], 2)
+        self.assertEqual(len(list(tree.nodes(self.db))), 2)
 
     def test_gc_keeps_cause(self):
         self.play(changes={'items': {'tea': {'name': '茶', 'lifecycle': {'policy': 'temporary', 'turns': 1}}}},

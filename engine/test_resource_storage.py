@@ -1,8 +1,10 @@
 """Resource envelopes are opaque to storage; only invocation syntax is public."""
 
+from contextlib import closing
 from copy import deepcopy
 import json
-import sqlite3
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ import resource_catalog
 import state
 import story
 from test_package_fixtures import manifest, resource
+from native_db import NativeDB, temporary
 import timeline
 
 
@@ -62,7 +65,7 @@ class ResourceContracts(unittest.TestCase):
 
 class ResourceStorage(unittest.TestCase):
     def database(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         return db
@@ -94,7 +97,14 @@ class ResourceStorage(unittest.TestCase):
                 invalid = self.database()
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError), invalid:
                     timeline.start(invalid, dict(root, resources={key: [value]}))
-                self.assertEqual(invalid.execute('SELECT count(*) FROM nodes').fetchone(), (0,))
+                # No catalog exists before a successful start. Reusing node zero
+                # also rules out an orphan left behind by the rejected payload.
+                with self.assertRaises(ValueError):
+                    invalid.info()
+                timeline.schema(invalid)
+                timeline.start(invalid, root)
+                self.assertEqual(list(timeline.nodes(invalid)), [(0, None, 0)])
+                self.assertEqual(timeline.load(invalid, 0), root)
 
     def test_resource_bindings_keep_actor_slice_without_remote_history(self):
         root = state.initial()
@@ -129,53 +139,66 @@ class ResourceStorage(unittest.TestCase):
         db = self.database()
         marker = 'frozen-definition' * 128
         root = state.initial()
-        first = state.advance(root, TURN)
         root['resources'] = {'seed': 7, 'catalog': {'data': [marker, True, None]}, 'serial': 0,
                              'actors': {'anna': {'demo.Power': {'active': True}}},
                              'bindings': {'anna': ['demo.system']}, 'events': [None, 1.5], 'clock': 0}
         timeline.start(db, root)
-        first['resources'] = deepcopy(root['resources'])
+        first = state.management_step(deepcopy(root), 'observe', 'Quiet.', previous=root)
         first['turn']['invoke'] = [CALL]
         first['resources']['actors']['anna']['demo.Power']['active'] = 1
         first['resources']['events'] = [{'.$/\x00': [True, False, -0.0, None]}]
         timeline.append(db, first, root)
-        self.assertEqual(timeline.reader(db, 0).root, timeline.reader(db, 1).root)
+        self.assertEqual(db.read(0, 'resources', 'catalog'), db.read(1, 'resources', 'catalog'))
         second = deepcopy(first)
         second['step'] = 2
         second['resources']['catalog']['data'][1] = 1
         second['resources']['events'] = [{'.$/\x00': [1, 0, 0.0, None]}]
-        with patch.object(timeline, 'INTERVAL', 2):
-            timeline.append(db, second, first)
-        self.assertNotEqual(timeline.reader(db, 1).root, timeline.reader(db, 2).root)
+        db.commit()
+        timeline.append(db, second, first)
+        self.assertIs(db.read(1, 'resources', 'catalog', 'data')[1], True)
+        self.assertIs(type(db.read(2, 'resources', 'catalog', 'data')[1]), int)
         timeline.mark(db, 'side', 1, branch=True)
         side = dict(first, step=2, resources={'catalog': None, '$timeline': []})
         timeline.append(db, side, first)
         empty = dict(side, step=3, resources={})
         timeline.append(db, empty, side)
         self.assertIsNone(timeline.reader(db, 4).get(blocks.RESOURCE_CATALOG))
-        for raw, in db.execute('SELECT snapshot FROM nodes'):
-            self.assertNotIn(marker, raw)
+        self.assertEqual(list(timeline.nodes(db)), [(0, None, 0), (1, 0, 1), (2, 1, 2), (3, 1, 2), (4, 3, 3)])
+        for node, _, _ in timeline.nodes(db):
+            for section in ('record', 'summary', 'private'):
+                self.assertNotIn(marker, json.dumps(db._call('read', node=node, section=section)))
         snapshots = [root, first, second, side, empty]
         for node, _, _, restored in timeline.iter_nodes(db):
-            self.assertEqual(json.dumps(restored['resources']), json.dumps(snapshots[node]['resources']))
+            self.assertEqual(json.dumps(restored['resources'], sort_keys=True),
+                             json.dumps(snapshots[node]['resources'], sort_keys=True))
             self.assertEqual(restored['turn'], snapshots[node]['turn'])
         copy = self.database()
         timeline.export(db, copy, 2)
         self.assertEqual(list(timeline.history(copy, 2, -1)), [(2, second), (1, first), (0, root)])
 
-    def test_invalid_hot_or_missing_cold_catalog_is_not_silently_ignored(self):
-        db = self.database()
+    def test_invalid_resources_or_damaged_catalog_is_not_silently_ignored(self):
         root = state.initial()
-        del root['resources']
-        timeline.start(db, root)
-        hot = timeline.reader(db, 0).hot
-        for invalid in (None, [], {'catalog': {'injected': True}}):
+        for invalid in (None, [], {'catalog': {'casting': {'story': {'injected': True}}}}):
+            invalid_db = self.database()
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                timeline._frame(dict(hot, resources=invalid), 0)
-        missing = dict(hot, resources={'catalog': None})
-        db.execute('UPDATE nodes SET snapshot=? WHERE id=0', (json.dumps(missing),))
-        with self.assertRaises(ValueError):
-            timeline.window(db, 0, context=True)
-        with self.assertRaises(ValueError):
-            timeline.play(db, TURN)
-        self.assertEqual(timeline.active(db)[1], 0)
+                timeline.start(invalid_db, dict(root, resources=invalid))
+
+        path = Path(self.enterContext(TemporaryDirectory())) / 'world.sqlite'
+        marker = b'unique-catalog-leaf'
+        root['resources']['catalog']['marker'] = marker.decode()
+        with closing(NativeDB(path, 'rwc')) as db, db:
+            timeline.schema(db)
+            timeline.start(db, root)
+            self.assertEqual(timeline.window(db, 0, context=True)['resources'], root['resources'])
+        # Alter only the catalog payload, leaving its native content address intact.
+        raw = path.read_bytes()
+        self.assertEqual(raw.count(marker), 1)
+        path.write_bytes(raw.replace(marker, b'X' * len(marker)))
+        with closing(NativeDB(path, 'rw')) as db:
+            self.assertEqual(timeline.summary(db, 0)['step'], 0)
+            with self.assertRaises(ValueError):
+                timeline.window(db, 0, context=True)
+            with self.assertRaises(ValueError):
+                timeline.play(db, TURN)
+            self.assertEqual(timeline.active(db), ('main', 0, 0))
+            self.assertEqual(list(timeline.nodes(db)), [(0, None, 0)])

@@ -1,14 +1,19 @@
 """Branch-local lifetimes. Only explicitly managed facts can be collected."""
 
-from collections import defaultdict
+import json
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
 import composition
-import runtime.lifecycle
 from type_system.values import reference_target
+
+
+def _run(op, **data):
+    from meanwhile_native import lifecycle
+    return json.loads(lifecycle(json.dumps(dict(op=op, **data), ensure_ascii=False,
+                                          allow_nan=False, separators=(',', ':'))))
 
 
 class Strict(BaseModel):
@@ -187,106 +192,58 @@ def invalidate_placements(items, moved, edits):
     """Revoke inherited residues, including those attached to a moved landmark."""
     if not moved:
         return
-    children = defaultdict(list)
-    for key, item in items.items():
-        target = (item.get('location') or {}).get('target')
-        if target:
-            children[target].append(key)
-    stack = list(moved)
-    seen = set()
-    while stack:
-        key = stack.pop()
-        if key in seen:
-            continue
-        seen.add(key)
-        item = items[key]
-        if (item.get('lifecycle') or {}).get('detail') and 'lifecycle' not in edits.get(key, {}):
-            item['lifecycle'] = None  # Dropping just the detail would default to deletion.
-        stack.extend(children.get(key, ()))
+    declared = [key for key, edit in edits.items() if edit and 'lifecycle' in edit]
+    for key in _run('invalidate', items=_placements(items), moved=list(moved), declared=declared):
+        items[key]['lifecycle'] = None
+
+
+def _placements(items):
+    return {key: dict(location=item.get('location'), lifecycle=item.get('lifecycle'), name=item.get('name'))
+            for key, item in items.items()}
+
+
+def _clock(state):
+    return dict(turn=state['tracking']['turn'], minute=state['world']['elapsed_minutes'],
+                stamps=state['tracking']['stamps'])
+
+
+def _lives(state):
+    return {ref: life for ref, entries, key in records(state) if (life := entries[key].get('lifecycle'))}
 
 
 def sync(state):
     """Initialize imported/new facts and prune clocks of removed facts, including visitors."""
-    clock = state['tracking']
-    turn, now = clock['turn'], state['world']['elapsed_minutes']
-    stamps = {}
-    for ref, entries, key in records(state):
-        life = entries[key].get('lifecycle')
-        if not life or life['policy'] == 'permanent':
-            continue
-        stamp = clock['stamps'].get(ref)
-        if life.get('detail') and life['detail']['scene'] not in state['scenes']:
-            # A tracked legacy item can have a stale target. Defer it to the GC diagnostic.
-            if stamp is None or not ref.startswith('item:'):
-                raise ValueError(f'{ref} 降级场景不存在')
-        if stamp is None:
-            stamp = dict(created_turn=turn, created_minute=now, active_turn=turn, active_minute=now, ended=False)
-        if not (stamp['created_turn'] <= stamp['active_turn'] <= turn and
-                stamp['created_minute'] <= stamp['active_minute'] <= now):
-            raise ValueError(f'{ref} 生命周期时钟无效')
-        stamps[ref] = stamp
-    clock['stamps'] = stamps
+    lives = _lives(state)
+    state['tracking']['stamps'] = _run('sync', **_clock(state), lives=lives, scenes=list(state['scenes'])) if lives else {}
+
+
+def _holdings(state):
+    return {who: {key: person.get(key) for key in ('inventory', 'hands')}
+            for who, person in state['characters'].items()}
 
 
 def update(previous, state, request):
     clock = state['tracking']
     if not clock['stamps'] and not request.touch:
         return
-    now = state['world']['elapsed_minutes']
-    touched = set(request.touch)
-    old = {ref: entries[key] for ref, entries, key in records(previous)}
-    current = {ref: entries[key] for ref, entries, key in records(state)}
-    unknown = touched - current.keys()
-    if unknown:
-        raise ValueError(f'未知互动对象：{sorted(unknown)}')
-    for ref, entry in current.items():
-        before = old.get(ref)
-        changed = before != entry
-        if changed and before and ref.startswith('item:'):
-            # Automatic extension countdowns don't constitute interaction with an item.
-            edits = request.changes.get('items', {}).get(ref[5:], {})
-            changed = 'extensions' in edits or any(before[k] != v for k, v in entry.items() if k != 'extensions')
-        if changed:
-            touched.add(ref)
-            if ref.startswith('edge:') and entry['enabled']:
-                touched.update((entry['source'], entry['target']))
-        if before and before.get('lifecycle') != entry.get('lifecycle'):
-            clock['stamps'].pop(ref, None)
-    for who, person in state['characters'].items():
-        prior = previous['characters'][who]
-        for field in ('inventory', 'hands'):
-            a, b = prior.get(field, {}), person.get(field, {})
-            if field == 'hands':
-                a, b = a.values(), b.values()
-            touched.update(f'item:{key}' for key in set(a) ^ set(b) if key is not None)
-    sync(state)
-    for ref, stamp in clock['stamps'].items():
-        if ref in touched:
-            stamp.update(active_turn=clock['turn'], active_minute=now)
-        if current[ref]['lifecycle']['scope'] in request.end_scopes:
-            stamp['ended'] = True
+    clock['stamps'] = _run('update', **_clock(state), scenes=list(state['scenes']),
+                           old={ref: entries[key] for ref, entries, key in records(previous)},
+                           current={ref: entries[key] for ref, entries, key in records(state)},
+                           touch=list(request.touch), end_scopes=list(request.end_scopes),
+                           edits={key: dict.fromkeys(edit or {}) for key, edit in request.changes.get('items', {}).items()},
+                           prior=_holdings(previous), people=_holdings(state))
 
 
 def deadline(life, stamp, unit):
-    base = 'active' if life['policy'] == 'idle' else 'created'
-    return runtime.lifecycle.deadline(stamp[f'{base}_{unit}'], life[unit + 's'])
+    return _run('deadline', life=life, stamp=stamp, unit=unit)
 
 
 def due(state):
-    clock = state['tracking']
-    now = Clock.read(state)
-    for ref, entries, key in records(state):
-        stamp = clock['stamps'].get(ref)
-        if not stamp:
-            continue
-        life = entries[key]['lifecycle']
-        if stamp['ended']:
-            yield ref, 'scope'
-            continue
-        reason = runtime.lifecycle.first_due(('turns', now.turn, deadline(life, stamp, 'turn')),
-                                             ('minutes', now.minute, deadline(life, stamp, 'minute')))
-        if reason is not None:
-            yield ref, reason
+    lives = _lives(state)
+    reasons = _run('due', **_clock(state), lives=lives)
+    for ref in lives:
+        if ref in reasons:
+            yield ref, reasons[ref]
 
 
 def _item_references(state):
@@ -312,141 +269,56 @@ def _item_references(state):
                     yield f'{kind}:{key}', obj['properties'][alias]
 
 
+def _pinned(state):
+    if 'author' in state:
+        from authoring import pinned
+        return pinned(state)
+    return set()
+
+
+def _dependencies(state, candidates, positions, relations):
+    constraints = None
+    if relations is not None:
+        deps = relations.deps
+        constraints = dict(pinned=list(relations.pinned),
+                           parents={k: list(v) for k, v in relations.parents.items()},
+                           cascade={k: list(v) for k, v in deps.cascade.items()},
+                           restrict={k: list(v) for k, v in deps.restrict.items()},
+                           minimum=[(owner, minimum, neighbors)
+                                    for (_, _, owner, minimum), neighbors in deps.minimum.items()])
+    graph = state['graph']
+    return dict(candidates=list(candidates), positions=positions, pinned=list(_pinned(state)),
+                relations=constraints, has_part=composition.HAS_PART,
+                nodes=list(graph['nodes']), edges=graph['edges'], items=_placements(state['items']),
+                references=list(_item_references(state)), sources=[r['source'] for r in graph['rules'].values()],
+                tasks=[e['task'] for e in state['pending']],
+                inventories=[p.get('inventory', ()) for p in state['characters'].values()],
+                brought=[v['brought_items'] for v in state['visitors'].values()])
+
+
 def protected(state, candidates, positions=None, *, relations=None):
     """Trace dependencies from surviving facts. A dead cycle cannot root itself."""
     if positions is None:
         from scenes import item_rooms
         positions = item_rooms(state)
-    live = set()
-    if 'author' in state:
-        from authoring import pinned
-        live.update(pinned(state))
-    links = defaultdict(set)
-    require_all = {}
-    if relations is not None:
-        live.update(relations.pinned)
-        relations.deps.protect(candidates, links)
-        # Implicit descendants have no independent deadline. Restore each
-        # when all the potential causes of its deletion have been retained.
-        require_all.update(relations.parents)
-    graph = state['graph']
-    for prefix, group in [('item', state['items']), ('node', graph['nodes'])]:
-        live.update(f'{prefix}:{key}' for key in group if f'{prefix}:{key}' not in candidates)
-    for person in state['characters'].values():
-        live.update('item:' + key for key in person.get('inventory', ()))
-    for visitor in state['visitors'].values():
-        live.update('item:' + key for key in visitor['brought_items'])
-    for entry in state['pending']:
-        task = entry['task']
-        if task['kind'] == 'temperature':
-            live.add('item:' + task['target'])
-    live.update(rule['source'] for rule in graph['rules'].values())
-    for key, item in state['items'].items():
-        loc = item['location']
-        # A 'near' landmark can only be detached if there is a room to fall back to.
-        if loc and loc['target'] and (loc['relation'] != 'near' or positions[key] is None):
-            child, parent = 'item:' + key, 'item:' + loc['target']
-            links[child].add(parent)
-            if loc['relation'] == 'inside':
-                links[parent].add(child)
-    for owner, item in _item_references(state):
-        links[owner].add('item:' + item)
-    # Edge properties (including attached components) survive only if both
-    # endpoints survive. A weak edge must not root its own expired endpoint.
-    for key, edge in graph['edges'].items():
-        if edge['type'] == composition.HAS_PART:
-            # Either surviving endpoint keeps the whole tree. An unrooted tree
-            # cannot protect itself, even through strong interior references.
-            links[edge['source']].add(edge['target'])
-            links[edge['target']].add(edge['source'])
-            continue
-        if edge['enabled'] and edge['strength'] == 'strong':
-            links[edge['source']].add(edge['target'])
-        ref = 'edge:' + key
-        if ref in links:
-            require_all[ref] = {edge['source'], edge['target']}
-    live.update(ref for ref in links if ref not in candidates and not ref.startswith('edge:'))
-    return runtime.lifecycle.protected(candidates, live, links, require_all)
-
-
-def _reserve_member(building, slot, pending, current, name, text):
-    if slot in building.get('sources', {}):
-        return None
-    group = pending.get(slot)
-    groups = building.get('groups', {})
-    if group is None and slot in groups:
-        group = Group.model_validate(groups[slot])
-        if current != group.render():
-            return None
-    if group is None:
-        # Never infer a balance from legacy text, even an exact match.
-        if current is not None:
-            return None
-        group = Group(name=name, text=text, count=1, revision=1)
-    elif (group.name, group.text) == (name, text):
-        group = group.model_copy(update={'count': group.count + 1})
-    else:
-        return None
-    rendered = group.render()
-    if len(rendered) > DETAIL_LENGTH:
-        return None
-    pending[slot] = group
-    return rendered
-
-
-def _reserve_details(state, entities, kept):
-    """Reserve space optimistically. A second protection pass may still save members."""
-    building = _building(state)
-    groups = building.get('groups', {}) if building else {}
-    reserved, additions = {}, {}
-    for ref in sorted(entities.keys() - kept.keys()):
-        entries, key = entities[ref]
-        entry = entries[key]
-        life = entry['lifecycle']
-        detail = life['detail']
-        if not detail:
-            continue
-        scene, name, text = detail['scene'], detail['key'], detail['text']
-        slot = f'{scene}.{name}'
-        if scene not in reserved:
-            reserved[scene] = state['scenes'][scene]['details'].copy()
-        slots = reserved[scene]
-        if name not in slots and len(slots) >= DETAIL_LIMIT:
-            text = None
-        elif building is not None and ref.startswith('item:') and life['action'] == 'summarize':
-            text = _reserve_member(building, slot, additions, slots.get(name), entry['name'], text)
-        elif slot in groups or slot in additions or (name in slots and slots[name] != text):
-            text = None
-        if text is None:
-            kept[ref] = 'detail_conflict'
-        else:
-            slots[name] = text
-    return additions
+    return set(_run('protect', **_dependencies(state, candidates, positions, relations)))
 
 
 def collect(state, *, previous=None, request=None, plan=None):
     """Run on a private, validated snapshot. Never borrow roots from another branch."""
     reasons = dict(due(state)) if state['tracking']['stamps'] else {}
-    removed, kept = {}, {}
     if not reasons:
-        return {'removed': removed, 'protected': kept}
-    if 'author' in state:
-        from authoring import pinned
-        for ref in reasons.keys() & pinned(state):
-            kept[ref] = 'author'
-            del reasons[ref]
-    entities = {}
-    for ref, entries, key in list(records(state)):
-        if ref not in reasons:
-            continue
-        if ref.startswith(('edge:', 'ext:')):
-            del entries[key]
-            removed[ref] = reasons[ref]
-        else:
-            entities[ref] = entries, key
-    candidates = set(entities)
-    children = set(composition.descendants(state['graph'], candidates))
-    candidates.update(children)
+        return {'removed': {}, 'protected': {}}
+    phase = _run('prepare', reasons=reasons, pinned=list(_pinned(state)),
+                 mounts=[('edge:' + key, edge['source'], edge['target'])
+                         for key, edge in composition.mounts(state['graph'])])
+    removed, kept = phase['removed'], phase['protected']
+    if removed:
+        for ref, entries, key in list(records(state)):
+            if ref in removed:
+                del entries[key]
+    children = set(phase['children'])
+    candidates = children.union(phase['entities'])
     relations = None
     if candidates and state['rewrites'].get('constraints'):
         import relation_constraints
@@ -455,56 +327,36 @@ def collect(state, *, previous=None, request=None, plan=None):
         candidates.update(children)
     from scenes import item_rooms
     positions = item_rooms(state)
-    for ref, (entries, key) in entities.items():
-        detail = entries[key]['lifecycle']['detail']
-        if ref.startswith('item:') and detail and (positions[key] != detail['scene'] or
-                                                   not public_placement(entries[key], detail['scene'])):
-            kept[ref] = 'detail_location'
-    kept.update(dict.fromkeys(protected(state, candidates - kept.keys(), positions, relations=relations), 'reference'))
-    additions = _reserve_details(state, entities, kept)
-    if 'detail_conflict' in kept.values():
-        remaining = candidates - kept.keys()
-        kept.update(dict.fromkeys(protected(state, remaining, positions, relations=relations), 'reference'))
-    dead = candidates - kept.keys()
+    building = _building(state)
+    if building is not None:
+        building = dict(groups=building.get('groups', {}), sources=dict.fromkeys(building.get('sources', {})))
+    sweep = _run('collect', **_dependencies(state, candidates, positions, relations),
+                 lives=_lives(state), reasons=reasons, children=list(children),
+                 entities=phase['entities'], building=building,
+                 details={k: room['details'] for k, room in state['scenes'].items()},
+                 detail_limit=DETAIL_LIMIT, detail_length=DETAIL_LENGTH)
+    for slot in sweep['checked']:
+        Group.model_validate(building['groups'][slot])
+    dead = set(sweep['dead'])
     if relations and dead and request is not None:
         relation_constraints.check_gc(previous, state, request, plan, relations, dead)
-    # 'near' is descriptive, not containment. Losing the landmark leaves the
-    # surviving item in the same room, without a dangling placement reference.
-    if any(ref.startswith('item:') for ref in dead):
-        detached = set()
-        for key, item in state['items'].items():
-            loc = item['location']
-            if loc and loc['relation'] == 'near' and loc['target'] and 'item:' + loc['target'] in dead:
-                item['location'] = {'scene': positions[key], 'anchor': None, 'target': None, 'relation': 'at'}
-                detached.add(key)
-        invalidate_placements(state['items'], detached, {})
-    counts = defaultdict(int)
-    for ref in sorted(dead):
-        if ref in children:
-            del state['graph']['nodes'][ref[5:]]
-            removed[ref] = 'cascade'
-            continue
-        entries, key = entities[ref]
-        life = entries.pop(key)['lifecycle']
-        detail = life['detail']
-        if detail:
-            scene, name = detail['scene'], detail['key']
-            room = state['scenes'][scene]
-            if f'{scene}.{name}' in additions:
-                counts[scene, name] += 1
-            else:
-                room['details'][name] = detail['text']
-            room['last_updated'] = state['world']['elapsed_minutes']
-        removed[ref] = reasons[ref] + ':' + life['action']
-    for (scene, name), count in counts.items():
-        slot = f'{scene}.{name}'
-        prior = state['resources']['building'].get('groups', {}).get(slot, {})
-        _write_group(state, scene, name, additions[slot], prior.get('count', 0) + count)
-    edges = state['graph']['edges']
-    for key, edge in list(edges.items()):
-        if edge['source'] in dead or edge['target'] in dead:
-            del edges[key]
-            removed['edge:' + key] = 'endpoint'
+    for key in sweep['detached']:
+        state['items'][key]['location'] = dict(scene=positions[key], anchor=None, target=None, relation='at')
+    for key in sweep['revoke']:
+        state['items'][key]['lifecycle'] = None
+    for ref in sweep['removed']:
+        kind, key = ref.split(':', 1)
+        entries = state['items'] if kind == 'item' else state['graph'][kind + 's']
+        del entries[key]
+    for detail in sweep['details']:
+        room = state['scenes'][detail['scene']]
+        room['details'][detail['key']] = detail['text']
+        room['last_updated'] = state['world']['elapsed_minutes']
+    for scene, name, data in sweep['groups']:
+        _write_group(state, scene, name, Group(**data, revision=1), data['count'])
+        state['scenes'][scene]['last_updated'] = state['world']['elapsed_minutes']
+    removed.update(sweep['removed'])
+    kept.update(sweep['protected'])
     # Minute-interval simulations may run several sweeps on the same snapshot.
     from type_modules import remove_orphans
     import timers

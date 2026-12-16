@@ -1,15 +1,15 @@
-"""A32: actual timeline and catalog compiler, only in-memory databases and fixture manifests."""
+"""A32: actual timeline and catalog compiler, only temporary native saves and fixture manifests."""
 
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 import json
-import sqlite3
 import unittest
 from unittest.mock import patch
 
 import archive
 from domains import evolution_upgrade as upgrade
+from native_db import temporary
 import resource_catalog
 import setting
 import state
@@ -41,9 +41,8 @@ class UpgradeTest(unittest.TestCase):
         self.new = deepcopy(self.old)
         self.new['chime']['version'] = '1.1.0'
         data(self.new, 'Burn')['evolution']['rate'] = -2
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
-        self.db.execute('PRAGMA foreign_keys=ON')
         timeline.schema(self.db)
         self.args = self.db, 'fixture', 'main', 'upgrade'
 
@@ -76,11 +75,13 @@ class UpgradeTest(unittest.TestCase):
         checkout = timeline.active(self.db)
         saved = list(timeline.iter_nodes(self.db))
         with setting.use_manifests(self.new):
-            writes = self.db.total_changes
-            plan = upgrade.preview(*self.args)
-            for _ in range(9):
-                self.assertEqual(upgrade.preview(*self.args), plan)
-            self.assertEqual(self.db.total_changes, writes)
+            info = self.db.info()
+            with self.db:
+                self.db.begin()
+                plan = upgrade.preview(*self.args)
+                for _ in range(9):
+                    self.assertEqual(upgrade.preview(*self.args), plan)
+            self.assertEqual(self.db.info(), info)
             self.assertEqual(plan['activities'], 1)
             self.assertEqual(plan['clocks'], {'chime.Real': 100, 'chime.Dream': 6})
             applied = upgrade.apply(*self.args, plan['digest'])
@@ -209,7 +210,10 @@ class UpgradeTest(unittest.TestCase):
 
     def test_refuse_unmapped_catalog_and_invalid_rate(self):
         self.start()
-        writes = self.db.total_changes
+        info = self.db.info()
+        self.db.begin()
+        with setting.use_manifests(self.new):
+            self.assertIn('chime.Burn', upgrade.preview(*self.args)['changes']['programs'])
         for name, edit in [
             ('version', lambda m: m['chime'].update(version='1.0.0')),
             ('downgrade', lambda m: m['chime'].update(version='0.9.0')),
@@ -228,7 +232,7 @@ class UpgradeTest(unittest.TestCase):
             edit(new)
             with self.subTest(name=name), setting.use_manifests(new), self.assertRaises(ValueError):
                 upgrade.preview(*self.args)
-        self.assertEqual(self.db.total_changes, writes)
+        self.assertEqual(self.db.info(), info)
 
     def test_unmapped_live_state(self):
         self.start(lambda rt: rt.update(program_watches={'chime.Dream': {'unknown': 1}}))
@@ -255,20 +259,32 @@ class UpgradeTest(unittest.TestCase):
         self.play(wait(1))
         append = timeline.append
 
+        def snapshot():
+            return self.db.info(), [(node, parent, step, timeline.reader(self.db, node).root)
+                                    for node, parent, step in timeline.nodes(self.db)]
+
         def fail(*args, **kwargs):
-            append(*args, **kwargs)
+            node = append(*args, **kwargs)
+            self.assertEqual(timeline.position(self.db, 'upgrade')[1], node)
+            receipt = {'branch': 'upgrade', 'node': node}
+            self.db.store_receipt('probe', 'digest', receipt)
+            self.assertEqual(self.db.receipt('probe'), receipt)
             raise RuntimeError('after append')
 
         with setting.use_manifests(self.new), patch.object(timeline, 'append', fail):
             digest = upgrade.preview(*self.args)['digest']
             for nested in (False, True):
                 if nested:
+                    self.db.begin(write=True)
                     timeline.mark(self.db, 'keep', 0, branch=False)
-                before = list(self.db.iterdump())
+                before = snapshot()
                 with self.assertRaisesRegex(RuntimeError, 'after append'):
                     upgrade.apply(*self.args, digest)
                 self.assertEqual(self.db.in_transaction, nested)
-                self.assertEqual(list(self.db.iterdump()), before)
+                self.assertEqual(snapshot(), before)
+                self.assertIsNone(self.db.receipt('probe'))
+        self.db.rollback()
+        self.assertNotIn('keep', self.db.info()['tags'])
 
     def test_cli_explicit_scope_and_modes(self):
         self.start()

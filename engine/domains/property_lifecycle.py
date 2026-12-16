@@ -3,9 +3,8 @@
 from dataclasses import dataclass
 from functools import lru_cache
 
-from domains.lifecycle import Clock
+from domains.lifecycle import Clock, _run
 from property_types import GROUPS
-import runtime.lifecycle
 from type_system.expressions import unwrap_optional
 
 
@@ -37,29 +36,17 @@ class Slot:
     written: bool
     extension: bool = False
 
-    @property
-    def unit(self):
-        return 'turn' if self.life and self.life['turns'] else 'minute'
+    def binding(self):
+        return dict(record=self.record, path=self.path, entry=self.target[self.key],
+                    life=self.life, written=self.written, extension=self.extension)
 
-    def active(self):
-        value = self.target[self.key]
-        if self.extension:
-            value = value['value']
-        condition = self.life['when']
-        action = self.life['on_expire']
-        return (value is not None and (not condition or value == condition['equals'])
-                and not (isinstance(action, dict) and value == action['reset']))
-
-    def expire(self):
-        action = self.life['on_expire'] if self.life else 'remove'
+    def apply(self, action, value):
         if action == 'remove':
             del self.target[self.key]
-        elif action == 'clear':
-            self.target[self.key] = None
-        elif self.extension:
-            self.target[self.key]['value'] = action['reset']
+        elif action == 'set':
+            self.target[self.key] = value
         else:
-            self.target[self.key] = action['reset']
+            self.target[self.key][action] = value
 
 
 def _native(definitions, record, obj, paths, edits, effects):
@@ -81,9 +68,6 @@ def _native(definitions, record, obj, paths, edits, effects):
         for alias, entry in list(entries.items()):
             prop = definitions['properties'].get(entry.get('property'), {})
             policy = prop.get('lifecycle')
-            if policy and (entry.get('remaining_minutes') is not None or entry.get('lifecycle') or
-                           policy['on_expire'] == 'clear'):
-                raise ValueError('扩展不能覆盖属性期限或使用 clear')
             edit = patch.get(key, {}).get(alias) or {}
             written = bool(edit.keys() & {'value', 'increase', 'decrease'})
             yield Slot(record, '.'.join((*path, alias)), entries, alias, policy, written, True)
@@ -131,57 +115,25 @@ def _slots(state, turn, effects):
                     yield Slot(f'graph/{group}/{key}', alias, obj['properties'], alias, life, written)
 
 
+def _apply(state, now, op, *, writes=None, loading=False):
+    turn = state['turn'] if writes is not None else {}
+    slots = list(_slots(state, turn, writes or {}))
+    result = _run(op, turn=now.turn, minute=now.minute, loading=loading,
+                  expiry=state['tracking']['expiry'], slots=[slot.binding() for slot in slots])
+    for index, action, value in result['edits']:
+        slots[index].apply(action, value)
+    state['tracking']['expiry'] = result['expiry']
+
+
 def sync(state, writes=None):
     """Reconcile validated bindings. Only fresh operations, never recorded history, renew."""
-    now = Clock.read(state)
-    previous = state['tracking']['expiry']
-    deadlines = {}
-    turn = state['turn'] if writes is not None else {}
-    for slot in _slots(state, turn, writes or {}):
-        life = slot.life
-        if not life:
-            # An instance countdown is a one-shot remove policy, not a renewable property.
-            remaining = slot.target[slot.key]['remaining_minutes']
-            if remaining is None:
-                continue
-            end = runtime.lifecycle.deadline(now.minute, remaining)
-        else:
-            if not slot.active():
-                continue
-            end = previous.get(slot.record, {}).get(slot.path)
-            unit = slot.unit
-            current = getattr(now, unit)
-            limit = runtime.lifecycle.deadline(current, life[unit + 's'])
-            if end is None or (slot.written and life['refresh'] == 'write'):
-                end = limit
-            if runtime.lifecycle.first_due((unit, current, end)) is not None or end > limit:
-                raise ValueError('属性期限无效')
-        deadlines.setdefault(slot.record, {})[slot.path] = end
-    state['tracking']['expiry'] = deadlines
+    _apply(state, Clock.read(state), 'property_sync', writes=writes)
 
 
 def expire(state, now, *, loading=False):
     """Use the same deadline and action for a loaded slice and a dormant block."""
-    deadlines = state['tracking']['expiry']
-    if not deadlines and not loading:
-        return
-    for slot in _slots(state, {}, {}):
-        record = deadlines.get(slot.record, {})
-        end = record.get(slot.path)
-        if end is None:
-            if loading and slot.life and slot.active():
-                raise ValueError('缺失属性期限')
-            continue
-        unit = slot.unit
-        if type(end) is not int or end <= 0 or (slot.life and not slot.active()):
-            raise ValueError('属性期限无效')
-        if runtime.lifecycle.first_due((unit, getattr(now, unit), end)) is not None:
-            slot.expire()
-            del record[slot.path]
-            if not record:
-                del deadlines[slot.record]
-        elif not slot.life:
-            slot.target[slot.key]['remaining_minutes'] = end - now.minute
+    if state['tracking']['expiry'] or loading:
+        _apply(state, now, 'expire', loading=loading)
 
 
 def encode(state, path, obj):

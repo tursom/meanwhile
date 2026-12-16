@@ -1,16 +1,14 @@
-"""AR/SG integration through verified plans, real SQLite, and fixed semantic answers."""
+"""AR/SG integration through verified plans, Native World and fixed semantic answers."""
 
 from dataclasses import replace
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
-import timeline
 from runtime import Access, Conflict, SemanticRequired
 from runtime.persistent import PersistentRuntime
-from runtime.store import TimelineStore
+from runtime.program_store import ProgramStore
 from runtime.tasks import BadProposal, Blocked, Contract, Deliveries
 from .test_compilation import approve, compile_fixture, fixture
 
@@ -36,9 +34,8 @@ class PersistentTest(unittest.TestCase):
         self.prepare('redstone')
 
     def connect(self):
-        self.db = sqlite3.connect(self.path)
-        self.addCleanup(self.db.close)
-        self.store = TimelineStore(self.db)
+        self.store = ProgramStore(self.path)
+        self.addCleanup(self.store.close)
 
     def prepare(self, name):
         self.ir, report = compile_fixture(*fixture(name))
@@ -58,16 +55,16 @@ class PersistentTest(unittest.TestCase):
 
     def test_no_hidden_preview_or_sync_writes(self):
         rt = self.create()
-        start, n = rt.head, self.db.total_changes
+        start, before = rt.head, self.store.info()
         for _ in range(50):
             self.assertIsNotNone(rt.preview(self.capture())['pending'])
-        self.assertEqual(self.db.total_changes, n)
+        self.assertEqual(self.store.info(), before)
         self.assertEqual(rt.dispatch(), [])
         with self.assertRaises(SemanticRequired):
             rt.commit(self.capture(), expected_revision=0)
         self.assertEqual(rt.head, start)
         def infer(envelope):
-            self.assertFalse(self.db.in_transaction)
+            self.assertFalse(self.store.in_transaction)
             self.assertEqual(rt.head, start)
             return answer(envelope)
         rt.commit(self.capture(), expected_revision=0, host=SimpleNamespace(infer=infer))
@@ -112,7 +109,7 @@ class PersistentTest(unittest.TestCase):
         new, = alternate.dispatch()
         alternate.reply(new['delivery_token'], answer(new))
         expected = alternate.view('s2')
-        self.db.close()
+        self.store.close()
         self.connect()
         reopened = PersistentRuntime.open(self.ir, lambda: self.access, self.store, 'alternate')
         self.assertEqual(reopened.view('s2'), expected)
@@ -123,18 +120,16 @@ class PersistentTest(unittest.TestCase):
         rt.commit(self.capture(), expected_revision=0, defer=True)
         node = rt.head
         env, = rt.dispatch()
-        dest = sqlite3.connect(':memory:')
+        dest = ProgramStore()
         self.addCleanup(dest.close)
-        with dest:
-            timeline.schema(dest)
-            timeline.export(self.db, dest, node)
-        copy = PersistentRuntime.open(self.ir, lambda: self.access, TimelineStore(dest),
+        self.store.export('main', dest, head=node)
+        self.assertNotEqual(self.store.save_id, dest.save_id)
+        copy = PersistentRuntime.open(self.ir, lambda: self.access, dest,
                                       contracts=self.contracts, deliveries=deliveries)
         with self.assertRaises(PermissionError):
             copy.reply(env['delivery_token'], answer(env))
         self.assertTrue(rt.reply(env['delivery_token'], answer(env))['applied'])
-        with self.db:
-            timeline.move(self.db, node, branch='main')
+        rt.rewind(node, expected_revision=rt.revision)
         with self.assertRaises(PermissionError):
             rt.reply(env['delivery_token'], answer(env))
         for target in (rt, copy):
@@ -142,6 +137,22 @@ class PersistentTest(unittest.TestCase):
             self.assertNotEqual(env['delivery_token'], fresh['delivery_token'])
             self.assertTrue(target.reply(fresh['delivery_token'], answer(fresh))['applied'])
             self.assertTrue(target.view('s2')['journals'])
+
+    def test_same_head_rewind_revokes_delivery_across_reopen(self):
+        deliveries = Deliveries()
+        rt = self.create(deliveries=deliveries)
+        rt.commit(self.capture(), expected_revision=0, defer=True)
+        old, = rt.dispatch()
+        rt.rewind(rt.head, expected_revision=1)
+        self.store.close()
+        self.connect()
+        rt = PersistentRuntime.open(self.ir, lambda: self.access, self.store,
+                                    contracts=self.contracts, deliveries=deliveries)
+        self.assertEqual(self.store.history('main'), [1, 0])
+        with self.assertRaises(PermissionError):
+            rt.reply(old['delivery_token'], answer(old))
+        fresh, = rt.dispatch()
+        self.assertTrue(rt.reply(fresh['delivery_token'], answer(fresh))['applied'])
 
     def test_bad_proposals_retry_once_and_fault(self):
         rt = self.create(max_attempts=2)
@@ -202,7 +213,7 @@ class PersistentTest(unittest.TestCase):
             receipt = rt.commit(commands, expected_revision=i, host=host)
             self.assertEqual(receipt['narrative_blocks'], ['published'] if i % 2 else [])
             entries.append((rt.head, rt.view('s2')))
-        self.db.close()
+        self.store.close()
         self.connect()
         replay = PersistentRuntime.open(self.ir, lambda: self.access, self.store)
         for head, expected in entries:
@@ -213,8 +224,6 @@ class PersistentTest(unittest.TestCase):
 
     def test_dont_infer_under_outer_write_lock(self):
         rt = self.create()
-        self.db.execute('BEGIN IMMEDIATE')
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, 'transaction'), self.store.transaction():
             rt.commit(self.capture(), expected_revision=0, host=SimpleNamespace(infer=answer))
-        self.db.rollback()
         self.assertEqual(rt.revision, 0)

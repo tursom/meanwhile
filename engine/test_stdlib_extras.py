@@ -30,7 +30,7 @@ class TestStdlibExtras(unittest.TestCase):
         self.assertEqual(set(PACKAGES), {'economy', 'inventory', 'equipment', 'cognition', 'perception',
                                         'environment', 'organization', 'progression', 'production', 'sexuality',
                                         'intimacy', 'body', 'devices', 'fluids', 'exposure', 'play',
-                                        'reproduction', 'physiology'})
+                                        'reproduction', 'physiology', 'excretion'})
         # The native Local capability requires spatial, independently of the data package.
         data = type_modules.builtin_definitions(stdlib=(*PACKAGES, 'spatial'))
         for name, raw in PACKAGES.items():
@@ -167,6 +167,9 @@ class TestStdlibExtras(unittest.TestCase):
                                   'state': 'negotiating', 'post_state': 'calm', 'notes': '仅测试'},
                 'play.Roleplay': {'kind': 'authority', 'state': 'active', 'in_role_limits': '不涉及真实撤权',
                                   'real_withdrawal_signal': '叫真名', 'consent_note': '双方成年'},
+                'excretion.Bowel': {'current': 0, 'capacity': 200, 'fill_amount': 5, 'cycle_minutes': 60,
+                                    'progress_minutes': 0, 'urgency': 0, 'consistency': 'formed',
+                                    'overflowing': False, 'produced': 0, 'expelled': 0, 'leaked': 0},
             },
             'relationship:buyer->guild': {
                 'organization.Membership': {'status': 'active', 'tenure': 0},
@@ -205,6 +208,16 @@ class TestStdlibExtras(unittest.TestCase):
                                            'max_intensity': 30, 'state': 'active'},
                 'devices.Catheter': {'kind': 'straight', 'size': 4, 'balloon_volume': 0, 'drainage': 'open',
                                       'state': 'stored'},
+                'devices.Coupling': {'ends': 2, 'state': 'unlocked', 'span': 0, 'flexibility': 'rigid',
+                                     'max_extension': 0, 'through': False, 'channel_state': 'blocked',
+                                     'pressure': 0, 'max_pressure': 80, 'a_min_girth': 20,
+                                     'a_max_girth': 50, 'a_length': 30, 'b_min_girth': 20,
+                                     'b_max_girth': 50, 'b_length': 30, 'key_item': 'box',
+                                     'keyholder': 'buyer'},
+                'excretion.Stool': {'kind': 'feces', 'amount': 5, 'consistency': 'formed',
+                                    'condition': 'fresh', 'notes': '测试'},
+                'excretion.Residue': {'kind': 'feces', 'amount': 5, 'consistency': 'formed',
+                                      'condition': 'fresh', 'notes': '测试'},
             },
             'scene:shop': {
                 'environment.Wind': {'origin': 'NE', 'speed': '2.5'},
@@ -219,6 +232,19 @@ class TestStdlibExtras(unittest.TestCase):
                                      'consent_note': '测试同意'},
             },
         }
+        changes['character:guild'].update({
+            key: {field: 0 for field in PACKAGES['fluids']['definitions']['components'][key]['properties']}
+            for key in PACKAGES['fluids']['definitions']['components'] if key.endswith('Account')
+        })
+        changes['character:guild'].update({
+            'intimacy.PartUsage': {'uses': 1},
+            'sexuality.Stimulation': {'intensity': 10},
+            'fluids.Secretion': {'substance': 'precum', 'baseline_rate': 1, 'response': 2,
+                                 'threshold': 50, 'burst': 1, 'burst_response': 1, 'max_bolus': 5,
+                                 'max_rate': 20, 'cooldown_minutes': 5, 'cooldown_remaining': 0,
+                                 'progress': 0, 'outlet': 'self'},
+            'devices.ToyAttachment': {'device': 'box', 'end': 'a', 'mode': 'inserted'},
+        })
         apply(state, changes)
         expected = {key for raw in PACKAGES.values() for key in raw['definitions']['components']}
         self.assertEqual({key for attached in state['components'].values() for key in attached}, expected)

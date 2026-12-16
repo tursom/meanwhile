@@ -1,5 +1,4 @@
 from copy import deepcopy
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +8,7 @@ import setting
 from state import initial, advance
 from story_sdk import RuleSet, Component, Event
 from test_package_fixtures import manifest, resource
+from native_db import temporary
 import timeline as tree
 from type_modules import reflect
 from type_system.sdk import Module
@@ -36,7 +36,7 @@ def with_battery(base, charge):
 
 class TestModules(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         tree.schema(self.db)
 
@@ -135,7 +135,7 @@ class TestModules(unittest.TestCase):
         self.assertNotEqual(tree.reader(self.db, fork).hot['$types'], digest)
         self.assertEqual(tree.load(self.db, one)['components'], with_battery(tree.load(self.db, 0), 5))
         self.assertEqual(tree.load(self.db, fork)['components'], with_battery(tree.load(self.db, 0), 70))
-        copy = sqlite3.connect(':memory:')
+        copy = temporary()
         self.addCleanup(copy.close)
         tree.schema(copy)
         tree.export(self.db, copy, fork)

@@ -3,10 +3,9 @@ from dataclasses import dataclass
 
 from compiler import expressions
 from compiler.adjustments import Adjustment
-from runtime import adjustments
 from stdlib import known_actor_fields
 from type_system.expressions import unwrap_optional
-from type_system.values import resolve_value, validate_value, capabilities, adjust_value
+from type_system.values import resolve_value, validate_value, capabilities
 
 from .rulebook import CHARACTER, LIMIT, MAX_GRAPH_CHANGES, MAX_GRAPH_WORK, LOWER, Selection, compile_bundle
 
@@ -94,20 +93,6 @@ def _bind(state, selections):
     return plans
 
 
-def _instances(state, kind, by_type):
-    if kind == 'character':
-        for who, person in sorted(state['characters'].items()):
-            yield who, '', person, by_type[CHARACTER]
-    elif kind == 'component':
-        for owner, components in sorted(state['components'].items()):
-            for name in sorted(components.keys() & by_type.keys()):
-                yield owner, name + '.', components[name], by_type[name]
-    else:
-        for key, obj in sorted(state['graph'][kind + 's'].items()):
-            if obj['type'] in by_type:
-                yield f'{kind}:{key}', '', obj['properties'], by_type[obj['type']]
-
-
 def conflicts(patch, field):
     for key in field.split('.'):
         if not isinstance(patch, dict):
@@ -160,60 +145,39 @@ def _inputs(selection, state, props, minutes):
     return frame
 
 
-def _property_changes(state, plans, minutes, edits, recorder):
-    budget, remaining = MAX_GRAPH_WORK, MAX_GRAPH_CHANGES
-    for kind, by_type in plans.items():
-        if not by_type:
-            continue
-        native = kind == 'character'
-        for actor, prefix, props, plan in _instances(state, kind, by_type):
-            selection = plan.selection
-            budget -= selection.cost
-            if budget < 0:
-                raise ValueError('规则计算量超限')
-            frame = _inputs(selection, state, props, minutes)
-            slots = {}
-            for field, spec in plan.specs.items():
-                try:
-                    old, target, key = _read(props, field, spec, native)
-                except ValueError as exc:
-                    raise ValueError(f'{actor}.{prefix}{field}: {exc}') from exc
-                frame[selection.properties[field]] = checked(old)
-                slots[field] = target, key
-            deltas = adjustments.contributions(plan.program, frame, check=checked)
-            if recorder is not None:
-                recorder.record('rules', (kind, actor, prefix), sorted(deltas.items()), dependencies={
-                    'properties': [(name, frame[slot]) for name, slot in selection.properties.items() if slot in frame],
-                    'inputs': [(name, frame[slot]) for name, slot in selection.inputs.items()],
-                    'writes': sorted(selection.writes),
-                })
-            for field in sorted(selection.writes):
-                delta = deltas.get(selection.properties[field])
-                if delta is None:
-                    continue
-                target, key = slots[field]
-                spec = plan.specs[field]
-                value = adjust_value(spec, target[key], delta, clamp=True)
-                if value == target[key]:
-                    continue
-                remaining -= 1
-                if remaining < 0:
-                    raise ValueError('规则变更数量超限')
-                if native and conflicts(edits.get(actor, {}), field):
-                    raise ValueError(f'规则已结算 {actor}.{field}，请勿重复修改')
-                if spec['type'] == 'Resource':
-                    target, key, value = target[key], 'current', value['current']
-                yield actor, prefix + field, target, key, checked(value)
-
-
 def settle(state, minutes, edits, *, recorder=None):
     """Stage all changes against pre-turn facts before writing to the working copy."""
     if not state['rulesets'] or not minutes:
         return []
+    from meanwhile_native import settle_rules
+
+    def project(plan, actor, prefix, props):
+        selection = plan.selection
+        frame = _inputs(selection, state, props, minutes)
+        slots = {}
+        for field, spec in plan.specs.items():
+            try:
+                old, target, key = _read(props, field, spec, selection.kind == 'character')
+            except ValueError as exc:
+                raise ValueError(f'{actor}.{prefix}{field}: {exc}') from exc
+            frame[selection.properties[field]] = checked(old)
+            if old is not None and field in selection.writes:
+                if spec['type'] == 'Resource':
+                    resource = target[key]
+                    slots[field] = resource, 'current', spec.get('min', 0), resource['capacity']
+                else:
+                    slots[field] = target, key, spec.get('min'), spec.get('max')
+        return frame, slots
+
+    def witness(plan, actor, prefix, frame, deltas):
+        selection = plan.selection
+        recorder.record('rules', (selection.kind, actor, prefix), sorted(deltas.items()), dependencies={
+            'properties': [(name, frame[slot]) for name, slot in selection.properties.items()],
+            'inputs': [(name, frame[slot]) for name, slot in selection.inputs.items()],
+            'writes': sorted(selection.writes),
+        })
+
     plans = _bind(state, compile_bundle(state['rulesets']))
-    changes = list(_property_changes(state, plans, minutes, edits, recorder))
-    effects = []
-    for actor, field, target, key, value in changes:
-        effects.append({'actor': actor, 'field': field, 'before': target[key], 'after': value})
-        target[key] = value
-    return effects
+    return settle_rules(state, plans, project, witness if recorder is not None else None,
+                        lambda actor, field: conflicts(edits.get(actor, {}), field),
+                        (MAX_GRAPH_WORK, MAX_GRAPH_CHANGES, LIMIT))

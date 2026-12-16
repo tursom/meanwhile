@@ -1,0 +1,217 @@
+"""Trusted offline story host for the Rust WorldStore. Never an HTTP payload adapter.
+
+The host supplies story policies and projections. Rust owns the immutable
+baseline, change detection, transaction and durable request receipt.
+"""
+import argparse
+from contextlib import closing, nullcontext
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+import uuid
+
+from meanwhile_native import ConflictError, World
+from domains.cognition import RULES
+from native_management import Management
+import native_simulation
+from runtime import game
+import state
+import views
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'), sort_keys=True)
+
+
+def _version(save_id, branch, position):
+    return sha256(_json(['native/1', save_id, branch, position]).encode()).hexdigest()[:16]
+
+
+class _Experience:
+    def __init__(self, facts, records):
+        self.hot = facts
+        self.now = facts['world']['elapsed_minutes']
+        self.records = records
+
+    def get(self, key):
+        if key.startswith('characters/'):
+            return self.hot['characters'].get(key.split('/', 1)[1])
+        return self.records.get(key)
+
+    def items(self, prefix, reverse=False):
+        for key in sorted(self.records, reverse=reverse):
+            if key.startswith(prefix):
+                yield key, self.records[key]
+
+
+class Story(Management):
+    """One local trusted owner. Raw views and edits are never player input."""
+
+    def __init__(self, path=None, *, create=False, binding=None, mode=None):
+        self._world = World(path, create=create, mode=mode)
+        self.binding = binding
+
+    def close(self):
+        self._world.close()
+
+    def _call(self, op, **fields):
+        return json.loads(self._world.execute(_json(dict(op=op, **fields))))
+
+    def info(self):
+        return self._call('info')
+
+    def version(self, branch='main'):
+        info = self.info()
+        return _version(info['save_id'], branch, info['branches'][branch])
+
+    def start(self, **options):
+        return self.start_facts(state.initial(**options))
+
+    def start_facts(self, facts):
+        save_id = uuid.uuid4().hex
+        records = {game.MANIFEST: game.FORMAT, '$serial': 0, **native_simulation.initialize(facts)}
+        for key, event in facts['graph']['events'].items():
+            seq = records['$serial']
+            records['events/' + key] = [seq, event]
+            records[f'@order/{seq:020}'] = key
+            game.capture(records, facts, key, seq, event)
+            records['$serial'] += 1
+        for task in facts['pending']:
+            due = str(task['due'])
+            seq = records['$serial']
+            records[f'@due/{len(due):05}/{due}/{seq:020}'] = task
+            records['$serial'] += 1
+        if self.binding is not None:
+            import native_scopes
+            native_scopes.initialize(self.binding, facts, records, save_id)
+        return self._call('start', save_id=save_id, state=facts, private=records,
+                          summary={'step': 0, 'story': facts['story_id']})
+
+    def fork(self, name, node):
+        return self._call('fork', name=name, node=node)
+
+    def undo(self, branch, expected):
+        return self._call('undo', branch=branch, expected=expected)
+
+    def read(self, node, *path):
+        return self._call('read', node=node, path=path)
+
+    def memories(self, node, who, limit=5):
+        return game.memories(_Experience(self.read(node), self._call('read', node=node, section='private')), who, limit)
+
+    def _begin(self, kind, payload, branch, expected, request_id):
+        candidate = self._world.begin(_json(dict(kind=kind, payload=payload, branch=branch,
+                                                  expected=expected, request_id=request_id)))
+        frame = json.loads(candidate.inputs())
+        if not frame['replayed'] and frame['private'].get(game.MANIFEST) != game.FORMAT:
+            raise ValueError('Invalid world scope manifest')
+        return candidate, self._authorize_replay(frame)
+
+    def _authorize_replay(self, frame):
+        if frame['replayed']:
+            records = self._call('read', node=frame['result']['node'], section='private')
+            if self.binding is not None or any(k.startswith('scope/program/') for k in records):
+                import native_scopes
+                with native_scopes.replay_guard(self.binding, records, save_id=self.info()['save_id']):
+                    return frame
+        return frame
+
+    def _settle(self, candidate, outcome, preview):
+        return json.loads(self._world.settle(candidate, outcome, preview))
+
+    def _finish(self, candidate, after, private, result, preview, guard=nullcontext, journal=None):
+        outcome = _json(dict(state=after, private=private, result=result, journal=journal,
+                             summary=dict(step=after['step'], minutes=after['turn']['minutes'])))
+        with guard():
+            receipt = self._settle(candidate, outcome, preview)
+        # A concurrent publisher may have won while this candidate was running.
+        # Recheck its actual projection, not the losing candidate's grants.
+        return self._authorize_replay(receipt)
+
+    def _manage(self, kind, payload, *, branch, expected, request_id, preview, apply):
+        candidate, frame = self._begin(kind, payload, branch, expected, request_id)
+        if frame['replayed']:
+            return frame
+        if self.binding is not None or any(k.startswith('scope/program/') for k in frame['private']):
+            raise ValueError('This world requires a dedicated execution host')
+        after, records, result = apply(frame['state'], frame['private'])
+        return self._finish(candidate, after, records, result, preview)
+
+    def play(self, draft, *, branch, expected, request_id, preview=False, agent_version=None, publish=None):
+        if type(preview) is not bool:
+            raise ValueError('Explicit preview mode required')
+        if not isinstance(draft, dict):
+            raise ValueError('Expected a turn object')
+        candidate, frame = self._begin('play', draft, branch, expected, request_id)
+        if frame['replayed']:
+            return frame
+        before, private = frame['state'], frame['private']
+        version = agent_version or _version(frame['save_id'], branch, expected)
+
+        def settle(turn, recorder=None):
+            return native_simulation.settle(before, private, turn, head=expected['head'],
+                                            next_id=frame['next'], version=version,
+                                            preview=preview, recorder=recorder)
+
+        guard = nullcontext
+        try:
+            if self.binding is not None or any(k.startswith('scope/program/') for k in private):
+                import native_scopes
+                settled, edits, report, guard = native_scopes.run(
+                    self.binding, before, private, draft, branch=branch, expected=expected,
+                    save_id=frame['save_id'], preview=preview, settle=settle)
+            else:
+                settled, edits, report = settle(draft)
+        except native_simulation.PreviewOnly as probe:
+            if not preview:
+                raise ValueError('Preview required') from probe
+            return dict(published=False, replayed=False, result=dict(simulation=probe.report))
+
+        after = settled._facts
+        updated = private.copy()
+        counted = after['tracking']['turn'] > before['tracking']['turn']
+        if counted:
+            updated.update(game.rehearsal(_Experience(before, private), after))
+        journal = dict(channel=RULES['channels']['core'], events=list(after['graph']['events']),
+                       speech=list(settled.utterances.values()) if counted else [])
+        for key, value in edits.items():
+            if value is None:
+                updated.pop(key, None)
+            else:
+                updated[key] = value
+        result = dict(rendered=views.render_turn(after, report or {}), outcomes=after['turn']['outcomes'])
+        if report:
+            result['simulation'] = report
+
+        def finish():
+            return self._finish(candidate, after, updated, result, preview, guard, journal)
+
+        return finish() if publish is None else publish(finish)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('path', type=Path)
+    parser.add_argument('command', choices=['new', 'info', 'preview', 'commit'])
+    parser.add_argument('--story', default='old-town')
+    parser.add_argument('--branch', default='main')
+    parser.add_argument('--head', type=int)
+    parser.add_argument('--revision', type=int)
+    parser.add_argument('--request-id')
+    args = parser.parse_args()
+    with closing(Story(args.path, create=args.command == 'new')) as world:
+        if args.command == 'new':
+            output = world.start(story_id=args.story)
+        elif args.command == 'info':
+            output = world.info()
+        else:
+            if args.head is None or args.revision is None or not args.request_id:
+                parser.error('requires --head, --revision, --request-id')
+            output = world.play(json.load(sys.stdin), branch=args.branch, request_id=args.request_id,
+                                expected=dict(head=args.head, revision=args.revision), preview=args.command == 'preview')
+        print(_json(output))
+
+
+if __name__ == '__main__':
+    main()

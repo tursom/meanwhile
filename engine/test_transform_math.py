@@ -1,9 +1,9 @@
 from decimal import localcontext
-import sqlite3
 import unittest
 
 from compiler import expressions
 import state
+from native_db import temporary
 import timeline
 import transforms
 from transform_math import Calculation, Guard, Program
@@ -35,7 +35,7 @@ class MeasurementTests(unittest.TestCase):
 
     def test_invalid_measurement_rejects_whole_turn(self):
         root = state.initial(story_id='automatic-door')
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, root)

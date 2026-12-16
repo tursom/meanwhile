@@ -1,7 +1,6 @@
 """Delayed property operations in memory and through the partitioned timeline."""
 
 from copy import deepcopy
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +15,7 @@ from test_blocks import large_world, turn
 from test_property_lifecycle import timed
 from test_type_modules import battery, local, with_battery
 from test_worldgraph import charged
+from native_db import temporary
 import timeline as tree
 from worldgraph import WorldGraph
 
@@ -173,7 +173,7 @@ class TimerTest(unittest.TestCase):
 
     def test_interrupted_jump_uses_actual_endpoint(self):
         from test_simulation import task as interrupt
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, initial())
@@ -186,7 +186,7 @@ class TimerTest(unittest.TestCase):
         self.assertEqual(set(result['timers']), {'later'})
 
     def test_remote_scene_component_and_failed_local_turn(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, large_world(40))
@@ -196,7 +196,11 @@ class TimerTest(unittest.TestCase):
         tree.play(db, turn(0, definitions=definitions, components={owner: {'local.Battery': {'charge': 10}}}))
         with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected full read')):
             first = tree.play(db, turn(0, timers={'tick': {**charge(), 'owner': owner}}))
-            self.assertNotIn('letter_0', tree.reader(db, first).preview(turn(5))['items'])
+        after = tree.reader(db, first).preview(turn(5))
+        preview = blocks.View(after, db._call('read', node=first, section='private'))
+        with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected full read')):
+            self.assertNotIn('letter_0', preview.window()['items'])
+            self.assertEqual(preview.window()['components'][owner]['local.Battery']['charge'], 12)
         with self.assertRaises(ValueError):
             tree.play(db, turn(5, components={owner: {'local.Battery': {'charge': 1}}}))
         self.assertEqual(tree.active(db)[1], first)
@@ -206,7 +210,7 @@ class TimerTest(unittest.TestCase):
         self.assertEqual(tree.load(db, fired)['components'][owner]['local.Battery']['charge'], 12)
 
     def test_local_preview_replay_fork_and_refresh(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         base = large_world(40)
@@ -219,8 +223,11 @@ class TimerTest(unittest.TestCase):
                      schedule=[{'scene': 'remote', 'kind': 'lighting', 'after': 10, 'value': '微亮'}])
         with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected full read')):
             first = tree.play(db, draft)
-            reader = tree.reader(db, first)
-            preview = reader.preview(turn(5))
+        reader = tree.reader(db, first)
+        after = reader.preview(turn(5))
+        projected = blocks.View(after, db._call('read', node=first, section='private'))
+        with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected full read')):
+            preview = projected.window()
             self.assertNotIn('letter_0', preview['items'])
             self.assertEqual(set(preview['timers']), {'later'})
             fired = tree.play(db, turn(5))

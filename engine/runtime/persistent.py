@@ -1,6 +1,6 @@
 """Durable scope execution. Store transactions never span a semantic inference."""
 
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from copy import deepcopy
 from threading import RLock
 from time import monotonic
@@ -97,13 +97,22 @@ class PreparedTurn:
         with self._lock:
             self._view = self._project = self._blocks = self._publish = self._reads = None
 
-    def publish(self, store, branch, revision):
+    def _consume(self, store, branch, revision, *, stage=False):
         with self._lock:
             self._active()
             publish, reads = self._publish, self._reads
             # Consume before validation: even failed publications are terminal.
             self.discard()
-            return publish(store, branch, revision, reads)
+            return publish(store, branch, revision, reads, stage=stage)
+
+    def publish(self, store, branch, revision):
+        return self._consume(store, branch, revision)
+
+    def stage(self, store, branch, revision):
+        """Trusted external CAS only. Encode the candidate, then enter the
+        returned one-shot context around the actual compare-and-publish.
+        """
+        return self._consume(store, branch, revision, stage=True)
 
 
 class PersistentRuntime:
@@ -150,10 +159,7 @@ class PersistentRuntime:
         return snapshot
 
     def _restore(self, snapshot):
-        engine = Runtime(self._engine._ir, self._authority, programs=self._engine._programs)
-        engine._revision = snapshot['revision']
-        engine._state = snapshot['state']
-        return engine
+        return self._engine._at_snapshot(snapshot)
 
     @property
     def revision(self):
@@ -382,7 +388,8 @@ class PersistentRuntime:
             execution['narrative'][event] = _copy_json(narrative)
         routes = {i for command in commands for i in command.get('routes', [])}
 
-        def publish(store, branch, revision, reads):
+        @contextmanager
+        def checked(store, branch, revision, reads):
             with self._guard(commands):
                 if (store is not bound_store or self.store is not bound_store or branch != bound_branch
                         or self.branch != bound_branch or type(revision) is not int or revision != expected_revision):
@@ -394,6 +401,13 @@ class PersistentRuntime:
                 if reads:
                     self._engine._authorize(reads)
                 self._revalidate(waves.settled, host, legacy=project is None)
+                yield
+
+        def publish(store, branch, revision, reads, *, stage):
+            guard = checked(store, branch, revision, reads)
+            if stage:
+                return snapshot, frozenset(changed), frozenset(reads), guard
+            with guard:
                 published = self._publish(snapshot, changed)
                 # A surrounding native transaction may still roll back.
                 if turn is not None and not self.store._db.in_transaction:

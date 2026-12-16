@@ -1,7 +1,6 @@
 """Pure, one-hop competition over verified v8 records. The caller owns grants and delivery."""
 
-from bisect import bisect_left
-from itertools import accumulate
+import json
 import re
 
 from compiler import canonical
@@ -38,23 +37,18 @@ def _index(rows):
     return result
 
 
+def _native(op, **data):
+    from meanwhile_native import cognition
+    return json.loads(cognition(json.dumps(dict(op=op, **data), ensure_ascii=False,
+                                           allow_nan=False, separators=(',', ':'))))
+
+
 def share(capacity: int, weights: list[int]) -> list[int]:
     """Largest remainders, without minimums or demand caps. Equal weights form a multiset."""
     _integer(capacity, 0)
     _require(type(weights) is list, 'expected weights')
     canonical.canonical_bytes(weights)
-    total = sum(_integer(w, 0) for w in weights)
-    if not total:
-        return [0] * len(weights)
-    parts = [divmod(capacity * w, total) for w in weights]
-    result = [whole for whole, _ in parts]
-    def priority(i):
-        return -parts[i][1], canonical.canonical_bytes([weights[i], 0, capacity])
-
-    order = sorted(range(len(parts)), key=priority)
-    for i in order[:capacity - sum(result)]:
-        result[i] += 1
-    return result
+    return _native('share', capacity=capacity, weights=weights)
 
 
 def _evaluate(ast, fields, metrics):
@@ -107,125 +101,34 @@ def _levels(projection):
     return levels
 
 
-def _project(level, frame, slots):
-    fields = {}
-    for name in level['fields']:
-        slot, value = slots[name], frame[name]
-        if slot['kind'] == 'Integer':
-            _integer(value, slot['min'], slot['max'])
-        elif slot['kind'] == 'FrameText':
-            _require(canonical.frame_text_fits(value, slot['max_utf8_bytes']), 'invalid frame text')
-        else:
-            _require(slot['kind'] == 'Boolean' and type(value) is bool, 'invalid projected scalar')
-        fields[name] = value
-    return fields
-
-
-def _rank(candidates, slots, score_ast, values):
+def _batch(candidates, slots, score_ast, values):
+    # Preserve exact Python types and per-record budgets before JSON coercion.
+    # Intern by complete plan, including effective route limits, not local ID.
     _require(type(candidates) is list and len(candidates) <= canonical.MAX_NODES, 'invalid candidate batch')
-    visits = {}
-    ranked = []
-    text_keys = set()
+    indices, plans, frames = {}, [], []
     for item in candidates:
         _require(type(item) is tuple and len(item) == 3, 'invalid candidate')
         projection, frame, metrics = item
-        # Local projection IDs alone need not be unique across source blueprints.
         plan = canonical.canonical_bytes(projection)
-        levels = _levels(projection)
-        limits = projection['limits']
-        visits[plan] = visits.get(plan, 0) + 1
-        _require(visits[plan] <= limits['max_visited_nodes'], 'projection visit limit')
+        if plan not in indices:
+            _levels(projection)
+            indices[plan] = len(plans)
+            plans.append(projection)
         _require(type(frame) is dict and type(metrics) is dict, 'invalid source snapshot')
         canonical.canonical_bytes(frame)
         canonical.canonical_bytes(metrics)
-        _require(frame.keys().isdisjoint(metrics), 'ambiguous source IDs')
-        _require(all(type(v) in (int, bool, str) for v in frame.values()) and
-                 all(type(v) is int for v in metrics.values()), 'invalid source scalar')
-        eligible = _evaluate(projection['eligibility_ast'], frame, metrics)
-        _require(type(eligible) is bool, 'expected boolean eligibility')
-        if not eligible:
-            continue
-
-        top = levels[0]
-        fields = _project(top, frame, slots)
-        # Never score or break a tie using words that a cheaper level may omit.
-        features = {k: v for k, v in fields.items() if slots[k]['kind'] != 'FrameText'}
-        visible = canonical.canonical_bytes(features)
-        has_text = len(features) != len(fields)
-        size = canonical.frame_reservation(slots, top['fields']) if has_text else len(visible)
-        _require(size <= limits['max_bytes'], 'projection byte limit')
-        score = _integer(_evaluate(score_ast, features, values))
-        # Two sources may offer the same top report but different affordable
-        # downgrades. Only the permitted ladder may distinguish those offers.
-        key = (-score, visible, top['cost'], top['id'], canonical.canonical_bytes(levels[1:]),
-               tuple(top['fields']) if has_text else ())
-        if has_text:
-            # No authorized ordering exists for indistinguishable text offers.
-            _require(key not in text_keys, 'ambiguous frame text order')
-            text_keys.add(key)
-        report = dict(score=score, fields=fields, level=top['id'], cost=top['cost'])
-        ranked.append((key, report, levels))
-    ranked.sort(key=lambda row: row[0])
-    return ranked
+        frames.append((indices[plan], frame, metrics))
+    return dict(plans=plans, candidates=frames, slots=slots, score_ast=score_ast, values=values)
 
 
-def _single(policy, capacity, held, ranked):
-    _integer(held, 0, capacity)
-    after = min(held, policy['release_to'])
-    request = policy['request']
-    focus = None
-    free = capacity - held
-    if ranked and ranked[0][1]['score'] >= policy['preempt_threshold'] and after + request <= capacity:
-        held = after
-        focus = dict(ranked[0][1], cost=request)
-        free = capacity - held - request
-    samples = []
-    for _, report, levels in ranked[1 if focus else 0:]:
-        for level in levels:
-            if level['cost'] <= free:
-                fields = {k: report['fields'][k] for k in level['fields']}
-                samples.append(dict(report, fields=fields, level=level['id'], cost=level['cost']))
-                free -= level['cost']
-                break
-    return dict(held=held, focus=focus, samples=samples, free=free)
+def _native_rank(candidates, slots, score_ast, values):
+    """Return comparable, hashable keys for independent rank slices."""
+    rows = _native('rank', **_batch(candidates, slots, score_ast, values))
+    return [((-score, visible.encode(), cost, name, lower.encode(), tuple(names)), report, levels)
+            for (score, visible, cost, name, lower, names), report, levels in rows]
 
 
-def _multi(policy, capacity, holdings, ranked):
-    _require(type(holdings) is list, 'expected slot list')
-    canonical.canonical_bytes(holdings)
-    free = capacity
-    for slot in holdings:
-        _keys(slot, 'score cost preemptible')
-        _integer(slot['score'])
-        _require(type(slot['preemptible']) is bool, 'invalid preemption flag')
-        free -= _integer(slot['cost'], 1)
-    _require(free >= 0, 'infeasible holdings')
-    slots = sorted(holdings, key=lambda s: (s['score'], s['cost'], s['preemptible']))
-    # Successful releases always form a prefix of the weakest preemptible
-    # slots. Probe that prefix without mutating it on an unsuccessful claim.
-    weak = [s for s in slots if s['preemptible']]
-    released = list(accumulate((s['cost'] for s in weak), initial=0))
-    used = 0
-    accepted = []
-    for _, report, _ in ranked:
-        deficit = report['cost'] - free
-        if deficit > 0:
-            if report['score'] < policy['preempt_threshold']:
-                continue
-            end = bisect_left(released, released[used] + deficit)
-            if end > len(weak) or weak[end - 1]['score'] >= report['score']:
-                continue
-            free += released[end] - released[used]
-            used = end
-        free -= report['cost']
-        accepted.append(report)
-    held = []
-    for slot in slots:
-        if used and slot['preemptible']:
-            used -= 1
-        else:
-            held.append(slot.copy())
-    return dict(held=held, accepted=accepted, free=free)
+_rank = _native_rank
 
 
 def window(bp: dict, arbitration_id: str, values: dict, holdings: int | list[dict],
@@ -255,14 +158,21 @@ def window(bp: dict, arbitration_id: str, values: dict, holdings: int | list[dic
             _keys(policy, 'preempt_threshold release_to request')
             _require(_integer(policy['release_to'], 0) + _integer(policy['request'], 1) <= gauge['max'],
                      'infeasible focus policy')
-            settle = _single
+            _integer(holdings, 0, capacity)
         else:
             _require(arb['mode'] == 'multi_slot_preempt', 'unsupported window mode')
             _keys(policy, 'preempt_threshold')
-            settle = _multi
+            _require(type(holdings) is list, 'expected slot list')
+            canonical.canonical_bytes(holdings)
         _integer(policy['preempt_threshold'], 0)
-        ranked = _rank(candidates, slots, arb['score_ast'], values)
-        result = settle(policy, capacity, holdings, ranked)
+        args = candidates, slots, arb['score_ast'], values
+        settlement = dict(mode=arb['mode'], policy=policy, capacity=capacity, held=holdings)
+        if _rank is _native_rank:
+            # Fuse ordinary windows: losing offers never cross back into Python.
+            result = _native('window', **_batch(*args), **settlement)
+        else:
+            ranked = [(report, levels) for _, report, levels in _rank(*args)]
+            result = _native('settle', ranked=ranked, **settlement)
         canonical.canonical_bytes(result)
         return result
     except (KeyError, TypeError, IndexError, ValueError):

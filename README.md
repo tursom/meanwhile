@@ -10,7 +10,9 @@ It was supposed to be a tavern.
 
 ---
 
-**Meanwhile** is a graph-based world simulation and interactive storytelling engine for AI agents, featuring persistent worlds, independent characters, branching timelines, and composable rulesets.
+**Meanwhile** is a world simulation engine built on a general-purpose graph computation runtime. AI agents use it to tell interactive stories in persistent worlds with branching timelines.
+
+**Meanwhile 是一个以通用图计算为核心的世界模拟引擎。** 世界里的实体和关系构成图，图程序定义变化如何传播、状态如何随时间演化。AI Agent 根据各个角色能感知到的事实，和你一起讲故事。
 
 你正在圣彼得堡的街道上买东西。
 
@@ -89,11 +91,26 @@ python3 engine/story.py card shared.anna           # 查人物资源
 python3 engine/story.py form --story old-town --start 初遇 --player shared.tursom
 ```
 
-`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。当前存档要求 SQLite `user_version=12` 和快照 `schema_version=14`。原 SQLite 11 存档必须先[离线迁移并验证](engine/TIMELINE.md#离线迁移)。
+`old-town` 仍是旧城区的故事短名。`shared.anna` 是人物资源 ID，在旧城区叫 `anna`，在林间药铺叫 `keeper`。接管和回合操作用 `cast` 查到的**本线实例 ID**。CLI、管理台和常驻服务只打开 Native 存档（SQLite `application_id=0x4d574c44`、`user_version=1`）。**升级前停机并[离线迁移及验证](engine/TIMELINE.md#离线迁移)**，不能直接复用旧存档目录。
 
 **正交世界**：新故事「隔岸钟声」的短名是 `chime`。见[演化域运行时](engine/EVOLUTION.md)、[图程序](engine/EVOLUTION_PROGRAM.md)、[竞争与持续动作](engine/EVOLUTION_JOBS.md)及[演化程序升级](engine/EVOLUTION_UPGRADE.md)。存档格式升级不会替换旧故事锁定的世界法则。
 
 ## 引擎能做什么
+
+**换一套世界法则，不用换引擎。** 图计算内核提供传播、筛选、聚合和结构变换等通用操作。世界作者可以用这些操作定义一扇门如何隔音，甚至决定两个世界是否共用时间。
+
+- **一句话能传多远？** 在[发言示例](engine/domains/speech.py)里，先说「我叫安娜」再关门，门外的人能听清原话；先关门再说，门外的人只能听见人声。两次回合结束时门都关着，计算用的是发言那一刻的通路。听清原话的阈值由示例定义。
+- **梦里过了五刻，现实过去多久？** 在[《隔岸钟声》](engine/EVOLUTION.md)里，你可以花五刻走到梦中的钟楼，现实的时钟一分也没走。梦境和现实各有自己的图和时钟，只有经由故事声明的通道，消息才能跨界传递。
+
+**想写自己的故事？** 直接把设想讲给 Agent 听。比如：
+
+> 我想写一家只在梦里营业的酒馆。客人在里面待多久，醒来都还是入睡的那一分钟。只有一件事能惊动现实：酒馆打烊时，客人床头的闹钟会响。请参考《隔岸钟声》做个新故事，试试客人提前离店和留下等打烊这两种情况。
+
+你来决定提前离店的客人还会不会被闹钟叫醒。查[图程序协议](engine/EVOLUTION_PROGRAM.md)、编写规则、验证两种结局，这些可以交给 Agent。
+
+**实现说明**：发言示例用到的高级作用域程序需要宿主[显式装配](engine/runtime/GUIDE.md)，普通故事不会自动把正文对白当作发言动作。
+
+### 世界与叙事工具
 
 - **时间线与分支（CAS 存储）**：每个存档对应一个 `saves/<档名>.sqlite` 文件，支持任意节点分叉（`fork`）、标签（`tag`）、撤销（`undo`）、差异对比（`diff`）、独立导出（`copy`）与 Zstd 冷归档（`archive` / `restore`）。
 - **类型注册表与按需增量**：[模块化类型与组件](engine/TYPES.md)随时间线固定，使用 Pydantic v2 校验回合提交与快照状态；支持 `full` / `turn` / `delta` 增量上下文读取及 `control` 受控人物切换。
@@ -109,6 +126,7 @@ python3 engine/story.py form --story old-town --start 初遇 --player shared.tur
 ### 环境要求
 
 - **Python 3.14+**（需内置 `compression.zstd`，用于 Zstd 冷归档）
+- **Rust stable + Cargo**（从源码构建 [Native 扩展](native/README.md) 时需要；已有对应平台的 wheel 可直接安装）
 - **Go 1.22+**（用于构建 `client/story`）
 - **Node.js & npm**（用于构建 `admin/frontend` 管理台前端）
 
@@ -123,7 +141,7 @@ python3 engine/story.py form --story old-town --start 初遇 --player shared.tur
 ```powershell
 Set-Location -LiteralPath 'C:\My Projects\Meanwhile'
 py -3.14 -X utf8 -m venv .\admin\.venv
-& '.\admin\.venv\Scripts\python.exe' -X utf8 -m pip install -r .\admin\requirements.txt
+& '.\admin\.venv\Scripts\python.exe' -X utf8 -m pip install .\native -r .\admin\requirements.txt
 & '.\admin\.venv\Scripts\python.exe' -X utf8 -B .\engine\story.py stories
 
 npm.cmd --prefix .\admin\frontend ci
@@ -141,7 +159,7 @@ go -C .\client build -trimpath -o story.exe .
 ```sh
 # 1. 创建 Python 环境并安装常驻服务与引擎依赖
 python3 -m venv --copies admin/.venv
-admin/.venv/bin/python -m pip install -r admin/requirements.txt
+admin/.venv/bin/python -m pip install ./native -r admin/requirements.txt
 
 # 2. 构建 Web 管理台前端
 npm --prefix admin/frontend ci
@@ -151,13 +169,14 @@ npm --prefix admin/frontend run build
 CGO_ENABLED=0 go -C client build -trimpath -ldflags='-s -w' -o story .
 ```
 
-需要单独的引擎测试环境时，可按 [engine/README.md](engine/README.md) 在 `engine/.venv` 安装 `engine/requirements-test.txt`。
+需要单独的引擎测试环境时，可按 [engine/README.md](engine/README.md) 在 `engine/.venv` 安装 `./native` 和 `engine/requirements-test.txt`。
 
 ## 目录结构
 
 ```text
 .
 ├── engine/         # 核心引擎、Python CLI (story.py)、类型契约与详细文档
+├── native/         # Rust 寄存器 VM、图计算、新版存储与 Python 绑定
 ├── story_server/   # 常驻 HTTP 服务 (FastAPI)，提供游戏与管理台 API
 ├── client/         # 零第三方依赖 Go CLI 客户端 (client/story)
 ├── admin/          # Web 管理台后端及 React + Vite 前端 (admin/frontend)
@@ -204,6 +223,9 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 - [场外模拟与导演交互](engine/SIMULATION.md)
 - [Story Rules v2 与 Python SDK](engine/RULESETS.md)
 - [时间线与分块存储](engine/TIMELINE.md)
+- [Native 构建、本地故事试跑与存档验证](native/README.md)
+- [Rust 世界内核：图计算、事务与持久化（设计提案）](engine/NATIVE_ENGINE.md)
+- [存档设计：版本化图、类型化数据块与叙事存储（设计提案）](engine/SAVE_STORAGE.md)
 - [SQLite 存档冷归档](engine/ARCHIVE.md)
 
 ## 许可证

@@ -1,11 +1,11 @@
 """Regression boundaries shared by storage, type reflection and graph execution."""
 
-import sqlite3
 import unittest
 
 from pydantic import TypeAdapter
 
 from contracts import Contracts, default_rules, for_registry
+from native_db import temporary
 from properties import properties
 import state
 from test_archetypes import empty_story
@@ -72,7 +72,7 @@ class EngineBoundaries(unittest.TestCase):
             'nodes': {k: {'type': 'graph.Hub', 'properties': {'flow': 1}} for k in ('a', 'b')},
             'edges': {'ab': {'type': 'graph.Line', 'source': 'node:a', 'target': 'node:b', 'properties': {'flow': 1}}},
         })
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, root)

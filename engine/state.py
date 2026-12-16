@@ -293,18 +293,10 @@ def tick(world, minutes, clock):
         require(world['clock'] is None and isinstance(clock, str) and re.fullmatch(r'\d\d:\d\d', clock),
                 'start_clock 只用于首次确定步前时刻 HH:MM')
         world['clock'] = clock
-    if world['clock'] is not None:
-        start = time.fromisoformat(world['clock'])
-        days, rest = divmod(start.hour * 60 + start.minute + minutes, 1440)
-        world['clock'] = f'{rest // 60:02}:{rest % 60:02}'
-    else:
-        days = (world['elapsed_minutes'] % 1440 + minutes) // 1440
-    world['elapsed_minutes'] += minutes
-    world['day'] += days
-    if days:
-        world['occasion'] = None
-        if world['weekday']:
-            world['weekday'] = WEEK[(WEEK.index(world['weekday']) + days) % 7]
+    start = time.fromisoformat(world['clock']) if world['clock'] is not None else None
+    world.update(timers.world_time('tick', minutes=minutes, elapsed_minutes=world['elapsed_minutes'],
+                                   day=world['day'], weekday=world.get('weekday'),
+                                   clock=(start.hour, start.minute) if start else None))
 
 
 def advance(previous, turn, *, count_turn=True, recorder=None):

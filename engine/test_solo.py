@@ -1,6 +1,5 @@
 """Leadless stories, from authoring through local timeline reads and turns."""
 from functools import partial
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +11,7 @@ import resource_catalog
 import setting
 import state
 from test_package_fixtures import manifest, manifest_for, resource
+from native_db import temporary
 import timeline
 
 
@@ -86,15 +86,16 @@ class SoloTest(unittest.TestCase):
         self.assertEqual(set(initial['characters']), {'traveler'})
         self.assertEqual(initial['relationships'], {})
 
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, initial)
         turn = {'input': '出发', 'narration': '走上小道。', 'minutes': 1, 'routes': {'traveler': ['trail']}}
+        view = timeline.reader(db, 0)
+        preview = blocks.View(view.preview(turn), db._call('read', node=0, section='private'))
         with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected global read')):
-            view = timeline.reader(db, 0)
             self.assertEqual(view.window(context=True)['relationships'], {})
-            self.assertEqual(view.preview(turn)['characters']['traveler']['spatial']['scene'], 'trail')
+            self.assertEqual(preview.window()['characters']['traveler']['spatial']['scene'], 'trail')
             node = timeline.play(db, turn)
         self.assertEqual(timeline.load(db, node), state.advance(initial, turn))
 

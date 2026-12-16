@@ -1,14 +1,13 @@
 """P0 probes: what a receiver can retain without a new IR effect or a model."""
 
 from dataclasses import replace
-import sqlite3
 from types import SimpleNamespace
 import unittest
 
 from compiler import VerifierError, errors, schema
 from runtime import Access, Conflict, Runtime, SemanticRequired
 from runtime.persistent import PersistentRuntime
-from runtime.store import TimelineStore
+from runtime.program_store import ProgramStore
 from runtime.tasks import Contract
 
 from .test_compilation import approve, compile_fixture
@@ -54,9 +53,9 @@ class FrameValuesTest(unittest.TestCase):
         self.contracts = {slot: Contract(ref, copy_reading) for ref, slot in report['contracts'].items()}
 
     def runtime(self, **options):
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        return PersistentRuntime.create(self.ir, lambda: self.access, TimelineStore(db),
+        store = ProgramStore()
+        self.addCleanup(store.close)
+        return PersistentRuntime.create(self.ir, lambda: self.access, store,
                                         initial=self.seed, contracts=self.contracts, **options)
 
     def sample(self, value, visible=True, red=6):

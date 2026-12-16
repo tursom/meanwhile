@@ -1,4 +1,4 @@
-"""Native building actions on the turn's private snapshot.
+"""Bind and validate building actions for settlement on the native queue.
 
 Receipts retain the request type, actor and input roles. Only a successful
 allocation adds item/product to roles, generations and captured (generation).
@@ -63,7 +63,6 @@ def _template(config, key):
 
 def _reservoir(water, capacity):
     check(checked(water) <= checked(capacity), '水量不能超过容量')
-    return {'water_ml': water, 'capacity_ml': capacity}
 
 
 def validate(state):
@@ -135,84 +134,43 @@ def check_manual(state, request, allocated):
         check(not (ref.startswith('item:') and ref[5:] in locked), '不能手写受管物品组件')
 
 
-def _create(state, role, key, scene, name, parts, result):
-    ref = 'item:' + key
-    record = {'name': name, 'extensions': {}, 'lifecycle': None, 'temperature': None,
-              'location': {'scene': scene, 'relation': 'at', 'target': None, 'anchor': None}}
-    state['items'][key] = record
-    if parts:
-        state['components'][ref] = parts
-    result['created'] = role, ref
-    result['effects'].append({'owner': ref, 'field': '*', 'before': None, 'after': record, 'components': parts})
-
-
-def _materialize(state, config, scene, params, result):
+def _bind_materialize(state, config, scene, params):
     params = params.copy()
-    life = lifecycle.EntityLife.model_validate(params.pop('lifecycle')) if 'lifecycle' in params else None
-    key = _allocation(state, params.get('item'))
-    captured = result['captured']
-    parts = {}
+    life = lifecycle.EntityLife.model_validate(params.pop('lifecycle')).model_dump() if 'lifecycle' in params else None
+    _allocation(state, params.get('item'))
+    spec = group = None
     if 'detail' in params:
         check(params.keys() in ({'item', 'detail'}, {'item', 'detail', 'revision'}), '晋升参数无效')
         detail = _key(params['detail'], strict=True)
-        revision = checked(params['revision']) if 'revision' in params else None
+        if 'revision' in params:
+            checked(params['revision'])
         source = f'{scene}.{detail}'
         details = state['scenes'][scene]['details']
         check(detail in details, '当前场景没有该背景')
-        before = details[detail]
         entry = config['sources'].get(source, {})
-        group = config['groups'].get(source)
-        check(not (entry and group), '背景不能同时绑定单体和集合来源')
-        template = entry.get('template')
+        check(not (entry and config['groups'].get(source)), '背景不能同时绑定单体和集合来源')
         if entry:
-            spec = _template(config, template)
-            if spec['kind'] == 'device':
-                parts[DEVICE] = {'kind': template}
+            spec = _template(config, entry.get('template'))
             if 'water_ml' in entry or 'capacity_ml' in entry:
-                check(DEVICE in parts, '储液来源必须是设备')
-                parts[RESERVOIR] = _reservoir(entry.get('water_ml'), entry.get('capacity_ml'))
-        captured.update(decision='promote_detail', source={'scene': scene, 'key': detail},
-                        ambiguous=entry.get('ambiguous', not entry), water_ml=entry.get('water_ml', 0))
-        text = lifecycle.take_detail(state, scene, detail, revision=revision)
-        name = _text(entry['name'] if entry else group['name'] if group else text)
-        config['sources'].pop(source, None)
-        result['effects'].append({'owner': 'scene:' + scene, 'field': 'details.' + detail,
-                                  'before': before, 'after': details.get(detail)})
+                check(spec['kind'] == 'device', '储液来源必须是设备')
+                _reservoir(entry.get('water_ml'), entry.get('capacity_ml'))
+        if source in config['groups']:
+            check(lifecycle._building(state) is not None, '本档未启用集合晋升')
+            group = lifecycle.Group.model_validate(config['groups'][source]).model_dump()
     else:
         check(params.keys() in ({'item', 'template'}, {'item', 'template', 'name'}), '补全参数无效')
         template = params['template']
         spec = _template(config, template)
-        name = _text(spec['name'])
-        policy = config['policies'].get(scene, 'forbidden')
+        _text(spec['name'])
         if 'name' in params:
-            check(policy == 'commonsense' and template == 'ordinary' and spec['kind'] == 'ordinary',
+            check(config['policies'].get(scene) == 'commonsense'
+                  and template == 'ordinary' and spec['kind'] == 'ordinary',
                   '仅常识补全的普通物品允许指定名称')
-            name = TypeAdapter(lifecycle.Detail).validate_python(params['name'], strict=True)
-        if policy == 'listed':
-            slot = f'{scene}.{template}'
-            check(template in config['catalog'].get(scene, []) and slot not in config['used'], '清单无可用条目')
-            config['used'].append(slot)
-        else:
-            check(policy == 'commonsense' and spec['kind'] == 'ordinary', '场景禁止补全此物品')
-        captured.update(decision='complete', policy=policy)
-        if spec['kind'] == 'device':
-            parts[DEVICE] = {'kind': template}
-    captured['template'] = template
-    _create(state, 'item', key, scene, name, parts, result)
-    if life:
-        check(not parts, '受管库存和设备须持久保留')
-        check(not life.detail or life.detail.scene == scene, '降级目标不在当前场景')
-        state['items'][key]['lifecycle'] = life.model_dump()
+            TypeAdapter(lifecycle.Detail).validate_python(params['name'], strict=True)
+    return spec, life, group
 
 
-def _consume(result, ref, component, values, field, amount):
-    before = values[field]
-    values[field] -= amount
-    result['effects'].append({'owner': ref, 'field': component + '.' + field,
-                              'before': before, 'after': values[field]})
-
-
-def _operate(state, config, scene, who, action, result):
+def _bind_device(state, config, scene, who, action):
     import scenes
     import spatial_actions
 
@@ -225,42 +183,31 @@ def _operate(state, config, scene, who, action, result):
             continue
         check(ref.startswith('item:') and rooms.get(ref[5:]) == scene, '设备和材料必须在行动者所在场景')
         spatial_actions._accessible(state, who, ref[5:])
-        result['reads'].add((ref, 'location'))
 
     device = roles['device']
     parts = state['components'].get(device, {})
     check(DEVICE in parts and RESERVOIR in parts, '需要带储液组件的设备')
     tank = parts[RESERVOIR]
     _reservoir(tank['water_ml'], tank['capacity_ml'])
-    result['reads'].update(((device, DEVICE), (device, RESERVOIR)))
-    captured = result['captured']
     if not process:
-        captured['discarded_ml'] = tank['water_ml']
-        _consume(result, device, RESERVOIR, tank, 'water_ml', tank['water_ml'])
-        return
+        return None
 
-    product = _allocation(state, params['product'])
+    _allocation(state, params['product'])
     recipe = config['recipes'].get(_text(params['recipe']))
     check(recipe is not None, '未装配配方')
-    water, portions = checked(recipe['water_ml'], positive=True), checked(recipe['portions'], positive=True)
-    name = _text(recipe['product'])
+    checked(recipe['water_ml'], positive=True)
+    checked(recipe['portions'], positive=True)
+    _text(recipe['product'])
     ingredient = roles['ingredient']
     material = state['components'].get(ingredient, {}).get(MATERIAL)
     check(ingredient != device and material and material['kind'] == recipe['ingredient'], '材料品类与配方不符')
-    result['reads'].add((ingredient, MATERIAL))
-    available = checked(material['portions'])
-    if tank['water_ml'] < water or available < portions:
-        reason = 'insufficient_water' if tank['water_ml'] < water else 'insufficient_ingredient'
-        captured.update(status='blocked', reason=reason, water_ml=0, portions=0)
-        return
-    _consume(result, device, RESERVOIR, tank, 'water_ml', water)
-    _consume(result, ingredient, MATERIAL, material, 'portions', portions)
-    captured.update(water_ml=water, portions=portions)
-    _create(state, 'product', product, scene, name, {MATERIAL: {'kind': name, 'portions': 1}}, result)
+    checked(material['portions'])
+    return recipe
 
 
 def execute(state, action):
     import scenes
+    from meanwhile_native import building_execute
 
     check(enabled(state), '本世界未启用受管构建')
     kind, roles = action['type'], action['roles']
@@ -270,10 +217,9 @@ def execute(state, action):
     scene = scenes.where(state, who)
     check(scene in state['scenes'], '行动者没有物理位置')
     config = state['resources']['building']
-    result = {'effects': [], 'reads': {(roles['actor'], 'spatial')},
-              'captured': {'status': 'success', 'scene': scene}}
     if kind == MATERIALIZE:
-        _materialize(state, config, scene, action['params'], result)
+        spec, life, group = _bind_materialize(state, config, scene, action['params'])
     else:
-        _operate(state, config, scene, who, action, result)
-    return result
+        spec = _bind_device(state, config, scene, who, action)
+        life = group = None
+    return building_execute(state, action, scene, spec, life, group)

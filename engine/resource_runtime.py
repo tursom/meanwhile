@@ -1,8 +1,6 @@
 """Link package resources to the existing typed world. No package code is imported."""
-from collections import defaultdict, deque
+import json
 from copy import deepcopy
-from hashlib import sha256
-from heapq import heappop, heappush
 from secrets import randbits
 from typing import Annotated, Literal
 
@@ -10,7 +8,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from domains import rulebook, rules as story_rules
 from type_system.registry import Alias, Archetype, Package, Qualified, Strict
-from type_system.values import adjust_value, capabilities, resolve_value, validate_value
+from type_system.values import capabilities, resolve_value, validate_value
 
 
 Number = Annotated[int, Field(ge=-rulebook.LIMIT, le=rulebook.LIMIT)]
@@ -181,10 +179,6 @@ def _slot(state, actor, path):
     return props, key, spec
 
 
-def _scalar(value):
-    return value['current'] if isinstance(value, dict) else value
-
-
 def initialize(state, catalog, seed, lore):
     if not catalog['packages']:
         return
@@ -250,149 +244,78 @@ def summary(runtime, actors):
             'events': [e for e in runtime['events'] if e['actor'] in actors]}
 
 
+def _bind(state, systems, effects, timed):
+    """Project only linked numeric slots. Aliases and systems share one slot per path."""
+    actors, targets = {}, {}
+    turn = state['turn']
+    edits = turn.get('changes', {}).get('characters', {})
+    before = {(e['actor'], e['field']) for e in effects}
+    for actor, attached in state['resources']['bindings'].items():
+        slots = {}
+        actors[actor] = dict(systems=attached, slots=slots)
+        for key in attached:
+            _check(key in systems and actor in state['characters'], f'资源绑定无效：{actor}.{key}')
+            for path in systems[key].fields.values():
+                if path in slots:
+                    continue
+                if path.startswith('components.'):
+                    owner, name = 'character:' + actor, path[11:]
+                    comp, _, alias = name.rpartition('.')
+                    patch = turn.get('components', {}).get(owner, {})
+                    conflict = comp in patch and (not isinstance(patch[comp], dict) or alias in patch[comp])
+                else:
+                    owner, name = actor, path
+                    conflict = story_rules.conflicts(edits.get(actor, {}), name)
+                address = owner, name
+                slot = slots[path] = dict(conflict=conflict or address in before, timed=address in timed)
+                try:
+                    props, field, spec = _slot(state, actor, path)
+                except ValueError as exc:
+                    # A lost native capability fails only if the program actually uses it.
+                    if path.startswith('components.'):
+                        raise
+                    slot['error'] = str(exc)
+                    continue
+                value = props.get(field)
+                if value is not None:
+                    validate_value(spec, value)
+                targets[address] = props, field, spec
+                slot.update(kind=spec['type'], operations=spec.get('operations', ['set']),
+                            min=spec.get('min'), max=spec.get('max'), value=value)
+                if isinstance(value, dict):
+                    slot.update(value=value['current'], min=spec.get('min', 0), max=value['capacity'])
+    return actors, targets
+
+
 def settle(state, calls, effects, *, initial=False, timed=()):
     runtime = state.get('resources')
     if not runtime:
         _check(not calls, '本档没有资源动作')
         return
     systems, actions, rules = _compile(runtime['catalog'])
-    bindings = runtime['bindings']
-    for actor, attached in bindings.items():
-        for key in attached:
-            _check(key in systems and actor in state['characters'], f'资源绑定无效：{actor}.{key}')
-            for path in systems[key].fields.values():
-                try:
-                    props, field, spec = _slot(state, actor, path)
-                except ValueError:
-                    # Only a lost native capability is tolerated; a missing component is an error.
-                    if path.startswith('components.'):
-                        raise
-                    continue
-                value = props.get(field)
-                if value is not None:
-                    validate_value(spec, value)
+    actors, targets = _bind(state, systems, effects, timed)
     end = state['world']['elapsed_minutes']
-    start = end - state['turn']['minutes']
-    now = start
-    runtime['events'] = events = []
-    listeners = defaultdict(list)
-    timers = []
-    for key, rule in rules.items():
-        if rule.event:
-            listeners[rule.event].append(key)
-        elif not initial:
-            due = (start // rule.every + 1) * rule.every
-            if due <= end:
-                heappush(timers, (due, key))
-    queue = deque()
-    budget = rulebook.MAX_GRAPH_WORK
-    edits = state['turn'].get('changes', {}).get('characters', {})
-    before = {(e['actor'], e['field']) for e in effects}
+    request = dict(fields={k: v.fields for k, v in systems.items()},
+                   actions={k: v.model_dump() for k, v in actions.items()},
+                   rules={k: v.model_dump() for k, v in rules.items()},
+                   actors=actors, calls=calls, start=end - state['turn']['minutes'], end=end,
+                   initial=initial, seed=str(runtime['seed']), serial=runtime['serial'],
+                   budget=rulebook.MAX_GRAPH_WORK, remaining=max(0, rulebook.MAX_GRAPH_CHANGES - len(effects)))
+    from meanwhile_native import resources
+    result = json.loads(resources(json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(',', ':'))))
 
-    def emit(actor, event, **details):
-        _check(len(events) < 512, '资源事件数量超限')
-        events.append(dict(actor=actor, event=event, minute=now, **details))
-        queue.append((actor, event, None))
-
-    def execute(actor, name, program, change=None):
-        nonlocal budget
-        budget -= 1 + len(program.effects) + len(program.when)
-        _check(budget >= 0, '资源规则计算量超限')
-        fields = systems[program.system].fields
-
-        def read(value):
-            if type(value) is int:
-                return value
-            props, key, _ = _slot(state, actor, fields[value])
-            scalar = _scalar(props.get(key))
-            _check(type(scalar) is int, f'{actor} 属性未初始化：{fields[value]}')
-            return scalar
-
-        for test in program.when:
-            threshold = read(test.value)
-            if test.op.startswith('crosses_'):
-                path, old, new = change
-                ok = path == fields[test.field] and (new < threshold <= old if test.op == 'crosses_below'
-                                                     else old <= threshold < new)
-            else:
-                ok = story_rules.compare(test.op, read(test.field), threshold)
-            if not ok:
-                _check(isinstance(program, Rule), f'{actor} 不满足动作条件：{name}')
-                return
-        for op in program.effects:
-            if isinstance(op, Emit):
-                emit(actor, op.emit)
-                continue
-            if isinstance(op, Check):
-                raw = f"{runtime['seed']}:{runtime['serial']}:{actor}:{name}".encode()
-                runtime['serial'] += 1
-                roll = int.from_bytes(sha256(raw).digest()) % op.sides + 1
-                target = read(op.target)
-                emit(actor, op.success if roll <= target else op.failure, roll=roll, sides=op.sides, target=target)
-                continue
-            path = fields[op.field]
-            owner, field = actor, path
-            if path.startswith('components.'):
-                owner, field = 'character:' + actor, path[11:]
-                comp, _, alias = field.rpartition('.')
-                patch = state['turn'].get('components', {}).get(owner, {})
-                conflict = comp in patch and (not isinstance(patch[comp], dict) or alias in patch[comp])
-            else:
-                conflict = story_rules.conflicts(edits.get(actor, {}), field)
-            if isinstance(program, Rule) and program.every and (owner, field) in timed:
-                # An installed clock already advanced this slot over the same interval.
-                continue
-            _check(not conflict and (owner, field) not in before, f'{actor}.{path} 不能重复结算')
-            props, key, spec = _slot(state, actor, path)
-            old, value = props[key], read(op.value)
-            if op.op == 'add':
-                new = adjust_value(spec, old, value, clamp=True)
-            else:
-                _check('set' in capabilities(spec), f'{path} 不允许赋值')
-                new = {**old, 'current': value} if isinstance(old, dict) else value
-                validate_value(spec, new)
-            story_rules.checked(_scalar(new))
-            if old != new:
-                _check(len(effects) < rulebook.MAX_GRAPH_CHANGES, '资源变更数量超限')
-                props[key] = new
-                effects.append(dict(actor=owner, field=field, before=_scalar(old), after=_scalar(new)))
-                queue.append((actor, 'core.Changed', (path, _scalar(old), _scalar(new))))
-
-    def drain():
-        while queue:
-            actor, event, change = queue.popleft()
-            for key in listeners[event]:
-                if rules[key].system in bindings[actor]:
-                    execute(actor, key, rules[key], change)
-
-    if initial:
-        for actor in sorted(bindings):
-            queue.append((actor, 'core.Created', None))
-            drain()
-    idle = set()
-    while timers:
-        now, key = heappop(timers)
-        rule = rules[key]
-        checkpoint = len(effects), len(events)
-        budget -= 1 + len(bindings)
-        _check(budget >= 0, '资源调度超限，请缩短回合')
-        for actor in sorted(bindings):
-            if rule.system in bindings[actor]:
-                execute(actor, key, rule)
-                drain()
-        if now + rule.every <= end:
-            heappush(timers, (now + rule.every, key))
-        # Timers cannot read the clock. Once all pending programs are at a fixed
-        # point, later repetitions cannot change the state or consume a roll.
-        if checkpoint == (len(effects), len(events)):
-            idle.add(key)
-            if all(k in idle for _, k in timers):
-                break
-        else:
-            idle.clear()
-    now = end
-    for call in calls:
-        actor, key = call['actor'], call['action']
-        _check(key in actions and actions[key].system in bindings.get(actor, ()), f'{actor} 未装配动作：{key}')
-        execute(actor, key, actions[key])
-        drain()
+    # Resolve the whole write set before publishing anything, including rolls and events.
+    pending = {}
+    for row in result['effects']:
+        address = row['actor'], row['field']
+        props, field, spec = targets[address]
+        old, new = props.get(field), row['after']
+        if isinstance(old, dict):
+            new = {**old, 'current': new}
+        validate_value(spec, new)
+        pending[address] = props, field, new
+    serial, events = result['serial'], result['events']
+    for props, field, new in pending.values():
+        props[field] = new
+    effects.extend(result['effects'])
+    runtime.update(serial=serial, events=events)

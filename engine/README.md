@@ -322,7 +322,7 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 
 可复用玩法优先查 `types list`，再用[类型包、组件和分支声明](TYPES.md)。临时单体状态仍可使用带生命周期的 `extensions`。普通回合用顶层 `definitions` 声明 `local.*`，顶层 `components` 挂载或更新，不写入 `changes`。先做完整预演。未挂载原生能力时对应字段不存在，不能用 `null` 代替缺席或借普通回合新增。
 
-运行时只接受 SQLite `user_version=12` 和 `schema_version=14`。原 v14/11 存档请按[时间线迁移说明](TIMELINE.md)离线迁移并校验，不能只改版本号。角色经历已独立存储，普通读档不运行历史叙事或补写角色判断。
+运行时只接受 Native SQLite（`application_id=0x4d574c44`、`user_version=1`），逻辑世界仍为 `schema_version=14`。原 v14/12 存档请按[时间线迁移说明](TIMELINE.md)停机离线迁移并校验，更早版本先用对应历史发行物升级到 v14/12。不能只改版本号。角色经历已独立存储，普通读档不运行历史叙事或补写角色判断。
 
 ## Windows 离线 CLI
 
@@ -331,7 +331,7 @@ AI 按剧情自行维护本步 `changes` 中的 `characters.<人物>.extensions`
 ```powershell
 py -3.14 -X utf8 -m venv .\engine\.venv
 $python = '.\engine\.venv\Scripts\python.exe'
-& $python -X utf8 -m pip install -r .\engine\requirements.txt
+& $python -X utf8 -m pip install .\native -r .\engine\requirements.txt
 ```
 
 每次打开新窗口时重新设置上述 `$python`，不必重复安装。以下查询不建档：
@@ -356,4 +356,4 @@ $draft = 'C:\My Drafts\回合 1.json'
 
 ## Linux 离线 CLI
 
-本目录已有 `.venv` 时，命令 `python3 story.py` 自动使用它。重建环境使用支持 `compression.zstd` 的 Python 3.14，在本目录运行 `python3 -m venv --copies .venv`，再运行 `.venv/bin/python -m pip install -r requirements-test.txt`（仅游玩可改用 `requirements.txt`）。测试：`.venv/bin/python -B -m unittest discover -v`。
+本目录已有 `.venv` 时，命令 `python3 story.py` 自动使用它。重建环境使用支持 `compression.zstd` 的 Python 3.14，在本目录运行 `python3 -m venv --copies .venv`，再运行 `.venv/bin/python -m pip install ../native -r requirements-test.txt`（仅游玩可改用 `requirements.txt`）。[Native 扩展](../native/README.md)源码构建需要 Rust stable 与 Cargo，或安装预编译 wheel。测试：`.venv/bin/python -B -m unittest discover -v`。

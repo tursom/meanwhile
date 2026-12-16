@@ -6,10 +6,8 @@ from types import MappingProxyType
 
 from compiler import canonical, verify
 from compiler.lowering import prepare
-import timeline
+from native_scopes import Binding
 from runtime.host import Host
-from runtime.persistent import PersistentRuntime
-from runtime.store import TURN_POLICY, TimelineStore
 from runtime.tasks import Contract
 
 
@@ -72,14 +70,13 @@ class TurnBinding:
 
     def start(self, db, state, *, initial=None):
         """Trusted new-save path; never mark a preexisting head after the fact."""
-        self.check()
-        store = TimelineStore(db)
-        with store.bind():
-            timeline.start(db, state)
-            PersistentRuntime.create(self.ir, self.authority, store, initial=initial,
-                                     meta={TURN_POLICY: self.key}, contracts=self.contracts)
-        return store.save_id
+        import timeline
 
-    def open(self, store, branch):
-        self.check()
-        return PersistentRuntime.open(self.ir, self.authority, store, branch, contracts=self.contracts)
+        app = db.binding
+        if app is None or app is self:
+            app = Binding(self.ref, self)
+        if not isinstance(app, Binding) or app.turn is not self:
+            raise PermissionError('存档已指定其他执行宿主')
+        db.binding = app if initial is None else replace(app, initial=initial)
+        timeline.start(db, state)
+        return db.info()['save_id']

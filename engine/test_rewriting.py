@@ -1,12 +1,12 @@
 import json
 from pathlib import Path
-import sqlite3
 import unittest
 from unittest.mock import patch
 
 import setting
 from test_solo import install_eye_rewrites
 import state
+from native_db import temporary
 import timeline as tree
 from simulation import SimulationPipeline
 
@@ -23,7 +23,7 @@ def turn(*actions, **extra):
 
 class ActionQueue(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         tree.schema(self.db)
         self.root = state.initial()
@@ -34,9 +34,13 @@ class ActionQueue(unittest.TestCase):
     def test_sequential_payments_preview_and_fork(self):
         request = turn(pay('one', 10), pay('two', 3, 'tursom', 'anna'), payments=[
             {'from': 'anna', 'to': 'external', 'amount': 2, 'reason': '服务费'}])
-        before = self.db.total_changes
-        preview = tree.reader(self.db, 0).preview(request)
-        self.assertEqual(before, self.db.total_changes)
+        self.db.commit()
+        before = self.db.info()
+        with self.db:
+            self.db.begin()
+            preview = tree.reader(self.db, 0).preview(request)
+        self.assertEqual(self.db.info(), before)
+        self.assertEqual(list(tree.nodes(self.db)), [(0, None, 0)])
         node = tree.play(self.db, request)
         result = tree.load(self.db, node)
         self.assertEqual(result['turn']['outcomes'], preview['turn']['outcomes'])
@@ -73,6 +77,7 @@ class ActionQueue(unittest.TestCase):
             window.reason = '需要回应'
         with patch('simulation._Window.run', interrupt):
             result = SimulationPipeline().execute_turn('main', None, self.db, turn=turn(pay('one', 10)))
+        self.assertEqual(result['actual_end_time'], 0)
         latest = tree.load(self.db, result['node'])
         self.assertEqual(latest['turn']['outcomes'], [])
         self.assertEqual(latest['characters']['anna']['cash'], 10)
@@ -83,16 +88,20 @@ class CompositionLedger(unittest.TestCase):
         examples = Path(__file__).resolve().parents[1] / 'examples'
         install_eye_rewrites(self, examples)
         self.request = json.loads((examples / 'apply-drops.json').read_text())
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         tree.schema(self.db)
         self.root = state.initial(story_id='eye-rewrites')
         tree.start(self.db, self.root)
 
     def test_history_quantity_and_projection_are_independent(self):
-        writes = self.db.total_changes
-        result = SimulationPipeline().execute_turn('main', None, self.db, turn=self.request, dry_run=True)
-        self.assertEqual(self.db.total_changes, writes)
+        self.db.commit()
+        before = self.db.info()
+        with self.db:
+            self.db.begin()
+            result = SimulationPipeline().execute_turn('main', None, self.db, turn=self.request, dry_run=True)
+        self.assertEqual(self.db.info(), before)
+        self.assertEqual(list(tree.nodes(self.db)), [(0, None, 0)])
         self.assertEqual(result['actual_end_time'], 1)
         # The authoring files are not part of settlement once the story has started.
         with patch.object(setting, 'rewrite_library', side_effect=AssertionError('live reload')):

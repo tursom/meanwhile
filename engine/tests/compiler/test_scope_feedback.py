@@ -2,16 +2,18 @@
 
 from dataclasses import replace
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
+from uuid import uuid4
 
 from compiler import schema
 from domains.speech import Hearing
-from native_facts import NativeFacts
-from runtime import Access
+from native_db import NativeDB
+from native_scopes import Binding
+from runtime import Access, Conflict
 from runtime.persistent import PersistentRuntime
 from runtime.store import TimelineStore
+from story_server.turn_binding import TurnBinding
 from test_native_facts import close, say, street
 import timeline
 
@@ -70,27 +72,69 @@ class FeedbackFixture:
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / 'trial.sqlite'
-        self.connect()
         initial, self.programs = self.bindings()
-        with self.store.bind():
-            timeline.start(self.db, root)
-            PersistentRuntime.create(self.ir, lambda: self.full, self.store, initial=initial, programs=self.programs)
-        self.store.fork('main', 'other', 0)
+        self.start(root, initial)
+        self.fork('other', 0)
+
+    def start(self, root, initial):
+        def sample(point, kind, receipt):
+            if kind == 'action' and receipt['outcome']['roles']['actor'] == 'character:anna':
+                return receipt['outcome']
+            return self.channel.sample(point, kind, receipt)
+
+        def plan(actor, intent, rows):
+            if intent['input'] == '发言':
+                return self.channel.plan(actor, intent, rows)
+            return self.response_plan([row['value'] for row in rows])
+
+        self.access = self.local
+        turn = TurnBinding('feedback/1', self.ir, lambda: self.authority(), None, {}, plan,
+                           lambda read: {'scope': read(self.target)['scope']},
+                           lambda intent, facts, text: facts['scope'] == self.target and bool(text),
+                           lambda intent, facts: '门边传来人声。' if intent['input'] == '发言' else '片刻过去。', sample)
+        self.binding = Binding('feedback', turn, initial=initial, programs=self.programs)
+        self.authority = lambda: self.full
+        self.connect()
+        self.db.start_facts(root)
+        self.store = TimelineStore(self.db)
 
     def connect(self):
-        self.db = sqlite3.connect(self.path)
+        self.db = NativeDB(self.path, 'rw' if self.path.exists() else 'rwc')
         self.addCleanup(self.db.close)
-        self.store = TimelineStore(self.db)
+        self.db.binding = self.binding
+        if not self.db.creating:
+            self.store = TimelineStore(self.db)
+
+    def fork(self, name, revision):
+        position = self.db.info()['branches']['main']
+        self.assertEqual(position['revision'], revision)
+        self.db.fork(name, position['head'])
+
+    def rewind(self, head, revision):
+        position = self.db.info()['branches']['main']
+        self.assertEqual(position['revision'], revision)
+        self.assertEqual(self.db.undo('main', position)['branches']['main']['head'], head)
+
+    def respond_turn(self, branch, revision, actions, plan, *, minutes=1, revoke=None):
+        position = self.db.info()['branches'][branch]
+        if position['revision'] != revision:
+            raise Conflict('stale revision')
+        self.authority = lambda: self.access
+        self.response_plan = plan
+
+        def publish(finish):
+            if revoke:
+                self.access = replace(self.local, **{revoke: frozenset()})
+            return finish()
+
+        return self.db.play(dict(input='等', minutes=minutes, actions=actions), branch=branch,
+                            expected=position, request_id=uuid4().hex, publish=publish)['result']
 
     def speak(self, branch, *actions):
         rt = PersistentRuntime.open(self.ir, lambda: self.full, self.store, branch, programs=self.programs)
-        turn = dict(input='发言', narration='门边传来人声。', minutes=0, actions=list(actions))
-        trace = NativeFacts(self.channel.sample)
-        rev = rt.revision
-        with self.store.bind(branch, expected_revision=rev):
-            timeline.play(self.db, turn, branch=branch, recorder=trace)
-            commands = self.channel.plan('tursom', turn, trace.rows)
-            rt.commit(commands, expected_revision=rev)
+        self.authority = lambda: self.full
+        self.db.play(dict(input='发言', minutes=0, actions=list(actions)), branch=branch,
+                     expected=self.db.info()['branches'][branch], request_id=uuid4().hex)
         return rt.view(self.target)
 
 
@@ -119,13 +163,10 @@ class ScopeFeedbackTest(FeedbackFixture, unittest.TestCase):
             if decision['open']:
                 actions.append(dict(id='reply', type='spatial.SetDoor', roles={'actor': 'character:anna'},
                                     params={'passage': passage, 'door': 'open'}))
-            turn = dict(input='等', minutes=minutes, actions=actions, narration='门开了。' if actions else '片刻过去。')
-            with self.store.bind(branch, expected_revision=rev):
-                node = timeline.play(self.db, turn, branch=branch)
-                if revoke:
-                    self.access = replace(self.local, read=frozenset())
-                prepared.publish(self.store, branch, rev)
-            return timeline.load(self.db, node)
+            advance = dict(op='advance', scope=self.target, metric=self.metrics['elapsed'], delta=minutes)
+            result = self.respond_turn(branch, rev, actions, lambda rows: [advance], minutes=minutes,
+                                       revoke='read' if revoke else None)
+            return self.db.read(result['node'])
         finally:
             prepared.discard()
 
@@ -187,4 +228,4 @@ class ScopeFeedbackTest(FeedbackFixture, unittest.TestCase):
             with self.assertRaises(error):
                 self.respond('main', **kwargs)
             self.assertEqual(self.store.load('main'), before)
-            self.assertEqual(self.db.execute('SELECT count(*) FROM nodes').fetchone()[0], 2)
+            self.assertEqual(len(list(timeline.nodes(self.db))), 2)

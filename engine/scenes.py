@@ -6,7 +6,7 @@ from functools import cached_property
 
 from copy import deepcopy
 
-from domains import lifecycle
+import meanwhile_native as _native
 from observation import ObserverContext, observation_sources, position
 from type_modules import extension_field
 from worldgraph import WorldGraph
@@ -29,27 +29,7 @@ def start_layout(start, world, catalog, definitions):
 
 def seed(state, start, world):
     layout = start_layout(start, world, state.get('resources', {}).get('catalog'), state['definitions'])
-    if layout is None:
-        state.update(scenes={}, passages={}, pending=[])
-        sync_location(state)
-        return
-    data = deepcopy(layout)
-    rooms, edges = data.get('scenes', {}), data.get('passages', {})
-    default = start.scene
-    for room in rooms.values():
-        room['last_updated'] = state['world']['elapsed_minutes']
-    state.update(scenes=rooms, passages=edges, pending=[])
-    for who, person in state['characters'].items():
-        if 'spatial' in person:
-            check(isinstance(person['spatial'], dict), f'{who} 的 spatial 必须是对象')
-            here = person['spatial'].setdefault('scene', default)
-            check(isinstance(here, str) and here in rooms, f'{who} 缺少有效初始场景：{here}')
-    sync_location(state)
-    holders = owners(state)
-    for key, item in state['items'].items():
-        if key not in holders and 'location' not in item:
-            check(default is not None, f'{key} 缺少初始位置')
-            item['location'] = {'relation': 'at', 'scene': default}
+    _native.spatial_seed(state, deepcopy(layout), start.scene)
 
 
 def where(state, who):
@@ -59,74 +39,24 @@ def where(state, who):
 
 
 def _location(state):
-    here = where(state, state['controlled_id'])
-    if here is None:
-        return None
-    check(isinstance(here, str) and here in state['scenes'], f'未知场景：{here}')
-    return state['scenes'][here]['name']
+    return _native.spatial_location(state)
 
 
 def sync_location(state):
-    state['world']['location'] = _location(state)
+    _native.spatial_sync(state)
 
 
 def owners(state):
-    result = {}
-    for who, person in state['characters'].items():
-        inventory = person.get('inventory', ())
-        for item in inventory:
-            check(item in state['items'], f'未知物品：{item}')
-            check(item not in result, f'{item} 被重复持有')
-            result[item] = who
-        held = [item for item in person.get('hands', {}).values() if item is not None]
-        check(len(held) == len(set(held)), '同一物品不能重复占用两只手')
-        check(all(item in inventory for item in held), f'{who} 手中物品不在随身物品中')
-    return result
+    return _native.spatial_owners(state)
 
 
 def graph(state):
-    rooms = state['scenes']
-    links = {key: {} for key in rooms}
-    for key, edge in state['passages'].items():
-        a, b = edge.get('a'), edge.get('b')
-        check(a in rooms and b in rooms and a != b, f'通道端点无效：{key}')
-        check(b not in links[a], f'重复通道：{a} 与 {b}')
-        check(edge.get('door') in ('open', 'closed', 'locked'), f'通道缺少有效门状态：{key}')
-        links[a][b] = links[b][a] = key
-    return links
+    return _native.spatial_graph(state)
 
 
 def item_rooms(state, holders=None):
     """Resolve nested containers to the room of the outer item or its carrier."""
-    if holders is None:
-        holders = owners(state)
-    result = {}
-    for item in state['items']:
-        path = set()
-        key = item
-        while key not in result:
-            check(key in state['items'] and key not in path, f'物品引用不存在或循环嵌套：{key}')
-            path.add(key)
-            loc = state['items'][key].get('location')
-            if key in holders:
-                check(not loc, f'{key} 同时在背包和场景中')
-                result[key] = where(state, holders[key])
-                break
-            check(loc and bool(loc.get('scene')) != bool(loc.get('target')), f'{key} 必须有唯一位置')
-            if loc.get('scene'):
-                room = loc['scene']
-                check(room in state['scenes'], f'{key} 所在场景不存在')
-                if loc.get('anchor') is not None:
-                    check(loc['anchor'] in (state['scenes'][room].get('facilities') or {}), f'{key} 设施不存在')
-                else:
-                    check(loc.get('relation') == 'at', f'{key} 缺少定位目标')
-                result[key] = room
-                break
-            check(loc.get('anchor') is None and loc.get('relation') != 'at', f'{key} 容器位置无效')
-            key = loc['target']
-        for part in path:
-            result[part] = result[key]
-    return result
+    return _native.spatial_item_rooms(state, holders)
 
 
 def validate(state):
@@ -159,108 +89,16 @@ def validate(state):
 
 
 def move(previous, state, routes, changes, *, trace=None):
-    links = graph(state)
-    for who, edits in changes.get('characters', {}).items():
-        if 'spatial' in edits:
-            check('spatial' in previous['characters'][who] and 'scene' not in edits['spatial'],
-                  f'{who} 不能直接设置位置')
-    for key, old in previous['passages'].items():
-        check(key in state['passages'], '已有通道不能移除')
-        edge = state['passages'][key]
-        check((old['a'], old['b']) == (edge['a'], edge['b']), '已有通道不能改接')
-        check(not (old['door'] == 'locked' and edge['door'] == 'open'), '锁门需先解锁至 closed')
-    for who, route in routes.items():
-        here = where(state, who)
-        check(here in links, f'{who} 没有可移动的起点')
-        check(route, '移动路线不能为空')
-        for dest in route:
-            key = links[here].get(dest)
-            check(key and state['passages'][key]['door'] == 'open', f'{here} 到 {dest} 没有打开的通道')
-            if trace is not None:
-                ref = 'passage:' + key
-                trace.result.setdefault('route', []).append((here, ref, state['generations'][ref], dest))
-            here = dest
-        person = state['characters'][who]
-        edits = changes.get('characters', {}).get(who, {})
-        moved = {'spatial': {'scene': here, 'anchor': None, 'facing': None, 'covered_by': None,
-                             **edits.get('spatial', {})}}
-        for field in ('posture', 'gaze_scene'):
-            if field in person and field not in edits:
-                moved[field] = None
-        if 'pose' in person and 'pose' not in edits:
-            moved['pose'] = '刚刚抵达。'
-            if 'pose_brief' in person and 'pose_brief' not in edits:
-                moved['pose_brief'] = None
-        person.update(moved)
-        if trace is not None:
-            trace.claims.update(('character:' + who, field) for field in moved)
-    for who, person in state['characters'].items():
-        if person.get('gaze') and 'gaze' not in changes.get('characters', {}).get(who, {}):
-            here = where(state, who)
-            if here is None or here != where(state, person['gaze']):
-                person['gaze'] = None
-    sync_location(state)
+    _native.spatial_move(previous, state, routes, changes, trace=trace)
 
 
 def relocate_items(previous, state, changes, routes=()):
-    # Movement precedes handoff. A carried container moves all its contents.
-    for who, edits in changes.get('characters', {}).items():
-        for field in ('inventory', 'hands', 'outfit'):
-            if field in edits:
-                check(field in previous['characters'][who], f'{who} 没有 {field} 能力')
-    for key, old in previous['items'].items():
-        check(key in state['items'] and state['items'][key]['name'] == old['name'],
-              f'不能移除或更换已有物品身份：{key}')
-    before, after = owners(previous), owners(state)
-    carried = {**previous, 'characters': state['characters']}
-    original = item_rooms(carried, before)
-    for key, item in state['items'].items():
-        edit = changes.get('items', {}).get(key, {})
-        if 'location' in edit:
-            item['location'] = edit['location']
-        elif key in after:
-            item['location'] = None
-        elif key in before:
-            check(original[key] is not None, f'{key} 缺少放下位置')
-            item['location'] = {'scene': original[key], 'relation': 'at', 'anchor': None, 'target': None}
-        elif key not in original:
-            here = where(state, state['controlled_id'])
-            check(here is not None, f'{key} 需要明确指定位置')
-            item['location'] = {'scene': here, 'relation': 'at'}
-    final = item_rooms(state, after)
-    moved = set()
-    for key, room in original.items():
-        check(room == final[key], f'{key} 不能跨场景取放，请先随身携带再移动')
-        if room is None:
-            check(before.get(key) == after.get(key) and
-                  previous['items'][key].get('location') == state['items'][key].get('location'),
-                  f'{key} 无位置，不能取放')
-        old = previous['items'][key].get('location') or {}
-        new = state['items'][key].get('location') or {}
-        if (before.get(key) != after.get(key) or before.get(key) in routes or
-                any(old.get(field) != new.get(field) for field in ('scene', 'target', 'anchor', 'relation'))):
-            moved.add(key)
-    edits = changes.get('items', {})
-    for key, edit in edits.items():
-        if 'lifecycle' in edit:
-            item = state['items'][key]
-            detail = (item.get('lifecycle') or {}).get('detail')
-            check(not detail or lifecycle.public_placement(item, detail['scene']),
-                  f'{key} 降级目标必须匹配物品最终所在的公开位置')
-    lifecycle.invalidate_placements(state['items'], moved, edits)
+    _native.spatial_relocate(previous, state, changes, routes)
 
 
 def apply_native(previous, state, routes, changes, *, trace=None):
     """Settle a staged native edit, without running or registering scene tasks."""
-    touched = {where(state, who) for who in routes}
-    move(previous, state, routes, changes, trace=trace)
-    relocate_items(previous, state, changes, routes)
-    for route in routes.values():
-        touched.update(route)
-    for key in changes.get('passages', {}):
-        edge = state['passages'][key]
-        touched.update((edge['a'], edge['b']))
-    return touched
+    return _native.spatial_apply(previous, state, routes, changes, trace=trace)
 
 
 class SceneTasks:
@@ -271,13 +109,7 @@ class SceneTasks:
         self.tracing = tracing
 
     def _assign(self, props, key, value):
-        if self.tracing:
-            change = {'after': value}
-            if key in props:
-                change['before'] = props[key]
-        props[key] = value
-        if self.tracing:
-            return change
+        return _native.spatial_assign(props, key, value, self.tracing)
 
     @cached_property
     def positions(self):
@@ -304,41 +136,17 @@ class SceneTasks:
         return parent in patch and (not child or patch[parent] is None or child in patch[parent])
 
     def facility(self, task, apply):
-        fixtures = self.state['scenes'][task['scene']].get('facilities') or {}
-        target = task.get('target')
-        if apply:
-            if target in fixtures:
-                return self._assign(fixtures, target, task['value'])
-        else:
-            check(target in fixtures, '设施不在任务场景')
+        return _native.spatial_task(self.state, task, 'facility', apply, self.tracing, None)
 
     def lighting(self, task, apply):
-        check(task.get('target') is None, '灯光任务无需指定目标')
-        if apply:
-            room = self.state['scenes'][task['scene']]
-            room['environment'] = dict(room.get('environment') or {})
-            return self._assign(room['environment'], 'lighting', task['value'])
+        return _native.spatial_task(self.state, task, 'lighting', apply, self.tracing, None)
 
     def pose(self, task, apply):
-        target = task.get('target')
-        person = self.state['characters'].get(target, {})
-        check(target != self.state['controlled_id'], '不得自动替玩家行动')
-        if apply:
-            if 'pose' in person and position(person) == task['scene']:
-                return self._assign(person, 'pose', task['value'])
-        else:
-            check(where(self.state, target) == task['scene'], '人物不在任务场景')
-            check('pose' in person, '任务目标没有 pose 字段')
+        check(task.get('target') != self.state['controlled_id'], '不得自动替玩家行动')
+        return _native.spatial_task(self.state, task, 'pose', apply, self.tracing, None)
 
     def temperature(self, task, apply):
-        target = task.get('target')
-        here = self.positions.get(target) == task['scene']
-        check(re.fullmatch(r'-?[0-9]{1,4}', task['value']), '温度须填整数文本')
-        if apply:
-            if here:
-                return self._assign(self.state['items'][target], 'temperature', int(task['value']))
-        else:
-            check(here, '物品不在任务场景')
+        return _native.spatial_task(self.state, task, 'temperature', apply, self.tracing, self.positions)
 
     handlers = {'facility': facility, 'lighting': lighting, 'pose': pose, 'temperature': temperature}
 
@@ -350,18 +158,7 @@ class SceneTasks:
 
 
 def schedule(state, tasks):
-    if not tasks:
-        return
-    now = state['world']['elapsed_minutes']
-    handlers = SceneTasks(state)
-    seen = {(event['due'], handlers.slot(event['task'])) for event in state['pending']}
-    for task in tasks:
-        handlers.run(task, apply=False)
-        due, slot = now + task['after'], handlers.slot(task)
-        check((due, slot) not in seen, f'场景定时任务冲突：{due} {slot}')
-        seen.add((due, slot))
-        state['pending'].append({'due': due, 'task': task})
-    state['pending'].sort(key=lambda entry: entry['due'])
+    _native.spatial_schedule(state, tasks, SceneTasks(state))
 
 
 def _check_action_edits(previous, state, changes):
@@ -396,26 +193,9 @@ def _check_action_edits(previous, state, changes):
 
 def finish(previous, state, changes):
     turn = state['turn']
-    now = state['world']['elapsed_minutes']
     if turn.get('actions'):
         _check_action_edits(previous, state, changes)
-    touched = {here for who in state['characters'] if (here := where(state, who)) is not None}
-    for key in changes.get('scenes', {}):
-        check(state['scenes'][key].get('name', '').strip(), '新场景需要名称')
-        touched.add(key)
-    touched.update(apply_native(previous, state, turn['routes'], changes))
-    for room in touched:
-        state['scenes'][room]['last_updated'] = now
-    # A pending activity belongs to the original room, not a later return to it.
-    positions = item_rooms(state)
-    def still_here(task):
-        target = task['target']
-        if task['kind'] == 'pose':
-            return where(state, target) == task['scene']
-        if task['kind'] == 'temperature':
-            return positions.get(target) == task['scene']
-        return True
-    state['pending'] = [e for e in state['pending'] if still_here(e['task'])]
+    _native.spatial_finish(previous, state, changes)
     schedule(state, turn['schedule'])
 
 

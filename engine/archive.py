@@ -16,6 +16,7 @@ import local_files as files
 from timeline import DB_VERSION
 
 
+APPLICATION_ID = 0x4D574C44  # MWLD
 CHUNK = 1024 * 1024
 MAX_SIZE = 8 * 1024**3
 
@@ -65,34 +66,83 @@ def existing(path):
     return source
 
 
+class UnsupportedFormat(ValueError):
+    def __init__(self, version):
+        self.user_version = version
+        super().__init__(f'不支持的数据库格式（user_version={version}，需要 MWLD/{DB_VERSION}）')
+
+
+def _check_format(db):
+    # Only inspect the physical container here. Rust owns the record encoding.
+    db.execute('PRAGMA trusted_schema=OFF')
+    version, = db.execute('PRAGMA user_version').fetchone()
+    if (version != DB_VERSION or db.execute('PRAGMA application_id').fetchone() != (APPLICATION_ID,)
+            or db.execute("SELECT type FROM sqlite_schema WHERE name='records'").fetchone() != ('table',)
+            or list(db.execute('PRAGMA table_xinfo(records)')) != [
+                (0, 'k', 'BLOB', 1, None, 1, 0), (1, 'v', 'BLOB', 1, None, 0, 0)]):
+        raise UnsupportedFormat(version)
+
+
 def _check(db):
-    if db.execute('PRAGMA user_version').fetchone() != (DB_VERSION,):
-        raise ValueError('不支持的数据库格式')
+    _check_format(db)
     if (db.execute('PRAGMA integrity_check').fetchone() != ('ok',)
             or db.execute('PRAGMA foreign_key_check').fetchone() is not None):
         raise ValueError('存档完整性检查失败')
-    if not db.execute('''SELECT 1 FROM active JOIN branches ON name=branch
-                         JOIN nodes ON nodes.id=head WHERE singleton=1''').fetchone():
-        raise ValueError('存档没有有效的当前节点')
-    db.execute('SELECT name, node FROM tags LIMIT 0')
-    if db.execute('SELECT 1 FROM nodes WHERE NOT json_valid(snapshot) LIMIT 1').fetchone():
-        raise ValueError('存档含无效的快照 JSON')
+
+
+def _check_nodes(path):
+    """Check references on a private file, never reopen the exclusively locked source."""
+    from native_db import NativeDB
+    import timeline as tree
+
+    with closing(NativeDB(path, 'ro')) as db, db:
+        db.begin()
+        info = db.info()
+        if not info['save_id'] or info['active'] not in info['branches']:
+            raise ValueError('存档没有有效的当前分支')
+        steps = {}
+        for node, parent, step in tree.nodes(db):
+            if node == 0:
+                if parent is not None or step != 0:
+                    raise ValueError('存档起点无效')
+            elif parent not in steps or step != steps[parent] + 1:
+                raise ValueError('存档节点父链无效')
+            steps[node] = step
+        if (not steps or info['next'] != max(steps) + 1
+                or any(pos['head'] not in steps for pos in info['branches'].values())
+                or any(node not in steps for node in info['tags'].values())):
+            raise ValueError('存档节点引用无效')
 
 
 @contextmanager
-def _exclusive(path):
-    # Also refuse a live SQLite transaction outside the CLI/admin directory lock.
-    with closing(sqlite3.connect(f'{path.as_uri()}?mode=rw', uri=True, timeout=0)) as db:
-        db.execute('BEGIN EXCLUSIVE')
-        existing(path)
-        yield db
+def _container(path, *, exclusive=False):
+    options = 'mode=rw' if exclusive else 'mode=ro&immutable=1'
+    try:
+        with closing(sqlite3.connect(f'{path.absolute().as_uri()}?{options}', uri=True, timeout=0)) as db:
+            if exclusive:
+                # Also refuse SQLite users outside the CLI/admin directory lock.
+                db.execute('BEGIN EXCLUSIVE')
+                existing(path)
+            yield db
+    except sqlite3.OperationalError as exc:
+        raise OSError('存档无法读写或正在使用') from exc
+    except sqlite3.Error as exc:
+        raise ValueError('存档数据库格式错误或已损坏') from exc
+
+
+def _inspect(path, *, full=False):
+    with _container(path) as db:
+        if full:
+            _check(db)
+        else:
+            _check_format(db)
 
 
 @contextmanager
 def reserve(path, *, check=False):
     """Prevent concurrent database access while retiring a hot file."""
     stamp = _stamp(path)
-    with _exclusive(path) as db:
+    with _container(path, exclusive=True) as db:
         if check:
             _check(db)
         if os.name != 'nt':
@@ -183,8 +233,12 @@ def pack(path):
         staging = Path(tmp) / 'archive.zst'
         stamp = _stamp(path)
         try:
-            if _compress(src, staging) != _decode(staging):
-                raise ValueError('归档回读与源文件不一致')
+            digest = _compress(src, staging)
+            verified = Path(tmp) / 'verified.sqlite'
+            with verified.open('xb') as dst:
+                if digest != _decode(staging, dst):
+                    raise ValueError('归档回读与源文件不一致')
+            _check_nodes(verified)
         except zstd.ZstdError as exc:
             raise ValueError(f'压缩失败：{exc}') from exc
         _publish(path, staging, path, stamp)
@@ -200,6 +254,7 @@ def materialize(path, mode):
     elif mode in ('ro', 'rw'):
         source = existing(path)
         if source == path:
+            _inspect(path)
             yield path
             return
     else:
@@ -208,7 +263,10 @@ def materialize(path, mode):
     with TemporaryDirectory(dir=path.parent) as tmp:
         staging = Path(tmp) / 'slot.sqlite'
         stamp = _stamp(source)
-        if source is not None:
+        if source is None:
+            # Only this private staging name may be initialized as an empty file.
+            staging.touch(mode=0o600, exist_ok=False)
+        else:
             try:
                 with staging.open('xb') as dst:
                     digest = _decode(source, dst)
@@ -217,11 +275,15 @@ def materialize(path, mode):
             with staging.open('rb') as src:
                 if hashlib.file_digest(src, 'sha256').digest() != digest:
                     raise ValueError('解档回读与归档内容不一致')
-            with closing(sqlite3.connect(f'{staging.as_uri()}?immutable=1', uri=True)) as db:
-                _check(db)
+            _inspect(staging, full=True)
+            _check_nodes(staging)
         yield staging
         if mode != 'ro':
-            existing(staging)  # Never publish a database with outstanding sidecars.
+            if existing(staging) != staging:
+                raise ValueError('存档暂存文件无效')
+            _inspect(staging)
+            if source is None:
+                _check_nodes(staging)  # A schema without a committed root is not a save.
             _publish(path, staging, source, stamp)
 
 

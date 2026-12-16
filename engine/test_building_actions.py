@@ -1,10 +1,10 @@
 """Exercise native settlement on private snapshots, independently of the task envelope."""
 
 from copy import deepcopy
-import sqlite3
 import unittest
 from unittest.mock import patch
 
+from native_db import temporary
 import scenes
 from simulation import SimulationPipeline
 import state
@@ -136,7 +136,7 @@ class BuildingActions(unittest.TestCase):
         self.reject(self.root, PROMOTE, process(), process())
 
     def test_interrupted_endpoint_skips_allocations_and_dependencies(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, self.root)

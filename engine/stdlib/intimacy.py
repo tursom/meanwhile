@@ -74,6 +74,9 @@ def build(m):
                 depth=m.property('depth', 'std.Percentage', '顺从空间深度', audience='self', unit='%'),
                 drop_risk=m.property('drop_risk', 'std.Percentage', '事后低落风险', audience='self',
                                     unit='%', importance='low'))
+    use_count = m.define('UseCount', 'core.Integer', min=0)
+    m.component('PartUsage',
+                uses=m.property('uses', use_count, '累计使用次数', audience='hidden', unit='次', importance='low'))
 
 
 MODULE = StandardModule(
@@ -81,6 +84,7 @@ MODULE = StandardModule(
     actions={
         'intimacy.SetConsent': behavior.consent,
         'intimacy.SetAftercare': behavior.aftercare,
+        'intimacy.RecordUse': behavior.record_use,
     },
     rewrites={
         'transforms': {

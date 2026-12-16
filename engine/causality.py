@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
-import json
 
 from beliefs import BeliefEngine, check_id
 from constraints import ConstraintEngine
@@ -83,14 +82,7 @@ def _event(raw, node_id):
     return CausalEvent(**{**raw, 'recorded_at': node_id})
 
 
-def _body(record):
-    # JSON comparison distinguishes bool, int and float, unlike Python equality.
-    data = thaw(record)
-    del data['recorded_at']
-    return json.dumps(data, sort_keys=True, allow_nan=False)
-
-
-def _project_specs(overlay, event):
+def _project_specs(overlay, event, *, candidates=True):
     constraints = ConstraintEngine()
     # Close first, but retain the original spec index for stable projection IDs.
     for spec in event.projections_spec:
@@ -110,9 +102,9 @@ def _project_specs(overlay, event):
         elif kind == 'belief':
             BeliefEngine().add(overlay, spec, event, index)
         elif kind == 'director_candidate':
-            from director import register_candidate
-
-            register_candidate(overlay, thaw(spec), event.valid_time)
+            if candidates:
+                from director import register_candidate
+                register_candidate(overlay, thaw(spec), event.valid_time)
         elif kind != 'close_persistent':
             raise ValueError('Unknown projection type')
     if event.event_type == 'menu_update':
@@ -148,23 +140,12 @@ class EventProjector:
         return self._project(overlay, event)
 
     def _project(self, overlay, event):
-        key = f'causal/events/{event.event_id}'
-        record = canonical_freeze(event)
-        previous = overlay.get(key)
-        if previous is not None:
-            if _body(previous) != _body(record):
-                raise ImmutableFactConflict(f'Conflicting event_id: {event.event_id}')
-            return False
-
-        for parent_id in event.causal_parents:
-            parent = overlay.get(f'causal/events/{parent_id}')
-            if parent is None:
-                raise ValueError(f'Missing parent: {parent_id}')
-            if parent['valid_time'] > event.valid_time or parent['recorded_at'] > event.recorded_at:
-                raise ValueError(f'Parent in the future: {parent_id}')
-
+        from simulation import _native
         child = overlay.fork_child()
-        child.put(key, record)
+        keys = ('causal/events/' + k for k in (event.event_id, *event.causal_parents))
+        private = {k: thaw(overlay.get(k)) for k in keys}
+        if not _native(child, 'merge', event=thaw(canonical_freeze(event)), private=private)['added']:
+            return False
         _project_specs(child, event)
         child.merge_into_parent()
         return True

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
-import sqlite3
 import stat
 import sys
 from typing import Any
@@ -176,16 +175,13 @@ def _open_db(path: Path, mode: str = 'ro'):
     return engine_story.database(path, mode=mode)
 
 
-def _node_summaries(db: sqlite3.Connection) -> tuple[str, int, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    branch, head, _ = tree.active(db)
-    branches = [
-        {'name': name, 'head': node, 'step': step, 'active': name == branch}
-        for name, node, step in db.execute('SELECT name, id, step FROM branches JOIN nodes ON id=head ORDER BY name')
-    ]
-    tags = [
-        {'name': name, 'node': node, 'step': step}
-        for name, node, step in db.execute('SELECT name, id, step FROM tags JOIN nodes ON id=node ORDER BY name')
-    ]
+def _node_summaries(db) -> tuple[str, int, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    info = db.info()
+    branch = info['active']
+    head = info['branches'][branch]['head']
+    branches = [{'name': name, 'head': pos['head'], 'active': name == branch}
+                for name, pos in sorted(info['branches'].items())]
+    tags = [{'name': name, 'node': node} for name, node in sorted(info['tags'].items())]
     by_node_branches: dict[int, list[str]] = {}
     for b in branches:
         by_node_branches.setdefault(b['head'], []).append(b['name'])
@@ -194,7 +190,10 @@ def _node_summaries(db: sqlite3.Connection) -> tuple[str, int, list[dict[str, An
         by_node_tags.setdefault(t['node'], []).append(t['name'])
 
     nodes: list[dict[str, Any]] = []
+    steps = {}
     for node_id, parent_id, step, summary in tree.summaries(db):
+        if node_id in by_node_branches or node_id in by_node_tags:
+            steps[node_id] = step
         turn = summary.get('turn') or {}
         nodes.append({
             'id': node_id,
@@ -208,10 +207,14 @@ def _node_summaries(db: sqlite3.Connection) -> tuple[str, int, list[dict[str, An
             'tags': by_node_tags.get(node_id, []),
             'is_head': node_id == head,
         })
+    for b in branches:
+        b['step'] = steps[b['head']]
+    for t in tags:
+        t['step'] = steps[t['node']]
     return branch, head, branches, tags, nodes
 
 
-def _build_node_detail(path: Path, db: sqlite3.Connection, node_id: int) -> dict[str, Any]:
+def _build_node_detail(path: Path, db, node_id: int) -> dict[str, Any]:
     branch, _, _ = tree.active(db)
     view = tree.reader(db, node_id)
     snap = view.full()
@@ -254,16 +257,13 @@ def list_saves() -> dict[str, Any]:
             try:
                 path = _slot_path(name)
                 item['archived'] = archive.existing(path) != path
-                with engine_story.database(path, check_version=False) as db:
-                    ver = db.execute('PRAGMA user_version').fetchone()[0]
-                    item['user_version'] = ver
-                    if ver != tree.DB_VERSION:
-                        item['error'] = f'不支持的数据库格式（user_version={ver}，需要 {tree.DB_VERSION}）'
-                        continue
+                with _open_db(path) as db, db:
+                    db.begin()
+                    item['user_version'] = archive.DB_VERSION
                     branch, head, _ = tree.active(db)
                     summary = tree.summary(db, head)
-                    node_count = db.execute('SELECT COUNT(*) FROM nodes').fetchone()[0]
-                    branch_count = db.execute('SELECT COUNT(*) FROM branches').fetchone()[0]
+                    node_count = sum(1 for _ in tree.nodes(db))
+                    branch_count = len(db.info()['branches'])
                 item.update({
                     'story_id': summary.get('story_id'),
                     'world_id': summary.get('world_id'),
@@ -277,6 +277,8 @@ def list_saves() -> dict[str, Any]:
                     'branch_count': branch_count,
                     'error': None,
                 })
+            except archive.UnsupportedFormat as exc:
+                item.update(user_version=exc.user_version, error=str(exc))
             except Exception as exc:
                 item['error'] = str(exc)
     return {'active_slot': active_name, 'saves': items}
@@ -285,7 +287,8 @@ def list_saves() -> dict[str, Any]:
 def get_save_detail(name: str) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
-    with slots_lock(), _open_db(path) as db:
+    with slots_lock(), _open_db(path) as db, db:
+        db.begin()
         active_name = _active_slot_name()
         archived = archive.existing(path) != path
         branch, head, branches, tags, nodes = _node_summaries(db)
@@ -306,14 +309,16 @@ def get_save_detail(name: str) -> dict[str, Any]:
 def get_save_node(name: str, node_id: int) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
-    with slots_lock(), _open_db(path) as db:
+    with slots_lock(), _open_db(path) as db, db:
+        db.begin()
         return _build_node_detail(path, db, node_id)
 
 
 def diff_save_nodes(name: str, left_id: int, right_id: int) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
-    with slots_lock(), _open_db(path) as db:
+    with slots_lock(), _open_db(path) as db, db:
+        db.begin()
         left = tree.load(db, left_id)
         right = tree.load(db, right_id)
         lines = list(tree.diff(left, right))
@@ -325,7 +330,8 @@ def switch_save(name: str) -> dict[str, Any]:
     path = _slot_path(name)
     with slots_lock():
         archive.regular(engine_story.ACTIVE)
-        with _open_db(path, 'rw') as db:
+        with _open_db(path, 'rw') as db, db:
+            db.begin()
             tree.load(db, tree.active(db)[1])
         engine_story.select(path)
     return {'active_slot': name}
@@ -365,7 +371,8 @@ def copy_save(source_name: str, target_name: str, node_id: int | None = None) ->
     src_path = _slot_path(source_name)
     dst_path = _slot_path(target_name)
     with slots_lock():
-        with _open_db(src_path) as source:
+        with _open_db(src_path) as source, source:
+            source.begin()
             target_node = node_id if node_id is not None else tree.active(source)[1]
             with _open_db(dst_path, 'rwc') as dest, dest:
                 tree.schema(dest)
@@ -377,7 +384,7 @@ def checkout_branch(name: str, branch: str) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
     with slots_lock(), _open_db(path, 'rw') as db, db:
-        db.execute('BEGIN IMMEDIATE')
+        db.begin(write=True)
         tree.checkout(db, branch)
     return get_save_detail(name)
 
@@ -386,7 +393,7 @@ def fork_branch(name: str, branch: str, node_id: int | None = None) -> dict[str,
     refresh_engine_caches()
     path = _slot_path(name)
     with slots_lock(), _open_db(path, 'rw') as db, db:
-        db.execute('BEGIN IMMEDIATE')
+        db.begin(write=True)
         target = node_id if node_id is not None else tree.active(db)[1]
         tree.mark(db, branch, target, branch=True)
     return get_save_detail(name)
@@ -396,7 +403,7 @@ def tag_node(name: str, tag: str, node_id: int | None = None) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
     with slots_lock(), _open_db(path, 'rw') as db, db:
-        db.execute('BEGIN IMMEDIATE')
+        db.begin(write=True)
         target = node_id if node_id is not None else tree.active(db)[1]
         tree.mark(db, tag, target, branch=False)
     return get_save_detail(name)
@@ -406,7 +413,7 @@ def undo_save(name: str) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
     with slots_lock(), _open_db(path, 'rw') as db, db:
-        db.execute('BEGIN IMMEDIATE')
+        db.begin(write=True)
         head = tree.active(db)[1]
         parent_id = tree.parent(db, head)
         tree.move(db, parent_id)
@@ -417,7 +424,7 @@ def control_save(name: str, who: str) -> dict[str, Any]:
     refresh_engine_caches()
     path = _slot_path(name)
     with slots_lock(), _open_db(path, 'rw') as db, db:
-        db.execute('BEGIN IMMEDIATE')
+        db.begin(write=True)
         head = tree.active(db)[1]
         snap = tree.load(db, head)
         next_state = engine_state.switch_control(snap, who)

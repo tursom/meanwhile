@@ -2,11 +2,11 @@ import argparse
 from copy import deepcopy
 import json
 from pathlib import Path
-import sqlite3
 import unittest
 from unittest.mock import patch
 
 import authoring
+from native_db import temporary
 import resource_catalog
 import resource_runtime
 from projection import panel
@@ -180,10 +180,11 @@ class Authoring(unittest.TestCase):
 
 class Timeline(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         timeline.schema(self.db)
         timeline.start(self.db, state.initial())
+        self.db.commit()
         self.root = timeline.active(self.db)[1]
 
     def request(self, action, data=None, receipt=None, branch='main'):
@@ -191,6 +192,7 @@ class Timeline(unittest.TestCase):
                                   version=(receipt or {}).get('version'), approval=(receipt or {}).get('approval'))
         result = []
         with self.db:
+            self.db.begin(write=action == 'apply')
             story.execute(self.db, Path('test.sqlite'), args, branch=branch, emit=result.append)
         return json.loads(result[0])
 
@@ -215,6 +217,8 @@ class Timeline(unittest.TestCase):
             self.assertIn('stone', timeline.load(self.db, node)['graph']['nodes'])
             side = timeline.load(self.db, timeline.position(self.db, 'side')[1])
             self.assertNotIn('magic', side['definitions']['modules'])
+            timeline.move(self.db, done['node'])
+            self.assertEqual(timeline.active(self.db)[1], done['node'])
             timeline.move(self.db, self.root)
             self.assertNotIn('magic', timeline.load(self.db, timeline.active(self.db)[1])['definitions']['modules'])
 
@@ -240,6 +244,8 @@ class Timeline(unittest.TestCase):
         self.assertEqual(timeline.window(self.db, done['node'])['controlled_id'], 'case')
         node = timeline.play(self.db, {'input': '等', 'narration': '等。', 'minutes': 1})
         self.assertIn('luck', timeline.load(self.db, node)['author']['statuses'])
+        timeline.move(self.db, done['node'])
+        self.assertEqual(timeline.active(self.db)[1], done['node'])
         timeline.move(self.db, self.root)
         self.assertNotIn('author', timeline.load(self.db, self.root))
         with self.assertRaises(story.VersionConflict):

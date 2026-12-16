@@ -1,12 +1,12 @@
 """Exercise deadline semantics against both in-memory turns and persisted slices."""
 
 from copy import deepcopy
-import sqlite3
 import unittest
 from unittest.mock import patch
 
 import blocks
 import state
+from native_db import temporary
 import timeline as tree
 import type_modules
 from story_sdk import Component, Event, RuleSet
@@ -25,11 +25,11 @@ def timed(**policy):
 
 class TestPropertyLife(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         tree.schema(self.db)
 
-    def test_remote_native_and_inline_expiry_without_cas_writes(self):
+    def test_remote_native_and_inline_expiry_without_history_rewrites(self):
         data = large_world(0)
         for actor in data['characters'].values():
             actor['gaze'] = None
@@ -41,12 +41,14 @@ class TestPropertyLife(unittest.TestCase):
         tree.start(self.db, data)
         start = tree.reader(self.db, 0)
         self.assertNotIn('anna', start.window()['characters'])
-        self.assertNotIn('characters/anna', start.hot['tracking']['expiry'])
+        self.assertEqual(start.hot['tracking']['expiry']['characters/anna'],
+                         {'intimacy.extensions.temp': 4, 'intimacy.willingness': 1})
         self.assertNotIn('$pulse', start.hot)
         with patch.object(blocks.View, 'full', side_effect=AssertionError('global read')):
             one = tree.play(self.db, turn(1))
             two = tree.play(self.db, turn(3))
-            self.assertEqual(start.root, tree.reader(self.db, two).root)
+            self.assertEqual(start.root, tree.reader(self.db, 0).root)
+            self.assertNotIn('characters/anna', tree.reader(self.db, two).hot['tracking']['expiry'])
             remote = tree.window(self.db, one, 'anna')['characters']['anna']['intimacy']
             self.assertIsNone(remote['willingness'])
             self.assertEqual(remote['extensions']['temp']['remaining_minutes'], 3)
@@ -56,12 +58,13 @@ class TestPropertyLife(unittest.TestCase):
         self.assertEqual(start.full(), data)
 
     def test_clock_not_input_strings_or_management_steps(self):
-        data = state.advance(state.initial(), turn(0, changes={
-            'characters': {'anna': {'intimacy': {'willingness': 'willing'}}}}))
+        initial = state.initial()
+        draft = turn(0, changes={'characters': {'anna': {'intimacy': {'willingness': 'willing'}}}})
+        data = state.advance(initial, draft)
         managed = state.switch_control(data, 'anna')
         self.assertEqual(managed['tracking'], data['tracking'])
-        tree.start(self.db, state.initial())
-        tree.append(self.db, data)
+        tree.start(self.db, initial)
+        self.assertEqual(tree.load(self.db, tree.play(self.db, draft)), data)
         tree.append(self.db, managed)
         view = tree.reader(self.db, 2)
         self.assertEqual(view.full(), managed)
@@ -94,7 +97,10 @@ class TestPropertyLife(unittest.TestCase):
         tree.play(self.db, turn(0))
         other = tree.play(self.db, turn(0))
         self.assertEqual(tree.load(self.db, other)['components'], with_battery(base, 0))
+        tree.checkout(self.db, 'main')
+        tree.move(self.db, after)
         tree.move(self.db, second)
+        self.assertEqual(tree.position(self.db, 'other')[1], other)
         self.assertEqual(tree.load(self.db, tree.play(self.db, turn(0)))['components'], with_battery(base, 7))
 
     def test_rule_refresh_and_once(self):
@@ -127,6 +133,8 @@ class TestPropertyLife(unittest.TestCase):
                                             'permit': {'property': 'buff.pass', 'value': True}}}}}))
         second = tree.play(self.db, turn(2, changes={'characters': {'anna': {'extensions': {'permit': {'value': True}}}}}))
         self.assertNotEqual(tree.reader(self.db, first).root, tree.reader(self.db, second).root)
+        self.assertNotEqual(tree.load(self.db, first)['tracking']['expiry']['characters/anna'],
+                            tree.load(self.db, second)['tracking']['expiry']['characters/anna'])
         third = tree.load(self.db, tree.play(self.db, turn(3)))
         self.assertIn('permit', third['characters']['anna']['extensions'])
         self.assertEqual(third['graph']['nodes']['gem']['properties']['power'], 0)

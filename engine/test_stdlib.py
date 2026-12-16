@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 import json
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +9,7 @@ import contracts
 import setting
 import state
 import stdlib
+from native_db import temporary
 import timeline
 from stdlib import std
 from stdlib.declarations import StandardModule
@@ -142,7 +142,7 @@ class StandardLibraryTest(unittest.TestCase):
     def test_pinned_modules_and_components(self):
         config = self.story(['production', 'progression'])
         data = state.initial(story_id='empty')
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, data)

@@ -1,9 +1,9 @@
-import sqlite3
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
 from domains import evolution
+from native_db import temporary
 import state
 import story
 import timeline
@@ -21,18 +21,21 @@ def pulse(kind=None, ticks=0, who='sleeper', **params):
 
 class EvolutionTest(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         timeline.schema(self.db)
         timeline.start(self.db, state.initial(story_id='chime', seed=1))
+        self.db.commit()
 
     def play(self, draft):
         db = self.db
         node = timeline.active(db)[1]
         before = timeline.load(db, node)
-        changes = db.total_changes
-        preview, _ = story.preview_turn(before, draft, db=db, node=node, agent_version='v')
-        self.assertEqual(db.total_changes, changes)
+        info = db.info()
+        with db:
+            db.begin()
+            preview, _ = story.preview_turn(before, draft, db=db, node=node, agent_version='v')
+        self.assertEqual(db.info(), info)
         after = timeline.load(db, timeline.play(db, draft))
         self.assertEqual(after, preview)
         return after

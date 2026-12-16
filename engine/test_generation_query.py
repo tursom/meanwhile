@@ -1,15 +1,15 @@
-"""Query recorded role generations on a disposable, in-memory timeline."""
+"""Query recorded role generations on a temporary native timeline."""
 
-import sqlite3
 import unittest
 
+from native_db import temporary
 import story
 import timeline as tree
 
 
 class GenerationQuery(unittest.TestCase):
     def test_reused_ref_matches_the_recorded_role_before_limit(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, story.initial())
@@ -32,7 +32,9 @@ class GenerationQuery(unittest.TestCase):
             args = parser.parse_args(['graph', 'outcomes', '--ref', ref, *filters])
             return story.inspect_outcomes(db, node, args)
 
-        writes = db.total_changes
+        db.commit()
+        before = db.info()
+        db.begin()
         rows = query()
         self.assertEqual([(r['node'], r['generations']['part']) for r in rows],
                          [(second, 2), (deleted, 1), (first, 1)])
@@ -43,4 +45,4 @@ class GenerationQuery(unittest.TestCase):
         self.assertEqual(query('--generation', '2', ref='node:clock'), [])
         self.assertEqual(query('--generation', '1', node=deleted), rows[1:])
         self.assertEqual(query('--generation', '2', node=deleted), [])
-        self.assertEqual(db.total_changes, writes)
+        self.assertEqual(db.info(), before)

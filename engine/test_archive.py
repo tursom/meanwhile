@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import archive
+from native_db import NativeDB
 import story
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'admin'), *sys.path]):
@@ -39,16 +40,19 @@ class ArchiveTest(unittest.TestCase):
     def show(self, *args):
         return json.loads(self.cli('show', *args, '--json'))
 
-    def test_version_uses_only_metadata_available_in_hot_frame_and_summary(self):
+    def test_version_agrees_across_native_view_and_summary(self):
         with story.database(self.hot) as db:
+            self.assertIsInstance(db, NativeDB)
             view = story.tree.reader(db, 0)
             token = story.version(self.hot, db, 0, view.full())
             for metadata in (view.hot, story.tree.summary(db, 0)):
                 self.assertEqual(story.version(self.hot, db, 0, metadata), token)
 
     def test_round_trip_current_and_transparent_reads(self):
-        with closing(sqlite3.connect(self.hot)) as db, db:
-            db.execute("INSERT INTO turn_receipts VALUES ('request', 'digest', 'result')")
+        receipt = {'branch': 'main', 'node': 0, 'rendered': '合成回执'}
+        with story.database(self.hot, 'rw') as db, db:
+            db.begin(write=True)
+            db.store_receipt('request', 'digest', receipt)
         self.cli('fork', '另一线')
         self.cli('tag', '起点')
         before = self.show()
@@ -66,10 +70,38 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(set(self.folder.iterdir()), {self.cold, self.marker})
         self.cli('copy', '乙')
         self.assertEqual(self.show('乙')['snapshot'], before['snapshot'])
+        with story.database(self.folder / '乙.sqlite') as db:
+            self.assertIsNone(db.receipt('request'))
         self.assertFalse(self.hot.exists())
         self.cli('restore', '甲')
         self.assertFalse(self.cold.exists())
         self.assertEqual(self.hot.read_bytes(), raw)
+        with story.database(self.hot) as db:
+            self.assertEqual(db.receipt('request', 'digest'), receipt)
+
+    def test_branch_receipt_survives_archive_and_restores_without_resettling(self):
+        self.cli('fork', '支线')
+        draft = {'input': '收下找零', 'narration': '找零到账。', 'minutes': 1,
+                 'payments': [{'from': 'external', 'to': 'anna', 'amount': 10, 'reason': '找零'}]}
+        with story.database(self.hot, 'rw') as db, db:
+            db.begin(write=True)
+            args = dict(branch='支线', expected=db.info()['branches']['支线'], request_id='payment')
+            result = db.play(draft, **args)['result']
+            info = db.info()
+            cash = db.read(0, 'characters', 'anna', 'cash')
+        self.cli('archive', '甲')
+        with story.database(self.hot) as db:
+            self.assertEqual(db.receipt('payment'), result)
+            self.assertEqual(db.info(), info)
+        self.assertFalse(self.hot.exists())
+        self.cli('restore', '甲')
+        with story.database(self.hot, 'rw') as db:
+            replay = db.play(draft, **args)
+            self.assertTrue(replay['replayed'])
+            self.assertEqual(replay['result'], result)
+            self.assertEqual(db.info(), info)
+            self.assertEqual(db.read(info['branches']['支线']['head'], 'characters', 'anna', 'cash'), cash + 10)
+            self.assertEqual(db.read(info['branches']['main']['head'], 'characters', 'anna', 'cash'), cash)
 
     def test_reject_old_database_hot_and_cold(self):
         with closing(sqlite3.connect(self.hot)) as db, db:
@@ -118,6 +150,17 @@ class ArchiveTest(unittest.TestCase):
             self.cli('commit', 'stale', turn=turn)
         self.assertEqual(self.cold.read_bytes(), blob)
         self.assertFalse(self.hot.exists())
+        with self.assertRaisesRegex(RuntimeError, 'abort'), archive.locked(self.folder), \
+                story.database(self.hot, 'rw') as db, db:
+            db.begin(write=True)
+            db.play(turn, branch='main', expected=db.info()['branches']['main'], request_id='aborted')
+            self.assertEqual(db.receipt('aborted')['node'], 1)
+            raise RuntimeError('abort')
+        self.assertEqual(self.cold.read_bytes(), blob)
+        self.assertEqual(set(self.folder.iterdir()), {self.cold, self.marker})
+        with story.database(self.hot) as db:
+            self.assertIsNone(db.receipt('aborted'))
+            self.assertEqual(list(story.tree.nodes(db)), [(0, None, 0)])
         self.cli('commit', token, turn=turn)
         self.assertFalse(self.cold.exists())
         self.assertEqual(self.show()['snapshot']['step'], 1)
@@ -129,7 +172,7 @@ class ArchiveTest(unittest.TestCase):
         self.assertTrue(admin.get_save_detail('甲')['archived'])
         self.assertEqual(admin.get_save_node('甲', 0)['version'], self.show()['version'])
         self.assertEqual(admin.diff_save_nodes('甲', 0, 0)['diffs'], [])
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(ValueError):
             admin.copy_save('甲', '失败', 99)
         self.assertFalse((self.folder / '失败.sqlite').exists())
         admin.copy_save('甲', '副本')
@@ -196,23 +239,71 @@ class ArchiveTest(unittest.TestCase):
     def test_external_sqlite_lock(self):
         with closing(sqlite3.connect(self.hot)) as other:
             other.execute('BEGIN IMMEDIATE')
-            with self.assertRaises(sqlite3.OperationalError):
+            with self.assertRaises(OSError):
                 self.cli('archive', '甲')
-            with self.assertRaises(sqlite3.OperationalError):
+            with self.assertRaises(OSError):
                 admin.delete_save('甲')
         self.assertTrue(self.hot.exists())
         self.assertFalse(self.cold.exists())
 
-    def test_invalid_snapshot_and_foreign_key(self):
-        for change in ("UPDATE nodes SET snapshot='{'", 'UPDATE branches SET head=99'):
-            with closing(sqlite3.connect(self.hot)) as db, db:
-                db.execute('PRAGMA foreign_keys=OFF')
-                db.execute(change)
-            raw = self.hot.read_bytes()
-            with self.assertRaises(ValueError):
-                self.cli('archive', '甲')
-            self.assertEqual(self.hot.read_bytes(), raw)
-            self.assertFalse(self.cold.exists())
+    def test_invalid_native_container_or_references(self):
+        original = self.hot.read_bytes()
+        for change in ('PRAGMA application_id=0', 'ALTER TABLE records RENAME TO nodes',
+                       'ALTER TABLE records RENAME COLUMN v TO data',
+                       "UPDATE records SET v=x'00' WHERE k=x'43'", "DELETE FROM records WHERE k=x'4e30'",
+                       "UPDATE records SET v=x'00' WHERE k=x'4e30'"):
+            with self.subTest(change=change):
+                self.hot.write_bytes(original)
+                with closing(sqlite3.connect(self.hot)) as db, db:
+                    db.execute(change)
+                raw = self.hot.read_bytes()
+                with self.assertRaises(ValueError):
+                    archive.pack(self.hot)
+                self.assertEqual(self.hot.read_bytes(), raw)
+                blob = zstd.compress(raw, options={zstd.CompressionParameter.checksum_flag: 1})
+                self.cold.write_bytes(blob)
+                self.hot.unlink()
+                with self.assertRaises(ValueError):
+                    archive.restore(self.hot)
+                self.assertFalse(self.hot.exists())
+                self.assertEqual(self.cold.read_bytes(), blob)
+                self.cold.unlink()
+
+    def test_archive_checks_whole_lineage_even_with_readable_head(self):
+        for who in ('anna', 'tursom'):
+            self.cli('control', who, '--version', self.show()['version'])
+        head = self.show()
+        with closing(sqlite3.connect(self.hot)) as db, db:
+            self.assertEqual(db.execute('DELETE FROM records WHERE k=?', (b'N1',)).rowcount, 1)
+        raw = self.hot.read_bytes()
+        self.assertEqual(self.show(), head)
+        with self.assertRaises(ValueError):
+            self.cli('archive', '甲')
+        self.assertEqual(self.hot.read_bytes(), raw)
+        self.assertFalse(self.cold.exists())
+        blob = zstd.compress(raw, options={zstd.CompressionParameter.checksum_flag: 1})
+        self.cold.write_bytes(blob)
+        self.hot.unlink()
+        with self.assertRaises(ValueError):
+            self.cli('restore', '甲')
+        self.assertEqual(self.cold.read_bytes(), blob)
+        self.assertFalse(self.hot.exists())
+
+    def test_only_private_staging_may_start_empty(self):
+        target = self.folder / '新 档.sqlite'
+        with self.assertRaises(archive.UnsupportedFormat):
+            with archive.materialize(target, 'rwc') as staging:
+                self.assertNotEqual(staging, target)
+                self.assertEqual(staging.stat().st_size, 0)
+        self.assertFalse(target.exists())
+        with self.assertRaises(ValueError):
+            with story.database(target, 'rwc') as db, db:
+                story.tree.schema(db)
+        self.assertFalse(target.exists())
+        target.touch(exist_ok=False)
+        with self.assertRaisesRegex(ValueError, '已有同名存档'):
+            admin.copy_save('甲', '新 档')
+        self.assertEqual(target.stat().st_size, 0)
 
     def test_unmerged_journal_blocks_restore_and_copy(self):
         self.cli('archive', '甲')
@@ -233,7 +324,7 @@ class ArchiveTest(unittest.TestCase):
         for data in (b'', blob[:-1], blob[:-1] + bytes([blob[-1] ^ 1]), blob + blob, invalid):
             self.cold.write_bytes(data)
             for op, args in ((self.cli, ('restore', '甲')), (admin.switch_save, ('甲',)), (self.show, ('甲',))):
-                with self.assertRaises((ValueError, sqlite3.Error)):
+                with self.assertRaises(ValueError):
                     op(*args)
             self.assertEqual(self.cold.read_bytes(), data)
             self.assertFalse(self.hot.exists())

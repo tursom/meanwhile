@@ -1,5 +1,6 @@
 """One elapsed-minute queue for scene changes, property edits and approved rewrites."""
 
+import json
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -9,6 +10,12 @@ from action_contract import Action, Generation, Ref
 from domains.lifecycle import Key, Positive, Strict
 from type_system.registry import Qualified
 from type_system.values import capabilities, reference_target, resolve_value, validate_value
+
+
+def world_time(op, **fields):
+    from meanwhile_native import world_time as run
+    fields['op'] = op
+    return json.loads(run(json.dumps(fields, ensure_ascii=False, allow_nan=False, separators=(',', ':'))))
 
 
 class PropertyTask(Strict):
@@ -136,20 +143,19 @@ def validate(state):
         task = event['task']
         if task['kind'] == 'pose' and task.get('target') == state['controlled_id']:
             raise ValueError('不得自动替玩家行动')
-    seen = set()
+    if not state['timers']:
+        return
+    errors = world_time('validate', now=state['world']['elapsed_minutes'], tasks=[
+        (key, task['due'], None if 'action' in task else _slot(task)) for key, task in state['timers'].items()])
     for key, task in state['timers'].items():
-        if task['due'] <= state['world']['elapsed_minutes']:
-            raise ValueError(f'定时任务已到期：{key}')
+        if key in errors:
+            raise ValueError(errors[key])
         if 'action' in task:
             _check_action(state, task['action'])
             generations.bind(state, task['action'])
             if task['bindings'] != _bindings(state, task):
                 raise ValueError(f'定时动作目标代次不符：{key}')
             continue
-        slot = task['due'], *_slot(task)
-        if slot in seen:
-            raise ValueError(f'定时任务冲突：{key}')
-        seen.add(slot)
         binding = _binding(state, task)
         if not binding:
             raise ValueError(f'定时任务目标属性不存在：{key}')
@@ -225,36 +231,47 @@ def settle(state, request, computed, effects, *, run_action, recorder=None):
     """Work only on the turn copy, after tick() has advanced to the actual endpoint."""
     from scenes import SceneTasks
 
-    pending = state['timers']
-    for key, edit in request.timers.items():
-        if edit is None:
-            if pending.pop(key, None) is None:
-                raise ValueError(f'没有待取消的定时任务：{key}')
-        elif key in pending:
-            raise ValueError(f'定时任务 ID 重复：{key}')
+    pending, events = state['timers'], state['pending']
     now = state['world']['elapsed_minutes']
-    # Keep the old stable scene ordering and ID ordering for ties on each minute.
-    due = [(event['due'], 0, index, event['task']) for index, event in enumerate(state['pending'])
-           if event['due'] <= now]
-    due.extend((task['due'], 1, key, task) for key, task in pending.items() if task['due'] <= now)
+    if not (pending or events or request.timers):
+        if recorder is not None:
+            recorder.record('dispatch', 'timers', {'cancelled': [], 'order': []}, dependencies={'due_through': now})
+        return set()
+    handlers = SceneTasks(state, tracing=recorder is not None)
+    # Future entries only need an index/ID and deadline. Don't resolve manual
+    # patches or ship rule writes unless a slot might actually be claimed.
+    claims = False
+    scenes = []
+    for event in events:
+        if event['due'] > now:
+            scenes.append((event['due'], None, False))
+            continue
+        slot = handlers.slot(event['task'])
+        scenes.append((event['due'], slot, handlers.manual_write(request, slot)))
+        claims = True
+    named = {}
+    for key, task in pending.items():
+        if 'action' in task or task['due'] > now:
+            named[key] = task['due'], None, False
+        else:
+            named[key] = task['due'], _slot(task), _manual_write(request, task)
+            claims = True
+    plan = world_time('dispatch', now=now, scenes=scenes, named=named, computed=list(computed) if claims else [],
+                      effects=[(row['actor'], row['field']) for row in effects] if claims else [],
+                      edits=[(key, edit is None) for key, edit in request.timers.items()])
+    for key in plan['cancelled']:
+        del pending[key]
+    due = plan['order']
     if recorder is not None:
         recorder.record('dispatch', 'timers', {
-            'cancelled': sorted(k for k, v in request.timers.items() if v is None),
-            'order': [(at, named, key) for at, named, key, _ in sorted(due)],
+            'cancelled': plan['cancelled'], 'order': [tuple(row[:3]) for row in due],
         }, dependencies={'due_through': now})
     if not due:
         return set()
-    handlers = SceneTasks(state, tracing=recorder is not None)
-    rules = computed.copy()
-    for effect in effects:
-        owner = effect['actor']
-        if ':' not in owner and owner != 'world':
-            owner = 'character:' + owner
-        rules.add((owner, effect['field']))
     writes = set()
-    seen = set()
-    for minute, named, key, task in sorted(due):
-        if named and any(state['generations'].get(ref) != number for ref, number in task['bindings'].items()):
+    for minute, is_named, key, conflict in due:
+        task = pending[key] if is_named else events[key]['task']
+        if is_named and any(state['generations'].get(ref) != number for ref, number in task['bindings'].items()):
             raise ValueError(f'定时任务目标已换代：{key}')
         if 'action' in task:
             action = task['action']
@@ -262,35 +279,37 @@ def settle(state, request, computed, effects, *, run_action, recorder=None):
             run_action(action, minute, key)
             del pending[key]
             continue
-        slot = _slot(task) if named else handlers.slot(task)
-        manual = _manual_write(request, task) if named else handlers.manual_write(request, slot)
-        if slot in rules or manual or (minute, slot) in seen:
+        slot = named[key][1] if is_named else scenes[key][1]
+        if conflict:
             raise ValueError(f'定时任务与本轮写入冲突：{key} {slot}')
-        if named:
+        if is_named:
             change = _edit(state, task, apply=True, tracing=recorder is not None)
             del pending[key]
         else:
             change = handlers.run(task, apply=True)
             state['scenes'][task['scene']]['last_updated'] = minute
         if recorder is not None:
-            kind = 'timer' if named else 'scene_task'
+            kind = 'timer' if is_named else 'scene_task'
             row = {'at': minute, 'slot': slot, 'generation': state['generations'].get(slot[0]),
                    'task': task, 'write': change}
             recorder.record(kind, str(key), row)
             if change is not None and (capture := getattr(recorder, 'capture', None)):
                 capture(state, kind, str(key), minute, row)
-        seen.add((minute, slot))
         writes.add(slot)
-    state['pending'] = [event for event in state['pending'] if event['due'] > now]
+    state['pending'] = [events[i] for i in plan['keep']]
     return writes
 
 
 def finish(previous, state, edits):
     prune(state, previous)
+    after = {key: edit.after for key, edit in edits.items() if edit is not None}
+    if not after:
+        return
+    deadlines = world_time('deadlines', now=state['world']['elapsed_minutes'], after=after)
     for key, edit in edits.items():
         if edit is not None:
             task = edit.model_dump(exclude={'after'})
-            task['due'] = state['world']['elapsed_minutes'] + edit.after
+            task['due'] = deadlines[key]
             if 'action' in task:
                 _check_action(state, task['action'])
                 generations.bind(state, task['action'])

@@ -1,0 +1,552 @@
+//! Private adapter for immutable blocks and mutable references. A single transaction
+//! covers both. No connection, address or SQL crosses the WorldStore boundary.
+use crate::{Error, Result};
+use std::collections::BTreeMap;
+
+pub(crate) trait Records {
+    fn node_keys(&self) -> Result<Vec<Vec<u8>>>;
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>>;
+    fn put(&mut self, key: &[u8], bytes: &[u8]) -> Result<()>;
+    fn required(&self, key: &[u8]) -> Result<Vec<u8>> {
+        self.get(key)?.ok_or(Error::Missing)
+    }
+}
+
+pub(crate) trait Backend {
+    fn transaction<T>(
+        &mut self,
+        write: bool,
+        f: impl FnOnce(&mut dyn Records) -> Result<T>,
+    ) -> Result<T>;
+}
+
+type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
+#[derive(Default)]
+pub(crate) struct Memory(Rows);
+
+struct Overlay<'a> {
+    base: &'a dyn Records,
+    edits: Rows,
+}
+
+impl Records for Rows {
+    fn node_keys(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(self
+            .keys()
+            .filter(|k| k.starts_with(b"N"))
+            .cloned()
+            .collect())
+    }
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(BTreeMap::get(self, key).cloned())
+    }
+    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.insert(key.to_vec(), value.to_vec());
+        Ok(())
+    }
+}
+
+impl Records for Overlay<'_> {
+    fn node_keys(&self) -> Result<Vec<Vec<u8>>> {
+        let mut keys = self.base.node_keys()?;
+        keys.extend(self.edits.node_keys()?);
+        keys.sort_unstable();
+        keys.dedup();
+        Ok(keys)
+    }
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        if let Some(value) = self.edits.get(key) {
+            Ok(Some(value.clone()))
+        } else {
+            self.base.get(key)
+        }
+    }
+    fn put(&mut self, key: &[u8], bytes: &[u8]) -> Result<()> {
+        self.edits.insert(key.to_vec(), bytes.to_vec());
+        Ok(())
+    }
+}
+
+impl Backend for Memory {
+    fn transaction<T>(
+        &mut self,
+        write: bool,
+        f: impl FnOnce(&mut dyn Records) -> Result<T>,
+    ) -> Result<T> {
+        let mut tx = Overlay {
+            base: &self.0,
+            edits: Rows::new(),
+        };
+        let result = f(&mut tx)?;
+        if write {
+            self.0.extend(tx.edits);
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(feature = "sqlite")]
+pub(crate) mod sqlite {
+    use super::*;
+    use rusqlite::{
+        Connection, DropBehavior, OpenFlags, OptionalExtension, TransactionBehavior, MAIN_DB,
+    };
+    use std::{fs, path::Path, time::Duration};
+
+    pub(crate) struct Sqlite {
+        conn: Connection,
+        outer: Outer,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Outer {
+        Idle,
+        Read,
+        Write,
+        Failed,
+    }
+
+    const APPLICATION: i64 = 0x4d574c44; // MWLD
+
+    impl Sqlite {
+        pub fn open(path: &Path, create: bool) -> Result<Self> {
+            if create {
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                #[cfg(windows)]
+                std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3);
+                let file = options.open(path)?;
+                return Self::initialize(path, file.metadata()?);
+            }
+            Self::existing(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        }
+
+        pub fn open_readonly(path: &Path) -> Result<Self> {
+            Self::existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        }
+
+        fn connect(path: &Path, access: OpenFlags) -> Result<Self> {
+            let conn = Connection::open_with_flags(
+                path,
+                access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            conn.busy_timeout(Duration::from_secs(5))?;
+            conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
+            Ok(Self {
+                conn,
+                outer: Outer::Idle,
+            })
+        }
+
+        fn existing(path: &Path, access: OpenFlags) -> Result<Self> {
+            let db = Self::connect(path, access)?;
+            let app: i64 = db
+                .conn
+                .query_row("PRAGMA application_id", [], |r| r.get(0))?;
+            let version: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if app != APPLICATION || version != 1 {
+                return Err(Error::Invalid("unsupported native database"));
+            }
+            Ok(db)
+        }
+
+        /// Only for an exclusively reserved staging file in a private directory.
+        pub fn initialize_empty(path: &Path) -> Result<Self> {
+            if !cfg!(any(unix, windows)) {
+                return Err(Error::Invalid("cannot verify staging file link count"));
+            }
+            Self::initialize(path, path.symlink_metadata()?)
+        }
+
+        fn initialize(path: &Path, original: fs::Metadata) -> Result<Self> {
+            if path.as_os_str() == ":memory:" {
+                return Err(Error::Invalid("expected a database file"));
+            }
+            check_empty(path, &original)?;
+            #[cfg(windows)]
+            let reserved = reserve_windows(path)?;
+            // Do not let SQLite recover a stale journal into the reserved file.
+            for suffix in ["-journal", "-wal", "-shm"] {
+                let mut name = path.as_os_str().to_owned();
+                name.push(suffix);
+                match fs::symlink_metadata(name) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                    Ok(_) => return Err(Error::Invalid("unexpected database sidecar")),
+                }
+            }
+            let mut db = Self::connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            // BEGIN EXCLUSIVE can allocate page one in memory even for an empty file.
+            let pages: i64 = db.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+            if pages != 0 {
+                return Err(Error::Invalid("database is not empty"));
+            }
+            let tx = db
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Exclusive)?;
+            check_empty(path, &original)?;
+            #[cfg(windows)]
+            check_windows_links(&reserved)?;
+            tx.pragma_update(None, "application_id", APPLICATION)?;
+            tx.pragma_update(None, "user_version", 1)?;
+            tx.execute_batch(
+                "CREATE TABLE records(k BLOB NOT NULL PRIMARY KEY, v BLOB NOT NULL);",
+            )?;
+            tx.commit()?;
+            Ok(db)
+        }
+
+        fn check_write(&self) -> Result<()> {
+            if self.outer == Outer::Read || self.conn.is_readonly(MAIN_DB)? {
+                return Err(Error::Invalid("read-only database or transaction"));
+            }
+            Ok(())
+        }
+
+        pub fn begin(&mut self, write: bool) -> Result<()> {
+            if self.outer != Outer::Idle {
+                return Err(Error::Invalid("command transaction already active"));
+            }
+            if write {
+                self.check_write()?;
+            }
+            let mut tx = self.conn.transaction_with_behavior(behavior(write))?;
+            if !write {
+                // BEGIN DEFERRED alone would not pin a snapshot until the first request.
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM records)", [], |_| Ok(()))?;
+            }
+            tx.set_drop_behavior(DropBehavior::Ignore);
+            self.outer = if write { Outer::Write } else { Outer::Read };
+            Ok(())
+        }
+
+        pub(crate) fn writing(&self) -> bool {
+            self.outer == Outer::Write && !self.conn.is_autocommit()
+        }
+
+        pub fn group(&mut self, action: &str) -> Result<()> {
+            self.check_write()?;
+            if self.outer != Outer::Write || self.conn.is_autocommit() {
+                return Err(Error::Invalid("group needs a write transaction"));
+            }
+            self.conn.execute_batch(match action {
+                "group" => "SAVEPOINT native_group",
+                "accept" => "RELEASE native_group",
+                "discard" => "ROLLBACK TO native_group; RELEASE native_group",
+                _ => return Err(Error::Invalid("invalid transaction group")),
+            })?;
+            Ok(())
+        }
+
+        pub fn end(&mut self, commit: bool) -> Result<()> {
+            if self.outer == Outer::Idle {
+                return Err(Error::Invalid("no command transaction"));
+            }
+            let result = if !commit {
+                Ok(())
+            } else if self.outer == Outer::Failed || self.conn.is_autocommit() {
+                Err(Error::Invalid("command transaction aborted"))
+            } else {
+                self.conn.execute_batch("COMMIT").map_err(Error::from)
+            };
+            // A failed COMMIT (e.g. SQLITE_BUSY) can leave the transaction live.
+            if !self.conn.is_autocommit() {
+                self.outer = Outer::Failed;
+                self.conn.execute_batch("ROLLBACK")?;
+            }
+            self.outer = Outer::Idle;
+            result
+        }
+    }
+
+    fn check_empty(path: &Path, original: &fs::Metadata) -> Result<()> {
+        let current = path.symlink_metadata()?;
+        if !current.is_file() || current.len() != 0 || !original.is_file() || original.len() != 0 {
+            return Err(Error::Invalid("expected an empty regular file"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if original.nlink() != 1
+                || current.nlink() != 1
+                || (original.dev(), original.ino()) != (current.dev(), current.ino())
+            {
+                return Err(Error::Invalid("linked or replaced staging file"));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn reserve_windows(path: &Path) -> Result<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE, deny rename/delete
+            .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(path)?;
+        check_windows_links(&file)?;
+        Ok(file)
+    }
+
+    #[cfg(windows)]
+    fn check_windows_links(file: &fs::File) -> Result<()> {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+        // Stable std does not expose the link count from BY_HANDLE_FILE_INFORMATION.
+        #[repr(C)]
+        #[derive(Default)]
+        struct FileInfo {
+            attributes: u32,
+            times: [[u32; 2]; 3],
+            volume: u32,
+            size: [u32; 2],
+            links: u32,
+            index: [u32; 2],
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(file: RawHandle, info: *mut FileInfo) -> i32;
+        }
+        let mut info = FileInfo::default();
+        // SAFETY: the borrowed file stays open and info has the Win32 output layout.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if info.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.links != 1 {
+            return Err(Error::Invalid("linked staging file"));
+        }
+        Ok(())
+    }
+
+    fn behavior(write: bool) -> TransactionBehavior {
+        if write {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        }
+    }
+
+    struct SqlRows<'a>(&'a Connection);
+
+    impl Records for SqlRows<'_> {
+        fn node_keys(&self) -> Result<Vec<Vec<u8>>> {
+            let mut stmt = self
+                .0
+                .prepare_cached("SELECT k FROM records WHERE k>=x'4e' AND k<x'4f'")?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        }
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(self
+                .0
+                .prepare_cached("SELECT v FROM records WHERE k=?")?
+                .query_row([key], |row| row.get(0))
+                .optional()?)
+        }
+        fn put(&mut self, key: &[u8], bytes: &[u8]) -> Result<()> {
+            self.0
+                .prepare_cached(
+                    "INSERT INTO records VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                )?
+                .execute([key, bytes])?;
+            Ok(())
+        }
+    }
+
+    impl Backend for Sqlite {
+        fn transaction<T>(
+            &mut self,
+            write: bool,
+            f: impl FnOnce(&mut dyn Records) -> Result<T>,
+        ) -> Result<T> {
+            if write {
+                self.check_write()?;
+            }
+            let run = |conn: &Connection| {
+                let mut rows = SqlRows(conn);
+                if write {
+                    f(&mut rows)
+                } else {
+                    f(&mut Overlay {
+                        base: &rows,
+                        edits: Rows::new(),
+                    })
+                }
+            };
+            if self.outer == Outer::Idle {
+                let tx = self.conn.transaction_with_behavior(behavior(write))?;
+                let result = run(&tx)?;
+                if write {
+                    tx.commit()?;
+                } else {
+                    tx.rollback()?;
+                }
+                return Ok(result);
+            }
+            // SQLite can roll back a whole transaction on I/O errors. Never let a
+            // subsequent SAVEPOINT silently start and commit a standalone write.
+            if self.outer == Outer::Failed || self.conn.is_autocommit() {
+                return Err(Error::Invalid("command transaction aborted"));
+            }
+            if !write {
+                return run(&self.conn);
+            }
+            let sp = self.conn.savepoint()?;
+            let result = run(&sp);
+            let cleanup = if result.is_ok() {
+                sp.commit()
+            } else {
+                sp.finish()
+            };
+            if let Err(e) = cleanup {
+                self.outer = Outer::Failed;
+                return Err(e.into());
+            }
+            result
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn command_is_atomic_and_failed_writes_are_local() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("test.db");
+            let mut db = Sqlite::open(&path, true)?;
+            let mut other = Sqlite::open_readonly(&path)?;
+            assert!(db.end(true).is_err());
+            db.begin(true)?;
+            assert!(db.begin(false).is_err());
+            db.transaction(true, |r| r.put(b"a", b"first"))?;
+            let failure = db.transaction(true, |r| {
+                r.put(b"a", b"second")?;
+                r.put(b"b", b"discard")?;
+                Err::<(), _>(Error::Missing)
+            });
+            assert!(matches!(failure, Err(Error::Missing)));
+            db.transaction(false, |r| {
+                assert_eq!(r.required(b"a")?, b"first");
+                assert_eq!(r.get(b"b")?, None);
+                r.put(b"a", b"preview")?;
+                assert_eq!(r.required(b"a")?, b"preview");
+                Ok(())
+            })?;
+            db.transaction(true, |r| r.put(b"c", b"last"))?;
+            assert_eq!(other.transaction(false, |r| r.get(b"a"))?, None);
+            db.end(true)?;
+            assert_eq!(other.transaction(false, |r| r.required(b"a"))?, b"first");
+            assert_eq!(other.transaction(false, |r| r.required(b"c"))?, b"last");
+
+            db.begin(true)?;
+            db.transaction(true, |r| r.put(b"a", b"changed"))?;
+            db.transaction(true, |r| r.put(b"d", b"new"))?;
+            db.end(false)?;
+            assert_eq!(db.transaction(false, |r| r.required(b"a"))?, b"first");
+            assert_eq!(db.transaction(false, |r| r.get(b"d"))?, None);
+            Ok(())
+        }
+
+        #[test]
+        fn read_snapshot_starts_at_begin_and_cannot_upgrade() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("test.db");
+            let mut writer = Sqlite::open(&path, true)?;
+            writer.conn.execute_batch("PRAGMA journal_mode=WAL")?;
+            let mut db = Sqlite::open(&path, false)?;
+            let mut ro = Sqlite::open_readonly(&path)?;
+            assert!(ro.conn.is_readonly(MAIN_DB)?);
+            assert!(ro.begin(true).is_err());
+            assert!(ro.transaction::<()>(true, |_| panic!()).is_err());
+            db.begin(false)?;
+            ro.begin(false)?;
+            writer.transaction(true, |r| r.put(b"k", b"published"))?;
+            for reader in [&mut db, &mut ro] {
+                assert!(reader.begin(true).is_err());
+                assert!(reader.transaction::<()>(true, |_| panic!()).is_err());
+                reader.transaction(false, |r| {
+                    assert_eq!(r.get(b"k")?, None);
+                    r.put(b"k", b"temporary")
+                })?;
+                assert_eq!(reader.transaction(false, |r| r.get(b"k"))?, None);
+                reader.end(true)?;
+                assert_eq!(
+                    reader.transaction(false, |r| r.required(b"k"))?,
+                    b"published"
+                );
+            }
+            db.begin(true)?;
+            db.end(false)
+        }
+
+        #[test]
+        fn failed_commit_and_lost_transaction_cannot_leak_writes() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("test.db");
+            let mut db = Sqlite::open(&path, true)?;
+            db.conn.busy_timeout(Duration::ZERO)?;
+            let mut reader = Sqlite::open_readonly(&path)?;
+            reader.begin(false)?;
+            db.begin(true)?;
+            db.transaction(true, |r| r.put(b"k", b"blocked"))?;
+            assert!(db.end(true).is_err());
+            reader.end(false)?;
+            assert_eq!(db.transaction(false, |r| r.get(b"k"))?, None);
+
+            db.begin(true)?;
+            db.conn.execute_batch("ROLLBACK")?; // simulate SQLite's automatic rollback
+            assert!(db.transaction(true, |r| r.put(b"k", b"escaped")).is_err());
+            assert!(db.end(true).is_err());
+            assert_eq!(db.transaction(false, |r| r.get(b"k"))?, None);
+            Ok(())
+        }
+
+        #[test]
+        fn initialize_only_reserved_empty_files() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("test.db");
+            assert!(Sqlite::initialize_empty(dir.path()).is_err());
+            assert!(Sqlite::initialize_empty(&path).is_err());
+            assert!(Sqlite::open_readonly(&path).is_err());
+            assert!(!path.exists());
+            fs::File::create_new(&path)?;
+            assert!(Sqlite::open(&path, true).is_err());
+            assert!(Sqlite::open_readonly(&path).is_err());
+            let journal = dir.path().join("test.db-journal");
+            fs::write(&journal, b"untouched")?;
+            assert!(Sqlite::initialize_empty(&path).is_err());
+            assert_eq!(fs::read(&journal)?, b"untouched");
+            fs::remove_file(journal)?;
+            let mut db = Sqlite::initialize_empty(&path)?;
+            db.transaction(true, |r| r.put(b"key", b"value"))?;
+            drop(db);
+            let before = fs::read(&path)?;
+            assert!(Sqlite::initialize_empty(&path).is_err());
+            assert_eq!(fs::read(&path)?, before);
+            let mut db = Sqlite::open_readonly(&path)?;
+            assert_eq!(db.transaction(false, |r| r.required(b"key"))?, b"value");
+            Ok(())
+        }
+
+        #[test]
+        fn staging_rejects_links() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("test.db");
+            fs::File::create_new(&path)?;
+            #[cfg(unix)]
+            {
+                let link = dir.path().join("link");
+                std::os::unix::fs::symlink(&path, &link)?;
+                assert!(Sqlite::initialize_empty(&link).is_err());
+            }
+            fs::hard_link(&path, dir.path().join("alias"))?;
+            assert!(Sqlite::initialize_empty(&path).is_err());
+            assert_eq!(path.metadata()?.len(), 0);
+            Ok(())
+        }
+    }
+}

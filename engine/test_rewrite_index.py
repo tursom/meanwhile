@@ -1,8 +1,7 @@
-"""CAS rewrite windows, exclusively on fresh in-memory timelines."""
+"""Rewrite windows and atomic publication on fresh native timelines."""
 
 import json
 from pathlib import Path
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -12,9 +11,11 @@ import projection
 import rewrite_index
 from test_solo import install_eye_rewrites
 import state
+from native_db import temporary
 import timeline as tree
 from test_blocks import turn
 from test_composition import command
+from worldgraph import EDGE_LIMIT
 
 
 def link(a, b, **options):
@@ -23,7 +24,7 @@ def link(a, b, **options):
 
 class RewriteIndexTest(unittest.TestCase):
     def database(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         return db
@@ -59,6 +60,7 @@ class RewriteIndexTest(unittest.TestCase):
     def play(self, draft, *, local=True):
         expected = state.advance(self.data, draft)
         with self.db:
+            self.db.begin(write=True)
             if local:
                 with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected global read')):
                     node = tree.play(self.db, draft)
@@ -66,6 +68,18 @@ class RewriteIndexTest(unittest.TestCase):
                 node = tree.play(self.db, draft)
         self.data = expected
         return self.verify(self.db, node, expected)
+
+    def assert_rejected(self, view, draft, message):
+        info = self.db.info()
+        nodes = list(tree.nodes(self.db))
+        head = tree.active(self.db)[1]
+        for attempt in (view.preview, lambda request: tree.play(self.db, request)):
+            with self.assertRaisesRegex(ValueError, message):
+                attempt(draft)
+            self.assertEqual(self.db.info(), info)
+            self.assertEqual(list(tree.nodes(self.db)), nodes)
+            self.assertEqual(tree.reader(self.db, head).root, view.root)
+            self.assertEqual(tree.load(self.db, head), self.data)
 
     def background(self, count):
         self.data['scenes']['remote'] = {**self.data['scenes']['cafe'], 'name': '远方'}
@@ -82,37 +96,48 @@ class RewriteIndexTest(unittest.TestCase):
         view = self.start()
         complete = tree.reader(self.db, 0)
         full = complete.full()
-        writes = self.db.total_changes
-        self.db.execute('PRAGMA query_only=ON')
-        with patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected global read')), \
-                patch.object(blocks.View, '_graph', side_effect=AssertionError('full graph scan')):
-            with patch.object(view, '_empty', side_effect=AssertionError('parts loaded snapshot')):
+        # Compare logical lookups against enumeration of the same node's graph and items.
+        with patch.object(complete, 'get', wraps=complete.get) as reads:
+            for prefix in ('graph/', 'items/'):
+                list(complete.items(prefix))
+            full_reads = reads.call_count
+        before = self.db.info()
+        with self.db:
+            self.db.begin()
+            with patch.object(view, 'get', wraps=view.get) as reads, \
+                    patch.object(view, 'full', side_effect=AssertionError('parts loaded snapshot')), \
+                    patch.object(view, 'window', side_effect=AssertionError('parts loaded window')):
                 rows = view.parts('character:anna')
                 self.assertEqual(rows, composition.parts(full, 'character:anna'))
                 rows[0]['path'].clear()
                 self.assertEqual(view.parts('character:anna'), composition.parts(full, 'character:anna'))
-                self.assertLess(view.store.reads, 200)
+                self.assertLess(reads.call_count, 200)
             window = tree.reader(self.db, 0)
-            local = window.window(context=True)
+            with patch.object(window, 'get', wraps=window.get) as reads, \
+                    patch.object(window, 'full', side_effect=AssertionError('unexpected global read')):
+                local = window.window(context=True)
+                self.assertLess(reads.call_count * 5, full_reads)
             self.assertNotIn('remote', local['scenes'])
             self.assertNotIn('n0', local['graph']['nodes'])
             self.assertNotIn('e0', local['graph']['edges'])
             self.assertEqual(local['generations'], full['generations'])
             for who in local['characters']:
                 self.assertEqual(projection.panel(local, observer=who), projection.panel(full, observer=who))
-            self.assertLess(window.store.reads * 5, complete.store.reads)
             preview = view.preview(self.apply)
             self.assertEqual(preview['turn'], state.advance(full, self.apply, count_turn=False)['turn'])
-        self.assertEqual(self.db.total_changes, writes)
-        self.db.execute('PRAGMA query_only=OFF')
-        writer = tree.reader(self.db, 0)
-        with patch.object(blocks.View, '_graph', side_effect=AssertionError('full graph scan')):
-            hot = writer.commit(self.apply)
-        self.assertIsNotNone(hot)
-        self.assertLess(writer.store.reads * 5, complete.store.reads)
+        self.assertEqual(self.db.info(), before)
+        self.assertEqual(list(tree.nodes(self.db)), [(0, None, 0)])
         expected = state.advance(full, self.apply)
-        self.assertEqual(blocks.View(self.db, hot).full(), expected)
-        self.assertEqual(hot, complete.update(full, expected))
+        with patch.object(self.db, 'read', side_effect=AssertionError('extra snapshot read')), \
+                patch.object(blocks.View, 'full', side_effect=AssertionError('unexpected global projection')):
+            node = tree.play(self.db, self.apply)
+        writer = tree.reader(self.db, node)
+        with patch.object(writer, 'get', wraps=writer.get) as reads, \
+                patch.object(writer, 'full', side_effect=AssertionError('unexpected global read')):
+            self.assertEqual(writer.window()['turn'], preview['turn'])
+            self.assertLess(reads.call_count * 5, full_reads)
+        self.assertEqual(writer.full(), expected)
+        self.assertEqual(writer.hot, blocks.View(expected, self.db._call('read', node=node, section='private')).hot)
         self.assertEqual(view.full(), full)
 
     def test_balance_removal_timer_branch_replay_and_copy(self):
@@ -158,13 +183,18 @@ class RewriteIndexTest(unittest.TestCase):
         self.assertNotEqual(first.root, second.root)
         self.assertEqual(second.get('graph/edges/supply')['properties']['amount'], 3000)
         self.assertEqual(first.get('graph/edges/supply')['properties']['amount'], 100000)
-        writes = self.db.total_changes
-        # Exercise the capacity gate without constructing 8192 edges.
-        with patch.object(rewrite_index, 'EDGE_LIMIT', len(self.data['graph']['edges'])):
-            self.assertIsNone(second.commit(self.apply))
-        self.assertEqual(self.db.total_changes, writes)
         self.play(self.apply)
         self.assertEqual(first.get('graph/edges/supply')['properties']['amount'], 100000)
+
+        # A new transfer edge would exceed the actual native limit.
+        self.db = self.database()
+        self.data = second.full()
+        edges = self.data['graph']['edges']
+        edges.update({f'extra{i}': link('batch', 'other') for i in range(EDGE_LIMIT - len(edges))})
+        capped = self.start()
+        self.assertEqual(capped.get(rewrite_index.COUNTS)[1], EDGE_LIMIT)
+        self.assert_rejected(capped, self.apply, '关系数量超限')
+        self.assertEqual(second.get('graph/edges/supply')['properties']['amount'], 3000)
 
     def test_subtree_move_cascade_and_reuse(self):
         self.data['definitions']['nodes']['story.Eye']['slots'] = {
@@ -204,11 +234,7 @@ class RewriteIndexTest(unittest.TestCase):
                                         'target': 'node:eye_b', 'strength': 'strong'}
         view = self.start()
         draft = turn(actions=[command('Delete', {'part': 'node:eye_b'})])
-        writes = self.db.total_changes
-        self.assertIsNone(view.commit(draft))
-        with self.assertRaisesRegex(ValueError, '强引用'):
-            tree.play(self.db, draft)
-        self.assertEqual(writes, self.db.total_changes)
+        self.assert_rejected(view, draft, '强引用')
         self.play(turn(graph={'edges': {'track': None, 'parallel': link('other', 'batch')}}), local=False)
         self.play(draft)
 
@@ -216,21 +242,14 @@ class RewriteIndexTest(unittest.TestCase):
         self.graph['edges']['extra'] = {'type': 'story.Retained', 'source': 'node:eye_a',
                                         'target': 'node:other', 'properties': {'amount': 1001}}
         view = self.start()
-        self.assertIsNone(view.commit(self.apply))
-        with self.assertRaisesRegex(ValueError, '容量'):
-            view.preview(self.apply)
+        self.assert_rejected(view, self.apply, '容量')
         del self.data['graph']['edges']['extra']
         trial = state.advance(self.data, self.apply)
         generated, = trial['graph']['edges'].keys() - self.data['graph']['edges'].keys()
         self.data['graph']['edges'][generated] = link('other', 'batch')
         self.db = self.database()
         view = self.start()
-        writes = self.db.total_changes
-        self.assertIsNone(view.commit(self.apply))
-        for attempt in (view.preview, lambda draft: tree.play(self.db, draft)):
-            with self.assertRaisesRegex(ValueError, '冲突'):
-                attempt(self.apply)
-        self.assertEqual(writes, self.db.total_changes)
+        self.assert_rejected(view, self.apply, '冲突')
         self.verify(self.db, 0, self.data)
 
     def test_match_requires_all_parallel_edges(self):
@@ -241,17 +260,16 @@ class RewriteIndexTest(unittest.TestCase):
             'require': [{'edge': {'source': 'a', 'target': 'b', 'type': 'graph.Link'}}]}
         draft = turn(actions=[{'id': 'match', 'type': 'story.Match', 'roles': {'a': 'node:batch', 'b': 'node:other'}}])
         view = self.start()
-        self.assertNotIn('off_path', view.preview(draft)['graph']['edges'])
+        preview = blocks.View(view.preview(draft), self.db._call('read', node=0, section='private'))
+        self.assertNotIn('off_path', preview.window()['graph']['edges'])
         self.play(draft)
         ambiguous = self.play(turn(graph={'edges': {'again': link('batch', 'other')}}), local=False)
-        self.assertIsNone(ambiguous.commit(draft))
-        with self.assertRaisesRegex(ValueError, '唯一匹配'):
-            tree.play(self.db, draft)
+        self.assert_rejected(ambiguous, draft, '唯一匹配')
 
     def test_constraints_force_full_validation(self):
         self.data['rewrites']['constraints']['story.Links'] = {'relations': ['graph.Link'], 'acyclic': True}
         view = self.start()
-        self.assertIsNone(view.commit(self.apply))
+        self.assert_rejected(view, turn(graph={'edges': {'back': link('other', 'batch')}}), '环')
         with patch.object(view, 'full', wraps=view.full) as full:
             self.assertEqual(view.window(), self.data)
             view.preview(self.apply)

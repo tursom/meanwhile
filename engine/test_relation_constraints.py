@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 from pathlib import Path
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +12,7 @@ import setting
 from test_solo import install_eye_rewrites
 from state import advance, initial, normalize
 from test_type_modules import turn
+from native_db import temporary
 import timeline
 from worldgraph import WorldGraph, intervals
 
@@ -215,7 +215,7 @@ class RelationsTest(unittest.TestCase):
     def test_turn_rolls_back_write_to_collected_descendant(self):
         data = self.world(nodes={'a': node(lifecycle=TTL), 'b': node(), 'c': node()},
                           edges={'ab': edge(), 'bc': edge('b', 'c', 'Blue')}, on_source_delete='cascade')
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, data)
@@ -300,7 +300,7 @@ class RelationsTest(unittest.TestCase):
         state = self.world(on_source_delete='cascade')
         state['rewrites']['transforms']['demo.Read'] = {
             'roles': {'box': 'graph.Box'}, 'effects': [], 'record': {'type': 'demo.Read'}}
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, normalize(state))

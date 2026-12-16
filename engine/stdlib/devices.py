@@ -39,6 +39,12 @@ def build(m):
     catheter_type = m.define('CatheterType', 'core.Enum', values=['straight', 'indwelling', 'other'])
     drainage_mode = m.define('DrainageMode', 'core.Enum', values=['none', 'open', 'closed'])
     catheter_state = m.define('CatheterState', 'core.Enum', values=['stored', 'inserted', 'removed'])
+    attachment_mode = m.define('ToyAttachmentMode', 'core.Enum', values=['inserted', 'coupled', 'worn'])
+    end_label = m.define('EndLabel', 'core.Enum', values=['a', 'b'])
+    coupling_state = m.define('CouplingState', 'core.Enum', values=['unlocked', 'locked'])
+    coupling_flex = m.define('CouplingFlexibility', 'core.Enum', values=['rigid', 'flexible'])
+    channel_state = m.define('ChannelState', 'core.Enum', values=['open', 'blocked'])
+    coupling_ends = m.define('CouplingEndCount', 'core.Integer', min=1, max=2)
     millimetres = m.define('Millimetres', 'core.Integer', min=0)
     millilitres = m.define('Millilitres', 'core.Integer', min=0)
     grams = m.define('Grams', 'core.Integer', min=0)
@@ -88,6 +94,30 @@ def build(m):
                                 importance='low')
     drainage = m.property('drainage', drainage_mode, '引流状态', audience='self', importance='low')
     catheter_state_prop = m.property('catheter_state', catheter_state, '导尿管状态', audience='self')
+
+    attachment_device = m.property('attachment_device', 'core.ItemRef', '连接玩具', audience='self')
+    attachment_end = m.property('attachment_end', end_label, '玩具端', audience='self', importance='low')
+    attachment_mode_prop = m.property('attachment_mode', attachment_mode, '连接方式', audience='self')
+    coupling_ends_prop = m.property('coupling_ends', coupling_ends, '端数', audience='observable', importance='low')
+    coupling_state_prop = m.property('coupling_state', coupling_state, '耦合锁状态', audience='observable')
+    coupling_span = m.property('coupling_span', millimetres, '两端内端面间距', audience='observable',
+                               unit='mm', importance='low')
+    coupling_flexibility = m.property('coupling_flexibility', coupling_flex, '刚性/弹性',
+                                      audience='observable', importance='low')
+    coupling_max_extension = m.property('coupling_max_extension', millimetres, '最大允许伸长',
+                                        audience='observable', unit='mm', importance='low')
+    coupling_through = m.property('coupling_through', 'core.Boolean', '带贯通通道', audience='observable')
+    coupling_channel = m.property('coupling_channel', channel_state, '通道状态', audience='self')
+    coupling_pressure = m.property('coupling_pressure', 'std.Percentage', '轴向压力/张力',
+                                   audience='self', unit='%')
+    coupling_max_pressure = m.property('coupling_max_pressure', 'std.Percentage', '压力安全上限',
+                                       audience='self', unit='%')
+    end_min_girth = m.property('end_min_girth', millimetres, '端部最小口径', audience='observable',
+                               unit='mm', importance='low')
+    end_max_girth = m.property('end_max_girth', millimetres, '端部最大口径', audience='observable',
+                               unit='mm', importance='low')
+    end_length = m.property('end_length', millimetres, '端部覆盖长度', audience='observable',
+                            unit='mm', importance='low')
 
     m.component('Restraint',
                 kind=restraint_kind_prop,
@@ -145,6 +175,30 @@ def build(m):
                 state=catheter_state_prop)
 
 
+    m.component('ToyAttachment',
+                device=attachment_device,
+                end=attachment_end,
+                mode=attachment_mode_prop)
+    m.component('Coupling',
+                ends=coupling_ends_prop,
+                state=coupling_state_prop,
+                span=coupling_span,
+                flexibility=coupling_flexibility,
+                max_extension=coupling_max_extension,
+                through=coupling_through,
+                channel_state=coupling_channel,
+                pressure=coupling_pressure,
+                max_pressure=coupling_max_pressure,
+                a_min_girth=end_min_girth,
+                a_max_girth=end_max_girth,
+                a_length=end_length,
+                b_min_girth=end_min_girth,
+                b_max_girth=end_max_girth,
+                b_length=end_length,
+                key_item=key_item,
+                keyholder=keyholder)
+
+
 MODULE = StandardModule(
     build=build,
     actions={
@@ -158,5 +212,15 @@ MODULE = StandardModule(
         'devices.RemoveInsertable': partial(behavior.insertable, apply=False),
         'devices.AttachWeight': partial(behavior.attach_weight, remove=False),
         'devices.RemoveWeight': partial(behavior.attach_weight, remove=True),
+        'devices.SetDeviceMode': behavior.set_device_mode,
+        'devices.InsertToy': behavior.insert_toy,
+        'devices.RemoveToy': behavior.remove_toy,
+        'devices.AttachCouplingEnd': behavior.attach_coupling_end,
+        'devices.DetachCouplingEnd': behavior.detach_coupling_end,
+        'devices.LockCoupling': behavior.lock_coupling,
+        'devices.UnlockCoupling': behavior.unlock_coupling,
+        'devices.ApplyCouplingPressure': behavior.apply_coupling_pressure,
+        'devices.SetCouplingChannel': behavior.set_coupling_channel,
+        'devices.TransferThroughCoupling': behavior.coupling_flow,
     },
 )

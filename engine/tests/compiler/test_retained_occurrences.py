@@ -6,8 +6,7 @@ import unittest
 from native_facts import NativeFacts
 from runtime import Conflict, metrics
 from runtime.persistent import PersistentRuntime, _check_barriers
-from test_native_facts import close, say
-import timeline
+from test_native_facts import close, recorded_play, say
 
 from .test_dynamic_occurrences import DynamicFixture
 from .test_scope_feedback import SIGNAL
@@ -39,8 +38,8 @@ class RetainedFixture(DynamicFixture):
         revision = rt.revision if expected is None else expected
         turn = dict(input='发言', narration='门边传来人声。', minutes=0, actions=list(actions))
         trace = NativeFacts(self.channel.sample)
-        with self.store.bind(branch, expected_revision=revision):
-            timeline.play(self.db, turn, branch=branch, recorder=trace)
+        with self.trial(branch, revision):
+            recorded_play(self.db, turn, trace)
             commands = self.channel.plan('tursom', turn, trace.rows)
             with rt._guard(commands):
                 snapshot = rt._load()
@@ -93,8 +92,7 @@ class RetainedOccurrencesTest(RetainedFixture, unittest.TestCase):
         self.deliver(say(words=SIGNAL))
         self.step()
         self.assertEqual(self.deliver(close(), say(words=SIGNAL), trim=1), [])
-        self.db.close()
-        self.connect()
+        self.reopen()
         opened = dict(close(), id='open', params=dict(passage='front', door='open'))
         self.assertEqual(self.deliver(opened, say(words=SIGNAL)), ['frame:1'])
         self.assertEqual(self.step()['anchors']['imported'], 2)
@@ -140,11 +138,11 @@ class RetainedOccurrencesTest(RetainedFixture, unittest.TestCase):
         self.deliver(say(words='甲'))
         self.step()
         base = self.store.load('main')
-        self.store.fork('main', 'fork', base['revision'])
+        self.fork('fork', base['revision'])
         self.assertEqual(self.deliver(say(words='乙'), trim=1), ['frame:1'])
         stale = self.store.load('main')
         self.assertEqual(self.deliver(say(words='丙'), branch='fork', trim=1), ['frame:1'])
-        self.store.rewind('main', base['head'], stale['revision'])
+        self.rewind(base['head'], stale['revision'])
         self.assertEqual(self.labels(), ['frame:0'])
         self.assertEqual(self.deliver(say(words='丁'), trim=1), ['frame:1'])
         with self.assertRaises(Conflict):

@@ -1,6 +1,5 @@
 """Turn prose contracts, projection and per-payment snapshots."""
 
-import sqlite3
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
@@ -94,6 +93,15 @@ class NarrationTest(unittest.TestCase):
                  'text': 'Привет.', 'translation': '你好。'}]
         self.assertEqual(narrative.plain(body), 'Привет.\n你好。')
         self.assertIn('“Привет.”（你好。）', narrative.render(scene(body), 'novel'))
+
+    def test_utterance_uses_dialogue_layout_and_escapes_once(self):
+        data = scene([{'type': 'narrative.Utterance', 'action': 'line'}])
+        heard = dict(precision='clear', display_speaker='guest', words='看 *这里*。')
+        narrative.resolve_utterances(data, {'line': {'keeper': heard}})
+        narrative.settle(data)
+        self.assertEqual(narrative.render(data, 'novel'), r'小林：“看 \*这里\*。”')
+        self.assertEqual(narrative.render(data, 'script'), r'**小林**：看 \*这里\*。')
+        self.assertEqual(narrative.render(data, 'dialogue'), r'> **小林**：看 \*这里\*。')
 
     def test_speakers_are_instances(self):
         for kind in ('Dialogue', 'Thought', 'Message', 'Letter'):
@@ -199,9 +207,10 @@ class PaymentEventTest(unittest.TestCase):
 
     def test_timeline_keeps_blocks_and_summarizes_only_text(self):
         import state
+        from native_db import temporary
         import timeline
 
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         root = state.initial(seed=1)

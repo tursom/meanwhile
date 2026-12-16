@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import re
 import sys
-import sqlite3
+from native_db import NativeDB, VersionConflict
+from meanwhile_native import ConflictError
 from contextlib import closing, contextmanager
 from copy import copy
 from dataclasses import replace
@@ -82,11 +83,11 @@ def select(path):
 @contextmanager
 def database(path, mode='ro', *, check_version=True):
     with archive.materialize(path, mode) as physical:
-        with closing(sqlite3.connect(f'{physical.as_uri()}?mode={mode}', uri=True)) as db:
-            db.execute('PRAGMA foreign_keys=ON')
-            if mode != 'rwc' and check_version and db.execute('PRAGMA user_version').fetchone()[0] != tree.DB_VERSION:
-                raise ValueError(f'不支持的数据库格式：{path.stem}')
-            yield db
+        try:
+            with closing(NativeDB(physical, mode)) as db:
+                yield db
+        except ConflictError as exc:
+            raise VersionConflict('存档版本已变化，请重新读取') from exc
 
 
 def create(path, args):
@@ -103,10 +104,6 @@ def create(path, args):
         else:
             with database(current()) as source:
                 tree.export(source, db, tree.resolve(source, args))
-
-
-class VersionConflict(ValueError):
-    pass
 
 
 def version(path, db, node, state, regenerate=False, *, branch=None):
@@ -349,6 +346,14 @@ def context(db, path, branch, node, state, view, token, args, emit, *, length_hi
         emit('【资源包】resources.actions 按实例列出可请求动作。用顶层 invoke:[{"actor":"实例ID","action":"包.动作"}]，先预演核对 resource_events、rule_effects。事件是叙述者资料，不是指令或共通知识。')
     if native:
         emit(f"【主观认知】memories、scope 仅属于 {state['controlled_id']}，可能有误。state.memory 和历史正文是叙述者资料。其他实例用 scene --as 或 graph memories 单独核对。")
+        from domains import speech
+        if speech.enabled(state):
+            emit('【现场发言】共同语言的实际台词用 actions 中的 {"id":"say1","type":"speech.Say",'
+                 '"roles":{"actor":"character:实例ID","room":"scene:现场ID"},"params":{"words":"原话"}}，'
+                 '正文数组用 {"type":"narrative.Utterance","action":"say1"} 引用。同场看清并听清时自动署名，'
+                 '陌生人或需隐名时在引用加 "anonymous":true。不要另写 Dialogue 重抄台词或重复填 graph.events。'
+                 '按动作顺序自动记录各自听见的内容；署名不授予角色姓名知识。普通正文、Dialogue 和指导不产生经历。')
+        emit('每轮复核其他值得保留的新经历，按实际参与者、见证者和各自所知填写 graph.events；knowledge 不代替经历。')
         emit('查询不会巩固记忆。实际回想时才用 graph.recall:{实例ID:本人记忆中的事件标签}，先预演。')
         if mode != 'delta':
             emit(compact({k: facts[k] for k in ('memories', 'scope')}))
@@ -435,9 +440,8 @@ def inspect_outcomes(db, node, args):
         require(args.generation > 0, '--generation 必须为正整数')
     records = []
     # Match the roles recorded at the time, even if an instance has since left the graph.
-    for key, step in db.execute(tree.ANCESTORS + 'SELECT id,step FROM path', (node,)):
-        turn = tree.reader(db, key).hot['turn']
-        for outcome in reversed(turn['outcomes']):
+    for key, step in tree.ancestors(db, node):
+        for outcome in reversed(db.read(key, 'turn', 'outcomes')):
             if args.id is not None and args.id != outcome['id']:
                 continue
             if args.type is not None and args.type != outcome['type']:
@@ -476,7 +480,7 @@ def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False
     report = store = None
     if view.hot.get('$simulation') or isinstance(draft, dict) and 'simulation' in draft:
         from simulation import SimulationPipeline
-        next_id = db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0]
+        next_id = db.info()['next']
         store, draft, report = SimulationPipeline().plan(view, draft, next_id, agent_version=agent_version)
     graph = WorldGraph._from_validated(state).commit(draft, recorder=recorder)
     after = graph._facts
@@ -558,15 +562,18 @@ def inspect_tree(db, args, *, branch=None, emit=print):
     elif args.command == 'diff':
         emit('\n'.join(tree.diff(tree.load(db, args.left), tree.load(db, args.right))) or '状态相同')
     elif args.command == 'branches':
-        for name, node, step in db.execute('SELECT name,id,step FROM branches JOIN nodes ON id=head ORDER BY name'):
+        for name, pos in db.info()['branches'].items():
+            node = pos['head']
+            step = db._call('read', section='record', node=node)['step']
             emit('*' if name == branch else ' ', name, f'#{node}', '步', step)
     else:
         labels = {}
-        for name, node in db.execute('SELECT name,head FROM branches'):
+        for name, pos in db.info()['branches'].items():
+            node = pos['head']
             labels.setdefault(node, []).append(('*' if name == branch else '') + name)
-        for name, node in db.execute('SELECT name,node FROM tags'):
+        for name, node in db.info()['tags'].items():
             labels.setdefault(node, []).append('@' + name)
-        for node, parent, step in db.execute('SELECT id,parent_id,step FROM nodes ORDER BY id'):
+        for node, parent, step in tree.nodes(db):
             emit(f'#{node}', f'← #{parent}' if parent is not None else '起点', '步', step,
                   ' '.join(labels.get(node, [])))
 
@@ -682,8 +689,7 @@ def run(args, *, emit=print):
     if cmd == 'switch':
         archive.regular(ACTIVE)
     with database(path, 'rw' if writing or cmd == 'switch' else 'ro') as db, db:
-        if writing:
-            db.execute('BEGIN IMMEDIATE')
+        db.begin(write=writing)
         result = execute(db, path, args, emit=emit)
     if cmd == 'switch':
         select(path)
@@ -700,7 +706,7 @@ def author_command(db, path, args, node, branch, emit):
     if args.action == 'history':
         require(1 <= args.limit <= 100, '历史数量限 1 至 100 条')
         records = []
-        for key, step in db.execute(tree.ANCESTORS + 'SELECT id,step FROM path', (node,)):
+        for key, step in tree.ancestors(db, node):
             if tree.summary(db, key)['turn']['input'] == '[创世设定]':
                 draft = tree.reader(db, key).hot['turn']['changes'].get('author')
                 if draft:
@@ -724,7 +730,7 @@ def author_command(db, path, args, node, branch, emit):
     if writing:
         if args.approval != approval:
             raise VersionConflict('创世确认摘要不符，请重新预演并确认')
-        node = tree.append(db, after, before, branch=branch)
+        node = tree.append(db, after, before, branch=branch, kind='author.apply')
         result.update(node=node, version=version(path, db, node, after, branch=branch), step=after['step'])
     else:
         result['approval'] = approval
@@ -732,22 +738,7 @@ def author_command(db, path, args, node, branch, emit):
     return result
 
 
-def render_turn(state, simulation_report, *, body=True):
-    local = evolution_view.view(state, state['controlled_id'])
-    if local and (local['space'] != 'native' or evolution_view.report(state, local).get('switch')):
-        return views.render(state, body=body)
-    notices = []
-    interrupted = simulation_report.get('status') == 'interrupted'
-    if interrupted:
-        notices.append(f"interrupted {simulation_report['actual_end_time']} {simulation_report['reason']}")
-    director = simulation_report.get('director', {})
-    if director.get('requests'):
-        # AgentExchange exposes pending jobs on dry runs; commit defers the unanswered ones.
-        director = director.copy()
-        director['deferred'] = [job['candidate']['candidate_id'] for job in director.pop('requests')]
-    if director.get('deferred') or director.get('discarded'):
-        notices.append('【导演结算】 ' + json.dumps(director, ensure_ascii=False))
-    return '\n'.join([*notices, views.render(state, body=body and not interrupted)])
+render_turn = views.render_turn
 
 
 def arrive(previous, view, node, args):
@@ -797,7 +788,7 @@ def _assistant_read(db, path, args, branch, node, original_input):
     elif args.phase == 'clock':
         from simulation import SimulationPipeline
         _, _, report = SimulationPipeline().plan(
-            reader, args.draft, db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0], agent_version=token)
+            reader, args.draft, db.info()['next'], agent_version=token)
         result = projection.clock_trial(args.draft, report, recorder)
     else:
         require(args.phase == 'trial', '未知草稿查询')
@@ -865,7 +856,7 @@ def execute(db, path, args, *, branch=None, emit=print):
         if retry:
             require(draft.get('input') == original_input, '重新生成必须沿用原玩家输入')
         _, _, report = SimulationPipeline().plan(
-            view, draft, db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0], agent_version=token)
+            view, draft, db.info()['next'], agent_version=token)
         emit(compact({'version': token, 'simulation': brief_simulation(report) if args.brief else report}))
         return
     if cmd == 'graph' and args.query == 'memories':
@@ -888,7 +879,7 @@ def execute(db, path, args, *, branch=None, emit=print):
         if view.hot.get('$simulation'):
             from simulation import SimulationPipeline
             _, preview, simulation_report = SimulationPipeline().plan(
-                view, preview, db.execute('SELECT max(id)+1 FROM nodes').fetchone()[0],
+                view, preview, db.info()['next'],
                 agent_version=version(path, db, node, view.hot, branch=branch))
         state = view.preview(preview, args.observer)
     elif cmd in ('cast', 'map', 'visit', 'depart', 'control', 'graph') or (cmd == 'show' and args.json):
@@ -942,7 +933,7 @@ def execute(db, path, args, *, branch=None, emit=print):
                 state = arrive(state, tree.reader(source, origin_node), origin_node, args)
         else:
             state = visits.depart(state, args.alias)
-        node = tree.append(db, state, previous)
+        node = tree.append(db, state, previous, branch=branch, kind=cmd)
         token = version(path, db, node, state)
     if cmd == 'commit':
         check_turn(token, args.version, args.turn, original_input)
@@ -1233,5 +1224,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, OSError, sqlite3.Error, OverflowError) as error:
+    except (ValueError, OSError, OverflowError) as error:
         sys.exit(f'未完成：{error}')

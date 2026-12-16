@@ -4,12 +4,12 @@ import argparse
 from copy import deepcopy
 import json
 from pathlib import Path
-import sqlite3
 import unittest
 from unittest.mock import patch
 
 import blocks
 import building_locate as locate
+from native_db import temporary
 import story
 import timeline
 
@@ -35,7 +35,7 @@ class LocateTest(unittest.TestCase):
         cls.start = story.initial('春节')
 
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         timeline.schema(self.db)
         timeline.start(self.db, self.start)
@@ -52,19 +52,22 @@ class LocateTest(unittest.TestCase):
                     'lifecycle': {'policy': 'idle', 'minutes': 5, 'action': 'demote',
                                   'detail': {'scene': 'kitchen', 'key': 'mat', 'text': '一块杯垫'}}}},
             'scenes': {'living_room': {'details': {'stand': '雨伞架'}}}})
+        self.db.commit()
 
     def play(self, *actions, **extra):
         draft = dict(input='PRIVATE', narration='PRIVATE', minutes=1, actions=list(actions))
         return timeline.play(self.db, {**draft, **extra})
 
     def search(self, *options, branch='main', snapshot=None, version=None):
-        head = timeline.position(self.db, branch)[1]
-        view = timeline.reader(self.db, head)
-        token = story.version(Path('test.sqlite'), self.db, head, view.hot, branch=branch)
-        args = self.parser.parse_args(['locate', '--version', version or token, *options])
-        writes = self.db.total_changes
-        result = locate.query(view if snapshot is None else snapshot, args, self.db, head, token)
-        self.assertEqual(self.db.total_changes, writes)
+        before = self.db.info()
+        with self.db:
+            self.db.begin()
+            head = timeline.position(self.db, branch)[1]
+            view = timeline.reader(self.db, head)
+            token = story.version(Path('test.sqlite'), self.db, head, view.hot, branch=branch)
+            args = self.parser.parse_args(['locate', '--version', version or token, *options])
+            result = locate.query(view if snapshot is None else snapshot, args, self.db, head, token)
+        self.assertEqual(self.db.info(), before)
         self.assertEqual(json.loads(json.dumps(result)), result)
         return result
 
@@ -94,7 +97,6 @@ class LocateTest(unittest.TestCase):
     def test_no_renewal_no_hidden_hits_no_private_summary(self):
         state = timeline.load(self.db, 1)
         original = deepcopy(state)
-        self.db.execute('PRAGMA query_only = ON')
         options = ('--name', '雨伞')
         result = self.search(*options)
         self.assertEqual(result, self.search(*options, snapshot=state))

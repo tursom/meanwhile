@@ -2,15 +2,15 @@
 
 CLI、服务端和 Studio 的世界结算统一走 [turn.execute](turn.py)，普通回合和独立演化分别执行受信算子序列。每个存档使用[单一时间线](../TIMELINE.md)。`blocks.View` 从同一节点读取世界窗口和 `game` 管理的主体经历，不依赖全局事件反查。旧库先[离线迁移](../TIMELINE.md#离线迁移)。
 
-高级图程序及隔离任务仍要求宿主显式装配。`Runtime` 在内存执行 Level 0，`PersistentRuntime` 通过 `TimelineStore` 将作用域和执行记录保存在同一世界根。普通故事不会自行获得隔离推理能力；`engine/domains/scopes` 下的声明不是可直接开局的故事包。
+高级图程序及隔离任务仍要求宿主显式装配。`Runtime` 在内存执行 Level 0，独立的 `PersistentRuntime` 使用 [ProgramStore](program_store.py)。正式故事由 `Story` 和部署方绑定共同发布，[TimelineStore](store.py) 只读检视绑定回合。普通故事不会自行获得隔离推理能力；`engine/domains/scopes` 下的声明不是可直接开局的故事包。
 
 ## 复跑验收
 
-在仓库根目录使用引擎 Python 3.14 环境。测试使用临时库、固定语义答复和本地提供者，不需要模型密钥，不读写游戏档。
+在仓库根目录使用引擎 Python 3.14 环境和已构建的 `meanwhile_native` 扩展。`-t engine` 保留测试包的相对导入。测试使用临时库、固定语义答复和本地提供者，不需要模型密钥，不读写游戏档。
 
 ```bash
-engine/.venv/bin/python -B -m unittest discover -s engine/tests/compiler -t engine -v
-PYTHONPATH=engine engine/.venv/bin/python -B -m unittest -v tests.compiler.test_cognition tests.compiler.test_domain_timeline
+PYTHONPATH=native/target/debug:engine engine/.venv/bin/python -B -m unittest discover -s engine/tests/compiler -t engine
+PYTHONPATH=native/target/debug:engine engine/.venv/bin/python -B -m unittest -v tests.compiler.test_persistent tests.compiler.test_domain_timeline
 ```
 
 | 场景 | 作者源 | 可执行验证 |
@@ -29,20 +29,26 @@ PYTHONPATH=engine engine/.venv/bin/python -B -m unittest -v tests.compiler.test_
 3. [Authority](capabilities.py) 管理挂载、委托、撤权和代次；先 `mount`，分别 `grant` 源投影、目标入口和所需读写能力，再 `bind` 实际持有者得到可调用的 `session`。`session.pipeline()` 在整棵请求树中共用预算，临时投递票据只可消费一次。普通宿主也可直接提供返回 `Access` 的实时回调。动态批准与租约不能从历史快照重新授权。
 4. [图计划](../compiler/graph_plans.py) 只接收受信宿主绑定的静态声明和策略。`program` 命令按名字引用；禁止把玩家输入、模型自由文本或回复中的字典直接作为图操作。`recall` 只读，使用[有效关系视图](graph.py)和[有界传播](propagation.py)。私有续算状态不对角色开放；截断结果不能用于结算。
 
-## 图程序持久化
+## 独立图程序持久化
+
+`ProgramStore()` 使用关闭即清理的临时文件。要持久化，使用独立的新路径；它不是故事档，不带故事标记。原生 `World` 管理节点、分支、事务和私有数据，Python 不直接访问存储表。不要把故事路径传给 `ProgramStore`。
 
 ```python
+from contextlib import closing
 from runtime.persistent import PersistentRuntime
-from runtime.store import TimelineStore
+from runtime.program_store import ProgramStore
 
-store = TimelineStore(db)  # 调用方持有的 SQLite 连接
-rt = PersistentRuntime.create(checked, session, store, initial=seed, contracts=policies)
-trial = rt.preview(commands)
-receipt = rt.commit(commands, expected_revision=trial['revision'], host=host)
-historical = rt.view(scope_id, head=receipt['head'])
+with closing(ProgramStore(program_path, create=True)) as store:
+    rt = PersistentRuntime.create(checked, session, store, initial=seed, contracts=policies)
+    trial = rt.preview(commands)
+    receipt = rt.commit(commands, expected_revision=trial['revision'], host=host)
+
+with closing(ProgramStore(program_path, create=False)) as store:
+    rt = PersistentRuntime.open(checked, session, store, 'main', contracts=policies)
+    historical = rt.view(scope_id, head=receipt['head'])
 ```
 
-重开时改用 `PersistentRuntime.open(checked, session, store, branch, contracts=policies)`。`head` 是不可变提交标识，`revision` 只用于乐观提交。`fork` 和 `rewind` 共享历史对象但不恢复旧投递凭据。`store.load`、`history` 和 `meta` 是受信管理入口，不是角色视图。每个连接串行使用；并发写者使用独立连接。输入、单个作用域与执行根受原型规范 JSON 上限约束，超限拒绝，不能清掉幂等历史换取成功。
+`head` 是不可变节点标识，`revision` 用于乐观提交。`fork` 和 `rewind` 共享历史对象但不恢复旧投递凭据。跨多步撤销在一个原生事务内逐步回退，后续提交使用返回的新版本。`store.export(branch, destination)` 只复制该线历史到全新的 `ProgramStore`，不继承投递身份。`store.load`、`history` 和 `meta` 是受信管理入口，不是角色视图。每个实例串行使用；并发写者使用独立实例。输入、单个作用域与执行根受规范 JSON 上限约束，超限拒绝。
 
 [MindTimeline](../domains/timeline.py) 接收绑定后的 `rt`、报告、角色名和感官增益。`commit(action, expected_revision=...)` 的 `action` 是受信领域代码，操作一次性 [Mind](../domains/mind.py) 副本。挂载后普通标量指令不能绕过领域适配器写该域；`view()` 只返回主观投影。`Mind` 的测试直接提供固定提案；接生产模型时只允许交付经隔离、证据核验的提案，不能直接执行模型文本。
 
@@ -82,15 +88,18 @@ summary = stats.summary()
 
 ## 与世界一起发布
 
-`timeline.schema(db)` 后，在首次 `with store.bind():` 中先 `timeline.start(db, state)`，再 `PersistentRuntime.create(...)`。后续涉及图程序写入的回合：
+正式绑定由受信宿主在开局前装配 [TurnBinding](../../story_server/turn_binding.py) 和 [Binding](../native_scopes.py)。只通过 `Story.start` 或 `start_facts` 初始化；重开使用同一部署策略和实时权限。`intent` 只含 `input`、`minutes` 和可选 `actions`，命令和正文由绑定生成并校验。
 
 ```python
-rt = PersistentRuntime.open(checked, session, store, branch, contracts=policies)
-revision = rt.revision
-publish = rt.prepare(commands, expected_revision=revision, host=host)
-with store.bind(branch, expected_revision=revision):
-    node = timeline.play(db, native_turn, branch=branch)
-    receipt = publish(store, branch, revision)
+from contextlib import closing
+from native_story import Story
+from runtime.store import TimelineStore
+
+with closing(Story(story_path, create=True, binding=binding)) as story:
+    story.start_facts(opening)
+    position = story.info()['branches']['main']
+    receipt = story.play(intent, branch='main', expected=position, request_id=request_id)
+    snapshot = TimelineStore(story).load('main', head=receipt['result']['node'])
 ```
 
-推理在写锁外完成。`bind` 要求恰好一次新节点和一次图程序发布，失败回滚两者。仅图程序变化（例如后台回复）追加管理节点，不推进世界时钟。没有图程序写入的回合继承原作用域。撤销、分叉和导出均跟随同一节点，不存在配对表或第二个分支头。私有内容只通过授权视图公开。
+推理在写锁外完成。发布时复核权限和分支位置，故事、作用域和回执在同一原生节点提交。`TimelineStore` 只检视当前分支头，不提供补写、绑定或独立提交接口。不得用独立程序、后台回复或原始编辑改写故事节点。私有内容只通过授权视图公开。

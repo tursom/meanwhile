@@ -2,21 +2,24 @@
 
 from dataclasses import replace
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from uuid import uuid4
 
 from compiler import VerifierError, errors, schema
 from domains.timeline import MindTimeline
+from native_db import NativeDB
+from native_scopes import Binding
 from runtime import Access, Conflict, Runtime
 from runtime.capabilities import Authority
 from runtime.persistent import PersistentRuntime
+from runtime.program_store import ProgramStore
 from runtime.store import TimelineStore
 from runtime.tasks import Contract
 import state
+from story_server.turn_binding import TurnBinding
 from test_nightbus import measure, walk
-import timeline
 
 from .test_capabilities import endpoints
 from .test_cognition import load as load_domain
@@ -211,9 +214,9 @@ class GraphExpressivenessTest(unittest.TestCase):
 
     def test_domain_adapter_retains_delivered_words_without_identification(self):
         ir, report, access = load_domain('redstone', 'cognition', 'human', 'mine')
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        rt = PersistentRuntime.create(ir, lambda: access, TimelineStore(db))
+        store = ProgramStore()
+        self.addCleanup(store.close)
+        rt = PersistentRuntime.create(ir, lambda: access, store)
         observer = MindTimeline(rt, report, 'mick', gains={'audio': 100})
         before = observer.view()
         # This API takes already delivered evidence; it does not infer audibility.
@@ -236,36 +239,45 @@ class GraphExpressivenessTest(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / 'pulse.sqlite'
-        self.db = sqlite3.connect(self.path)
+        self.db = NativeDB(self.path, 'rwc')
         self.addCleanup(self.db.close)
-        timeline.schema(self.db)
-        self.db.commit()
+        self.host = SimpleNamespace(check=lambda ref: SimpleNamespace(execution='isolated'))
+        turn = TurnBinding('pulse/1', self.ir, lambda: self.access, self.host, self.contracts,
+                           lambda actor, intent, rows: self.commands(rows), lambda read: {},
+                           lambda intent, facts, text: text == 'Measured.', lambda intent, facts: 'Measured.')
+        self.db.binding = Binding('pulse', turn, initial=self.initial)
+        # The binding admits actions, not arbitrary routes/changes. Start at the measured location.
+        opening = dict(self.root, characters=self.room['characters'], passages=self.room['passages'],
+                       world=dict(self.root['world'], location=self.room['world']['location']))
+        self.db.start_facts(opening)
         store = TimelineStore(self.db)
-        with store.bind():
-            timeline.start(self.db, self.root)
-            rt = PersistentRuntime.create(self.ir, lambda: self.access, store,
-                                          contracts=self.contracts, initial=self.initial)
-        with self.db:
-            timeline.play(self.db, self.walk)
-        return rt
+        return PersistentRuntime.open(self.ir, lambda: self.access, store, contracts=self.contracts)
+
+    def fork(self, rt):
+        self.db.fork('side', rt.head)
+        return PersistentRuntime.open(self.ir, lambda: self.access, rt.store, 'side', contracts=self.contracts)
 
     def prepare(self, rt, draft, host=None):
-        revision = rt.revision
-        before = self.db.total_changes
-        outcomes = timeline.reader(self.db, rt.head).preview(draft)['turn']['outcomes']
+        before = self.db.info()
+        position = before['branches'][rt.branch]
+        intent = {k: draft[k] for k in ('input', 'minutes', 'actions')}
+        options = dict(branch=rt.branch, expected=position, request_id=uuid4().hex)
+        outcomes = self.db.play(intent, preview=True, **options)['result']['outcomes']
         commands = self.commands(outcomes)
         preview = rt.preview(commands)
         self.assertEqual(preview['pending'] is not None, bool(self.contracts))
-        publish = rt.prepare(commands, expected_revision=revision, host=host)
-        self.assertEqual(self.db.total_changes, before)
+        if host is not None:
+            self.host.infer = host.infer
+        finish = self.db.play(intent, publish=lambda publish: publish, **options)
+        self.assertEqual(self.db.info(), before)
 
         def commit():
-            with rt.store.bind(rt.branch, expected_revision=revision):
-                node = timeline.play(self.db, draft, branch=rt.branch)
-                self.assertEqual(timeline.load(self.db, node)['turn']['outcomes'], outcomes)
-                receipt = publish(rt.store, rt.branch, revision)
-                self.assertEqual(receipt['head'], node)
-                return receipt
+            result = finish()['result']
+            self.assertEqual(self.db.read(result['node'], 'turn', 'outcomes'), outcomes)
+            self.assertEqual(rt.head, result['node'])
+            self.assertEqual(rt.revision, result['revision'])
+            self.assertFalse(rt.store.load(rt.branch)['execution']['pending'])
+            return preview['events']
         return commit
 
     def test_revocation_after_prepare_rolls_back_both_roots(self):
@@ -276,7 +288,7 @@ class GraphExpressivenessTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             commit()
         self.assertEqual(rt.store.load('main'), before)
-        self.assertEqual(timeline.load(self.db, rt.head)['components'], self.room['components'])
+        self.assertEqual(self.db.read(rt.head, 'components'), self.room['components'])
 
     def test_automatic_journal_shared_publication_and_branch_isolation(self):
         rt = self.start('tracked')
@@ -285,21 +297,21 @@ class GraphExpressivenessTest(unittest.TestCase):
         violet = self.fields['violet']
         commit = self.prepare(rt, pulses(6, 12, 6))
         self.assertNotIn('journals', rt.view(self.observer))
-        receipt = commit()
-        self.assertEqual(sum('transform' in event for event in receipt['events']), 1)
-        self.assertEqual(receipt['queued'], 0)
+        events = commit()
+        self.assertEqual(sum('transform' in event for event in events), 1)
         self.assertEqual(rt.dispatch(), [])
         with self.assertRaises(Conflict):
             commit()
-        side = rt.fork('side', expected_revision=rt.revision)
+        side = self.fork(rt)
         self.prepare(side, pulses(12))()
         before = rt.store.load('main')
         with self.assertRaisesRegex(ValueError, 'frame journal full'):
             self.prepare(rt, pulses(12, 6))
         self.assertEqual(rt.store.load('main'), before)
         self.db.close()
-        db = sqlite3.connect(self.path)
+        db = NativeDB(self.path, 'ro')
         self.addCleanup(db.close)
+        before = db.info()
         for name, values in [('main', [2, 4, 2]), ('side', [2, 4, 2, 4])]:
             reader = PersistentRuntime.open(self.ir, lambda: self.access, TimelineStore(db), name)
             observer = reader.view(self.observer)
@@ -309,7 +321,7 @@ class GraphExpressivenessTest(unittest.TestCase):
             self.assertEqual(rows, [dict(logical_event=f'frame:{i}', at=None, result={violet: v})
                                     for i, v in enumerate(values)])
             self.assertNotIn('journals', reader.view(self.device))
-        self.assertEqual(db.total_changes, 0)
+        self.assertEqual(db.info(), before)
 
     def test_accepted_evidence_appends_via_contract_reopens_and_forks(self):
         rt = self.start('recording')
@@ -322,7 +334,7 @@ class GraphExpressivenessTest(unittest.TestCase):
             return {'evidence': [item['alias']]}
 
         host = SimpleNamespace(infer=infer)
-        branch = rt.fork('side', expected_revision=rt.revision)
+        branch = self.fork(rt)
         self.prepare(rt, pulses(6, 12, 6), host)()
         self.assertEqual(calls, [2, 4, 2])
         self.assertNotIn('journals', branch.view(self.observer))
@@ -330,8 +342,9 @@ class GraphExpressivenessTest(unittest.TestCase):
         self.assertEqual(calls, [2, 4, 2, 4, 4])
         self.db.close()
 
-        db = sqlite3.connect(self.path)
+        db = NativeDB(self.path, 'ro')
         self.addCleanup(db.close)
+        before = db.info()
         self.access = replace(self.access, read=frozenset(r for r in self.access.read if r[0] == self.observer),
                               write=frozenset(), routes=frozenset())
         for name, expected in [('main', [2, 4, 2]), ('side', [4, 4])]:
@@ -343,4 +356,4 @@ class GraphExpressivenessTest(unittest.TestCase):
             self.assertEqual(view['windows']['a0']['accepted'][0]['fields'], {self.fields['violet']: expected[-1]})
             with self.assertRaises(PermissionError):
                 reader.view(self.source)
-        self.assertEqual(db.total_changes, 0)
+        self.assertEqual(db.info(), before)

@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 from dataclasses import replace
-import sqlite3
 from types import SimpleNamespace
 import unittest
 
@@ -10,7 +9,7 @@ from compiler import VerifierError, errors, verify
 from compiler.verifier import FRAME_BIND_VERSION, FRAME_JOURNAL_VERSION
 from runtime import Runtime
 from runtime.persistent import PersistentRuntime
-from runtime.store import TimelineStore
+from runtime.program_store import ProgramStore
 from runtime.tasks import BarrierPending, Contract
 
 from .test_compilation import approve, compile_fixture
@@ -168,10 +167,10 @@ class FrameBindingTest(FrameFixture, unittest.TestCase):
         receiver['attach_rules'].remove('retain')
         receiver['attach_tasks'] = ['record']
         report = self.compile(levels=frozenset({'isolated'}))
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
+        store = ProgramStore()
+        self.addCleanup(store.close)
         contracts = {slot: Contract(ref, copy_reading) for ref, slot in report['contracts'].items()}
-        rt = PersistentRuntime.create(self.ir, lambda: self.access, TimelineStore(db), contracts=contracts)
+        rt = PersistentRuntime.create(self.ir, lambda: self.access, store, contracts=contracts)
         before = rt.view(self.target)
         with self.assertRaises(BarrierPending):
             rt.commit(self.sample(2), expected_revision=0, defer=True)

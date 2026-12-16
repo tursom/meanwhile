@@ -1,11 +1,17 @@
-"""Keyframes and deltas in isolated SQLite databases."""
+"""Native facts, immutable history and atomic reference changes in private slots."""
 
+from contextlib import closing
 from copy import deepcopy
 import json
+from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from meanwhile_native import ConflictError
+from native_db import NativeDB, VersionConflict, temporary
 import state
 import timeline as tree
 
@@ -15,248 +21,220 @@ def turn(step):
 
 
 class TimelineTest(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / 'test.sqlite'
+        self.db = self.enterContext(closing(NativeDB(self.path, 'rwc')))
+        self.root = state.initial(seed=1)
+        with self.db:
+            tree.schema(self.db)
+            tree.start(self.db, self.root)
+
+    def reopen(self, mode='rw'):
+        self.db.close()
+        self.db = self.enterContext(closing(NativeDB(self.path, mode)))
+
+    def records(self):
+        # Public references alone cannot detect leaked, unreferenced writes.
+        with closing(sqlite3.connect(self.path)) as raw:
+            return dict(raw.execute('SELECT k,v FROM records'))
+
+    def play(self, count):
+        states = [self.root]
+        with self.db:
+            self.db.begin(write=True)
+            for step in range(1, count + 1):
+                states.append(state.advance(states[-1], turn(step)))
+                self.assertEqual(tree.play(self.db, turn(step)), step)
+        return states
+
     def test_rendered_context_diff(self):
         before = {'room': {'x': 1, 'y': 2}, 'observers': ['a'], 'items': {'a.b': {'c': None}}}
         after = {'room': {'x': None, 'y': 2}, 'observers': [], 'items': {'a.b': {}}}
         self.assertEqual(tree.context_changes(before, after), {
             'changed': {'room': {'x': None}, 'observers': []}, 'removed': [['items', 'a.b', 'c']]})
 
-    def database(self):
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        db.execute('PRAGMA foreign_keys=ON')
-        tree.schema(db)
-        return db
-
-    def setUp(self):
-        self.db = self.database()
-        self.root = state.initial(seed=1)
-        with self.db:
-            tree.start(self.db, self.root)
-
-    def raw(self, node):
-        return self.db.execute('SELECT snapshot FROM nodes WHERE id=?', (node,)).fetchone()[0]
-
-    def play(self, count):
-        states = [self.root]
-        with self.db:
-            for step in range(1, count + 1):
-                after = state.advance(states[-1], turn(step))
-                self.assertEqual(tree.append(self.db, after, previous=states[-1]), step)
-                states.append(after)
-        return states
-
-    def test_schema_and_explicit_branch_revisions(self):
-        self.assertEqual(tree.DB_VERSION, 12)
-        self.assertEqual(self.db.execute('PRAGMA user_version').fetchone(), (tree.DB_VERSION,))
-        self.assertEqual({r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
-                         {'nodes', 'branches', 'tags', 'active', 'save_identity', 'cas_objects', 'summaries',
-                          'branch_revisions', 'turn_receipts'})
-        identity, = self.db.execute('SELECT id FROM save_identity').fetchone()
-        sql = []
-        self.db.set_trace_callback(sql.append)
+    def test_native_container_and_explicit_branch_revisions(self):
+        self.assertEqual(tree.DB_VERSION, 1)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('PRAGMA application_id').fetchone(), (0x4D574C44,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (tree.DB_VERSION,))
+            self.assertEqual(list(db.execute("SELECT name FROM sqlite_schema WHERE type='table'")), [('records',)])
+            self.assertEqual(list(db.execute('PRAGMA table_info(records)')), [
+                (0, 'k', 'BLOB', 1, None, 1), (1, 'v', 'BLOB', 1, None, 0)])
+            self.assertEqual(list(db.execute('SELECT DISTINCT typeof(k),typeof(v) FROM records')), [('blob', 'blob')])
+        identity = self.db.info()['save_id']
+        self.assertTrue(identity)
         self.assertEqual(tree.position(self.db, 'main'), ('main', 0, (identity, 0)))
-        tree.play(self.db, turn(1), branch='main')
-        self.assertEqual(tree.position(self.db, 'main'), ('main', 1, (identity, 1)))
-        self.assertEqual(tree.summary(self.db, 1)['step'], 1)
-        self.assertEqual(len(list(tree.summaries(self.db))), 2)
-        self.assertNotRegex('\n'.join(sql).lower(), r'sqlite_(master|schema)|create table|pragma table_info')
+        tree.mark(self.db, 'side', 0, branch=True, activate=False)
+        tree.play(self.db, turn(1), branch='side')
+        self.assertEqual(tree.position(self.db, 'side'), ('side', 1, (identity, 1)))
+        self.assertEqual(tree.active(self.db), ('main', 0, 0))
+        tree.play(self.db, turn(2), branch='main')
+        self.assertEqual(tree.position(self.db, 'main'), ('main', 2, (identity, 1)))
+        self.assertEqual(tree.active(self.db), ('main', 2, 1))
+        self.assertEqual(list(tree.nodes(self.db)), [(0, None, 0), (1, 0, 1), (2, 0, 1)])
+        with self.assertRaises(FileNotFoundError):
+            tree.position(self.db, 'missing')
 
-    def test_export_preserves_length_including_legacy_absence(self):
-        legacy_copy = self.database()
-        tree.export(self.db, legacy_copy, 0)
-        self.assertIsNone(tree.narration_length(legacy_copy))
-        tree.init_narration_length(self.db, 'medium')
-        fresh_copy = self.database()
-        tree.export(self.db, fresh_copy, 0)
-        self.assertEqual(tree.narration_length(fresh_copy), 'medium')
+    def test_export_preserves_length_including_absence(self):
+        for length in (None, 'medium'):
+            if length:
+                tree.init_narration_length(self.db, length)
+            with closing(temporary()) as dest, dest:
+                tree.schema(dest)
+                tree.export(self.db, dest, 0)
+                self.assertEqual(tree.narration_length(dest), length)
+                self.assertEqual(tree.load(dest, 0), self.root)
 
-    def test_create_auxiliary_tables_preserves_records_and_version(self):
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        db.execute('PRAGMA user_version=2')
-        tree.create_auxiliary_tables(db)
-        db.execute("INSERT INTO turn_receipts VALUES ('r','digest','result')")
-        tree.create_auxiliary_tables(db)
-        self.assertEqual({r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
-                         {'branch_revisions', 'turn_receipts'})
-        self.assertEqual(db.execute('SELECT * FROM turn_receipts').fetchall(), [('r', 'digest', 'result')])
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
+    def test_reject_invalid_facts_before_initialization(self):
+        root = self.root
+        self.assertEqual(root['schema_version'], 14)
+        with closing(temporary()) as dest, dest:
+            tree.schema(dest)
+            for key, value in [*(('schema_version', version) for version in range(8, 14)),
+                               ('tracking', {**root['tracking'], 'turn': True}), ('step', False),
+                               ('$blocks', '0' * 64), ('$types', 'bad'), ('$custom', 0), ('$serial', -1),
+                               ('$pulse', True), ('characters', {}), ('controlled_id', 'unknown')]:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    tree.start(dest, {**root, key: value})
+            for key in ('schema_version', 'definitions', 'components', 'tracking'):
+                with self.subTest(missing=key), self.assertRaises(ValueError):
+                    tree.start(dest, {k: v for k, v in root.items() if k != key})
+            tree.start(dest, root)
+            self.assertEqual(list(tree.nodes(dest)), [(0, None, 0)])
 
-    def test_missing_tables_and_summaries_are_not_reconstructed(self):
-        self.db.execute('DELETE FROM summaries')
-        with self.assertRaisesRegex(ValueError, '摘要'):
-            tree.summary(self.db, 0)
-        with self.assertRaisesRegex(ValueError, '摘要'):
-            list(tree.summaries(self.db))
-        self.db.execute('DROP TABLE summaries')
-        with self.assertRaises(sqlite3.OperationalError):
-            tree.summary(self.db, 0)
-        self.db.execute('DROP TABLE save_identity')
-        with self.assertRaises(sqlite3.OperationalError):
-            tree.position(self.db, 'main')
-        self.db.execute('DROP TABLE branch_revisions')
-        with self.assertRaises(sqlite3.OperationalError), self.db:
-            tree.move(self.db, 0)
-
-    def test_reject_invalid_hot_frames(self):
-        hot = json.loads(self.raw(0))
-        self.assertEqual(hot['schema_version'], 14)
-        for key, value in [('schema_version', 8), ('schema_version', 9), ('schema_version', 10),
-                           ('schema_version', 11), ('schema_version', 12), ('schema_version', 13), ('schema_version', 14.0),
-                           ('tracking', {**hot['tracking'], 'turn': True}),
-                           ('tracking', {**hot['tracking'], 'turn': 1}),
-                           ('$blocks', '0' * 64),
-                           ('$types', 'bad'), ('$custom', 0), ('$serial', -1), ('$pulse', True),
-                           ('step', False), ('characters', {})]:
-            with self.subTest(key=key, value=value), self.assertRaises(ValueError), self.db:
-                self.db.execute('UPDATE nodes SET snapshot=?', (tree._json({**hot, key: value}),))
-                tree.reader(self.db, 0)
-        for key in ('$blocks', '$types', 'components', 'tracking'):
-            with self.subTest(missing=key), self.assertRaises(ValueError), self.db:
-                bad = {k: v for k, v in hot.items() if k != key}
-                self.db.execute('UPDATE nodes SET snapshot=?', (tree._json(bad),))
-                tree.reader(self.db, 0)
-
-    def test_reader_rejects_v10_base_even_with_valid_delta(self):
-        old = {**json.loads(self.raw(0)), 'schema_version': 10}
-        result = tree._digest({**old, 'step': 1})
-        patch = {'step': [1]}
-        delta = {tree.MARKER: tree.DELTA, 'parent': 0, 'patch': patch, 'result': result,
-                 'sha256': tree._digest([0, patch, result])}
-        self.db.execute('UPDATE nodes SET snapshot=?', (tree._json(old),))
-        self.db.execute('INSERT INTO nodes VALUES (1,0,1,?)', (tree._json(delta),))
-        latest, base = tree._chain(self.db, 1)
-        restored = tree._restore(base[3], latest[2], latest[3])
-        tree._verify(latest[3], restored)
-        self.assertEqual(restored, {**old, 'step': 1})
-        with self.assertRaisesRegex(ValueError, '快照版本'):
-            tree.reader(self.db, 1)
-
-    def test_interval_and_bounded_reads(self):
+    def test_direct_reads_and_bounded_history(self):
         states = self.play(41)
-        full = [n for n in range(42) if tree.MARKER not in json.loads(self.raw(n))]
-        self.assertEqual(full, [0, 20, 40])
-        self.assertLess(len(self.raw(19)), len(self.raw(20)) // 2)
+        self.reopen('ro')
         self.assertEqual(list(tree.history(self.db, 41, 0)), [])
         self.assertEqual(list(tree.history(self.db, 41, 23)), list(enumerate(states))[::-1][:23])
-        for node, count in [(19, 20), (20, 1), (39, 20), (41, 2)]:
-            with patch.object(tree, '_decode', wraps=tree._decode) as decode:
-                self.assertEqual(tree.load(self.db, node), states[node])
-                self.assertEqual(decode.call_count, count)
-        self.db.execute("UPDATE nodes SET snapshot='{' WHERE id=19")
-        self.assertEqual(tree.load(self.db, 39), states[39])
-        with self.assertRaises(ValueError):
-            tree.load(self.db, 19)
+        with patch.object(self.db, '_call', wraps=self.db._call) as call:
+            self.assertEqual(tree.load(self.db, 41), states[41])
+            call.assert_called_once_with('read', node=41, path=())
+        with patch.object(self.db, 'read', side_effect=AssertionError('unexpected full read')):
+            self.assertEqual([i for i, _ in tree.recent(self.db, 41, 2)], [41, 40])
+            self.assertEqual([s['turn'] for _, _, _, s in tree.summaries(self.db)][1:],
+                             [turn(i) for i in range(1, 42)])
+        self.assertEqual(self.db.read(19, 'turn', 'narration'), turn(19)['narration'])
+        self.assertEqual(tree.load(self.db, 20), states[20])
 
     def test_exact_json_values_and_uninterpreted_keys(self):
         key = '.a/1~\\[]\n\x00雪'
         changes = [
             {'': {key: True}, 'list': [True, {'k': [False]}], 'empty': [1], 'gone': None,
-             tree.MARKER: {'patch': None}, 'number': 0, 'object': None},
+             '$blocks': {'patch': None}, 'number': 0, 'object': None},
             {'': {key: 1}, 'list': [1, {'k': [0]}], 'empty': [],
-             tree.MARKER: {}, 'number': False, 'object': {'x': []}, 'null': None},
+             '$blocks': {}, 'number': False, 'object': {'x': []}, 'null': None},
             {'': {key: None}, 'list': {}, 'empty': None, 'number': 0.0, 'object': []},
             {},
         ]
         previous = self.root
         for step, edits in enumerate(changes, 1):
-            after = state.advance(previous, turn(step))
-            # Recorded changes are arbitrary JSON, not a new turn request.
+            after = state.switch_control(previous, 'anna' if step % 2 else 'tursom')
             after['turn']['changes'] = edits
             before = deepcopy(previous)
             node = tree.append(self.db, after, previous)
             self.assertEqual(previous, before)
-            restored = tree.load(self.db, node)
-            self.assertEqual(list(restored['turn']['changes']), list(edits))
-            self.assertEqual(json.dumps(restored, sort_keys=True), json.dumps(after, sort_keys=True))
+            self.assertEqual(json.dumps(tree.load(self.db, node), sort_keys=True), json.dumps(after, sort_keys=True))
             previous = after
-        operations = json.loads(self.raw(2))['patch']['turn']['changes']
-        self.assertEqual(operations['gone'], [])
-        self.assertEqual(operations['null'], [None])
-        self.assertEqual(operations['empty'], [[]])
+        self.reopen('ro')
+        self.assertIs(self.db.read(1, 'turn', 'changes', '', key), True)
+        self.assertIs(type(self.db.read(2, 'turn', 'changes', '', key)), int)
+        self.assertIsNone(self.db.read(2, 'turn', 'changes', 'null'))
+        with self.assertRaises(ValueError):
+            self.db.read(2, 'turn', 'changes', 'gone')
+        self.assertEqual(self.db.read(4, 'turn', 'changes'), {})
 
     def test_settled_values_only(self):
-        first = state.advance(self.root, {**turn(1), 'changes': {'world': {'extensions': {
+        draft = {**turn(1), 'changes': {'world': {'extensions': {
             'ticket': {'type': 'core.Boolean', 'label': '票', 'value': True, 'remaining_minutes': 1}}}},
-            'payments': [{'from': 'external', 'to': 'anna', 'amount': 10, 'reason': '找零'}]})
+            'payments': [{'from': 'external', 'to': 'anna', 'amount': 10, 'reason': '找零'}]}
+        first = state.advance(self.root, draft)
         second = state.advance(first, turn(2))
         third = state.switch_control(second, 'anna')
-        for snapshot in (first, second, third):
-            tree.append(self.db, snapshot)
+        tree.play(self.db, draft)
+        tree.play(self.db, turn(2))
+        tree.append(self.db, third, second)
+        self.reopen('ro')
         with patch.object(state, 'advance', side_effect=AssertionError), \
-                patch.object(state, 'tick', side_effect=AssertionError):
-            self.assertEqual(tree.load(self.db, 3), third)
-            self.assertNotIn('ticket', tree.load(self.db, 2)['world']['extensions'])
-            self.assertEqual(tree.load(self.db, 1)['characters']['anna']['cash'],
-                             self.root['characters']['anna']['cash'] + 10)
+                patch.object(state, 'tick', side_effect=AssertionError), \
+                patch('native_simulation.settle', side_effect=AssertionError):
+            self.assertEqual(list(tree.history(self.db, 3, 3)), [(3, third), (2, second), (1, first)])
+            self.assertNotIn('ticket', self.db.read(2, 'world', 'extensions'))
+            self.assertEqual(self.db.read(1, 'characters', 'anna', 'cash'), self.root['characters']['anna']['cash'] + 10)
+            self.assertEqual(self.db.read(3, 'tracking', 'turn'), 2)
 
     def test_fork_history_interleaving_and_export(self):
         states = self.play(5)
         with self.db:
+            self.db.begin(write=True)
             tree.mark(self.db, '标签', 2, branch=False)
-            self.assertIn(tree.MARKER, json.loads(self.raw(2)))
             tree.mark(self.db, '支线', 2, branch=True)
-            self.assertIn('$blocks', json.loads(self.raw(2)))
-            self.assertEqual(tree.load(self.db, 2), states[2])
             side = state.switch_control(states[2], 'anna')
             tree.append(self.db, side, states[2])
             tree.checkout(self.db, 'main')
             main = state.advance(states[5], turn(6))
-            tree.append(self.db, main)
+            tree.play(self.db, turn(6))
             tree.checkout(self.db, '支线')
             last = state.advance(side, turn(4))
-            tree.append(self.db, last, side)
+            tree.play(self.db, turn(4))
+        info = self.db.info()
+        self.reopen('ro')
+        self.assertEqual(self.db.info(), info)
+        self.assertEqual(tree.resolve(self.db, SimpleNamespace(tag='标签')), 2)
+        self.assertEqual(tree.resolve(self.db, SimpleNamespace(step=3)), 6)
+        self.assertEqual(tree.resolve(self.db, SimpleNamespace(step=3), branch='main'), 3)
         self.assertEqual([s for _, _, _, s in tree.iter_nodes(self.db)], states + [side, main, last])
         expected = [(8, last), (6, side), (2, states[2]), (1, states[1]), (0, self.root)]
         self.assertEqual(list(tree.history(self.db, 8, -1)), expected)
-        copy = self.database()
-        with copy:
-            tree.export(self.db, copy, 8)
-        self.assertEqual(tree.active(copy), ('main', 8, 0))
-        self.assertEqual(list(copy.execute('SELECT * FROM tags')), [])
-        self.assertEqual(list(copy.execute('SELECT * FROM branches')), [('main', 8)])
-        self.assertEqual(list(copy.execute('SELECT id,snapshot FROM nodes ORDER BY id DESC')),
-                         [(n, self.raw(n)) for n, _ in expected])
-        self.db.close()
-        self.assertEqual(list(tree.history(copy, 8, -1)), expected)
-        tree.append(copy, state.advance(last, turn(5)))
-        self.assertEqual(tree.load(copy, 9)['step'], 5)
+        with closing(temporary()) as dest:
+            with dest:
+                tree.schema(dest)
+                tree.export(self.db, dest, 8)
+            self.db.close()
+            self.assertNotEqual(dest.info()['save_id'], info['save_id'])
+            self.assertEqual(tree.active(dest), ('main', 8, 0))
+            self.assertEqual(dest.info()['tags'], {})
+            self.assertEqual(dest.info()['branches'], {'main': {'head': 8, 'revision': 0}})
+            self.assertEqual(list(tree.nodes(dest)), [(0, None, 0), (1, 0, 1), (2, 1, 2), (6, 2, 3), (8, 6, 4)])
+            self.assertEqual(list(tree.history(dest, 8, -1)), expected)
+            self.assertEqual(tree.play(dest, turn(5)), 9)
+            self.assertEqual(tree.load(dest, 9), state.advance(last, turn(5)))
 
-    def test_undo_then_append_promotes_the_shared_parent(self):
-        states = self.play(4)
-        with self.db:
-            tree.move(self.db, 3)
-            replacement = state.switch_control(states[3], 'anna')
-            tree.append(self.db, replacement)
-        self.assertIn('$blocks', json.loads(self.raw(3)))
-        self.assertEqual(tree.load(self.db, 3), states[3])
+    def test_undo_rejects_stale_position_and_preserves_abandoned_future(self):
+        states = self.play(3)
+        old = self.db.info()['branches']['main']
+        states.append(state.advance(states[3], turn(4)))
+        tree.play(self.db, turn(4))
+        tree.mark(self.db, '旧结局', 4, branch=False)
+        with self.assertRaises(ValueError):
+            tree.move(self.db, 1)
+        tree.move(self.db, 3)
+        self.assertEqual(tree.active(self.db), ('main', 3, 5))
+        with self.assertRaises(ConflictError):
+            self.db.play(turn(4), branch='main', expected=old, request_id='stale')
+        self.assertIsNone(self.db.receipt('stale'))
+        replacement = state.switch_control(states[3], 'anna')
+        self.assertEqual(tree.append(self.db, replacement, states[3]), 5)
+        self.reopen('ro')
+        self.assertEqual(tree.active(self.db), ('main', 5, 6))
+        self.assertEqual(tree.resolve(self.db, SimpleNamespace(tag='旧结局')), 4)
+        self.assertEqual(list(tree.history(self.db, 5, 2)), [(5, replacement), (3, states[3])])
         self.assertEqual(tree.load(self.db, 4), states[4])
-        self.assertEqual(tree.load(self.db, 5), replacement)
 
-    def test_only_hash_complete_result_once_per_load(self):
-        states = self.play(19)
-        with patch.object(tree, '_digest', wraps=tree._digest) as digest:
-            self.assertEqual(tree.load(self.db, 19), states[-1])
-        self.assertEqual(sum(isinstance(call.args[0], dict) for call in digest.call_args_list), 1)
-        self.assertEqual(digest.call_count, 20)
-
-    def test_full_append_checks_previous(self):
-        states = self.play(18)
-        after = state.advance(states[-1], turn(19))
-        wrong = deepcopy(states[-1])
+    def test_management_checks_previous_identity_and_clock(self):
+        after = state.switch_control(self.root, 'anna')
+        wrong = deepcopy(self.root)
         wrong['memory']['next'] = '另一条线'
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, '前态'):
             tree.append(self.db, after, previous=wrong)
-        with self.assertRaises(ValueError):
-            tree.append(self.db, states[-1])
-        with self.assertRaises(ValueError):
-            tree.append(self.db, {**after, 'controlled_id': 'unknown'})
-        self.assertEqual(tree.active(self.db), ('main', 18, 18))
-        with patch.object(tree, '_decode', wraps=tree._decode) as decode:
-            tree.append(self.db, after, previous=states[-1])
-        self.assertLessEqual(decode.call_count, tree.INTERVAL)
-        self.assertEqual(tree.load(self.db, 19), after)
+        for bad in (self.root, {**after, 'controlled_id': 'unknown'}, {**after, 'schema_version': 10},
+                    {**after, 'tracking': {**after['tracking'], 'turn': 1}}, state.advance(self.root, turn(1))):
+            with self.assertRaises(ValueError):
+                tree.append(self.db, bad)
+        self.assertEqual(tree.active(self.db), ('main', 0, 0))
+        self.assertEqual(tree.append(self.db, after, previous=self.root), 1)
+        self.assertEqual(tree.load(self.db, 1), after)
 
     def test_readers_do_not_share_state(self):
         states = self.play(3)
@@ -269,45 +247,108 @@ class TimelineTest(unittest.TestCase):
         tree.load(self.db, 3)['world'].clear()
         self.assertEqual(tree.load(self.db, 3), states[3])
 
-    def test_rollback_promotion_append_and_revision(self):
+    def test_rollback_covers_facts_references_preferences_and_receipt(self):
         states = self.play(3)
-        raw = self.raw(2)
-        with self.assertRaises(sqlite3.IntegrityError), self.db:
-            self.db.execute('BEGIN IMMEDIATE')
+        before = self.db.info()
+        records = self.records()
+        with self.assertRaisesRegex(VersionConflict, '分支已存在'), self.db:
+            self.db.begin(write=True)
             tree.mark(self.db, '临时', 2, branch=True)
-            tree.append(self.db, states[3])
+            tree.init_narration_length(self.db, 'medium')
+            pos = self.db.info()['branches']['临时']
+            self.db.play(turn(4), branch='临时', expected=pos, request_id='trial')
+            tree.mark(self.db, '未提交', 4, branch=False)
+            self.assertEqual(self.db.receipt('trial')['node'], 4)
+            with closing(NativeDB(self.path, 'ro')) as other:
+                self.assertEqual(other.info(), before)
+                self.assertIsNone(other.receipt('trial'))
             tree.mark(self.db, '临时', 4, branch=True)
-        self.assertEqual(tree.active(self.db), ('main', 3, 3))
-        self.assertEqual(self.raw(2), raw)
-        self.assertEqual(list(self.db.execute('SELECT * FROM branches')), [('main', 3)])
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM nodes').fetchone(), (4,))
+        self.assertFalse(self.db.in_transaction)
+        self.reopen()
+        self.assertEqual(self.records(), records)
+        self.assertEqual(self.db.info(), before)
+        self.assertIsNone(self.db.receipt('trial'))
+        self.assertEqual([s for _, _, _, s in tree.iter_nodes(self.db)], states)
+        self.assertEqual(tree.play(self.db, turn(4)), 4)
 
-    def test_reject_corruption_in_ancestors_and_export(self):
-        self.play(3)
-        data = json.loads(self.raw(2))
-        for bad in [None, [], {'step': 2}, {**data, tree.MARKER: 'unknown'}, {**data, 'extra': 0},
-                    {**data, 'parent': True}, {**data, 'parent': 0}, {**data, 'sha256': '0' * 64},
-                    *({**data, 'patch': p} for p in [None, {}, {'step': [2, 3]}, {'absent': []},
-                                                     {'step': {'x': [1]}}, {'step': [True]},
-                                                     {**data['patch'], 'memory': {'next': ['篡改']}}])]:
-            with self.subTest(bad=bad), self.assertRaises(ValueError), self.db:
-                self.db.execute('UPDATE nodes SET snapshot=? WHERE id=2', (json.dumps(bad),))
-                tree.load(self.db, 3)
-        self.db.execute('UPDATE nodes SET snapshot=? WHERE id=2', ('{"step":2,"step":2}',))
-        copy = self.database()
-        with self.assertRaises(ValueError), copy:
-            tree.export(self.db, copy, 3)
-        self.assertEqual(list(copy.execute('SELECT id FROM nodes')), [])
-        with self.assertRaises(ValueError):
-            list(tree.history(self.db, 3, 1))
+    def test_preview_reopen_exact_replay_and_copy_without_receipts(self):
+        before = self.db.info()
+        records = self.records()
+        args = dict(branch='main', expected=before['branches']['main'], request_id='request')
+        preview = self.db.play(turn(1), preview=True, **args)
+        self.assertFalse(preview['published'])
+        self.assertEqual(self.records(), records)
+        self.assertEqual(self.db.info(), before)
+        self.assertIsNone(self.db.receipt('request'))
+        first = self.db.play(turn(1), **args)
+        self.assertTrue(first['published'])
+        self.assertEqual(first['result'], preview['result'])
+        self.reopen()
+        committed = self.records()
+        with patch('native_simulation.settle', side_effect=AssertionError('duplicate settlement')):
+            replay = self.db.play(turn(1), **args)
+        self.assertTrue(replay['replayed'])
+        self.assertEqual(replay['result'], first['result'])
+        with self.assertRaises(ConflictError):
+            self.db.play(turn(2), **args)
+        self.assertEqual(self.records(), committed)
+        self.assertEqual(tree.active(self.db), ('main', 1, 1))
+        with closing(temporary()) as dest, dest:
+            tree.schema(dest)
+            tree.export(self.db, dest, 1)
+            self.assertIsNone(dest.receipt('request'))
+            self.assertEqual(tree.load(dest, 1), tree.load(self.db, 1))
 
-    def test_reject_broken_steps_parents_and_missing_frame(self):
-        self.play(21)
-        for change in ['step=99', 'parent_id=0', 'snapshot=(SELECT snapshot FROM nodes WHERE id=19)']:
-            with self.subTest(change=change), self.assertRaises(ValueError), self.db:
-                self.db.execute(f'UPDATE nodes SET {change} WHERE id=20')
-                tree.load(self.db, 21)
-        self.db.execute('PRAGMA foreign_keys=OFF')
-        self.db.execute('DELETE FROM nodes WHERE id=1')
+    def test_close_rolls_back_and_read_transactions_cannot_upgrade(self):
+        before = self.db.info()
+        self.db.begin(write=True)
+        tree.mark(self.db, 'discard', 0, branch=True)
+        self.reopen()
+        self.assertEqual(self.db.info(), before)
+        with self.db:
+            self.db.begin()
+            with self.assertRaises(ValueError):
+                tree.mark(self.db, 'discard', 0, branch=True)
+            self.assertEqual(self.db.info(), before)
+        self.reopen('ro')
         with self.assertRaises(ValueError):
-            tree.load(self.db, 3)
+            self.db.begin(write=True)
+        with self.assertRaises(ValueError):
+            tree.schema(self.db)
+        self.assertEqual(self.db.info(), before)
+
+    def test_damaged_ancestor_does_not_require_replay_but_blocks_history_and_export(self):
+        states = self.play(3)
+        self.db.close()
+        with closing(sqlite3.connect(self.path)) as raw, raw:
+            self.assertEqual(raw.execute('UPDATE records SET v=? WHERE k=?', (b'broken', b'N2')).rowcount, 1)
+        self.reopen('ro')
+        self.assertEqual(list(tree.history(self.db, 3, 1)), [(3, states[3])])
+        with self.assertRaises(ValueError):
+            list(tree.history(self.db, 3, 2))
+        with self.assertRaises(ValueError):
+            tree.summary(self.db, 2)
+        with closing(temporary()) as dest, dest:
+            tree.schema(dest)
+            with self.assertRaises(ValueError):
+                tree.export(self.db, dest, 3)
+            # Even the already visited descendant must be rolled back inside this transaction.
+            tree.export(self.db, dest, 1)
+            self.assertEqual(list(tree.nodes(dest)), [(0, None, 0), (1, 0, 1)])
+
+    def test_missing_catalog_or_node_is_never_reconstructed(self):
+        self.db.close()
+        original = self.path.read_bytes()
+        for key in (b'C', b'N0'):
+            with self.subTest(key=key):
+                self.path.write_bytes(original)
+                with closing(sqlite3.connect(self.path)) as raw, raw:
+                    self.assertEqual(raw.execute('DELETE FROM records WHERE k=?', (key,)).rowcount, 1)
+                damaged = self.path.read_bytes()
+                with closing(NativeDB(self.path, 'rw')) as db:
+                    for read in (tree.load, tree.summary, tree.reader, tree.window):
+                        with self.assertRaises(ValueError):
+                            read(db, 0)
+                    with self.assertRaises(ValueError):
+                        tree.play(db, turn(1))
+                self.assertEqual(self.path.read_bytes(), damaged)

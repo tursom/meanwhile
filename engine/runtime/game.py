@@ -1,17 +1,20 @@
-"""Actor-local records in the same immutable CAS tree as the world transaction."""
+"""Actor-local private records for one world snapshot."""
 
-import cas
-
+from heapq import merge
 
 MANIFEST = '@scope/manifest'
 FORMAT = 'meanwhile.scopes/1'
 
 
-def _prefix(state, who):
+def _root(state, who):
     generation = state['generations'].get('character:' + who)
     if type(generation) is not int or generation < 1:
         raise ValueError('角色作用域代次无效')
-    return f'@scope/actors/{who}/{generation}/episodes/'
+    return f'@scope/actors/{who}/{generation}/'
+
+
+def _prefix(state, who):
+    return _root(state, who) + 'episodes/'
 
 
 def _subjects(event):
@@ -33,6 +36,23 @@ def capture(edits, state, key, seq, event, *, imported=False, previous=None):
             turn=state['tracking']['turn'], minute=state['world']['elapsed_minutes'])
 
 
+def capture_speech(view, edits, state, utterances):
+    from domains.experience import encode_speech
+
+    for audience in utterances.values():
+        for who, observation in audience.items():
+            if state['generations'].get('character:' + who) != observation['generation']:
+                raise ValueError('现场发言接收者代次已变化')
+            base = _root(state, who) + 'observations/'
+            counter = base + 'next'
+            seq = edits[counter] if counter in edits else view.get(counter) or 0
+            path = base + f'rows/{seq:020}'
+            if view.get(path) is not None:
+                raise ValueError('个人经历序号冲突')
+            edits[path] = encode_speech(who, observation, seq, state['tracking']['turn'])
+            edits[counter] = seq + 1
+
+
 def memories(view, who, limit):
     from domains.experience import project
 
@@ -50,7 +70,12 @@ def memories(view, who, limit):
 
 
 def _records(view, who):
-    prefix = _prefix(view.hot, who)
+    root = _root(view.hot, who)
+    yield from merge(_stream(view, who, root + 'episodes/'), _stream(view, who, root + 'observations/rows/'),
+                     key=lambda item: (item[1]['turn'], item[1]['minute']), reverse=True)
+
+
+def _stream(view, who, prefix):
     for path, record in view.items(prefix, True):
         if record['subject'] != who or path != prefix + f"{record['seq']:020}":
             raise ValueError('主体经历归属或序号错误')
@@ -76,25 +101,3 @@ def rehearsal(view, after):
             raise ValueError('没有唯一可回忆的经历')
         edits[path] = item
     return edits
-
-
-def upgrade(db, old_hot, parent_new_hot):
-    """Offline import only. Read the actual parent, not the previous node by ID."""
-    store = cas.Store(db)
-    root = old_hot['$blocks']
-    parent = parent_new_hot['$blocks'] if parent_new_hot else None
-    edits = {path: None for path, _ in store.items(root, '@memory/')}
-    if parent:
-        if store.get(parent, MANIFEST) != FORMAT:
-            raise ValueError('上级节点尚未迁移')
-        edits.update(store.items(parent, '@scope/actors/'))
-    edits[MANIFEST] = FORMAT
-    for path, key in store.items(root, '@order/'):
-        seq, event = store.get(root, 'events/' + key)
-        if path != f'@order/{seq:020}':
-            raise ValueError('事件序号不一致')
-        old = store.get(parent, 'events/' + key) if parent else None
-        if old != [seq, event]:
-            capture(edits, old_hot, key, seq, event, imported=True,
-                    previous=old[1] if old and old[0] == seq else None)
-    return {**old_hot, '$blocks': store.update(root, edits)}

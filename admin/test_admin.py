@@ -1,9 +1,8 @@
 """Isolated tests for the Admin bridge. HTTP coverage lives in story_server."""
 
-from contextlib import closing
 from pathlib import Path
 import shutil
-import sqlite3
+import struct
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -158,18 +157,21 @@ class AdminIsolatedTest(PrivateAdminTestCase):
 
     def _create_branched_save(self):
         root = bridge.engine_state.initial(story_id='herbalist')
-        head = bridge.engine_state.advance(root, {
+        turn = {
             'input': '我等雨停。', 'narration': '雨声渐弱。' * 100, 'minutes': 5,
             'definitions': {'types': {'local.Rain': {'base': 'core.Integer', 'min': 0}}},
-        })
+        }
         path = bridge.engine_story.slot('摘要测试')
         with bridge.slots_lock(), bridge.engine_story.database(path, 'rwc') as db, db:
             bridge.tree.schema(db)
             bridge.tree.start(db, root)
-            node = bridge.tree.append(db, head, root)
+            node = bridge.tree.play(db, turn)
+            head = bridge.tree.load(db, node)
+            for key in ('input', 'narration', 'minutes'):
+                self.assertEqual(head['turn'][key], turn[key])
             bridge.tree.mark(db, '雨停', node, branch=False)
             bridge.tree.mark(db, '支线', 0, branch=True)
-            bridge.tree.append(db, bridge.engine_state.switch_control(root, 'keeper'), root)
+            db.control('keeper', branch='支线', expected=db.info()['branches']['支线'], request_id='control')
             bridge.tree.checkout(db, 'main')
         return head
 
@@ -202,7 +204,7 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         summaries.assert_not_called()
         iter_nodes.assert_not_called()
         load.assert_not_called()
-        self.assertEqual(bridge.tree.DB_VERSION, 12)
+        self.assertEqual(bridge.tree.DB_VERSION, 1)
         self.assertEqual((item['user_version'], item['head_node'], item['step']), (bridge.tree.DB_VERSION, 1, 1))
         self.assertEqual((item['node_count'], item['branch_count']), (3, 2))
         self.assertEqual(item['time_label'], bridge.engine_story.time_label(head))
@@ -232,15 +234,23 @@ class AdminIsolatedTest(PrivateAdminTestCase):
         self.assertEqual(bridge.get_save_node('摘要测试', 2)['snapshot']['controlled_id'], 'keeper')
 
     def test_list_rejects_other_versions_before_reading_heads(self):
-        versions = (*range(1, bridge.tree.DB_VERSION), bridge.tree.DB_VERSION + 1)
+        template = self.base / 'native.sqlite'
+        with bridge.engine_story.database(template, 'rwc') as db, db:
+            bridge.tree.schema(db)
+            bridge.tree.start(db, bridge.engine_state.initial(story_id='herbalist'))
+        # Change only the container header, keeping a valid native head behind it.
+        image = bytearray(template.read_bytes())
+        self.assertEqual(struct.unpack_from('>I4xI', image, 60), (1, 0x4D574C44))
+        versions = (0, *range(2, 14))
         for version in versions:
-            path = self.saves / f'v{version}.sqlite'
-            with closing(sqlite3.connect(path)) as db:
-                db.execute(f'PRAGMA user_version={version}')
+            struct.pack_into('>I', image, 60, version)
+            (self.saves / f'v{version}.sqlite').write_bytes(image)
+        struct.pack_into('>I4xI', image, 60, 1, 0)
+        (self.saves / 'foreign.sqlite').write_bytes(image)
         with patch.object(bridge.tree, 'active') as active:
             items = bridge.list_saves()['saves']
         active.assert_not_called()
-        self.assertCountEqual([item['user_version'] for item in items], versions)
+        self.assertCountEqual([item['user_version'] for item in items], (*versions, 1))
         for item in items:
             self.assertIn('不支持的数据库格式', item['error'])
             self.assertNotIn('head_node', item)

@@ -1,17 +1,20 @@
-"""Request-local turns with real SQLite, L1/L2 host checks and offline answers."""
+"""Request-local native turns, L1/L2 host checks and offline answers."""
 
 from dataclasses import replace
 import json
-import sqlite3
 import unittest
 from unittest.mock import patch
 
+from native_db import temporary
+import state
 import timeline
 from runtime import Access, Conflict
 from runtime.host import Admission, Contract as HostContract, Host, HostError, LocalProvider, Narrator
 from runtime.persistent import PersistentRuntime, PreparedTurn
+from runtime.program_store import ProgramStore
 from runtime.store import TimelineStore
 from runtime.tasks import BadProposal, Contract
+from story_server.turn_binding import TurnBinding
 from .test_compilation import approve, compile_fixture, fixture
 from .test_host import CAPS
 from .test_persistent import answer, reduce_record
@@ -24,9 +27,8 @@ def commands(*rules):
 
 class PreparedTurnTest(unittest.TestCase):
     def setUp(self):
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        self.db, self.store = db, TimelineStore(db)
+        self.store = ProgramStore()
+        self.addCleanup(self.store.close)
         ir, report = compile_fixture(*fixture('reports'))
         refs = frozenset((s['id'], s['gen']) for s in ir['meta_topology']['scopes'])
         self.access = Access(approve(ir), refs, refs)
@@ -53,6 +55,12 @@ class PreparedTurnTest(unittest.TestCase):
     def prepare(self, *rules, project=lambda read: {}, revision=0):
         return self.rt.prepare_turn(commands(*rules), expected_revision=revision, host=self.host, project=project)
 
+    def opening(self):
+        db = temporary()
+        self.addCleanup(db.close)
+        db.start_facts(state.initial(seed=1))
+        return db
+
     def assert_closed(self, prepared):
         with self.assertRaises(Conflict):
             prepared.project()
@@ -62,7 +70,7 @@ class PreparedTurnTest(unittest.TestCase):
             prepared.publish(self.store, 'main', 0)
         prepared.discard()
 
-    def test_project_working_views_publish_once_with_native_turn(self):
+    def test_project_working_views_publish_once(self):
         readers = []
 
         def project(read):
@@ -73,7 +81,7 @@ class PreparedTurnTest(unittest.TestCase):
             view['fields']['f1'] = 99
             return dict(results=[e['result']['text'] for e in view['interpretations']['f3']])
 
-        before = self.db.total_changes
+        before = self.store.info()
         prepared = self.prepare('r0', 'r1', project=project)
         self.assertIsInstance(prepared, PreparedTurn)
         prepared.project()['results'].clear()
@@ -83,18 +91,45 @@ class PreparedTurnTest(unittest.TestCase):
         prepared.candidate_blocks.clear()
         self.assertEqual(prepared.candidate_blocks, ['candidate', 'second paragraph'])
         self.assertNotIn('interpretations', self.rt.view('s2'))
-        self.assertEqual(self.db.total_changes, before)
+        self.assertEqual(self.store.info(), before)
         with patch.object(self.host, 'check', wraps=self.host.check) as check:
-            with self.store.bind(expected_revision=0):
-                node = timeline.play(self.db, dict(input='wait', narration='Validated.', minutes=1))
-                receipt = prepared.publish(self.store, 'main', 0)
+            receipt = prepared.publish(self.store, 'main', 0)
             self.assertCountEqual([c.args[0] for c in check.call_args_list], [self.l2, self.l1])
         self.assertEqual(self.calls, ['L2', 'L1'])
-        self.assertEqual((receipt['head'], receipt['revision']), (node, 1))
+        self.assertEqual((receipt['head'], receipt['revision']), (self.rt.head, 1))
         self.assertEqual(self.rt.view('s2')['fields']['f1'], 40)
-        self.assertEqual(timeline.load(self.db, node)['turn']['narration'], 'Validated.')
         self.assertNotIn('candidate', str(self.store.load('main')))
         self.assert_closed(prepared)
+
+    def test_project_working_views_publish_once_with_native_turn(self):
+        def project(read):
+            entries = read('s2')['interpretations']['f3']
+            return dict(results=[entry['result']['text'] for entry in entries])
+
+        def validate(intent, facts, text):
+            return facts == {'results': ['L2', 'L1']} and text == 'Validated.'
+
+        self.blocks = [['Validated.']]
+        db = temporary()
+        self.addCleanup(db.close)
+        db.binding = TurnBinding('reports/1', self.rt._engine._ir, lambda: self.access, self.host,
+                                 self.rt._contracts, lambda *_: commands('r0', 'r1'), project, validate, None)
+        db.start_facts(state.initial(seed=1))
+        store = TimelineStore(db)
+        before = db.info()
+        finish = db.play(dict(input='wait', minutes=1), branch='main', expected=before['branches']['main'],
+                         request_id='report', publish=lambda publish: publish)
+        self.assertEqual(db.info(), before)
+        self.assertNotIn('interpretations', store.load('main')['state']['s2'])
+        result = finish()['result']
+        with self.assertRaises(Conflict):
+            finish()
+        snapshot = store.load('main', head=result['node'])
+        self.assertEqual((snapshot['head'], snapshot['revision']), (result['node'], 1))
+        self.assertEqual(snapshot['state']['s2']['fields']['f1'], 40)
+        self.assertEqual(db.read(result['node'], 'turn', 'narration'), 'Validated.')
+        self.assertEqual(snapshot['execution']['narrative'], {})
+        self.assertEqual(self.calls, ['L2', 'L1'])
 
     def test_recheck_resumed_contract_and_rollback_native_play(self):
         self.rt.commit(commands('r0'), expected_revision=0, defer=True)
@@ -102,9 +137,13 @@ class PreparedTurnTest(unittest.TestCase):
         prepared = self.prepare(revision=1)
         self.assertEqual(prepared.candidate_blocks, [])
         self.caps = replace(self.caps, trusted=False)
-        with self.assertRaises(HostError), self.store.bind(expected_revision=1):
-            timeline.play(self.db, dict(input='wait', narration='Rejected.', minutes=1))
+        db = self.opening()
+        opening = db.info()
+        db.begin(write=True)
+        with self.assertRaises(HostError), db, self.store.transaction():
+            timeline.play(db, dict(input='wait', narration='Rejected.', minutes=1))
             prepared.publish(self.store, 'main', 1)
+        self.assertEqual(db.info(), opening)
         self.assertEqual(self.store.load('main'), before)
         self.assertEqual(self.calls, ['L2'])
         self.assert_closed(prepared)
@@ -155,7 +194,9 @@ class PreparedTurnTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepared.project()
         self.assert_closed(prepared)
-        for args in ((TimelineStore(self.db), 'main', 0), (self.store, 'other', 0), (self.store, 'main', 1)):
+        other = ProgramStore()
+        self.addCleanup(other.close)
+        for args in ((other, 'main', 0), (self.store, 'other', 0), (self.store, 'main', 1)):
             prepared = self.prepare()
             with self.assertRaises(Conflict):
                 prepared.publish(*args)

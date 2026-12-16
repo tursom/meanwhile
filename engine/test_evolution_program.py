@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from compiler import expressions
+import meanwhile_native
 from runtime import evolution as ep, programs as kernel_programs
 
 
@@ -64,11 +64,12 @@ class GraphProgramTest(unittest.TestCase):
         rt = runtime(g, Add=tick(when=op('le', get('x.n'), 3), changes=[change(2, 'add')]))
         rt['owners']['b'] = OTHER
         with patch.object(kernel_programs, 'execute', wraps=kernel_programs.execute) as dispatch, \
-                patch.object(expressions, 'evaluate', wraps=expressions.evaluate) as scalar:
+                patch.object(meanwhile_native, 'evolution', wraps=meanwhile_native.evolution) as native:
             ep.advance(rt, g, CLOCK, 4)
         dispatch.assert_called_once()
         self.assertEqual(dispatch.call_args.args[3]['op'], 'evolution')
-        self.assertEqual(scalar.call_args.args[0]['op'], 'lte')
+        native.assert_called_once()
+        self.assertEqual(json.loads(native.call_args.args[0])['rules'][0]['guard'][1]['op'], 'lte')
         self.assertEqual(props(g), {'n': 5, 'opaque': {'decimal': 1.25}})
         self.assertEqual(props(g, 'b')['n'], 5)
         self.assertEqual(rt['times'], {CLOCK: 4, OTHER: 100})

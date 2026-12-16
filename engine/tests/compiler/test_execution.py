@@ -2,13 +2,12 @@
 
 from dataclasses import replace
 import json
-import sqlite3
 import unittest
 
 from runtime import Access
 from runtime.host import Contract as HostContract, Host, LocalProvider
 from runtime.persistent import Contract, PersistentRuntime
-from runtime.store import TimelineStore
+from runtime.program_store import ProgramStore
 from .test_compilation import approve, compile_fixture, fixture
 from .test_graph_math import graph, plan
 from .test_host import CAPS
@@ -17,9 +16,8 @@ from .test_persistent import reduce_record
 
 class ExecutionTest(unittest.TestCase):
     def setUp(self):
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        self.store = TimelineStore(db)
+        self.store = ProgramStore()
+        self.addCleanup(self.store.close)
 
     def prepare(self, name, many=False, **opts):
         story, packages = fixture(name)

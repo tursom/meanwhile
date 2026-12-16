@@ -2,24 +2,26 @@
 
 from concurrent.futures import Future
 from contextlib import ExitStack
-from copy import deepcopy
+from dataclasses import replace
 from hashlib import sha256
 import json
 from threading import Lock
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, HTTPException, Response
+from meanwhile_native import ConflictError
 from pydantic import BaseModel, ConfigDict, Field
 
 import archive
+import native_scopes
 import story
 import timeline
-from native_facts import NativeFacts
 from runtime import Conflict
-from runtime.store import TimelineStore, turn_policy
+from runtime.store import turn_policy
 from runtime.tasks import Blocked
 from .assistant import SECRET, _PrivateRoute
-from .service import SQLiteRepository, engine_lock
+from .service import engine_lock
 from .turn_binding import TurnBinding
 
 
@@ -29,22 +31,41 @@ _inflight = {}
 _guard = Lock()
 
 
-def install(save_id: str, binding: TurnBinding | None):
-    """Explicit deployment hook. Loaded data can never register or choose a host."""
+def install(save_id: str, binding: TurnBinding | native_scopes.Binding | None):
+    """Every installation is a fresh grant, even on removal and reinstall of the same host."""
     with engine_lock:
         if binding is None:
             _bindings.pop(save_id, None)
-        else:
-            binding.check()
-            _bindings[save_id] = binding
+            return
+        app = native_scopes.Binding(binding.ref, binding) if isinstance(binding, TurnBinding) else binding
+        app.check(save_id)
+
+        def live(identity):
+            if identity != save_id or _bindings.get(identity) is not installed:
+                raise Conflict('changed binding')
+            app.require(identity)
+            return True
+
+        installed = replace(app, authorize=live)
+        _bindings[save_id] = installed
+
+
+def _binding(view, identity):
+    app = _bindings.get(identity)
+    if app is None or app.turn.key != turn_policy(view):
+        raise HTTPException(503, '本档的正式执行宿主不可用。')
+    return app
 
 
 def descriptor(view, identity, regenerate):
-    key = turn_policy(view)
-    if key is None:
+    if turn_policy(view) is None:
         return None
-    binding = _bindings.get(identity)
-    enabled = not regenerate and binding is not None and binding.key == key
+    try:
+        app = _binding(view, identity)
+        pins = app.check(identity)
+        enabled = not regenerate and view.get(native_scopes.META)['bindings'] == dict(pins, story=view.hot['story_id'])
+    except Exception:
+        enabled = False
     return dict(execution=True, enabled=enabled, modes=['full'], fields=[], maxInstruction=0)
 
 
@@ -76,41 +97,16 @@ def _baseline(db, path, branch, version, regenerate=False):
     view = timeline.reader(db, node)
     if version != story.view_version(path, db, node, view.hot, view, regenerate, branch=branch):
         raise HTTPException(409, '分支版本已变化，请刷新。')
-    return view, head, identity, revision
-
-
-def _binding(view, identity):
-    binding = _bindings.get(identity)
-    if binding is None or binding.key != turn_policy(view):
-        raise HTTPException(503, '本档的正式执行宿主不可用。')
-    return binding
-
-
-def _plan(db, branch, view, head, version, intent, binding, narration='[只读行动校验]'):
-    recorder = NativeFacts(binding.sample) if binding.sample is not None else None
-    _, trial = story.preview_turn(view.full(), {**intent, 'narration': narration}, db=db, node=head,
-                                  agent_version=version, brief=True, recorder=recorder)
-    simulation = trial.get('simulation', {})
-    director = simulation.get('director', {})
-    if (not trial['valid'] or simulation.get('status') == 'interrupted' or director.get('requests')
-            or director.get('discarded') or 'building' in trial):
-        raise HTTPException(409, '该行动需要先处理原生回合的待决事项。')
-    # Only the installed adapter sees the private projection. Never put it in a trial response.
-    samples = recorder.rows if recorder is not None else None
-    commands = binding.plan(view.hot['controlled_id'], deepcopy(intent),
-                            deepcopy(trial['outcomes'] if samples is None else samples))
-    if type(commands) is not list or not commands:
-        raise ValueError('unbound intent')
-    return commands, trial, samples
+    return view, identity, dict(head=head, revision=revision)
 
 
 def assist_boundary(name, branch, body):
     """Never send a bound story to the ordinary draft provider, even without a host."""
     with engine_lock, archive.locked(story.SLOTS):
-        path = SQLiteRepository._path(name)
+        path = story.slot(name)
         with story.database(path) as db, db:
-            db.execute('BEGIN')
-            view, head, identity, _ = _baseline(db, path, branch, body.version, body.regenerate)
+            db.begin()
+            view, identity, expected = _baseline(db, path, branch, body.version, body.regenerate)
             if turn_policy(view) is None:
                 if body.execution:
                     raise HTTPException(409, '本档未绑定正式执行。')
@@ -118,98 +114,104 @@ def assist_boundary(name, branch, body):
             if not body.execution or body.mode != 'full' or body.regenerate or body.instruction:
                 raise HTTPException(409, '本档仅支持确认行动后正式执行。')
             intent = _intent(body.draft)
-            binding = _binding(view, identity)
+            db.binding = _binding(view, identity)
             try:
-                rt = binding.open(TimelineStore(db), branch)
-                commands, _, _ = _plan(db, branch, view, head, body.version, intent, binding)
-                rt.preview(commands)  # pending is private; every bound turn needs confirmation.
+                trial = db.play(intent, branch=branch, expected=expected, request_id='internal-' + uuid.uuid4().hex,
+                                preview=True, agent_version=body.version)
+                if trial['replayed'] or trial['published'] or 'node' not in trial['result']:
+                    raise Conflict('incomplete preview')
             except Blocked:
                 return dict(version=body.version, status='blocked')
+            except (Conflict, ConflictError, story.VersionConflict):
+                raise HTTPException(409, '该行动需要先处理原生回合的待决事项。') from None
             except Exception:
                 raise HTTPException(400, '无法校验该行动，请检查输入或运行时配置。') from None
             return dict(version=body.version, status='requires_execution', intent=intent)
 
 
-def _receipt(db, request_id, digest):
-    row = db.execute('SELECT digest,result FROM turn_receipts WHERE request_id=?', (request_id,)).fetchone()
-    if row:
-        if row[0] != digest:
-            raise HTTPException(409, 'request_id 已用于不同请求')
-        return json.loads(row[1])
+def _result_guard(db, result):
+    # The authorizing scope reads/writes belong to the actual result, not today's branch tip.
+    identity = db.info()['save_id']
+    app = _bindings.get(identity)
+    if app is None:
+        raise HTTPException(503, '本档的正式执行宿主不可用。')
+    private = db._call('read', node=result['node'], section='private')
+    return native_scopes.replay_guard(app, private, save_id=identity)
 
 
-def _result(db, path, branch, node, simulation):
-    state = timeline.window(db, node)
-    version = story.version(path, db, node, state, branch=branch)
-    rendered = story.render_turn(state, simulation)
-    text = f"{path.stem} {version} {branch} #{node} 步 {state['step']}\n{rendered}\n"
-    result = dict(save=path.stem, branch=branch, node=node, step=state['step'], version=version,
-                  rendered=rendered, text=text, outcomes=state['turn']['outcomes'], **story.facet_result(state))
-    if simulation:
-        result['simulation'] = simulation
+def _receipt(db, branch, body, digest):
+    prior = db.receipt(body.request_id, digest)
+    if prior is not None:
+        if prior['branch'] != branch:
+            raise Conflict('foreign branch receipt')
+        with _result_guard(db, prior):
+            return prior
+
+
+def _result(db, path, branch, native):
+    if native['branch'] != branch:
+        raise Conflict('foreign branch publication')
+    node, step, rendered = native['node'], native['step'], native['rendered']
+    view = timeline.reader(db, node)
+    version = story.view_version(path, db, node, view.hot, view, branch=branch)
+    text = f"{path.stem} {version} {branch} #{node} 步 {step}\n{rendered}\n"
+    result = dict(save=path.stem, branch=branch, node=node, step=step, version=version,
+                  rendered=rendered, text=text, outcomes=native['outcomes'], **story.facet_result(view.window()))
+    if native.get('simulation'):
+        result['simulation'] = native['simulation']
     return result
 
 
-def _run(name, branch, body, digest):
+def _run(name, branch, body, digest, *, replay_only=False):
     intent = _intent(body.intent)
     with ExitStack() as cleanup:
         with engine_lock, archive.locked(story.SLOTS):
-            path = SQLiteRepository._path(name)
+            path = story.slot(name)
             if archive.existing(path) != path:
                 raise HTTPException(409, '请先恢复归档再执行正式回合。')
             file_id = archive._stamp(path)[:2]
             db = cleanup.enter_context(story.database(path, 'rw'))
             with db:
-                db.execute('BEGIN')
-                if prior := _receipt(db, body.request_id, digest):
+                db.begin()
+                prior = _receipt(db, branch, body, digest)
+                if prior is not None:
                     return prior, True
-                view, head, identity, revision = _baseline(db, path, branch, body.version)
-                binding = _binding(view, identity)
-                store = TimelineStore(db)
-                runtime = binding.open(store, branch)
-                commands, trial, samples = _plan(db, branch, view, head, body.version, intent, binding)
-                runtime.preview(commands)
+                if replay_only:
+                    raise Conflict('missing concurrent receipt')
+                view, identity, expected = _baseline(db, path, branch, body.version)
+                db.binding = _binding(view, identity)
 
-        # No SQLite transaction, engine lock, or directory lock spans inference.
-        prepared = runtime.prepare_turn(commands, expected_revision=revision, host=binding.host,
-                                        project=binding.project)
-        cleanup.callback(prepared.discard)
-        facts = prepared.project()
-        blocks = prepared.candidate_blocks
-        if bool(blocks) != (binding.render is None):
-            raise ValueError('ambiguous narrative source')
-        narration = ('\n'.join(blocks) if blocks else binding.render(deepcopy(intent), deepcopy(facts)))
-        if (type(narration) is not str or not narration.strip() or len(narration.encode()) > 128 * 1024
-                or SECRET.search(narration) or binding.validate(deepcopy(intent), facts, narration) is not True):
-            raise ValueError('unapproved narration')
+        result = None
 
-        with engine_lock, archive.locked(story.SLOTS), db:
-            if archive.stored(path) != path or archive._stamp(path)[:2] != file_id:
-                raise HTTPException(409, '存档已变化，请刷新。')
-            db.execute('BEGIN IMMEDIATE')
-            if prior := _receipt(db, body.request_id, digest):
-                return prior, True
-            current, tip, save_id, rev = _baseline(db, path, branch, body.version)
-            if (tip, save_id, rev) != (head, identity, revision) or _binding(current, save_id) is not binding:
-                raise Conflict('changed binding')
-            binding.check()
-            verified = _plan(db, branch, current, head, body.version, intent, binding, narration)
-            if _json(verified) != _json((commands, trial, samples)):
-                raise Conflict('native dependencies changed')
-            simulation = {}
-            with store.bind(branch, expected_revision=revision):
-                actual = NativeFacts(binding.sample) if binding.sample is not None else None
-                node = timeline.play(db, {**intent, 'narration': narration}, branch=branch,
-                                     report=simulation, agent_version=body.version, recorder=actual)
-                if actual is not None:
-                    outcomes = timeline.reader(db, node).hot['turn']['outcomes']
-                    if _json([actual.rows, outcomes]) != _json([samples, trial['outcomes']]):
-                        raise Conflict('native occurrence changed')
-                prepared.publish(store, branch, revision)
-            result = _result(db, path, branch, node, simulation)
-            db.execute('INSERT INTO turn_receipts(request_id,digest,result) VALUES (?,?,?)',
-                       (body.request_id, digest, _json(result)))
-        return result, False
+        def publish(finish):
+            nonlocal result
+            with engine_lock, archive.locked(story.SLOTS), db:
+                if archive.stored(path) != path or archive._stamp(path)[:2] != file_id:
+                    raise Conflict('save replaced')
+                db.begin(write=True, public_receipt=True)
+                prior = _receipt(db, branch, body, digest)
+                if prior is not None:
+                    result = prior
+                    return dict(replayed=True, result=prior)
+                current, save_id, position = _baseline(db, path, branch, body.version)
+                if (save_id != identity or position != expected or _binding(current, save_id) is not db.binding):
+                    raise Conflict('changed binding or branch')
+                receipt = finish()
+                if receipt['replayed'] or not receipt['published']:
+                    raise Conflict('unexpected internal receipt')
+                result = _result(db, path, branch, receipt['result'])
+                db.store_receipt(body.request_id, digest, result)
+                # finish's own guard covers native settlement, not the enclosing durable commit.
+                with _result_guard(db, result):
+                    db.commit()
+                return receipt
+
+        # The request-local handle stays open, but no lock or transaction spans inference.
+        receipt = db.play(intent, branch=branch, expected=expected, request_id='internal-' + uuid.uuid4().hex,
+                          preview=False, agent_version=body.version, publish=publish)
+        if result is None:
+            raise Conflict('missing publication')
+        return result, receipt['replayed']
 
 
 def execute(name, branch, body):
@@ -226,11 +228,12 @@ def execute(name, branch, body):
             future = Future()
             _inflight[key] = digest, future
     if not leader:
-        return future.result(), True
+        future.result()  # Completion is shared, never the leader's authority or response.
+        return _run(name, branch, body, digest, replay_only=True)
     try:
-        result, replay = _run(name, branch, body, digest)
-        future.set_result(result)
-        return result, replay
+        outcome = _run(name, branch, body, digest)
+        future.set_result(None)
+        return outcome
     except BaseException as exc:
         future.set_exception(exc)
         raise
@@ -245,7 +248,7 @@ def turn_execution(name: str, branch: str, body: Execution, response: Response):
         result, replay = execute(name, branch, body)
     except HTTPException:
         raise
-    except (Conflict, Blocked):
+    except (Conflict, ConflictError, story.VersionConflict, Blocked):
         raise HTTPException(409, '行动受阻或分支已变化，请刷新后核对。') from None
     except Exception:
         raise HTTPException(400, '正式执行未完成，请核对回执、行动与宿主配置。') from None

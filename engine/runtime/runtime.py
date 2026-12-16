@@ -4,7 +4,7 @@ The public API accepts local slot identifiers, never source symbols or raw frame
 There are no model calls, filesystem access, save mutations or implicit dispatch.
 """
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from threading import Lock
 from typing import Callable
@@ -124,6 +124,15 @@ class Runtime:
         self._state = {s: _initial(bp, seeds.get(s, {})) for s, bp in self._plans.items()}
         self._revision = 0
         self._lock = Lock()
+
+    def _at_snapshot(self, snapshot):
+        """Reuse the verified program tables, never a working frame or a grant."""
+        self._authorize(())
+        engine = copy(self)
+        engine._lock = Lock()
+        engine._state = snapshot['state']
+        engine._revision = snapshot['revision']
+        return engine
 
     @property
     def revision(self):

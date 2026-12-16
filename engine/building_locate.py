@@ -1,12 +1,11 @@
 """Read-only native placement lookup for the narrator, not a grant of perception.
 
-Pass timeline.reader(db, node) as state to avoid loading the entire snapshot.
-A validated full snapshot also works; a context/window is not a search root.
+Pass timeline.reader(db, node) for indexed searches, or a full logical snapshot.
+A context/window is not a search root.
 The caller supplies story.version for this save, branch and head in the same
 read transaction. Cursors are consistency checks, never access credentials.
 """
 
-from copy import deepcopy
 from functools import cached_property
 from hashlib import sha256
 from heapq import merge
@@ -16,7 +15,6 @@ import re
 import blocks
 from domains.lifecycle import public_placement
 from observation import local_scene, position
-from domains import property_lifecycle
 from properties import properties
 import timeline
 from type_system.values import reference_target
@@ -76,7 +74,7 @@ def _validate(args, version):
 
 
 class _Projection:
-    """Read only room, item and actor blocks. Never resolve a tombstone as a live item."""
+    """Read logical placements. Never resolve a tombstone as a live item."""
 
     def __init__(self, state, args):
         self.args = args
@@ -190,15 +188,6 @@ class _Projection:
             return result
         definitions = self.view.definitions if self.view else self.hot['definitions']
         state = {'definitions': definitions, 'items': {key: item}, 'components': {ref: components}}
-        # Dormant CAS records carry absolute deadlines, not remaining_minutes.
-        path = 'components/' + ref
-        expiry = self.hot['tracking']['expiry'].get(path)
-        if self.view and ('$expiry' in item or expiry):
-            tracking = {'turn': self.hot['tracking']['turn'], 'expiry': {path: expiry.copy()} if expiry else {}}
-            state.update(characters={}, relationships={}, scenes={}, passages={}, graph={'nodes': {}, 'edges': {}},
-                         world={'elapsed_minutes': self.view.now}, tracking=tracking, components={ref: deepcopy(components)})
-            property_lifecycle.decode_record(state, 'items/' + key, item)
-            property_lifecycle.decode(state)
         for prop in properties(state, ref):
             visible = prop.audience == 'public' or (prop.audience == 'observable' and location['scene'] in self.observed)
             if (visible and prop.importance != 'none' and not reference_target(definitions, prop.type)
@@ -239,9 +228,8 @@ def _recent(db, node, current, match):
     """No global outcome index: bound the parent walk and read hot receipts lazily."""
     a = current.args
     rows = []
-    sql = timeline.ANCESTORS + 'SELECT id,step FROM path LIMIT ?'
-    for key, step in db.execute(sql, (node, HISTORY_WINDOW)):
-        past = current if key == node else _Projection(timeline.reader(db, key), a)
+    for key, step in timeline.ancestors(db, node, HISTORY_WINDOW):
+        past = current if key == node else _Projection(timeline.load(db, key), a)
         if not past.native or past.domain != current.domain:
             break
         if past.hot['generations'].get(a.ref) != match['generation']:

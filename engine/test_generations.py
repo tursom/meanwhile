@@ -1,7 +1,7 @@
 from copy import deepcopy
-import sqlite3
 import unittest
 
+from native_db import temporary
 import state
 import timeline
 from test_scheduling import delayed
@@ -21,7 +21,7 @@ class Generations(unittest.TestCase):
         return state.normalize(data)
 
     def database(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         return db

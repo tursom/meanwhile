@@ -1,6 +1,5 @@
 import json
 import math
-import sqlite3
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -10,6 +9,7 @@ import scenes
 import setting
 import state
 import story
+from native_db import temporary
 import timeline
 import views
 
@@ -63,7 +63,7 @@ class NightBusTest(unittest.TestCase):
             self.assertNotIn(secret, public)
 
     def test_hands_and_independent_notes_survive_reload_and_fork(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, self.root)
@@ -109,7 +109,7 @@ class NightBusTest(unittest.TestCase):
     def test_clock_at_track_and_non_integral_legs_on_timeline(self):
         with self.assertRaises(ValueError):
             state.advance(self.root, measure('ClockRun', 'ward', duration='1', distance='1'))
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, self.root)
@@ -154,7 +154,7 @@ class NightBusTest(unittest.TestCase):
         self.assertEqual((past['time_b'], past['future_hit']), (-3, 0))
 
     def test_brief_preview_and_saved_measurement_are_narrator_only(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, self.root)

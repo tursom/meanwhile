@@ -1,8 +1,7 @@
-"""Package behavior through the real Harbor story and in-memory timelines."""
+"""Package behavior through the real Harbor story and temporary native timelines."""
 
 import json
 from pathlib import Path
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +12,7 @@ import setting
 import state
 import story
 from test_package_fixtures import manifest, resource
+from native_db import temporary
 import timeline
 
 
@@ -177,7 +177,7 @@ class HarborBehavior(unittest.TestCase):
 
 class ResourceIntegration(unittest.TestCase):
     def start(self, root):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         with self.db:
             timeline.schema(self.db)
@@ -188,6 +188,7 @@ class ResourceIntegration(unittest.TestCase):
         vars(command).update(payload)
         lines = []
         with self.db:
+            self.db.begin(write=command.command == 'commit')
             result = story.execute(self.db, Path('test.sqlite'), command,
                                    emit=lambda *parts: lines.append(' '.join(map(str, parts))))
         return result, '\n'.join(lines)

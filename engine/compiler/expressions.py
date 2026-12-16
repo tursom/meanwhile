@@ -1,8 +1,8 @@
-"""Bounded v8 source expressions and exact reference arithmetic for verified IR."""
+"""Bounded v8 source expressions and native register execution for verified IR."""
 
 from fractions import Fraction
-import math
-import operator
+from functools import lru_cache
+import json
 import re
 
 from . import canonical, errors as err
@@ -218,13 +218,18 @@ def parse(source: str | int | bool, *, slots: dict[str, str], metrics: dict[str,
     return node
 
 
-_OPS = {
-    'add': operator.add, 'sub': operator.sub, 'mul': operator.mul, 'div': Fraction,
-    'floor': math.floor, 'ceil': math.ceil, 'min': min, 'max': max,
-    'clamp': lambda x, lo, hi: min(max(x, lo), hi),
-    'lt': operator.lt, 'lte': operator.le, 'gt': operator.gt, 'gte': operator.ge, 'eq': operator.eq,
-    'and': operator.and_, 'or': operator.or_, 'not': operator.not_,
-}
+@lru_cache(maxsize=256)
+def _compile(source):
+    from meanwhile_native import Plan
+    plan = Plan(source)
+    keys = set()
+    pending = [json.loads(source)]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            keys.update(node[k] for k in ('axis', 'anchor', 'field', 'metric') if k in node)
+            pending.extend(node.get('args', ()))
+    return plan, tuple(sorted(keys))
 
 
 def evaluate(expr, values: dict) -> int | bool | Fraction:
@@ -232,38 +237,24 @@ def evaluate(expr, values: dict) -> int | bool | Fraction:
     def fail(message, code=err.E_TYPE_MISMATCH):
         raise err.VerifierError(err.Diagnostic('evaluate', '', code, message))
 
-    def read(key):
-        if key not in values:
-            fail(f'missing local value: {key}', err.E_UNRESOLVED_SYMBOL)
-        value = values[key]
-        if type(value) not in (int, bool, Fraction) or not -canonical.MAX_INT - 1 <= value <= canonical.MAX_INT:
-            fail('expected exact scalar')
-        return value
-
-    def visit(node):
-        if type(node) in (int, bool):
-            return node
-        if 'field' in node:
-            return read(node['field'])
-        if 'metric' in node:
-            return read(node['metric'])
-        op = node['op']
-        if op == 'delta_since':
-            now, anchor = read(node['axis']), read(node['anchor'])
-            if type(now) is not int or type(anchor) is not int or not 0 <= anchor <= now:
-                fail('invalid elapsed axis or anchor')
-            return now - anchor
-        args = [visit(arg) for arg in node['args']]
-        logical = op in _LOGICAL or (op == 'eq' and type(args[0]) is bool)
-        if any((type(arg) is bool) != logical for arg in args):
-            fail('incompatible operands')
-        if op == 'div' and args[1] <= 0:
-            fail('expected positive divisor')
-        result = _OPS[op](*args)
-        if not -canonical.MAX_INT - 1 <= result <= canonical.MAX_INT:
-            fail('arithmetic overflow')
-        return result
-
     if type(values) is not dict:
         fail('expected local value map', err.E_INVALID_SCHEMA)
-    return visit(expr)
+    try:
+        plan, keys = _compile(json.dumps(expr, allow_nan=False, separators=(',', ':')))
+        inputs = {}
+        for key in keys:
+            if key not in values:
+                continue
+            value = values[key]
+            if type(value) is Fraction:
+                value = dict(numerator=str(value.numerator), denominator=str(value.denominator))
+            elif type(value) not in (bool, int):
+                value = None  # Invalid only if the VM reads this field.
+            inputs[key] = value
+        result = json.loads(plan.run(json.dumps(inputs)))
+    except ValueError as exc:
+        code, _, message = str(exc).partition(': ')
+        fail(message or 'invalid expression', code if code in err.CODES else err.E_INVALID_SCHEMA)
+    if isinstance(result, dict):
+        return Fraction(int(result['numerator']), int(result['denominator']))
+    return result

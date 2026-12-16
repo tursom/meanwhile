@@ -65,20 +65,19 @@ class ResponseRelationsTest(FeedbackFixture, unittest.TestCase):
     def respond(self, name, *, branch='main', fault=False):
         rt = self.listener(branch)
         rev = rt.revision
-        with self.store.bind(branch, expected_revision=rev):
-            view = rt.view(self.target)
-            if name not in self.pending(view):
-                raise ValueError('not pending')
-            actor = 'character:' + self.channel.listener
-            if name == 'gate':
-                action = dict(id='reply', type='spatial.SetDoor', roles=dict(actor=actor),
-                              params=dict(passage='front', door='open'))
-            else:
-                action = dict(id='reply', type='speech.Say', roles=dict(actor=actor, room='scene:entrance'),
-                              params=dict(words='收到。'))
-            turn = dict(input='等', narration='一分钟过去了。', minutes=1, actions=[action])
-            head = timeline.play(self.db, turn, branch=branch)
-            result, = timeline.reader(self.db, head).hot['turn']['outcomes']
+        view = rt.view(self.target)
+        if name not in self.pending(view):
+            raise ValueError('not pending')
+        actor = 'character:' + self.channel.listener
+        if name == 'gate':
+            action = dict(id='reply', type='spatial.SetDoor', roles=dict(actor=actor),
+                          params=dict(passage='front', door='open'))
+        else:
+            action = dict(id='reply', type='speech.Say', roles=dict(actor=actor, room='scene:entrance'),
+                          params=dict(words='收到。'))
+
+        def plan(outcomes):
+            result, = outcomes
             self.assertEqual((result['id'], result['roles']['actor'], result['generations']['actor']),
                              ('reply', actor, self.channel.listener_gen))
             if name == 'gate':
@@ -87,8 +86,8 @@ class ResponseRelationsTest(FeedbackFixture, unittest.TestCase):
                     raise ValueError('no opening')
             else:
                 self.assertEqual(result['type'], 'speech.Spoken')
-            command = dict(op='program', scope=self.target, name='wrong_gen' if fault else name)
-            rt.commit([command], expected_revision=rev)
+            return [dict(op='program', scope=self.target, name='wrong_gen' if fault else name)]
+        result, = self.respond_turn(branch, rev, [action], plan)['outcomes']
         return result
 
     def three(self):
@@ -140,7 +139,7 @@ class ResponseRelationsTest(FeedbackFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unavailable local reference'):
             self.respond('gate', fault=True)
         self.assertEqual(self.store.load('main'), before)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM nodes').fetchone()[0], 2)
+        self.assertEqual(len(list(timeline.nodes(self.db))), 2)
         self.respond('gate')
         self.assertEqual(self.completed(self.graph(self.listener().view(self.target))), {'gate'})
 

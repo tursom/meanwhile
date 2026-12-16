@@ -1,4 +1,3 @@
-import sqlite3
 import unittest
 
 from observation import ObserverContext
@@ -8,6 +7,7 @@ from scenes import view
 from state import advance, initial, switch_control
 from story import context_facts
 from test_type_modules import turn
+from native_db import temporary
 import timeline as tree
 from type_modules import builtin_definitions
 import views
@@ -43,7 +43,7 @@ class ObservationTest(unittest.TestCase):
         return {r['key']: r['value'] for r in rows}
 
     def test_observer_specific_scene_references_and_history(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, initial(seed=1))

@@ -98,6 +98,9 @@ def build(m):
     m.component('Mouth',
                 lubrication=m.property('mouth_lubrication', lubrication, '口腔湿润度', audience='self'),
                 sensitivity=sensitivity)
+    m.component('Stimulation',
+                intensity=m.property('stimulation_intensity', 'std.Percentage', '局部刺激强度',
+                                    audience='self', unit='%'))
 
 MODULE = StandardModule(
     build=build,
@@ -108,6 +111,7 @@ MODULE = StandardModule(
         'sexuality.Insert': behavior.insert,
         'sexuality.Withdraw': behavior.withdraw,
         'sexuality.Stretch': behavior.stretch,
+        'sexuality.SetStimulation': behavior.set_stimulation,
     },
     rewrites={
         'transforms': {

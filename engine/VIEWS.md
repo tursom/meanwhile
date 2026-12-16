@@ -56,6 +56,25 @@ views:
 
 自定义块的格式随正文保存。例如本轮使用 `{"type":"story.Letterhead","text":"来信"}`，结算后只读字段 `turn.narrative_blocks` 记录 `{"story.Letterhead":"bold"}`，不复制未使用的声明。草稿不能提供此字段。此后即使改成 `quote` 或删除该声明，回看本轮仍显示 `**来信**`。保存的契约必须与本轮使用的块名完全匹配；缺失、冗余或格式无效均拒绝读取，不能用布局回退掩盖存档损坏。
 
+### 现场发言
+
+`context` 出现【现场发言】时，普通回合可把共同语言的实际台词写在 `speech.Say` 中，正文只引用本轮动作 ID。例如新版 `old-town` 的「初遇」街道：
+
+```json
+{
+  "input": "我停下来听她说。",
+  "minutes": 1,
+  "actions": [{"id":"hi","type":"speech.Say","roles":{"actor":"character:anna","room":"scene:street"},"params":{"words":"我叫安娜。"}}],
+  "narration": [{"type":"narrative.Utterance","action":"hi","anonymous":true}]
+}
+```
+
+`words` 为非空原话，最多 240 个字符。发言时人物必须位于指定房间。阻断发言时拒绝动作。台词只在 `speech.Say` 写一次，`Utterance` 不再填 `speaker` 或 `text`。受控者在发言当时与说话者同室、视线未受限且听清时，引用自动生成带该实例显示名的 `Dialogue`，沿用小说、剧本或引用式排版。本人发言保留「你说」。
+
+显示名是给读者辨认台词用的，不写入听者的姓名知识。初遇尚未揭名、伪装等场景可像上例加 `anonymous:true` 隐去署名。跨室或视线受限时即使听清也只显示「有人说」；未听清不显示署名和原话，听不到则省略该块。可能完全听不到时另写一段可感知的正文。重复引用不重复登记。手写的 `Dialogue` 只负责展示，不能代替现场发言引用。
+
+查看[个人经历](GRAPH.md)用 `graph memories` 或 `scene --as 实例ID`。`rendered` 是受控者看到的文字；原生 `actions`、`outcomes`、快照和主持接口仍含叙述者资料，不能把完整 API 对象直接交给角色。
+
 ## 临场控件和视图包
 
 游戏中可在声明 `local.*` 组件的同一回合新增 `view_widgets`，例如在 [TYPES.md](TYPES.md) 的电池示例中同时提交：

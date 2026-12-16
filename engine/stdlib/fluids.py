@@ -1,14 +1,36 @@
 """体液、分泌物和储备的通用描述。数量与转移仍由关系、账本或领域变换约束。"""
 
+from functools import partial
+
 from .declarations import StandardModule
 from . import behavior
+
+
+ACCOUNT_COMPONENTS = {
+    'semen': 'fluids.SemenAccount',
+    'precum': 'fluids.PrecumAccount',
+    'vaginal_fluid': 'fluids.VaginalFluidAccount',
+    'squirting_fluid': 'fluids.SquirtingFluidAccount',
+    'saliva': 'fluids.SalivaAccount',
+    'urine': 'fluids.UrineAccount',
+    'sweat': 'fluids.SweatAccount',
+    'tears': 'fluids.TearsAccount',
+    'breast_milk': 'fluids.BreastMilkAccount',
+    'blood': 'fluids.BloodAccount',
+    'mucus': 'fluids.MucusAccount',
+    'intestinal_fluid': 'fluids.IntestinalFluidAccount',
+    'lubricant': 'fluids.LubricantAccount',
+    'wax': 'fluids.WaxAccount',
+    'oil': 'fluids.OilAccount',
+    'other': 'fluids.OtherFluidAccount',
+}
 
 
 def build(m):
     substance = m.define('Substance', 'core.Enum',
                          values=['semen', 'precum', 'vaginal_fluid', 'squirting_fluid', 'saliva', 'urine',
-                                 'sweat', 'tears', 'breast_milk', 'blood', 'mucus', 'lubricant', 'wax', 'oil',
-                                 'other'])
+                                 'sweat', 'tears', 'breast_milk', 'blood', 'mucus', 'intestinal_fluid',
+                                 'lubricant', 'wax', 'oil', 'other'])
     condition = m.define('FluidCondition', 'core.Enum', values=['fresh', 'drying', 'dried', 'absorbed', 'cleaned'])
     viscosity = m.define('Viscosity', 'core.Enum', values=['thin', 'medium', 'thick'])
     fluid_visibility = m.define('FluidVisibility', 'core.Enum', values=['hidden', 'faint', 'visible'])
@@ -16,6 +38,9 @@ def build(m):
                              values=['not_needed', 'pending', 'in_progress', 'complete'])
     enema_state = m.define('EnemaState', 'core.Enum', values=['prepared', 'administered', 'retained', 'expelled'])
     millilitres = m.define('Millilitres', 'core.Integer', min=0)
+    secretion_progress = m.define('SecretionProgress', 'core.Integer', min=0, max=99)
+    secretion_rate_type = m.define('SecretionRate', 'core.Integer', min=0)
+    secretion_cooldown = m.define('SecretionCooldown', 'core.Integer', min=0)
 
     substance_prop = m.property('substance', substance, '物质种类', audience='self')
     volume = m.property('volume', millilitres, '数量', audience='self', unit='ml')
@@ -83,6 +108,69 @@ def build(m):
                 retention_minutes=enema_retention,
                 state=enema_state_prop)
 
+    secretion_rate = m.property('secretion_rate', secretion_rate_type, '分泌速率（0.01 ml/分钟）',
+                                audience='self', unit='0.01ml/分钟', importance='low')
+    secretion_response = m.property('secretion_response', secretion_rate_type, '每100%刺激增加的速率',
+                                    audience='self', unit='0.01ml/分钟', importance='low')
+    secretion_max_rate = m.property('secretion_max_rate', secretion_rate_type, '速率上限（0 为不限）',
+                                    audience='self', unit='0.01ml/分钟', importance='low')
+    secretion_threshold = m.property('secretion_threshold', 'std.Percentage', '反射触发阈值',
+                                     audience='self', unit='%', importance='low')
+    secretion_burst = m.property('secretion_burst', millilitres, '反射爆发基础量',
+                                 audience='self', unit='ml', importance='low')
+    secretion_burst_response = m.property('secretion_burst_response', millilitres, '每100%刺激的爆发增量',
+                                          audience='self', unit='ml', importance='low')
+    secretion_max_bolus = m.property('secretion_max_bolus', millilitres, '单次爆发上限（0 为不限）',
+                                     audience='self', unit='ml', importance='low')
+    secretion_cooldown_minutes = m.property('secretion_cooldown_minutes', secretion_cooldown,
+                                            '反射冷却分钟', audience='self', unit='分钟', importance='low')
+    secretion_cooldown_remaining = m.property('secretion_cooldown_remaining', secretion_cooldown,
+                                              '剩余反射冷却', audience='self', unit='分钟', importance='low')
+    secretion_progress_prop = m.property('secretion_progress', secretion_progress, '积分余数',
+                                         audience='self', importance='low')
+    secretion_outlet = m.property('secretion_outlet', 'core.Text', '分泌出口（空为自身储留）',
+                                  audience='self', importance='low')
+    m.component('Secretion',
+                substance=substance_prop,
+                baseline_rate=secretion_rate,
+                response=secretion_response,
+                threshold=secretion_threshold,
+                burst=secretion_burst,
+                burst_response=secretion_burst_response,
+                max_bolus=secretion_max_bolus,
+                max_rate=secretion_max_rate,
+                cooldown_minutes=secretion_cooldown_minutes,
+                cooldown_remaining=secretion_cooldown_remaining,
+                progress=secretion_progress_prop,
+                outlet=secretion_outlet)
+
+    # 每个物质一个账户组件，按 (owner, substance) 唯一；同字段可在不同物质账户间复用。
+    account_current = m.property('account_current', millilitres, '当前存量', audience='hidden', unit='ml')
+    account_capacity = m.property('account_capacity', millilitres, '积存容量（0 为不限）',
+                                  audience='hidden', unit='ml', importance='low')
+    account_produced = m.property('account_produced', millilitres, '累计产生量',
+                                  audience='hidden', unit='ml', importance='low')
+    account_received = m.property('account_received', millilitres, '累计接收量',
+                                  audience='hidden', unit='ml', importance='low')
+    account_emitted = m.property('account_emitted', millilitres, '累计排出量',
+                                 audience='hidden', unit='ml', importance='low')
+    account_leaked = m.property('account_leaked', millilitres, '累计漏出量',
+                                audience='hidden', unit='ml', importance='low')
+    account_transferred = m.property('account_transferred_out', millilitres, '累计转移出去量',
+                                     audience='hidden', unit='ml', importance='low')
+    account_removed = m.property('account_removed', millilitres, '累计移除量',
+                                 audience='hidden', unit='ml', importance='low')
+    for component in ACCOUNT_COMPONENTS.values():
+        m.component(component.split('.', 1)[1],
+                    current=account_current,
+                    capacity=account_capacity,
+                    produced=account_produced,
+                    received=account_received,
+                    emitted=account_emitted,
+                    leaked=account_leaked,
+                    transferred_out=account_transferred,
+                    removed=account_removed)
+
 
 MODULE = StandardModule(
     build=build,
@@ -90,5 +178,14 @@ MODULE = StandardModule(
         'fluids.TransferDeposit': behavior.transfer_deposit,
         'fluids.ConsumeDeposit': behavior.consume_deposit,
         'fluids.CleanDeposit': behavior.clean_deposit,
+        'fluids.ApplyFlow': behavior.apply_flow,
+        'fluids.TransferAccount': behavior.transfer_account,
+        'fluids.SetAccountCapacity': behavior.set_account_capacity,
+        'fluids.Apply': partial(behavior.apply_to_site, ingest=False),
+        'fluids.Ingest': partial(behavior.apply_to_site, ingest=True),
+        'fluids.Eject': behavior.eject,
+        'fluids.SetSecretion': behavior.set_secretion,
+        'fluids.TriggerSecretionBurst': behavior.trigger_secretion_burst,
     },
+    time=behavior.settle_fluids,
 )

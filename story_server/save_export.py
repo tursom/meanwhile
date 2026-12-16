@@ -6,7 +6,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 import secrets
-import sqlite3
 import time
 from typing import Annotated
 from uuid import uuid4
@@ -68,9 +67,9 @@ def _read(target, extra=()):
     try:
         if bridge.archive.stored(path) is None:
             raise HTTPException(404, '存档不存在')
-        with bridge._open_db(path, 'ro') as db:
-            db.execute('BEGIN')
-            identity, = db.execute('SELECT id FROM save_identity').fetchone()
+        with bridge._open_db(path, 'ro') as db, db:
+            db.begin()
+            identity = db.info()['save_id']
             if not identity:
                 raise ValueError('缺少存档标识')
             view = bridge.tree.reader(db, node)
@@ -84,7 +83,7 @@ def _read(target, extra=()):
                       [m['summary'] for m in bridge.engine_story.subjective_memories(view, key, 100)]
                       for key, actor in actors.items() if 'cognition.Memory' in actor['capabilities']}
             return origin, state, recall
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+    except (ValueError, KeyError, TypeError, OSError) as exc:
         # Never expose raw validation errors from a private snapshot.
         raise HTTPException(400, '无法核验存档或还原指定节点') from exc
 

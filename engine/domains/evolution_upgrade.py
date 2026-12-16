@@ -4,7 +4,6 @@ import argparse
 from copy import deepcopy
 from hashlib import sha256
 import json
-import sqlite3
 
 import archive
 import contracts
@@ -21,8 +20,8 @@ POLICY = 'evolution.identity/1'
 
 
 def _json(value):
-    # Preserve declaration order and distinguish true, 1 and 1.0 even in nested lists.
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    # Native maps are canonical; ordered declarations use arrays.
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))
 
 
 def _digest(value):
@@ -51,8 +50,8 @@ def _catalog(before, initial):
     new = setting.load_catalog(list(old['packages']))
     require(new.keys() == {'packages', 'resources', 'references'}, 'Unexpected local catalog')
     new['lore'] = old['lore']  # Already interpolated for this save, not a new opening.
-    _same(list(old['packages']), list(new['packages']), 'packages')
-    _same(list(old['resources']), list(new['resources']), 'resources')
+    _same(sorted(old['packages']), sorted(new['packages']), 'packages')
+    _same(sorted(old['resources']), sorted(new['resources']), 'resources')
     _same(old['references'], new['references'], 'references')
     changed, bindings = {}, {}
     scopes = {'narrative.World': before['world_id'], 'narrative.Story': before['story_id']}
@@ -239,20 +238,14 @@ def apply(db, save, branch, target, approved_digest):
     """Replan under a write lock. A caller's existing transaction remains caller-owned."""
     owns = not db.in_transaction
     if owns:
-        db.execute('BEGIN IMMEDIATE')
+        db.begin(write=True)
     try:
-        db.execute('SAVEPOINT evolution_upgrade')
-        try:
+        with db.group():
             report, before, result = _plan(db, save, branch, target)
             require(approved_digest == report['digest'], 'Approval mismatch; preview again')
             timeline.mark(db, target, report['parent'], branch=True, activate=False)
-            node = timeline.append(db, result, previous=before, branch=target)
+            node = timeline.append(db, result, previous=before, branch=target, kind='evolution.upgrade')
             _same(result, timeline.load(db, node), 'migration readback')
-            db.execute('RELEASE evolution_upgrade')
-        except BaseException:
-            db.execute('ROLLBACK TO evolution_upgrade')
-            db.execute('RELEASE evolution_upgrade')
-            raise
         if owns:
             db.commit()
         return report | {'node': node}
@@ -278,9 +271,9 @@ def main(argv=None):
             if writing:
                 report = apply(db, args.save, args.branch, args.target, args.approved_digest)
             else:
-                db.execute('BEGIN')
+                db.begin()
                 report = preview(db, args.save, args.branch, args.target)
-    except (ValueError, OSError, sqlite3.Error) as exc:
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(_json(report))
 

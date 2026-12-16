@@ -1,12 +1,10 @@
 """One effect per matching journal occurrence, per rule and branch. No external side effects."""
 
-from dataclasses import replace
 import unittest
 
 from runtime import Conflict
 from runtime.persistent import PersistentRuntime
 from test_native_facts import close, say
-import timeline
 
 from .test_scope_feedback import FeedbackFixture, SIGNAL
 
@@ -32,21 +30,19 @@ class ResponseProgressTest(FeedbackFixture, unittest.TestCase):
     def respond(self, rule='opened', branch='main', *, passage='front', revoke=False, expected=None):
         rt = self.listener(branch)
         rev = rt.revision if expected is None else expected
-        with self.store.bind(branch, expected_revision=rev):
-            pos = self.pending(rule, branch)
+        pos = self.pending(rule, branch)
+        actions = []
+        actor = 'character:' + self.channel.listener
+        if pos is not None:
+            if rule == 'opened':
+                actions.append(dict(id='reply', type='spatial.SetDoor', roles=dict(actor=actor),
+                                    params=dict(passage=passage, door='open')))
+            else:
+                actions.append(dict(id='reply', type='speech.Say', roles=dict(actor=actor, room='scene:entrance'),
+                                    params=dict(words='收到。')))
+
+        def plan(outcomes):
             commands = [dict(op='advance', scope=self.target, metric=self.metrics['elapsed'], delta=1)]
-            actions = []
-            actor = 'character:' + self.channel.listener
-            if pos is not None:
-                if rule == 'opened':
-                    actions.append(dict(id='reply', type='spatial.SetDoor', roles=dict(actor=actor),
-                                        params=dict(passage=passage, door='open')))
-                else:
-                    actions.append(dict(id='reply', type='speech.Say', roles=dict(actor=actor, room='scene:entrance'),
-                                        params=dict(words='收到。')))
-            turn = dict(input='等', narration='一分钟过去了。', minutes=1, actions=actions)
-            node = timeline.play(self.db, turn, branch=branch)
-            outcomes = timeline.reader(self.db, node).hot['turn']['outcomes']
             if actions:
                 outcome, = outcomes
                 self.assertEqual((outcome['id'], outcome['roles']['actor'], outcome['generations']['actor']),
@@ -60,10 +56,8 @@ class ResponseProgressTest(FeedbackFixture, unittest.TestCase):
                     key = self.metrics[rule]
                     start = rt.view(self.target)['metrics'][key]
                     commands.append(dict(op='advance', scope=self.target, metric=key, delta=pos + 1 - start))
-            if revoke:
-                self.access = replace(self.local, write=frozenset())
-            rt.commit(commands, expected_revision=rev)
-        return outcomes
+            return commands
+        return self.respond_turn(branch, rev, actions, plan, revoke='write' if revoke else None)['outcomes']
 
     def test_reads_and_another_rule_do_not_consume_the_quote(self):
         view = self.speak('main', say(words=SIGNAL), close())
@@ -120,13 +114,13 @@ class ResponseProgressTest(FeedbackFixture, unittest.TestCase):
     def test_forks_and_rewind_restore_progress_and_reject_stale_revision(self):
         self.speak('main', say(words=SIGNAL), close())
         old = self.store.load('main')
-        self.store.fork('main', 'before', old['revision'])
+        self.fork('before', old['revision'])
         self.respond()
         done = self.store.load('main')
-        self.store.fork('main', 'after', done['revision'])
+        self.fork('after', done['revision'])
         self.assertEqual(self.pending(branch='before'), 0)
         self.assertIsNone(self.pending(branch='after'))
-        self.store.rewind('main', old['head'], done['revision'])
+        self.rewind(old['head'], done['revision'])
         with self.assertRaises(Conflict):
             self.respond(expected=old['revision'])
         self.assertEqual(self.pending(), 0)

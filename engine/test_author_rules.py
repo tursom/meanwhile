@@ -1,12 +1,12 @@
 """Author laws use real native outcomes, policy checks and the ordinary turn boundary."""
 
 from copy import deepcopy
-import sqlite3
 import unittest
 from unittest.mock import patch
 
 import author_rules as laws
 import authoring
+from native_db import temporary
 import state
 from test_rewriting import pay
 import timeline
@@ -48,7 +48,7 @@ class AuthorRulesTest(unittest.TestCase):
         authoring.put_status(self.root, status('score', value=0))
         laws.apply(self.root, timer)
         self.root['world']['clock'] = '23:57'
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, state.normalize(self.root))

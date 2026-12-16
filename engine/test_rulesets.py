@@ -1,7 +1,6 @@
 """The runtime consumes portable JSON only, not authoring code."""
 from copy import deepcopy
 import json
-import sqlite3
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -13,6 +12,7 @@ from domains import rulebook, rules
 from runtime import adjustments, reducers
 import setting
 import state
+from native_db import temporary
 import timeline as tree
 import type_modules
 import visits
@@ -495,9 +495,10 @@ class RuleTest(unittest.TestCase):
         with db:
             tree.start(db, data)
             reader = tree.reader(db, 0)
+            preview = reader.preview(turn())
             with patch.object(type(reader), 'full', side_effect=AssertionError('unnecessary full scan')):
-                preview = reader.preview(turn())
                 head = tree.play(db, turn())
+                self.assertEqual(tree.window(db, head)['graph'], preview['graph'])
         self.assertEqual(tree.load(db, 0)['graph']['nodes']['gem']['properties']['energy'], 95)
         self.assertEqual(tree.load(db, head)['graph'], preview['graph'])
         self.assertEqual(preview['graph']['nodes']['gem']['properties']['energy'], 100)
@@ -541,7 +542,7 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(stamina(graph.snapshot), 60)
 
     def database(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         return db

@@ -1,7 +1,6 @@
 """Studio maintenance. All paths are outside the gameplay/author allowlists."""
 
 from contextlib import contextmanager
-import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -60,7 +59,7 @@ def _locked(name, body=None):
         with engine_lock, archive.locked(story.SLOTS):
             bridge.refresh_engine_caches()
             yield _path(name)
-    except (OSError, sqlite3.Error) as exc:
+    except OSError as exc:
         if isinstance(exc, FileNotFoundError) and not exc.filename:
             raise
         raise HTTPException(409, '存档读写失败，请核对文件状态、占用和剩余空间后再操作') from exc
@@ -83,7 +82,7 @@ def status(name: str):
 @router.get('/saves/{name}/maintenance/source')
 def source(name: str, node: int | None = Query(None, ge=0, le=MAX_NODE)):
     with _locked(name) as path, story.database(path) as db, db:
-        db.execute('BEGIN')
+        db.begin()
         branch, head, _ = tree.active(db)
         if node is None:
             node = head
@@ -112,7 +111,7 @@ def _storage(name, branch, body, *, cold):
     # all SQLite handles closed, including the one used to check the version.
     with _locked(name, body) as path:
         with story.database(path) as db, db:
-            db.execute('BEGIN')
+            db.begin()
             node = _head(path, db, branch, body)
         if cold:
             archive.pack(path)
@@ -136,7 +135,7 @@ def _arrive(previous, path, body):
     if origin == path:
         raise ValueError('请从另一个存档邀请')
     with story.database(origin) as db, db:
-        db.execute('BEGIN')
+        db.begin()
         view = tree.reader(db, body.source_node)
         if story.version(origin, db, body.source_node, view.hot, branch=body.source_branch) != body.source_version:
             raise story.VersionConflict('来源已变化，请重新读取来源节点并确认')
@@ -145,11 +144,12 @@ def _arrive(previous, path, body):
 
 def _change_cast(name, branch, body):
     with _locked(name, body) as path, story.database(path, 'rw') as db, db:
-        db.execute('BEGIN IMMEDIATE')
+        db.begin(write=True)
         previous = tree.load(db, _head(path, db, branch, body))
-        state = _arrive(previous, path, body) if isinstance(body, Visit) else visits.depart(previous, body.alias)
+        arriving = isinstance(body, Visit)
+        state = _arrive(previous, path, body) if arriving else visits.depart(previous, body.alias)
         # The CLI visit/depart path appends to the local checkout, not this branch.
-        node = tree.append(db, state, previous, branch=branch)
+        node = tree.append(db, state, previous, branch=branch, kind='visit' if arriving else 'depart')
         return dict(save=name, branch=branch, node=node, step=state['step'], archived=False,
                     version=story.version(path, db, node, state, branch=branch))
 

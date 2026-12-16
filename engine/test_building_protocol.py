@@ -3,10 +3,10 @@
 import argparse
 import json
 from pathlib import Path
-import sqlite3
 import unittest
 
 import building_protocol as protocol
+from native_db import temporary
 import story
 import timeline
 from state import initial
@@ -32,7 +32,7 @@ def prepare():
 
 class AgentExchange(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         timeline.schema(self.db)
         timeline.start(self.db, initial(story_id='kitchen'))
@@ -49,6 +49,7 @@ class AgentExchange(unittest.TestCase):
     def execute(self, command, **kwargs):
         lines = []
         with self.db:
+            self.db.begin(write=command == 'commit')
             result = story.execute(self.db, self.path, argparse.Namespace(command=command, **kwargs),
                                    branch='main', emit=lambda *a: lines.append(' '.join(map(str, a))))
         return result or json.loads('\n'.join(lines))
@@ -120,7 +121,7 @@ class AgentExchange(unittest.TestCase):
         from test_evolution import pulse
         state = initial(story_id='chime')
         state['resources']['building'] = {'enabled': True, 'policies': {}}
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, state)

@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 from dataclasses import replace
-import sqlite3
 import unittest
 
 from compiler import VerifierError, schema, verify
@@ -10,7 +9,7 @@ from compiler.verifier import FRAME_BIND_VERSION, FRAME_TEXT_VERSION
 from runtime import Access, Runtime
 from runtime.capabilities import Authority, BudgetExceeded
 from runtime.persistent import PersistentRuntime
-from runtime.store import TimelineStore
+from runtime.program_store import ProgramStore
 
 from .test_capabilities import endpoints, local
 from .test_compilation import DATA, approve, compile_fixture
@@ -194,9 +193,8 @@ class FrameTextTest(unittest.TestCase):
                 project([(30, a), (30, b)], 1)
 
     def test_reopen_fork_and_revoke(self):
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        store = TimelineStore(db)
+        store = ProgramStore()
+        self.addCleanup(store.close)
         rt = PersistentRuntime.create(self.ir, lambda: self.access, store)
         first = rt.commit(self.say('我叫安娜。'), expected_revision=0)
         fork = rt.fork('side', expected_revision=rt.revision)

@@ -1,8 +1,7 @@
-"""Receipt projections, with disposable overlays and in-memory timeline roots only."""
+"""Receipt projections, with disposable overlays and temporary native timelines only."""
 
 from copy import deepcopy
 import json
-import sqlite3
 from types import SimpleNamespace
 import unittest
 
@@ -10,6 +9,7 @@ import action_projection as projection
 from beliefs import BeliefEngine
 from causality import EventProjector, ImmutableFactConflict
 from constraints import ConstraintEngine, ConstraintViolation
+from native_db import temporary
 from overlay import Overlay, thaw
 from simulation import SimulationPipeline
 import state
@@ -135,7 +135,7 @@ class ReceiptTest(unittest.TestCase):
 
 class TimelineTest(unittest.TestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:')
+        self.db = temporary()
         self.addCleanup(self.db.close)
         timeline.schema(self.db)
         root = state.initial(seed=3)
@@ -156,9 +156,11 @@ class TimelineTest(unittest.TestCase):
         return SimulationPipeline().execute_turn('main', None, self.db, dry_run=True, turn=self.turn)
 
     def test_preview_single_debit_immutable_memory_and_branch_isolation(self):
-        writes = self.db.total_changes
-        self.preview()
-        self.assertEqual(self.db.total_changes, writes)
+        before = self.db.info()
+        with self.db:
+            self.db.begin()
+            self.preview()
+        self.assertEqual(self.db.info(), before)
         node = timeline.play(self.db, self.turn)
         view = timeline.reader(self.db, node)
         self.assertEqual(view.full()['characters']['tursom']['cash'], self.cash - 5)
@@ -180,14 +182,16 @@ class TimelineTest(unittest.TestCase):
         opposite = dict(type='constraint', target_id='character:anna', kind='HARD', granularity='point',
                         predicate='exists', op='eq', value=False)
         self.turn['simulation'] = {'events': [dict(event_id='prior', event_type='history', projections_spec=[opposite])]}
-        writes = self.db.total_changes
-        with self.assertRaises(ConstraintViolation):
-            self.preview()
-        args = SimpleNamespace(query='preview', draft=self.turn, brief=True)
-        with self.assertRaises(ConstraintViolation):
-            story.inspect_graph(timeline.load(self.db, self.start), args, db=self.db, node=self.start,
-                                agent_version='test', emit=self.fail)
-        self.assertEqual(self.db.total_changes, writes)
+        before = self.db.info()
+        with self.db:
+            self.db.begin()
+            with self.assertRaises(ConstraintViolation):
+                self.preview()
+            args = SimpleNamespace(query='preview', draft=self.turn, brief=True)
+            with self.assertRaises(ConstraintViolation):
+                story.inspect_graph(timeline.load(self.db, self.start), args, db=self.db, node=self.start,
+                                    agent_version='test', emit=self.fail)
+        self.assertEqual(self.db.info(), before)
         with self.assertRaises(ConstraintViolation):
             timeline.play(self.db, self.turn)
         self.assertEqual(timeline.active(self.db)[1], self.start)

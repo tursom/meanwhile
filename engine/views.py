@@ -1,5 +1,6 @@
 """Render one committed node as Markdown. Only prose receives the settlement record."""
 
+import json
 import re
 from typing import get_args
 
@@ -141,6 +142,24 @@ class Markdown:
 
     def widget(self, widget, owner):
         return _join(widget.layout, [self.element(child, owner) for child in widget.children])
+
+
+def render_turn(state, simulation_report, *, body=True):
+    local = evolution_view.view(state, state['controlled_id'])
+    if local and (local['space'] != 'native' or evolution_view.report(state, local).get('switch')):
+        return render(state, body=body)
+    notices = []
+    interrupted = simulation_report.get('status') == 'interrupted'
+    if interrupted:
+        notices.append(f"interrupted {simulation_report['actual_end_time']} {simulation_report['reason']}")
+    director = simulation_report.get('director', {})
+    if director.get('requests'):
+        # AgentExchange exposes pending jobs on dry runs; commit defers the unanswered ones.
+        director = director.copy()
+        director['deferred'] = [job['candidate']['candidate_id'] for job in director.pop('requests')]
+    if director.get('deferred') or director.get('discarded'):
+        notices.append('【导演结算】 ' + json.dumps(director, ensure_ascii=False))
+    return '\n'.join([*notices, render(state, body=body and not interrupted)])
 
 
 def render(state, *, body=True, graph=None):

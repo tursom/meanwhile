@@ -120,6 +120,13 @@ class IsolatedHTTP(unittest.TestCase):
                 self.assertEqual(resp.headers.get('Idempotency-Replayed'), str(replayed).lower())
             return json.loads(raw)
 
+    def assert_unchanged_root(self, before):
+        path = story.slot('测试档')
+        with story.database(path) as db:
+            self.assertEqual(list(story.tree.nodes(db)), [(0, None, 0)])
+        # Previews have no client request ID. Detect even an unexpected internal receipt.
+        self.assertEqual(path.read_bytes(), before)
+
 
 class AdminHTTP(IsolatedHTTP):
     def test_unlocated_controller_and_remote_observation(self):
@@ -219,10 +226,18 @@ class AuthorHTTP(IsolatedHTTP):
                 raise story.VersionConflict('分支已更新')
             if args.approval != 'b' * 64:
                 raise ValueError('未确认此草稿')
-            result.update(version='c' * 16, node=1, step=1)
+            # A persisted response must refer to the actual head of the requested branch.
+            target = dict(branch=branch, expected=db.info()['branches'][branch])
+            preview = db.author_preview(args.draft, request_id='fixture-preview', **target)['result']
+            applied = db.author_apply(args.draft, version=preview['version'], approval=preview['approval'],
+                                      request_id='fixture-apply', **target)['result']
+            result.update(version='c' * 16, node=applied['node'], step=applied['step'])
         return result
 
     def test_read_and_submission_contract(self):
+        before = story.slot('测试档').read_bytes()
+        store = self.enterContext(patch.object(story.NativeDB, 'store_receipt', autospec=True,
+                                               side_effect=story.NativeDB.store_receipt))
         for action, body, limit in [('preview', {'draft': self.draft}, 20), ('history', None, 20),
                                     ('history?limit=3', None, 3), ('apply', self.submission, 20)]:
             write = action == 'apply'
@@ -235,8 +250,11 @@ class AuthorHTTP(IsolatedHTTP):
             self.assertEqual(vars(self.execute.call_args.args[2]), {
                 'command': 'author', 'action': action, 'draft': self.draft if body else {}, 'limit': limit,
                 'version': 'a' * 16 if write else None, 'approval': 'b' * 64 if write else None})
+            self.assertEqual(store.call_count, int(write))
             with story.database(story.slot('测试档')) as db:
-                self.assertEqual(db.execute('SELECT COUNT(*) FROM turn_receipts').fetchone()[0], int(write))
+                self.assertEqual(db.receipt(self.submission['request_id']), result if write else None)
+            if not write:
+                self.assert_unchanged_root(before)
         self.assertEqual(bridge.get_save_detail('测试档')['active_branch'], 'side')
         self.assertIsNone(story.active_name())
 
@@ -430,11 +448,14 @@ class StoryHTTP(IsolatedHTTP):
         latest = dict(second['outcomes'][0], node=second['node'], step=2)
         self.assertEqual(latest['generations'], {'actor': 1})
         with (
+            # Outcome history needs only one native path, never the full world or private view.
             patch.object(story.tree, 'load', side_effect=AssertionError('full snapshot read')),
-            patch.object(story.tree, 'reader', wraps=story.tree.reader) as reader,
+            patch.object(story.tree.blocks.View, 'full', side_effect=AssertionError('full snapshot read')),
+            patch.object(story.tree, 'reader', side_effect=AssertionError('private view read')),
+            patch.object(story.NativeDB, 'read', autospec=True, side_effect=story.NativeDB.read) as read,
         ):
             self.assertEqual(query('outcomes', '--limit', '1'), [latest])
-            self.assertEqual(reader.call_count, 1)
+            self.assertEqual(read.call_count, 1)
             self.assertEqual(query('outcomes', '--ref', 'character:keeper', '--limit', '1'), original[:1])
             self.assertEqual(query('outcomes', '--ref', 'character:keeper', '--generation', '1'), original)
             self.assertEqual(query('outcomes', '--ref', 'character:keeper', '--generation', '2'), [])
@@ -445,6 +466,7 @@ class StoryHTTP(IsolatedHTTP):
             self.assertEqual(query('outcomes', path=SIDE), original)
             self.assertEqual(query('--node', str(first['node']), 'outcomes'), original)
             self.assertEqual(query('--step', '0', 'outcomes'), [])
+            self.assertTrue(all(call.args[2:] == ('turn', 'outcomes') for call in read.call_args_list))
         historical = self.call(SAVE + '/nodes/' + str(first['node']), token='admin')
         self.assertEqual(historical['snapshot']['turn']['outcomes'], results)
         self.assertEqual(self.call(MAIN + '/context')['version'], second['version'])
@@ -463,16 +485,21 @@ class StoryHTTP(IsolatedHTTP):
         self.assertEqual(json.loads(resp['text']), [])
 
     def test_concurrency_and_persistent_receipts(self):
+        requests = ('a', 'b')
         with story.database(story.slot('测试档')) as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM turn_receipts').fetchone()[0], 0)
+            for key in requests:
+                self.assertIsNone(db.receipt(key))
         ctx = self.call(MAIN + '/context')
         data = {'version': ctx['version'], 'request_id': 'a', 'turn': TURN}
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda i: self.call(MAIN + '/turns', dict(data, request_id=i),
-                                                        expected=None), ('a', 'b')))
+                                                        expected=None), requests))
         self.assertEqual(sorted(results), [200, 409])
-        data['request_id'] = 'ab'[results.index(200)]
-        saved = self.call(MAIN + '/turns', data)
+        data['request_id'] = requests[results.index(200)]
+        with story.database(story.slot('测试档')) as db:
+            saved = db.receipt(data['request_id'])
+            self.assertIsNone(db.receipt(requests[results.index(409)]))
+        self.assertEqual(self.call(MAIN + '/turns', data, replayed=True), saved)
         self.assertEqual(saved['step'], 1)
         self.start()  # a different service instance, no in-memory request cache
         self.assertEqual(saved, self.call(MAIN + '/turns', data))

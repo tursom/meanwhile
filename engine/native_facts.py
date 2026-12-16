@@ -14,6 +14,7 @@ class ScenePoint:
     def __init__(self, state):
         self._state = state
         self._world = None
+        self._answers = {}
 
     def close(self):
         self._state = self._world = None
@@ -21,10 +22,17 @@ class ScenePoint:
     def generation(self, ref):
         if self._state is None:
             raise RuntimeError('expired occurrence')
-        return self._state['generations'].get(ref)
+        result = self._state['generations'].get(ref)
+        self._answers['generation', ref] = result
+        return result
 
     def sound(self, actor, listener):
         """One native sound path, with no implicit network, identity or comprehension grant."""
+        result = self._sound(actor, listener)
+        self._answers['sound', actor, listener] = deepcopy(result)
+        return result
+
+    def _sound(self, actor, listener):
         if self._state is None:
             raise RuntimeError('expired occurrence')
         people = self._state['characters']
@@ -40,13 +48,39 @@ class ScenePoint:
         return {'cost': path['cost'], 'intensity': path['intensity']}
 
 
+class _Sample:
+    """Only answers actually read at this occurrence, never the live world."""
+    def __init__(self, answers):
+        self.answers = answers
+
+    def generation(self, ref):
+        return self.answers['generation', ref]
+
+    def sound(self, actor, listener):
+        return deepcopy(self.answers['sound', actor, listener])
+
+
 class NativeFacts(Recorder):
     """Keep only the installed projector's bounded JSON, separate from public receipts."""
 
-    def __init__(self, project):
+    def __init__(self, project, *, verify=False):
         super().__init__('native-facts/1')
         self._project = project
         self.rows = []
+        self._samples = [] if verify else None
+
+    def verify(self):
+        from runtime import Conflict
+        for answers, kind, value, expected in self._samples:
+            point = _Sample(answers)
+            try:
+                current = self._project(point, kind, deepcopy(value))
+                if json.dumps(current, sort_keys=True, allow_nan=False) != expected:
+                    raise Conflict('native projection changed')
+            except (KeyError, ValueError, TypeError) as error:
+                raise Conflict('native projection changed') from error
+            finally:
+                point.answers = None
 
     def capture(self, state, kind, key, at, value):
         point = ScenePoint(state)
@@ -54,6 +88,8 @@ class NativeFacts(Recorder):
             result = self._project(point, kind, deepcopy(value))
         finally:
             point.close()
+        if self._samples is not None:
+            self._samples.append((point._answers, kind, deepcopy(value), json.dumps(result, sort_keys=True, allow_nan=False)))
         if result is None:
             return
         if type(result) is not dict:

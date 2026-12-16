@@ -5,7 +5,6 @@ from functools import partial
 import hashlib
 import io
 import json
-import sqlite3
 from threading import RLock
 from typing import Protocol
 
@@ -58,16 +57,15 @@ class SQLiteRepository:
         with archive.locked(story.SLOTS):
             path = self._path(save)
             with story.database(path) as db, db:
-                db.execute('BEGIN')
+                db.begin()
                 if args.command in ('studio', 'studio_graph'):
                     return studio.read(db, path, branch, args, QUERIES)
                 if args.command == 'receipt':
                     story.tree.position(db, branch)
-                    row = db.execute('SELECT result FROM turn_receipts WHERE request_id=?', (args.request_id,)).fetchone()
-                    if not row:
+                    result = db.receipt(args.request_id)
+                    if result is None:
                         return {'found': False}
                     # IDs are unique within a save; regeneration receipts identify the NEW branch.
-                    result = json.loads(row[0])
                     return {'found': True, 'branch': result['branch'], 'node': result['node']}
                 return render(db, path, args, branch)
 
@@ -75,21 +73,12 @@ class SQLiteRepository:
         with archive.locked(story.SLOTS):
             path = self._path(save)
             with story.database(path, 'rw') as db, db:
-                db.execute('BEGIN IMMEDIATE')
-                previous = db.execute('SELECT digest,result FROM turn_receipts WHERE request_id=?',
-                                      (request_id,)).fetchone()
-                if previous:
-                    if previous[0] != digest:
-                        raise story.VersionConflict('request_id 已用于不同请求')
-                    return json.loads(previous[1]), True
-                try:
-                    result = render(db, path, args, branch)
-                except sqlite3.IntegrityError as exc:
-                    if 'branches.name' in str(exc):
-                        raise story.VersionConflict('分支已存在') from exc
-                    raise
-                db.execute('INSERT INTO turn_receipts (request_id,digest,result) VALUES (?,?,?)',
-                           (request_id, digest, json.dumps(result, ensure_ascii=False)))
+                db.begin(write=True, public_receipt=True)
+                previous = db.receipt(request_id, digest)
+                if previous is not None:
+                    return previous, True
+                result = render(db, path, args, branch)
+                db.store_receipt(request_id, digest, result)
                 return result, False
 
 

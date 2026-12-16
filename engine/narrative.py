@@ -47,6 +47,12 @@ class Dialogue(_Block):
     translation: NotRequired[Text]
 
 
+class Utterance(_Block):
+    type: Literal['narrative.Utterance']
+    action: Text
+    anonymous: NotRequired[bool]
+
+
 class AttributedText(_Block):
     type: Literal['narrative.Thought', 'narrative.Message', 'narrative.Letter']
     speaker: NotRequired[Speaker]
@@ -68,8 +74,8 @@ class CustomBlock(_Block):
 
 
 Builtin = Annotated[TextBlock | Dialogue | AttributedText | SceneBreak | Event, Field(discriminator='type')]
-Narration = Text | Annotated[list[Builtin | CustomBlock], Field(strict=True, min_length=1)]
-RecordedNarration = Literal[''] | Narration
+Narration = Text | Annotated[list[Builtin | CustomBlock | Utterance], Field(strict=True, min_length=1)]
+RecordedNarration = Literal[''] | Text | Annotated[list[Builtin | CustomBlock], Field(strict=True, min_length=1)]
 _recorded = TypeAdapter(RecordedNarration)
 
 
@@ -121,6 +127,34 @@ def validate(state) -> RecordedNarration:
     if formats.keys() != names:
         raise ValueError('自定义正文块与本轮存档契约不符')
     return body
+
+
+def resolve_utterances(state, utterances):
+    """Resolve against the original audience, never the room or speaker at replay time."""
+    body = state['turn']['narration']
+    if isinstance(body, str) or not any(b['type'] == 'narrative.Utterance' for b in body):
+        return
+    resolved = []
+    for block in body:
+        if block['type'] != 'narrative.Utterance':
+            resolved.append(block)
+            continue
+        key = block['action']
+        if key not in utterances:
+            raise ValueError('正文发言必须引用本轮已执行的现场发言')
+        item = utterances[key].get(state['controlled_id'])
+        if item is None:
+            continue
+        if item.get('display_speaker') and not block.get('anonymous'):
+            resolved.append(dict(type='narrative.Dialogue', speaker=item['display_speaker'],
+                                 text=_inline(item['words'])))
+        else:
+            prefix = '你说' if item['precision'] == 'self' else '有人说'
+            line = f"{prefix}：“{_inline(item['words'])}”" if item['words'] else '你听见了模糊的人声。'
+            resolved.append(dict(type='narrative.Paragraph', text=line))
+    if not resolved:
+        raise ValueError('受控者未听到发言，请补充可感知的正文')
+    state['turn']['narration'] = resolved
 
 
 def settle(state, blocks: dict[str, Format] | None = None) -> None:

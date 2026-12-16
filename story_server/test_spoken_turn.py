@@ -112,10 +112,11 @@ class SpokenTurnTest(IsolatedHTTP):
             return fact
 
         before = self.snapshot()
+        image = self.path.read_bytes()
         turn_execution.install(self.identity, replace(self.binding, sample=changed))
         self.execute(409)
         self.assertEqual(len(samples), 3)
         self.assertEqual(self.snapshot(), before)
+        self.assert_unchanged_root(image)
         with story.database(self.path) as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM nodes').fetchone()[0], 1)
-            self.assertEqual(db.execute('SELECT count(*) FROM turn_receipts').fetchone()[0], 0)
+            self.assertIsNone(db.receipt(self.body['request_id']))

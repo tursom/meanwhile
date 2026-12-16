@@ -36,7 +36,7 @@ class ReaderLivenessTest(RetainedFixture, unittest.TestCase):
     def finish(self, *jobs, revoke=False, branch='main'):
         # Drain work already on the graph even if importing another row would exceed its limit.
         rt = self.listener(branch)
-        with self.store.bind(branch, expected_revision=rt.revision), rt._guard():
+        with self.trial(branch, rt.revision), rt._guard():
             rt._engine._authorize([self.target], write=True)
             snapshot = rt._load()
             barrier(snapshot['execution']['pending'], self.target, writes=None)
@@ -70,8 +70,7 @@ class ReaderLivenessTest(RetainedFixture, unittest.TestCase):
         first = self.finish('size_n1')
         self.assertEqual(first['anchors']['size'], len(SIGNAL))
         self.assertIn(SIGNAL, str(first))
-        self.db.close()
-        self.connect()
+        self.reopen()
         last = self.finish('match_n1')
         self.assertEqual(last['anchors']['match'], 1)
         self.assertNotIn(SIGNAL, str(last))
@@ -136,7 +135,7 @@ class ReaderLivenessTest(RetainedFixture, unittest.TestCase):
 
     def test_bounded_drain_matches_whole_batch_for_independent_sums(self):
         self.deliver(*(say(f's{i}', SIGNAL if i % 2 else '雨。') for i in range(8)))
-        self.store.fork('main', 'small', self.store.load('main')['revision'])
+        self.fork('small', self.store.load('main')['revision'])
         full = self.step()
         jobs = [n['id'] for n in full['nodes'] if n['type'] == 'Job']
         reference = self.finish(*jobs)

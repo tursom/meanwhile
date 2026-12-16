@@ -3,7 +3,6 @@
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-import sqlite3
 import unittest
 
 from compiler import canonical, schema
@@ -12,7 +11,7 @@ from domains.mind import Mind
 from domains.perception import loudness
 from runtime import Access, Runtime
 from runtime.persistent import PersistentRuntime
-from runtime.store import TimelineStore
+from runtime.program_store import ProgramStore
 from runtime.tasks import BadProposal, Blocked, Contract, Deliveries, reduce_proposal, subject_view
 
 from .test_compilation import approve, compile_fixture
@@ -240,9 +239,8 @@ class Redstone(unittest.TestCase):
         def project(source):
             self.assertEqual(source['stimulus'], frame)
             return payload
-        db = sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        store = TimelineStore(db)
+        store = ProgramStore()
+        self.addCleanup(store.close)
         contracts = {self.report['contracts'][ENCODING]: Contract(ENCODING, reducer, project)}
         rt = PersistentRuntime.create(self.ir, lambda: self.access, store, contracts=contracts)
         commands = [dict(scope=world['scope'], op='assign', fields=frame),

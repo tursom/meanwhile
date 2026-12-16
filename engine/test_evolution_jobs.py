@@ -1,8 +1,9 @@
-"""Standalone contract tests. No story, save, service or third-party imports."""
+"""Jobs contract tests. No story, save or service."""
 from copy import deepcopy
 import json
 import unittest
 from unittest.mock import patch
+import meanwhile_native
 
 if __package__:
     from .domains import evolution_jobs as jobs
@@ -92,9 +93,9 @@ class JobsTest(unittest.TestCase):
             a = world(spec)
             spec['schedule'].reverse()
             b = json.loads(json.dumps(world(spec), sort_keys=True))
-            with patch.object(jobs, 'draw', wraps=jobs.draw) as draw:
+            with patch.object(meanwhile_native, 'evolution_jobs', wraps=meanwhile_native.evolution_jobs) as batch:
                 events = tick(a, 10)
-                draw.assert_called_once()
+                batch.assert_called_once()
             self.assertEqual(events, tick(b, 1) + tick(b, 10))
             self.assertEqual(a, b)
             self.assertCountEqual([e['status'] for e in events], ['granted', 'denied'])
@@ -179,27 +180,18 @@ class JobsTest(unittest.TestCase):
         b['active'] = 'sleeper'
         self.assertEqual(play(b, roll), [one])
 
-    def test_clockless_draw_rejects_biased_tail_without_changing_address(self):
+    def test_clockless_draw_has_stable_address(self):
         rt = world()
         rt.update(times={}, layers={'demo.Sleep': {}})
         spec = {'actions': {'demo.Die': dict(op='roll', layer='demo.Sleep', low=1, high=6)}}
         jobs.initialize(rt, spec)
-        actual = []
-        sha = jobs.sha256
-
-        def controlled(data):
-            actual.append(data)
-            if len(actual) <= 2:
-                value = b'\xff' * 32 if len(actual) == 1 else bytes(32)
-                return unittest.mock.Mock(digest=lambda: value)
-            return sha(data)
-
-        with patch.object(jobs, 'sha256', controlled):
-            event, = jobs.act(rt, None, 0, [action('Die', 'roll')])
-        self.assertEqual(event['draw']['result'], 1)
-        self.assertEqual(event['draw']['digest'], sha(actual[2]).hexdigest())
-        self.assertEqual(actual[0], actual[2] + jobs._encode(0))
-        self.assertEqual(actual[1], actual[2] + jobs._encode(1))
+        # The injected biased-tail vector now lives next to the Rust sampler
+        # (native/src/jobs/draw.rs::rejection_and_retry_address).
+        other = deepcopy(rt)
+        event, = jobs.act(rt, None, 0, [action('Die', 'roll')])
+        self.assertEqual(jobs.act(other, None, 0, [action('Die', 'roll')]), [event])
+        self.assertEqual(event['draw'], dict(algorithm='jobs.sha256/1', result=1,
+            digest='f3bb4cf966784d6e144f4ffdab79c5492c49eef7d9e02dacc1d7db7a74daeca4'))
         self.assertEqual(rt['jobs']['last'], {})
         with self.assertRaises(ValueError):
             jobs.advance(rt, None, 0)

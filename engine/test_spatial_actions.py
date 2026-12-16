@@ -1,7 +1,6 @@
 """Native action settlement, including the boundary with legacy turn edits."""
 
 from copy import deepcopy
-import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +8,7 @@ import scenes
 import setting
 import spatial_actions
 from state import advance, initial, normalize
+from native_db import temporary
 import timeline
 
 
@@ -94,15 +94,19 @@ class SpatialActionsTest(unittest.TestCase):
         self.assertEqual(away, before)
 
     def test_timeline_preview_commit_and_rollback(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         timeline.schema(db)
         timeline.start(db, self.home)
         draft = {'input': '测试', 'narration': '测试', 'minutes': 1,
                  'actions': [dict(GIVE, id='give'), dict(MOVE, id='walk')]}
-        before = db.total_changes
-        preview = timeline.reader(db, 0).preview(draft)
-        self.assertEqual(db.total_changes, before)
+        db.commit()
+        before = db.info()
+        with db:
+            db.begin()
+            preview = timeline.reader(db, 0).preview(draft)
+        self.assertEqual(db.info(), before)
+        self.assertEqual(list(timeline.nodes(db)), [(0, None, 0)])
         with self.assertRaises(ValueError):
             timeline.play(db, {**draft, 'actions': list(reversed(draft['actions']))})
         self.assertEqual(timeline.active(db)[1], 0)

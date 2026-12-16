@@ -1,13 +1,13 @@
 """Registered references across writes, partial snapshots and lifetime boundaries."""
 
 from copy import deepcopy
-import sqlite3
 from types import SimpleNamespace
 import unittest
 
 from contracts import default_rules
 from state import advance, initial, normalize
 from story_sdk import Component, Event, RuleSet
+from native_db import temporary
 import timeline as tree
 from type_modules import reflect
 from type_system.values import capabilities, reference_target, resolve_value
@@ -134,7 +134,7 @@ class ReferenceTest(unittest.TestCase):
             advance(saved, turn(minutes=1))
 
     def test_remote_target_in_window_preview_and_commit(self):
-        db = sqlite3.connect(':memory:')
+        db = temporary()
         self.addCleanup(db.close)
         tree.schema(db)
         tree.start(db, initial(seed=1))
