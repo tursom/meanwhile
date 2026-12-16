@@ -16,6 +16,7 @@ export type AtlasProps = {
   version: string;
   regenerate: boolean;
   catalog?: RecordData;
+  preset?: { nodeTypes?: string[]; edgeTypes?: string[] };
 };
 
 type Point = { ref: string; type: string; path: string[] };

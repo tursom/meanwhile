@@ -73,11 +73,27 @@ function GraphPanel(props: GraphProps) {
 }
 
 function GraphContent(props: GraphProps & { topology?: GraphResponse }) {
-  const { snapshot: s, view, onSelect, selection } = props;
+  const { snapshot: s, view, onSelect, selection, preset } = props;
   const network = useMemo(() => {
     const graph = graphFor(s, view, props.topology);
-    return { ...graph, links: displayLinks(graph.links) };
-  }, [s, view, props.topology]);
+    const allLinks = displayLinks(graph.links);
+    const nodeTypes = preset?.nodeTypes?.length ? new Set(preset.nodeTypes) : null;
+    const edgeTypes = preset?.edgeTypes?.length ? new Set(preset.edgeTypes) : null;
+    if (!nodeTypes && !edgeTypes) return { ...graph, links: allLinks };
+    const filteredLinks = allLinks.filter((l) => !edgeTypes || edgeTypes.has(l.type));
+    const endpoints = new Set<string>();
+    if (edgeTypes && filteredLinks.length) {
+      for (const l of filteredLinks) {
+        endpoints.add(l.source);
+        endpoints.add(l.target);
+      }
+    }
+    const vertices = new Map(
+      [...graph.vertices.entries()].filter(([, v]) => (!nodeTypes || nodeTypes.has(v.type)) || endpoints.has(v.ref)),
+    );
+    const links = filteredLinks.filter((l) => vertices.has(l.source) && vertices.has(l.target));
+    return { ...graph, vertices, links };
+  }, [s, view, props.topology, preset]);
   const { vertices, links, residents } = network;
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState('');

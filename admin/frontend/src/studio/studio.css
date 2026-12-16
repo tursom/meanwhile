@@ -339,3 +339,129 @@
     display: none;
   }
 }
+
+.dv-muted {
+  color: var(--text-muted);
+}
+.dv-grow {
+  flex: 1;
+  min-width: 0;
+}
+.dv-search {
+  margin-left: auto;
+}
+.dv-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.dv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.dv-table th,
+.dv-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.dv-table th {
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.dv-table tbody tr {
+  cursor: pointer;
+}
+.dv-table tbody tr:hover,
+.dv-table tbody tr.active {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.dv-matrix td,
+.dv-matrix th {
+  text-align: center;
+}
+.dv-matrix td:first-child,
+.dv-matrix th:first-child {
+  text-align: left;
+}
+.dv-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.dv-link:hover {
+  text-decoration: underline;
+}
+.dv-docs {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.dv-doc-items {
+  display: grid;
+  gap: 6px;
+}
+.dv-doc-item {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.dv-doc-item.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.dv-doc-title {
+  font-weight: 600;
+}
+.dv-doc-body {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elev);
+}
+.dv-summary {
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  font-size: 13px;
+}
+.dv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.dv-prose {
+  display: grid;
+  gap: 6px;
+  line-height: 1.65;
+}
+.dv-prose h3,
+.dv-prose h4,
+.dv-prose h5 {
+  margin: 6px 0 2px;
+}
+.dv-gap {
+  height: 4px;
+}
+@media (max-width: 720px) {
+  .dv-docs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

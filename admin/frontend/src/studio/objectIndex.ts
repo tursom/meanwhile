@@ -1,4 +1,5 @@
 import { at, keys, list, nativeGroups, own, type Data, type Selection } from './inspectorModel.ts';
+import { resolveLabels, resolveOutlineRules, studioViews, valueAtPath } from './studioViews.ts';
 
 export type IndexedObject = {
   path: string[];
@@ -39,6 +40,10 @@ export function buildIndex(snapshot: Data, catalog?: Data) {
   const references = new Map<string, Selection>();
   const descriptors = new Map<string, Data>();
   const facts = new Map<string, Data>();
+  const views = studioViews(catalog);
+  const customLabels = resolveLabels(views);
+  const outlineRules = resolveOutlineRules(views);
+  const resolveTitle = (key: string) => (own(customLabels, key) ? customLabels[key] : titleOf(key));
   if (catalog?.format === 'studio/1') {
     for (const [rows, out] of [[catalog.collections, descriptors], [catalog.objects, facts]] as const) {
       for (const row of list<Data>(rows)) if (Array.isArray(row?.path)) out.set(pathKey(row.path), row);
@@ -49,12 +54,15 @@ export function buildIndex(snapshot: Data, catalog?: Data) {
     const [group] = selection;
     const decl = descriptors.get(pathKey(path.slice(0, -1)));
     const meta = facts.get(pathKey(path));
+    const rule = outlineRules.get(group);
     const value = at(snapshot, path);
     const type = text(meta?.type || (decl?.typeField && value?.[decl.typeField]) || value?.type || value?.archetype);
     const ref = text(meta?.ref);
-    const label = text(decl?.titleField && value?.[decl.titleField]) || text(value?.name) || text(value?.label) || text(value?.summary)
+    const ruleTitle = rule?.title_field ? text(valueAtPath(value, rule.title_field)) : '';
+    const ruleSub = rule?.subtitle_field ? text(valueAtPath(value, rule.subtitle_field)) : '';
+    const label = ruleTitle || text(decl?.titleField && value?.[decl.titleField]) || text(value?.name) || text(value?.label) || text(value?.summary)
       || text(value?.profile?.identity?.name) || (parent ? text(value) : '') || fallback;
-    const entry: IndexedObject = { path, selection, label, hint: hint || type, type, ref, parent, value };
+    const entry: IndexedObject = { path, selection, label, hint: ruleSub || hint || type, type, ref, parent, value };
     objects.set(pathKey(selection), entry);
     if (ref) references.set(ref, selection);
     if (!groups.has(group)) groups.set(group, { title, entries: [] });
@@ -62,10 +70,10 @@ export function buildIndex(snapshot: Data, catalog?: Data) {
   }
   function collection(path: string[], value: any) {
     const desc = descriptors.get(pathKey(path));
-    const title = (desc?.label && desc.label !== path.at(-1) ? text(desc.label) : '') || path.map(titleOf).join(' · ');
+    const title = (desc?.label && desc.label !== path.at(-1) ? text(desc.label) : '') || path.map(resolveTitle).join(' · ');
     for (const key of keys(value)) {
       const row = value[key];
-      const label = Array.isArray(value) ? text(row?.id) || `#${Number(key) + 1}` : titleOf(key);
+      const label = Array.isArray(value) ? text(row?.id) || `#${Number(key) + 1}` : resolveTitle(key);
       const hint = row?.due != null ? `第 ${row.due} 分钟` : '';
       register([...path, key], title, label, hint);
     }
@@ -74,27 +82,30 @@ export function buildIndex(snapshot: Data, catalog?: Data) {
   for (const scene of keys(snapshot.scenes)) {
     const room = snapshot.scenes[scene];
     for (const field of nested) for (const key of keys(room[field])) {
-      register(['scenes', scene, field, key], titleOf(field), key, room.name || scene, ['scenes', scene]);
+      register(['scenes', scene, field, key], resolveTitle(field), key, room.name || scene, ['scenes', scene]);
     }
   }
   for (const [root, value] of Object.entries(snapshot)) {
     if (nativeGroups.includes(root) || root === 'components') continue;
     if (root === 'world' || !value || typeof value !== 'object') {
-      register([root], '其他数据', titleOf(root));
+      register([root], '其他数据', resolveTitle(root));
     } else if (['graph', 'author', 'resources', 'evolution'].includes(root)) {
       for (const [key, data] of Object.entries(value)) {
         const path = [root, key];
         const desc = descriptors.get(pathKey(path));
         if (data && typeof data === 'object' && key !== 'catalog' && (root === 'graph' || key === 'waiting'
           || desc?.shape === 'map' || desc?.shape === 'list' || root === 'author')) collection(path, data);
-        else register(path, titleOf(root), titleOf(key));
+        else register(path, resolveTitle(root), resolveTitle(key));
       }
     } else if (!keys(value).length || (descriptors.get(pathKey([root]))?.shape === 'record' && root !== 'memory')) {
-      register([root], '其他数据', titleOf(root));
+      register([root], '其他数据', resolveTitle(root));
     } else collection([root], value);
   }
   const get = (selection: Selection) => objects.get(pathKey(selection));
   function groupLabel(group: string) {
+    const ruleLabel = outlineRules.get(group)?.label;
+    if (ruleLabel) return ruleLabel;
+    if (own(customLabels, group)) return customLabels[group];
     const path = group.startsWith('graph.') ? ['graph', group.slice(6)] : [group];
     const label = descriptors.get(pathKey(path))?.label;
     return label && label !== path.at(-1) ? text(label) : undefined;

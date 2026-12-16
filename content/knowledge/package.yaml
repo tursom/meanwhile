@@ -1,0 +1,419 @@
+format: meanwhile.package/2
+package_id: e2127965-c529-5ba7-990b-280ac157d750
+id: knowledge
+name: 团队知识库
+version: 1.0.0
+requires:
+  narrative: 1.0.0
+dependency_ids:
+  narrative: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+resources:
+- id: knowledge.Types
+  resource_id: 158c1395-34fb-598c-859d-45898a7246a1
+  resource_version: 1.0.0
+  type: core.TypePackage
+  metadata:
+    name: 团队知识库类型定义
+  data:
+    ir: story.types/1
+    id: knowledge
+    version: 1.0.0
+    definitions:
+      types:
+        knowledge.DocStatus:
+          base: core.Enum
+          values:
+          - draft
+          - published
+          - deprecated
+        knowledge.VersionNum:
+          base: core.Integer
+          min: 1
+          max: 10000
+      properties:
+        knowledge.title:
+          type: core.Text
+          label: 标题
+          audience: public
+          importance: high
+        knowledge.category:
+          type: core.Text
+          label: 分类
+          audience: public
+          importance: normal
+        knowledge.summary:
+          type: core.Text
+          label: 摘要
+          audience: public
+          importance: normal
+        knowledge.body:
+          type: core.Text
+          label: 正文内容
+          audience: public
+          importance: normal
+        knowledge.status:
+          type: knowledge.DocStatus
+          label: 状态
+          audience: public
+          importance: high
+        knowledge.decision:
+          type: core.Text
+          label: 决策结论
+          audience: public
+          importance: high
+        knowledge.version_num:
+          type: knowledge.VersionNum
+          label: 规则版本
+          audience: public
+          importance: high
+        knowledge.confirmed:
+          type: core.Boolean
+          label: 已确认
+          audience: public
+          importance: high
+        knowledge.note:
+          type: core.Text
+          label: 备注
+          audience: public
+          importance: normal
+      nodes:
+        knowledge.Document:
+          properties:
+            title: knowledge.title
+            category: knowledge.category
+            summary: knowledge.summary
+            body: knowledge.body
+            status: knowledge.status
+        knowledge.Decision:
+          properties:
+            title: knowledge.title
+            summary: knowledge.summary
+            decision: knowledge.decision
+            version_num: knowledge.version_num
+            status: knowledge.status
+      edges:
+        knowledge.Cites:
+          source: knowledge.Document
+          target: knowledge.Document
+          properties:
+            note: knowledge.note
+        knowledge.Maintains:
+          source: core.Character
+          target: knowledge.Document
+          properties:
+            note: knowledge.note
+        knowledge.AcknowledgedBy:
+          source: knowledge.Decision
+          target: core.Character
+          properties:
+            confirmed: knowledge.confirmed
+            version_num: knowledge.version_num
+            note: knowledge.note
+- id: knowledge.StudioViews
+  resource_id: ec69120c-fe1c-5873-84e5-4a0981c40692
+  resource_version: 1.0.0
+  type: core.StudioViews
+  metadata:
+    name: 团队知识库工作台配置
+  data:
+    ir: studio.views/1
+    id: knowledge
+    version: 1.0.0
+    requires_types:
+      knowledge: 1.0.0
+    workspace:
+      title: 团队知识库工作台
+      modes:
+      - id: director
+        label: 知识编辑
+      - id: play
+        label: 成员视角
+      - id: author
+        label: 规则与结构
+      default_mode: director
+      composer:
+        kind: proposal
+        tab_label: 变更与记录
+        input_label: 变更说明 / 会议纪要
+        body_label: 修订结论与备注
+        show_header: false
+        show_panel: false
+        show_minutes: false
+      tabs:
+      - composer
+      - graph
+      - perspective
+      - timeline
+      - operations
+      - query
+      - json
+      - maintenance
+      tab_labels:
+        graph: 全量关系图
+        perspective: 成员视图
+        timeline: 修订历史
+        operations: 结构化变更
+    labels:
+      graph.nodes: 知识条目与决策
+      graph.edges: 引用与确认关系
+      graph.events: 变更事件
+      characters: 团队成员
+      world: 知识库总览
+    outline:
+    - group: graph.nodes
+      label: 知识条目与决策
+      order: 1
+      title_field: properties.title
+      subtitle_field: properties.status
+    - group: graph.edges
+      label: 引用与确认关系
+      order: 2
+    - group: characters
+      label: 团队成员
+      order: 3
+    - group: graph.events
+      label: 变更事件
+      order: 4
+    - group: world
+      label: 知识库总览
+      order: 5
+    - group: scenes
+      hidden: true
+    - group: passages
+      hidden: true
+    - group: items
+      hidden: true
+    - group: relationships
+      hidden: true
+    panels:
+    - kind: markdown_viewer
+      id: knowledge.Docs
+      label: 文档库
+      order: -2
+      collection: graph.nodes
+      types:
+      - knowledge.Document
+      title_field: properties.title
+      summary_field: properties.summary
+      status_field: properties.status
+      body_field: properties.body
+      meta_fields:
+      - field: properties.category
+        label: 分类
+        format: badge
+      when:
+        has_type: knowledge.Document
+    - kind: collection_table
+      id: knowledge.Decisions
+      label: 决策台账
+      order: -1
+      collection: graph.nodes
+      types:
+      - knowledge.Decision
+      columns:
+      - field: properties.title
+        label: 决策标题
+        format: text
+      - field: properties.version_num
+        label: 版本
+        format: number
+      - field: properties.status
+        label: 状态
+        format: badge
+      - field: properties.summary
+        label: 摘要
+        format: text
+      when:
+        has_type: knowledge.Decision
+    - kind: matrix
+      id: knowledge.AckMatrix
+      label: 确认回执矩阵
+      order: 0
+      row_collection: graph.nodes
+      row_types:
+      - knowledge.Decision
+      row_label_field: properties.title
+      column_collection: characters
+      edge_type: knowledge.AcknowledgedBy
+      direction: row_to_column
+      status_field: properties.confirmed
+      when:
+        has_type: knowledge.AcknowledgedBy
+    - kind: graph_preset
+      id: knowledge.Graph
+      label: 知识图谱
+      order: 1
+      node_types:
+      - knowledge.Document
+      - knowledge.Decision
+      - core.Character
+      edge_types:
+      - knowledge.Cites
+      - knowledge.AcknowledgedBy
+      - knowledge.Maintains
+      when:
+        has_type: knowledge.Document
+    inspectors:
+    - id: knowledge.DocInspector
+      title: 文档详情与关联
+      priority: 10
+      match:
+        type: knowledge.Document
+      widgets:
+      - kind: markdown_preview
+        field: properties.body
+        label: 正文
+      - kind: linked_edges
+        edge_type: knowledge.Cites
+        direction: both
+        label: 文档引用
+      - kind: linked_edges
+        edge_type: knowledge.Maintains
+        direction: incoming
+        label: 维护负责人
+    - id: knowledge.DecisionInspector
+      title: 决策与团队确认
+      priority: 10
+      match:
+        type: knowledge.Decision
+      widgets:
+      - kind: markdown_preview
+        field: properties.decision
+        label: 决策结论
+      - kind: linked_edges
+        edge_type: knowledge.AcknowledgedBy
+        direction: outgoing
+        label: 成员确认回执
+- id: knowledge.Member
+  resource_id: 0ded28e1-a04b-503e-9fc6-f25a82508783
+  resource_version: 1.0.0
+  type: core.Archetype
+  metadata:
+    name: 团队成员
+  data:
+    capabilities:
+    - cognition.Memory
+    - social.Relations
+    - spatial.Located
+- id: knowledge.Lead
+  resource_id: 4cbda5e1-a707-554b-bd3e-bf910ac58a02
+  resource_version: 1.0.0
+  type: narrative.Character
+  data:
+    identity:
+      name: 发布负责人
+      occupation: 架构与发布协调
+    archetype: knowledge.Member
+- id: knowledge.Frontend
+  resource_id: e361eb2f-05a9-54e6-93a5-a3bd39bcf7e7
+  resource_version: 1.0.0
+  type: narrative.Character
+  data:
+    identity:
+      name: 前端代表
+      occupation: 前端研发
+    archetype: knowledge.Member
+- id: knowledge.Backend
+  resource_id: 374965a8-f983-5b2f-a752-95f102f0537d
+  resource_version: 1.0.0
+  type: narrative.Character
+  data:
+    identity:
+      name: 后端代表
+      occupation: 服务端研发
+    archetype: knowledge.Member
+- id: knowledge.Map
+  resource_id: 635ad146-0e43-5e76-9321-2bde06bc38e8
+  resource_version: 1.0.0
+  type: narrative.Map
+  data:
+    scenes:
+      workspace:
+        name: 团队工作区
+- id: knowledge.World
+  resource_id: d5ce6f75-f641-5cc6-89ce-316d42b141dd
+  resource_version: 1.0.0
+  type: narrative.World
+  data:
+    slug: knowledge
+    name: 团队知识库
+    layout: knowledge.Map
+    lore: {}
+    stdlib:
+    - spatial
+    - perception
+    - cognition
+    - social
+- id: knowledge.Story
+  resource_id: 66497423-0519-50a2-a0a8-61b2dd713edd
+  resource_version: 1.0.0
+  type: narrative.Story
+  data:
+    slug: knowledge
+    name: 团队知识库（规范与决策）
+    world: knowledge.World
+    cast:
+      lead: knowledge.Lead
+      frontend: knowledge.Frontend
+      backend: knowledge.Backend
+    initial_control: lead
+    default_start: 常规协作
+    starts:
+      常规协作:
+        scene: workspace
+        long_term: 团队核心规范、架构决策（ADR）与跨组确认回执台账。
+        graph:
+          nodes:
+            doc_studio_arch:
+              type: knowledge.Document
+              properties:
+                title: 工作台架构原则
+                category: 架构规范
+                summary: 宿主统一负责版本锁、预演和回执；领域包按能力声明插槽与检查器。
+                body: "## 原则\n\n1. 宿主负责版本锁与幂等提交。\n2. 领域包只声明封闭内置原语。\n3. 未授权字段自动降级只读。"
+                status: published
+            doc_refund_spec:
+              type: knowledge.Document
+              properties:
+                title: 退款规则 V2 变更说明
+                category: 业务规范
+                summary: 说明退款规则从 V1 升级到 V2 后的状态校验与回执要求。
+                body: "## 变更要点\n\n- 区分已通知与已确认。\n- 重复投递同一回执只记录一次。"
+                status: published
+            adr_refund_v2:
+              type: knowledge.Decision
+              properties:
+                title: ADR-002：启用退款规则 V2
+                summary: 各端确认 V2 变更后方可切换线上校验。
+                decision: 确认 V2 版本规则，各团队代表在回执矩阵完成签收后生效。
+                version_num: 2
+                status: published
+          edges:
+            cite_refund:
+              type: knowledge.Cites
+              source: node:doc_refund_spec
+              target: node:doc_studio_arch
+              properties:
+                note: 遵循状态契约与回执去重原则
+            maint_arch:
+              type: knowledge.Maintains
+              source: character:lead
+              target: node:doc_studio_arch
+              properties:
+                note: 主维护人
+            ack_frontend:
+              type: knowledge.AcknowledgedBy
+              source: node:adr_refund_v2
+              target: character:frontend
+              properties:
+                confirmed: false
+                version_num: 2
+                note: 待确认 V2 变更
+            ack_backend:
+              type: knowledge.AcknowledgedBy
+              source: node:adr_refund_v2
+              target: character:backend
+              properties:
+                confirmed: true
+                version_num: 2
+                note: 服务端已完成 V2 校验适配

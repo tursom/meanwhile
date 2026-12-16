@@ -14,6 +14,8 @@ import { Maintenance } from './Maintenance';
 import { Console, Json, Operations, Simulation, type Context } from './Tools';
 import { fieldLabel } from './SchemaForm';
 import { reviewTurn, verificationDraft, type PendingSources } from './building';
+import { DeclarativePanel } from './DeclarativeViews';
+import { resolveComposer, resolveTabs, studioViews } from './studioViews';
 
 type Data = Record<string, any>;
 type Props = {
@@ -26,8 +28,6 @@ type Props = {
   onDone: (branch?: string, rendered?: string) => void;
 };
 const atlas = ['地图', '关系', '世界图', '视角', '时间线'] as const;
-const tabs = ['剧情', ...atlas, '操作', '模拟', 'AI 助手', '查询', 'JSON', '维护'] as const;
-type View = (typeof tabs)[number] | '创世';
 type Review = { result: Data; draft: Data; revision?: string } & (
   | { pending: PendingSources; payload?: never; unknown?: false; intent?: never }
   | { pending?: never; payload: string; unknown?: boolean; intent?: TurnIntent }
@@ -71,7 +71,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
   const assist = config.features.includes(execution ? 'execution' : 'assistant');
   const resourceRevision = useContext(ResourceRevision);
   const [password, setPassword] = useState('');
-  const [view, setView] = useState<View>(author ? '创世' : '剧情');
+  const [view, setView] = useState<string>(author ? '创世' : '剧情');
   const [side, setSide] = useState<'left' | 'right' | null>(null);
   const [selection, setSelection] = useState<[string, string]>(['characters', snapshot.controlled_id]);
   const [initial] = useState<Data>(() => {
@@ -246,6 +246,12 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
   }
   const ctxProps = { ctx, draft, onDraft: change, base, regenerate };
   const catalog = ctx.catalog?.format === 'studio/1' ? ctx.catalog : undefined;
+  const views = studioViews(catalog);
+  const viewError = ctx.catalog?.views?.error;
+  const composer = useMemo(() => resolveComposer(views), [views]);
+  const { tabs: resolvedTabs, defaultTab } = useMemo(() => resolveTabs(views, { author, player }), [views, author, player]);
+  const activeTab = resolvedTabs.find((t) => t.id === view) ?? resolvedTabs.find((t) => t.id === defaultTab) ?? resolvedTabs[0];
+  const currentView = activeTab?.id ?? defaultTab;
   const index = useMemo(() => buildIndex(snapshot, catalog), [snapshot, catalog]);
   const model = useMemo(() => inspect({ snapshot, schema: ctx.turn_schema, types: ctx.types, draft }),
     [snapshot, ctx.turn_schema, ctx.types, draft]);
@@ -264,13 +270,13 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
       setSide('right');
     },
   };
-  const sections: readonly View[] = author ? ['创世', '查询', 'JSON'] : player ? ['剧情'] : tabs;
-  const tools = !author && !player && view !== '视角';
+  const tools = !author && !player && currentView !== '视角';
   const items = Object.keys(draft).filter((k) => !['input', 'minutes', 'narration'].includes(k));
   const interrupted = review?.result.report?.simulation?.status === 'interrupted';
   const prev = ctx.rendered;
   return (
     <>
+      {viewError && <div className="alert alert-error">管理视图声明未生效（已回退通用工作台）：{viewError}</div>}
       {regenerate && (
         <div className="st-bar">
           <label htmlFor="st-fork">重新生成到新分支</label>
@@ -293,98 +299,126 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
         <main className="st-main">
           {!player && (
             <nav className="st-tabs">
-              {sections.map((tab) => (
+              {resolvedTabs.map((tab) => (
                 <button
-                  className={`sub-tab ${view === tab ? 'active' : ''}`}
-                  key={tab}
-                  disabled={(raw !== undefined && tab !== 'JSON') || (tab === 'AI 助手' && !assist) ||
-                    (tab === '维护' && !config.features.includes('maintenance'))}
-                  onClick={() => setView(tab)}
+                  className={`sub-tab ${currentView === tab.id ? 'active' : ''}`}
+                  key={tab.id}
+                  disabled={(raw !== undefined && tab.id !== 'JSON') || (tab.id === 'AI 助手' && !assist) ||
+                    (tab.id === '维护' && !config.features.includes('maintenance'))}
+                  onClick={() => setView(tab.id)}
                 >
-                  {tab}
+                  {tab.label}
                 </button>
               ))}
             </nav>
           )}
-          <div className="st-content" key={view}>
-            {view === '剧情' && (
+          <div className="st-content" key={currentView}>
+            {currentView === '剧情' && (
               <div className="st-stack st-story">
-                <div className="st-inline">
-                  <strong>
-                    {snapshot.characters?.[snapshot.controlled_id]?.profile?.identity?.name ||
-                      snapshot.controlled_id}
-                  </strong>
-                  <small>
-                    {snapshot.world?.location} · 第 {snapshot.world.day} 天
-                  </small>
-                </div>
+                {composer.showHeader && (
+                  <div className="st-inline">
+                    <strong>
+                      {snapshot.characters?.[snapshot.controlled_id]?.profile?.identity?.name ||
+                        snapshot.controlled_id}
+                    </strong>
+                    <small>
+                      {snapshot.world?.location} · 第 {snapshot.world.day} 天
+                    </small>
+                  </div>
+                )}
                 {prev && (
-                  <details className="st-detail" open={player}>
-                    <summary>当前回合</summary>
+                  <details className="st-detail" open={player || composer.kind === 'readonly'}>
+                    <summary>{composer.kind === 'proposal' ? '最近记录' : '当前回合'}</summary>
                     <Reading text={prev} />
                   </details>
                 )}
-                <details className="st-detail">
-                  <summary>角色面板 · {ctx.panel.length}</summary>
-                  {ctx.panel.map((p, i) => (
-                    <div key={i} className="st-inline">
-                      <small>{p.label}</small>
-                      {p.value}
-                    </div>
-                  ))}
-                </details>
-                <label className="st-stack">
-                  玩家输入
-                  <textarea
-                    className="textarea"
-                    readOnly={regenerate}
-                    value={draft.input}
-                    onChange={(e) => change({ ...(player ? initial : draft), input: e.target.value })}
-                  />
-                </label>
-                {!player && !execution &&
-                  (typeof draft.narration === 'string' ? (
+                {composer.showPanel && (
+                  <details className="st-detail">
+                    <summary>角色面板 · {ctx.panel.length}</summary>
+                    {ctx.panel.map((p, i) => (
+                      <div key={i} className="st-inline">
+                        <small>{p.label}</small>
+                        {p.value}
+                      </div>
+                    ))}
+                  </details>
+                )}
+                {composer.kind === 'readonly' ? (
+                  <small className="muted">当前工作区已设为只读主视图，请从左侧大纲、领域面板或「操作」发起结构化变更。</small>
+                ) : (
+                  <>
                     <label className="st-stack">
-                      回合正文
+                      {composer.inputLabel}
                       <textarea
-                        className="textarea st-narration"
-                        value={draft.narration}
-                        onChange={(e) => change({ ...draft, narration: e.target.value })}
+                        className="textarea"
+                        readOnly={regenerate}
+                        value={draft.input}
+                        onChange={(e) => change({ ...(player ? initial : draft), input: e.target.value })}
                       />
                     </label>
-                  ) : (
-                    <button className="btn" onClick={() => setView('操作')}>
-                      编辑结构化正文
-                    </button>
-                  ))}
-                {!player && (
-                  <label className="st-inline">
-                    经过分钟
-                    <input
-                      className="input"
-                      type="number"
-                      min="0"
-                      value={draft.minutes ?? 0}
-                      onChange={(e) => change({ ...draft, minutes: +e.target.value })}
-                    />
-                  </label>
+                    {!player && !execution &&
+                      (typeof draft.narration === 'string' ? (
+                        <label className="st-stack">
+                          {composer.bodyLabel}
+                          <textarea
+                            className="textarea st-narration"
+                            value={draft.narration}
+                            onChange={(e) => change({ ...draft, narration: e.target.value })}
+                          />
+                        </label>
+                      ) : (
+                        <button className="btn" onClick={() => setView('操作')}>
+                          编辑结构化正文
+                        </button>
+                      ))}
+                    {!player && composer.showMinutes && (
+                      <label className="st-inline">
+                        经过分钟
+                        <input
+                          className="input"
+                          type="number"
+                          min="0"
+                          value={draft.minutes ?? 0}
+                          onChange={(e) => change({ ...draft, minutes: +e.target.value })}
+                        />
+                      </label>
+                    )}
+                  </>
                 )}
               </div>
             )}
-            {!assist && (player || (execution && view === '剧情')) && <small className="muted">
+            {activeTab?.panel && (
+              <DeclarativePanel
+                panel={activeTab.panel}
+                index={index}
+                snapshot={snapshot}
+                draft={draft}
+                selection={selection}
+                onSelect={inspector.onSelect}
+                base={base}
+                save={save}
+                branch={branch}
+                node={ctx.node}
+                version={version}
+                regenerate={regenerate}
+                perceptions={ctx.perceptions}
+                catalog={catalog}
+              />
+            )}
+            {!assist && (player || (execution && currentView === '剧情')) && <small className="muted">
               {execution ? '此存档需要正式执行，当前未开放。' : 'AI 助手未开放，请切换到导演模式手工录入。'}
             </small>}
-            {assist && (player || view === 'AI 助手' || (execution && view === '剧情')) && (
+            {assist && (player || currentView === 'AI 助手' || (execution && currentView === '剧情')) && (
               <Assistant {...ctxProps} version={version} player={player} stale={stale} onExecution={reviewExecution}
                 operations={execution ? ctx.catalog?.operations : catalog?.operations} />
             )}
-            {view === '创世' && <Author base={base} snapshot={snapshot} draft={draft} onDraft={change} operations={catalog?.operations} />}
-            {view === '查询' && <Console {...ctxProps} />}
-            {view === '操作' && <Operations {...ctxProps} />}
-            {view === '模拟' && <Simulation {...ctxProps} />}
+            {currentView === '创世' && <Author base={base} snapshot={snapshot} draft={draft} onDraft={change} operations={catalog?.operations} />}
+            {currentView === '查询' && <Console {...ctxProps} />}
+            {currentView === '操作' && <Operations {...ctxProps} />}
+            {currentView === '模拟' && <Simulation {...ctxProps} />}
             {atlas.map(
               (v) =>
-                v === view && (
+                v === currentView && (
                   <Atlas
                     key={v}
                     view={v}
@@ -402,7 +436,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                   />
                 ),
             )}
-            {view === 'JSON' && (
+            {currentView === 'JSON' && (
               <div className="st-stack">
                 <div className="st-inline">
                   <button className="btn" disabled={raw === undefined} onClick={applyJson}>
@@ -428,7 +462,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                 />
               </div>
             )}
-            {view === '维护' && config.features.includes('maintenance') &&
+            {currentView === '维护' && config.features.includes('maintenance') &&
               (dirty || regenerate || stale ? (
                 <p>维护需要当前分支头且没有未提交的草稿。</p>
               ) : (
@@ -511,7 +545,7 @@ export function Workbench({ ctx, base, mode, regenerate, stale, onGuard, onDone 
                 ? `${draft.operations.length} 项设定`
                 : player
                   ? '未提交'
-                  : `草稿 · ${items.map(fieldLabel).join(' · ') || '剧情'}`}
+                  : `草稿 · ${items.map(fieldLabel).join(' · ') || composer.tabLabel}`}
         </small>
         {!execution && (
           <button

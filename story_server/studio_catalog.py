@@ -5,7 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from worldgraph import graph_objects
-from . import studio_operations
+from . import studio_operations, studio_views
 
 
 class Collection(BaseModel):
@@ -36,6 +36,7 @@ class Catalog(BaseModel):
     objects: list[ObjectRef]
     bindings: list[Binding]
     operations: dict[str, Any]
+    views: dict[str, Any] | None = None
 
 
 LABELS = {
@@ -83,11 +84,24 @@ def _collections(state):
 
 
 def catalog(state, *, assistant=None):
-    return {
+    collections = list(_collections(state))
+    views = studio_views.resolve(state, collections)
+    if views and isinstance(views.get('labels'), dict):
+        custom = views['labels']
+        for row in collections:
+            key = f'graph.{row["id"]}' if row['path'][:1] == ['graph'] else row['id']
+            if key in custom:
+                row['label'] = custom[key]
+            elif row['id'] in custom:
+                row['label'] = custom[row['id']]
+    result = {
         'format': 'studio/1',
-        'collections': list(_collections(state)),
+        'collections': collections,
         'objects': list(graph_objects(state)),
         'bindings': [dict(collection=group, fieldPath=['properties'], mode='turn', adapter='graph.property_edits')
                      for group in ('nodes', 'edges')],
         'operations': studio_operations.operations(state, assistant=assistant),
     }
+    if views is not None:
+        result['views'] = views
+    return result

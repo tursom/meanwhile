@@ -5,6 +5,7 @@ import type { SaveSummary } from '../types';
 import type { Context } from './Tools';
 import { Workbench } from './Workbench';
 import { requiresExecution } from './execution';
+import { resolveModeMenu, studioViews, type ModeId } from './studioViews';
 import './studio.css';
 
 type Guard = null | 'dirty' | 'busy';
@@ -21,7 +22,10 @@ export default function Studio({ revision, onGuard }: Props) {
   const [error, setError] = useState('');
   const [empty, setEmpty] = useState(false);
   const [receipt, setReceipt] = useState('');
-  const [mode, setMode] = useState<'游戏' | '导演' | '创世'>('导演');
+  const [mode, setMode] = useState<ModeId>('导演');
+  const views = studioViews(ctx?.catalog);
+  const modeMenu = resolveModeMenu(views);
+  const activeMode = modeMenu.items.some((item) => item.id === mode) ? mode : modeMenu.defaultMode;
   const base = target
     ? `/saves/${encodeURIComponent(target.save)}/branches/${encodeURIComponent(target.branch)}`
     : '';
@@ -150,10 +154,11 @@ export default function Studio({ revision, onGuard }: Props) {
         </button>
         {ctx && target && (
           <>
+            {views?.workspace?.title && <span className="badge">{views.workspace.title}</span>}
             <small title={ctx.version}>
               第 {ctx.step} 步 · #{ctx.node}
             </small>
-            {mode !== '创世' && (target.regenerate || !requiresExecution(ctx.catalog?.operations)) && (
+            {activeMode !== '创世' && (target.regenerate || !requiresExecution(ctx.catalog?.operations)) && (
               <button
                 className="btn btn-sm"
                 disabled={guard === 'busy' || (!ctx.step && !target.regenerate)}
@@ -164,21 +169,21 @@ export default function Studio({ revision, onGuard }: Props) {
               </button>
             )}
             <div className="st-modes">
-              {(['游戏', '导演', '创世'] as const).map((m) => (
+              {modeMenu.items.map((m) => (
                 <button
-                  key={m}
-                  disabled={guard === 'busy' || (m === '创世' && target.regenerate)}
-                  className={`sub-tab ${mode === m ? 'active' : ''}`}
-                  aria-pressed={mode === m}
+                  key={m.id}
+                  disabled={guard === 'busy' || (m.id === '创世' && target.regenerate)}
+                  className={`sub-tab ${activeMode === m.id ? 'active' : ''}`}
+                  aria-pressed={activeMode === m.id}
                   onClick={() => {
-                    if (m === mode) return;
+                    if (m.id === activeMode) return;
                     if (guard && !confirm('切换模式将丢弃当前草稿，继续吗？')) return;
-                    setMode(m);
+                    setMode(m.id);
                     setReceipt('');
                     setGuard(null);
                   }}
                 >
-                  {m}
+                  {m.label}
                 </button>
               ))}
             </div>
@@ -209,9 +214,9 @@ export default function Studio({ revision, onGuard }: Props) {
       )}
       {ctx && target && (
         <Workbench
-          key={mode}
+          key={activeMode}
           ctx={ctx}
-          mode={mode}
+          mode={activeMode}
           regenerate={target.regenerate}
           base={base}
           stale={stale}

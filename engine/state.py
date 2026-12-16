@@ -141,6 +141,10 @@ def initial(origin=None, story_id=setting.DEFAULT, *, template=None, answers=Non
     if state.get('resources'):
         casting_engine.interpolate(state)
     views.ViewRegistry(state, config=config)
+    if 'resources' in state:
+        import studio_views
+        type_versions = {**definitions['stdlib'], **{k: v['version'] for k, v in definitions['modules'].items()}}
+        studio_views.validate_catalog(state['resources']['catalog'], type_versions=type_versions)
     if waiting:
         state = normalize(state)
         casting_engine.defer(state, waiting)

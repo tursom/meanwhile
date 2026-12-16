@@ -20,7 +20,8 @@ import user_scope
 
 ROOT = Path(__file__).resolve().parents[1] / 'content'
 BUILTINS = frozenset({'core.ResourceType', 'core.System', 'core.Action', 'core.Rule',
-                      'core.Archetype', 'core.TypePackage', 'core.RuleSet', 'core.GraphProgram'})
+                      'core.Archetype', 'core.TypePackage', 'core.RuleSet', 'core.GraphProgram',
+                      'core.StudioViews'})
 _PACKAGE = r'[a-z][a-z0-9_]*'
 FORMAT = 'meanwhile.package/2'
 _PLAYER = re.compile(r'p[a-z2-7]{26}')

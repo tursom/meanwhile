@@ -73,7 +73,8 @@ def _entries(catalog, kind):
         if entry['type'] == kind:
             # Keep names available to explicit consumers, but never run a shared rule twice.
             uid = entry.get('resource_id')
-            if uid and kind in ('core.Rule', 'core.RuleSet', 'narrative.Views', 'narrative.World', 'narrative.Story'):
+            if uid and kind in ('core.Rule', 'core.RuleSet', 'narrative.Views', 'core.StudioViews',
+                                'narrative.World', 'narrative.Story'):
                 if uid in seen:
                     continue
                 seen.add(uid)
@@ -148,9 +149,12 @@ def _compile(catalog):
 
 
 def validate(catalog):
+    import studio_views
+
     type_packages(catalog)
     rulesets(catalog)
     _compile(catalog)
+    studio_views.validate_catalog(catalog)
     for key, entry in catalog['resources'].items():
         if entry['type'] in ('core.Action', 'core.Rule'):
             refs = catalog['references'].setdefault(key, [])

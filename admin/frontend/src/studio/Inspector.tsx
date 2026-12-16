@@ -7,6 +7,8 @@ import { fieldLabel, SchemaForm } from './SchemaForm';
 import { GraphProperties } from './GraphProperties';
 import { matchesEntry, type ObjectIndex } from './objectIndex';
 import { FieldTree, RemainingFields } from './SnapshotFields';
+import { DeclarativeInspector } from './DeclarativeViews';
+import { resolveOutlineRules, studioViews } from './studioViews';
 import {
   allowedAudience, at, doorNames, extensionPath, forObject, keys, list, nativeGroups, objectPath, own, ownerOf, put,
   subject, validValue, valueSpec, type Data, type InspectorProps, type Model, type Selection,
@@ -28,7 +30,9 @@ function Tool({ title, icon: Icon, run }: { title: string; icon: LucideIcon; run
 }
 
 export function Outline(props: IndexedProps) {
-  const { snapshot, draft, selection: [selected, key], onSelect, index, model: m } = props;
+  const { snapshot, draft, selection: [selected, key], onSelect, index, model: m, catalog } = props;
+  const views = studioViews(catalog);
+  const outlineRules = resolveOutlineRules(views);
   const [query, search] = useState('');
   const [folded, fold] = useState<Record<string, boolean>>({});
   const [pages, setPages] = useState<Record<string, number>>({});
@@ -49,16 +53,29 @@ export function Outline(props: IndexedProps) {
     });
     return () => cancelAnimationFrame(id);
   }, [selected, key]);
-  const sections = [...new Set([...m.outlineGroups, ...index.groups.keys()])].map(group => {
+  const rawGroups = [...new Set([...m.outlineGroups, ...index.groups.keys()])];
+  const orderedGroups = rawGroups
+    .map((group, idx) => ({ group, idx, order: outlineRules.get(group)?.order }))
+    .sort((a, b) => {
+      if (a.order != null && b.order != null) return a.order - b.order || a.idx - b.idx;
+      if (a.order != null) return -1;
+      if (b.order != null) return 1;
+      return a.idx - b.idx;
+    })
+    .map(item => item.group);
+  const sections = orderedGroups.map(group => {
+    const rule = outlineRules.get(group);
+    if (rule?.hidden && !filter && selected !== group) return null;
     const indexed = index.groups.get(group);
     const general = !m.outlineGroups.includes(group);
-    const title = general ? indexed!.title : index.groupLabel(group) ?? groupTitle(group);
+    const title = rule?.label || (general ? indexed!.title : index.groupLabel(group) ?? groupTitle(group));
     const Icon = icons[group] ?? (general ? Database : Network);
     const graph = group.startsWith('graph.');
     const ids = general ? indexed!.entries.map(row => row.selection[1]) : group === 'world' ? [''] : group === 'extensions' ? m.extensionOwners :
       group === 'components' ? m.componentOwners : m.ids(group);
     if (graph && !ids.length && group !== 'graph.events') return null;
-    const collapsed = !filter && (folded[group] ?? ((general || ids.length > 40) && selected !== group));
+    const defaultCollapsed = rule?.collapsed ?? ((general || ids.length > 40) && selected !== group);
+    const collapsed = !filter && (folded[group] ?? defaultCollapsed);
     const rows = collapsed ? [] : ids.map(id => {
       const entry = index.get([group, id]);
       if (general) {
@@ -67,16 +84,17 @@ export function Outline(props: IndexedProps) {
       }
       if (graph) {
         const row = m.graphRecord(group, id);
-        const label = row.label === id ? entry?.label ?? id : row.label;
-        const details = [title, label, id, row.hint, ...row.search].join(' ');
-        return { id, label, hint: row.hint, changed: row.changed, details, controlled: false };
+        const label = rule?.title_field && entry?.label ? entry.label : (row.label === id ? entry?.label ?? id : row.label);
+        const hint = rule?.subtitle_field && entry?.hint ? entry.hint : row.hint;
+        const details = [title, label, id, hint, ...row.search].join(' ');
+        return { id, label, hint, changed: row.changed, details, controlled: false };
       }
       const extra = group === 'extensions' ? m.extensions(id) : group === 'components' ? m.components(id) : null;
-      const label = extra ? m.ownerName(id) : m.name(group, id);
+      const label = extra ? m.ownerName(id) : (rule?.title_field && entry?.label) || m.name(group, id);
       const actor = group === 'characters';
       const room = actor ? m.here(id) : group === 'items' ? m.roomOf(id) : undefined;
-      const hint = extra ? `${keys(extra).length}` : group === 'passages' ? doorNames[m.object(group, id).door] :
-        room ? m.name('scenes', room) : actor ? '无位置' : group === 'relationships' ? m.object(group, id).identity : '';
+      const hint = (rule?.subtitle_field && entry?.hint) || (extra ? `${keys(extra).length}` : group === 'passages' ? doorNames[m.object(group, id).door] :
+        room ? m.name('scenes', room) : actor ? '无位置' : group === 'relationships' ? m.object(group, id).identity : '');
       const changed = group === 'extensions' ? at(draft.changes, extensionPath(id)) : group === 'components'
         ? draft.components?.[id] : m.edit(group, id) || (actor && (m.route(id).length || m.payments.some(p => p?.from === id || p?.to === id)));
       const details = [title, label, id, hint, entry?.ref, entry?.type, ...keys(extra), ...Object.values(extra ?? {}).map((e: any) => e?.label)].join(' ');
@@ -600,7 +618,8 @@ function EventDetails({ event }: { event: Data }) {
 
 function Details() {
   const props = useInspector();
-  const { draft, snapshot, schema, m, onDraft, selection, index } = props;
+  const { draft, snapshot, schema, m, onDraft, selection, index, catalog, onSelect } = props;
+  const views = studioViews(catalog);
   const [group, id] = selection;
   if (group === 'create') return <Create group={id} />;
   const entry = index.get(selection);
@@ -609,6 +628,7 @@ function Details() {
       <strong>{entry.label}</strong><code>{entry.ref || entry.path.join(' › ')}</code>
     </div></header>
     {entry.parent && <Link to={entry.parent}>所属场景 · {m.name(...entry.parent)}</Link>}
+    <DeclarativeInspector views={views} selection={selection} entry={entry} snapshot={snapshot} draft={draft} index={index} onSelect={onSelect} />
     <small>节点快照 · 只读</small>
     <FieldTree value={entry.value} />
   </>;
@@ -633,6 +653,7 @@ function Details() {
       {patch !== undefined && <span className="badge badge-accent">{patch === null ? '待移除' : base ? '已改' : '新建'}</span>}
     </header>
     {!native && !graph && m.outlineGroups.includes(target[0]) && <Link to={target}>所属对象</Link>}
+    <DeclarativeInspector views={views} selection={selection} entry={entry} base={patch ?? base} snapshot={snapshot} draft={draft} index={index} onSelect={onSelect} />
     {group === 'graph.events' && <EventDetails event={patch ?? base} />}
     {(group === 'graph.nodes' || group === 'graph.edges') && <GraphProperties {...props} />}
     {group === 'graph.edges' && ['source', 'target'].map(side => {
