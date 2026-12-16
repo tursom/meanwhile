@@ -25,6 +25,12 @@ jobs:
         with:
           go-version: stable
           cache: false
+      # SQLite's NOFOLLOW rejects the /var -> /private/var symlink in macOS TMPDIR.
+      - name: Resolve macOS temporary directory for SQLite
+        if: runner.os == 'macOS'
+        run: |
+          cd "$TMPDIR"
+          echo "TMPDIR=$(pwd -P)" >> "$GITHUB_ENV"
       - run: cargo test --locked --workspace --manifest-path native/Cargo.toml
       - run: python -m pip install ./native -r admin/requirements.txt
       - name: Native story host and transfer
