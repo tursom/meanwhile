@@ -25,8 +25,7 @@ impl Engine {
     /// references and receipts, including history unreachable from any head.
     pub fn upgrade_nodes(&mut self, source: &mut Engine) -> Result<Value> {
         source.backend.run(false, |src| {
-            let mut original: Catalog =
-                serde_json::from_value(decode(META, &src.required(CATALOG)?)?)?;
+            let mut original = Catalog::load(src)?;
             if original.node_count.is_some() {
                 return Err(Error::Invalid("timeline already upgraded"));
             }
@@ -49,6 +48,7 @@ impl Engine {
                             count = increment(count)?;
                         }
                         [b'B' | b'R', ..] => dst.put(k, v)?,
+                        [b'F' | b'T', ..] if original.refs.is_some() => dst.put(k, v)?,
                         _ => return Err(Error::Invalid("unknown storage key")),
                     }
                     Ok(Continue(()))
@@ -151,19 +151,11 @@ impl Catalog {
         if !root
             || increment(highest)? != self.next
             || self.node_count.is_some_and(|n| n != count)
-            || !self.branches.contains_key(&self.active)
             || self.save_id.trim().is_empty()
         {
             return Err(Error::Invalid("invalid timeline catalog"));
         }
-        for id in self
-            .branches
-            .values()
-            .map(|pos| pos.head)
-            .chain(self.tags.values().copied())
-        {
-            self.node(tx, id)?;
-        }
+        self.check_refs(tx)?;
         Ok(count.into())
     }
 

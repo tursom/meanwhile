@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, ops::ControlFlow};
 #[cfg(feature = "lsm")]
 pub(crate) mod lsm;
 
-type Visitor<'a> = dyn FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + 'a;
+pub(crate) type Visitor<'a> = dyn FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + 'a;
 
 /// Half-open byte range, in key order. Visitors may stop the scan at any row.
 #[derive(Clone, Copy)]
@@ -33,7 +33,7 @@ pub(crate) trait Backend {
     ) -> Result<T>;
 }
 
-type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
+pub(crate) type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
 #[derive(Default)]
 pub(crate) struct Memory(Rows);
 
@@ -163,15 +163,17 @@ pub(crate) mod sqlite {
     };
     use std::{fs, path::Path, time::Duration};
 
+    mod branches;
+
     pub(crate) struct Sqlite {
         conn: Connection,
         outer: Outer,
         workspace: Option<Workspace>,
     }
 
-    // The catalog is the only mutable record. All other keys are append-only;
-    // the rowid fence hides later nodes, blocks and receipts, including during
-    // enumeration. No SQLite transaction survives a call back to the host.
+    // Pin C by value. F replacements get new rowids and retain their previous
+    // versions. The same fence hides all later inserts, including T. No SQLite
+    // transaction survives a workspace call back to the host.
     struct Workspace {
         writable: bool,
         catalog: Vec<u8>,
@@ -196,7 +198,7 @@ pub(crate) mod sqlite {
             if Self::baseline(&tx)? != (self.catalog, self.fence) {
                 return Err(Error::Conflict("workspace changed before publication"));
             }
-            let mut rows = SqlRows(&tx);
+            let mut rows = SqlRows(&tx, Some(self.fence));
             for (key, bytes) in self.changes {
                 rows.put(&key, &bytes)?;
             }
@@ -214,6 +216,9 @@ pub(crate) mod sqlite {
             }
             if key == b"C" {
                 return Ok(Some(self.1.catalog.clone()));
+            }
+            if key.starts_with(b"F") {
+                return branches::get(self.0, key, self.1.fence);
             }
             Ok(self
                 .0
@@ -239,7 +244,7 @@ pub(crate) mod sqlite {
     enum Outer {
         Idle,
         Read,
-        Write,
+        Write(i64), // committed fence before the outer transaction's first savepoint
         Failed,
     }
 
@@ -371,23 +376,26 @@ pub(crate) mod sqlite {
                 self.check_write()?;
             }
             let mut tx = self.conn.transaction_with_behavior(behavior(write))?;
-            if !write {
+            let outer = if write {
+                Outer::Write(branches::fence(&tx)?)
+            } else {
                 // BEGIN DEFERRED alone would not pin a snapshot until the first request.
                 tx.query_row("SELECT EXISTS(SELECT 1 FROM records)", [], |_| Ok(()))?;
-            }
+                Outer::Read
+            };
             tx.set_drop_behavior(DropBehavior::Ignore);
-            self.outer = if write { Outer::Write } else { Outer::Read };
+            self.outer = outer;
             Ok(())
         }
 
         pub(crate) fn writing(&self) -> bool {
             self.workspace.as_ref().is_some_and(|w| w.writable)
-                || (self.outer == Outer::Write && !self.conn.is_autocommit())
+                || (matches!(self.outer, Outer::Write(_)) && !self.conn.is_autocommit())
         }
 
         pub fn group(&mut self, action: &str) -> Result<()> {
             self.check_write()?;
-            if self.outer != Outer::Write || self.conn.is_autocommit() {
+            if !matches!(self.outer, Outer::Write(_)) || self.conn.is_autocommit() {
                 return Err(Error::Invalid("group needs a write transaction"));
             }
             self.conn.execute_batch(match action {
@@ -495,7 +503,9 @@ pub(crate) mod sqlite {
         }
     }
 
-    struct SqlRows<'a>(&'a Connection);
+    // Standalone writes need the fence only on the first F put. Explicit
+    // transactions share it across operations, savepoints and group rollbacks.
+    struct SqlRows<'a>(&'a Connection, Option<i64>);
 
     fn scan_sql(
         conn: &Connection,
@@ -503,10 +513,25 @@ pub(crate) mod sqlite {
         range: Scan<'_>,
         visit: &mut Visitor<'_>,
     ) -> Result<()> {
-        let mut stmt = conn.prepare_cached(if range.reverse {
-            "SELECT k,v FROM records WHERE k>=? AND k<? AND rowid<=? ORDER BY k DESC"
-        } else {
-            "SELECT k,v FROM records WHERE k>=? AND k<? AND rowid<=? ORDER BY k"
+        // Every branch still has exactly one key in records. Walk that index
+        // in order and seek into history only for heads newer than the fence.
+        let history = fence != i64::MAX
+            && range.start < b"G".as_slice()
+            && range.end > b"F".as_slice()
+            && branches::has_history(conn)?;
+        let mut stmt = conn.prepare_cached(match (history, range.reverse) {
+            (true, false) => {
+                "SELECT k,v,rowid FROM records WHERE k>=? AND k<?
+                AND (rowid<=? OR (k>=x'46' AND k<x'47')) ORDER BY k"
+            }
+            (true, true) => {
+                "SELECT k,v,rowid FROM records WHERE k>=? AND k<?
+                AND (rowid<=? OR (k>=x'46' AND k<x'47')) ORDER BY k DESC"
+            }
+            (false, false) => "SELECT k,v FROM records WHERE k>=? AND k<? AND rowid<=? ORDER BY k",
+            (false, true) => {
+                "SELECT k,v FROM records WHERE k>=? AND k<? AND rowid<=? ORDER BY k DESC"
+            }
         })?;
         let mut rows = stmt.query((range.start, range.end, fence))?;
         while let Some(row) = rows.next()? {
@@ -515,7 +540,16 @@ pub(crate) mod sqlite {
                     .as_blob()
                     .map_err(|_| Error::Invalid("non-blob record"))
             };
-            if visit(blob(0)?, blob(1)?)?.is_break() {
+            let key = blob(0)?;
+            let flow = if history && row.get::<_, i64>(2)? > fence {
+                let Some(old) = branches::previous(conn, key, fence)? else {
+                    continue; // the branch itself was created after the fence
+                };
+                visit(key, &old)?
+            } else {
+                visit(key, blob(1)?)?
+            };
+            if flow.is_break() {
                 break;
             }
         }
@@ -534,11 +568,17 @@ pub(crate) mod sqlite {
                 .optional()?)
         }
         fn put(&mut self, key: &[u8], bytes: &[u8]) -> Result<()> {
-            self.0
-                .prepare_cached(
-                    "INSERT INTO records VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
-                )?
-                .execute([key, bytes])?;
+            if key.starts_with(b"F") {
+                return branches::put(self.0, &mut self.1, key, bytes);
+            }
+            // A tag has no history. Reject an accidental replacement at the
+            // storage boundary as well as in the catalog's duplicate check.
+            let sql = if key.starts_with(b"T") {
+                "INSERT INTO records VALUES (?,?)"
+            } else {
+                "INSERT INTO records VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v"
+            };
+            self.0.prepare_cached(sql)?.execute([key, bytes])?;
             Ok(())
         }
     }
@@ -567,8 +607,12 @@ pub(crate) mod sqlite {
                 }
                 return Ok(result);
             }
+            let fence = match self.outer {
+                Outer::Write(fence) => Some(fence),
+                _ => None,
+            };
             let run = |conn: &Connection| {
-                let mut rows = SqlRows(conn);
+                let mut rows = SqlRows(conn, fence);
                 if write {
                     f(&mut rows)
                 } else {
@@ -610,6 +654,9 @@ pub(crate) mod sqlite {
             result
         }
     }
+
+    #[cfg(test)]
+    mod branch_tests;
 
     #[cfg(test)]
     mod tests {

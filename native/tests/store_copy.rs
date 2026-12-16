@@ -28,7 +28,7 @@ fn legacy_sparse_keys_and_unreferenced_blocks_are_preserved() {
     )
     .unwrap();
     conn.execute_batch(
-        "DELETE FROM records WHERE k=x'526f6e65';
+        "DELETE FROM records WHERE k=x'526f6e65' OR substr(k,1,1) IN (x'46',x'54');
         UPDATE records SET k=x'4e30' WHERE k=x'4e0000000000000000';
         UPDATE records SET k=x'4e3931' WHERE k=x'4e0000000000000001';",
     )

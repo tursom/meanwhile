@@ -61,7 +61,7 @@ class Management:
         def apply(before, private):
             _unbound(private)
             token = self.version(branch)
-            info = self.info()
+            info = self.catalog(branch)
             if info['branches'].get(branch) != expected or (not preview and version != token):
                 raise ConflictError('Author target changed; preview again')
             after = authoring.apply(before, draft)
@@ -85,7 +85,7 @@ class Management:
 
     def author_history(self, *, branch, limit=20):
         require(type(limit) is int and 1 <= limit <= 100, 'Expected 1 to 100 entries')
-        node = self.info()['branches'][branch]['head']
+        node = self.catalog(branch)['branches'][branch]['head']
         history = []
         while node is not None and len(history) < limit:
             record = self._call('read', node=node, section='record')
@@ -116,8 +116,8 @@ class Management:
         require(type(memories) is bool and type(relationship) is bool, 'Expected explicit boolean options')
         require(isinstance(items, (list, tuple)) and all(isinstance(key, str) for key in items),
                 'Expected a list of item IDs')
-        source_id = source.info()['save_id']
-        require(source_id != self.info()['save_id'], 'Visits require a different save')
+        source_id = source.catalog()['save_id']
+        require(source_id != self.catalog(branch)['save_id'], 'Visits require a different save')
         args = SimpleNamespace(source=source_id, who=who, alias=alias, mode=mode, memories=memories,
                                relationship=relationship, item=list(items))
 

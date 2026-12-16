@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 import uuid
 
+import meanwhile_native
 from meanwhile_native import ConflictError, World
 from domains.cognition import RULES
 from native_management import Management
@@ -68,8 +69,26 @@ class Story(Management):
     def info(self):
         return self._call('info')
 
-    def version(self, branch='main'):
+    def catalog(self, branch=None, *, tag=None):
+        """Read one branch (active by default), an optional tag and total counts."""
+        if getattr(meanwhile_native, 'SPLIT_REFS', False):
+            return self._call('catalog', branch=branch, tag=tag)
         info = self.info()
+        branches, tags = info['branches'], info['tags']
+        if branch is None:
+            branch = info['active']
+        return dict(info, branch_count=len(branches), tag_count=len(tags),
+                    branches={branch: branches[branch]} if branch in branches else {},
+                    tags={tag: tags[tag]} if tag is not None and tag in tags else {})
+
+    def _write_ref(self, op, **fields):
+        """Discard the reply. Select the wire format before issuing the write once."""
+        if getattr(meanwhile_native, 'SPLIT_REFS', False):
+            fields['compact'] = True
+        self._call(op, **fields)
+
+    def version(self, branch='main'):
+        info = self.catalog(branch)
         return _version(info['save_id'], branch, info['branches'][branch])
 
     def start(self, *, indexed_recall=False, layered_recall=False, local_matters=False, **options):
@@ -139,7 +158,7 @@ class Story(Management):
             records = self._call('read', node=frame['result']['node'], section='private')
             if self.binding is not None or any(k.startswith('scope/program/') for k in records):
                 import native_scopes
-                with native_scopes.replay_guard(self.binding, records, save_id=self.info()['save_id']):
+                with native_scopes.replay_guard(self.binding, records, save_id=self.catalog()['save_id']):
                     return frame
         return frame
 

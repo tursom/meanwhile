@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import meanwhile_native
 from meanwhile_native import ConflictError
 from native_db import NativeDB, VersionConflict, temporary
 import state
@@ -75,6 +76,33 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(list(tree.nodes(self.db)), [(0, None, 0), (1, 0, 1), (2, 0, 1)])
         with self.assertRaises(FileNotFoundError):
             tree.position(self.db, 'missing')
+
+    def test_catalog_selects_refs_without_changing_public_write_replies(self):
+        db = self.db
+        tree.mark(db, 'root', 0, branch=False)
+        tree.play(db, turn(1))
+        tree.mark(db, 'later', 1, branch=False)
+        self.assertEqual(db.fork('side', 0), db.info())
+        tree.checkout(db, 'side')
+        full = db.info()
+        for branch, tag in ((None, None), ('main', 'root'), ('missing', 'later'), ('side', 'missing')):
+            with self.subTest(branch=branch, tag=tag):
+                name = full['active'] if branch is None else branch
+                expected = dict(full, branch_count=2, tag_count=2,
+                                branches={k: v for k, v in full['branches'].items() if k == name},
+                                tags={k: v for k, v in full['tags'].items() if k == tag})
+                self.assertEqual(db.catalog(branch, tag=tag), expected)
+                with patch.object(meanwhile_native, 'SPLIT_REFS', False, create=True):
+                    self.assertEqual(db.catalog(branch, tag=tag), expected)
+        self.assertEqual(db.undo('main', full['branches']['main']), db.info())
+
+    def test_ref_write_selects_protocol_before_call_and_never_retries(self):
+        for split in (False, True):
+            with self.subTest(split=split), patch.object(meanwhile_native, 'SPLIT_REFS', split, create=True), \
+                    patch.object(self.db, '_call', side_effect=ValueError('failed')) as call:
+                with self.assertRaisesRegex(ValueError, 'failed'):
+                    tree.mark(self.db, 'side', 0, branch=True)
+                call.assert_called_once_with('fork', name='side', node=0, **({'compact': True} if split else {}))
 
     def test_export_preserves_length_including_absence(self):
         for length in (None, 'medium'):

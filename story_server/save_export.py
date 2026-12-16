@@ -88,7 +88,7 @@ def _read(target, extra=()):
         reserve = _storage().reserve(size) if size else nullcontext()
         with reserve, bridge._open_db(path, 'ro') as db, db:
             db.begin()
-            identity = db.info()['save_id']
+            identity = db.catalog()['save_id']
             if not identity:
                 raise ValueError('缺少存档标识')
             view = bridge.tree.reader(db, node)

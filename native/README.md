@@ -61,7 +61,7 @@ printf '%s\n' "$TURN" | "$PY" -B engine/native_story.py "$DB" commit --head 0 --
 - `WorldStore::execute` 提供 `start`、`info`、`read`、`batch`、`preview`、`commit`、`receipt`、`find_receipt`、`fork`、`tag`、`checkout`、`undo`。`Engine::memory()` 与 `Engine::sqlite(path, create)` 运行相同契约测试。`Engine::request` 接受同形的 JSON 值。`world-store create NEW_DB` 或 `world-store run DB` 从标准输入读一条底层命令。
 - 低层命令及 `meanwhile_native.World` 只能由可信宿主构造。`set`、`delete`、`set_private`、`delete_private`、`calculate`、`query` 不是玩家动作，不能从客户端、资源包或模型直接透传。宿主负责权限、资源绑定和可见性。一次批次从同一前态读取，写入路径为对象键数组，拒绝重叠写和不完整查询结果。示例见[契约测试](tests/world.rs)。
 - [VM](vm/README.md) 与 [Petgraph](compute/README.md) 可独立调用。计算计划只缓存指令，不缓存输入或授权。图查询接收已授权完整邻域，支持邻接、聚合、有界传播和私有续算。
-- SQLite `application_id=0x4d574c44`、`user_version=1`，独立数据库按存档隔离。`records` 的键前缀 `C/N/B/R` 分别为目录、历史节点、不可变内容块和回执。对象键超过 64 个时按键哈希分片；更新合并同页写入，引用未改子树。数组作为整体值处理。`MWBL` 自描述类型块带 SHA-256 和 CRC32，载荷达到 512 字节且有收益时使用 zlib。单块未压缩上限 16 MiB。尚未引入固定列式 Schema 和符号字典。
+- SQLite `application_id=0x4d574c44`、`user_version=1`，独立数据库按存档隔离。`records` 的键前缀 `C/F/T/N/B/R` 分别为核心目录、分支、标签、历史节点、不可变内容块和回执。使用 `catalog` 点查单条分支，`info` 枚举全部引用。旧档升级与回退限制见[分支与标签](../engine/TIMELINE.md#分支与标签)。对象键超过 64 个时按键哈希分片，更新合并同页写入，引用未改子树。数组作为整体值处理。`MWBL` 自描述类型块带 SHA-256 和 CRC32，载荷达到 512 字节且有收益时使用 zlib。单块未压缩上限 16 MiB。
 - SQLite 读事务上叠加内存工作集进行预演；正式提交使用 `BEGIN IMMEDIATE`。回执将 `text` 无损拆为前缀、原 `rendered` 引用和后缀，无法拆分时保存原字段；不调用渲染器重建。撤销不删除历史和回执。
 
 ## 离线迁移验证

@@ -21,11 +21,11 @@ def schema(db):
 
 
 def init_narration_length(db, length):
-    db._call('preference', name='narration_length', value=length)
+    db._write_ref('preference', name='narration_length', value=length)
 
 
 def narration_length(db):
-    return db.info()['preferences'].get('narration_length')
+    return db.catalog()['preferences'].get('narration_length')
 
 
 def start(db, state, *, indexed_recall=False, layered_recall=False, local_matters=False):
@@ -34,15 +34,17 @@ def start(db, state, *, indexed_recall=False, layered_recall=False, local_matter
 
 
 def active(db):
-    info = db.info()
-    name = info['active']
-    return name, info['branches'][name]['head'], info['active_revision']
+    return position(db)
 
 
 def position(db, branch=None):
+    return _position(db.catalog(branch), branch)
+
+
+def _position(info, branch):
     if branch is None:
-        return active(db)
-    info = db.info()
+        name = info['active']
+        return name, info['branches'][name]['head'], info['active_revision']
     pos = info['branches'].get(branch)
     if pos is None:
         raise FileNotFoundError('分支不存在')
@@ -50,9 +52,10 @@ def position(db, branch=None):
 
 
 def context_scope(db, branch, step):
-    name, _, stamp = position(db, branch)
+    info = db.catalog(branch)
+    name, _, stamp = _position(info, branch)
     if branch is None:
-        return name, 'local', db.info()['save_id'], stamp - step
+        return name, 'local', info['save_id'], stamp - step
     identity, revision = stamp
     return name, 'server', identity, revision - step
 
@@ -149,7 +152,7 @@ def window(db, node, observer=None, *, context=False):
 
 def play(db, turn, *, branch=None, report=None, agent_version=None):
     from native_scopes import MissingBinding
-    info = db.info()
+    info = db.catalog(branch or None)
     branch = branch or info['active']
     try:
         receipt = db.play(turn, branch=branch, expected=info['branches'][branch],
@@ -248,11 +251,14 @@ def parent(db, node):
 
 
 def resolve(db, args, *, branch=None):
-    head = position(db, branch)[1]
-    if (node := getattr(args, 'node', None)) is not None:
+    node = getattr(args, 'node', None)
+    tag = getattr(args, 'tag', None) if node is None else None
+    info = db.catalog(branch, tag=tag)
+    head = _position(info, branch)[1]
+    if node is not None:
         db._call('read', node=node, section='record')
-    elif getattr(args, 'tag', None) is not None:
-        node = db.info()['tags'].get(args.tag)
+    elif tag is not None:
+        node = info['tags'].get(tag)
     elif getattr(args, 'step', None) is not None:
         node = next((key for key, step in ancestors(db, head) if step == args.step), None)
     else:
@@ -271,14 +277,14 @@ def export(source, dest, node):
 
 
 def checkout(db, name):
-    require(name in db.info()['branches'], '分支不存在')
-    db._call('checkout', branch=name)
+    require(name in db.catalog(name)['branches'], '分支不存在')
+    db._write_ref('checkout', branch=name)
 
 
 def mark(db, name, node, *, branch, activate=True):
     require(re.fullmatch(r'[\w-][\w -]{0,47}', name) and not name.endswith(' '), '名称无效')
     try:
-        db._call('fork' if branch else 'tag', name=name, node=node)
+        db._write_ref('fork' if branch else 'tag', name=name, node=node)
     except ConflictError as exc:
         from native_db import VersionConflict
         raise VersionConflict('分支已存在' if branch else '标签已存在') from exc
@@ -287,16 +293,16 @@ def mark(db, name, node, *, branch, activate=True):
 
 
 def move(db, node, *, branch=None):
-    info = db.info()
+    info = db.catalog(branch or None)
     branch = branch or info['active']
     pos = info['branches'][branch]
-    db._call('move_head', branch=branch, expected=pos, target=node)
+    db._write_ref('move_head', branch=branch, expected=pos, target=node)
 
 
 def append(db, state, previous=None, *, branch=None, kind='control'):
     """Publish a validated, zero-duration management operation."""
     from native_management import _finish
-    info = db.info()
+    info = db.catalog(branch or None)
     branch = branch or info['active']
     after = normalize(state)
 

@@ -239,7 +239,7 @@ class SimulationPipeline:
                      agent_version=None, review=None, recorder=None):
         from meanwhile_native import ConflictError
         db = timeline
-        info = db.info()
+        info = db.catalog(branch_name or None)
         branch = branch_name or info['active']
         expected = info['branches'][branch]
         now = db.read(expected['head'], 'world', 'elapsed_minutes')

@@ -335,10 +335,12 @@ def list_saves() -> dict[str, Any]:
                 with _open_db(path) as db, db:
                     db.begin()
                     item['user_version'] = archive.DB_VERSION
-                    branch, head, _ = tree.active(db)
+                    info = db.catalog()
+                    branch = info['active']
+                    head = info['branches'][branch]['head']
                     summary = tree.summary(db, head)
                     node_count = tree.node_count(db)
-                    branch_count = len(db.info()['branches'])
+                    branch_count = info['branch_count']
                 item.update({
                     'story_id': summary.get('story_id'),
                     'world_id': summary.get('world_id'),

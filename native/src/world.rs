@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "sqlite")]
 pub(crate) mod copy;
 mod host;
+mod refs;
 mod timeline;
 
 pub trait WorldStore {
@@ -157,6 +158,11 @@ pub enum Command {
         summary: Value,
     },
     Info,
+    #[serde(rename = "catalog")]
+    CatalogView {
+        branch: Option<String>,
+        tag: Option<String>,
+    },
     Nodes,
     NodeCount,
     NodePage {
@@ -172,6 +178,8 @@ pub enum Command {
     Preference {
         name: String,
         value: String,
+        #[serde(default)]
+        compact: bool,
     },
     LookupReceipt {
         request_id: String,
@@ -200,22 +208,32 @@ pub enum Command {
     Fork {
         name: String,
         node: u64,
+        #[serde(default)]
+        compact: bool,
     },
     Tag {
         name: String,
         node: u64,
+        #[serde(default)]
+        compact: bool,
     },
     Checkout {
         branch: String,
+        #[serde(default)]
+        compact: bool,
     },
     Undo {
         branch: String,
         expected: Position,
+        #[serde(default)]
+        compact: bool,
     },
     MoveHead {
         branch: String,
         expected: Position,
         target: u64,
+        #[serde(default)]
+        compact: bool,
     },
     Receipt {
         request_id: String,
@@ -294,6 +312,8 @@ pub struct Position {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Catalog {
+    #[serde(skip)]
+    refs: Option<refs::Index>,
     pub save_id: String,
     pub active: String,
     pub active_revision: u64,
@@ -334,9 +354,8 @@ pub(crate) fn fresh(tx: &dyn Records) -> Result<()> {
     Ok(())
 }
 pub(crate) fn publish(tx: &mut dyn Records, catalog: &Catalog) -> Result<Value> {
-    let info = serde_json::to_value(catalog)?;
-    tx.put(CATALOG, &encode(META, &info)?)?;
-    Ok(info)
+    catalog.persist(tx)?;
+    catalog.info(tx)
 }
 
 // Exact replay, not re-rendering. Only factor out the rendered string if the
@@ -405,7 +424,7 @@ impl Engine {
         name(&intent.branch)?;
         name(&intent.kind)?;
         self.backend.run(false, |tx| {
-            let catalog: Catalog = serde_json::from_value(decode(META, &tx.required(CATALOG)?)?)?;
+            let catalog = Catalog::load(tx)?;
             let digest = hex::encode(Sha256::digest(serde_json::to_vec(&(
                 "world-intent/1",
                 &catalog.save_id,
@@ -415,7 +434,7 @@ impl Engine {
             let (baseline, state, private, local_private) = if replay.is_some() {
                 (None, Value::Null, Value::Null, false)
             } else {
-                if catalog.branches.get(&intent.branch) != Some(&intent.expected) {
+                if catalog.branch(tx, &intent.branch)?.as_ref() != Some(&intent.expected) {
                     return Err(Error::Conflict("stale position"));
                 }
                 let base = catalog.node(tx, intent.expected.head)?;
@@ -542,8 +561,7 @@ impl WorldStore for Engine {
         #[cfg(feature = "stage-timing")]
         crate::stages::mark("diff");
         let result = self.backend.run(!preview, |tx| {
-            let mut catalog: Catalog =
-                serde_json::from_value(decode(META, &tx.required(CATALOG)?)?)?;
+            let mut catalog = Catalog::load(tx)?;
             if catalog.save_id != save_id {
                 return Err(Error::Conflict("different world"));
             }
@@ -553,7 +571,7 @@ impl WorldStore for Engine {
             if catalog.next != next || catalog.node(tx, intent.expected.head)? != base {
                 return Err(Error::Conflict("candidate baseline changed"));
             }
-            catalog.advance(&intent.branch, &intent.expected, next)?;
+            catalog.advance(tx, &intent.branch, &intent.expected, next)?;
             let record = Node {
                 parent: Some(intent.expected.head),
                 step,
@@ -580,6 +598,7 @@ impl WorldStore for Engine {
         let write = !matches!(
             command,
             Command::Info
+                | Command::CatalogView { .. }
                 | Command::Nodes
                 | Command::NodeCount
                 | Command::NodePage { .. }
@@ -639,6 +658,7 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
             summary: blocks::single(tx, &summary)?,
         };
         let mut catalog = Catalog {
+            refs: None,
             save_id,
             active: "main".into(),
             active_revision: 0,
@@ -658,10 +678,13 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
         return publish(tx, &catalog);
     }
     let raw = tx.required(CATALOG)?;
-    let mut catalog: Catalog = serde_json::from_value(decode(META, &raw)?)?;
-    match command {
+    let mut catalog = Catalog::parse(&raw)?;
+    let compact = match command {
         Start { .. } => unreachable!(),
-        Info => return Ok(serde_json::to_value(catalog)?),
+        Info => return catalog.info(tx),
+        CatalogView { branch, tag } => {
+            return catalog.selected(tx, branch.as_deref(), tag.as_deref());
+        }
         Nodes => return catalog.small_tree(tx),
         NodeCount => return Ok(catalog.count(tx)?.into()),
         NodePage {
@@ -680,9 +703,14 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
             return page.read(tx, &catalog, &raw, cursor);
         }
         CheckTimeline => return catalog.check_timeline(tx),
-        Preference { name: key, value } => {
+        Preference {
+            name: key,
+            value,
+            compact,
+        } => {
             name(&key)?;
             catalog.preferences[key] = value.into();
+            compact
         }
         LookupReceipt { request_id, digest } => {
             return Ok(receipt(tx, &request_id, digest.as_deref())?.unwrap_or(Value::Null));
@@ -697,12 +725,12 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
                 .as_u64()
                 .ok_or(Error::Invalid("missing receipt node"))?;
             if catalog
-                .branches
-                .get(
+                .branch(
+                    tx,
                     result["branch"]
                         .as_str()
                         .ok_or(Error::Invalid("missing receipt branch"))?,
-                )
+                )?
                 .map(|p| p.head)
                 != Some(id)
             {
@@ -746,77 +774,65 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
         Fork {
             name: branch,
             node: id,
+            compact,
         } => {
             name(&branch)?;
             catalog.node(tx, id)?;
-            if catalog
-                .branches
-                .insert(
-                    branch,
-                    Position {
-                        head: id,
-                        revision: 0,
-                    },
-                )
-                .is_some()
-            {
-                return Err(Error::Conflict("branch exists"));
-            }
+            catalog.fork(tx, branch, id)?;
+            compact
         }
         Tag {
             name: tag,
             node: id,
+            compact,
         } => {
             name(&tag)?;
             catalog.node(tx, id)?;
-            if catalog.tags.insert(tag, id).is_some() {
-                return Err(Error::Conflict("tag exists"));
-            }
+            catalog.add_tag(tx, tag, id)?;
+            compact
         }
-        Checkout { branch } => {
-            if !catalog.branches.contains_key(&branch) {
+        Checkout { branch, compact } => {
+            if catalog.branch(tx, &branch)?.is_none() {
                 return Err(Error::Missing);
             }
             catalog.active = branch;
             catalog.active_revision = increment(catalog.active_revision)?;
+            compact
         }
-        Undo { branch, expected } => {
+        Undo {
+            branch,
+            expected,
+            compact,
+        } => {
             let parent = catalog
                 .node(tx, expected.head)?
                 .parent
                 .ok_or(Error::Invalid("cannot undo opening"))?;
-            catalog.advance(&branch, &expected, parent)?;
+            catalog.advance(tx, &branch, &expected, parent)?;
+            compact
         }
         MoveHead {
             branch,
             expected,
             target,
+            compact,
         } => {
             let before = catalog.node(tx, expected.head)?;
             let after = catalog.node(tx, target)?;
             if before.parent != Some(target) && after.parent != Some(expected.head) {
                 return Err(Error::Invalid("expected adjacent history nodes"));
             }
-            catalog.advance(&branch, &expected, target)?;
+            catalog.advance(tx, &branch, &expected, target)?;
+            compact
         }
         Preview { turn } => return evaluate(tx, &mut catalog, turn, plans, false),
         Commit { turn } => return evaluate(tx, &mut catalog, turn, plans, true),
-    }
-    publish(tx, &catalog)
-}
-
-impl Catalog {
-    fn advance(&mut self, branch: &str, expected: &Position, target: u64) -> Result<()> {
-        let current = self.branches.get_mut(branch).ok_or(Error::Missing)?;
-        if current != expected {
-            return Err(Error::Conflict("stale position"));
-        }
-        current.head = target;
-        current.revision = increment(current.revision)?;
-        if self.active == branch {
-            self.active_revision = increment(self.active_revision)?;
-        }
-        Ok(())
+    };
+    if compact {
+        catalog.persist(tx)?;
+        catalog.selected(tx, None, None)
+    } else {
+        publish(tx, &catalog)
     }
 }
 
@@ -833,7 +849,7 @@ fn evaluate(
         return Ok(json!({"replayed":true,"result":original}));
     }
     let id = catalog.next;
-    catalog.advance(&turn.branch, &turn.expected, id)?;
+    catalog.advance(tx, &turn.branch, &turn.expected, id)?;
     let before = catalog.node(tx, turn.expected.head)?;
     match blocks::read(tx, &before.private, &[crate::settlement::MANIFEST.into()]) {
         Err(Error::Missing) => (),
@@ -929,14 +945,18 @@ fn finish(
     result["node"] = id.into();
     result["step"] = record.step.into();
     result["branch"] = branch.into();
-    result["revision"] = catalog.branches[branch].revision.into();
+    result["revision"] = catalog
+        .branch(tx, branch)?
+        .ok_or(Error::Missing)?
+        .revision
+        .into();
     if publish_turn {
         catalog.insert(tx, id, record)?;
         catalog.next = increment(id)?;
         if let Some((request_id, digest)) = request {
             save_receipt(tx, request_id, digest, result.clone())?;
         }
-        publish(tx, catalog)?;
+        catalog.persist(tx)?;
     }
     Ok(json!({"replayed":false,"published":publish_turn,"result":result}))
 }

@@ -315,6 +315,8 @@ mod sqlite {
         // Construct the decimal format using the original catalog fields.
         catalog.as_object_mut().unwrap().remove("node_count");
         let raw = Connection::open(&path).unwrap();
+        raw.execute_batch("DELETE FROM records WHERE substr(k,1,1) IN (x'46',x'54')")
+            .unwrap();
         raw.execute(
             "UPDATE records SET v=? WHERE k=x'43'",
             [meanwhile_codec::encode(10, &catalog).unwrap()],

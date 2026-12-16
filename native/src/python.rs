@@ -261,6 +261,7 @@ fn meanwhile_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<World>()?;
     m.add_class::<Candidate>()?;
     m.add_class::<Program>()?;
+    m.add("SPLIT_REFS", true)?;
     m.add("ConflictError", m.py().get_type::<ConflictError>())?;
     m.add_function(wrap_pyfunction!(copy_store, m)?)?;
     m.add_function(wrap_pyfunction!(store_digest, m)?)?;

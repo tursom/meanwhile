@@ -221,7 +221,7 @@ def confirm(name: str, branch: str, body: Confirmation):
 
 def _result_guard(db, result):
     # The authorizing scope reads/writes belong to the actual result, not today's branch tip.
-    identity = db.info()['save_id']
+    identity = db.catalog()['save_id']
     model_budget.require('execution')
     installed = _installed(identity)
     _grant(installed)
@@ -265,7 +265,7 @@ def _run(name, branch, body, digest, identity):
             db = cleanup.enter_context(story.database(path, 'rw'))
             with db:
                 db.begin()
-                if db.info()['save_id'] != identity:
+                if db.catalog(branch)['save_id'] != identity:
                     raise Conflict('save replaced')
                 prior = _receipt(db, branch, body, digest)
                 if prior is not None:
@@ -347,7 +347,7 @@ def execute(name, branch, body):
     user = model_budget.require('execution')
     digest = _digest(branch, body.version, body.intent)
     with workspace(name) as (db, _):
-        identity = db.info()['save_id']
+        identity = db.catalog(branch)['save_id']
         prior = _receipt(db, branch, body, digest)
     if prior is not None:
         if user:
@@ -369,7 +369,7 @@ def execute(name, branch, body):
         if user:
             user.recheck()
         with workspace(name) as (db, _):
-            if db.info()['save_id'] != identity:
+            if db.catalog(branch)['save_id'] != identity:
                 raise Conflict('save replaced')
             prior = _receipt(db, branch, body, digest)
             if prior is None:

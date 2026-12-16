@@ -62,13 +62,14 @@ impl Engine {
     ) -> Result<Value> {
         name(&identity)?;
         source.backend.run(false, |src| {
-            let original: Catalog = serde_json::from_value(decode(META, &src.required(CATALOG)?)?)?;
+            let original = Catalog::load(src)?;
             if identity == original.save_id {
                 return Err(Error::Conflict("duplicate save identity"));
             }
             self.backend.run(true, |dst| {
                 fresh(dst)?;
                 let mut copy = Catalog {
+                    refs: None,
                     save_id: identity,
                     active: "main".into(),
                     active_revision: 0,

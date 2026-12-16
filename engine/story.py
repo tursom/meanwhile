@@ -620,7 +620,7 @@ def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False
     report = store = None
     if view.hot.get('$simulation') or isinstance(draft, dict) and 'simulation' in draft:
         from simulation import SimulationPipeline
-        next_id = db.info()['next']
+        next_id = db.catalog()['next']
         store, draft, report = SimulationPipeline().plan(view, draft, next_id, agent_version=agent_version)
     graph = WorldGraph._from_validated(state).commit(draft, recorder=recorder)
     after = graph._facts
@@ -709,10 +709,11 @@ def inspect_tree(db, args, *, branch=None, emit=print):
             emit('*' if name == branch else ' ', name, f'#{node}', '步', step)
     else:
         labels = {}
-        for name, pos in db.info()['branches'].items():
+        info = db.info()
+        for name, pos in info['branches'].items():
             node = pos['head']
             labels.setdefault(node, []).append(('*' if name == branch else '') + name)
-        for name, node in db.info()['tags'].items():
+        for name, node in info['tags'].items():
             labels.setdefault(node, []).append('@' + name)
         for node, parent, step in tree.nodes(db):
             emit(f'#{node}', f'← #{parent}' if parent is not None else '起点', '步', step,
@@ -931,7 +932,7 @@ def _assistant_read(db, path, args, branch, node, original_input):
     elif args.phase == 'clock':
         from simulation import SimulationPipeline
         _, _, report = SimulationPipeline().plan(
-            reader, args.draft, db.info()['next'], agent_version=token)
+            reader, args.draft, db.catalog()['next'], agent_version=token)
         result = projection.clock_trial(args.draft, report, recorder)
     else:
         require(args.phase == 'trial', '未知草稿查询')
@@ -999,7 +1000,7 @@ def execute(db, path, args, *, branch=None, emit=print):
         if retry:
             require(draft.get('input') == original_input, '重新生成必须沿用原玩家输入')
         _, _, report = SimulationPipeline().plan(
-            view, draft, db.info()['next'], agent_version=token)
+            view, draft, db.catalog()['next'], agent_version=token)
         emit(compact({'version': token, 'simulation': brief_simulation(report) if args.brief else report}))
         return
     if cmd == 'graph' and args.query == 'memories':
@@ -1028,7 +1029,7 @@ def execute(db, path, args, *, branch=None, emit=print):
         if view.hot.get('$simulation'):
             from simulation import SimulationPipeline
             _, preview, simulation_report = SimulationPipeline().plan(
-                view, preview, db.info()['next'],
+                view, preview, db.catalog()['next'],
                 agent_version=view_version(path, db, node, view.hot, view, branch=branch))
         state = view.preview(preview, args.observer)
     elif cmd in ('cast', 'map', 'visit', 'depart', 'control', 'graph') or (cmd == 'show' and args.json):

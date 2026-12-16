@@ -148,7 +148,7 @@ class SQLiteRepository:
             preview = render(db, path, args, branch)
             if args.version != preview['version'] or args.approval != preview['approval']:
                 raise story.VersionConflict('创世预演已变化，请重新预演并确认')
-            save_id = db.info()['save_id']
+            save_id = db.catalog(branch)['save_id']
         return storage.accounts.confirm(storage.principal, 'author.apply', save_id, branch,
                                         args.version, request_id, digest)
 
@@ -175,7 +175,7 @@ class SQLiteRepository:
 
             try:
                 with workspace(save, write=True, validate=validate) as (db, path):
-                    info = db.info()
+                    info = db.catalog(branch)
                     position = info['save_id'], info['branches'].get(branch)
                     if baseline and baseline[0] != position[0]:
                         raise story.VersionConflict('存档已替换，请重新读取')

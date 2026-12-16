@@ -21,10 +21,10 @@ class TimelineStore:
 
     def __init__(self, db):
         self._db = db
-        self.save_id = db.info()['save_id']
+        self.save_id = db.catalog()['save_id']
 
     def load(self, branch, *, head=None):
-        info = self._db.info()
+        info = self._db.catalog(branch)
         position = info['branches'][branch]
         if info['save_id'] != self.save_id or head not in (None, position['head']):
             raise Conflict('stale or foreign native frame')

@@ -1,6 +1,6 @@
 //! Offline WorldStore replication. Keep one source read transaction across all
 //! destination commits. The caller owns the private staging path and publication.
-use super::{name, Catalog, Engine, Node, CATALOG, META, NODE, RECEIPT};
+use super::{name, Catalog, Engine, Node, NODE, RECEIPT};
 use crate::{
     decode,
     storage::{Records, Scan},
@@ -72,7 +72,7 @@ struct Verified {
 fn inspect(path: &Path, backend: &str, target: Option<(&Path, &str)>) -> Result<Verified> {
     let mut source = open(path, backend, false)?;
     source.backend.run(false, |src| {
-        let catalog: Catalog = serde_json::from_value(decode(META, &src.required(CATALOG)?)?)?;
+        let catalog = Catalog::load(src)?;
         let nodes = catalog.check_timeline(src)?;
         let mut stream = Stream {
             src,

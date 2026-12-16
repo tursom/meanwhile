@@ -129,4 +129,4 @@ class TurnBinding:
             raise PermissionError('存档已指定其他执行宿主')
         db.binding = app if initial is None else replace(app, initial=initial)
         timeline.start(db, state)
-        return db.info()['save_id']
+        return db.catalog()['save_id']
