@@ -25,7 +25,7 @@ def build(m):
                                   importance='low')
     elasticity = m.property('elasticity', 'std.Percentage', '弹性', audience='self', unit='%', importance='low')
     strain = m.property('strain', 'std.Percentage', '张力/疲劳', audience='self', unit='%', importance='low')
-    object_ref = m.property('object', 'core.ItemRef', '插入物', audience='self')
+    object_ref = m.property('object', 'core.Text', '插入物引用', audience='self')
     depth = m.property('depth', millimetres, '深度', audience='self', unit='mm', importance='low')
     girth = m.property('girth', millimetres, '围度', audience='self', unit='mm', importance='low')
     gape_state = m.property('gape_state', insertion, '容纳状态', audience='self', importance='low')

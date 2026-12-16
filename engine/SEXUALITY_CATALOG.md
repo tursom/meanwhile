@@ -9,19 +9,19 @@
 已实现并可由标准库选用：
 
 - `body`（按需启用）：`Profile`、`body.Part` 节点、`body.PartStatus` 与 `Declares` 边。部位通过组合槽位和 `composition.HasPart` 挂接；不自动创建人体结构，初始化由故事/世界起始图或组合动作声明。
-- `sexuality`：唤起、高潮、勃起、外阴、阴蒂、肛门、胸部、口、局部刺激 `Stimulation`、扩张、插入、阴囊、阴茎等组件，以及刺激、高潮、恢复、插入/退出、扩张、设置刺激强度等动作。
+- `sexuality`：唤起、高潮、勃起、外阴、阴蒂、肛门、胸部、口、局部刺激 `Stimulation`、扩张、插入、阴囊、阴茎等组件，以及刺激、高潮、恢复、插入/退出、扩张、设置刺激强度等动作；`Insertion` 挂在接受侧 `body.Part` 或带 `devices.Receptacle` 的容纳物物品（如飞机杯）上；`Insertion.object: core.Text` 使用规范化引用 `item:` 或 `node:`（不接受人物引用），`sexuality.Insert` 会校验目标与对象均为真实存在的部位/物品，并在有上限时检查容纳深度/围度。
 - `intimacy`：同意、界限、事后照护、权力交换、关系结构、高风险协议等组件；已实现 `intimacy.PartUsage` 部位累计次数与 `intimacy.RecordUse` 动作。
 - `fluids`：通用物质枚举、体液批次/表面残留/储备、分泌配置 `Secretion` 等组件；16 种物质各自的账户组件（`*Account`，按持有者 × 物质挂载）；统一记账入口 `ApplyFlow`、`SetAccountCapacity`、`TransferAccount`、`Apply`、`Ingest`、`Eject`、`SetSecretion`、`TriggerSecretionBurst`。现有 `TransferDeposit`/`ConsumeDeposit`/`CleanDeposit` 与 `physiology` 的储备/膀胱动作和时间结算已同步维护账户。
 - `physiology`：周期储量、膀胱、满溢与时间结算；时间结算会同步对应物质的 `*Account` 累计产生/漏出。
 - `excretion`（按需启用）：`Bowel`、`Stool`、`Residue` 组件，`FillBowel`、`Defecate`/`Expel`、`LeakBowel`、`TransferStool`、`CleanResidue` 动作与周期时间结算；固态物用克独立记账，不进流体账户。
-- `devices`：玩具、束缚、锁具、清洁，新增 `ToyAttachment`、`Coupling`；`InsertToy`/`RemoveToy` 联动部位 `Insertion`、玩具状态与卫生计数；双端挂载、锁定/解锁、单端拆除、压力、通道开关与显式贯通流动作已实现；`CleanDevice` 同步清理玩具账户残留。
+- `devices`：玩具、束缚、锁具、清洁，新增 `ToyAttachment`、`Coupling`；`devices.MaterializeToy` 可在动作回合内将玩具物化为物品并挂载组件（随后同回合可应用）；`InsertToy`/`RemoveToy` 联动 `Insertion`、玩具状态与卫生计数，目标可为 `body.Part` 节点或带 `devices.Receptacle` 的容纳物；双端挂载、锁定/解锁、单端拆除、压力、通道开关与显式贯通流动作已实现；`CleanDevice` 同步清理玩具账户残留。
 - `exposure`：覆盖与可见表现；`fluids.Apply`/`Eject` 与贯通流在目标已有组件时更新 `wet_patch`/`wetness` 投影。
 - `content/intimacy_presets`：`Female` / `Male` / `Neutral` 三个原型仍使用人物上的固定 `sexuality.*` 组件预设，不改旧档。
 
 剩余边界与已知限制：
 
 1. 部位节点与模板仍由世界/故事起始图或 `composition.Attach` 初始化，没有独立的自动人体模板生成器；旧档不自动补建部位或账户。
-2. 世界实体化目前支持向**已存在**的物品/场景/节点账户转移与投影；标准库动作不能凭空创建新物品/节点，新世界实体仍由既有构建/编辑流程创建，也没有在引擎 GC 层强制“正余额禁止回收”的全局拦截。
+2. 世界实体化目前支持向**已存在**的物品/场景/节点账户转移与投影；`devices.MaterializeToy` 可在动作内创建玩具物品，但通用流体/场景节点仍不能由流体动作凭空创建，也没有在引擎 GC 层强制“正余额禁止回收”的全局拦截。
 3. 衣物阻隔通过让调用方把目标选为衣物物品表达，不自动根据覆盖关系推断遮挡；可见湿润投影只更新已有 `exposure.*` 组件，不自动挂载新组件。
 4. 刺激分泌按普通回合时长积分，`SetStimulation` 在动作时点触发跨阈值爆发；不模拟回合内的连续时间分段衰减或自动衰减（除非世界规则另行声明）。
 5. 部位替换后的历史统计继承、`fluids.Flow` 事件明细节点、按行为/对象拆分的统计、泌乳与消化吸收的更细剧本规则仍为可选扩展；连续物理碰撞和肌肉推挤不模拟。
@@ -246,8 +246,8 @@
 
 **挂载与身体状态：**
 
-- 玩具与身体的关系用显式关系边（如 `devices.AttachedTo`：玩具 → `body.Part` 或人物），不要把归属/穿着状态只存在玩具自己的字段里。
-- 插入接受侧在对应 `body.Part` 上建立/更新 `sexuality.Insertion`，其中 `object` 指向物品实体；动作检查部位存在、`receptive` 等语义、`sexuality.Dilation.trained` 与玩具 `girth` 的尺寸限制、润滑（可选世界规则）和安全上限。穿戴式玩具（如 strap-on）可以同时有一个穿戴者挂点和一个接受者插入引用，两个关系分别记录，不混为一个「user」字段。
+- 玩具与身体的关系用显式关系边/挂载组件（`devices.ToyAttachment`：玩具 → `body.Part` 或容纳物），不要把归属/穿着状态只存在玩具自己的字段里；动作可用 `devices.MaterializeToy` 在同回合先创建玩具物品，不要求玩家事先手工建档。
+- 插入接受侧在对应 `body.Part` 或带 `devices.Receptacle` 的容纳物物品上建立/更新 `sexuality.Insertion`，其中 `object` 以 `item:` 指向物品实体或以 `node:` 指向另一身体部位；动作检查部位存在、`receptive` 等语义、`sexuality.Dilation.trained` 与玩具 `girth` 的尺寸限制、润滑（可选世界规则）和安全上限。穿戴式玩具（如 strap-on）可以同时有一个穿戴者挂点和一个接受者插入引用，两个关系分别记录，不混为一个「user」字段。
 - **双头龙（双端玩具）**：一个物品实体只有一份，但它可以有多个端。每个端用独立挂载关系绑定到接受侧部位，例如 `devices.AttachedTo` 带 `end` 标识（`a`/`b`），两端可同时挂到两个人物（或同一人物的不同部位，是否允许由世界规则决定）；每个接受侧的 `sexuality.Insertion` 保存 `object` 指向同一物品并记录 `end`，两端各自检查该端的尺寸、部位、扩张上限和状态。物品不复制成两件，也不强制同时放进两个人背包：归属/位置仍按一个物品记录，挂载关系表达实际使用中的占用；从一端拔出只解除该端，另一端保持，全部拔出后物品回到持有者/场景。若两端尺寸/形态不同，需要每端几何字段或端部子实体，不能共用一个 `girth`。玩具上的流体账户属于物品本身（一种物质一个账户），双端不会自动把一端的体液传给另一端，除非显式转移规则；卫生状态和 `uses_since_clean` 属于整件玩具，按使用会话计数。
 - **两端对接/贯通类装置（如双端阴茎锁）：** 仍是同一个物品实体，接入方式不是把玩具插入腔道，而是用两个端分别套住/锁住两个部位（通常是双方对应的阴茎/龟头部位）。已实现 `devices.Coupling` 记录端数、每端适配方位的口径/覆盖长度范围、`state`（`unlocked/locked`）、`span`/`inner_gap`、`flexibility`/`max_extension`、`through`/`channel_state`、轴向 `pressure`/`max_pressure` 与钥匙引用，可叠加现有 `DeviceSafety` 和 `DeviceHygiene`。每个端通过部位上的 `devices.ToyAttachment`（含 `end`）绑定。锁定要求两端都已连接且兼容，上锁后单端不得拆除；解锁/拆除按 `AttachCouplingEnd`/`DetachCouplingEnd`/`LockCoupling`/`UnlockCoupling` 动作记录，`ApplyCouplingPressure` 与 `SetCouplingChannel` 管理压力和通道。
 - **零间距与贴合：** `span`/`inner_gap = 0` 合法，表示两端内端面固定贴合，不等于装置不存在；它与每端的覆盖长度（`a_length`/`b_length`，可为 0，表示只在端面/龟头处固定而不包覆阴茎体）是两回事。锁定后两端属于同一联动组件：任何试图把两个挂载部位分离超过 `max_extension` 的动作、移动或场景切换都必须拒绝或要求先解锁/按规则强行处理；拉开会增加 `pressure`/张力，靠近则减小。零间距且刚性固定时，双方部位始终贴合；基础引擎不模拟肌肉和连续物理碰撞，但可通过挂载关系、移动约束和压力规则保证「不能分开」，由玩家/规则决定推挤和刺激。

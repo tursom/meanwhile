@@ -235,7 +235,7 @@ class Systems(unittest.TestCase):
         roles = {'actor': ACTOR, 'device': 'item:toy', 'target': 'node:part'}
         self.act('devices.InsertToy', roles, end='a', depth=50)
         self.assertEqual(self.attached['node:part']['sexuality.Insertion'],
-                         {'object': 'toy', 'depth': 50, 'girth': 30, 'state': 'inserted'})
+                         {'object': 'item:toy', 'depth': 50, 'girth': 30, 'state': 'inserted'})
         self.assertEqual(self.attached['node:part']['devices.ToyAttachment'],
                          {'device': 'toy', 'end': 'a', 'mode': 'inserted'})
         self.assertEqual(self.attached['item:toy']['devices.Insertable']['status'], 'applied')
@@ -252,6 +252,7 @@ class Systems(unittest.TestCase):
         self.assertNotIn('node:part', self.attached)
         self.act('devices.RemoveToy', second)
         self.assertEqual(self.attached['item:toy']['devices.Insertable']['status'], 'removed')
+        self.reject('devices.InsertToy', {**roles, 'target': ACTOR}, end='a', depth=30)
         self.act('devices.CleanDevice', {'device': 'item:toy'})
         self.assertEqual(self.attached['item:toy']['fluids.SemenAccount']['current'], 0)
         self.assertEqual(self.attached['item:toy']['fluids.SemenAccount']['removed'], 5)
@@ -330,6 +331,70 @@ class Systems(unittest.TestCase):
         self.assertEqual(self.attached[OTHER]['reproduction.Lactation']['milk']['current'], 25)
         self.assertEqual(self.attached[OTHER]['fluids.BreastMilkAccount']['received'], 10)
 
+    def test_insertion_requires_body_parts_and_real_objects(self):
+        self.setup_state(('sexuality', 'body'), {})
+        self.act('sexuality.Insert', {'subject': 'node:part', 'object': 'item:toy'}, depth=20, girth=8)
+        self.assertEqual(self.attached['node:part']['sexuality.Insertion'],
+                         {'object': 'item:toy', 'depth': 20, 'girth': 8, 'state': 'inserted'})
+        self.act('sexuality.Withdraw', {'subject': 'node:part'})
+        self.act('sexuality.Insert', {'subject': 'node:part', 'object': 'node:second'}, depth=15, girth=6)
+        self.assertEqual(self.attached['node:part']['sexuality.Insertion']['object'], 'node:second')
+        self.act('sexuality.Withdraw', {'subject': 'node:part'})
+        self.reject('sexuality.Insert', {'subject': ACTOR, 'object': 'item:toy'}, depth=10, girth=5)
+        self.reject('sexuality.Insert', {'subject': 'item:toy', 'object': 'item:toy'}, depth=10, girth=5)
+        self.reject('sexuality.Insert', {'subject': 'node:part', 'object': 'character:guild'}, depth=10, girth=5)
+        self.reject('sexuality.Insert', {'subject': 'node:part', 'object': 'item:missing'}, depth=10, girth=5)
+        self.reject('sexuality.Insert', {'subject': 'node:part', 'object': 'node:missing'}, depth=10, girth=5)
+        self.reject('sexuality.Insert', {'subject': 'node:missing', 'object': 'item:toy'}, depth=10, girth=5)
+
+    def test_insertion_accepts_receptacle_items(self):
+        items = (*ITEMS, 'cup')
+        self.setup_state(('sexuality', 'body', 'devices'), {
+            'item:cup': {'devices.Receptacle': {'kind': 'neutral', 'material': 'silicone',
+                                                'depth': 150, 'girth': 40}},
+            'item:toy': {'devices.Insertable': {'kind': 'dildo', 'material': 'silicone', 'girth': 30,
+                                                'length': 120, 'vibration': 'none', 'status': 'stored'}},
+        }, items=items)
+        self.act('sexuality.Insert', {'subject': 'item:cup', 'object': 'node:part'}, depth=100, girth=30)
+        self.assertEqual(self.attached['item:cup']['sexuality.Insertion'],
+                         {'object': 'node:part', 'depth': 100, 'girth': 30, 'state': 'inserted'})
+        self.reject('sexuality.Insert', {'subject': 'item:cup', 'object': 'node:second'}, depth=151, girth=30)
+        self.act('sexuality.Withdraw', {'subject': 'item:cup'})
+        self.reject('sexuality.Insert', {'subject': 'item:toy', 'object': 'node:part'}, depth=50, girth=20)
+        roles = {'actor': ACTOR, 'device': 'item:toy', 'target': 'item:cup'}
+        self.act('devices.InsertToy', roles, end='a', depth=80)
+        self.assertEqual(self.attached['item:cup']['sexuality.Insertion']['object'], 'item:toy')
+        self.assertEqual(self.attached['item:cup']['devices.ToyAttachment']['device'], 'toy')
+        self.act('devices.RemoveToy', roles)
+
+    def test_materialize_toy_creates_item_and_can_be_used_same_turn(self):
+        import state as simulation
+        root = simulation.initial('春节')
+        actions = [
+            {'id': 'key', 'type': 'devices.MaterializeToy', 'roles': {'actor': 'character:anna'},
+             'params': {'item': 'toy_key', 'name': '小钥匙'}},
+            {'id': 'lock', 'type': 'devices.MaterializeToy', 'roles': {'actor': 'character:anna'},
+             'params': {'item': 'flat_lock', 'name': '平板锁', 'components': {
+                 'devices.Chastity': {'state': 'unlocked', 'key_item': 'toy_key', 'keyholder': 'anna'}}}},
+            {'id': 'plug', 'type': 'devices.MaterializeToy', 'roles': {'actor': 'character:anna'},
+             'params': {'item': 'anal_plug', 'name': '肛塞', 'components': {
+                 'devices.Insertable': {'kind': 'plug', 'material': 'silicone', 'girth': 25,
+                                        'length': 90, 'vibration': 'none', 'status': 'stored'},
+                 'devices.DeviceHygiene': {'state': 'clean', 'uses_since_clean': 0, 'note': '新'}}}},
+            {'id': 'wear', 'type': 'devices.ApplyInsertable',
+             'roles': {'device': 'item:anal_plug'}, 'params': {}},
+            {'id': 'lock_it', 'type': 'devices.LockChastity',
+             'roles': {'actor': 'character:anna', 'device': 'item:flat_lock'}, 'params': {}},
+        ]
+        after = simulation.advance(root, {'input': '准备玩具', 'narration': '准备好玩具。',
+                                          'minutes': 0, 'actions': actions})
+        for key in ('toy_key', 'flat_lock', 'anal_plug'):
+            self.assertIn(key, after['items'])
+            self.assertIn(key, after['characters']['anna']['inventory'])
+            self.assertIn('item:' + key, after['generations'])
+        self.assertEqual(after['components']['item:flat_lock']['devices.Chastity']['state'], 'locked')
+        self.assertEqual(after['components']['item:anal_plug']['devices.Insertable']['status'], 'applied')
+        self.assertEqual(len(after['turn']['outcomes']), 5)
     def test_apply_eject_projection_and_item_barrier(self):
         self.setup_state(('fluids', 'exposure', 'body'), {
             ACTOR: {'fluids.SemenAccount': account(current=20, produced=20)},

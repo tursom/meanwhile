@@ -167,7 +167,7 @@ components:
 | `Chest` | `engorgement` 充血程度百分数；`sensitivity` 当前敏感度百分数 | `self` |
 | `ArousalSigns` | `flush` 潮红、`sweat` 出汗、`trembling` 颤抖、`vocalization` 发声程度，均为百分数 | `self` |
 | `Dilation` | `current` 当前口径（mm）、`trained` 已训练上限（mm）、`elasticity` 弹性百分数、`strain` 张力/疲劳百分数 | `self` |
-| `Insertion` | `object: core.ItemRef` 当前插入物；`depth` 深度（mm）、`girth` 围度（mm）；`state: InsertionState` 为 `partial` 部分、`inserted` 已插入、`retained` 留置 | `self` |
+| `Insertion` | 挂在接受侧 `body.Part` 或带 `devices.Receptacle` 的物品上；`object: core.Text` 为 `item:<物品>` 或 `node:<身体部位>`（不接受人物引用）；`depth` 深度（mm）、`girth` 围度（mm）；`state: InsertionState` 为 `partial` 部分、`inserted` 已插入、`retained` 留置 | `self` |
 | `Penis` | `girth` 围度（mm）、`engorgement` 充血百分数；`urethral_opening: UrethralOpening` 为 `closed` 闭合、`slightly_open` 微张、`stretched` 被撑开 | `self` |
 | `Scrotum` | `length` 下垂长度（mm）、`tension` 张力百分数、`strain` 疲劳百分数、`load` 当前负重（g） | `self` |
 | `Recovery` | `fatigue` 疲劳、`soreness` 酸痛百分数、`cooldown` 冷却分钟 | `self` |
@@ -222,8 +222,11 @@ components:
 | `DeviceHygiene` | `state: HygieneState` 为 `clean/used/soiled/needs_cleaning`；`uses_since_clean` 未清洁使用次数；`note` 清洁备注 | `self` |
 | `SensationTool` | `kind: SensationKind` 为 `impact/temperature/electrical/edge/needle/blood/breath/other`；`material`；`intensity`/`max_intensity`；`state` | 种类/材质 `observable`，强度/状态 `self` |
 | `Catheter` | `kind: CatheterType` 为 `straight/indwelling/other`；`size` 口径（mm）；`balloon_volume` 球囊容量（ml）；`drainage` 为 `none/open/closed`；`state` 为 `stored/inserted/removed` | 种类/口径 `observable`，其余 `self` |
+| `Receptacle` | 挂在容纳物物品上的接受腔：`kind: ReceptacleKind` 为 `mouth/vaginal/anal/neutral/other`、`material` 材质、`depth` 最大容纳深度（mm，0 表示未声明上限）、`girth` 最大容纳围度（mm，0 表示未声明上限） | 外观与上限 `observable` |
 | `ToyAttachment` | 挂在身体部位或穿戴者上的挂载记录：`device: core.ItemRef` 玩具、`end` 为 `a/b`、`mode` 为 `inserted/coupled/worn` | `self` |
 | `Coupling` | `ends` 端数（1–2）、`state` 为 `unlocked/locked`、`span` 内端面间距（mm）、`flexibility` 为 `rigid/flexible`、`max_extension`（mm）、`through` 贯通通道、`channel_state` 为 `open/blocked`、`pressure`/`max_pressure` 百分数、每端口径/长度范围 `a_min_girth/a_max_girth/a_length/b_min_girth/b_max_girth/b_length`、`key_item`/`keyholder` 钥匙引用 | 外观/锁闭状态 `observable`，通道、压力与钥匙 `self` |
+
+玩具可先由动作 `devices.MaterializeToy` 物化为 `item:<id>` 并挂载上述组件，再在同一回合内调用 `devices.ApplyInsertable` / `devices.LockChastity` / `devices.InsertToy` 等动作；`InsertToy` 和 `sexuality.Insert` 的接受侧可为 `body.Part` 节点（`InsertToy` 要求 `receptive=true`），或挂载 `devices.Receptacle` 的容纳物物品（如飞机杯）。
 
 ### fluids · 体液、分泌物与储备
 

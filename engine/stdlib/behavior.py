@@ -90,18 +90,77 @@ def recover(state, roles, params):
     return _action('recover', state, roles['subject'], RECOVERY, params)
 
 
+def _part_ref(state, ref, message):
+    from composition import is_part
+    if (not isinstance(ref, str) or not ref.startswith('node:')
+            or ref[5:] not in state.get('graph', {}).get('nodes', {}) or not is_part(state, ref)):
+        raise ValueError(message)
+    return ref
+
+
+def _receptive_target(state, ref, message='目标须为身体部位或带 devices.Receptacle 的容纳物'):
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError(message)
+    if ref.startswith('node:'):
+        _part_ref(state, ref, message)
+        node = state['graph']['nodes'].get(ref[5:], {})
+        if node.get('properties', {}).get('receptive') is not True:
+            raise ValueError('目标部位不可容纳')
+        return ref
+    if ref.startswith('item:'):
+        if ref[5:] not in state.get('items', {}):
+            raise ValueError(message)
+        if 'devices.Receptacle' not in state.get('components', {}).get(ref, {}):
+            raise ValueError(message)
+        return ref
+    raise ValueError(message)
+
+
+def _receptacle_limits(state, target, depth, girth):
+    receptacle = state.get('components', {}).get(target, {}).get('devices.Receptacle')
+    if receptacle is None:
+        return
+    if receptacle['depth'] > 0 and depth > receptacle['depth']:
+        raise ValueError('插入深度超过容纳腔上限')
+    if receptacle['girth'] > 0 and girth > receptacle['girth']:
+        raise ValueError('插入围度超过容纳腔上限')
+
+
+def _insert_object(state, ref):
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError('插入物须为已存在的物品或身体部位')
+    if ref.startswith('item:'):
+        if ref[5:] not in state.get('items', {}):
+            raise ValueError('插入物须为已存在的物品或身体部位')
+        return ref
+    if ref.startswith('node:'):
+        return _part_ref(state, ref, '插入物须为已存在的物品或身体部位')
+    raise ValueError('插入物须为已存在的物品或身体部位')
+
+
 def insert(state, roles, params):
     _keys(roles, {'subject', 'object'})
     _keys(params, {'depth', 'girth'})
-    _positive(params['depth'])
-    _positive(params['girth'])
-    return _action('insert', state, roles['subject'], INSERTION, params, roles['object'])
+    depth = _positive(params['depth'])
+    girth = _positive(params['girth'])
+    subject = _receptive_target(state, roles['subject'], '插入目标须为身体部位或容纳物')
+    attached = state.get('components', {}).get(subject, {})
+    if INSERTION in attached:
+        raise ValueError('已有插入状态，不能重复挂载')
+    object_ref = _insert_object(state, roles['object'])
+    dilation = attached.get(DILATION)
+    if dilation is not None and girth > dilation['trained']:
+        raise ValueError('插入围度超过已训练上限')
+    _receptacle_limits(state, subject, depth, girth)
+    return {subject: {INSERTION: {'object': object_ref, 'depth': depth, 'girth': girth,
+                                  'state': 'inserted'}}}
 
 
 def withdraw(state, roles, params):
     _keys(roles, {'subject'})
     _keys(params, set())
-    return _action('withdraw', state, roles['subject'], INSERTION, params)
+    subject = _receptive_target(state, roles['subject'], '插入目标须为身体部位或容纳物')
+    return _action('withdraw', state, subject, INSERTION, params)
 
 
 def stretch(state, roles, params):
@@ -1160,12 +1219,7 @@ def insert_toy(state, roles, params):
         raise ValueError('该端已连接部位')
     if target in {owner for owner, _ in attachments.values()}:
         raise ValueError('目标已有连接或插入')
-    from composition import is_part
-    if not is_part(state, target):
-        raise ValueError('目标须为身体部位')
-    node = state['graph']['nodes'].get(target[5:], {})
-    if node.get('properties', {}).get('receptive') is not True:
-        raise ValueError('目标部位不可容纳')
+    _receptive_target(state, target)
     if target in state['components'] and 'sexuality.Insertion' in state['components'][target]:
         raise ValueError('目标已有插入状态')
     if target in state['components'] and 'devices.ToyAttachment' in state['components'][target]:
@@ -1179,10 +1233,11 @@ def insert_toy(state, roles, params):
     depth = params.get('depth', insertable['length'])
     if type(depth) is not int or not 1 <= depth <= LIMIT:
         raise ValueError('插入深度须为正整数')
+    _receptacle_limits(state, target, depth, girth)
     old_status = insertable['status']
     edits = {
         target: {
-            'sexuality.Insertion': {'object': ref, 'depth': depth, 'girth': girth, 'state': 'inserted'},
+            'sexuality.Insertion': {'object': device, 'depth': depth, 'girth': girth, 'state': 'inserted'},
             'devices.ToyAttachment': {'device': ref, 'end': end, 'mode': 'inserted'},
         }
     }
@@ -1214,10 +1269,11 @@ def remove_toy(state, roles, params):
     device = roles['device']
     ref = _toy_item_key(state, device)
     target = roles['target']
+    _receptive_target(state, target)
     attached = state['components'].get(target, {})
     attachment = attached.get('devices.ToyAttachment')
     insertion = attached.get(INSERTION)
-    if attachment is None or attachment['device'] != ref or insertion is None or insertion['object'] != ref:
+    if attachment is None or attachment['device'] != ref or insertion is None or insertion['object'] != device:
         raise ValueError('目标未插入该玩具')
     if 'end' in params and params['end'] != attachment['end']:
         raise ValueError('玩具端不匹配')

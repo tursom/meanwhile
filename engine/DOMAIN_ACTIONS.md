@@ -110,16 +110,17 @@ actions:
 | `sexuality.RecordClimax` | `roles.subject` 处于 `sexuality.Climax` 的 `aroused` 或 `edging` 阶段；转为 `climax` 并累计高潮次数，不能从其他阶段直接结算。 |
 | `sexuality.Recover` | `roles.subject` 有 `sexuality.Recovery`；`minutes` 为正整数，减少冷却并恢复疲劳/酸痛，不得低于零。 |
 | `sexuality.Stretch` | `roles.subject` 有 `sexuality.Dilation`；`diameter` 不超过 `trained` 且确实变化，更新当前口径。 |
-| `sexuality.Insert` | `roles.subject` 尚无 `sexuality.Insertion`，`roles.object` 是已有物品；`depth`、`girth` 为正整数；有 `Dilation` 时检查 `girth <= trained`，挂载插入状态。 |
-| `sexuality.Withdraw` | `roles.subject` 有 `sexuality.Insertion`，移除整个插入组件。 |
+| `sexuality.Insert` | `roles.subject` 须为可容纳的 `body.Part` 节点或挂载 `devices.Receptacle` 的物品，且尚无 `sexuality.Insertion`；`roles.object` 须为已有物品（`item:<id>`）或 `body.Part` 节点（`node:<id>`），不接受人物引用；`depth`、`girth` 为正整数；有 `Dilation` 时检查 `girth <= trained`，有 `Receptacle` 且声明上限时检查深度/围度，以规范化引用挂载插入状态。 |
+| `sexuality.Withdraw` | `roles.subject` 须为 `body.Part` 节点或带 `devices.Receptacle` 的物品且挂有 `sexuality.Insertion`，移除该组件。 |
 | `sexuality.SetStimulation` | `roles.subject` 挂载/更新 `sexuality.Stimulation.intensity`（0–100，须变化）；若跨越阈值、冷却为零且存在 `fluids.Secretion`，同轮结算反射爆发并进入冷却。 |
 | `devices.LockChastity` / `UnlockChastity` | `roles.actor` 必须是 `roles.device` 上 `devices.Chastity.keyholder`，并在 `unlocked` 与 `locked` 之间转换。 |
 | `devices.SetDeviceIntensity` | `roles.device` 有 `devices.DeviceControl`；`intensity` 为非负整数且不超过 `max_intensity`，必须发生变化。 |
 | `devices.SetDeviceMode` | `roles.device` 有 `devices.DeviceControl`；设置变化的 `mode`，并同步 `off` 与 `active/stored` 状态。 |
 | `devices.CleanDevice` | `roles.device` 有 `devices.DeviceHygiene`；清为 `clean` 并把未清洁使用次数归零，已清洁时拒绝；同时把设备上各 `*Account.current` 归零并计入 `removed`。 |
 | `devices.ApplyRestraint` / `RemoveRestraint` | `roles.device` 有 `devices.Restraint`；在 `stored/removed` 与 `applied` 之间转换。 |
+| `devices.MaterializeToy` | `roles.actor` 为人物；`item` 为新物品 ID、`name` 为名称、可选 `components` 为组件初值映射。在同一回合创建挂载这些组件的 `item:<item>` 并加入行动者随身物品栏，生成代次记录；随后可在同一回合内直接用 `ApplyInsertable`、`LockChastity`、`InsertToy` 等动作引用该物品。 |
 | `devices.ApplyInsertable` / `RemoveInsertable` | `roles.device` 有 `devices.Insertable`；兼容旧接口，在 `stored/removed` 与 `applied` 之间转换；仍有 `ToyAttachment` 时 `RemoveInsertable` 拒绝，须改用 `RemoveToy`。 |
-| `devices.InsertToy` / `RemoveToy` | `roles.actor` 为人物、`roles.device` 为物品、`roles.target` 为身体部位；检查 `receptive`、`Dilation.trained`、`Insertable.girth` 与重复挂载，同时写入/移除目标的 `sexuality.Insertion` 和 `devices.ToyAttachment`，同步玩具状态与卫生计数（按会话计数）。双端玩具用 `end=a/b` 分别插入不同部位。 |
+| `devices.InsertToy` / `RemoveToy` | `roles.actor` 为人物、`roles.device` 为物品、`roles.target` 须为 `body.Part` 节点或带 `devices.Receptacle` 的容纳物物品；检查可容纳性、`Dilation.trained`/`Receptacle` 上限、`Insertable.girth` 与重复挂载，同时写入/移除目标的 `sexuality.Insertion` 和 `devices.ToyAttachment`，同步玩具状态与卫生计数（按会话计数）。双端玩具用 `end=a/b` 分别插入不同部位。 |
 | `devices.AttachCouplingEnd` / `DetachCouplingEnd` | `devices.AttachCouplingEnd` 把 `item:<device>` 的某一端 `a/b` 通过 `devices.ToyAttachment(mode=coupled)` 绑定到兼容部位并检查口径范围；锁定后不能拆除。 |
 | `devices.LockCoupling` / `UnlockCoupling` | `roles.actor` 须为 `devices.Coupling.keyholder`；锁定要求所需两端都已连接且不同部位，解锁要求当前已锁定。 |
 | `devices.ApplyCouplingPressure` / `SetCouplingChannel` | 前者要求两端已连接并设置变化的 `pressure`，受 `max_pressure` 与 `DeviceSafety.safe_limit` 约束；后者仅在 `through=true` 时切换 `open/blocked`。 |

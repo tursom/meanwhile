@@ -28,15 +28,17 @@ def fields(components):
 
 
 class DomainActions(unittest.TestCase):
-    def setup_state(self, modules, components, items=('raw', 'dye', 'a', 'b')):
+    def setup_state(self, modules, components, items=('raw', 'dye', 'a', 'b'), nodes=None):
         self.modules = stdlib.select(modules)
         self.state = {
             'definitions': type_modules.builtin_definitions(stdlib=modules), 'components': {},
             'characters': {'hub': {}, 'guild': {}}, 'relationships': {'hub->guild': {}}, 'scenes': {},
             'items': {name: {'location': None} for name in items},
-            'graph': {'node_types': {}, 'edge_types': {}, 'nodes': {'job': {'type': 'graph.Job'}},
+            'graph': {'node_types': {}, 'edge_types': {},
+                      'nodes': {'job': {'type': 'graph.Job'}, **(nodes or {})},
                       'edges': {'link': {'source': ACTOR, 'target': 'character:guild', 'enabled': True}}},
         }
+        type_modules.install_graph(self.state)
         type_modules.apply_components(self.state, components, [])
         type_modules.validate(self.state)
         self.attached = self.state['components']
@@ -227,13 +229,19 @@ class DomainActions(unittest.TestCase):
                          {'level': 'light', 'state': 'complete', 'notes': '休息'})
 
     def test_sexuality_actions_validate_limits_and_roll_back(self):
-        self.setup_state(('sexuality',), {ACTOR: {
-            'sexuality.Arousal': {'arousal': 20, 'pleasure': 10, 'overstimulation': 0},
-            'sexuality.Climax': {'phase': 'aroused', 'orgasms': 0},
-            'sexuality.Recovery': {'fatigue': 10, 'soreness': 5, 'cooldown': 30},
-            'sexuality.Dilation': {'current': 5, 'trained': 10, 'elasticity': 50, 'strain': 0},
-        }}, items=('raw', 'dye', 'a', 'b', 'toy'))
+        nodes = {'part': {'type': 'body.Part', 'properties': {'receptive': True}}}
+        self.setup_state(('sexuality', 'body'), {
+            ACTOR: {
+                'sexuality.Arousal': {'arousal': 20, 'pleasure': 10, 'overstimulation': 0},
+                'sexuality.Climax': {'phase': 'aroused', 'orgasms': 0},
+                'sexuality.Recovery': {'fatigue': 10, 'soreness': 5, 'cooldown': 30},
+            },
+            'node:part': {
+                'sexuality.Dilation': {'current': 5, 'trained': 10, 'elasticity': 50, 'strain': 0},
+            },
+        }, items=('raw', 'dye', 'a', 'b', 'toy'), nodes=nodes)
         subject = {'subject': ACTOR}
+        part = {'subject': 'node:part'}
         self.act('sexuality.Stimulate', subject, arousal=15, pleasure=10)
         self.assertEqual(self.attached[ACTOR]['sexuality.Arousal'],
                          {'arousal': 35, 'pleasure': 20, 'overstimulation': 0})
@@ -246,20 +254,23 @@ class DomainActions(unittest.TestCase):
         self.act('sexuality.Recover', subject, minutes=10)
         self.assertEqual(self.attached[ACTOR]['sexuality.Recovery'],
                          {'fatigue': 0, 'soreness': 0, 'cooldown': 20})
-        self.act('sexuality.Stretch', subject, diameter=8)
-        self.reject('sexuality.Stretch', subject, diameter=11)
-        self.reject('sexuality.Stretch', subject, diameter=8)
-        self.reject('sexuality.Insert', {'subject': ACTOR, 'object': 'item:missing'}, depth=20, girth=8)
-        self.act('sexuality.Insert', {'subject': ACTOR, 'object': 'item:toy'}, depth=20, girth=8)
-        self.assertEqual(self.attached[ACTOR]['sexuality.Insertion'],
-                         {'object': 'toy', 'depth': 20, 'girth': 8, 'state': 'inserted'})
+        self.act('sexuality.Stretch', part, diameter=8)
+        self.reject('sexuality.Stretch', part, diameter=11)
+        self.reject('sexuality.Stretch', part, diameter=8)
+        self.reject('sexuality.Insert', {'subject': 'node:part', 'object': 'item:missing'}, depth=20, girth=8)
         self.reject('sexuality.Insert', {'subject': ACTOR, 'object': 'item:toy'}, depth=20, girth=8)
-        self.act('sexuality.Withdraw', subject)
-        self.assertNotIn('sexuality.Insertion', self.attached[ACTOR])
-        self.reject('sexuality.Withdraw', subject)
-        self.setup_state(('sexuality',), {ACTOR: {
-            'sexuality.Dilation': {'current': 5, 'trained': 5, 'elasticity': 50, 'strain': 0}}})
-        self.reject('sexuality.Insert', {'subject': ACTOR, 'object': 'item:toy'}, depth=20, girth=8)
+        self.act('sexuality.Insert', {'subject': 'node:part', 'object': 'item:toy'}, depth=20, girth=8)
+        self.assertEqual(self.attached['node:part']['sexuality.Insertion'],
+                         {'object': 'item:toy', 'depth': 20, 'girth': 8, 'state': 'inserted'})
+        self.reject('sexuality.Insert', {'subject': 'node:part', 'object': 'item:toy'}, depth=20, girth=8)
+        self.act('sexuality.Withdraw', part)
+        self.assertEqual(self.attached['node:part'], {'sexuality.Dilation':
+                         {'current': 8, 'trained': 10, 'elasticity': 50, 'strain': 0}})
+        self.reject('sexuality.Withdraw', part)
+        self.setup_state(('sexuality', 'body'), {'node:part': {
+            'sexuality.Dilation': {'current': 5, 'trained': 5, 'elasticity': 50, 'strain': 0}}},
+            items=('raw', 'dye', 'a', 'b', 'toy'), nodes=nodes)
+        self.reject('sexuality.Insert', {'subject': 'node:part', 'object': 'item:toy'}, depth=20, girth=8)
 
     def test_device_actions_lock_adjust_clean_and_wear(self):
         self.setup_state(('devices',), {

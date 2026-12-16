@@ -13,6 +13,7 @@ actions = frozenset({
     'spatial.Move', 'spatial.SetDoor',
     'inventory.PickUp', 'inventory.Drop', 'inventory.Give', 'inventory.Hold', 'inventory.Release',
     'equipment.Wear', 'equipment.TakeOff', *clothing.ACTIONS,
+    'devices.MaterializeToy',
 })
 
 
@@ -131,6 +132,9 @@ def _plan(state, request):
 def execute(state: dict, action: dict, *, trace=None) -> list[dict]:
     """Apply one action atomically. The caller owns authorization and queue rollback."""
     request = Action.model_validate(action)
+    if request.type == 'devices.MaterializeToy':
+        import toy_actions
+        return toy_actions.execute(state, request, trace=trace)
     if request.type in clothing.ACTIONS:
         _ref(state, request.roles, 'actor', 'character')
         if request.type == 'clothing.ChangeFootwear':

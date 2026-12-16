@@ -39,6 +39,8 @@ def build(m):
     catheter_type = m.define('CatheterType', 'core.Enum', values=['straight', 'indwelling', 'other'])
     drainage_mode = m.define('DrainageMode', 'core.Enum', values=['none', 'open', 'closed'])
     catheter_state = m.define('CatheterState', 'core.Enum', values=['stored', 'inserted', 'removed'])
+    receptacle_kind = m.define('ReceptacleKind', 'core.Enum',
+                               values=['mouth', 'vaginal', 'anal', 'neutral', 'other'])
     attachment_mode = m.define('ToyAttachmentMode', 'core.Enum', values=['inserted', 'coupled', 'worn'])
     end_label = m.define('EndLabel', 'core.Enum', values=['a', 'b'])
     coupling_state = m.define('CouplingState', 'core.Enum', values=['unlocked', 'locked'])
@@ -94,6 +96,12 @@ def build(m):
                                 importance='low')
     drainage = m.property('drainage', drainage_mode, '引流状态', audience='self', importance='low')
     catheter_state_prop = m.property('catheter_state', catheter_state, '导尿管状态', audience='self')
+    receptacle_kind_prop = m.property('receptacle_kind', receptacle_kind, '容纳腔类型',
+                                      audience='observable', importance='low')
+    receptacle_depth = m.property('receptacle_depth', millimetres, '最大容纳深度', audience='observable',
+                                  unit='mm', importance='low')
+    receptacle_girth = m.property('receptacle_girth', millimetres, '最大容纳围度', audience='observable',
+                                  unit='mm', importance='low')
 
     attachment_device = m.property('attachment_device', 'core.ItemRef', '连接玩具', audience='self')
     attachment_end = m.property('attachment_end', end_label, '玩具端', audience='self', importance='low')
@@ -173,7 +181,11 @@ def build(m):
                 balloon_volume=balloon_volume,
                 drainage=drainage,
                 state=catheter_state_prop)
-
+    m.component('Receptacle',
+                kind=receptacle_kind_prop,
+                material=material_prop,
+                depth=receptacle_depth,
+                girth=receptacle_girth)
 
     m.component('ToyAttachment',
                 device=attachment_device,
