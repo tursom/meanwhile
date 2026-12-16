@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Compass, LogIn, RefreshCw } from 'lucide-react';
-import { ApiError, authConfig, signIn, type AuthConfig, type Me } from '../api';
+import { ApiError, authConfig, restoreSession, signIn, type AuthConfig, type Me } from '../api';
 
 type Identity = { config: AuthConfig; me: Me };
 export const ResourceRevision = createContext<string | undefined>(undefined);
@@ -53,8 +53,15 @@ export function SessionGate({ children }: { children: ReactNode }) {
     setError('');
     authConfig(signal).then(async next => {
       if (signal.aborted) return;
-      setConfig(next);
-      if (next.mode === 'single' && next.local) setMe(await signIn('local', {}, signal, closed));
+      if (next.mode === 'single' && next.local) {
+        setConfig(next);
+        setMe(await signIn('local', {}, signal, closed));
+      } else {
+        const restored = await restoreSession(signal, closed);
+        if (signal.aborted) return;
+        setConfig(next);
+        setMe(restored);
+      }
     }).catch(ex => { if (!signal.aborted) setError(ex.message); })
       .finally(() => { if (!signal.aborted) setBusy(false); });
     return () => controller.abort();

@@ -67,27 +67,63 @@ export async function authConfig(signal: AbortSignal) {
   return decode<AuthConfig>(await send('/auth/config', { signal }));
 }
 
+const sessionKey = 'meanwhile.admin.session';
+
+function saveSessionToken(token?: string) {
+  try {
+    if (token) sessionStorage.setItem(sessionKey, token);
+    else sessionStorage.removeItem(sessionKey);
+  } catch {
+    // 禁用浏览器存储时，当前页面仍可使用内存中的会话。
+  }
+}
+
+export async function restoreSession(signal: AbortSignal, onClose: Session['close']) {
+  let token: string | null;
+  try { token = sessionStorage.getItem(sessionKey); } catch { return; }
+  if (!token) return;
+  if (!/^[A-Za-z0-9_-]+$/.test(token)) {
+    saveSessionToken();
+    return;
+  }
+  try {
+    return await openSession(token, 'password', signal, onClose);
+  } catch (ex) {
+    signal.throwIfAborted();
+    if (!(ex instanceof ApiError && [401, 403].includes(ex.status))) throw ex;
+    saveSessionToken();
+    onClose('会话已失效，请重新登录。');
+  }
+}
+
 export async function signIn(method: 'login' | 'register' | 'activate' | 'local', body: object,
-  signal: AbortSignal, onClose: (message: string) => void) {
+  signal: AbortSignal, onClose: Session['close']) {
   const { token, expires_at } = await decode<{ token: string; expires_at: number }>(
     await send(`/auth/${method}`, { method: 'POST', body: JSON.stringify(body), signal }));
   signal.throwIfAborted();
   if (!token || !(expires_at * 1000 > Date.now())) throw Error('登录会话无效');
+  return openSession(token, method === 'local' ? 'local' : 'password', signal, onClose, expires_at);
+}
+
+async function openSession(token: string, method: Me['login_method'], signal: AbortSignal,
+  onClose: Session['close'], expiresAt = Infinity) {
   const me = await decode<Me>(await send('/me', { signal }, token));
   signal.throwIfAborted();
-  const expires = Math.min(expires_at, me.expires_at) * 1000;
-  if (me.credential_kind !== 'session' || !['local', 'password'].includes(me.login_method) || !(expires > Date.now()))
-    throw Error('登录会话无效');
+  const expires = Math.min(expiresAt, me.expires_at) * 1000;
+  if (me.credential_kind !== 'session' || me.login_method !== method || !(expires > Date.now()))
+    throw new ApiError('登录会话无效', 401);
   const controller = new AbortController();
   const timer = setTimeout(() => close('会话已到期，请重新登录。'), expires - Date.now());
   function close(message: string) {
     if (session?.controller !== controller) return;
     session = undefined;
+    saveSessionToken();
     clearTimeout(timer);
     controller.abort();
     onClose(message);
   }
   session = { token, controller, expires, close };
+  saveSessionToken(method === 'password' ? token : undefined);
   return me;
 }
 

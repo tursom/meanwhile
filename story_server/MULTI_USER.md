@@ -200,7 +200,8 @@ content/                         # 部署者提供的公共包
 
 ### Web 与 CLI
 
-- [Web 事件客户端](../admin/frontend/src/api.ts)仅在内存持有会话，SSE 请求携带认证头。`ready`（含重连）重新同步本人视图，`changed` 刷新个人数据，`public_resources_changed` 重新读取资源修订、使相关预览失效并保留待核对草稿。退出、切号、到期或收到认证失效的 `401` 时取消连接和重试，清空缓存、草稿与凭据，丢弃旧会话迟到响应。普通断网只在会话有效期内退避重连。
+- 管理台在当前标签页的 `sessionStorage` 中只保存密码登录、注册或激活后取得的短期会话令牌。刷新后先通过 `/me` 核验身份和有效期，再加载个人数据，不延长原会话。退出、改密、到期或认证失效时清除令牌。禁用浏览器存储时仅在内存中使用会话。`single` 本机自动登录仍仅使用内存。
+- [Web 事件客户端](../admin/frontend/src/api.ts)的 SSE 请求携带认证头。`ready`（含重连）重新同步本人视图，`changed` 刷新个人数据，`public_resources_changed` 重新读取资源修订、使相关预览失效并保留待核对草稿。退出、切号、到期或收到认证失效的 `401` 时取消连接和重试，清空缓存、草稿与凭据，丢弃旧会话迟到响应。普通断网只在会话有效期内退避重连。
 - [Go 命令分派](../client/main.go)和[创世客户端](../client/author.go)按用途选令牌。游戏用 `STORY_TOKEN`；`author preview/history` 有游戏令牌时用它，仅持 `STORY_AUTHOR_TOKEN` 时也可显式指定档和分支查询，不隐式列档。个人令牌模式下 `author apply` 只用独立 `STORY_AUTHOR_TOKEN`，管理及工坊命令只用 `STORY_MANAGE_TOKEN`。变量只用于客户端，显式配置 `STORY_ADMIN_TOKEN` 或缺少所需用途时报错，不自动提权。
 - 混用凭据前分别调用 `/me`，要求 `(deployment_id, user_id)` 相同且每枚用途正确，字段缺失或不符即停止。部署标识在初始化时生成，重启、切换模式或更换入口节点不变；接入集群时与 `cluster_id` 一致。`client/story length` 保持本机偏好。同步更新 Agent 操作说明，未获授权时明确报错。
 - `single` 未配置任何凭据时，在线 CLI 每次命令通过 `/auth/local` 请求短会话（最长 5 分钟），仅在进程内复用，不落盘。退出前尽力 `logout`，失败不改变已提交结果，不撤销用户提供的个人令牌。服务端定期清理失效会话及其确认，进程崩溃也不遗留长期会话。
