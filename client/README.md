@@ -1,6 +1,6 @@
 # story：Go 命令行客户端
 
-只用 Go 标准库，通过 HTTP JSON 调用 Story v1 服务。客户端不运行 Python，不访问本地存档。以下示例在 `client/` 目录执行。
+只用 Go 标准库，通过 HTTP JSON 调用 Story v1 服务。游玩和管理命令不运行 Python，不访问本地存档。只有源码工作区的 `prompts` 开发工具调用 Python。以下示例在 `client/` 目录执行。
 
 ```sh
 # Go 1.22+；测试使用临时 HTTP 服务，不需要真实存档或凭据
@@ -10,6 +10,33 @@ CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o story .
 ./story --help
 ./story list
 ```
+
+## 主持引导
+
+无参数 `./story` 是本地入门页，`./story --help` 列完整语法。全局 `--guide` 开启主持输出，和 `--json`、`--render` 互斥。提示里生成的 `client/story` 命令以仓库根目录为起点。详情见[交互设计](GUIDANCE.md)。
+
+```sh
+./story --guide list
+./story --guide --save 雾松 --branch main context '门口 等雨'
+./story --save 雾松 --branch main help turn
+./story --save 雾松 --branch main help give
+./story --guide --save 雾松 --branch main graph preview --brief --file turn.json
+```
+
+帮助和预演只读。仅当玩家要求推进且已核对实际效果时，用同一目标、原版本和同稿执行一次 `--guide commit 版本号 turn.json`。只把回执中的玩家视图交给玩家，不转述后台资料或提示。`--guide` 不会自动执行推荐命令。普通脚本仍可用原有 `--json` 或 `--render`。服务端不支持引导时按兼容提示核对，切勿重试已发出的写入。
+
+**开局**：受信本机短会话或 `STORY_MANAGE_TOKEN` 可用以下入口。只有游戏令牌时请玩家先在管理台建档。问卷、选角预览都不写档。`--answers` 是已知答案的私有 JSON 文件，供主持避免重复询问。
+
+```sh
+./story --guide stories
+./story --guide form herbalist
+./story --guide casting options herbalist
+./story --guide casting preview herbalist preview.json
+```
+
+确认玩家要开局且已收集必填项后才使用 `./story --guide new 雾松 opening.json`。本地库文件需含 `story_id` 和查询返回的 `revision`；用过选角预览时保持配置与 `seed` 一致。不要把问卷答案、私密资料放入命令行。建档不是幂等回合，结果不明时先核对列表。管理令牌不能替代游戏令牌主持。
+
+**模板开发**：在受信源码工作区用 `./story prompts list`、`./story prompts show interaction.give`、`./story prompts preview interaction.give --fixture give_same_room`、`./story prompts explain --fixture give_remote`、`./story prompts stats --fixture ordinary_delta`。使用静态样例，不登录、不读取玩家数据。也可运行 `python3 -I -B -S ../tools/story_prompts.py --help`。更改 `engine/guidance/story/local/` 后执行 `go generate` 并重新构建；`python3 ../tools/generate_client_guidance.py --check` 核验生成物。场景模板由服务进程缓存，更新后重新加载服务。
 
 ## 配置和选档
 

@@ -53,7 +53,7 @@ func (opt options) credentials(cmd string, apply bool) ([]credential, error) {
 		return configured, nil
 	case "tokens":
 		return nil, errors.New("tokens 仅限本人会话，个人令牌不能管理令牌")
-	case "workshop":
+	case "workshop", "stories", "form", "casting", "new":
 		want = "STORY_MANAGE_TOKEN"
 	case "list":
 		if configured[0].kind == "manage" {
@@ -72,6 +72,9 @@ func (opt options) credentials(cmd string, apply bool) ([]credential, error) {
 			configured[0], configured[i] = c, configured[0]
 			return configured, nil
 		}
+	}
+	if want == "STORY_MANAGE_TOKEN" && cmd != "workshop" {
+		return nil, fmt.Errorf("%s 需要 %s。%s", cmd, want, localHandoff)
 	}
 	return nil, fmt.Errorf("%s 需要 %s", cmd, want)
 }

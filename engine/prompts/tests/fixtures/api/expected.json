@@ -1,0 +1,9 @@
+{
+  "blocks": [
+    {"key":"units", "id":"api.check_unit", "variant":"example", "version":2,
+     "text":"amount 从元改为分。拿实付 123 元的订单核对：两版分别返回 123 和 12300 时，页面是否都显示 ¥123.00？"},
+    {"key":"deployment", "id":"api.unverified_deployment", "variant":"short", "version":1,
+     "text":"先核实请求实际命中的部署，暂不能认定联调通过。"}
+  ],
+  "over_budget": false
+}

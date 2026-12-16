@@ -1,0 +1,1 @@
+"""Standalone prompt contract tests."""

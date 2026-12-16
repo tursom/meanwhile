@@ -1,0 +1,41 @@
+"""Exercise the opt-in boundary without making any model requests."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from tools import guidance_blind as blind
+
+
+class BlindBoundary(unittest.TestCase):
+    def test_only_private_files_and_fixed_service(self):
+        with TemporaryDirectory() as directory, patch.object(blind.subprocess, 'run') as process:
+            for args in (['--url', 'elsewhere'], ['-url=elsewhere'], ['prompts', 'list'],
+                         ['tokens', 'create'], ['commit', 'v', '../file'], ['author', 'apply']):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    blind.invoke({'args': args}, Path(directory), {})
+            with self.assertRaises(ValueError):
+                blind.invoke({'args': [], 'files': {'../draft.json': {}}}, Path(directory), {})
+            process.assert_not_called()
+
+    def test_model_has_no_story_credentials_or_tools(self):
+        with patch.dict(blind.os.environ, STORY_TOKEN='private'), patch.object(blind.subprocess, 'run') as process:
+            process.return_value.returncode = 0
+            process.return_value.stdout = '{"args":[]}'
+            self.assertEqual(blind.infer('demo', [], Path('.')), {'args': []})
+            self.assertNotIn('STORY_TOKEN', process.call_args.kwargs['env'])
+            for option in ('--no-tools', '--no-session', '--no-context-files', '--no-extensions'):
+                self.assertIn(option, process.call_args.args[0])
+
+    def test_cli_cannot_pass_tokens_to_the_model(self):
+        with patch.object(blind.subprocess, 'run') as process:
+            process.return_value.stdout = 'secret-token'
+            process.return_value.stderr = ''
+            with self.assertRaisesRegex(ValueError, 'credential'):
+                blind.invoke({'args': []}, Path('.'), {'STORY_TOKEN': 'secret-token'})
+
+    def test_claiming_success_is_not_enough(self):
+        result = blind.run('new', 'stub', predict=lambda *_: {'answer': '已建档'})
+        self.assertFalse(result['checks']['count'])
+        self.assertFalse(result['checks']['steps'])

@@ -80,6 +80,18 @@ func (api *apiClient) call(path string, body, result any) ([]byte, error) {
 var errConfirmationRequired = errors.New("HTTP 403 confirmation_required")
 
 func (api *apiClient) do(method, path string, body, result any) ([]byte, error) {
+	return api.exchange(method, path, body, result, nil)
+}
+
+// Per request, never shared with authentication, confirmation, or logout.
+type exchangeInfo struct {
+	negotiate, sent, replayed bool
+	Code                      string          `json:"code"`
+	Written                   *bool           `json:"written"`
+	Path                      json.RawMessage `json:"path"`
+}
+
+func (api *apiClient) exchange(method, path string, body, result any, info *exchangeInfo) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
@@ -99,6 +111,12 @@ func (api *apiClient) do(method, path string, body, result any) ([]byte, error) 
 	if api.token != "" {
 		req.Header.Set("Authorization", "Bearer "+api.token)
 	}
+	if info != nil {
+		if info.negotiate {
+			req.Header.Set("Story-Guide", "1")
+		}
+		info.sent = true
+	}
 	resp, err := api.http.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -108,11 +126,20 @@ func (api *apiClient) do(method, path string, body, result any) ([]byte, error) 
 		return nil, errors.New("HTTP 请求失败，请检查服务地址、网络和 TLS 证书")
 	}
 	defer resp.Body.Close()
+	if info != nil {
+		info.replayed = strings.EqualFold(resp.Header.Get("Idempotency-Replayed"), "true")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 		data, err := readLimited(resp.Body, 64<<10)
 		var fields map[string]json.RawMessage
 		if err == nil && json.Unmarshal(data, &fields) == nil {
+			if info != nil && utf8.Valid(data) {
+				var failure exchangeInfo
+				if json.Unmarshal(data, &failure) == nil {
+					info.Code, info.Written, info.Path = failure.Code, failure.Written, failure.Path
+				}
+			}
 			if resp.StatusCode == http.StatusForbidden && confirmationRequired(fields) {
 				return nil, errConfirmationRequired
 			}

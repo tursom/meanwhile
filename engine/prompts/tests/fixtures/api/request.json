@@ -1,0 +1,10 @@
+{
+  "audience": "developer",
+  "budget_chars": 180,
+  "blocks": [
+    {"key":"units", "id":"api.check_unit", "variants":["example","short"],
+     "required":true, "args":{"field":"amount","before":"元","after":"分"}},
+    {"key":"deployment", "id":"api.unverified_deployment", "variants":["short"],
+     "required":true, "args":{}}
+  ]
+}

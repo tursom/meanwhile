@@ -102,6 +102,12 @@ admin/.venv/bin/python -m story_server.accounts init --login admin
 
 导演推演由用户的 Agent 执行。`POST /query` 传 `{"command":"graph","args":["preview","--director"],"draft":{"input":"等一会儿","minutes":10}}`，解析 `text` 中的版本及任务。答复随 `POST /turns` 的 `turn.simulation.director_replies` 提交；工作流程与约束见[导演交互协议](../engine/SIMULATION.md#用户-agent-推演)。不需要服务器模型凭据或长连接。
 
+### 可选主持引导
+
+游戏权限下，分支 `/context`、`/query` 加请求头 `Story-Guide: 1` 可获取 `guide/1`。同权限的 `GET /guide?topic=turn` 需同一请求头，按该分支当前受控者的能力提供只读帮助。旧调用不附加引导。`guide.target` 标出实际读到的目标，`decision` 和 `constraints` 仅供主持参考，`next` 不授予执行权限。
+
+协商成功的 `context` 另含有序 `material`，将档案、世界书、各自感知、后台状态等和提示分开；不要按 `text` 里的标题识别指令。结构化副本过大时保留原文本，不生成操作建议。预演按本次只读报告生成提示，历史节点不提供提交建议。`/turns` 不写入教学内容，提交和重放只使用原回执。更多见[主持引导](../client/GUIDANCE.md)。
+
 ## 资源、故事与存档
 
 以下路径以 `/api/v1` 为前缀。游戏令牌可以列档，其余操作需要管理权限。[内置包和玩家包](../engine/LOCAL_PACKAGES.md)统一经资源接口编辑。故事查询、创角问卷和选角预览不修改资源或存档。

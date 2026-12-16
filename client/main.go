@@ -16,12 +16,15 @@ import (
 	"unicode/utf8"
 )
 
-const contextUsage = `context [关键词] [--mode full|turn|delta] [--since CURSOR] [--regenerate]`
+const contextUsage = `context [关键词] [--mode full|turn|delta] [--since CURSOR] [--regenerate]（多个关键词合成一个参数）`
 
-const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--request-id ID] [--json|--render] [--length 本轮篇幅] 命令
+const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--request-id ID] [--json|--render|--guide] [--length 本轮篇幅] 命令
   me
   ` + tokensUsage + `
   list
+  help [topic]（主持帮助；未指定档的 help topics 只列通用流程）
+  prompts list|show|preview|explain|stats（源码工作区模板调试，需 Python）
+  ` + openingUsage + `
   ` + lengthUsage + `
   ` + contextUsage + `
   commit 版本号 [文件或 -] [--regenerate 新分支名]
@@ -36,13 +39,14 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   views [--slot 档名] [--step 步数|--node 编号|--tag 标签] [参数...]
   scene|map|cast|show|panel|player|graph|history|branches|tree|diff [参数...]
 commit 和 graph preview 默认从标准输入读取回合对象；--render 仅用于 commit，显示服务端渲染的回合，不含版本行。
-环境变量: STORY_URL, STORY_SAVE, STORY_BRANCH；游戏使用 STORY_TOKEN，author apply 使用 STORY_AUTHOR_TOKEN，workshop 使用 STORY_MANAGE_TOKEN。
+--guide 提供主持提示，不改变提交内容。环境变量: STORY_URL, STORY_SAVE, STORY_BRANCH；游戏使用 STORY_TOKEN，author apply 使用 STORY_AUTHOR_TOKEN，workshop 和开局使用 STORY_MANAGE_TOKEN。
 未配置凭据时仅支持受信本机 single 短会话。此时 author apply 指定 --request-id 只重放，不申请确认。`
 
 type options struct {
 	base, save, branch, id string
 	length                 string
 	raw, render, replay    bool
+	guide, explicitURL     bool
 }
 
 func main() {
@@ -52,7 +56,10 @@ func main() {
 	}
 }
 
-func run(argv []string, in io.Reader, out io.Writer) error {
+func run(argv []string, in io.Reader, out io.Writer) (err error) {
+	if len(argv) == 0 {
+		return options{}.startGuide(out)
+	}
 	var opt options
 	base := os.Getenv("STORY_URL")
 	if base == "" {
@@ -67,8 +74,12 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 	fs.StringVar(&opt.length, "length", "", "")
 	fs.BoolVar(&opt.raw, "json", false, "")
 	fs.BoolVar(&opt.render, "render", false, "")
-	err := fs.Parse(argv)
+	fs.BoolVar(&opt.guide, "guide", false, "")
+	err = fs.Parse(argv)
 	if errors.Is(err, flag.ErrHelp) {
+		if err = (options{}).startGuide(out); err != nil {
+			return err
+		}
 		_, err = fmt.Fprintln(out, usage)
 		return err
 	}
@@ -79,12 +90,19 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 	fs.Visit(func(f *flag.Flag) {
 		empty = empty || f.Value.String() == ""
 		explicitSave = explicitSave || f.Name == "save"
+		opt.explicitURL = opt.explicitURL || f.Name == "url"
 	})
 	if empty {
 		return errors.New("命令行选项值不能为空")
 	}
 	cmd := fs.Arg(0)
 	args := fs.Args()[1:]
+	if cmd == "help" {
+		opt.guide = true
+	}
+	if opt.guide && (opt.raw || opt.render) {
+		return errors.New("--guide 和主持帮助不能与 --json 或 --render 同用")
+	}
 	// The server accepts a slot only in the URL, never in query arguments.
 	if (cmd == "types" || cmd == "views") && len(args) > 0 {
 		if key, slot, inline := strings.Cut(args[0], "="); key == "--slot" {
@@ -104,6 +122,20 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 	if opt.length != "" && (cmd != "context" || opt.raw) {
 		return errors.New("--length 仅用于文本 context")
 	}
+	if cmd == "prompts" {
+		return runPrompts(args, out)
+	}
+	if cmd == "help" {
+		if len(args) > 1 || opt.id != "" || len(args) == 1 && !guideKey.MatchString(args[0]) {
+			return errors.New("用法: help [topic]")
+		}
+		if len(args) == 0 {
+			args = []string{"topics"}
+		}
+		if args[0] == "topics" && opt.save == "" && opt.branch == "" {
+			return opt.startGuide(out)
+		}
+	}
 	if cmd == "length" {
 		if opt.raw {
 			return errors.New("length 不支持 --json")
@@ -117,6 +149,14 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 		}
 	}
 	apply := cmd == "author" && len(args) > 0 && args[0] == "apply"
+	if opt.guide && (cmd == "commit" || apply) {
+		defer func() {
+			var sent *submittedError
+			if err != nil && !errors.As(err, &sent) {
+				err = fmt.Errorf("%s %w", localUnsent, err)
+			}
+		}()
+	}
 	opt.replay = apply && opt.id != ""
 	if apply && (!validName(opt.save) || !validName(opt.branch)) {
 		return errors.New("author apply 需要指定 --save 和 --branch")
@@ -147,6 +187,10 @@ func run(argv []string, in io.Reader, out io.Writer) error {
 		msg := err.Error()
 		if cmd == "commit" || apply {
 			msg += fmt.Sprintf(" (request_id=%q)", opt.id)
+		}
+		var sent *submittedError
+		if errors.As(err, &sent) {
+			return &submittedError{api.redact(msg)}
 		}
 		return errors.New(api.redact(msg))
 	}
@@ -223,6 +267,8 @@ type commitRequest struct {
 
 func (opt options) request(cmd string, args []string, in io.Reader) (string, any, error) {
 	switch cmd {
+	case "help":
+		return "/guide?topic=" + url.QueryEscape(args[0]), nil, nil
 	case "author":
 		return opt.authorRequest(args, in)
 	case "context":
@@ -250,6 +296,9 @@ func (opt options) request(cmd string, args []string, in io.Reader) (string, any
 		return "/turns", body, err
 	case "scene", "map", "cast", "show", "panel", "player", "graph", "types", "views", "history", "branches", "tree", "diff":
 		body := map[string]any{"command": cmd, "args": args}
+		if opt.guide {
+			body["structured"] = true
+		}
 		if cmd == "graph" {
 			if start := previewOptions(args); start >= 0 {
 				forward, path, err := previewFile(args, start)
@@ -320,6 +369,10 @@ type result struct {
 }
 
 func (opt options) execute(api *apiClient, creds []credential, cmd string, args []string, in io.Reader, out io.Writer) error {
+	switch cmd {
+	case "stories", "form", "casting", "new":
+		return opt.opening(api, creds, cmd, args, in, out)
+	}
 	// Validate arguments and read drafts before acquiring a short session.
 	var endpoint string
 	var body any
@@ -364,6 +417,9 @@ func (opt options) execute(api *apiClient, creds []credential, cmd string, args 
 		if err != nil {
 			return err
 		}
+		if opt.guide {
+			return api.output(out, false, nil, opt.guideList(list, creds))
+		}
 		return api.output(out, opt.raw, data, list.text())
 	}
 	if opt.save == "" {
@@ -387,6 +443,9 @@ func (opt options) execute(api *apiClient, creds []credential, cmd string, args 
 		if err := api.confirmAuthor(path, apply); err != nil {
 			return err
 		}
+	}
+	if opt.guide {
+		return opt.guidedRequest(api, path, endpoint, body, args, out)
 	}
 	var reply result
 	data, err := api.call(path+endpoint, body, &reply)

@@ -110,6 +110,16 @@ class SQLiteRepository:
 
     def read(self, save, branch, args):
         with workspace(save) as (db, path):
+            if args.command == 'guide':
+                from guidance.story import help_guide
+                node = story.tree.position(db, branch)[1]
+                view = story.tree.local_reader(db, node)
+                state = view.window(context=True)
+                version = story.view_version(path, db, node, state, view, branch=branch)
+                guide = help_guide(state, args.topic)
+                guide['target'] = dict(save=save, branch=branch, version=version)
+                return dict(guide=guide, text=guide['decision'], save=save, branch=branch,
+                            version=version, node=node, step=state['step'])
             if args.command in ('studio', 'studio_graph'):
                 return studio.read(db, path, branch, args, QUERIES)
             if args.command == 'receipt':
@@ -198,9 +208,21 @@ class Gameplay:
             bridge.refresh_engine_caches()
         return self.repository.read(save, branch, args)
 
-    def context(self, save, branch, keywords, regenerate, mode=None, since=None):
-        args = argparse.Namespace(command='context', keywords=keywords, regenerate=regenerate, mode=mode, since=since)
-        return self._read(save, branch, args)
+    def context(self, save, branch, keywords, regenerate, mode=None, since=None, *, guided=False):
+        args = argparse.Namespace(command='context', keywords=keywords, regenerate=regenerate,
+                                  mode=mode, since=since, guide=guided)
+        result = self._read(save, branch, args)
+        if guided and 'guide' in result:
+            result['guide']['target'] = dict(save=save, branch=branch, version=result['version'],
+                                             regenerate=regenerate)
+            # Preserve the original text if also sending structured material could exceed the CLI limit.
+            if len(result['text'].encode()) > 20 << 20:
+                result.pop('guide')
+                result.pop('material', None)
+        return result
+
+    def guide(self, save, branch, topic):
+        return self._read(save, branch, argparse.Namespace(command='guide', topic=topic))
 
     def studio(self, save, branch, regenerate=False, *, draft=None, version=None):
         args = argparse.Namespace(command='studio', regenerate=regenerate, draft=draft, version=version)
@@ -213,7 +235,7 @@ class Gameplay:
     def receipt(self, save, branch, request_id):
         return self._read(save, branch, argparse.Namespace(command='receipt', request_id=request_id))
 
-    def query(self, save, branch, command, args, draft, structured=False):
+    def query(self, save, branch, command, args, draft, structured=False, *, guided=False):
         if command not in QUERIES:
             raise ValueError('不支持的查询')
         parsed = parser.parse_args([command, *args])
@@ -226,11 +248,22 @@ class Gameplay:
         elif draft is not None:
             raise ValueError('只有预演接受 draft')
         result = self._read(save, branch, parsed)
-        if structured:
+        if structured or guided:
             try:
                 result['data'] = json.loads(result['text'])
             except json.JSONDecodeError:
                 pass  # Human-readable commands such as history still return just text.
+        if guided:
+            from guidance.story import preview_guide, query_guide
+            target = dict(save=save, branch=branch)
+            historical = any(getattr(parsed, k, None) is not None for k in ('node', 'step', 'tag'))
+            if draft is not None and not historical and isinstance(result.get('data'), dict):
+                report = result['data']
+                guide = preview_guide(report, director=parsed.director, regenerate=parsed.regenerate)
+                target.update(version=report['version'], regenerate=parsed.regenerate)
+            else:
+                guide = query_guide(command)
+            result['guide'] = {**guide, 'target': target}
         return result
 
     def commit(self, save, branch, version, turn, request_id, regenerate):

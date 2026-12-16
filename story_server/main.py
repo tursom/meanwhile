@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import ROOT, access, identity
 from .accounts import Accounts, AccountError
@@ -63,6 +63,8 @@ class AuthorConfirm(Submission, identity.Verification):
 
 
 class Result(BaseModel):
+    guide: dict[str, Any] | None = Field(None, exclude_if=lambda value: value is None)
+    material: list[dict[str, Any]] | None = Field(None, exclude_if=lambda value: value is None)
     save: str
     branch: str
     node: int
@@ -103,6 +105,7 @@ class Inspection(BaseModel):
 class Output(BaseModel):
     text: str
     data: Any = None
+    guide: dict[str, Any] | None = None
 
 
 BRANCH = '/api/v1/saves/{name}/branches/{branch}'
@@ -254,7 +257,7 @@ def create_app(repository=None, *, accounts=None, features=None):
         if accounts.mode != 'multi' or any(not s.startswith('https://') or '*' in s for s in origins):
             raise ValueError('仅允许 multi 模式显式指定 HTTPS 来源')
         api.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-                           allow_headers=['Authorization', 'Content-Type', 'If-Match'])
+                           allow_headers=['Authorization', 'Content-Type', 'If-Match', 'Story-Guide'])
     api.add_middleware(api_namespace)
 
     @api.exception_handler(AccountError)
@@ -268,6 +271,8 @@ def create_app(repository=None, *, accounts=None, features=None):
 
     @api.exception_handler(story.VersionConflict)
     async def conflict(request, exc):
+        if isinstance(exc, story.StaleTurn):
+            return JSONResponse({'detail': str(exc), 'code': 'version_conflict', 'written': False}, 409)
         return JSONResponse({'detail': str(exc)}, 409)
 
     @api.exception_handler(story.building.PreviewRequired)
@@ -281,12 +286,26 @@ def create_app(repository=None, *, accounts=None, features=None):
     @api.exception_handler(OverflowError)
     @api.exception_handler(ValueError)
     async def invalid(request, exc):
+        if request.headers.get('story-guide') == '1' and isinstance(exc, ValidationError):
+            # Pydantic input, validator messages and arbitrary mapping keys may contain private data.
+            first = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+            path = first['loc'][:1]
+            field = path[0] if path and path[0] in ('input', 'narration', 'minutes', 'advance', 'actions') else None
+            return JSONResponse({'detail': '请核对' + (field or '草稿') + '的格式和必填条件，修正后再预演。',
+                                 'path': [field] if field else [], 'code': 'invalid_draft'}, 400)
         return JSONResponse({'detail': str(exc)}, 400)
 
     @api.get(BRANCH + '/context', response_model=Result, tags=['game'])
-    def context(name: str, branch: str, keywords: str = Query('', max_length=8192), regenerate: bool = False,
+    def context(request: Request, name: str, branch: str, keywords: str = Query('', max_length=8192), regenerate: bool = False,
                 mode: Literal['full', 'turn', 'delta'] | None = None, since: str | None = Query(None, max_length=128)):
-        return game.context(name, branch, keywords, regenerate, mode, since)
+        return game.context(name, branch, keywords, regenerate, mode, since,
+                            guided=request.headers.get('story-guide') == '1')
+
+    @api.get(BRANCH + '/guide', response_model=Result, response_model_exclude_none=True, tags=['game'])
+    def guide(request: Request, name: str, branch: str, topic: str = Query('topics', pattern=r'^[a-z][a-z0-9_.-]{0,63}$')):
+        if request.headers.get('story-guide') != '1':
+            raise HTTPException(400, '请用 Story-Guide: 1 请求主持帮助')
+        return game.guide(name, branch, topic)
 
     @api.post(BRANCH + '/turns', response_model=TurnResult, response_model_exclude_none=True,
               tags=['game'], responses={409: {'description': 'Conflict'}})
@@ -296,9 +315,10 @@ def create_app(repository=None, *, accounts=None, features=None):
         return result
 
     @api.post(BRANCH + '/query', response_model=Output, response_model_exclude_unset=True, tags=['game'])
-    async def query(name: str, branch: str, body: Inspection):
+    async def query(request: Request, name: str, branch: str, body: Inspection):
         run = compute if body.command == 'graph' else to_thread.run_sync
-        return await run(lambda: game.query(name, branch, **body.model_dump()))
+        return await run(lambda: game.query(name, branch, **body.model_dump(),
+                                            guided=request.headers.get('story-guide') == '1'))
 
     @api.get(BRANCH + '/studio', response_model=Studio, response_model_exclude_unset=True, tags=['studio'])
     def studio(name: str, branch: str, regenerate: bool = False):
