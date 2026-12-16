@@ -1,13 +1,16 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type WheelEvent as ReactWheelEvent } from 'react';
 import {
-  ArrowLeftRight, ArrowRight, BookOpen, Box, ChevronLeft, ChevronRight, Eye, GitBranch,
-  MapPin, Network as NetworkIcon, RefreshCw, Search, Users, Volume2,
+  ArrowLeftRight, ArrowRight, BookOpen, Box, ChevronLeft, ChevronRight, CircleUserRound, Eye, GitBranch,
+  Landmark, Layers, LocateFixed, MapPin, Maximize2, Minimize2, Network as NetworkIcon, Package, RefreshCw,
+  RotateCcw, Search, Share2, Tag, Users, Volume2, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { api, request } from '../api';
 import type { SaveDetail, SaveNodeSummary } from '../types';
 import {
-  checkGraph, displayLinks, doorLabel, entries, graphFocus, graphFor, graphUrl, nameOf, searchProjection,
-  type AtlasProps, type GraphResponse, type GraphView, type Link, type Network, type RecordData, type Vertex,
+  checkGraph, collectNeighborhood, computeFullLayout, computeGroupedLayout, displayLinks, doorLabel, entries,
+  graphFocus, graphFor, graphUrl, linkCategory, nameOf, searchProjection, vertexCategory, vertexMatches,
+  type AtlasProps, type GraphResponse, type GraphView, type LayoutMode, type Link, type LinkCategory, type Network,
+  type Position, type RecordData, type Vertex, type VertexCategory,
 } from './atlasGraph';
 import './atlas.css';
 
@@ -79,24 +82,22 @@ function GraphContent(props: GraphProps & { topology?: GraphResponse }) {
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState('');
   const [relation, setRelation] = useState('');
+  const [onlyMatched, setOnlyMatched] = useState(false);
   const all = [...vertices.values()];
   const { focus, selectedLink } = graphFocus(network, selection, view);
   const visible = relation ? { ...network, links: links.filter(l => l.type === relation) } : network;
   const local = visible.links.filter(l => l.source === focus?.ref || l.target === focus?.ref);
   const keyword = filter.trim().toLowerCase();
-  const options = all.filter(v => (!kind || v.type === kind) &&
-    [v.ref, v.label, v.kind, v.type, v.detail, ...v.path].join(' ').toLowerCase().includes(keyword));
+  const hasFilter = Boolean(kind || keyword);
+  const options = all.filter(v => vertexMatches(v, kind, keyword));
+  const matchedRefs = useMemo(() => hasFilter ? new Set(options.map(v => v.ref)) : undefined, [hasFilter, options]);
   const choose = (ref: string) => {
     const v = vertices.get(ref);
     if (!v) return;
-    setFilter('');
-    setKind('');
+    if (filter && !vertexMatches(v, '', keyword)) setFilter('');
+    if (kind && v.type !== kind) setKind('');
     onSelect(v.selection);
   };
-  const people = focus ? residents.get(focus.selection[1]) ?? [] : [];
-  const graph = s.graph;
-  const fact = focus?.selection[0] === 'graph.nodes' ? graph?.nodes?.[focus.selection[1]]
-    : focus?.selection[0] === 'graph.events' ? graph?.events?.[focus.selection[1]] : null;
   const passages = new Set(links.filter(l => l.type === 'core.Passage').map(l => l.selection?.[1] ?? l.ref ?? l));
   return <>
     <div className="at-row">
@@ -116,23 +117,30 @@ function GraphContent(props: GraphProps & { topology?: GraphResponse }) {
         {[...new Set(links.map(l => l.type))].map(type => <option key={type}>{type}</option>)}
       </select>}
       <input className="input" type="search" aria-label="查找节点" placeholder="名称、ID 或类型" value={filter} onChange={e => setFilter(e.target.value)} />
-      <select className="select" aria-label="图中心" value={filter || kind ? '' : focus?.ref ?? ''} onChange={e => choose(e.target.value)}>
-        {(filter || kind || !focus) && <option value="" disabled>{filter || kind ? `${options.length} 个匹配` : '选择图中心'}</option>}
+      <select className="select" aria-label="图中心" value={hasFilter ? '' : focus?.ref ?? ''} onChange={e => choose(e.target.value)}>
+        {(hasFilter || !focus) && <option value="" disabled>{hasFilter ? `${options.length} 个匹配` : '选择图中心'}</option>}
         {options.map(v => <option key={v.ref} value={v.ref}>{v.label} · {v.ref}</option>)}
       </select>
     </div>
+    {hasFilter && <div className="at-row at-matchbar">
+      <span className="at-muted">匹配 {options.length} / {all.length} 个节点</span>
+      <button type="button" className="btn btn-sm" aria-pressed={onlyMatched} onClick={() => setOnlyMatched(!onlyMatched)}>
+        {onlyMatched ? '显示全图高亮' : '仅看匹配节点'}
+      </button>
+      {!!options.length && (!focus || !matchedRefs?.has(focus.ref)) && <button type="button" className="btn btn-sm" onClick={() => choose(options[0].ref)}>
+        聚焦首个匹配
+      </button>}
+      <button type="button" className="btn btn-sm" onClick={() => { setFilter(''); setKind(''); setOnlyMatched(false); }}>清除筛选</button>
+      {options.slice(0, 6).map(v => <button key={v.ref} type="button" className="btn btn-sm at-chip"
+        aria-pressed={v === focus} onClick={() => choose(v.ref)}>{v.label}</button>)}
+    </div>}
     {!focus ? <Empty>{all.length ? '所选对象不在当前图中' : `当前基线没有${view === '地图' ? '场景' : '图节点'}`}</Empty> : <>
-    <Diagram key={focus.ref} network={visible} focus={focus} selected={selectedLink} choose={choose} onSelect={onSelect} />
-    <div className="at-stack">
-      <div className="at-row"><strong>{focus.label}</strong><code>{focus.ref}</code><span className="badge badge-muted">{focus.kind}</span><code>{focus.type}</code></div>
-      {focus.kind === '场景' && !!people.length && <div className="at-row">
-        <Users size={15} />{people.map(who => <button key={who} className="btn btn-sm" onClick={() => onSelect(['characters', who])}>
-          {nameOf(s.characters[who], who)}{s.controlled_id === who && ' · 受控'}</button>)}
-      </div>}
-      {fact && <Data value={fact} />}
-      {selectedLink?.selection?.[0] === 'graph.edges' && <Data value={graph?.edges?.[selectedLink.selection[1]]} />}
-      <Connections key={JSON.stringify([focus.ref, relation, selection])} network={network} links={local} choose={choose} selected={selectedLink} onSelect={onSelect} />
-    </div>
+    <Diagram view={view} network={visible} focus={focus} selected={selectedLink} choose={choose} onSelect={onSelect}
+      matchedRefs={matchedRefs} isolateMatches={hasFilter && onlyMatched} />
+    <FocusDetails snapshot={s} network={network} focus={focus} selectedLink={selectedLink} residents={residents}
+      links={local} choose={choose} onSelect={onSelect} />
+    <Connections key={JSON.stringify([focus.ref, relation, selection])} network={network} links={local} focusRef={focus.ref}
+      choose={choose} selected={selectedLink} onSelect={onSelect} />
     {view !== '关系' && <QueryPanel {...props} network={network} focus={focus} choose={choose} />}
     </>}
   </>;
@@ -142,12 +150,26 @@ type DiagramProps = {
   network: Network; choose: (ref: string) => void; onSelect: AtlasProps['onSelect']; selected?: Link;
 };
 
-type Position = { x: number; y: number };
+const iconOf: Record<VertexCategory, typeof Box> = {
+  character: CircleUserRound, scene: MapPin, item: Package, facility: Landmark, event: BookOpen, node: Box, other: Box,
+};
+
+const arcColors: Record<LinkCategory | 'active' | 'off', string> = {
+  active: 'var(--accent)', off: 'var(--danger)', passage: 'var(--ok)', hierarchy: '#34d399',
+  location: '#60a5fa', possession: '#f59e0b', feeling: '#f472b6', gaze: '#38bdf8', event: '#a78bfa', custom: 'var(--info)',
+};
+
+const layoutModes: { id: LayoutMode; label: string; icon: typeof Share2 }[] = [
+  { id: 'focus', label: '中心辐射', icon: LocateFixed },
+  { id: 'full', label: '全局拓扑', icon: Share2 },
+  { id: 'grouped', label: '分类分层', icon: Layers },
+];
 
 function linkPath(a: Position, b: Position, lane: number, count: number, directed: boolean) {
   if (a === b) {
-    const radius = 36 + lane * 9;
-    return `M${a.x} ${a.y} q-${radius} -${radius} 0 -${radius} q${radius} 0 0 ${radius}`;
+    const rx = 34 + lane * 11;
+    const ry = 56 + lane * 14;
+    return `M${a.x - 16} ${a.y - 24} Q${a.x - rx} ${a.y - ry} ${a.x} ${a.y - ry} Q${a.x + rx} ${a.y - ry} ${a.x + 16} ${a.y - 24}`;
   }
   // Shift the whole line, keeping both ends under the node cards and the arrow collinear.
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -158,94 +180,466 @@ function linkPath(a: Position, b: Position, lane: number, count: number, directe
   return `M${x} ${y}${mid}L${x + dx} ${y + dy}`;
 }
 
-function Diagram({ network, focus, selected, choose, onSelect }: DiagramProps & { focus: Vertex }) {
+function linkLabelPos(a: Position, b: Position, lane: number, count: number): Position {
+  if (a === b) return { x: a.x, y: a.y - (58 + lane * 14) };
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const spacing = Math.min(16, 40 / Math.max(1, count - 1));
+  const offset = (lane - (count - 1) / 2) * spacing / dist;
+  const x = a.x - dy * offset + dx / 2;
+  const y = a.y + dx * offset + dy / 2;
+  const along = count > 1 ? Math.max(-24, Math.min(24, (lane - (count - 1) / 2) * 18)) : 0;
+  return { x: x + (dx / dist) * along, y: y + (dy / dist) * along };
+}
+
+function shortLabel(text: string, max = 14) {
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+function Diagram({
+  view, network, focus, selected, choose, onSelect, matchedRefs, isolateMatches,
+}: DiagramProps & { view: GraphView; focus: Vertex; matchedRefs?: Set<string>; isolateMatches?: boolean }) {
   const canvas = useRef<HTMLDivElement>(null);
   const marker = useId().replaceAll(':', '');
   const [width, setWidth] = useState(400);
   const [page, setPage] = useState(0);
+  const [mode, setMode] = useState<LayoutMode>('focus');
+  const [hops, setHops] = useState<1 | 2>(1);
+  const [showLabels, setShowLabels] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<Position>({ x: 0, y: 0 });
+  const [offsets, setOffsets] = useState<Record<string, Position>>({});
+  const dragRef = useRef<{
+    kind: 'pan' | 'node'; ref?: string; startX: number; startY: number; origX: number; origY: number; moved: boolean;
+  } | null>(null);
+  const suppressClick = useRef(false);
+
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
     observer.observe(canvas.current!);
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    setPage(0);
+  }, [focus.ref]);
+
   const { vertices, links } = network;
-  const neighbors = new Set<string>();
-  for (const l of links) {
-    if (l.source === focus.ref) neighbors.add(l.target);
-    if (l.target === focus.ref) neighbors.add(l.source);
-  }
-  neighbors.delete(focus.ref);
+  const allVertices = useMemo(() => [...vertices.values()], [vertices]);
+  const poolVertices = useMemo(() => {
+    if (!isolateMatches || !matchedRefs) return allVertices;
+    return allVertices.filter(v => matchedRefs.has(v.ref));
+  }, [allVertices, isolateMatches, matchedRefs]);
+  const poolSet = useMemo(() => new Set(poolVertices.map(v => v.ref)), [poolVertices]);
+  const poolLinks = useMemo(() => links.filter(l => poolSet.has(l.source) && poolSet.has(l.target)), [links, poolSet]);
+  const anchor = poolSet.has(focus.ref) ? focus : poolVertices[0];
+
   const size = width >= 580 ? 8 : 6;
-  const overview = vertices.size <= size + 1;
-  if (overview) for (const ref of vertices.keys()) if (ref !== focus.ref) neighbors.add(ref);
-  const pages = Math.ceil(neighbors.size / size);
-  const current = Math.max(0, Math.min(page, pages - 1));
-  const refs = [...neighbors].slice(current * size, (current + 1) * size);
-  const height = refs.length <= 2 && width > 370 ? 176 : refs.length <= 4 ? 248 : 344;
-  const w = Math.min(148, width * 0.275);
-  const cx = width / 2, cy = height / 2;
-  const points = new Map([[focus.ref, { x: cx, y: cy }]]);
-  refs.forEach((ref, i) => {
-    const count = refs.length;
-    const angle = 2 * Math.PI * i / count + (count <= 2 && width > 370 || count === 8 ? 0 : -Math.PI / 2);
-    points.set(ref, { x: cx + Math.cos(angle) * (cx - w / 2 - 9), y: cy + Math.sin(angle) * (cy - 38) });
-  });
-  const shown = links.filter(l => points.has(l.source) && points.has(l.target));
+  const neighbors = useMemo(() => {
+    const set = new Set<string>();
+    if (!anchor) return set;
+    for (const l of poolLinks) {
+      if (l.source === anchor.ref) set.add(l.target);
+      if (l.target === anchor.ref) set.add(l.source);
+    }
+    set.delete(anchor.ref);
+    return set;
+  }, [poolLinks, anchor]);
+  const overview = mode === 'focus' && hops === 1 && poolVertices.length <= size + 1;
+
+  const layout = useMemo(() => {
+    const minH = expanded ? 520 : 344;
+    if (!anchor) {
+      return {
+        points: new Map<string, Position>(),
+        bounds: { width, height: 220 },
+        cardWidth: Math.min(148, width * 0.275),
+        pages: 0,
+        current: 0,
+        groups: [] as { label: string; x: number }[],
+      };
+    }
+    if (mode === 'focus' && hops === 1) {
+      const ring = new Set(neighbors);
+      if (overview) for (const v of poolVertices) if (v.ref !== anchor.ref) ring.add(v.ref);
+      const pages = Math.ceil(ring.size / size);
+      const current = Math.max(0, Math.min(page, pages - 1));
+      const refs = [...ring].slice(current * size, (current + 1) * size);
+      const baseH = refs.length <= 2 && width > 370 ? 176 : refs.length <= 4 ? 248 : 344;
+      const height = expanded ? Math.max(460, baseH) : baseH;
+      const cardWidth = Math.min(148, width * 0.275);
+      const cx = width / 2, cy = height / 2;
+      const points = new Map([[anchor.ref, { x: cx, y: cy }]]);
+      refs.forEach((ref, i) => {
+        const count = refs.length;
+        const angle = 2 * Math.PI * i / count + (count <= 2 && width > 370 || count === 8 ? 0 : -Math.PI / 2);
+        points.set(ref, { x: cx + Math.cos(angle) * (cx - cardWidth / 2 - 9), y: cy + Math.sin(angle) * (cy - 38) });
+      });
+      return { points, bounds: { width, height }, cardWidth, pages, current, groups: [] as { label: string; x: number }[] };
+    }
+    if (mode === 'focus' && hops === 2) {
+      const twoHop = collectNeighborhood(poolLinks, anchor.ref, 2);
+      const subVertices = poolVertices.filter(v => twoHop.has(v.ref));
+      const subLinks = poolLinks.filter(l => twoHop.has(l.source) && twoHop.has(l.target));
+      const res = computeFullLayout(subVertices, subLinks, anchor.ref, width, minH);
+      return { ...res, pages: 0, current: 0, groups: [] as { label: string; x: number }[] };
+    }
+    if (mode === 'grouped') {
+      const res = computeGroupedLayout(poolVertices, poolLinks, width, minH, view);
+      return { ...res, pages: 0, current: 0 };
+    }
+    const res = computeFullLayout(poolVertices, poolLinks, anchor.ref, width, minH);
+    return { ...res, pages: 0, current: 0, groups: [] as { label: string; x: number }[] };
+  }, [anchor, mode, hops, neighbors, overview, poolVertices, poolLinks, size, page, width, expanded, view]);
+
+  const viewHeight = mode === 'focus' && hops === 1 ? layout.bounds.height : expanded ? 520 : Math.min(440, Math.max(300, layout.bounds.height));
+
+  const fitView = (nextBounds = layout.bounds, nextH = viewHeight) => {
+    if (mode === 'focus' && hops === 1) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const z = Math.max(0.35, Math.min(1, width / nextBounds.width, nextH / nextBounds.height));
+    const tx = (width - nextBounds.width * z) / 2;
+    const ty = (nextH - nextBounds.height * z) / 2;
+    setZoom(Number(z.toFixed(3)));
+    setPan({ x: Math.round(tx), y: Math.round(ty) });
+  };
+
+  useEffect(() => {
+    setOffsets({});
+    fitView(layout.bounds, viewHeight);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, hops, view, width, expanded, isolateMatches, poolVertices.length]);
+
+  const points = useMemo(() => {
+    const merged = new Map<string, Position>();
+    for (const [ref, pt] of layout.points) {
+      const off = offsets[ref];
+      merged.set(ref, off ? { x: pt.x + off.x, y: pt.y + off.y } : pt);
+    }
+    return merged;
+  }, [layout.points, offsets]);
+
+  const shown = poolLinks.filter(l => points.has(l.source) && points.has(l.target));
   const lanes = new Map<string, Link[]>();
   for (const link of shown) {
     const pair = JSON.stringify([link.source, link.target].sort());
     if (!lanes.has(pair)) lanes.set(pair, []);
     lanes.get(pair)!.push(link);
   }
+  const hasManualOffsets = Object.keys(offsets).length > 0;
+  const transformed = zoom !== 1 || pan.x !== 0 || pan.y !== 0;
+  const showAllLabels = showLabels && (mode === 'focus' && hops === 1 || shown.length <= 36);
+
+  function startPan(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('.at-vertex, .at-hit')) return;
+    dragRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+  function startNodeDrag(e: ReactPointerEvent<HTMLButtonElement>, ref: string) {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const cur = offsets[ref] ?? { x: 0, y: 0 };
+    dragRef.current = { kind: 'node', ref, startX: e.clientX, startY: e.clientY, origX: cur.x, origY: cur.y, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+  function onPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.startX, dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) < 4) return;
+    d.moved = true;
+    if (d.kind === 'pan') {
+      setPan({ x: d.origX + dx, y: d.origY + dy });
+    } else if (d.ref) {
+      setOffsets(prev => ({ ...prev, [d.ref!]: { x: d.origX + dx / zoom, y: d.origY + dy / zoom } }));
+    }
+  }
+  function onPointerEnd(e: ReactPointerEvent<HTMLElement>) {
+    const d = dragRef.current;
+    if (!d) return;
+    if (d.moved && d.kind === 'node') suppressClick.current = true;
+    dragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+  }
+  function onWheel(e: ReactWheelEvent<HTMLDivElement>) {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const rect = canvas.current?.getBoundingClientRect();
+    if (!rect) return;
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    const nextZoom = Math.max(0.35, Math.min(2.2, Number((zoom * factor).toFixed(3))));
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const ratio = nextZoom / zoom;
+    setPan({ x: mx - (mx - pan.x) * ratio, y: my - (my - pan.y) * ratio });
+    setZoom(nextZoom);
+  }
+  function zoomStep(factor: number) {
+    const nextZoom = Math.max(0.35, Math.min(2.2, Number((zoom * factor).toFixed(2))));
+    const cx = width / 2, cy = viewHeight / 2;
+    const ratio = nextZoom / zoom;
+    setPan({ x: cx - (cx - pan.x) * ratio, y: cy - (cy - pan.y) * ratio });
+    setZoom(nextZoom);
+  }
+
   return <div className="at-plot">
-    <div ref={canvas} className="at-canvas" style={{ height }}>
-      <svg width="100%" height={height} aria-hidden="true">
-        <defs><marker id={marker} viewBox="0 0 8 8" refX="4" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M0 0L8 4L0 8Z" fill="var(--info)" />
-        </marker></defs>
-        {[...lanes].map(([pair, group]) => group.map((l, i) => {
-          const a = points.get(l.source)!, b = points.get(l.target)!;
-          const lane = l.source > l.target ? group.length - 1 - i : i;
-          const d = linkPath(a, b, lane, group.length, !l.bidirectional);
-          return <g key={`${pair}:${i}`} className="at-arc" data-active={l === selected} data-off={!l.enabled} data-door={l.passage}>
-            <title>{l.label} · {l.ref || l.type}</title>
-            <path d={d} markerMid={l.bidirectional ? undefined : `url(#${marker})`} />
-            {l.selection && <path className="at-hit" d={d} onClick={() => onSelect(l.selection!)} />}
-          </g>;
-        }))}
-      </svg>
-      {[...points].map(([ref, { x, y }]) => {
-        const v = vertices.get(ref)!;
-        const Icon = v.kind === '人物' ? Users : v.kind === '场景' ? MapPin : v.kind === '事件' ? BookOpen : Box;
-        return <button key={ref} className="at-vertex" aria-pressed={v === focus} title={`${v.label} · ${ref}\n${v.detail}`}
-          style={{ left: x, top: y, width: w }} onClick={() => choose(ref)}>
-          <span><Icon size={13} />{v.label}</span><small>{v.detail}</small>
-        </button>;
-      })}
+    <div className="at-row at-toolbar">
+      <div className="at-seg" role="group" aria-label="图布局">
+        {layoutModes.map(({ id, label, icon: Icon }) => (
+          <button key={id} type="button" className="btn btn-sm" aria-pressed={mode === id} onClick={() => setMode(id)}>
+            <Icon size={13} />{label}
+          </button>
+        ))}
+      </div>
+      {mode === 'focus' && !overview && <div className="at-seg" role="group" aria-label="邻域深度">
+        <button type="button" className="btn btn-sm" aria-pressed={hops === 1} onClick={() => setHops(1)}>1跳</button>
+        <button type="button" className="btn btn-sm" aria-pressed={hops === 2} onClick={() => setHops(2)}>2跳</button>
+      </div>}
+      <button type="button" className="btn btn-sm" aria-pressed={showLabels} onClick={() => setShowLabels(!showLabels)} title="切换画布连线文字标签">
+        <Tag size={13} />边标签
+      </button>
+      <div className="at-row at-end at-zoom">
+        <button type="button" className="btn btn-sm" title="缩小" onClick={() => zoomStep(0.85)}><ZoomOut size={13} /></button>
+        <button type="button" className="btn btn-sm" title="适应画布" onClick={() => fitView()}>{Math.round(zoom * 100)}%</button>
+        <button type="button" className="btn btn-sm" title="放大" onClick={() => zoomStep(1.18)}><ZoomIn size={13} /></button>
+        {hasManualOffsets && <button type="button" className="btn btn-sm" title="重置节点拖拽" onClick={() => setOffsets({})}><RotateCcw size={13} /></button>}
+        <button type="button" className="btn btn-sm" title={expanded ? '收起画布' : '展开画布'} onClick={() => setExpanded(!expanded)}>
+          {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+        </button>
+      </div>
     </div>
+    {!points.size ? <Empty>没有符合当前筛选的节点</Empty> : <div ref={canvas} className="at-canvas"
+      style={{ height: viewHeight }} data-pannable="true"
+      onPointerDown={startPan} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
+      onWheel={onWheel}>
+      <div className="at-stage" style={{
+        width: layout.bounds.width,
+        height: layout.bounds.height,
+        transform: transformed ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : undefined,
+      }}>
+        {mode === 'grouped' && layout.groups.map(g => (
+          <div key={g.label} className="at-col-title" style={{ left: g.x, width: layout.cardWidth }}>{g.label}</div>
+        ))}
+        <svg width={layout.bounds.width} height={layout.bounds.height} aria-hidden="true">
+          <defs>
+            {entries(arcColors).map(([key, color]) => (
+              <marker key={key} id={`${marker}-${key}`} viewBox="0 0 8 8" refX="4" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M0 0L8 4L0 8Z" fill={color} />
+              </marker>
+            ))}
+          </defs>
+          {[...lanes].map(([pair, group]) => group.map((l, i) => {
+            const a = points.get(l.source)!, b = points.get(l.target)!;
+            const lane = l.source > l.target ? group.length - 1 - i : i;
+            const d = linkPath(a, b, lane, group.length, !l.bidirectional);
+            const cat = linkCategory(l);
+            const isSelected = l === selected;
+            const tone: keyof typeof arcColors = isSelected ? 'active' : !l.enabled ? 'off' : cat;
+            const isDimmed = Boolean(matchedRefs && !matchedRefs.has(l.source) && !matchedRefs.has(l.target) && !isSelected);
+            const labelPos = linkLabelPos(a, b, lane, group.length);
+            const showThisLabel = showAllLabels || isSelected || l.source === anchor?.ref || l.target === anchor?.ref;
+            return <g key={`${pair}:${i}`} className="at-arc" data-active={isSelected} data-off={!l.enabled}
+              data-door={l.passage} data-kind={cat} data-dim={isDimmed || undefined}>
+              <title>{`${l.label} · ${l.ref || l.type}`}</title>
+              <path d={d} markerMid={l.bidirectional ? undefined : `url(#${marker}-${tone})`} />
+              {l.selection && <path className="at-hit" d={d} onClick={() => onSelect(l.selection!)} />}
+              {showThisLabel && l.label && <text className="at-arc-label" x={labelPos.x} y={labelPos.y}>{shortLabel(l.label)}</text>}
+            </g>;
+          }))}
+        </svg>
+        {[...points].map(([ref, { x, y }]) => {
+          const v = vertices.get(ref)!;
+          const cat = vertexCategory(v);
+          const Icon = iconOf[cat];
+          const isMatched = matchedRefs ? matchedRefs.has(ref) : false;
+          const isDimmed = Boolean(matchedRefs && !isMatched && v !== focus);
+          return <button key={ref} className="at-vertex" aria-pressed={v === focus}
+            data-kind={cat} data-match={isMatched || undefined} data-dim={isDimmed || undefined}
+            title={`${v.label} · ${ref}\n${v.detail}`}
+            style={{ left: x, top: y, width: layout.cardWidth }}
+            onPointerDown={e => startNodeDrag(e, ref)}
+            onClick={() => {
+              if (suppressClick.current) { suppressClick.current = false; return; }
+              choose(ref);
+            }}>
+            <span><Icon size={13} />{v.label}</span><small>{v.detail}</small>
+          </button>;
+        })}
+      </div>
+    </div>}
     <div className="at-row at-legend">
-      <span>{overview ? '全图' : `直接相邻 ${neighbors.size}`}</span>
+      <span>{mode === 'full' ? `全局 ${points.size} 节点` : mode === 'grouped' ? `分层 ${points.size} 节点`
+        : hops === 2 ? `2跳邻域 ${points.size} 节点` : overview ? '全图' : `直接相邻 ${neighbors.size}`}</span>
+      {view === '世界图' && <>
+        <span className="at-dot" data-kind="scene">场景</span>
+        <span className="at-dot" data-kind="character">人物</span>
+        <span className="at-dot" data-kind="item">物品</span>
+        <span className="at-dot" data-kind="event">事件</span>
+        <span className="at-dot" data-kind="node">图节点</span>
+      </>}
       {shown.some(l => l.bidirectional) && <span className="at-open">双向通道</span>}
       {shown.some(l => !l.enabled) && <span className="at-closed">停用</span>}
       {shown.some(l => !l.bidirectional) && <span><ArrowRight size={14} /> 有向连接</span>}
-      <Pages page={current} pages={pages} change={setPage} />
+      <span className="at-muted">拖拽节点或画布 · Ctrl+滚轮缩放</span>
+      <Pages page={layout.current} pages={layout.pages} change={setPage} />
     </div>
   </div>;
 }
 
-function Connections({ links, network, selected, choose, onSelect }: DiagramProps & { links: Link[] }) {
-  const [page, setPage] = useState(() => selected ? Math.max(0, Math.floor(links.indexOf(selected) / 8)) : 0);
+function FocusDetails({ snapshot: s, network, focus, selectedLink, residents, links, choose, onSelect }: {
+  snapshot: RecordData; network: Network; focus: Vertex; selectedLink?: Link;
+  residents: Map<string, string[]>; links: Link[]; choose: (ref: string) => void; onSelect: AtlasProps['onSelect'];
+}) {
+  const [group, id] = focus.selection;
+  const people = residents.get(id) ?? [];
+  const graph = s.graph;
+  const rawObject = focus.path.reduce((obj: any, key: string) => (obj != null ? obj[key] : undefined), s);
+  const outCount = links.filter(l => l.source === focus.ref).length;
+  const inCount = links.filter(l => l.target === focus.ref).length;
+  const person = group === 'characters' ? s.characters?.[id] : undefined;
+  const scene = group === 'scenes' ? s.scenes?.[id] : undefined;
+  const item = group === 'items' ? s.items?.[id] : undefined;
+  const event = group === 'graph.events' ? graph?.events?.[id] : undefined;
+  const gnode = group === 'graph.nodes' ? graph?.nodes?.[id] : undefined;
+  const facilityOwner = group === 'facilities' ? focus.path[1] : undefined;
+  const selectedData = selectedLink?.selection?.[0] === 'passages' ? s.passages?.[selectedLink.selection[1]]
+    : selectedLink?.selection?.[0] === 'relationships' ? s.relationships?.[selectedLink.selection[1]]
+      : selectedLink?.selection?.[0] === 'graph.edges' ? graph?.edges?.[selectedLink.selection[1]] : undefined;
+  const jumpRef = (ref: string, fallbackSelection?: [string, string]) => {
+    if (network.vertices.has(ref)) return choose(ref);
+    if (fallbackSelection) onSelect(fallbackSelection);
+  };
+  return <div className="at-stack at-focus-card">
+    <div className="at-row">
+      <strong>{focus.label}</strong>
+      <code>{focus.ref}</code>
+      <span className="badge badge-muted" data-kind={vertexCategory(focus)}>{focus.kind}</span>
+      <code>{focus.type}</code>
+      <span className="at-end at-muted">出 {outCount} · 入 {inCount}</span>
+    </div>
+    {person && <div className="at-row at-meta">
+      {s.controlled_id === id && <span className="badge badge-accent">受控角色</span>}
+      {person.spatial?.scene && <button type="button" className="btn btn-sm"
+        onClick={() => jumpRef(`scene:${person.spatial.scene}`, ['scenes', person.spatial.scene])}>
+        <MapPin size={13} />所在：{s.scenes?.[person.spatial.scene]?.name || person.spatial.scene}
+      </button>}
+      {person.spatial?.pose && <span className="at-muted">姿态：{String(person.spatial.pose)}</span>}
+      {person.gaze && <button type="button" className="btn btn-sm"
+        onClick={() => jumpRef(`character:${person.gaze}`, ['characters', person.gaze])}>
+        注视：{nameOf(s.characters?.[person.gaze], person.gaze)}
+      </button>}
+      {Array.isArray(person.inventory) && person.inventory.map((itemId: string) => (
+        <button key={itemId} type="button" className="btn btn-sm" onClick={() => jumpRef(`item:${itemId}`, ['items', itemId])}>
+          <Package size={13} />{s.items?.[itemId]?.name || itemId}
+        </button>
+      ))}
+    </div>}
+    {scene && <>
+      <div className="at-row at-meta">
+        {scene.parent && <button type="button" className="btn btn-sm"
+          onClick={() => jumpRef(`scene:${scene.parent}`, ['scenes', scene.parent])}>
+          <MapPin size={13} />上级：{s.scenes?.[scene.parent]?.name || scene.parent}
+        </button>}
+        {Object.keys(scene.facilities ?? {}).map(fkey => (
+          <button key={fkey} type="button" className="btn btn-sm"
+            onClick={() => jumpRef(`facility:${id}:${fkey}`, ['facilities', JSON.stringify([id, fkey])])}>
+            <Landmark size={13} />{scene.facilities[fkey]?.name || (typeof scene.facilities[fkey] === 'string' ? scene.facilities[fkey] : fkey)}
+          </button>
+        ))}
+      </div>
+      {!!people.length && <div className="at-row">
+        <Users size={15} />{people.map(who => <button key={who} className="btn btn-sm" onClick={() => onSelect(['characters', who])}>
+          {nameOf(s.characters[who], who)}{s.controlled_id === who && ' · 受控'}</button>)}
+      </div>}
+    </>}
+    {item && <div className="at-row at-meta">
+      {item.location?.scene && <button type="button" className="btn btn-sm"
+        onClick={() => jumpRef(`scene:${item.location.scene}`, ['scenes', item.location.scene])}>
+        <MapPin size={13} />位置：{s.scenes?.[item.location.scene]?.name || item.location.scene}
+      </button>}
+      {item.location?.target && <button type="button" className="btn btn-sm"
+        onClick={() => jumpRef(`item:${item.location.target}`, ['items', item.location.target])}>
+        <Package size={13} />置于：{s.items?.[item.location.target]?.name || item.location.target}
+      </button>}
+      {item.description && <span className="at-muted">{String(item.description)}</span>}
+    </div>}
+    {facilityOwner && <div className="at-row at-meta">
+      <button type="button" className="btn btn-sm" onClick={() => jumpRef(`scene:${facilityOwner}`, ['scenes', facilityOwner])}>
+        <MapPin size={13} />所属场景：{s.scenes?.[facilityOwner]?.name || facilityOwner}
+      </button>
+      {typeof rawObject === 'object' && rawObject?.description && <span className="at-muted">{String(rawObject.description)}</span>}
+    </div>}
+    {event && <div className="at-stack at-meta">
+      <div className="at-row">
+        {Array.isArray(event.participants) && event.participants.map((who: string) => (
+          <button key={`p:${who}`} type="button" className="btn btn-sm" onClick={() => jumpRef(`character:${who}`, ['characters', who])}>
+            参与 · {nameOf(s.characters?.[who], who)}
+          </button>
+        ))}
+        {Array.isArray(event.witnesses) && event.witnesses.map((who: string) => (
+          <button key={`w:${who}`} type="button" className="btn btn-sm" onClick={() => jumpRef(`character:${who}`, ['characters', who])}>
+            目击 · {nameOf(s.characters?.[who], who)}
+          </button>
+        ))}
+      </div>
+      {event.perspectives && <div className="at-stack">
+        {entries(event.perspectives).map(([who, text]) => (
+          <div key={who} className="at-row"><span className="badge badge-accent">{nameOf(s.characters?.[who], who)}</span><span>{String(text)}</span></div>
+        ))}
+      </div>}
+    </div>}
+    {gnode && <div className="at-row at-meta">
+      {entries(gnode.properties).map(([k, v]) => (
+        <span key={k} className="badge badge-muted">{k}: {typeof v === 'object' ? JSON.stringify(v) : String(v)}</span>
+      ))}
+      {gnode.lifecycle?.kind && <span className="badge badge-info">生命周期 · {String(gnode.lifecycle.kind)}</span>}
+    </div>}
+    {selectedLink && <div className="at-stack at-selected-link">
+      <div className="at-row">
+        <span className="badge badge-accent">选中连接</span>
+        <strong>{network.vertices.get(selectedLink.source)?.label ?? selectedLink.source}</strong>
+        {selectedLink.bidirectional ? <ArrowLeftRight size={14} /> : <ArrowRight size={14} />}
+        <strong>{network.vertices.get(selectedLink.target)?.label ?? selectedLink.target}</strong>
+        <code>{selectedLink.type}</code>
+        <span className={`badge ${selectedLink.enabled ? 'badge-info' : 'badge-muted'}`}>
+          {selectedLink.passage ? `门状态：${doorLabel(selectedLink.passage)}` : selectedLink.enabled ? '启用' : '已停用'}
+        </span>
+      </div>
+      {selectedData && <details><summary>连接完整字段</summary><Data value={selectedData} /></details>}
+    </div>}
+    {rawObject != null && <details><summary>节点完整字段 JSON</summary><Data value={rawObject} /></details>}
+  </div>;
+}
+
+function Connections({ links, network, focusRef, selected, choose, onSelect }: DiagramProps & { links: Link[]; focusRef: string }) {
+  const [dir, setDir] = useState<'all' | 'out' | 'in'>('all');
+  const filtered = dir === 'all' ? links : dir === 'out' ? links.filter(l => l.source === focusRef) : links.filter(l => l.target === focusRef);
+  const [page, setPage] = useState(() => selected ? Math.max(0, Math.floor(filtered.indexOf(selected) / 8)) : 0);
   if (!links.length) return <Empty>暂无直接连接</Empty>;
+  const safePage = Math.max(0, Math.min(page, Math.max(0, Math.ceil(filtered.length / 8) - 1)));
   return <div>
-    {links.slice(page * 8, page * 8 + 8).map((l, i) => {
+    {links.length > 4 && <div className="at-row at-conn-bar">
+      <span className="at-muted">连接列表 ({filtered.length})</span>
+      <div className="at-seg">
+        {([['all', '全部'], ['out', '出边'], ['in', '入边']] as const).map(([key, label]) => (
+          <button key={key} type="button" className="btn btn-sm" aria-pressed={dir === key}
+            onClick={() => { setDir(key); setPage(0); }}>{label}</button>
+        ))}
+      </div>
+    </div>}
+    {filtered.slice(safePage * 8, safePage * 8 + 8).map((l, i) => {
       const entry = (ref: string) => <button className="at-text" title={ref} onClick={() => choose(ref)}>{network.vertices.get(ref)!.label}</button>;
       const label = <>{!l.enabled && '停用 · '}{l.label}</>;
-      return <div key={i} className="at-link" data-active={selected === l}>
+      return <div key={i} className="at-link" data-active={selected === l} data-kind={linkCategory(l)}>
         {entry(l.source)}{l.bidirectional ? <ArrowLeftRight size={14} aria-label="双向通道" /> : <ArrowRight size={14} />}{entry(l.target)}
         {l.selection ? <button className="btn btn-sm" title={l.ref || l.selection[1]} onClick={() => onSelect(l.selection!)}>{label}</button> : <span>{label}</span>}
       </div>;
     })}
-    <Pages page={page} pages={Math.ceil(links.length / 8)} change={setPage} />
+    <Pages page={safePage} pages={Math.ceil(filtered.length / 8)} change={setPage} />
   </div>;
 }
 
@@ -363,11 +757,15 @@ function QueryRows({ query, data, network, choose }: Pick<DiagramProps, 'network
   } else return <Data value={data} />;
   return <>
     <div className="at-row at-muted">{rows.length} 条结果<Pages page={page} pages={Math.ceil(rows.length / 10)} change={setPage} /></div>
-    {rows.slice(page * 10, page * 10 + 10).map(({ ref, label, text }, i) => <div className="at-row" key={i}>
-      <span className="badge badge-info">{label}</span>
-      {network.vertices.has(ref) ? <button className="at-text" onClick={() => choose(ref)}>{ref}</button> : <code>{ref}</code>}
-      <span>{text}</span>
-    </div>)}
+    {rows.slice(page * 10, page * 10 + 10).map(({ ref, label, text }, i) => {
+      const target = network.vertices.get(ref);
+      return <div className="at-row" key={i}>
+        <span className="badge badge-info">{label}</span>
+        {target ? <button className="at-text" title={ref} onClick={() => choose(ref)}>{target.label}</button> : <code>{ref}</code>}
+        {target && target.label !== ref && <code>{ref}</code>}
+        <span>{text}</span>
+      </div>;
+    })}
     <details><summary>原始数据</summary><Data value={data} /></details>
   </>;
 }

@@ -5,7 +5,10 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { checkGraph, displayLinks, graphFocus, graphFor, graphUrl, searchProjection } from '../src/studio/atlasGraph.ts';
+import {
+  checkGraph, collectNeighborhood, computeFullLayout, computeGroupedLayout, displayLinks, graphFocus, graphFor,
+  graphUrl, linkCategory, searchProjection, vertexCategory, vertexMatches,
+} from '../src/studio/atlasGraph.ts';
 
 // Load just the TSX component in memory, without a Vite server or a browser.
 const hook = registerHooks({
@@ -152,4 +155,77 @@ test('chime graph space shows projected locations, messages and pending choices 
   for (const label of ['node:station', '车站', 'node:tower', '钟楼', '时钟', '响铃', '待决选择', '醒来？', 'chime.Wake']) assert.ok(html.includes(label));
   assert.doesNotMatch(html, /上锁|开启|关闭|无本地场景|chime.Sleep|他人记忆/);
   assert.doesNotMatch(perspective({ evolution: { space: 'none', facet: 'void' } }), /无本地场景|出口/);
+});
+
+test('layout algorithms keep nodes non-overlapping, deterministic, and grouped by view semantics', () => {
+  const world = graphFor(snapshot, '世界图', graph);
+  const vertices = [...world.vertices.values()];
+  const full = computeFullLayout(vertices, world.links, 'A', 640, 360);
+  assert.equal(full.points.size, vertices.length);
+  const coords = [...full.points.values()];
+  for (const p of coords) assert.ok(p.y >= 80, 'top margin clears self-loop arcs');
+  for (let i = 0; i < coords.length; i++) {
+    for (let j = i + 1; j < coords.length; j++) {
+      const overlapX = Math.abs(coords[i].x - coords[j].x) < full.cardWidth + 10;
+      const overlapY = Math.abs(coords[i].y - coords[j].y) < 56;
+      assert.equal(overlapX && overlapY, false, 'full layout cards do not overlap');
+    }
+  }
+  const second = computeFullLayout(vertices, world.links, 'A', 640, 360);
+  assert.deepEqual([...full.points.entries()], [...second.points.entries()]);
+
+  const grouped = computeGroupedLayout(vertices, world.links, 640, 360, '世界图');
+  assert.equal(grouped.points.size, vertices.length);
+  assert.ok(grouped.groups.some(g => g.label.startsWith('场景')));
+  assert.ok(grouped.groups.some(g => g.label.startsWith('人物')));
+  assert.ok(grouped.groups.some(g => g.label.startsWith('事件')));
+
+  const map = graphFor({
+    ...snapshot,
+    scenes: { root: { name: '城市' }, sub: { name: '小巷', parent: 'root' } },
+  }, '地图');
+  const mapGrouped = computeGroupedLayout([...map.vertices.values()], map.links, 640, 360, '地图');
+  assert.deepEqual(mapGrouped.groups.map(g => g.label), ['顶层场景 (1)', '子级 1 (1)']);
+
+  assert.equal(computeFullLayout([], [], '', 640, 360).points.size, 0);
+  assert.equal(computeFullLayout([vertices[0]], [], vertices[0].ref, 640, 360).points.size, 1);
+});
+
+test('category helpers, neighborhood collection, and vertex filtering classify world graph entities accurately', () => {
+  const world = graphFor(snapshot, '世界图', graph);
+  assert.equal(vertexCategory(world.vertices.get('A')), 'character');
+  assert.equal(vertexCategory(world.vertices.get('X')), 'scene');
+  assert.equal(vertexCategory(world.vertices.get('fixture')), 'facility');
+  assert.equal(vertexCategory(world.vertices.get('event')), 'event');
+  assert.equal(vertexCategory(world.vertices.get('gem')), 'node');
+  assert.equal(linkCategory(world.links[0]), 'location');
+  assert.equal(linkCategory(world.links[1]), 'passage');
+  assert.equal(linkCategory(world.links[3]), 'feeling');
+  assert.equal(linkCategory(world.links[4]), 'custom');
+  assert.equal(vertexMatches(world.vertices.get('gem'), 'pilot.Gem', 'a.b'), true);
+  assert.equal(vertexMatches(world.vertices.get('gem'), 'core.Scene', ''), false);
+  const twoHop = collectNeighborhood(world.links, 'A', 2);
+  assert.ok(twoHop.has('A') && twoHop.has('X') && twoHop.has('Y'));
+});
+
+test('rendered graph shows layout controls, semantic kinds, edge labels, self-loop arcs, and structured focus details', () => {
+  const richSnapshot = {
+    ...snapshot,
+    graph: {
+      events: { glow: { summary: '亮了', participants: ['a'], witnesses: ['b'], perspectives: { b: '吓了一跳' } } },
+      nodes: { 'a.b': { type: 'pilot.Gem', properties: { charge: 42 }, lifecycle: { kind: 'persistent' } } },
+      edges: { self: { source: 'node:a.b', target: 'node:a.b', type: 'pilot.Shine' } },
+    },
+  };
+  const nodeHtml = renderGraph('世界图', ['graph.nodes', 'a.b'], richSnapshot);
+  for (const label of ['中心辐射', '全局拓扑', '分类分层', '边标签', 'data-kind="node"', 'charge: 42', '生命周期 · persistent']) {
+    assert.ok(nodeHtml.includes(label), `expected ${label} in rendered HTML`);
+  }
+  assert.match(nodeHtml, /<path d="M[^"]+Q[^"]+Q[^"]+" marker-mid=/, 'self-loop renders upward quadratic loop');
+  assert.match(nodeHtml, /<text class="at-arc-label"/, 'edge label renders inside SVG');
+
+  const eventHtml = renderGraph('世界图', ['graph.events', 'glow'], richSnapshot);
+  for (const label of ['参与 · a', '目击 · b', '吓了一跳']) {
+    assert.ok(eventHtml.includes(label), `expected ${label} in event focus details`);
+  }
 });

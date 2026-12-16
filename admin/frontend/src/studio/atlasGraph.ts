@@ -222,6 +222,255 @@ export function graphFocus(network: Network, selection: Selection, view: GraphVi
   return { focus, selectedLink };
 }
 
+export type LayoutMode = 'focus' | 'full' | 'grouped';
+export type Position = { x: number; y: number };
+export type VertexCategory = 'character' | 'scene' | 'item' | 'facility' | 'event' | 'node' | 'other';
+export type LinkCategory = 'passage' | 'hierarchy' | 'location' | 'possession' | 'feeling' | 'gaze' | 'event' | 'custom';
+
+export function vertexCategory(v: Pick<Vertex, 'selection'>): VertexCategory {
+  switch (v.selection[0]) {
+    case 'characters': return 'character';
+    case 'scenes': return 'scene';
+    case 'items': return 'item';
+    case 'facilities': return 'facility';
+    case 'graph.events': return 'event';
+    case 'graph.nodes': return 'node';
+    default: return 'other';
+  }
+}
+
+export function linkCategory(l: Pick<Link, 'type'>): LinkCategory {
+  switch (l.type) {
+    case 'core.Passage': return 'passage';
+    case 'core.PartOf': return 'hierarchy';
+    case 'core.LocatedIn': return 'location';
+    case 'core.Carries':
+    case 'core.Placed': return 'possession';
+    case 'core.Feelings': return 'feeling';
+    case 'core.Gaze': return 'gaze';
+    case 'core.Participated':
+    case 'core.Witnessed': return 'event';
+    default: return 'custom';
+  }
+}
+
+export function vertexMatches(v: Vertex, kind: string, keyword: string) {
+  if (kind && v.type !== kind) return false;
+  if (!keyword) return true;
+  return [v.ref, v.label, v.kind, v.type, v.detail, ...v.path].join(' ').toLowerCase().includes(keyword);
+}
+
+export function collectNeighborhood(links: Link[], centerRef: string, hops: number) {
+  const visited = new Set<string>([centerRef]);
+  let frontier = [centerRef];
+  for (let step = 0; step < hops; step++) {
+    const next: string[] = [];
+    for (const l of links) {
+      if (frontier.includes(l.source) && !visited.has(l.target)) {
+        visited.add(l.target);
+        next.push(l.target);
+      }
+      if (frontier.includes(l.target) && !visited.has(l.source)) {
+        visited.add(l.source);
+        next.push(l.source);
+      }
+    }
+    if (!next.length) break;
+    frontier = next;
+  }
+  return visited;
+}
+
+const CARD_HEIGHT = 56;
+const TOP_PAD = 88;
+const SIDE_PAD = 32;
+
+function normalizePoints(points: Map<string, Position>, cardWidth: number, minWidth: number, minHeight: number) {
+  if (!points.size) return { points, bounds: { width: minWidth, height: minHeight } };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of points.values()) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x);
+    maxY = Math.max(maxY, p.y);
+  }
+  const padX = cardWidth / 2 + SIDE_PAD;
+  const padTop = TOP_PAD;
+  const padBottom = CARD_HEIGHT / 2 + SIDE_PAD;
+  const spanW = maxX - minX + padX * 2;
+  const spanH = maxY - minY + padTop + padBottom;
+  const width = Math.max(minWidth, Math.ceil(spanW));
+  const height = Math.max(minHeight, Math.ceil(spanH));
+  const shiftX = (width - (maxX - minX)) / 2 - minX;
+  const shiftY = Math.max(padTop - minY, (height - (maxY - minY)) / 2 - minY);
+  const shifted = new Map<string, Position>();
+  for (const [ref, p] of points) shifted.set(ref, { x: p.x + shiftX, y: p.y + shiftY });
+  return { points: shifted, bounds: { width, height } };
+}
+
+export function computeFullLayout(vertices: Vertex[], links: Link[], focusRef: string, width: number, height: number) {
+  const cardWidth = Math.min(152, Math.max(116, width * 0.22));
+  const points = new Map<string, Position>();
+  if (!vertices.length) return { points, bounds: { width, height: Math.max(200, height) }, cardWidth };
+  if (vertices.length === 1) {
+    points.set(vertices[0].ref, { x: width / 2, y: Math.max(120, height / 2) });
+    return { points, bounds: { width, height: Math.max(240, height) }, cardWidth };
+  }
+  const ordered = [...vertices].sort((a, b) => {
+    if (a.ref === focusRef) return -1;
+    if (b.ref === focusRef) return 1;
+    const cat = vertexCategory(a).localeCompare(vertexCategory(b));
+    return cat || a.ref.localeCompare(b.ref);
+  });
+  const coords = new Map<string, Position>();
+  const golden = 2.399963229728653;
+  ordered.forEach((v, i) => {
+    if (i === 0) coords.set(v.ref, { x: 0, y: 0 });
+    else {
+      const r = 130 * Math.sqrt(i);
+      const theta = i * golden;
+      coords.set(v.ref, { x: Math.cos(theta) * r * 1.2, y: Math.sin(theta) * r * 0.9 });
+    }
+  });
+  const refs = ordered.map(v => v.ref);
+  const uniqueEdges = links.filter(l => l.source !== l.target && coords.has(l.source) && coords.has(l.target));
+  const iterations = refs.length <= 50 ? 110 : refs.length <= 120 ? 75 : 45;
+  const minSepX = cardWidth + 30;
+  const minSepY = CARD_HEIGHT + 38;
+  for (let step = 0; step < iterations; step++) {
+    const disp = new Map<string, Position>(refs.map(r => [r, { x: 0, y: 0 }]));
+    const temp = 44 * (1 - step / (iterations + 4)) + 2;
+    for (let i = 0; i < refs.length; i++) {
+      const u = refs[i], pu = coords.get(u)!, du = disp.get(u)!;
+      for (let j = i + 1; j < refs.length; j++) {
+        const v = refs[j], pv = coords.get(v)!, dv = disp.get(v)!;
+        let dx = pv.x - pu.x, dy = pv.y - pu.y;
+        if (dx === 0 && dy === 0) { dx = 1; dy = 0.5; }
+        const dist = Math.hypot(dx, dy) || 1;
+        const rep = (240 * 240) / (dist * dist);
+        let fx = (dx / dist) * rep;
+        let fy = (dy / dist) * rep;
+        if (Math.abs(dx) < minSepX && Math.abs(dy) < minSepY) {
+          const overlapX = minSepX - Math.abs(dx);
+          const overlapY = minSepY - Math.abs(dy);
+          if (overlapX < overlapY) fx += (dx >= 0 ? 1 : -1) * overlapX * 0.65;
+          else fy += (dy >= 0 ? 1 : -1) * overlapY * 0.65;
+        }
+        du.x -= fx; du.y -= fy;
+        dv.x += fx; dv.y += fy;
+      }
+      du.x -= pu.x * 0.04;
+      du.y -= pu.y * 0.04;
+    }
+    for (const l of uniqueEdges) {
+      const pu = coords.get(l.source)!, pv = coords.get(l.target)!;
+      const dx = pv.x - pu.x, dy = pv.y - pu.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const ideal = l.type === 'core.LocatedIn' || l.type === 'core.Carries' ? 165 : 205;
+      const pull = (dist - ideal) * 0.14;
+      const fx = (dx / dist) * pull, fy = (dy / dist) * pull;
+      disp.get(l.source)!.x += fx; disp.get(l.source)!.y += fy;
+      disp.get(l.target)!.x -= fx; disp.get(l.target)!.y -= fy;
+    }
+    for (const r of refs) {
+      const p = coords.get(r)!, d = disp.get(r)!;
+      const mag = Math.hypot(d.x, d.y);
+      if (mag > 0) {
+        const scale = Math.min(mag, temp) / mag;
+        p.x += d.x * scale;
+        p.y += d.y * scale;
+      }
+    }
+  }
+  for (let pass = 0; pass < 12; pass++) {
+    for (let i = 0; i < refs.length; i++) {
+      const pu = coords.get(refs[i])!;
+      for (let j = i + 1; j < refs.length; j++) {
+        const pv = coords.get(refs[j])!;
+        const dx = pv.x - pu.x, dy = pv.y - pu.y;
+        if (Math.abs(dx) < minSepX && Math.abs(dy) < minSepY) {
+          const ox = (minSepX - Math.abs(dx)) * 0.52;
+          const oy = (minSepY - Math.abs(dy)) * 0.52;
+          if (ox < oy) {
+            const sgn = dx >= 0 ? 1 : -1;
+            pu.x -= sgn * ox; pv.x += sgn * ox;
+          } else {
+            const sgn = dy >= 0 ? 1 : -1;
+            pu.y -= sgn * oy; pv.y += sgn * oy;
+          }
+        }
+      }
+    }
+  }
+  return { ...normalizePoints(coords, cardWidth, width, Math.max(320, height)), cardWidth };
+}
+
+const categoryColumns: VertexCategory[] = ['scene', 'facility', 'character', 'item', 'event', 'node', 'other'];
+const categoryTitles: Record<VertexCategory, string> = {
+  scene: '场景', facility: '设施', character: '人物', item: '物品', event: '事件', node: '图节点', other: '其他',
+};
+
+export function computeGroupedLayout(vertices: Vertex[], links: Link[], width: number, height: number, view: GraphView) {
+  const cardWidth = Math.min(152, Math.max(116, width * 0.22));
+  const points = new Map<string, Position>();
+  if (!vertices.length) return { points, bounds: { width, height: Math.max(200, height) }, cardWidth, groups: [] as { label: string; x: number }[] };
+  const degree = new Map<string, number>();
+  for (const l of links) {
+    degree.set(l.source, (degree.get(l.source) ?? 0) + 1);
+    degree.set(l.target, (degree.get(l.target) ?? 0) + 1);
+  }
+  const buckets = new Map<string, { label: string; items: Vertex[] }>();
+  if (view === '世界图') {
+    for (const cat of categoryColumns) buckets.set(cat, { label: categoryTitles[cat], items: [] });
+    for (const v of vertices) buckets.get(vertexCategory(v))!.items.push(v);
+  } else if (view === '地图') {
+    const parentOf = new Map<string, string>();
+    for (const l of links) if (l.type === 'core.PartOf') parentOf.set(l.source, l.target);
+    const depthOf = (ref: string) => {
+      let depth = 0, cur = ref;
+      const seen = new Set<string>();
+      while (parentOf.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        cur = parentOf.get(cur)!;
+        depth++;
+      }
+      return depth;
+    };
+    for (const v of vertices) {
+      const d = depthOf(v.ref);
+      const key = String(d);
+      if (!buckets.has(key)) buckets.set(key, { label: d === 0 ? '顶层场景' : `子级 ${d}`, items: [] });
+      buckets.get(key)!.items.push(v);
+    }
+  } else {
+    for (const v of vertices) {
+      const key = v.detail || '未分区';
+      if (!buckets.has(key)) buckets.set(key, { label: key, items: [] });
+      buckets.get(key)!.items.push(v);
+    }
+  }
+  const columns = [...buckets.values()].filter(b => b.items.length > 0);
+  const colGap = Math.max(cardWidth + 84, (width - 80) / Math.max(1, columns.length));
+  const rowGap = 86;
+  const maxRows = Math.max(...columns.map(c => c.items.length));
+  const totalHeight = Math.max(height, maxRows * rowGap + TOP_PAD + 48);
+  const rawPoints = new Map<string, Position>();
+  const rawGroups: { label: string; x: number }[] = [];
+  columns.forEach((col, ci) => {
+    col.items.sort((a, b) => (degree.get(b.ref) ?? 0) - (degree.get(a.ref) ?? 0) || a.label.localeCompare(b.label));
+    const x = ci * colGap;
+    rawGroups.push({ label: `${col.label} (${col.items.length})`, x });
+    const colH = (col.items.length - 1) * rowGap;
+    const startY = (totalHeight - colH) / 2;
+    col.items.forEach((v, ri) => rawPoints.set(v.ref, { x, y: startY + ri * rowGap }));
+  });
+  const norm = normalizePoints(rawPoints, cardWidth, width, totalHeight);
+  const firstRawX = rawGroups[0]?.x ?? 0;
+  const firstNormX = columns[0]?.items[0] ? norm.points.get(columns[0].items[0].ref)!.x : firstRawX;
+  const dx = firstNormX - firstRawX;
+  return { ...norm, cardWidth, groups: rawGroups.map(g => ({ ...g, x: g.x + dx })) };
+}
+
 // Only the selected projection enters the search. Keep keys intact, including dotted type names.
 export function searchProjection(projection: RecordData, query: string) {
   const hits: { path: string[]; value: unknown }[] = [];
