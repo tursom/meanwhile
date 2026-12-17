@@ -1,20 +1,21 @@
 //! Runtime supplies complete index rows via the transactional outbox. A reverse
 //! mapping bounds replacement work to the old and new keys for this entity.
-use crate::blocks::{BlockCache, Content, Hamt};
+use crate::blocks::{Content, Hamt, Visitor};
 use crate::pages::Pages;
 use crate::{EntityId, EntityRef, IndexHit, KernelError, NodeId, OutboxEntry, ScopeId, Value};
 use meanwhile_model::ErrorCode;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Index {
     ordered: Pages<(Vec<Value>, EntityId), u8>,
     search: Hamt<String, Pages<EntityId, u32>>,
     rows: Hamt<EntityId, Row>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Row {
     Ordered(Vec<Value>),
     Search(BTreeMap<String, u32>),
@@ -155,9 +156,9 @@ impl Content for Index {
         self.search.encode(h);
         self.rows.encode(h);
     }
-    fn seal(&mut self, cache: &mut BlockCache) {
-        self.ordered.seal(cache);
-        self.search.seal(cache);
-        self.rows.seal(cache);
+    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
+        self.ordered.walk(visitor)?;
+        self.search.walk(visitor)?;
+        self.rows.walk(visitor)
     }
 }

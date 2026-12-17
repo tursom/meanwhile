@@ -5,6 +5,7 @@ use meanwhile_model::{
     CompBitset, CompTypeId, Edge, EdgeId, EntityId, Generation, Hash32, Node, NodeId, Revision,
     ScopeId, Seq, Value,
 };
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -18,13 +19,40 @@ impl BlockCache {
     pub fn len(&self) -> usize {
         self.0.len()
     }
+    pub fn get<T: Content>(&self, hash: Hash32) -> Option<Arc<T>> {
+        self.0
+            .get(&(TypeId::of::<T>(), hash))?
+            .clone()
+            .downcast()
+            .ok()
+    }
+    pub fn cache<T: Content>(&mut self, hash: Hash32, body: Arc<T>) {
+        self.0.insert((TypeId::of::<T>(), hash), body);
+    }
+}
+
+pub(crate) trait Loader {
+    fn load<T: Content>(&mut self, block: &Block<T>) -> Result<Arc<T>, crate::KernelError>;
+}
+
+// Sealing, persisting and resolving addresses must visit exactly the same links.
+pub(crate) trait Visitor {
+    type Error;
+    fn block<T: Content>(&mut self, block: &mut Block<T>) -> Result<(), Self::Error>;
 }
 
 /// Fixed-width integers, length-delimited sequences, ordered maps and child
 /// addresses. Never hash a pointer, randomized map, or a Debug representation.
-pub(crate) trait Content: Clone + Send + Sync + 'static {
+pub(crate) trait Content:
+    Clone + Send + Sync + Serialize + DeserializeOwned + 'static
+{
     fn encode(&self, h: &mut Sha256);
-    fn seal(&mut self, _cache: &mut BlockCache) {}
+    fn walk<W: Visitor>(&mut self, _visitor: &mut W) -> Result<(), W::Error> {
+        Ok(())
+    }
+    fn seal(&mut self, cache: &mut BlockCache) {
+        let Ok(()) = self.walk(cache);
+    }
     fn digest(&self) -> Hash32 {
         let mut h = Sha256::new();
         self.encode(&mut h);
@@ -32,16 +60,45 @@ pub(crate) trait Content: Clone + Send + Sync + 'static {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Block<T> {
     hash: Option<Hash32>,
-    body: Arc<T>,
+    pub(crate) body: Option<Arc<T>>,
+}
+impl<T> Serialize for Block<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(
+            &self
+                .hash
+                .ok_or_else(|| serde::ser::Error::custom("unsealed block"))?
+                .0,
+        )
+    }
+}
+impl<'de, T> Deserialize<'de> for Block<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bytes = <&[u8]>::deserialize(d)?;
+        let hash = Hash32(
+            bytes
+                .try_into()
+                .map_err(|_| serde::de::Error::custom("bad block address"))?,
+        );
+        Ok(Self {
+            hash: Some(hash),
+            body: None,
+        })
+    }
+}
+impl<T: Content + Default> Default for Block<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
 }
 
 impl<T> Deref for Block<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        &self.body
+        self.body.as_deref().expect("resolved block")
     }
 }
 
@@ -49,12 +106,18 @@ impl<T: Content> Block<T> {
     pub fn new(body: T) -> Self {
         Self {
             hash: None,
-            body: Arc::new(body),
+            body: Some(Arc::new(body)),
         }
     }
     pub fn edit(&mut self) -> &mut T {
         self.hash = None;
-        Arc::make_mut(&mut self.body)
+        Arc::make_mut(self.body.as_mut().expect("resolved block"))
+    }
+    pub fn addressed(body: T, hash: Hash32) -> Self {
+        Self {
+            hash: Some(hash),
+            body: Some(Arc::new(body)),
+        }
     }
     pub fn hash(&self) -> Hash32 {
         self.hash.expect("published blocks are sealed")
@@ -65,21 +128,29 @@ impl<T: Content> Content for Block<T> {
     fn encode(&self, h: &mut Sha256) {
         self.hash().encode(h);
     }
-    fn seal(&mut self, cache: &mut BlockCache) {
-        if self.hash.is_some() {
-            return;
+    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
+        visitor.block(self)
+    }
+}
+impl Visitor for BlockCache {
+    type Error = std::convert::Infallible;
+    fn block<T: Content>(&mut self, block: &mut Block<T>) -> Result<(), Self::Error> {
+        if block.hash.is_some() {
+            return Ok(());
         }
-        Arc::make_mut(&mut self.body).seal(cache);
-        let hash = self.body.digest();
-        let cached = cache
+        let body = block.body.as_mut().expect("new block");
+        Arc::make_mut(body).seal(self);
+        let hash = body.digest();
+        let cached = self
             .0
             .entry((TypeId::of::<T>(), hash))
-            .or_insert_with(|| self.body.clone());
-        self.body = cached
+            .or_insert_with(|| body.clone());
+        *body = cached
             .clone()
             .downcast()
             .expect("cache keyed by block type");
-        self.hash = Some(hash);
+        block.hash = Some(hash);
+        Ok(())
     }
 }
 
@@ -185,7 +256,7 @@ impl Content for BTreeSet<String> {
         }
     }
 }
-impl<K: Content, V: Content> Content for BTreeMap<K, V> {
+impl<K: Content + Ord, V: Content> Content for BTreeMap<K, V> {
     fn encode(&self, h: &mut Sha256) {
         (self.len() as u64).encode(h);
         for (k, v) in self {
@@ -193,22 +264,25 @@ impl<K: Content, V: Content> Content for BTreeMap<K, V> {
             v.encode(h);
         }
     }
-    fn seal(&mut self, cache: &mut BlockCache) {
+    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
         for child in self.values_mut() {
-            child.seal(cache);
+            child.walk(visitor)?;
         }
+        Ok(())
     }
 }
 
 // The first 64 slots are embedded in the scope root. Each level consumes six
 // independent bits. Full route collisions remain distinguishable by exact key.
 const LEAF_SIZE: usize = 64;
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(bound(deserialize = "K: Ord + Deserialize<'de>, V: Deserialize<'de>"))]
 pub(crate) struct Hamt<K, V> {
     slots: BTreeMap<u8, Block<Shard<K, V>>>,
     len: usize,
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(bound(deserialize = "K: Ord + Deserialize<'de>, V: Deserialize<'de>"))]
 enum Shard<K, V> {
     Leaf(BTreeMap<K, V>),
     Branch(Hamt<K, V>),
@@ -222,6 +296,25 @@ impl<K, V> Default for Hamt<K, V> {
     }
 }
 impl<K: Content + Ord, V: Content> Hamt<K, V> {
+    // A cold point read follows one route, without materializing sibling shards.
+    pub fn read(&self, key: &K, loader: &mut impl Loader) -> Result<Option<V>, crate::KernelError> {
+        let mut slots = &self.slots;
+        let mut shard;
+        for byte in key.digest().0 {
+            let Some(address) = slots.get(&(byte & 63)) else {
+                return Ok(None);
+            };
+            shard = loader.load(address)?;
+            match &*shard {
+                Shard::Leaf(entries) => return Ok(entries.get(key).cloned()),
+                Shard::Branch(branch) => slots = &branch.slots,
+            }
+        }
+        Err(crate::KernelError::new(
+            meanwhile_model::ErrorCode::StorageCorrupt,
+            "invalid shard depth",
+        ))
+    }
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -320,15 +413,15 @@ impl<K: Content + Ord, V: Content> Hamt<K, V> {
         old
     }
 }
-impl<K: Content, V: Content> Content for Hamt<K, V> {
+impl<K: Content + Ord, V: Content> Content for Hamt<K, V> {
     fn encode(&self, h: &mut Sha256) {
         self.slots.encode(h);
     }
-    fn seal(&mut self, cache: &mut BlockCache) {
-        self.slots.seal(cache);
+    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
+        self.slots.walk(visitor)
     }
 }
-impl<K: Content, V: Content> Content for Shard<K, V> {
+impl<K: Content + Ord, V: Content> Content for Shard<K, V> {
     fn encode(&self, h: &mut Sha256) {
         match self {
             Self::Leaf(entries) => {
@@ -341,10 +434,10 @@ impl<K: Content, V: Content> Content for Shard<K, V> {
             }
         }
     }
-    fn seal(&mut self, cache: &mut BlockCache) {
+    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
         match self {
-            Self::Leaf(entries) => entries.seal(cache),
-            Self::Branch(branch) => branch.seal(cache),
+            Self::Leaf(entries) => entries.walk(visitor),
+            Self::Branch(branch) => branch.walk(visitor),
         }
     }
 }
@@ -360,7 +453,10 @@ mod tests {
         let mut b = Block::new(Value::Int(5));
         a.seal(&mut cache);
         b.seal(&mut cache);
-        assert!(Arc::ptr_eq(&a.body, &b.body));
+        assert!(Arc::ptr_eq(
+            a.body.as_ref().unwrap(),
+            b.body.as_ref().unwrap()
+        ));
         *b.edit() = Value::Int(6);
         b.seal(&mut cache);
         assert_eq!(*a, Value::Int(5));
@@ -370,7 +466,7 @@ mod tests {
 
     #[test]
     fn exhausted_hash_route_preserves_exact_keys_and_collapses_after_delete() {
-        #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+        #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
         struct Collision(u32);
         impl Content for Collision {
             fn encode(&self, h: &mut Sha256) {

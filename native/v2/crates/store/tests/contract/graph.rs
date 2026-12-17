@@ -1,6 +1,6 @@
 use super::*;
 
-fn graph() -> MemoryBackend {
+fn graph() -> Backend {
     let mut packs = CompiledPackSet::default();
     for id in [0, 1, 2, 3, 4, 5, 130] {
         packs.comp_schemas.insert(
@@ -19,7 +19,7 @@ fn graph() -> MemoryBackend {
             },
         );
     }
-    MemoryBackend::new(&packs, vec![])
+    Backend::new(&packs, vec![])
 }
 fn edge(id: &str, src: &str, dst: &str, components: &[u32]) -> PatchOp {
     PatchOp::PutEdge {

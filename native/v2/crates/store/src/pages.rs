@@ -1,12 +1,14 @@
 //! Sorted leaf pages addressed by their smallest key. Splitting a full page
 //! does not move the contents of any subsequent page.
-use crate::blocks::{Block, BlockCache, Content};
+use crate::blocks::{Block, Content, Visitor};
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::BTreeMap;
 
 pub(crate) const PAGE_SIZE: usize = 64;
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(bound(deserialize = "K: Ord + Deserialize<'de>"))]
 pub(crate) struct Pages<K, V>(BTreeMap<K, Block<BTreeMap<K, V>>>);
 
 impl<K, V> Default for Pages<K, V> {
@@ -84,12 +86,12 @@ impl<K: Content + Ord, V: Content> Pages<K, V> {
     }
 }
 
-impl<K: Content, V: Content> Content for Pages<K, V> {
+impl<K: Content + Ord, V: Content> Content for Pages<K, V> {
     fn encode(&self, h: &mut Sha256) {
         self.0.encode(h);
     }
-    fn seal(&mut self, cache: &mut BlockCache) {
-        self.0.seal(cache);
+    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
+        self.0.walk(visitor)
     }
 }
 
@@ -97,7 +99,7 @@ impl<K: Content, V: Content> Content for Pages<K, V> {
 fn split_rekey_delete_and_range_match_a_flat_map() {
     let mut pages = Pages::default();
     let mut flat = BTreeMap::new();
-    let mut cache = BlockCache::default();
+    let mut cache = crate::blocks::BlockCache::default();
     for n in 0..500u32 {
         let key = n * 137 % 503;
         pages.insert(key, n);

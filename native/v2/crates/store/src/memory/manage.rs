@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 fn map<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Map(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
-fn revision(r: Revision) -> Value {
+pub(super) fn revision(r: Revision) -> Value {
     i64::try_from(r.0)
         .map(Value::Int)
         .unwrap_or_else(|_| Value::Str(r.0.to_string()))
@@ -181,7 +181,7 @@ impl State {
 
     // A selected history becomes main in its own namespace. Never copy sibling
     // branch receipts, tags, or outbox entries into the destination.
-    fn copy_at(&self, rev: Revision) -> Self {
+    pub(super) fn copy_at(&self, rev: Revision) -> Self {
         let lineage: BTreeSet<_> = self.lineage(rev).collect();
         Self {
             active: "main".into(),

@@ -9,6 +9,8 @@ use meanwhile_model::ErrorCode;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
+#[path = "backends/mod.rs"]
+pub(crate) mod backends;
 mod manage;
 
 /// Clones share a store. The initial branch is `main` at revision zero. Commits,
@@ -136,6 +138,11 @@ impl State {
         let Some(at) = at else {
             return Ok(head);
         };
+        // Branches are never removed. With a single branch every retained
+        // revision is an ancestor (including a copy with sparse numbering).
+        if self.branches.len() == 1 && at <= head && self.history.contains_key(&at) {
+            return Ok(at);
+        }
         self.lineage(head)
             .take_while(|r| *r >= at)
             .find(|r| *r == at)
@@ -166,10 +173,28 @@ impl WorldStore for MemoryBackend {
         &self,
         branch: &str,
         expected_rev: Revision,
+        changeset: ScopedChangeSet,
+        receipt: Receipt,
+    ) -> Result<Revision, KernelError> {
+        self.0
+            .write()
+            .map_err(poisoned)?
+            .commit(branch, expected_rev, changeset, receipt)
+    }
+    fn manage(&self, cmd: ManageCommand) -> Result<Value, KernelError> {
+        self.0.write().map_err(poisoned)?.manage(cmd)
+    }
+}
+
+impl State {
+    fn commit(
+        &mut self,
+        branch: &str,
+        expected_rev: Revision,
         mut changeset: ScopedChangeSet,
         mut receipt: Receipt,
     ) -> Result<Revision, KernelError> {
-        let mut state = self.0.write().map_err(poisoned)?;
+        let state = self;
         // Replay precedes the CAS check. Retrying after a lost response normally
         // presents the old expected revision, even when another writer won later.
         if let Some(saved) = state.receipts.get(&receipt.request_id) {
@@ -200,8 +225,5 @@ impl WorldStore for MemoryBackend {
         state.outbox.extend(changeset.outbox);
         state.receipts.insert(receipt.request_id.clone(), receipt);
         Ok(rev)
-    }
-    fn manage(&self, cmd: ManageCommand) -> Result<Value, KernelError> {
-        self.0.write().map_err(poisoned)?.manage(cmd)
     }
 }

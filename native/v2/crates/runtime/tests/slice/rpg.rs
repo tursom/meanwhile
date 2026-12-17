@@ -83,7 +83,7 @@ fn conflicting_claims_rollback_the_entire_batch() {
         ErrorCode::ClaimConflict
     );
     assert_eq!(c.snapshot().revision(), Revision(1));
-    assert!(c.store.outbox().is_empty());
+    assert!(c.store.read_outbox(0, 1).unwrap().is_empty());
 }
 fn checkpoint() -> Case {
     let c = Case::new(&RPG);

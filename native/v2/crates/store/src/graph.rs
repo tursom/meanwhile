@@ -1,4 +1,4 @@
-use crate::blocks::{Block, BlockCache, Content, Hamt};
+use crate::blocks::{Block, Content, Hamt, Loader, Visitor};
 use crate::indexes::{Index, Update};
 use crate::pages::{Pages, PAGE_SIZE};
 use crate::{
@@ -8,11 +8,13 @@ use crate::{
 };
 use meanwhile_blueprint::{CompiledCompSchema, CompiledPackSet, TargetKind};
 use meanwhile_model::ErrorCode;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
+#[derive(Serialize)]
 struct Metadata {
     locks: Vec<(String, u32, Hash32)>,
     bridges: Vec<BridgeSpec>,
@@ -20,17 +22,21 @@ struct Metadata {
     schemas: BTreeMap<CompTypeId, CompiledCompSchema>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Root {
     pub revision: Revision,
     pub parent: Option<Revision>,
+    #[serde(skip, default = "empty_metadata")]
     meta: Arc<Metadata>,
     scopes: BTreeMap<ScopeId, Block<Scope>>,
     audit: BTreeMap<String, Block<Value>>,
 }
 
+fn empty_metadata() -> Arc<Metadata> {
+    Root::initial(&CompiledPackSet::default(), Vec::new()).meta
+}
 type Buckets = Hamt<NodeId, BTreeMap<CompTypeId, Pages<EdgeId, AdjEntry>>>;
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Scope {
     nodes: Hamt<NodeId, Node>,
     edges: Hamt<EdgeId, Edge>,
@@ -43,6 +49,54 @@ struct Scope {
 }
 
 impl Root {
+    pub fn node_at(
+        &self,
+        scope: &ScopeId,
+        id: &NodeId,
+        loader: &mut impl Loader,
+    ) -> Result<Option<Node>, KernelError> {
+        let Some(s) = self.scopes.get(scope) else {
+            return Ok(None);
+        };
+        loader.load(s)?.nodes.read(id, loader)
+    }
+    pub fn edge_at(
+        &self,
+        scope: &ScopeId,
+        id: &EdgeId,
+        loader: &mut impl Loader,
+    ) -> Result<Option<Edge>, KernelError> {
+        let Some(s) = self.scopes.get(scope) else {
+            return Ok(None);
+        };
+        loader.load(s)?.edges.read(id, loader)
+    }
+    pub fn resolve_scope<W: Visitor>(
+        &mut self,
+        scope: &ScopeId,
+        visitor: &mut W,
+    ) -> Result<(), W::Error> {
+        if let Some(s) = self.scopes.get_mut(scope) {
+            s.walk(visitor)?;
+        }
+        Ok(())
+    }
+    pub fn resolve_audit<W: Visitor>(
+        &mut self,
+        key: &str,
+        visitor: &mut W,
+    ) -> Result<(), W::Error> {
+        if let Some(v) = self.audit.get_mut(key) {
+            v.walk(visitor)?;
+        }
+        Ok(())
+    }
+    pub fn metadata(&self) -> impl Serialize + '_ {
+        &*self.meta
+    }
+    pub fn bind(&mut self, initial: &Self) {
+        self.meta = initial.meta.clone();
+    }
     pub fn initial(packs: &CompiledPackSet, bridges: Vec<BridgeSpec>) -> Self {
         let locks = packs
             .pack_order
@@ -503,13 +557,13 @@ impl Content for Scope {
         self.inbox.encode(h);
         self.delivered.encode(h);
     }
-    fn seal(&mut self, cache: &mut BlockCache) {
-        self.nodes.seal(cache);
-        self.edges.seal(cache);
-        self.adj_out.seal(cache);
-        self.adj_in.seal(cache);
-        self.indexes.seal(cache);
-        self.inbox.seal(cache);
+    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
+        self.nodes.walk(visitor)?;
+        self.edges.walk(visitor)?;
+        self.adj_out.walk(visitor)?;
+        self.adj_in.walk(visitor)?;
+        self.indexes.walk(visitor)?;
+        self.inbox.walk(visitor)
     }
 }
 impl Content for Root {
@@ -521,8 +575,8 @@ impl Content for Root {
         self.scopes.encode(h);
         self.audit.encode(h);
     }
-    fn seal(&mut self, cache: &mut BlockCache) {
-        self.scopes.seal(cache);
-        self.audit.seal(cache);
+    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
+        self.scopes.walk(visitor)?;
+        self.audit.walk(visitor)
     }
 }

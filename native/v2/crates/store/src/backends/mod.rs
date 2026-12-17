@@ -1,0 +1,497 @@
+//! A transaction observes a single catalog generation. Only the new CAS paths,
+//! revision, log entries, receipt and catalog are in its write set. Cached state
+//! is private to the handle and discarded on rollback or an external commit.
+use super::*;
+use crate::blocks::Visitor;
+use crate::Hash32;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Mutex;
+
+mod archive;
+#[cfg(feature = "blobdb")]
+mod lsm;
+mod packing;
+mod snapshot;
+#[cfg(feature = "sqlite")]
+mod sqlite;
+#[cfg(all(test, any(feature = "sqlite", feature = "blobdb")))]
+mod tests;
+
+type Result<T, E = KernelError> = std::result::Result<T, E>;
+type Visit<'a> = dyn FnMut(&[u8], &[u8]) -> Result<()> + 'a;
+trait Kv {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>>;
+    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()>;
+    fn scan(&self, prefix: &[u8], visit: &mut Visit<'_>) -> Result<()>;
+}
+
+enum Db {
+    #[cfg(feature = "sqlite")]
+    Sqlite(sqlite::Database),
+    #[cfg(feature = "blobdb")]
+    Blob(lsm::Database),
+}
+impl Db {
+    fn open(uri: &str) -> Result<Self> {
+        match uri.split_once(':') {
+            #[cfg(feature = "sqlite")]
+            Some(("sqlite", path)) if !path.is_empty() => {
+                Ok(Self::Sqlite(sqlite::Database::open(Path::new(path))?))
+            }
+            #[cfg(feature = "blobdb")]
+            Some(("blobdb", path)) if !path.is_empty() => {
+                Ok(Self::Blob(lsm::Database::open(Path::new(path))?))
+            }
+            _ => Err(error(ErrorCode::SchemaInvalid, "unsupported store URI")),
+        }
+    }
+    fn transaction<T>(&self, write: bool, run: impl FnOnce(&mut dyn Kv) -> Result<T>) -> Result<T> {
+        match self {
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(db) => db.transaction(write, run),
+            #[cfg(feature = "blobdb")]
+            Self::Blob(db) => db.transaction(write, run),
+            #[cfg(not(any(feature = "sqlite", feature = "blobdb")))]
+            _ => {
+                let _ = (write, run);
+                unreachable!()
+            }
+        }
+    }
+}
+fn corrupt() -> KernelError {
+    error(ErrorCode::StorageCorrupt, "invalid store record")
+}
+fn encode<T: Serialize>(v: &T) -> Result<Vec<u8>> {
+    let bytes = rmp_serde::to_vec(v)
+        .map_err(|_| error(ErrorCode::InternalError, "cannot encode store record"))?;
+    Ok(packing::pack(bytes))
+}
+fn decode<T: DeserializeOwned>(v: &[u8]) -> Result<T> {
+    rmp_serde::from_slice(&packing::unpack(v)?).map_err(|_| corrupt())
+}
+fn key(prefix: u8, id: &[u8]) -> Vec<u8> {
+    [&[prefix], id].concat()
+}
+fn next(n: u64) -> Result<u64> {
+    n.checked_add(1).ok_or_else(corrupt)
+}
+
+// A block serializes just its address. Resolve children before publishing an
+// Arc to readers. An invalid address, cycle or missing page fails closed.
+struct Reader<'a> {
+    kv: &'a dyn Kv,
+    cache: &'a mut BlockCache,
+    depth: usize,
+}
+impl Reader<'_> {
+    fn read<T: Content>(&self, hash: Hash32) -> Result<T> {
+        let bytes = self.kv.get(&key(b'b', &hash.0))?.ok_or_else(corrupt)?;
+        let body: T = decode(&bytes)?;
+        if body.digest() != hash {
+            return Err(corrupt());
+        }
+        Ok(body)
+    }
+}
+impl Visitor for Reader<'_> {
+    type Error = KernelError;
+    fn block<T: Content>(&mut self, b: &mut Block<T>) -> Result<()> {
+        if b.body.is_some() {
+            return Ok(());
+        }
+        let hash = b.hash();
+        if let Some(body) = self.cache.get(hash) {
+            b.body = Some(body);
+            return Ok(());
+        }
+        if self.depth >= 80 {
+            return Err(corrupt());
+        }
+        let mut body: T = self.read(hash)?;
+        self.depth += 1;
+        body.walk(self)?;
+        self.depth -= 1;
+        let body = Arc::new(body);
+        self.cache.cache(hash, body.clone());
+        b.body = Some(body);
+        Ok(())
+    }
+}
+struct Writer<'a> {
+    kv: &'a mut dyn Kv,
+    added: BTreeSet<Hash32>,
+    strings: Vec<(Hash32, Vec<u8>)>,
+}
+impl Visitor for Writer<'_> {
+    type Error = KernelError;
+    fn block<T: Content>(&mut self, b: &mut Block<T>) -> Result<()> {
+        let hash = b.hash();
+        let address = key(b'b', &hash.0);
+        if self.added.contains(&hash) || self.kv.get(&address)?.is_some() {
+            return Ok(());
+        }
+        let mut body = b.body.as_deref().ok_or_else(corrupt)?.clone();
+        body.walk(self)?;
+        let data = encode(&body)?;
+        self.kv.put(&address, &data)?;
+        if (512..=65536).contains(&data.len()) && self.strings.len() < 16 {
+            self.strings.push((hash, data));
+        }
+        self.added.insert(hash);
+        Ok(())
+    }
+}
+
+const CONFIG: &[u8] = b"config/2";
+const HEAD: &[u8] = b"head";
+#[derive(Serialize, Deserialize)]
+struct Catalog {
+    generation: u64,
+    active: String,
+    branches: BTreeMap<String, Revision>,
+    tags: BTreeMap<String, Revision>,
+    last_seq: u64,
+}
+#[derive(Default)]
+struct Working {
+    generation: u64,
+    state: State,
+    // Only revision headers are loaded at open. Child blocks remain shared
+    // across revisions, even after reopening a large history.
+    loaded: BTreeSet<Revision>,
+}
+impl Working {
+    fn load(kv: &dyn Kv, initial: &Root, head: Catalog) -> Result<Self> {
+        let mut state = State {
+            active: head.active,
+            branches: head.branches,
+            tags: head.tags,
+            ..Default::default()
+        };
+        kv.scan(b"r", &mut |k, v| {
+            let (mut root, hash, undo_to): (Root, Hash32, Option<Revision>) = decode(v)?;
+            root.bind(initial);
+            let rev = root.revision;
+            if k != key(b'r', &rev.0.to_be_bytes())
+                || root.digest() != hash
+                || (rev.0 == 0) != root.parent.is_none()
+                || root
+                    .parent
+                    .into_iter()
+                    .chain(undo_to)
+                    .any(|r| !state.history.contains_key(&r))
+            {
+                return Err(corrupt());
+            }
+            state.history.insert(
+                rev,
+                Record {
+                    root: Block::addressed(root, hash),
+                    undo_to,
+                },
+            );
+            Ok(())
+        })?;
+        if !state.branches.contains_key(&state.active)
+            || state
+                .branches
+                .values()
+                .chain(state.tags.values())
+                .any(|r| !state.history.contains_key(r))
+        {
+            return Err(corrupt());
+        }
+        if head.last_seq != 0 {
+            let last: OutboxEntry = decode(
+                &kv.get(&key(b'o', &head.last_seq.to_be_bytes()))?
+                    .ok_or_else(corrupt)?,
+            )?;
+            if last.outbox_seq != head.last_seq {
+                return Err(corrupt());
+            }
+            state.outbox.push(last);
+        }
+        Ok(Self {
+            state,
+            generation: head.generation,
+            ..Default::default()
+        })
+    }
+    fn resolve(&mut self, kv: &dyn Kv, rev: Revision) -> Result<()> {
+        if !self.loaded.contains(&rev) {
+            let block = &mut self.state.history.get_mut(&rev).ok_or_else(corrupt)?.root;
+            let mut data = (**block).clone();
+            data.walk(&mut Reader {
+                kv,
+                cache: &mut self.state.cache,
+                depth: 0,
+            })?;
+            *block = Block::addressed(data, block.hash());
+            self.loaded.insert(rev);
+        }
+        Ok(())
+    }
+    fn publish(
+        &mut self,
+        kv: &mut dyn Kv,
+        prev: Option<Revision>,
+        id: Option<&str>,
+        outbox_start: usize,
+    ) -> Result<()> {
+        let mut writer = Writer {
+            kv,
+            added: BTreeSet::new(),
+            strings: Vec::new(),
+        };
+        for (&r, record) in self.state.history.range((
+            prev.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
+            std::ops::Bound::Unbounded,
+        )) {
+            let mut root = (*record.root).clone();
+            root.walk(&mut writer)?;
+            writer.kv.put(
+                &key(b'r', &r.0.to_be_bytes()),
+                &encode(&(&root, record.root.hash(), record.undo_to))?,
+            )?;
+        }
+        let strings = writer.strings;
+        for row in &self.state.outbox[outbox_start..] {
+            kv.put(&key(b'o', &row.outbox_seq.to_be_bytes()), &encode(row)?)?;
+        }
+        if let Some(id) = id {
+            let receipt = self.state.receipts.get(id).ok_or_else(corrupt)?;
+            kv.put(
+                &key(b'q', id.as_bytes()),
+                &packing::receipt(encode(receipt)?, &strings),
+            )?;
+        }
+        self.generation = next(self.generation)?;
+        kv.put(
+            HEAD,
+            &encode(&Catalog {
+                generation: self.generation,
+                active: self.state.active.clone(),
+                branches: self.state.branches.clone(),
+                tags: self.state.tags.clone(),
+                last_seq: self.state.outbox.last().map_or(0, |e| e.outbox_seq),
+            })?,
+        )
+    }
+    fn commit(
+        &mut self,
+        kv: &mut dyn Kv,
+        branch: &str,
+        expected: Revision,
+        changes: ScopedChangeSet,
+        receipt: Receipt,
+    ) -> Result<Revision> {
+        let id = receipt.request_id.clone();
+        if let Some(saved) = read_receipt(kv, &id)? {
+            return if saved.request_digest == receipt.request_digest {
+                Ok(saved.revision)
+            } else {
+                Err(error(
+                    ErrorCode::IdempotencyConflict,
+                    "request ID reused with a different digest",
+                ))
+            };
+        }
+        self.state.check_head(branch, expected)?;
+        self.resolve(kv, expected)?;
+        let start = self.state.outbox.len();
+        let prev = self.state.history.keys().next_back().copied();
+        let rev = self.state.commit(branch, expected, changes, receipt)?;
+        self.publish(kv, prev, Some(&id), start)?;
+        self.loaded.insert(rev);
+        self.state.receipts.clear();
+        self.state
+            .outbox
+            .drain(..self.state.outbox.len().saturating_sub(1));
+        Ok(rev)
+    }
+}
+fn read_receipt(kv: &dyn Kv, id: &str) -> Result<Option<Receipt>> {
+    kv.get(&key(b'q', id.as_bytes()))?
+        .map(|v| {
+            let r: Receipt = packing::read_receipt(kv, &v)?;
+            if r.request_id != id {
+                return Err(corrupt());
+            }
+            Ok(r)
+        })
+        .transpose()
+}
+struct Shared {
+    db: Db,
+    pid: u32,
+    initial: Root,
+    cache: Mutex<Option<Working>>,
+    pages: Mutex<BlockCache>,
+    resolved: Mutex<BlockCache>,
+}
+/// Open a SQLite file (`sqlite:/path`) or a BlobDB directory (`blobdb:/path`).
+/// The compiled pack lock and bridge configuration must match on every open.
+#[derive(Clone)]
+pub struct PersistentBackend(Arc<Shared>);
+impl PersistentBackend {
+    pub fn open(uri: &str, packs: &CompiledPackSet, bridges: Vec<BridgeSpec>) -> Result<Self> {
+        let db = Db::open(uri)?;
+        let initial = Root::initial(packs, bridges);
+        let config = encode(&initial.metadata())?;
+        let cache = db.transaction(true, |kv| {
+            if let Some(saved) = kv.get(CONFIG)? {
+                if saved != config {
+                    return Err(error(
+                        ErrorCode::VersionConflict,
+                        "store pack or bridge mismatch",
+                    ));
+                }
+                let head = decode(&kv.get(HEAD)?.ok_or_else(corrupt)?)?;
+                return Working::load(kv, &initial, head);
+            }
+            kv.scan(b"", &mut |_, _| Err(corrupt()))?;
+            let mut w = Working::default();
+            w.state.active = "main".into();
+            w.state.publish("main", initial.clone(), None);
+            kv.put(CONFIG, &config)?;
+            w.publish(kv, None, None, 0)?;
+            Ok(w)
+        })?;
+        Ok(Self(Arc::new(Shared {
+            db,
+            pid: std::process::id(),
+            initial,
+            cache: Mutex::new(Some(cache)),
+            pages: Mutex::default(),
+            resolved: Mutex::default(),
+        })))
+    }
+    fn check_process(&self) -> Result<()> {
+        if self.0.pid != std::process::id() {
+            return Err(error(
+                ErrorCode::InternalError,
+                "store inherited across fork",
+            ));
+        }
+        Ok(())
+    }
+    fn transaction<T>(
+        &self,
+        write: bool,
+        run: impl FnOnce(&mut Working, &mut dyn Kv) -> Result<T>,
+    ) -> Result<T> {
+        self.check_process()?;
+        let mut cache = self.0.cache.lock().map_err(poisoned)?;
+        let result = self.0.db.transaction(write, |kv| {
+            let head: Catalog = decode(&kv.get(HEAD)?.ok_or_else(corrupt)?)?;
+            if cache
+                .as_ref()
+                .is_none_or(|w| w.generation != head.generation)
+            {
+                *cache = Some(Working::load(kv, &self.0.initial, head)?)
+            }
+            run(cache.as_mut().ok_or_else(corrupt)?, kv)
+        });
+        if result.is_err() {
+            *cache = None
+        }
+        result
+    }
+    pub fn read_outbox(&self, after_seq: u64, limit: u32) -> Result<Vec<OutboxEntry>> {
+        self.0.db.transaction(false, |kv| {
+            let mut rows = Vec::new();
+            kv.scan(b"o", &mut |k, v| {
+                if rows.len() < limit as usize && k > &key(b'o', &after_seq.to_be_bytes())[..] {
+                    rows.push(decode(v)?)
+                }
+                Ok(())
+            })?;
+            Ok(rows)
+        })
+    }
+    pub fn block_count(&self) -> Result<usize> {
+        self.0.db.transaction(false, |kv| {
+            let mut count = 0;
+            for prefix in [b"r", b"b"] {
+                kv.scan(prefix, &mut |_, _| {
+                    count += 1;
+                    Ok(())
+                })?;
+            }
+            Ok(count)
+        })
+    }
+}
+impl WorldStore for PersistentBackend {
+    fn open_snapshot(&self, branch: &str, at: Option<Revision>) -> Result<Box<dyn Snapshot>> {
+        self.check_process()?;
+        let pin = |w: &Working, rev: Revision| -> Box<dyn Snapshot> {
+            let root = w.state.history[&rev].root.clone();
+            if w.loaded.contains(&rev) {
+                Box::new(root)
+            } else {
+                Box::new(snapshot::ColdSnapshot {
+                    store: self.clone(),
+                    root,
+                })
+            }
+        };
+        // Branch ancestry is append-only, so a positive historical lookup
+        // cannot be invalidated by another writer.
+        if at.is_some() {
+            let cache = self.0.cache.lock().map_err(poisoned)?;
+            if let Some(w) = cache.as_ref() {
+                if let Ok(rev) = w.state.resolve(branch, at) {
+                    return Ok(pin(w, rev));
+                }
+            }
+        }
+        self.transaction(false, |w, _| {
+            let rev = w.state.resolve(branch, at)?;
+            Ok(pin(w, rev))
+        })
+    }
+    fn get_receipt(&self, id: &str) -> Result<Option<Receipt>> {
+        self.0.db.transaction(false, |kv| read_receipt(kv, id))
+    }
+    fn commit(
+        &self,
+        branch: &str,
+        expected: Revision,
+        changes: ScopedChangeSet,
+        receipt: Receipt,
+    ) -> Result<Revision> {
+        self.transaction(true, |w, kv| {
+            w.commit(kv, branch, expected, changes, receipt)
+        })
+    }
+    fn manage(&self, cmd: ManageCommand) -> Result<Value> {
+        use ManageCommand::*;
+        match cmd {
+            Archive { archive_path } => archive::archive(self, &archive_path),
+            Restore {
+                archive_path,
+                target_uri,
+            } => archive::restore(self, &archive_path, &target_uri),
+            Copy {
+                branch,
+                at,
+                target_uri,
+            } => archive::copy(self, &branch, at, &target_uri),
+            cmd => {
+                let write = !matches!(cmd, ListBranches | Timeline { .. } | Diff { .. });
+                self.transaction(write, |w, kv| {
+                    let prev = w.state.history.keys().next_back().copied();
+                    let value = w.state.manage(cmd)?;
+                    if write {
+                        w.publish(kv, prev, None, w.state.outbox.len())?
+                    }
+                    Ok(value)
+                })
+            }
+        }
+    }
+}
