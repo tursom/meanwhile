@@ -1,6 +1,6 @@
 //! Sorted leaf pages addressed by their smallest key. Splitting a full page
 //! does not move the contents of any subsequent page.
-use crate::blocks::{Block, Content, Visitor};
+use crate::blocks::{links, Block, Content};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::BTreeMap;
@@ -90,9 +90,7 @@ impl<K: Content + Ord, V: Content> Content for Pages<K, V> {
     fn encode(&self, h: &mut Sha256) {
         self.0.encode(h);
     }
-    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
-        self.0.walk(visitor)
-    }
+    links!(0);
 }
 
 #[test]

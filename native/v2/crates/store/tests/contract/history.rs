@@ -196,6 +196,38 @@ fn diff_only_reads_authorized_scope_roots() {
 }
 
 #[test]
+fn copy_interns_only_the_selected_history_and_reuses_its_blocks() {
+    let db = store();
+    write(&db, "main", "one", 1);
+    let two = write(&db, "main", "two", 2);
+    let selected = db.block_count();
+    db.manage(fork("side", "main", two)).unwrap();
+    write(&db, "side", "sibling", 3);
+    write(&db, "main", "later", 4);
+    db.manage(Copy {
+        target_uri: "memory:history".into(),
+        branch: "main".into(),
+        at: Some(two),
+    })
+    .unwrap();
+    let copy = db.open_copy("memory:history").unwrap();
+    drop(db);
+    assert_eq!(copy.block_count(), selected);
+    let pinned = snapshot(&copy);
+    write(&copy, "main", "revert", 1);
+    assert_eq!(copy.block_count(), selected + 1, "only the revision is new");
+    assert_eq!(val(&copy, "main"), Some(Value::Int(1)));
+    assert_eq!(
+        pinned
+            .read_node(&scope(), &nid("x"))
+            .unwrap()
+            .unwrap()
+            .components[&CompTypeId(0)],
+        Value::Int(2)
+    );
+}
+
+#[test]
 fn copy_opens_an_independent_store_at_the_requested_position() {
     let db = store();
     let one = write(&db, "main", "one", 1);

@@ -207,6 +207,7 @@ impl State {
             return Ok(saved.revision);
         }
         state.check_head(branch, expected_rev)?;
+        crate::graph::persistent(&receipt.payload)?;
         let rev = state.next_revision()?;
         let mut root = state.history[&expected_rev]
             .root

@@ -41,6 +41,20 @@ pub(crate) trait Visitor {
     fn block<T: Content>(&mut self, block: &mut Block<T>) -> Result<(), Self::Error>;
 }
 
+// Keep mutable traversal and read-only copying on the same set of child links.
+macro_rules! links {
+    ($($field:tt),+) => {
+        fn walk<W: $crate::blocks::Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
+            $(self.$field.walk(visitor)?;)+
+            Ok(())
+        }
+        fn share(&self, cache: &mut $crate::blocks::BlockCache) {
+            $(self.$field.share(cache);)+
+        }
+    };
+}
+pub(crate) use links;
+
 /// Fixed-width integers, length-delimited sequences, ordered maps and child
 /// addresses. Never hash a pointer, randomized map, or a Debug representation.
 pub(crate) trait Content:
@@ -50,6 +64,7 @@ pub(crate) trait Content:
     fn walk<W: Visitor>(&mut self, _visitor: &mut W) -> Result<(), W::Error> {
         Ok(())
     }
+    fn share(&self, _cache: &mut BlockCache) {}
     fn seal(&mut self, cache: &mut BlockCache) {
         let Ok(()) = self.walk(cache);
     }
@@ -130,6 +145,17 @@ impl<T: Content> Content for Block<T> {
     }
     fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
         visitor.block(self)
+    }
+    fn share(&self, cache: &mut BlockCache) {
+        // A memory copy already owns the immutable root. Register each reachable
+        // Arc just once, without cloning page contents or retaining sibling forks.
+        if let std::collections::hash_map::Entry::Vacant(slot) =
+            cache.0.entry((TypeId::of::<T>(), self.hash()))
+        {
+            let body = self.body.as_ref().expect("resolved memory block");
+            slot.insert(body.clone());
+            body.share(cache);
+        }
     }
 }
 impl Visitor for BlockCache {
@@ -269,6 +295,11 @@ impl<K: Content + Ord, V: Content> Content for BTreeMap<K, V> {
             child.walk(visitor)?;
         }
         Ok(())
+    }
+    fn share(&self, cache: &mut BlockCache) {
+        for child in self.values() {
+            child.share(cache);
+        }
     }
 }
 
@@ -417,9 +448,7 @@ impl<K: Content + Ord, V: Content> Content for Hamt<K, V> {
     fn encode(&self, h: &mut Sha256) {
         self.slots.encode(h);
     }
-    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
-        self.slots.walk(visitor)
-    }
+    links!(slots);
 }
 impl<K: Content + Ord, V: Content> Content for Shard<K, V> {
     fn encode(&self, h: &mut Sha256) {
@@ -438,6 +467,12 @@ impl<K: Content + Ord, V: Content> Content for Shard<K, V> {
         match self {
             Self::Leaf(entries) => entries.walk(visitor),
             Self::Branch(branch) => branch.walk(visitor),
+        }
+    }
+    fn share(&self, cache: &mut BlockCache) {
+        match self {
+            Self::Leaf(entries) => entries.share(cache),
+            Self::Branch(branch) => branch.share(cache),
         }
     }
 }

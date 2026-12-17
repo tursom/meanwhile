@@ -149,6 +149,44 @@ fn receipt_replay_precedes_cas_and_never_reapplies() {
 }
 
 #[test]
+fn invalid_receipt_or_outbox_never_publishes_or_consumes_a_sequence() {
+    let db = store();
+    let before = db.block_count();
+    let mut temporary = receipt("retry");
+    temporary.payload = Value::Map(BTreeMap::from([(
+        "nested".into(),
+        Value::List(vec![Value::Ref(EntityRef::Ephemeral {
+            overlay: OverlayId(1),
+            id: EntityId::Node(nid("x")),
+        })]),
+    )]));
+    let unknown = OutboxEntry {
+        kind: "index_upser".into(),
+        ..notify()
+    };
+    for (r, last, code) in [
+        (temporary, notify(), ErrorCode::EphemeralWriteForbidden),
+        (receipt("retry"), unknown, ErrorCode::SchemaInvalid),
+    ] {
+        let mut batch = changes(vec![put("x", 1)]);
+        batch.outbox = vec![notify(), last];
+        assert_eq!(
+            db.commit("main", Revision(0), batch, r).unwrap_err().code,
+            code
+        );
+        assert_eq!(snapshot(&db).revision(), Revision(0));
+        assert_eq!(db.block_count(), before);
+        assert_eq!(db.get_receipt("retry").unwrap(), None);
+        assert!(db.outbox().is_empty());
+    }
+    let mut batch = changes(vec![put("x", 1)]);
+    batch.outbox.push(notify());
+    db.commit("main", Revision(0), batch, receipt("retry"))
+        .unwrap();
+    assert_eq!(db.outbox()[0].outbox_seq, 1);
+}
+
+#[test]
 fn racing_writers_have_one_publication_and_consistent_replays() {
     for identical in [true, false] {
         let db = store();

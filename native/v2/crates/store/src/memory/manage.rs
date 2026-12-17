@@ -1,4 +1,5 @@
 use super::{error, MemoryBackend, State};
+use crate::blocks::Content;
 use crate::{Hash32, KernelError, ManageCommand, Revision, Snapshot, Value};
 use meanwhile_model::ErrorCode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,7 +124,10 @@ impl State {
             } => {
                 check_name(&self.copies, &target_uri)?;
                 let rev = self.resolve(&branch, at)?;
-                let dest = self.copy_at(rev);
+                let mut dest = self.copy_at(rev);
+                for record in dest.history.values() {
+                    record.root.share(&mut dest.cache);
+                }
                 self.copies.insert(
                     target_uri.clone(),
                     MemoryBackend(Arc::new(RwLock::new(dest))),

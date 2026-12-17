@@ -1,4 +1,4 @@
-use crate::blocks::{Block, Content, Hamt, Loader, Visitor};
+use crate::blocks::{links, Block, Content, Hamt, Loader, Visitor};
 use crate::indexes::{Index, Update};
 use crate::pages::{Pages, PAGE_SIZE};
 use crate::{
@@ -262,7 +262,7 @@ fn ephemeral() -> KernelError {
         "ephemeral data cannot be persisted",
     )
 }
-fn persistent(value: &Value) -> Result<(), KernelError> {
+pub(crate) fn persistent(value: &Value) -> Result<(), KernelError> {
     match value {
         Value::Ref(EntityRef::Ephemeral { .. }) => Err(ephemeral()),
         Value::Map(items) => items.values().try_for_each(persistent),
@@ -594,14 +594,7 @@ impl Content for Scope {
         self.inbox.encode(h);
         self.delivered.encode(h);
     }
-    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
-        self.nodes.walk(visitor)?;
-        self.edges.walk(visitor)?;
-        self.adj_out.walk(visitor)?;
-        self.adj_in.walk(visitor)?;
-        self.indexes.walk(visitor)?;
-        self.inbox.walk(visitor)
-    }
+    links!(nodes, edges, adj_out, adj_in, indexes, inbox);
 }
 impl Content for Root {
     fn encode(&self, h: &mut Sha256) {
@@ -612,8 +605,5 @@ impl Content for Root {
         self.scopes.encode(h);
         self.audit.encode(h);
     }
-    fn walk<W: Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
-        self.scopes.walk(visitor)?;
-        self.audit.walk(visitor)
-    }
+    links!(scopes, audit);
 }
