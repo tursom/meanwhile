@@ -1,1 +1,212 @@
 #![forbid(unsafe_code)]
+//! Versioned storage. Snapshots pin immutable blocks and take no read locks.
+
+mod blocks;
+mod graph;
+mod indexes;
+mod memory;
+mod pages;
+
+pub use meanwhile_model::{Direction, IndexHit};
+pub use memory::MemoryBackend;
+
+use meanwhile_model::{
+    CompBitset, CompTypeId, Edge, EdgeId, EntityId, EntityRef, Generation, Hash32, KernelError,
+    Node, NodeId, Revision, ScopeId, Seq, Value,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdjEntry {
+    pub edge_id: EdgeId,
+    pub peer: NodeId,
+    pub generation: Generation,
+    pub comp_bitset: CompBitset,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DeliveryRecord {
+    pub delivery_id: String,
+    pub target_scope: ScopeId,
+    pub channel: String,
+    pub at_rev: Revision,
+    pub at_seq: Seq,
+    pub payload: Value,
+    pub provenance_occ_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OutboxEntry {
+    pub outbox_seq: u64,
+    pub revision: Revision,
+    pub scope: ScopeId,
+    pub kind: String,
+    pub entity: Option<EntityRef>,
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BridgeSpec {
+    pub id: String,
+    pub from_scope: ScopeId,
+    pub to_scope: ScopeId,
+    pub channel: String,
+    pub allowed_fields: BTreeSet<String>,
+}
+
+pub trait Snapshot: Send + Sync {
+    fn revision(&self) -> Revision;
+    fn locked_packs(&self) -> &[(String, u32, Hash32)];
+    fn bridges(&self) -> &[BridgeSpec];
+    fn scope_root_hash(&self, scope: &ScopeId) -> Result<Option<Hash32>, KernelError>;
+    fn read_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Node>, KernelError>;
+    fn read_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Edge>, KernelError>;
+    /// Zero-based page ordered by edge ID. `Some` selects an indexed bucket,
+    /// `None` includes every edge. Each edge occurs once, even for self-loops.
+    fn scan_adj(
+        &self,
+        scope: &ScopeId,
+        node: &NodeId,
+        dir: Direction,
+        comp: Option<CompTypeId>,
+        page: u32,
+    ) -> Result<(Vec<AdjEntry>, bool), KernelError>;
+    fn read_ordered_entries(
+        &self,
+        scope: &ScopeId,
+        index_name: &str,
+        prefix: &[Value],
+    ) -> Result<Vec<IndexHit>, KernelError>;
+    fn read_search_postings(
+        &self,
+        scope: &ScopeId,
+        search_name: &str,
+        term: &str,
+    ) -> Result<Vec<(EntityRef, u32)>, KernelError>;
+    /// `after_seq` is the number of deliveries already consumed in this scope.
+    /// The transaction-local `at_seq` may repeat across revisions.
+    fn read_inbox(
+        &self,
+        scope: &ScopeId,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<DeliveryRecord>, KernelError>;
+    fn read_audit(&self, key: &str) -> Result<Option<Value>, KernelError>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PatchOp {
+    PutNode {
+        scope: ScopeId,
+        node: Node,
+    },
+    DeleteNode {
+        scope: ScopeId,
+        id: NodeId,
+    },
+    PutEdge {
+        scope: ScopeId,
+        edge: Edge,
+    },
+    DeleteEdge {
+        scope: ScopeId,
+        id: EdgeId,
+    },
+    SetComponent {
+        scope: ScopeId,
+        entity: EntityId,
+        comp: CompTypeId,
+        value: Value,
+    },
+    RemoveComponent {
+        scope: ScopeId,
+        entity: EntityId,
+        comp: CompTypeId,
+    },
+    AppendInbox {
+        scope: ScopeId,
+        delivery: DeliveryRecord,
+    },
+    PutAudit {
+        key: String,
+        value: Value,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScopedChangeSet {
+    pub patches: Vec<PatchOp>,
+    pub outbox: Vec<OutboxEntry>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub request_id: String,
+    pub request_digest: Hash32,
+    pub revision: Revision,
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum ManageCommand {
+    ListBranches,
+    CreateBranch {
+        name: String,
+        from_branch: String,
+        at: Option<Revision>,
+    },
+    SwitchBranch {
+        name: String,
+    },
+    Tag {
+        name: String,
+        branch: String,
+        at: Option<Revision>,
+    },
+    Undo {
+        branch: String,
+        expected_rev: Revision,
+    },
+    Timeline {
+        branch: String,
+        cursor: Option<String>,
+        limit: u32,
+    },
+    Diff {
+        from: Revision,
+        to: Revision,
+        authorized_scopes: BTreeSet<ScopeId>,
+    },
+    Copy {
+        target_uri: String,
+        branch: String,
+        at: Option<Revision>,
+    },
+    Archive {
+        archive_path: String,
+    },
+    Restore {
+        archive_path: String,
+        target_uri: String,
+    },
+}
+
+pub trait WorldStore: Send + Sync {
+    fn open_snapshot(
+        &self,
+        branch: &str,
+        at: Option<Revision>,
+    ) -> Result<Box<dyn Snapshot>, KernelError>;
+    fn get_receipt(&self, request_id: &str) -> Result<Option<Receipt>, KernelError>;
+    fn commit(
+        &self,
+        branch: &str,
+        expected_rev: Revision,
+        changeset: ScopedChangeSet,
+        receipt: Receipt,
+    ) -> Result<Revision, KernelError>;
+    fn manage(&self, cmd: ManageCommand) -> Result<Value, KernelError>;
+}
