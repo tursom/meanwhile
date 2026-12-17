@@ -38,10 +38,10 @@ class ContributionTests(unittest.TestCase):
         # Exercise the same Rust guard as a real host. Only the host-side message is varied.
         finish = self.world._finish
 
-        def stage(candidate, after, private, result, preview, guard, journal):
+        def stage(candidate, after, private, result, preview, guard, journal, validate_prefix=None):
             if transport:
                 transport(journal['deliveries'])
-            return finish(candidate, after, private, result, preview, guard, journal)
+            return finish(candidate, after, private, result, preview, guard, journal, validate_prefix)
 
         pos = self.world.info()['branches'][branch]
         with patch.object(self.world, '_finish', side_effect=stage):
