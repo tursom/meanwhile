@@ -1,0 +1,194 @@
+use super::*;
+use serde::{de::Error, Deserializer};
+use serde_json::Value as Json;
+
+pub fn format<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    if id == "meanwhile.blueprint/2" {
+        Ok(id)
+    } else {
+        Err(D::Error::custom("expected meanwhile.blueprint/2"))
+    }
+}
+pub fn default_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Json>, D::Error> {
+    Json::deserialize(d).map(Some)
+}
+macro_rules! named_map {
+    ($fn:ident,$ty:ident) => {
+        pub fn $fn<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, $ty>, D::Error> {
+            let mut items = BTreeMap::<String, $ty>::deserialize(d)?;
+            for (name, item) in &mut items {
+                item.name = name.clone();
+            }
+            Ok(items)
+        }
+    };
+}
+named_map!(indexes, IndexSpec);
+named_map!(search_indexes, SearchIndexSpec);
+
+fn invalid(message: impl Into<String>) -> KernelError {
+    KernelError::new(ErrorCode::SchemaInvalid, message)
+}
+impl BlueprintDoc {
+    pub fn from_yaml(source: &str) -> Result<Self, KernelError> {
+        let mut doc: Self = serde_yaml::from_str(source).map_err(|e| {
+            let mut err = invalid(e.to_string());
+            if let Some(pos) = e.location() {
+                err.span = Some(SourceSpan {
+                    pack_id: String::new(),
+                    rule: String::new(),
+                    line: pos.line() as u32,
+                    col: pos.column() as u32,
+                });
+            }
+            err
+        })?;
+        doc.spans = locations(source);
+        Ok(doc)
+    }
+    pub fn from_json(source: &str) -> Result<Self, KernelError> {
+        let mut doc: Self = serde_json::from_str(source).map_err(|e| invalid(e.to_string()))?;
+        doc.spans = locations(source);
+        Ok(doc)
+    }
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, KernelError> {
+        let mut reader = Cbor(bytes);
+        let value = reader.read(0)?;
+        if !reader.0.is_empty() {
+            return Err(invalid("trailing CBOR input"));
+        }
+        serde_json::from_value(value).map_err(|e| invalid(e.to_string()))
+    }
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        // All maps are sorted. The source-location table is never part of the digest.
+        serde_json::to_vec(self).expect("blueprint has string map keys and finite scalars")
+    }
+    pub fn span(&self, rule: &str) -> SourceSpan {
+        let key = rule
+            .strip_prefix(&format!("{}.", self.pack.id))
+            .unwrap_or(rule);
+        let mut path = key.replace('[', ".").replace(']', "");
+        let (line, col) = loop {
+            if let Some(pos) = self.spans.get(&path) {
+                break *pos;
+            }
+            if let Some(i) = path.rfind('.') {
+                path.truncate(i)
+            } else {
+                break (1, 1);
+            }
+        };
+        SourceSpan {
+            pack_id: self.pack.id.clone(),
+            rule: rule.into(),
+            line,
+            col,
+        }
+    }
+}
+// Record block mapping and sequence locations separately from serde's typed decode.
+fn locations(src: &str) -> BTreeMap<String, (u32, u32)> {
+    let mut spans = BTreeMap::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut counts = BTreeMap::<String, usize>::new();
+    for (n, line) in src.lines().enumerate() {
+        let mut s = line.trim_start();
+        if s.is_empty() || s.starts_with('#') {
+            continue;
+        }
+        let mut indent = line.len() - s.len();
+        while stack.last().is_some_and(|(at, _)| *at >= indent) {
+            stack.pop();
+        }
+        let mut parent = stack
+            .last()
+            .map(|(_, key)| format!("{key}."))
+            .unwrap_or_default();
+        let pos = (n as u32 + 1, indent as u32 + 1);
+        if let Some(tail) = s.strip_prefix("- ") {
+            let i = counts.entry(parent.clone()).or_default();
+            let path = format!("{parent}{i}");
+            *i += 1;
+            spans.insert(path.clone(), pos);
+            stack.push((indent, path.clone()));
+            parent = format!("{path}.");
+            s = tail;
+            indent += 2;
+        }
+        if let Some((key, _)) = s.split_once(':') {
+            let key = key.trim_matches([' ', '\'', '"', '{']);
+            if key.is_empty() {
+                continue;
+            }
+            let path = format!("{parent}{key}");
+            spans.insert(path.clone(), (pos.0, indent as u32 + 1));
+            if stack.len() == 1 {
+                spans.entry(key.into()).or_insert(pos);
+            }
+            stack.push((indent, path));
+        }
+    }
+    spans
+}
+
+// Blueprint CBOR is the deterministic JSON-compatible subset of RFC 8949.
+// Decode definite-length containers without allocating from untrusted length hints.
+struct Cbor<'a>(&'a [u8]);
+impl<'a> Cbor<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], KernelError> {
+        let (head, tail) = self
+            .0
+            .split_at_checked(n)
+            .ok_or_else(|| invalid("truncated CBOR"))?;
+        self.0 = tail;
+        Ok(head)
+    }
+    fn read(&mut self, depth: u8) -> Result<Json, KernelError> {
+        if depth > 96 {
+            return Err(invalid("CBOR nesting limit"));
+        }
+        let head = self.take(1)?[0];
+        let arg = match head & 31 {
+            n @ 0..=23 => u64::from(n),
+            n @ 24..=27 => self
+                .take(1 << (n - 24))?
+                .iter()
+                .fold(0u64, |a, &x| (a << 8) | u64::from(x)),
+            _ => return Err(invalid("invalid CBOR length")),
+        };
+        Ok(match head >> 5 {
+            0 => arg.into(),
+            1 if arg <= i64::MAX as u64 => (-1 - arg as i64).into(),
+            3 => std::str::from_utf8(
+                self.take(usize::try_from(arg).map_err(|_| invalid("CBOR length"))?)?,
+            )
+            .map_err(|_| invalid("CBOR UTF-8"))?
+            .into(),
+            4 => {
+                let mut items = Vec::new();
+                for _ in 0..arg {
+                    items.push(self.read(depth + 1)?)
+                }
+                Json::Array(items)
+            }
+            5 => {
+                let mut items = serde_json::Map::new();
+                for _ in 0..arg {
+                    let Json::String(key) = self.read(depth + 1)? else {
+                        return Err(invalid("expected text key"));
+                    };
+                    if items.insert(key, self.read(depth + 1)?).is_some() {
+                        return Err(invalid("duplicate key"));
+                    }
+                }
+                Json::Object(items)
+            }
+            6 if arg == 55799 => self.read(depth + 1)?,
+            7 if head == 244 => false.into(),
+            7 if head == 245 => true.into(),
+            7 if head == 246 => Json::Null,
+            _ => return Err(invalid("unsupported CBOR type")),
+        })
+    }
+}

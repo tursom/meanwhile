@@ -1,0 +1,14 @@
+format: meanwhile.blueprint/2
+pack: { id: std.spatial, version: 1 }
+components:
+  Passage:
+    target: edge
+    edge_index: true
+    fields: { open: { type: bool } }
+actions:
+  Close:
+    params: { door: 'ref(edge)' }
+    required_perm: write
+    body:
+      - { op: claim, target: door, path: [passage, open] }
+      - { op: set_field, target: door, component: Passage, field: open, value: 'false' }

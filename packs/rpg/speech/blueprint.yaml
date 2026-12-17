@@ -1,0 +1,27 @@
+format: meanwhile.blueprint/2
+pack: { id: std.speech, version: 1 }
+requires: [{ id: std.spatial, version: 1 }]
+occurrences:
+  Spoken: { fields: { source: 'ref(node)', text: str } }
+actions:
+  Say:
+    params: { source: 'ref(node)', text: str }
+    required_perm: write
+    body:
+      - { op: emit, occurrence: Spoken, fields: { source: source, text: text } }
+reactions:
+  - on: Spoken
+    body:
+      - op: for_each
+        seed: event.source
+        limit: 128
+        graph:
+          op: neighbors
+          direction: outgoing
+          edge_filter: { primary_comp: std.spatial.Passage }
+          edge_guard: 'get(edge, std.spatial.Passage.open)'
+          limit: 128
+        body:
+          - op: deliver
+            channel: heard
+            fields: { recipient: node, text: event.text }

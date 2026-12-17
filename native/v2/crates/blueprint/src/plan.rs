@@ -1,0 +1,218 @@
+use super::*;
+
+pub type ExprPlanId = u32;
+pub type GraphSpecId = u32;
+pub type FieldIdx = u16;
+pub type SmallArgs = Vec<Reg>;
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Reg(pub u8);
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum SlotRef {
+    Param(u16),
+    SelfEntity,
+    CurrentNode,
+    CurrentEdge,
+    Accumulator,
+    EventField(u16),
+    Local(u8),
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum PureBuiltin {
+    Clamp,
+    MinNonNull,
+    MaxNonNull,
+    Abs,
+    Coalesce,
+    Len,
+    Contains,
+    StartsWith,
+    MergeRankRrf,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ExprOp {
+    LoadConst(Reg, Value),
+    LoadSlot(Reg, SlotRef),
+    HasComp(Reg, Reg, CompTypeId),
+    GetField(Reg, Reg, CompTypeId, FieldIdx),
+    Add(Reg, Reg, Reg),
+    Sub(Reg, Reg, Reg),
+    Mul(Reg, Reg, Reg),
+    Div(Reg, Reg, Reg),
+    Mod(Reg, Reg, Reg),
+    Neg(Reg, Reg, Reg),
+    Eq(Reg, Reg, Reg),
+    Ne(Reg, Reg, Reg),
+    Lt(Reg, Reg, Reg),
+    Le(Reg, Reg, Reg),
+    Gt(Reg, Reg, Reg),
+    Ge(Reg, Reg, Reg),
+    Not(Reg, Reg),
+    JumpIfFalse(Reg, u16),
+    JumpIfTrue(Reg, u16),
+    Jump(u16),
+    CallBuiltin(Reg, PureBuiltin, SmallArgs),
+    Return(Reg),
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExprPlan {
+    pub ops: Vec<ExprOp>,
+    pub max_ops: u32,
+    pub fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeFilter {
+    pub primary_comp: Option<CompTypeId>,
+    pub required_all: CompBitset,
+    pub required_any: Option<CompBitset>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateKind {
+    Sum,
+    Min,
+    Max,
+    Count,
+    Any,
+    All,
+    Exists,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropagateMerge {
+    MaxStrength,
+    MinCost,
+    MultiLabel,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CyclePolicy {
+    NoRevisitNode,
+    NoRevisitEdge,
+    AllowBounded,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphOpSpec {
+    Neighbors {
+        direction: Direction,
+        edge_filter: EdgeFilter,
+        edge_guard: Option<ExprPlanId>,
+        node_filter: Option<ExprPlanId>,
+        limit: u32,
+    },
+    Aggregate {
+        direction: Direction,
+        edge_filter: EdgeFilter,
+        edge_guard: Option<ExprPlanId>,
+        value_expr: ExprPlanId,
+        reducer: AggregateKind,
+        limit: u32,
+    },
+    ShortestPath {
+        direction: Direction,
+        edge_filter: EdgeFilter,
+        edge_guard: Option<ExprPlanId>,
+        cost_expr: ExprPlanId,
+        target_filter: Option<ExprPlanId>,
+        max_cost: Option<Value>,
+        budget: BudgetLimit,
+    },
+    Propagate {
+        direction: Direction,
+        edge_filter: EdgeFilter,
+        edge_guard: Option<ExprPlanId>,
+        hop_step: ExprPlanId,
+        threshold: Value,
+        merge: PropagateMerge,
+        cycle: CyclePolicy,
+        budget: BudgetLimit,
+    },
+    Traverse {
+        direction: Direction,
+        edge_filter: EdgeFilter,
+        edge_guard: Option<ExprPlanId>,
+        node_filter: Option<ExprPlanId>,
+        overlay_ref_comp: Option<(CompTypeId, String)>,
+        max_depth: u32,
+        budget: BudgetLimit,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledCompSchema {
+    pub target: TargetKind,
+    pub ephemeral: bool,
+    pub edge_index: bool,
+    pub role: ComponentRole,
+    pub fields: BTreeMap<String, FieldSchema>,
+    pub requires: Vec<CompTypeId>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledIndexSpec {
+    pub target_component: CompTypeId,
+    pub filter_expr: Option<ExprPlanId>,
+    pub order_by: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledSearchSpec {
+    pub target_component: CompTypeId,
+    pub fields: Vec<String>,
+    pub analyzers: Vec<AnalyzerKind>,
+    pub scope_partitioned: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookImpl {
+    pub pack_id: String,
+    pub hook_name: String,
+    pub expr: ExprPlanId,
+}
+
+pub type ActionPlan = ActionSpec<ExprPlanId, CompTypeId, GraphSpecId>;
+pub type ReactionPlan = ReactionRule<ExprPlanId, CompTypeId, GraphSpecId>;
+pub type QueryPlan = QuerySpec<ExprPlanId, GraphSpecId>;
+pub type ViewPlan = ViewSpec<ExprPlanId, GraphSpecId>;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledPackSet {
+    pub pack_digest: Hash32,
+    pub pack_order: Vec<(String, u32)>,
+    pub comp_by_name: BTreeMap<String, CompTypeId>,
+    pub comp_schemas: BTreeMap<CompTypeId, CompiledCompSchema>,
+    pub expr_plans: Vec<ExprPlan>,
+    pub graph_specs: Vec<GraphOpSpec>,
+    pub indexes: BTreeMap<String, CompiledIndexSpec>,
+    pub search_indexes: BTreeMap<String, CompiledSearchSpec>,
+    pub extension_hooks: BTreeMap<String, Vec<HookImpl>>,
+    pub actions: BTreeMap<String, ActionPlan>,
+    pub reactions_by_occ: BTreeMap<String, Vec<ReactionPlan>>,
+    pub queries: BTreeMap<String, QueryPlan>,
+    pub views: BTreeMap<String, ViewPlan>,
+    pub source_map: BTreeMap<u32, SourceSpan>,
+}
+impl Default for CompiledPackSet {
+    fn default() -> Self {
+        Self {
+            pack_digest: Hash32([0; 32]),
+            pack_order: vec![],
+            comp_by_name: BTreeMap::new(),
+            comp_schemas: BTreeMap::new(),
+            expr_plans: vec![],
+            graph_specs: vec![],
+            indexes: BTreeMap::new(),
+            search_indexes: BTreeMap::new(),
+            extension_hooks: BTreeMap::new(),
+            actions: BTreeMap::new(),
+            reactions_by_occ: BTreeMap::new(),
+            queries: BTreeMap::new(),
+            views: BTreeMap::new(),
+            source_map: BTreeMap::new(),
+        }
+    }
+}

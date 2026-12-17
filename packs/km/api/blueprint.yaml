@@ -1,0 +1,68 @@
+format: meanwhile.blueprint/2
+pack: { id: km.api, version: 1 }
+requires: [{ id: std.time_wall, version: 1 }]
+components:
+  Clause:
+    target: node
+    requires: [std.time_wall.EffectiveInterval, std.time_wall.ObservedAt]
+    fields:
+      days: { type: int, min: 1 }
+      source: { type: str }
+      basis: { type: str }
+  Summary:
+    target: node
+    fields: { title: { type: str }, body: { type: str } }
+  Verifies: { target: edge, edge_index: true }
+  Evidence:
+    target: node
+    fields: { locator: { type: str } }
+  Invocation:
+    target: node
+    ephemeral: true
+    fields: { instance: { type: str }, adopted: { type: bool }, cents: { type: bool } }
+  Attempt: { target: edge, ephemeral: true, edge_index: true }
+indexes:
+  decisions: { target: Clause, order_by: [days, entity_id] }
+search_indexes:
+  notes:
+    target: Summary
+    fields: [title, body]
+    analyzers: [cjk_ngram, token_bm25, fuzzy_trigram]
+actions:
+  Publish:
+    params: { item: 'ref(node)', days: int }
+    required_perm: write
+    body:
+      - { op: set_field, target: item, component: Clause, field: days, value: days }
+  Describe:
+    params: { item: 'ref(node)', title: str }
+    required_perm: write
+    body:
+      - { op: set_field, target: item, component: Summary, field: title, value: title }
+queries:
+  Applicable:
+    params: { created: int, observed: int }
+    body:
+      - { op: index_range, index: decisions, limit: 100 }
+      - op: project
+        where: 'get(node, std.time_wall.EffectiveInterval.start) <= created and created < get(node, std.time_wall.EffectiveInterval.end) and get(node, std.time_wall.ObservedAt.at) <= observed'
+        fields: { days: 'get(node, Clause.days)', source: 'get(node, Clause.source)', basis: 'get(node, Clause.basis)' }
+  Trace:
+    params: { request: 'ref(node)' }
+    body:
+      - { op: expand_overlay, evidence_ref: 'get(request, Evidence.locator)', required_comps: [Invocation, Attempt] }
+      - op: graph_op
+        seed: request
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Attempt }, limit: 20 }
+      - op: project
+        fields: { instance: 'get(node, Invocation.instance)', adopted: 'get(node, Invocation.adopted)', cents: 'get(node, Invocation.cents)' }
+  Grounded:
+    params: { text: str, created: int }
+    body:
+      - { op: text_search, index: notes, query: text, limit: 10 }
+      - { op: semantic_search, index: notes, query: text, limit: 10 }
+      - op: graph_op
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Verifies }, limit: 20 }
+      - op: project
+        where: 'get(node, std.time_wall.EffectiveInterval.start) <= created and created < get(node, std.time_wall.EffectiveInterval.end)'
+        fields: { basis: 'get(node, Clause.basis)', source: 'get(node, Clause.source)' }

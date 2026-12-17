@@ -1,0 +1,20 @@
+format: meanwhile.blueprint/2
+pack: { id: std.time_wall, version: 1 }
+components:
+  EffectiveInterval:
+    target: any
+    fields:
+      start: { type: int }
+      end: { type: int }
+  ObservedAt:
+    target: any
+    fields: { at: { type: int } }
+  WallDueAt:
+    target: node
+    fields: { at: { type: int }, active: { type: bool } }
+indexes:
+  wall_due: { target: WallDueAt, where: 'active == true', order_by: [at, entity_id] }
+predicates:
+  is_effective:
+    params: { subject: 'ref(node)', query_at: int }
+    expr: 'get(subject, EffectiveInterval.start) <= query_at and query_at < get(subject, EffectiveInterval.end)'

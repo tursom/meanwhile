@@ -1,0 +1,34 @@
+format: meanwhile.blueprint/2
+pack: { id: km.collab, version: 1 }
+requires: [{ id: km.api, version: 1 }]
+components:
+  Receipt: { target: edge, edge_index: true }
+occurrences:
+  Conflict: { fields: { left: 'ref(node)', right: 'ref(node)' } }
+actions:
+  Review:
+    params: { left: 'ref(node)', right: 'ref(node)' }
+    required_perm: write
+    guards:
+      - 'get(left, km.api.Clause.days) != get(right, km.api.Clause.days)'
+    body:
+      - { op: emit, occurrence: Conflict, fields: { left: left, right: right } }
+reactions:
+  - on: Conflict
+    body:
+      - op: barrier
+        kind: must_complete
+        reason: resolve_conflict
+        fields:
+          left: 'get(event.left, km.api.Clause.source)'
+          right: 'get(event.right, km.api.Clause.source)'
+queries:
+  Coverage:
+    params: { group: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: group
+        graph: { op: aggregate, direction: outgoing, edge_filter: { primary_comp: Receipt }, value_expr: '1', reducer: count, limit: 100 }
+  Page:
+    body:
+      - { op: index_range, index: km.api.decisions, limit: 1 }

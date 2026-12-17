@@ -1,0 +1,375 @@
+use super::*;
+pub type ExprAst = String;
+pub type CompRef = String;
+pub type Params = BTreeMap<String, String>;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackHeader {
+    pub id: String,
+    pub version: u32,
+}
+pub type PackRef = PackHeader;
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    Node,
+    Edge,
+    Any,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentRole {
+    #[default]
+    Primary,
+    Auxiliary,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSchema {
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::default_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default: Option<serde_json::Value>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentSchema {
+    pub target: TargetKind,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default)]
+    pub edge_index: bool,
+    #[serde(default)]
+    pub role: ComponentRole,
+    #[serde(default)]
+    pub fields: BTreeMap<String, FieldSchema>,
+    #[serde(default)]
+    pub requires: Vec<CompRef>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndexSpec {
+    #[serde(skip)]
+    pub name: String,
+    #[serde(rename = "target")]
+    pub target_component: CompRef,
+    #[serde(rename = "where")]
+    pub filter_expr: Option<ExprAst>,
+    pub order_by: Vec<String>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalyzerKind {
+    CjkNgram,
+    TokenBm25,
+    FuzzyTrigram,
+}
+fn yes() -> bool {
+    true
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchIndexSpec {
+    #[serde(skip)]
+    pub name: String,
+    #[serde(rename = "target")]
+    pub target_component: CompRef,
+    pub fields: Vec<String>,
+    pub analyzers: Vec<AnalyzerKind>,
+    #[serde(default = "yes")]
+    pub scope_partitioned: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Predicate {
+    #[serde(default)]
+    pub params: Params,
+    pub expr: ExprAst,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeFacet {
+    pub privileged: bool,
+    pub fields: BTreeMap<String, FieldSchema>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionPoint {
+    pub params: Params,
+    pub returns: String,
+    pub reducer: String,
+    #[serde(default)]
+    pub hooks: BTreeMap<String, ExprAst>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Occurrence {
+    pub fields: Params,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlueprintDoc {
+    #[serde(deserialize_with = "crate::wire::format")]
+    pub format: String,
+    pub pack: PackHeader,
+    #[serde(default)]
+    pub requires: Vec<PackRef>,
+    #[serde(default)]
+    pub components: BTreeMap<String, ComponentSchema>,
+    #[serde(default)]
+    pub capabilities: BTreeMap<String, Predicate>,
+    #[serde(default)]
+    pub scope_facets: BTreeMap<String, ScopeFacet>,
+    #[serde(default, deserialize_with = "crate::wire::indexes")]
+    pub indexes: BTreeMap<String, IndexSpec>,
+    #[serde(default, deserialize_with = "crate::wire::search_indexes")]
+    pub search_indexes: BTreeMap<String, SearchIndexSpec>,
+    #[serde(default)]
+    pub extension_points: BTreeMap<String, ExtensionPoint>,
+    #[serde(default)]
+    pub occurrences: BTreeMap<String, Occurrence>,
+    #[serde(default)]
+    pub predicates: BTreeMap<String, Predicate>,
+    #[serde(default)]
+    pub actions: BTreeMap<String, ActionSpec>,
+    #[serde(default)]
+    pub reactions: Vec<ReactionRule>,
+    #[serde(default)]
+    pub queries: BTreeMap<String, QuerySpec>,
+    #[serde(default)]
+    pub views: BTreeMap<String, ViewSpec>,
+    #[serde(skip)]
+    pub(crate) spans: BTreeMap<String, (u32, u32)>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterAst {
+    pub primary_comp: Option<CompRef>,
+    #[serde(default)]
+    pub required_all: Vec<CompRef>,
+    #[serde(default)]
+    pub required_any: Vec<CompRef>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphAst {
+    Neighbors {
+        direction: Direction,
+        #[serde(default)]
+        edge_filter: FilterAst,
+        edge_guard: Option<ExprAst>,
+        node_filter: Option<ExprAst>,
+        limit: u32,
+    },
+    Aggregate {
+        direction: Direction,
+        #[serde(default)]
+        edge_filter: FilterAst,
+        edge_guard: Option<ExprAst>,
+        value_expr: ExprAst,
+        reducer: AggregateKind,
+        limit: u32,
+    },
+    ShortestPath {
+        direction: Direction,
+        #[serde(default)]
+        edge_filter: FilterAst,
+        edge_guard: Option<ExprAst>,
+        cost_expr: ExprAst,
+        target_filter: Option<ExprAst>,
+        max_cost: Option<Value>,
+        #[serde(default)]
+        budget: BudgetLimit,
+    },
+    Propagate {
+        direction: Direction,
+        #[serde(default)]
+        edge_filter: FilterAst,
+        edge_guard: Option<ExprAst>,
+        hop_step: ExprAst,
+        threshold: Value,
+        merge: PropagateMerge,
+        cycle: CyclePolicy,
+        #[serde(default)]
+        budget: BudgetLimit,
+    },
+    Traverse {
+        direction: Direction,
+        #[serde(default)]
+        edge_filter: FilterAst,
+        edge_guard: Option<ExprAst>,
+        node_filter: Option<ExprAst>,
+        overlay_ref_comp: Option<(CompRef, String)>,
+        max_depth: u32,
+        #[serde(default)]
+        budget: BudgetLimit,
+    },
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarrierKind {
+    Ready,
+    MustComplete,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    bound(deserialize = "E: Deserialize<'de>, C: Deserialize<'de>, G: Deserialize<'de>")
+)]
+pub enum ActionStmt<E = ExprAst, C = CompRef, G = GraphAst> {
+    Guard {
+        expr: E,
+    },
+    Claim {
+        target: E,
+        path: Vec<String>,
+    },
+    Transfer {
+        from: E,
+        to: E,
+        component: C,
+        field: String,
+        amount: E,
+    },
+    Patch {
+        target: E,
+        component: C,
+        fields: BTreeMap<String, E>,
+    },
+    SetField {
+        target: E,
+        component: C,
+        field: String,
+        value: E,
+    },
+    Emit {
+        occurrence: String,
+        fields: BTreeMap<String, E>,
+    },
+    StepLoop {
+        index: String,
+        clock: E,
+        target: E,
+        component: C,
+        field: String,
+        max_steps: Option<u32>,
+        hook: Option<String>,
+        body: Vec<Self>,
+    },
+    YieldBoundary,
+    ForEach {
+        seed: E,
+        graph: G,
+        limit: u32,
+        body: Vec<Self>,
+    },
+    ReduceHooks {
+        hook: String,
+        args: BTreeMap<String, E>,
+        reducer: String,
+    },
+    Deliver {
+        channel: String,
+        fields: BTreeMap<String, E>,
+    },
+    Bridge {
+        bridge: String,
+        fields: BTreeMap<String, E>,
+    },
+    Barrier {
+        kind: BarrierKind,
+        reason: String,
+        fields: BTreeMap<String, E>,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    bound(deserialize = "E: Deserialize<'de>, C: Deserialize<'de>, G: Deserialize<'de>")
+)]
+pub struct ActionSpec<E = ExprAst, C = CompRef, G = GraphAst> {
+    #[serde(default)]
+    pub params: Params,
+    pub required_perm: ActionPerm,
+    #[serde(default)]
+    pub guards: Vec<E>,
+    pub body: Vec<ActionStmt<E, C, G>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    bound(deserialize = "E: Deserialize<'de>, C: Deserialize<'de>, G: Deserialize<'de>")
+)]
+pub struct ReactionRule<E = ExprAst, C = CompRef, G = GraphAst> {
+    pub on: String,
+    #[serde(rename = "where")]
+    pub filter_expr: Option<E>,
+    pub body: Vec<ActionStmt<E, C, G>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    bound(deserialize = "E: Deserialize<'de>, G: Deserialize<'de>")
+)]
+pub enum QueryStmt<E = ExprAst, G = GraphAst> {
+    IndexMin {
+        index: String,
+        #[serde(default)]
+        prefix: Vec<E>,
+        gt: Option<E>,
+        lte: Option<E>,
+    },
+    IndexRange {
+        index: String,
+        #[serde(default)]
+        prefix: Vec<E>,
+        gt: Option<E>,
+        lte: Option<E>,
+        limit: u32,
+    },
+    TextSearch {
+        index: String,
+        query: E,
+        limit: u32,
+    },
+    SemanticSearch {
+        index: String,
+        query: E,
+        limit: u32,
+    },
+    GraphOp {
+        seed: Option<E>,
+        graph: G,
+    },
+    ExpandOverlay {
+        evidence_ref: E,
+        #[serde(default)]
+        required_comps: Vec<String>,
+    },
+    Project {
+        #[serde(rename = "where")]
+        filter_expr: Option<E>,
+        fields: BTreeMap<String, E>,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    bound(deserialize = "E: Deserialize<'de>, G: Deserialize<'de>")
+)]
+pub struct QuerySpec<E = ExprAst, G = GraphAst> {
+    #[serde(default)]
+    pub params: Params,
+    pub body: Vec<QueryStmt<E, G>>,
+}
+pub type ViewSpec<E = ExprAst, G = GraphAst> = QuerySpec<E, G>;

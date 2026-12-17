@@ -1,0 +1,61 @@
+format: meanwhile.blueprint/2
+pack: { id: std.time_stepped, version: 1 }
+components:
+  SteppedClock:
+    target: node
+    fields:
+      now: { type: int, min: 0, default: 0 }
+      unit: { type: str, default: minute }
+  DueAt:
+    target: node
+    fields:
+      clock: { type: 'ref(node)' }
+      at: { type: int }
+      active: { type: bool }
+capabilities:
+  AdvancableClock: { expr: 'has(self, SteppedClock)' }
+indexes:
+  stepped_due:
+    target: DueAt
+    where: 'active == true'
+    order_by: [clock, at, entity_id]
+extension_points:
+  BreakpointSource:
+    params: { clock: 'ref(node)', now: int, target: int }
+    returns: optional(int)
+    reducer: min_non_null
+occurrences:
+  IntervalElapsed: { fields: { clock: 'ref(node)', start: int, end: int, checkpoint: bool } }
+actions:
+  Advance:
+    params: { clock: 'ref(node)', delta: int }
+    required_perm: write
+    guards: ['delta > 0']
+    body:
+      - op: step_loop
+        clock: clock
+        component: SteppedClock
+        field: now
+        target: 'get(clock, SteppedClock.now) + delta'
+        index: stepped_due
+        hook: BreakpointSource
+        max_steps: 256
+        body:
+          - op: emit
+            occurrence: IntervalElapsed
+            fields: { clock: clock, start: start, end: end, checkpoint: checkpoint }
+          - op: yield_boundary
+reactions:
+  - on: IntervalElapsed
+    where: event.checkpoint
+    body:
+      - op: barrier
+        kind: must_complete
+        reason: checkpoint
+        fields: { at: event.end }
+views:
+  Clock:
+    params: { clock: 'ref(node)' }
+    body:
+      - op: project
+        fields: { now: 'get(clock, SteppedClock.now)' }
