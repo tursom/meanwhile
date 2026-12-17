@@ -45,7 +45,8 @@ class WorkspaceUnitOfWork:
                     version = 'sha256:' + bytes(version).hex()
                 rev = result.get('revision', 0)
                 try:
-                    self.events.publish(topic=topic, workspace_id=workspace_id,
+                    self.events.publish(topic=topic, workspace_id=result.get('id', workspace_id)
+                                        if topic == 'workspace.created' else workspace_id,
                                         branch=result.get('branch', branch),
                                         revision=rev if isinstance(rev, int) else 0,
                                         view_version=version or digest([topic, workspace_id, branch, rev]))
