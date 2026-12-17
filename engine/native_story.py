@@ -5,6 +5,7 @@ baseline, change detection, transaction and durable request receipt.
 """
 import argparse
 from contextlib import closing, nullcontext
+from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -64,7 +65,31 @@ class Story(Management):
         self._world.close()
 
     def _call(self, op, **fields):
-        return json.loads(self._world.execute(_json(dict(op=op, **fields))))
+        result = json.loads(self._world.execute(_json(dict(op=op, **fields))))
+        # The patch applier and scheduler also read leases and retry receipts
+        # directly, without going through _begin. Authorize the actual node.
+        if op == 'private_batch' and any(k.startswith(('@subjective/', '@cognition/')) for k in fields['keys']):
+            self._check_cognition(fields['node'])
+        elif op == 'lookup_receipt' and result is not None and 'node' in result:
+            self._check_cognition(result['node'], receipt=True)
+        return result
+
+    def _check_cognition(self, node, *, receipt=False):
+        import native_scopes
+        meta = self._call('private_batch', node=node, keys=[native_scopes.META]).get(native_scopes.META)
+        if meta is None and self.binding is None:
+            return
+        if receipt and not ((meta or {}).get('bindings', {}).get('causal_prefix') or native_scopes.mixed(self.binding)):
+            return  # Legacy hosts have their own receipt adapter.
+        if not meta or not native_scopes.mixed(self.binding):
+            raise PermissionError('mixed story binding required')
+        # Keep paged subjective reads local. The unrelated observation archive
+        # is not needed to verify an immutable program frame.
+        keys = [native_scopes.META, native_scopes.ARTIFACT, native_scopes.EXEC]
+        keys.extend(native_scopes.CONTENT + scope['id'] for scope in meta['scopes'])
+        records = self._call('private_batch', node=node, keys=keys)
+        with native_scopes.replay_guard(self.binding, records, save_id=self.catalog()['save_id'], cognition=True):
+            pass
 
     def info(self):
         return self._call('info')
@@ -165,15 +190,29 @@ class Story(Management):
     def _settle(self, candidate, outcome, preview):
         return json.loads(self._world.settle(candidate, outcome, preview))
 
-    def _finish(self, candidate, after, private, result, preview, guard=nullcontext, journal=None):
+    def _finish(self, candidate, after, private, result, preview, guard=nullcontext, journal=None,
+                validate_prefix=None):
         from timeline import excerpt
         summary = dict(step=after['step'], minutes=after['turn']['minutes'])
         if 'input' in after['turn'] and 'narration' in after['turn']:
             summary['timeline'] = excerpt(after)
         outcome = _json(dict(state=after, private=private, result=result, journal=journal,
                              summary=summary))
-        with guard():
-            receipt = self._settle(candidate, outcome, preview)
+        if validate_prefix is None:
+            with guard():
+                receipt = self._settle(candidate, outcome, preview)
+        else:
+            # Only delivery, capture verification and publication need the
+            # transaction. In particular, never run scope inference here.
+            self.begin(write=True)
+            try:
+                receipt = self._settle(candidate, outcome, preview)
+                if not receipt['replayed']:
+                    validate_prefix()
+                with guard():
+                    self.commit()
+            finally:
+                self.rollback()
         # A concurrent publisher may have won while this candidate was running.
         # Recheck its actual projection, not the losing candidate's grants.
         return self._authorize_replay(receipt)
@@ -182,18 +221,60 @@ class Story(Management):
         candidate, frame = self._begin(kind, payload, branch, expected, request_id)
         if frame['replayed']:
             return frame
+        guard = nullcontext
         if self.binding is not None or any(k.startswith('scope/program/') for k in frame['private']):
-            raise ValueError('This world requires a dedicated execution host')
+            if preview or kind not in ('subjective.patch', 'cognition.step', 'cognition.answer'):
+                raise ValueError('This world requires a dedicated execution host')
+            guard = self._cognition_guard(frame)
         after, records, result = apply(frame['state'], frame['private'])
-        return self._finish(candidate, after, records, result, preview)
+        return self._finish(candidate, after, records, result, preview, guard)
+
+    def _cognition_guard(self, frame):
+        import native_scopes
+        binding = self.binding
+
+        def guard():
+            if self.binding is not binding:
+                raise PermissionError('changed cognition binding')
+            return native_scopes.replay_guard(binding, frame['private'], save_id=frame['save_id'], cognition=True)
+
+        with guard():
+            pass
+        return guard
 
     def play(self, draft, *, branch, expected, request_id, preview=False, agent_version=None, publish=None,
-             matter_evidence=None):
+             matter_evidence=None, cognitive_window=None, validate_prefix=None):
+        from runtime.tasks import COGNITION, Blocked
+
         if type(preview) is not bool:
             raise ValueError('Explicit preview mode required')
         if not isinstance(draft, dict):
             raise ValueError('Expected a turn object')
-        if matter_evidence is None:
+        if validate_prefix is not None and (not callable(validate_prefix) or not cognitive_window
+                                           or cognitive_window['op'] not in ('suspend', 'activity') or publish is not None
+                                           or getattr(self, 'in_transaction', True)):
+            raise ValueError('requires a dedicated prefix transaction')
+        if cognitive_window is not None:
+            if preview or matter_evidence is not None:
+                raise ValueError('requires a dedicated cognitive commit')
+            cognitive_window = deepcopy(cognitive_window)
+            draft = deepcopy(draft)
+            payload = dict(draft=draft, window=cognitive_window)
+            if self.binding is not None and cognitive_window['op'] == 'suspend':
+                # Rust compares the published tail to the intent exactly. On
+                # retry recover that decision, but bind ALL original choices
+                # to the request too, including actions that were dropped.
+                payload['tail_digest'] = sha256(_json(cognitive_window['tail']).encode()).hexdigest()
+                prior = self._call('lookup_receipt', request_id=request_id, digest=None)
+                if prior is not None:
+                    from runtime.coordination import find
+                    records = self._call('private_batch', node=prior['node'], keys=[COGNITION])
+                    saved = find(records.get(COGNITION, {}), cognitive_window['id'])
+                    if not saved:
+                        raise ConflictError('foreign prefix receipt')
+                    cognitive_window['tail'] = saved['tail']
+            candidate, frame = self._begin('play.cognition', payload, branch, expected, request_id)
+        elif matter_evidence is None:
             candidate, frame = self._begin('play', draft, branch, expected, request_id)
         else:
             # Trusted trial input, included in the intent digest, never in turn history.
@@ -204,6 +285,10 @@ class Story(Management):
         if frame['replayed']:
             return frame
         before, private = frame['state'], frame['private']
+        window = private.get(COGNITION, {}).get('window')
+        if window and cognitive_window is None:
+            raise Blocked('pending cognitive window')
+        bound = self.binding is not None or any(k.startswith('scope/program/') for k in private)
         version = agent_version or _version(frame['save_id'], branch, expected)
         witnesses = None
         if matter_evidence is not None:
@@ -218,11 +303,30 @@ class Story(Management):
 
         guard = nullcontext
         try:
-            if self.binding is not None or any(k.startswith('scope/program/') for k in private):
+            if bound and cognitive_window is not None and cognitive_window['op'] == 'resume':
                 import native_scopes
+                guard = self._cognition_guard(frame)
+                native_scopes.check_resume(window, cognitive_window, draft, expected, before, branch, request_id)
+                settled, edits, report = settle(draft)
+                if any(k.startswith(native_scopes.PREFIX) for k in edits):
+                    raise PermissionError('unexpected scope edits on resume')
+            elif bound:
+                import native_scopes
+                if cognitive_window is not None:
+                    if (window or cognitive_window['op'] != 'suspend' or not native_scopes.mixed(self.binding)
+                            or validate_prefix is None or request_id != cognitive_window['id']):
+                        raise PermissionError('mixed prefix required')
                 settled, edits, report, guard = native_scopes.run(
                     self.binding, before, private, draft, branch=branch, expected=expected,
-                    save_id=frame['save_id'], preview=preview, settle=settle)
+                    save_id=frame['save_id'], preview=preview, settle=settle, prefix=cognitive_window)
+                if (cognitive_window is not None and
+                        sha256(_json(cognitive_window['tail']).encode()).hexdigest() != payload['tail_digest']):
+                    # Rebind the native CAS only, never settle or prepare twice.
+                    candidate, final = self._begin('play.cognition', payload, branch, expected, request_id)
+                    if final['replayed']:
+                        return final
+                    if final['save_id'] != frame['save_id'] or final['next'] != frame['next']:
+                        raise ConflictError('stale prefix candidate')
             else:
                 settled, edits, report = settle(draft, recorder=witnesses)
         except native_simulation.PreviewOnly as probe:
@@ -235,6 +339,9 @@ class Story(Management):
         counted = after['tracking']['turn'] > before['tracking']['turn']
         if counted:
             updated.update(game.rehearsal(_Experience(before, private), after))
+        if cognitive_window is not None:
+            from runtime.cognition_scheduler import stage_window
+            updated[COGNITION] = stage_window(private, cognitive_window, settled, frame['next'], report)
         journal = dict(channel=RULES['channels']['core'], events=list(after['graph']['events']),
                        deliveries=[dict(source=dict(action=key), audience=audience)
                                    for key, audience in settled.observations.items()] if counted else [],
@@ -251,7 +358,7 @@ class Story(Management):
             result['simulation'] = report
 
         def finish():
-            return self._finish(candidate, after, updated, result, preview, guard, journal)
+            return self._finish(candidate, after, updated, result, preview, guard, journal, validate_prefix)
 
         return finish() if publish is None else publish(finish)
 

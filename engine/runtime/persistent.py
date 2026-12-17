@@ -33,6 +33,12 @@ def _candidate(snapshot, changed):
             {sid: canonical.digest(snapshot['state'][sid]) for sid in changed})
 
 
+def check_dependencies(pending, accesses):
+    """Check local resources; do not expand ordinary social edges."""
+    for scope, reads, writes in accesses:
+        barrier(pending, scope, reads=reads, writes=writes)
+
+
 def _check_barriers(snapshot, command, routes):
     scope = command['scope']
     pending = snapshot['execution']['pending']
@@ -40,12 +46,9 @@ def _check_barriers(snapshot, command, routes):
         raise Blocked('use the mounted domain adapter for this scope')
     # Simple local inputs can commute. Dynamic selectors or cascading rules
     # conservatively reserve the receiving scope, not the entire branch.
-    if command['op'] == 'share':
-        barrier(pending, scope, reads=None)
-    else:
-        barrier(pending, scope, writes=None)
-    for i in command.get('routes', ()):
-        barrier(pending, routes[i]['source'], reads=None)
+    accesses = [(scope, None, ()) if command['op'] == 'share' else (scope, (), None)]
+    accesses.extend((routes[i]['source'], None, ()) for i in command.get('routes', ()))
+    check_dependencies(pending, accesses)
 
 
 def _apply_result(local, task, record, result):

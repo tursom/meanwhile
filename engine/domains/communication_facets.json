@@ -1,0 +1,6 @@
+{
+  "vocal_tension": ["auditory", "voice", "ending", ["slight"]],
+  "shoulder_stiffness": ["visual", "shoulders", "during", ["slight"]],
+  "speech_rate": ["auditory", "voice", "during", ["slow", "fast"]],
+  "voice_volume": ["auditory", "voice", "during", ["low"]]
+}

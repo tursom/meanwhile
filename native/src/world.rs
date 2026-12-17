@@ -447,11 +447,12 @@ impl Engine {
                     None
                 };
                 let local_private = header.is_some();
-                let private = match header {
+                let mut private = match header {
                     Some(header) => header,
                     None => blocks::read(tx, &base.private, &[])?,
                 };
                 crate::journal::layers::check_policy(&private)?;
+                crate::journal::domains::hydrate(&state, &mut private)?;
                 #[cfg(feature = "stage-timing")]
                 crate::stages::mark("private_base");
                 (Some(base), state, private, local_private)
@@ -552,6 +553,19 @@ impl WorldStore for Engine {
                 )?;
             }
         }
+        crate::journal::bindings::refresh(
+            &state,
+            &outcome.state,
+            &private,
+            &mut outcome.private,
+            &intent,
+        )?;
+        crate::journal::domains::publish(
+            &state,
+            &mut outcome.state,
+            &mut private,
+            &mut outcome.private,
+        )?;
         crate::recall::refresh(&private, &mut outcome.private)?;
         #[cfg(feature = "stage-timing")]
         crate::stages::mark("journal");
@@ -637,6 +651,15 @@ fn execute(tx: &mut dyn Records, command: Command, plans: &mut PlanCache) -> Res
         };
         if !private.is_object() {
             return Err(Error::Invalid("private must be an object"));
+        }
+        if private.as_object().ok_or(Error::Missing)?.keys().any(|k| {
+            k.starts_with("@engine/")
+                || k.starts_with("@cognition/")
+                || k.starts_with("@subjective/")
+        }) || state["graph"].get("activities").is_some()
+            || state["graph"].get("activity_facets").is_some()
+        {
+            return Err(Error::Invalid("protected opening records"));
         }
         crate::journal::layers::initialize(&mut private, &state)?;
         crate::recall::refresh(&Value::Null, &mut private)?;

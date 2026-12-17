@@ -18,6 +18,10 @@ Never construct bindings or commands from request JSON. Bump ref when changing
 callbacks. A bare TurnBinding uses its ref as app and assumes the caller has
 already authorized the save. Use a guarded authority for concurrent revocation.
 
+For mixed stories set continuation(projected, tail) on Binding at creation.
+Return a list of unchanged actions in original order (possibly empty). Like
+plan/render, this is a deployment policy: bump the turn ref when changing it.
+
 Enter the guard returned by run around the one native preview/commit. Before
 returning an existing receipt, use `with replay_guard(binding, private,
 save_id=save_id): ...` with the PRIVATE FRAME OF THE RECEIPT'S RESULT NODE.
@@ -54,6 +58,7 @@ class Binding:
     lock: object | None = None
     initial: dict | None = None
     programs: dict | None = None
+    continuation: Callable[[dict, list], list] | None = None
 
     def require(self, save_id):
         if (type(self.app) is not str or not self.app.strip() or type(save_id) is not str or not save_id
@@ -63,7 +68,12 @@ class Binding:
     def check(self, save_id):
         self.require(save_id)
         self.turn.check()
-        return {TURN_POLICY: self.turn.key, 'app': self.app, 'save_id': save_id}
+        pins = {TURN_POLICY: self.turn.key, 'app': self.app, 'save_id': save_id}
+        if self.continuation is not None:
+            if not callable(self.continuation):
+                raise ValueError('expected a trusted continuation')
+            pins['causal_prefix'] = True
+        return pins
 
     def guard(self):
         return self.lock if self.lock is not None else nullcontext()
@@ -139,12 +149,17 @@ def initialize(binding, facts, private, save_id):
         pins['story'] = facts['story_id']
         PersistentRuntime.create(turn.ir, turn.authority, _Frame(save_id, private), initial=app.initial,
                                  contracts=turn.contracts, programs=app.programs, meta=pins)
+        if mixed(app):
+            # Private nodes may precede the first projection. Explicitly pin
+            # its empty access set; a missing receipt must still fail closed.
+            private[META]['receipt'] = dict(writes=[], reads=[], windows=[])
 
 
 def _check(app, frame, story):
     meta = frame.private.get(META)
     pins = app.check(frame.save_id)
     if (type(meta) is not dict or meta.get('bindings') != dict(pins, story=story)
+            or meta['bindings'].get('causal_prefix') is not pins.get('causal_prefix')
             or frame.private.get(ARTIFACT) != app.turn.ir['artifact_digest']
             or meta.get('scopes') != app.turn.ir['meta_topology']['scopes']
             or meta.get('programs_cid') != programs_cid(app.programs or {})):
@@ -165,16 +180,22 @@ def _open(app, frame, story):
                                   contracts=turn.contracts, programs=app.programs)
 
 
+def mixed(binding):
+    return isinstance(binding, Binding) and callable(binding.continuation)
+
+
 @contextmanager
-def replay_guard(binding, private, *, save_id):
+def replay_guard(binding, private, *, save_id, cognition=False):
     """Reauthorize the result node, even for a retry after undo or reopen."""
     if binding is None and not any(k.startswith(PREFIX) for k in private):
         yield
         return
     app = _binding(binding)
+    if cognition and not mixed(app):
+        raise PermissionError('mixed story binding required')
     meta = private.get(META, {})
     access = meta.get('receipt')
-    if type(access) is not dict or not access.get('writes'):
+    if type(access) is not dict or not (access.get('writes') or mixed(app) and 'writes' in access):
         raise PermissionError('missing native receipt authorization')
     frame = _Frame(save_id, private)
     windows = [dict(op='window', routes=ids) for ids in access['windows']]
@@ -200,19 +221,92 @@ def _intent(draft):
     return intent
 
 
-def _render(turn, prepared, intent):
-    facts = prepared.project()
+def _render(turn, prepared, intent, facts):
     blocks = prepared.candidate_blocks
     if bool(blocks) != (turn.render is None):
         raise ValueError('ambiguous narrative source')
     text = '\n'.join(blocks) if blocks else turn.render(deepcopy(intent), deepcopy(facts))
     if (type(text) is not str or not text.strip() or len(text.encode()) > 128 * 1024 or _SECRET.search(text)
-            or turn.validate(deepcopy(intent), facts, text) is not True):
+            or turn.validate(deepcopy(intent), deepcopy(facts), text) is not True):
         raise ValueError('unapproved narration')
     return text
 
 
-def run(binding, before, private, draft, *, branch, expected, save_id, preview, settle):
+def _prefix(draft, window, actor):
+    from action_contract import Action
+
+    # The scheduler has already split the intent. Never let fallback prose
+    # or later actions into the plan, sampler, projector or renderer.
+    intent = _intent({k: v for k, v in draft.items() if k != 'narration'})
+    prefix = intent.get('actions')
+    tail = window['tail']
+    if not prefix or type(tail) is not list:
+        raise ValueError('invalid cognitive prefix')
+    actions = _intent(dict(intent, actions=prefix + tail))['actions']
+    ids = set()
+    for row in actions:
+        action = Action.model_validate(row)
+        if (action.id in ids or action.id.startswith('cognitive_reply_')
+                or action.roles.get('actor') != 'character:' + actor):
+            raise ValueError('unauthorized prefix or continuation action')
+        ids.add(action.id)
+    if prefix[-1]['id'] != window['through']:
+        raise ValueError('action after cognitive boundary')
+    return intent
+
+
+def _decide(continuation, facts, tail):
+    selected = continuation(facts, deepcopy(tail))
+    if type(selected) is not list or len(selected) > len(tail):
+        raise ValueError('expected a continuation subsequence')
+    remaining = iter(tail)
+    result = []
+    for row in selected:
+        key = canonical.canonical_bytes(row)
+        for original in remaining:
+            if canonical.canonical_bytes(original) == key:
+                result.append(original)
+                break
+        else:
+            raise ValueError('unauthorized continuation action')
+    return result
+
+
+def check_resume(window, command, draft, expected, before, branch, request_id):
+    """A resolved conversation is not a general-purpose unbound play permit."""
+    from observation import local_scene
+    from runtime.subjective_patch import root
+
+    if not window or window['status'] != 'resolved' or window['id'] != command.get('id'):
+        raise PermissionError('no matching resolved prefix')
+    revision = expected['revision'] - window['serial']
+    if (command.get('revision') != revision
+            or request_id != 'resume:' + canonical.digest([branch, window['id'], revision])):
+        raise PermissionError('foreign prefix resume')
+
+    # Only direct attempts can be verified without an extra domain binding.
+    # Never infer a different actor, grant a new role or trust a reply id alone.
+    replies = []
+    feedback = {}
+    for i, task in enumerate(window['tasks']):
+        who = task['scope']
+        for attempt in window['answers'][who]:
+            room = local_scene(before['characters'][who])
+            if root(who, task['gen']) in command['feedback']:
+                from observation import sense_level
+                if room and sense_level(before, who, 'speech') != 'blocked':
+                    raise PermissionError('unexpected omitted reply')
+                feedback[root(who, task['gen'])] = 'silent'
+                continue
+            replies.append(dict(id=f'cognitive_reply_{i}', type=attempt['operation'], params=attempt['arguments'],
+                                roles=dict(actor='character:' + who, room='scene:' + room)))
+    allowed = dict(input='[继续交互]', narration='交互继续。', minutes=0, actions=replies + window['tail'])
+    if (canonical.canonical_bytes(draft) != canonical.canonical_bytes(allowed) or command['feedback'] != feedback
+            or command['facets'].keys() - {action['id'] for action in replies}):
+        raise PermissionError('unauthorized prefix resume')
+
+
+def run(binding, before, private, draft, *, branch, expected, save_id, preview, settle, prefix=None):
     """Settle exactly once; the caller owns the native CAS and all durable writes."""
     if type(preview) is not bool:
         raise ValueError('explicit preview mode required')
@@ -221,13 +315,20 @@ def run(binding, before, private, draft, *, branch, expected, save_id, preview, 
     frame = _Frame(save_id, private, branch, expected)
     story = before['story_id']
     runtime = _open(app, frame, story)
-    intent = _intent(draft)
+    if prefix is None:
+        intent = _intent(draft)
+        narration = '请确认行动后正式执行。'
+    else:
+        if preview or not mixed(app) or prefix['op'] != 'suspend':
+            raise PermissionError('mixed prefix requires a dedicated commit')
+        intent = _prefix(draft, prefix, before['controlled_id'])
+        # Native Turn requires nonblank text even before projection.
+        narration = '等待回应。'
     recorder = NativeFacts(turn.sample, verify=True) if turn.sample is not None else None
-    placeholder = '请确认行动后正式执行。'
-    settled, extra, report = settle(dict(deepcopy(intent), narration=placeholder), recorder=recorder)
+    settled, extra, report = settle(dict(deepcopy(intent), narration=narration), recorder=recorder)
     result = settled._facts['turn']
     director = (report or {}).get('director', {})
-    if ('building' in (report or {}) or result['narration'] != placeholder
+    if ('building' in (report or {}) or result['narration'] != narration
             or result.get('evolution_report', {}).get('interrupted')
             or (report or {}).get('status') == 'interrupted' or director.get('requests') or director.get('discarded')
             or any(k.startswith(PREFIX) for k in extra)):
@@ -255,8 +356,11 @@ def run(binding, before, private, draft, *, branch, expected, save_id, preview, 
     else:
         try:
             _check(app, frame, story)
-            result['narration'] = _render(turn, prepared, intent)
+            facts = prepared.project()
+            result['narration'] = _render(turn, prepared, intent, facts)
             narrative.validate(settled._facts)
+            if prefix is not None:
+                prefix['tail'] = _decide(app.continuation, facts, prefix['tail'])
             snapshot, writes, reads, checked = prepared.stage(frame, branch, revision)
         finally:
             prepared.discard()

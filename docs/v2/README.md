@@ -1,0 +1,24 @@
+# Meanwhile v2 架构重构文档包
+
+本目录存放 Meanwhile v2 重构的完整基线文档（现状诊断 → 目标架构 → 冻结契约 → 分步实施清单），可直接作为 Coding Agent（如 GPT）的实施依据。
+
+## 阅读与使用顺序
+
+1. **[architecture_audit.md](./architecture_audit.md)** — 现状架构审计（全仓依赖环、Rust/Python 边界问题、契约漂移与扩展瓶颈）。
+2. **[target_architecture.md](./target_architecture.md)** — v2 目标架构总览（纯 ECS 图模型、全 Rust `Blueprint` 编译器与运行时、图算子、`EphemeralOverlay`、三路检索、防侧信道权限、大 Scope 存储与薄 Python 宿主）。
+3. **[v2_frozen_contracts.md](./v2_frozen_contracts.md)** — **冻结接口契约（权威规范，严禁自由发挥）**（Cargo 依赖白名单、`import-linter` 规则、全栈 Rust `pub struct/enum/trait` 签名、YAML 蓝图 Schema、PyO3 6 入口 ABI、Python Ports、HTTP `/api/v2` 与 9 条跨层接缝矩阵）。
+4. **[implementation_plan.md](./implementation_plan.md)** — 17 张可独立交付的任务卡（`WP-00`–`WP-16`）、依赖 DAG、参考旧代码路径与自动化验收命令。
+
+## 交给 GPT 执行单个 WP 的推荐提示词模板
+
+```text
+请严格按照仓库中的以下文档实现 `WP-XX`：
+1. docs/v2/implementation_plan.md（重点阅读 §0 全局执行约束与 WP-XX 任务卡）
+2. docs/v2/v2_frozen_contracts.md（对应章节与 §9 跨层协作接缝总表，所有类型/签名/依赖白名单逐字遵守，禁止自由发挥）
+3. 必要背景参考 docs/v2/target_architecture.md
+
+要求：
+- 严禁修改当前 WP 范围外的文件或擅自改动旧 engine/story_server/admin 代码；
+- 如发现契约冲突，先停止编码并指出冲突点，不要自行改签名；
+- 完成后实际运行 WP-XX 的全部验收命令并汇报真实结果。
+```

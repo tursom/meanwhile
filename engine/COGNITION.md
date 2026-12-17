@@ -6,7 +6,7 @@
 
 现有[事件视角](GRAPH.md)、[信念与动作投影](SIMULATION.md)、[演化域](EVOLUTION.md)和 [Agent 核对协议](WORLD_BUILDING.md)是可复用的起点。`graph memories` 仍是登记过的事件视角，`building/1` 的任务会交给当前 Agent。两者都不构成下文要求的隔离执行环境。本文沿用[正交世界的观察无扰与切分等价原则](ORTHOGONAL_WORLDS.md)。
 
-普通故事、演化域和作用域程序的实际边界见[图计算架构审计](GRAPH_ARCHITECTURE.md)。[初遇与声级计](OUTCOME_BINDINGS.md)是待验证的领域用例，不要求内核理解记忆。
+跨主体的目标契约与接入顺序见[多主体世界运行与认知架构总体设计](MULTI_AGENT_ARCHITECTURE.md)。普通故事、演化域和作用域程序的实际边界见[图计算架构审计](GRAPH_ARCHITECTURE.md)。[初遇与声级计](OUTCOME_BINDINGS.md)是待验证的领域用例，不要求内核理解记忆。
 
 ## 1. 先冻结的边界
 

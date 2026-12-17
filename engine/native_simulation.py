@@ -52,6 +52,23 @@ class _Records:
             yield key, self.get(key)
 
 
+def cognitive_prefix(draft, through, *, trigger):
+    """Trusted action boundary. Never render the complete draft at the prefix."""
+    if set(draft) - {'actions', 'minutes', 'input', 'narration'} or type(draft.get('actions')) is not list:
+        raise ValueError('cognitive windows require an explicit action sequence')
+    actions = draft['actions']
+    if not actions or any(type(a) is not dict or type(a.get('id')) is not str for a in actions):
+        raise ValueError('missing cognitive action boundary')
+    ids = [a['id'] for a in actions]
+    if through not in ids or len(set(ids)) != len(ids):
+        raise ValueError('ambiguous cognitive action boundary')
+    stop = ids.index(through) + 1
+    if actions[stop - 1].get('type') != trigger or any(i.startswith('cognitive_reply_') for i in ids):
+        raise ValueError('invalid conversation boundary or reserved response id')
+    return (dict(input='[交互]', narration='等待回应。', minutes=draft.get('minutes', 0), actions=actions[:stop]),
+            actions[stop:])
+
+
 def settle(before, private, draft, *, head, next_id, version, preview, recorder=None):
     """Return a settled graph, additional private edits and the exchange report."""
     if not isinstance(version, str) or not version or not isinstance(draft, dict):

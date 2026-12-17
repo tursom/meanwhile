@@ -11,6 +11,23 @@ FORMAT = 'meanwhile.scopes/5'
 MATTERS_FORMAT = 'meanwhile.scopes/6'
 FORMATS = (FORMAT, MATTERS_FORMAT)
 POLICY = '@scope/retention/1'
+LEGACY = 'v1_legacy_retained'
+SCOPED = 'v2_scoped_fidelity'
+
+
+def cognition_policy(graph):
+    version = LEGACY if graph is None else graph.get('cognition_policy', LEGACY)
+    if version not in (LEGACY, SCOPED):
+        raise ValueError('unsupported cognition policy')
+    return version
+
+
+def permits(version, tier, *, direct=False):
+    if version == SCOPED:
+        return tier == 'vivid' or (direct and tier == 'gist')
+    if version == LEGACY:
+        return tier in ('vivid', 'gist')
+    raise ValueError('unsupported cognition policy')
 
 
 def policy():

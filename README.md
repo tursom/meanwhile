@@ -214,6 +214,7 @@ engine/.venv/bin/python -B -m unittest discover -s engine
 - [Go 客户端说明](client/README.md)
 - [Story Engine Server v1 接口与部署](story_server/README.md)
 - [世界图与按需实体化](engine/GRAPH.md)
+- [从领域需求到通用架构：标准设计流程与工作表](engine/DOMAIN_DESIGN.md)
 - [按需构建世界：Agent 协作、现实世界预设与旧档升级](engine/WORLD_BUILDING.md)
 - [认知参考规格：红石七号，三年后（设计草案）](engine/COGNITION.md)
 - [作用域图、授权边界与结构变换（设计规格）](engine/SCOPED_GRAPH.md)

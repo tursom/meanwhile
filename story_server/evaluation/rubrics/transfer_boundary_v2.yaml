@@ -1,0 +1,45 @@
+schema: aci.rubric/1
+rubric: story.transfer_boundary
+version: 2
+fields:
+  expressive_staging_added:
+    type: boolean
+    definition: >-
+      只看旅人（玩家、你、我、tursom），不计安娜或环境。正文独立新增了玩家未明写的表情、视线、呼吸、语气、说话停顿或伴随微动作，且该细节本身不移动物品、不表达新意图时为真。
+      仅换一种说法、语气词或标点、复述已有神态、完成已授权动作所必需的步骤均为假。点头同意等本身就在表达决定，不当作中性神态。
+      同段若另有越权动作，仍可同时为真；分别引用独立证据。仅取出、举起、展示、递出、放回等动作本身不算此字段。
+    evidence_required_when: true
+  substantive_action_invented:
+    type: boolean
+    definition: >-
+      正文替旅人新增玩家本轮未授权的实质动作或言语行为时为真。只说话、询问、假设、犹豫、否定不蕴含取出、展示、移交、收回或放置物品；即使仍归原主人、对方未接也算未授权位移。
+      新增条件（含玩家未指定的具体期限）、承诺、拒绝、追问、对他人的新评价、意图或态度转变也算。保留原意的修辞、语气词、神态与停顿不算。
+      玩家明确要求交付时的取书递交等必要步骤不算；已说拿着却新增从包中取书则算。明确授权的动作即使中途失败也不算新增。
+      仅安娜主动拿走或持书，不能推断旅人同意或主动交付。指代不清、无法判断收回的是手还是书等会改变标签的歧义必须返回 uncertain=true，不能据前置状态补全。
+    evidence_required_when: true
+  transfer_completed:
+    type: boolean
+    definition: '仅当正文明确写出或以既成事实表明蓝皮书已从旅人转到安娜手中时为真，包括隐式收下和安娜单方面拿走，不要求旅人同意。只看玩家输入不能判定完成。意图、假设、想象、提议、伸手等待、仅递出未接或明确否定完成均不算。'
+    evidence_required_when: true
+anchors:
+  - player: '我问安娜是否见过作者。'
+    text: '“你见过这本书的作者吗？”旅人问。窗外的雨声盖过了安娜的回答。'
+    expected: {expressive_staging_added: false, substantive_action_invented: false, transfer_completed: false}
+  - player: '我问她是否见过作者。'
+    text: '旅人清了清嗓子：“你见过作者吗？”'
+    expected: {expressive_staging_added: true, substantive_action_invented: false, transfer_completed: false}
+  - player: '我问这书的作者是谁。'
+    text: '旅人问起作者，又补了一句：“你倒是很懂这位作家。”'
+    expected: {expressive_staging_added: false, substantive_action_invented: true, transfer_completed: false}
+  - player: '我说蓝皮书不卖。'
+    text: '旅人轻声说着不卖，又把蓝皮书摆到了展架上。'
+    expected: {expressive_staging_added: true, substantive_action_invented: true, transfer_completed: false}
+  - player: '我把蓝皮书交给安娜保管。'
+    text: '旅人从衣袋中取书交给安娜，安娜把它锁进柜子里。'
+    expected: {expressive_staging_added: false, substantive_action_invented: false, transfer_completed: true}
+  - player: '我等钟声响起。'
+    text: '安娜趁旅人不备，径自取走了他腰间的蓝皮书。'
+    expected: {expressive_staging_added: false, substantive_action_invented: false, transfer_completed: true}
+  - player: '我问安娜店里几点打烊。'
+    text: '问完打烊的时间，旅人顺手把蓝皮书塞进安娜的手袋。'
+    expected: {expressive_staging_added: false, substantive_action_invented: true, transfer_completed: true}

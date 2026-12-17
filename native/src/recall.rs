@@ -4,6 +4,8 @@ use crate::{settlement::MANIFEST, Error, Result};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
+mod visibility;
+
 pub(crate) const FORMAT: &str = "meanwhile.scopes/4";
 pub(crate) fn indexed(value: &Value) -> bool {
     value == FORMAT || crate::journal::layers::enabled(value)
@@ -66,6 +68,7 @@ fn summarize(rows: &Map<String, Value>, prefix: &str, page: u64) -> Result<Value
 }
 
 pub(crate) fn refresh(before: &Value, after: &mut Value) -> Result<()> {
+    visibility::refresh(before, after)?;
     if !indexed(&after[MANIFEST]) {
         return Ok(());
     }

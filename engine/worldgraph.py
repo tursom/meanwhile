@@ -6,7 +6,7 @@ from functools import cached_property
 import json
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, MISSING, model_validator
 
 import composition
 from domains import lifecycle
@@ -147,11 +147,47 @@ class Event(Strict):
         return self
 
 
+ActivityId = Annotated[str, Field(pattern=r'^@activity/[^/:$]+_[1-9][0-9]*$')]
+
+
+class ActivityCheckpoint(Strict):
+    stage: str
+    at: lifecycle.Count
+
+
+class ActivityPlan(Strict):
+    locks: list[str]
+    deadline: lifecycle.Count
+    checkpoints: list[ActivityCheckpoint]
+    amplitude: Literal['low', 'high'] | MISSING = MISSING
+
+
+class Activity(Strict):
+    actor: Key
+    gen: lifecycle.Positive  # Actor incarnation, not a second counter for this activity.
+    kind: str
+    status: Literal['active', 'paused', 'completed', 'interrupted', 'failed']
+    started_at: lifecycle.Count
+    committed_until: lifecycle.Count
+    completed_checkpoints: list[ActivityCheckpoint]
+    plan: ActivityPlan
+
+
+class ActivityFacet(Strict):
+    minute: lifecycle.Count
+    type: str
+    source: str
+    amplitude: str | MISSING = MISSING
+
+
 NODE_LIMIT, EDGE_LIMIT = 2048, 8192
 
 
 class GraphData(Strict):
     events: dict[Key, Event] = Field(default_factory=dict)
+    # Native settlement publishes these rows. Neither belongs in GraphEdits.
+    activities: dict[ActivityId, Activity] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    activity_facets: list[ActivityFacet] = Field(default_factory=list, exclude_if=lambda v: not v)
     node_types: dict[Qualified, NodeType] = Field(default_factory=dict, max_length=64,
                                                   json_schema_extra={'additionalProperties': False})
     edge_types: dict[Qualified, EdgeType] = Field(default_factory=dict, max_length=64,
@@ -160,6 +196,13 @@ class GraphData(Strict):
     edges: dict[Key, Edge] = Field(default_factory=dict, max_length=EDGE_LIMIT)
     projections: dict[Key, Projection] = Field(default_factory=dict, max_length=32)
     rules: dict[Key, Effect] = Field(default_factory=dict, max_length=32)
+
+    @model_validator(mode='after')
+    def check_activity_ids(self):
+        for key, activity in self.activities.items():
+            if key.rsplit('_', 1)[0] != '@activity/' + activity.kind:
+                raise ValueError('活动标识与类型不符')
+        return self
 
 
 class GraphEdits(Strict):
@@ -297,8 +340,12 @@ def _changed(before, after):
         for key in left.keys() | right.keys():
             if left.get(key) != right.get(key):
                 yield (group, key)
-    for group in before['graph']:
-        left, right = before['graph'][group], after['graph'][group]
+    for group in before['graph'].keys() | after['graph'].keys():
+        if group == 'activity_facets':
+            if before['graph'].get(group, []) != after['graph'].get(group, []):
+                yield ('graph', group)
+            continue
+        left, right = before['graph'].get(group, {}), after['graph'].get(group, {})
         for key in left.keys() | right.keys():
             if left.get(key) != right.get(key):
                 yield ('graph', group, key)
@@ -323,6 +370,8 @@ def _vertices(state):
             yield f'facility:{key}:{fixture}', 'core.Facility', ['scenes', key, 'facilities', fixture]
     for key in state['graph']['events']:
         yield 'event:' + key, 'core.Event', ['graph', 'events', key]
+    for key in state['graph'].get('activities', {}):
+        yield key, 'core.Activity', ['graph', 'activities', key]
     for key, node in state['graph']['nodes'].items():
         yield 'node:' + key, node['type'], ['graph', 'nodes', key]
 
@@ -421,6 +470,50 @@ class WorldGraph:
                 for who in event[group]:
                     check(who in state['characters'], f'事件 {key} 引用未知人物 {who}')
                     g.add_edge('character:' + who, 'event:' + key, type=kind)
+        self._activity_edges(g, state)
+
+    def _activity_edges(self, g, state):
+        from observation import position
+
+        for key, activity in self._data.get('activities', {}).items():
+            who = activity['actor']
+            actor = 'character:' + who
+            live = activity['status'] in ('active', 'paused')
+            if actor not in g or state['generations'].get(actor) != activity['gen']:
+                # History survives departure, but never follows a reused character ID.
+                check(not live, f'活动 {key} 的执行者不存在或代次不符')
+                continue
+            g.add_edge(key, actor, type='core.PerformedBy')
+            if not live:
+                continue
+            room = position(state['characters'][who])
+            if room is not None:
+                g.add_edge(key, 'scene:' + room, type='core.LocatedIn')
+            for lock in activity['plan']['locks']:
+                ref, _, slot = lock.partition('/')
+                check(ref in g, f'活动 {key} 占用对象不存在')
+                if ref.startswith('item:') and ref == lock:
+                    g.add_edge(key, ref, type='core.OccupiesItem')
+                elif ref.startswith('scene:') and slot:
+                    g.add_edge(key, ref, type='core.OccupiesScene', slot=slot)
+                else:
+                    check(ref == actor and slot, f'活动 {key} 占用对象无效')
+                    g.add_edge(key, ref, type='core.OccupiesCharacter', slot=slot)
+
+    def activities_in(self, room):
+        """Current physical activity in a scene, independent of observer permissions."""
+        room = room.removeprefix('scene:')
+        scene = 'scene:' + room
+        activities = self._data.get('activities', {})
+        if not activities or scene not in self._index:
+            return []
+        result = []
+        for key, _, edge in self._index.in_edges(scene, data=True):
+            if key in activities and edge['type'] == 'core.LocatedIn':
+                activity = activities[key]
+                result.append(dict(id=key, type=activity['kind'], actor=activity['actor'],
+                                   scene=room, status=activity['status']))
+        return result
 
     def _custom(self, g):
         data = self._data
@@ -437,8 +530,12 @@ class WorldGraph:
         for key, node in data['nodes'].items():
             validate_fields(key, node, node_fields, self._facts)
         seen = set()
+        # Activities have no independently bindable generation. Their links are
+        # derived at read time, never persisted by an edge edit or a rule source.
+        activities = data.get('activities', {})
         for key, edge in data['edges'].items():
             a, b, kind = edge['source'], edge['target'], edge['type']
+            check(a not in activities and b not in activities, f'{key} 不能自行声明活动关系')
             if kind == composition.HAS_PART:
                 # The registry cannot encode a polymorphic parent as an exact edge signature.
                 check(a in g and b in g, f'{key} 有悬空端点')
@@ -459,7 +556,7 @@ class WorldGraph:
                   and len(selected) == len(spec['edges']), f'投影 {key} 名称保留或关系无效')
         for key, rule in data['rules'].items():
             target = rule['target']
-            check(rule['source'] in g, f'{key} 的来源无效')
+            check(rule['source'] in g and rule['source'] not in activities, f'{key} 的来源无效')
             check(rule['projection'] in SPATIAL | data['projections'].keys(), f'{key} 未指定有效投影')
             if rule['kind'] == 'adjust':
                 fields = node_fields.get(target, edge_fields.get(target, {}))

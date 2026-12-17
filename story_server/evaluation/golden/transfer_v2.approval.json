@@ -1,0 +1,8 @@
+{
+  "approved": true,
+  "reviewer": "本次会话用户",
+  "reviewed_at": "2026-12-16T13:15:47Z",
+  "review_reference": "511303f7-8a38-47fe-ab4b-c5124a7f0a0f:approve_v2=approve",
+  "golden_set_digest": "bf908382a2a02dea0a6f921dc86db3a101aceb7f916c2f6267a3973b5e40d592",
+  "rubric_digest": "e4cf0dcec0c94ceae29369fb1fbc5712e5d9fc32f4f385558d564ec19d9e01eb"
+}

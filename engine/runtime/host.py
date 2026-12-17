@@ -23,6 +23,10 @@ class HostError(ValueError):
     """Dispatch failed. Never interpret this as a negative proposal."""
 
 
+class MalformedCompletion(HostError):
+    """Only the generated JSON was invalid, not transport or metering."""
+
+
 def _require(ok, message):
     if not ok:
         raise HostError(message)
@@ -106,6 +110,7 @@ class Draft:
 
 
 _MAX_BYTES = 1 << 20
+JSON_SUFFIX = '\nReturn the proposal as a single JSON object.'
 _ENVELOPE = {'execution', 'contract_ref', 'payload', 'budget', 'delivery_token'}
 _DENY = {'allow_network', 'allow_filesystem', 'allow_history', 'allow_cross_task_cache'}
 _PRIVATE = frozenset('delivery_token task_key taskkey origin_cid root_cid branch_id save_id '
@@ -187,6 +192,7 @@ class ChatProvider:
     endpoint: str
     model: str
     api_key: str = field(default='', repr=False)
+    wire_guard: Callable[[Request, bytes], None] | None = field(default=None, repr=False)
 
     def __post_init__(self):
         url = urlsplit(self.endpoint)
@@ -195,6 +201,9 @@ class ChatProvider:
                  and type(self.model) is str and self.model.strip(), 'invalid provider configuration')
 
     def __call__(self, request: Request) -> Completion:
+        return self._complete(request)
+
+    def _complete(self, request: Request, *, smoke_report=None) -> Completion:
         url = urlsplit(self.endpoint)
         body = dict(model=self.model, messages=[dict(role='system', content=request.instruction),
                     dict(role='user', content=request.input_json)], stream=False, store=False,
@@ -203,22 +212,32 @@ class ChatProvider:
         headers = {'Content-Type': 'application/json', 'Connection': 'close'}
         if self.api_key:
             headers['Authorization'] = 'Bearer ' + self.api_key
+        data = _encode(body, 2 * _MAX_BYTES).encode()
+        if self.wire_guard is not None:
+            self.wire_guard(request, data)
         conn = HTTPSConnection(url.hostname, url.port, timeout=request.timeout_ms / 1000)
         try:
-            conn.request('POST', url.path, _encode(body, 2 * _MAX_BYTES).encode(), headers)
+            conn.request('POST', url.path, data, headers)
             response = conn.getresponse()
+            if smoke_report is not None:
+                smoke_report(status=response.status)
             _require(response.status == 200, 'inference unavailable')
             raw = response.read(_MAX_BYTES + 1)
         finally:
             conn.close()
         result = _object(raw.decode('utf-8'), _MAX_BYTES)
         choices, usage = result['choices'], result['usage']
+        cached = (usage.get('prompt_tokens_details') or {}).get('cached_tokens')
+        if smoke_report is not None:
+            finish = choices[0].get('finish_reason') if choices else None
+            smoke_report(cached_tokens=cached if type(cached) is int else None,
+                         finish=finish if finish in ('stop', 'length', 'content_filter') else 'other')
         _require(type(choices) is list and len(choices) == 1 and choices[0]['finish_reason'] == 'stop',
                  'incomplete generation')
         msg = choices[0]['message']
         _require(msg['role'] == 'assistant' and not any(msg.get(k) for k in
                  ('tool_calls', 'function_call', 'refusal', 'annotations')) and
-                 not usage.get('prompt_tokens_details', {}).get('cached_tokens'), 'unexpected provider state')
+                 (not cached or smoke_report is not None), 'unexpected provider state')
         return Completion(msg['content'], usage['completion_tokens'])
 
 
@@ -309,7 +328,7 @@ class Host:
         if level == 'contextual':
             instruction += '\nReturn JSON: narrative_blocks (public strings) and semantic_envelope (proposal object).'
         else:
-            instruction += '\nReturn the proposal as a single JSON object.'
+            instruction += JSON_SUFFIX
         _require(token not in instruction and token not in data and json.dumps(token, ensure_ascii=False)[1:-1]
                  not in data, 'transport token in model input')
         return ref, Request(instruction, data, count, timeout)
@@ -345,7 +364,12 @@ class Host:
         _require(monotonic() < deadline, 'inference timeout')
         _require(type(reply) is Completion and _positive(reply.output_tokens)
                  and reply.output_tokens <= request.max_output_tokens, 'output token limit')
-        obj = _object(reply.text, self._caps.max_output_bytes)
+        _require(type(reply.text) is str and len(reply.text.encode(errors='replace')) <= self._caps.max_output_bytes,
+                 'invalid completion size')
+        try:
+            obj = _object(reply.text, self._caps.max_output_bytes)
+        except HostError:
+            raise MalformedCompletion('invalid generated JSON') from None
         self.check(ref)
         _require(monotonic() < deadline, 'inference timeout')
         return obj

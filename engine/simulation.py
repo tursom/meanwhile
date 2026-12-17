@@ -204,6 +204,92 @@ _execution = ContextVar('simulation_execution', default=None)
 class SimulationPipeline:
     MACRO_SKIP_THRESHOLD = 7 * 1440
 
+    @staticmethod
+    def horizon(start, target, *, activity=None, timers=(), deadlines=()):
+        """Earliest deterministic boundary; the native planner may shorten it further."""
+        bounds = [target, *(t for t in deadlines if t > start)]
+        bounds.extend(t['due'] for t in timers if t['due'] > start)
+        if activity:
+            if activity['events']:
+                bounds.append(activity['events'][0]['at'])
+            for entity in activity['entities'].values():
+                if entity['status'] == 'active':
+                    plan = entity['plan']
+                    bounds.extend((plan['deadline'], plan['checkpoints'][0]['at']))
+        return min(bounds)
+
+    @classmethod
+    def advance(cls, host, until, *, activity_id=None):
+        """Publish one verified prefix per boundary, without holding a transaction across prefixes."""
+        from runtime import coordination, tasks
+        result = None
+        while True:
+            pos, record = host._state()
+            local = bool(record['window'])
+            book = record.get('activity')
+            if local and (not book or activity_id is None and any(w['tasks'][0]['cause'] == 'discovery'
+                                                                 for w in coordination.windows(record))):
+                raise tasks.Blocked('pending cognitive window')
+            state = host.db.read(pos['head'])
+            world = state['world']['elapsed_minutes']
+            now = max(world, record.get('activity_at', 0))
+            if activity_id is not None:
+                a = (book or {}).get('entities', {}).get(activity_id)
+                if not a or a['status'] != 'active':
+                    raise tasks.Blocked('activity is not independently runnable')
+                cursor = a['committed_until']
+                if type(until) is not int or until < cursor:
+                    raise ValueError('invalid activity time')
+                if until == cursor:
+                    return result
+                at = cls.horizon(cursor, until, activity=dict(entities={activity_id: a}, events=[]))
+                if record['future'] or any(e['at'] <= at for e in book['events']) or any(t['due'] <= at for t in state['pending']):
+                    raise tasks.Blocked('shared event requires coordinated advancement')
+                result, stop = host.activities.step(pos, record, state, at, until, activity_id)
+                if stop or at == until or host.status()['activity']['entities'][activity_id]['status'] != 'active':
+                    return result
+                continue
+            if type(until) is not int or until < now:
+                raise ValueError('invalid target time')
+            entities = (book or {}).get('entities', {})
+            frontier = max((a['committed_until'] for a in entities.values()), default=now)
+            if frontier > now:
+                if until < frontier or local:
+                    raise tasks.Blocked('synchronize independent activity prefixes first')
+                lagging = next((key for key, a in entities.items() if a['status'] == 'active'
+                                and a['committed_until'] < frontier), None)
+                if lagging:
+                    result = cls.advance(host, frontier, activity_id=lagging)
+                    if host.status()['window']:
+                        return result
+                    continue
+                now = frontier
+            if not local and world < now:
+                draft = dict(input='[同步]', narration='时间流逝。', minutes=now - world, simulation={})
+                result = host.db.play(draft, branch=host.branch, expected=pos, request_id=uuid.uuid4().hex,
+                                           cognitive_window=dict(op='sync', at=now))['result']
+                continue
+            if record['future']:
+                if record['future'][0]['at'] > until:
+                    raise tasks.Blocked('pending external arrival')
+                result = host.release_next()
+                continue
+            if until == now:
+                return result
+            at = cls.horizon(now, until, activity=book, timers=state['pending'])
+            if at <= now or local and any(t['due'] <= at for t in state['pending']):
+                raise tasks.Blocked('unscoped timer requires global synchronization')
+            if book:
+                result, interrupted = host.activities.step(pos, record, state, at, until)
+            else:
+                draft = dict(input='[等待]', minutes=at - now)
+                if host.db.binding is None:
+                    draft.update(narration='时间流逝。', simulation={})
+                result = host.db.play(draft, branch=host.branch, expected=pos, request_id=uuid.uuid4().hex)['result']
+                interrupted = result.get('simulation', {}).get('status') == 'interrupted'
+            if interrupted or at == until:
+                return result
+
     def plan(self, view, turn, node_id, *, generator=None, dry_run=True, agent_version=None):
         request = view.rules.turn.model_validate(turn)
         store = Overlay(view, root_hash=view.root) if hasattr(view, 'scan_prefix') else Overlay(None, view.store, view.root)

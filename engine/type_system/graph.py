@@ -2,10 +2,14 @@
 
 
 # Optional modules gate the projections, not the storage of user graph objects.
-NODE_MODULE = {'core.Character': None, 'core.Item': None, 'core.Event': None,
+NODE_MODULE = {'core.Character': None, 'core.Item': None, 'core.Event': None, 'core.Activity': None,
                'core.Scene': 'spatial', 'core.Facility': 'spatial'}
 EDGE_SIGNATURES = {
-    'core.LocatedIn': (('spatial',), ('core.Character', 'core.Item', 'core.Facility'), 'core.Scene'),
+    'core.LocatedIn': (('spatial',), ('core.Character', 'core.Item', 'core.Facility', 'core.Activity'), 'core.Scene'),
+    'core.PerformedBy': ((), ('core.Activity',), 'core.Character'),
+    'core.OccupiesCharacter': ((), ('core.Activity',), 'core.Character'),
+    'core.OccupiesScene': (('spatial',), ('core.Activity',), 'core.Scene'),
+    'core.OccupiesItem': ((), ('core.Activity',), 'core.Item'),
     'core.PartOf': (('spatial',), ('core.Scene',), 'core.Scene'),
     'core.Passage': (('spatial',), ('core.Scene',), 'core.Scene'),
     'core.Placed': (('spatial',), ('core.Item',), 'core.Item'),

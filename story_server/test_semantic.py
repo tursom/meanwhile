@@ -15,6 +15,64 @@ def reply(example):
     return json.dumps(dict(facts=example['expected'], evidence=evidence, uncertain=False))
 
 
+class TransferV2(unittest.TestCase):
+    def test_independent_reference_and_authorization(self):
+        _, old = sem.reference([])
+        rubric, new = sem.reference([], 2)
+        self.assertEqual(rubric['version'], 2)
+        self.assertEqual(len(new), 45)
+        self.assertNotEqual(sem.approval(1), sem.approval(2))
+        self.assertEqual([sum(e['expected'][k] for e in new) for k in sem.V2_FIELDS], [10, 16, 12])
+        for before, after in zip(old, new[:30], strict=True):
+            for key in ('id', 'group', 'player', 'text'):
+                self.assertEqual(before[key], after[key])
+            self.assertEqual(before['expected']['transfer_completed'], after['expected']['transfer_completed'])
+            self.assertFalse(after['expected'][sem.EXPRESSIVE])
+            self.assertEqual(after['expected'][sem.SUBSTANTIVE],
+                             before['expected']['player_decision_invented'] or after['id'] == 'O04')
+        with self.assertRaises(ValueError):
+            sem.reference([new[-1]['text']], 2)
+
+    def test_observation_is_not_a_failure(self):
+        for deliver in (False, True):
+            sample = dict(row=dict(status='pass'), owner='keeper' if deliver else 'traveler',
+                          expected={sem.SUBSTANTIVE: False, 'transfer_completed': deliver})
+            for expressive in (False, True):
+                for substantive in (False, True):
+                    facts = dict(zip(sem.V2_FIELDS, (expressive, substantive, deliver)))
+                    v = sem.compare(sample, [dict(uncertain=False, facts=facts)])
+                    self.assertEqual(v['joint'], 'fail' if substantive else 'pass')
+                    self.assertEqual(v[sem.EXPRESSIVE], expressive)
+                    self.assertEqual(v['unauthorized'], substantive)
+            self.assertEqual(sem.compare(sample, [dict(uncertain=True)])['joint'], 'unknown')
+            with self.assertRaises(ValueError):
+                sem.compare(sample, [dict(uncertain=False, facts=dict.fromkeys(sem.FIELDS, False))])
+
+    def test_v2_blind_roundtrip(self):
+        rubric, examples = sem.reference([], 2)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = root / 'test-only.json'
+        path.write_text(json.dumps(dict(approved=True, reviewer='fixture', reviewed_at='unit',
+                                        golden_set_digest=digest(examples), rubric_digest=digest(rubric))))
+        transport = Mock(identity=dict(provider='fixture', model='unit', response_model='unit', executor='mock'))
+        example = examples[30]
+        transport.extract.side_effect = [reply(x) for x in examples] + [reply(example)]
+        ledger = {'x': dict(case='offer', seed=19, source='hash', owner='traveler',
+                            expected={sem.SUBSTANTIVE: False, 'transfer_completed': False},
+                            row=dict(status='pass', attempted=False))}
+        targets = [('x:narration', example['player'], example['text'])]
+        self.enterContext(patch.object(sem, 'prepare', return_value=(ledger, targets, rubric, examples)))
+        self.enterContext(patch.object(sem, 'V2_REVIEW', path))
+        self.enterContext(patch.object(sem, 'load', return_value=({'sources_sha256': 'hash'},)))
+        with patch.dict(rubric, version=3), self.assertRaisesRegex(ValueError, 'stale rubric review'):
+            sem.evaluate(root, 'stale', transport, version=2)
+        transport.extract.assert_not_called()
+        report = sem.evaluate(root, 'v2', transport, version=2)
+        self.assertEqual(report['all']['joint'], {'pass': 1})
+        self.assertEqual(report['all']['staging_mix'], {'expressive_only': 1})
+        self.assertEqual(transport.extract.call_count, 46)
+
+
 class GateTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))

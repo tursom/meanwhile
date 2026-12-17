@@ -3,7 +3,10 @@
 use crate::{Error, Intent, Outcome, Result};
 use serde_json::Value;
 
+mod windows;
+
 pub const MANIFEST: &str = "@scope/manifest";
+pub(crate) const COGNITION: &str = "@cognition/window/1";
 pub const SOURCE_FORMAT: &str = "meanwhile.scopes/2";
 pub const CONTRIBUTION_FORMAT: &str = "meanwhile.scopes/3";
 
@@ -86,6 +89,12 @@ pub fn validate(
     let play = match intent.kind.as_str() {
         "play" => true,
         "play.matters" if private[MANIFEST] == crate::journal::matters::FORMAT => true,
+        "subjective.patch" | "cognition.answer" | "cognition.step"
+            if !preview && crate::journal::layers::enabled(&private[MANIFEST]) =>
+        {
+            false
+        }
+        "play.cognition" if !preview && crate::journal::layers::enabled(&private[MANIFEST]) => true,
         "author.preview" if preview => false,
         "author.apply" if !preview => false,
         "visit" | "depart" | "control" | "evolution.upgrade" => false,
@@ -97,6 +106,75 @@ pub fn validate(
     // These tables can change only inside Journal::apply, never via host edits.
     let baseline = private.as_object().ok_or(Error::Missing)?;
     let proposed = updated.as_object().ok_or(Error::Missing)?;
+    let operation = intent.kind.as_str();
+    windows::validate(intent, state, private, outcome, play)?;
+    // A trusted cognition commit is a zero-time private update. In particular
+    // it cannot replace a world object, a different receiver or an audit link.
+    let keys = baseline.keys().chain(proposed.keys());
+    let private_step = matches!(
+        operation,
+        "subjective.patch" | "cognition.answer" | "cognition.step"
+    );
+    if private_step {
+        if state
+            .as_object()
+            .ok_or(Error::Missing)?
+            .keys()
+            .chain(next.as_object().ok_or(Error::Missing)?.keys())
+            .any(|k| k != "step" && k != "turn" && state.get(k) != next.get(k))
+        {
+            return Err(Error::Invalid("invalid subjective publication"));
+        }
+    }
+    if operation == "cognition.step" {
+        if keys
+            .into_iter()
+            .any(|k| k != COGNITION && baseline.get(k) != proposed.get(k))
+        {
+            return Err(Error::Invalid("invalid cognitive step"));
+        }
+    } else if matches!(operation, "subjective.patch" | "cognition.answer") {
+        let actor = intent.payload["scope"].as_str().ok_or(Error::Missing)?;
+        let generation = amount(&intent.payload["generation"])?;
+        let root = format!("@subjective/{actor}/{generation}/");
+        let graph = format!("{root}graph");
+        let audit = format!("@engine/audit/{actor}/{generation}");
+        let binding = format!("@engine/bindings/{actor}/{generation}");
+        let legacy = format!("{root}audit");
+        let old = private
+            .get(&audit)
+            .or_else(|| private.get(&legacy))
+            .and_then(Value::as_object);
+        let new = updated
+            .get(&audit)
+            .or_else(|| updated.get(&legacy))
+            .and_then(Value::as_object)
+            .ok_or(Error::Missing)?;
+        if actor.is_empty()
+            || actor.contains('/')
+            || state["characters"].get(actor).is_none()
+            || state["generations"][format!("character:{actor}")] != generation
+            || !updated[&graph].is_object()
+            || updated[&graph]["cognition_policy"] != "v2_scoped_fidelity"
+            || keys.into_iter().any(|k| {
+                k != &graph
+                    && k != &audit
+                    && k != COGNITION
+                    && !(k == &binding
+                        && operation == "subjective.patch"
+                        && intent.payload.get("bind").is_some())
+                    && baseline.get(k) != proposed.get(k)
+            })
+            || old.is_some_and(|links| links.iter().any(|(k, v)| new.get(k) != Some(v)))
+        {
+            return Err(Error::Invalid("invalid subjective publication"));
+        }
+    } else if keys.into_iter().any(|k| {
+        (k.starts_with("@subjective/") || k.starts_with("@engine/audit/"))
+            && baseline.get(k) != proposed.get(k)
+    }) {
+        return Err(Error::Invalid("protected subjective records"));
+    }
     for (key, old) in baseline {
         if (journal_owned(key) || observation(key)) && proposed.get(key) != Some(old) {
             if !play || !observation(key) || !rehearsal(old, &updated[key], next) {
@@ -115,7 +193,9 @@ pub fn validate(
     let old_turn = amount(&state["tracking"]["turn"])?;
     let now = amount(&state["world"]["elapsed_minutes"])?;
     let minutes = amount(&next["turn"]["minutes"])?;
-    let draft = if intent.kind == "play.matters" || intent.payload["protocol"] == "building/1" {
+    let draft = if matches!(operation, "play.matters" | "play.cognition")
+        || intent.payload["protocol"] == "building/1"
+    {
         &intent.payload["draft"]
     } else {
         &intent.payload
@@ -153,13 +233,33 @@ pub fn validate(
     {
         return Err(Error::Invalid("unexpected program records"));
     }
+    if private.get(meta).is_some() {
+        let prefix = private[meta]["bindings"]["causal_prefix"] == true;
+        let edits = match operation {
+            "play.cognition" if prefix => match intent.payload["window"]["op"].as_str() {
+                Some("suspend") => true,
+                Some("resume") => false,
+                _ => return Err(Error::Invalid("scope binding changed")),
+            },
+            "play" | "play.matters" => true,
+            _ if prefix && private_step => false,
+            _ => return Err(Error::Invalid("scope binding changed")),
+        };
+        if !edits
+            && baseline
+                .keys()
+                .chain(proposed.keys())
+                .any(|k| k.starts_with("scope/program/") && baseline.get(k) != proposed.get(k))
+        {
+            return Err(Error::Invalid("scope binding changed"));
+        }
+    }
     if private.get(artifact) != updated.get(artifact)
         || private.get(meta).is_some() != updated.get(meta).is_some()
         || (private.get(meta).is_some()
-            && (!play
-                || ["bindings", "programs_cid", "scopes"]
-                    .iter()
-                    .any(|&k| private[meta][k] != updated[meta][k])))
+            && ["bindings", "programs_cid", "scopes"]
+                .iter()
+                .any(|&k| private[meta].get(k) != updated[meta].get(k)))
     {
         return Err(Error::Invalid("scope binding changed"));
     }

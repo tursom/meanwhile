@@ -29,6 +29,9 @@ pub(crate) fn local_header(tx: &dyn Records, cid: &str, state: &Value) -> Result
         UNBOUND,
         "$serial",
         "$simulation",
+        crate::settlement::COGNITION,
+        "@engine/bindings/index",
+        super::domains::CATALOG,
         "scope/program/meta",
     ]
     .map(String::from);
@@ -36,6 +39,8 @@ pub(crate) fn local_header(tx: &dyn Records, cid: &str, state: &Value) -> Result
     if !recall::indexed(&rows[MANIFEST])
         || rows[UNBOUND] != true
         || rows.get("scope/program/meta").is_some()
+        || rows.get("@engine/bindings/index").is_some()
+        || rows.get(super::domains::CATALOG).is_some()
         || rows.get("$simulation").is_some()
         || state["rewrites"]["projections"]
             .as_object()

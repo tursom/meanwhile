@@ -80,6 +80,8 @@ class BlindJudge:
         if golden_digest != self.fingerprint['golden_set_digest']:
             raise ValueError('golden set changed')
         review = require_review(review_path, golden_digest)
+        if ('rubric_digest' in review or self.rubric['version'] >= 2) and review.get('rubric_digest') != self.fingerprint['rubric_digest']:
+            raise ValueError('missing or stale rubric review')
         if baseline is not None and (baseline['fingerprint']['golden_set_digest'] != golden_digest
                                      or baseline['passed'] is not True):
             raise ValueError('incompatible calibration baseline')

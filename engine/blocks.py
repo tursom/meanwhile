@@ -45,7 +45,7 @@ class View:
         self._state = state
         self._private = private
         self._groups = {name: state[name] for name in GROUPS}
-        self._groups.update({f'graph/{name}': rows for name, rows in state['graph'].items()})
+        self._groups.update({f'graph/{name}': rows for name, rows in state['graph'].items() if isinstance(rows, dict)})
         self._single = {k: state[k] for k in ('definitions', 'rewrites', 'view_widgets', 'rulesets')}
         if 'catalog' in state.get('resources', {}):
             self._single[RESOURCE_CATALOG] = state['resources']['catalog']
@@ -157,6 +157,9 @@ class View:
     def prefetch(self, keys):
         if hasattr(self._private, 'prefetch'):
             self._private.prefetch(keys)
+
+    def activities(self):
+        return deepcopy(self._state['graph'].get('activities', {}))
 
     def full(self):
         return deepcopy(self._state)

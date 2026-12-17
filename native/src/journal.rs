@@ -38,7 +38,30 @@ enum Source {
     Event(u64),
 }
 
-fn immutable(row: &Value) -> [&Value; 7] {
+pub(crate) mod activity;
+pub(crate) mod bindings;
+pub(crate) mod domains;
+
+// Pinned with the native build, never accepted from an action proposal.
+fn authorized_facets(features: &Value, visual: bool) -> Result<bool> {
+    static SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../engine/domains/communication_facets.json"
+        ))
+        .expect("invalid communication schema")
+    });
+    let payload = object(features)?;
+    Ok(!payload.is_empty()
+        && payload.iter().all(|(key, value)| {
+            let spec = &SCHEMA[key];
+            (spec[0] == "auditory" || (visual && spec[0] == "visual"))
+                && spec[3]
+                    .as_array()
+                    .is_some_and(|allowed| allowed.contains(value))
+        }))
+}
+
+fn immutable(row: &Value) -> [&Value; 8] {
     [
         "subject",
         "minute",
@@ -47,6 +70,7 @@ fn immutable(row: &Value) -> [&Value; 7] {
         "precision",
         "source",
         "cues",
+        "facets",
     ]
     .map(|k| &row[k])
 }
@@ -178,6 +202,7 @@ impl Journal {
             }
         }
         let mut observed = BTreeSet::new();
+        let mut reach = BTreeMap::new();
         for delivery in &self.deliveries {
             let Source::Action(id) = &delivery.source else {
                 continue;
@@ -190,6 +215,45 @@ impl Journal {
                 observed.insert(ordinal);
             }
             for (who, item) in &delivery.audience {
+                // Enriched replies precede the continuation's movement or door edits.
+                if let Some(features) = item.get("facets") {
+                    let actor = outcome["roles"]["actor"]
+                        .as_str()
+                        .and_then(|s| s.strip_prefix("character:"))
+                        .ok_or(Error::Missing)?;
+                    let source = before["characters"][actor]["spatial"]["scene"]
+                        .as_str()
+                        .ok_or(Error::Missing)?;
+                    let listener = &before["characters"][who];
+                    let room = listener["spatial"]["scene"]
+                        .as_str()
+                        .ok_or(Error::Missing)?;
+                    let senses = &before["components"][format!("character:{who}")]
+                        ["play.SensoryDeprivation"];
+                    let voice = &before["components"][format!("character:{actor}")]
+                        ["play.SensoryDeprivation"]["speech"];
+                    if !reach.contains_key(source) {
+                        reach.insert(source, activity::sound(before, source)?);
+                    }
+                    let visual = room == source
+                        && item.get("visual_mark").is_some()
+                        && senses["sight"].as_str().unwrap_or("open") == "open";
+                    if actor == who
+                        || voice.as_str().unwrap_or("open") != "open"
+                        || senses["sound"].as_str().unwrap_or("open") != "open"
+                        || !reach[source].get(room).is_some_and(|gain| *gain >= 0.5)
+                        || !["perception.Local", "cognition.Memory"].iter().all(|c| {
+                            listener["capabilities"]
+                                .as_array()
+                                .is_some_and(|values| values.iter().any(|v| v == *c))
+                        })
+                        || !authorized_facets(features, visual)?
+                    {
+                        return Err(Error::Invalid(
+                            "unreachable or invalid communication facets",
+                        ));
+                    }
+                }
                 if item["precision"] == "self"
                     && (outcome["roles"]["actor"] != format!("character:{who}")
                         || outcome["generations"]["actor"] != item["generation"])
@@ -390,6 +454,15 @@ impl Journal {
                     evidence["precision"] = observation["precision"].clone();
                 }
                 let mut account = cognition::run(&evidence).map_err(Error::Execution)?;
+                if let Some(facets) = observation.get("facets") {
+                    if historical
+                        || observation["precision"] != "clear"
+                        || observation.get("source").is_some()
+                    {
+                        return Err(Error::Invalid("invalid perceived speech facets"));
+                    }
+                    account["facets"] = facets.clone();
+                }
                 if let Some(value) = observation.get("visual_mark") {
                     let mark = value
                         .as_str()

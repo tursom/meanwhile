@@ -4,6 +4,7 @@ Only JSON records enter the execution root. Policy functions belong to the
 trusted host, never to an author manifest or an inference response.
 """
 
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 import secrets
@@ -28,6 +29,20 @@ class BarrierPending(Blocked):
 
 class BadProposal(ValueError):
     """The worker returned data outside the approved semantic contract."""
+
+
+COGNITION = '@cognition/window/1'
+
+
+def cognitive_task(scope, generation, *, mode, at, seq, reads, writes, cause):
+    """Execution metadata only. Ready work has no frozen inference input."""
+    if mode not in ('deferred', 'ready', 'must_complete'):
+        raise BadProposal('unknown cognitive scheduling mode')
+    hard = mode == 'must_complete'
+    return dict(scope=scope, gen=generation, blocking_mode=mode, cause=cause,
+                delay_kind='technical' if hard else 'subjective',
+                causal_watermark=[at, seq] if hard else None,
+                reads=sorted(set(reads)), writes=sorted(set(writes)))
 
 
 @dataclass(frozen=True)
@@ -97,7 +112,7 @@ def task_key(save_id, branch, record):
 
 def conflicts(record, scope, *, reads=(), writes=()):
     """Slots are scope-local. None is a conservative whole-scope access."""
-    if record['scope'] != scope:
+    if record.get('blocking_mode', 'must_complete') in ('deferred', 'ready') or record['scope'] != scope:
         return False
     if writes is None or reads is None:
         return True
@@ -176,7 +191,9 @@ class Deliveries:
         with self._lock:
             self._remove(token)
 
-    def issue(self, record, key, branch, generation, *, retry=False):
+    def issue(self, record, key, branch, generation, *, retry=False, timeout_ms=15000):
+        if type(timeout_ms) is not int or timeout_ms <= 0:
+            raise ValueError('invalid invocation timeout')
         with self._lock:
             now = self._clock()
             for token, lease in list(self._leases.items()):
@@ -201,15 +218,25 @@ class Deliveries:
             return dict(execution=record['execution'], delivery_token=token,
                         contract_ref=record['contract'], payload=payload,
                         budget=dict(max_output_tokens=record['max_output_tokens'],
-                                    timeout_ms=min(15000, max(1, int(self._ttl * 1000)))))
+                                    timeout_ms=min(timeout_ms, max(1, int(self._ttl * 1000)))))
 
     def accept(self, token, branch, generation, audience):
         with self._lock:
-            lease = self._leases.get(token) if type(token) is str else None
-            if not lease or lease.branch != branch or lease.generation != generation or (
-                    lease.expires <= self._clock() or lease.audience != audience):
-                raise PermissionError('invalid or expired delivery')
-            return lease
+            return self._live(token, branch, generation, audience)
+
+    def _live(self, token, branch, generation, audience):
+        lease = self._leases.get(token) if type(token) is str else None
+        if not lease or lease.branch != branch or lease.generation != generation or (
+                lease.expires <= self._clock() or lease.audience != audience):
+            raise PermissionError('invalid or expired delivery')
+        return lease
+
+    @contextmanager
+    def consuming(self, token, branch, generation, audience):
+        """Serialize final publication with cancellation and retry, never inference."""
+        with self._lock:
+            yield self._live(token, branch, generation, audience)
+            self._remove(token)
 
 
 def reduce_proposal(contract, record, proposal):

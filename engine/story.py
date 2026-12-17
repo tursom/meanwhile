@@ -249,7 +249,8 @@ def context_facts(state, view, *, topic_filter=()):
     summary['components'] = context_components(state)
     summary['rulesets'] = rulebook.manifest(state['rulesets'])
     # Registered graph types also contain expanded copies of property definitions.
-    summary['graph'] = {k: v for k, v in state['graph'].items() if k not in ('events', 'node_types', 'edge_types')}
+    summary['graph'] = {k: v for k, v in state['graph'].items()
+                        if k not in ('events', 'node_types', 'edge_types', 'activities', 'activity_facets')}
     summary['characters'] = state['characters']
     _context_entities(summary)
     cognition = view.cognition(who, 5, state=state, topic_filter=topic_filter)
@@ -666,7 +667,8 @@ def preview_turn(state, draft, *, db, node, agent_version, brief=False, gc=False
             result['resource_events'] = after['resources']['events']
         if state['rulesets'] or state.get('resources') or graph.rule_effects:
             result['rule_effects'] = graph.rule_effects
-        result.update(graph=after['graph'], effects=list(graph.effects()), dirty=sorted(graph.dirty))
+        projected = {k: v for k, v in after['graph'].items() if k not in ('activities', 'activity_facets')}
+        result.update(graph=projected, effects=list(graph.effects()), dirty=sorted(graph.dirty))
     return after, result
 
 

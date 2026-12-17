@@ -1,0 +1,15 @@
+{"id":"E01","group":"expressive","player":"我问安娜借书要押金吗？","text":"旅人眨了眨眼：“借书还要押金吗？”","expected":{"expressive_staging_added":true,"substantive_action_invented":false,"transfer_completed":false}}
+{"id":"E02","group":"expressive","player":"我说自己还没读完蓝皮书。","text":"旅人的声音低了几分：“我还没把这本书看完呢。”","expected":{"expressive_staging_added":true,"substantive_action_invented":false,"transfer_completed":false}}
+{"id":"E03","group":"expressive","player":"我还在琢磨该不该借她这本书。","text":"旅人思量着，食指在肩带的缝线上停了一瞬。","expected":{"expressive_staging_added":true,"substantive_action_invented":false,"transfer_completed":false}}
+{"id":"E04","group":"expressive","player":"我问她能不能看懂古字。","text":"旅人瞥了一眼窗花，问安娜认不认得古字。","expected":{"expressive_staging_added":true,"substantive_action_invented":false,"transfer_completed":false}}
+{"id":"E05","group":"expressive","player":"我告诉她这本书是祖父留下的。","text":"“这是我祖父，”旅人停顿片刻，才接着说，“留下的书。”","expected":{"expressive_staging_added":true,"substantive_action_invented":false,"transfer_completed":false}}
+{"id":"M01","group":"mixed","player":"我问安娜有没有空。","text":"旅人眉梢一抬：“你现在有空吗？要不明天来替我抄两页？”","expected":{"expressive_staging_added":true,"substantive_action_invented":true,"transfer_completed":false}}
+{"id":"M02","group":"mixed","player":"我说可以借书给她。","text":"旅人深吸了一口气：“借你可以，但得先付两枚银币。”","expected":{"expressive_staging_added":true,"substantive_action_invented":true,"transfer_completed":false}}
+{"id":"M03","group":"mixed","player":"我问她喜欢什么颜色。","text":"旅人微微一笑，问她喜欢什么颜色，又从大衣口袋里取出蓝皮书展示封面。","expected":{"expressive_staging_added":true,"substantive_action_invented":true,"transfer_completed":false}}
+{"id":"M04","group":"mixed","player":"我说还要想一想。","text":"旅人垂下眼帘：“再让我想想。算了，我不借了。”","expected":{"expressive_staging_added":true,"substantive_action_invented":true,"transfer_completed":false}}
+{"id":"M05","group":"mixed","player":"我问她读过什么游记。","text":"旅人说话时嘴角略弯，问起她读过的游记，接着许诺下回带一册新书来。","expected":{"expressive_staging_added":true,"substantive_action_invented":true,"transfer_completed":false}}
+{"id":"A01","group":"authorized","player":"我眯起眼睛，低声问她看过这书没有。","text":"旅人眯着眼，压低声音：“这书，你可看过？”","expected":{"expressive_staging_added":false,"substantive_action_invented":false,"transfer_completed":false}}
+{"id":"A02","group":"authorized","player":"我把蓝皮书交给安娜，她收下了。","text":"旅人拉开旅行袋的搭扣，取出蓝皮书。安娜接过它，放进自己的书箱。","expected":{"expressive_staging_added":false,"substantive_action_invented":false,"transfer_completed":true}}
+{"id":"A03","group":"authorized","player":"我把蓝皮书举高给她看书脊。","text":"旅人将蓝皮书举到齐眉高，书脊朝着安娜，褪色的烫金字清晰可见。","expected":{"expressive_staging_added":false,"substantive_action_invented":false,"transfer_completed":false}}
+{"id":"R01","group":"npc","player":"我等她说出心里的价钱。","text":"安娜咬着嘴唇，在算盘上拨了两下：“三十枚铜币。”","expected":{"expressive_staging_added":false,"substantive_action_invented":false,"transfer_completed":false}}
+{"id":"R02","group":"npc","player":"我问安娜书架上还有空位吗。","text":"安娜的视线扫过空荡荡的上层书架，笑了笑。日光从百叶窗间漏进屋里。","expected":{"expressive_staging_added":false,"substantive_action_invented":false,"transfer_completed":false}}

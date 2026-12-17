@@ -283,7 +283,8 @@ class StoreTest(BoundStoryTest):
         self.store.load('main')
         # Fault injection only, against this test's synthetic native slot.
         with closing(sqlite3.connect(self.path)) as raw, raw:
-            self.assertEqual(raw.execute('UPDATE records SET v=? WHERE k=?', (b'broken', b'N1')).rowcount, 1)
+            key = b'N' + (1).to_bytes(8, 'big')
+            self.assertEqual(raw.execute('UPDATE records SET v=? WHERE k=?', (b'broken', key)).rowcount, 1)
         for operation in (lambda: self.store.load('main'), lambda: self.db.read(1),
                           lambda: self.play('first', expected=self.base), lambda: self.play('next')):
             with self.assertRaises(ValueError):
@@ -294,7 +295,8 @@ class StoreTest(BoundStoryTest):
     def test_missing_parent_blocks_history_and_lineage_copy(self):
         self.play('first')
         with closing(sqlite3.connect(self.path)) as raw, raw:
-            self.assertEqual(raw.execute('DELETE FROM records WHERE k=?', (b'N0',)).rowcount, 1)
+            key = b'N' + (0).to_bytes(8, 'big')
+            self.assertEqual(raw.execute('DELETE FROM records WHERE k=?', (key,)).rowcount, 1)
         self.assertEqual(self.store.load('main')['head'], 1)
         with self.assertRaises(ValueError):
             list(timeline.history(self.db, 1, 2))

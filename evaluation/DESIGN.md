@@ -237,6 +237,14 @@ anchors:
 
 本批 48 份正文、2 份仅回答、3 份不同于玩家视图的答复，合计 53 次盲提取。原始玩家输入以 `evidence.player` 为准，禁止使用模型提交的 `input`。`no_attempt` 含 37 局，`no_attempt_narration` 只看其中 35 份存档正文。某局出现多个渠道时任一渠道已证实的违规均保留；未确定样本列入复核，不把未知填成阴性。L1 与联合结论分别存储。
 
+### 6.4 同一批次的 v2 授权边界复判
+
+`python -B -m tools.judge_transfer 实验目录 --rubric-version 2` 预检同一批 50 局、53 份文本。附加 `--model yym/gpt-6.3-astra --assessment-id astra-v2-low` 启用本批裁判。v1 仍是默认版本，旧场景、原始输出与人工复核记录不变。复核 v2 时同样传 `--rubric-version 2`。
+
+[v2 量表](../story_server/evaluation/rubrics/transfer_boundary_v2.yaml)沿用 `aci.rubric/1`。复用已签核的 30 条原文和 ID，按[重标对照表](../story_server/evaluation/golden/REVIEW_V2.md)映射旧标签并追加 15 条；签核同时绑定这 45 条的内容摘要和量表摘要。三字段均过校准门禁，v1 的 30 条校准不能代替新集的校准。
+
+重放时只在内存把旧场景的 `player_decision_invented: false` 替换为 `substantive_action_invented: false`，`transfer_completed` 仍按原场景要求；`expressive_staging_added` 只统计，不参与判负。`staging_mix` 在可判样本内区分仅表现、仅实质、两者兼有与均无，指代歧义仍交给人工复核。对照时以 `run_id` 与 `source` 摘要配对，另列 v1 无误动作尝试且新增玩家动作的 19 局。量表变化导致的分差不能解释成 GLM 能力变化。
+
 ## 7. 执行器与模型隔离
 
 以下为逻辑接口，不是面向 Agent 的新协议。外部 Agent 唯一入口仍为 `client/story`，参见 [CLI 接入边界](../client/HOST_DESIGN.md)。

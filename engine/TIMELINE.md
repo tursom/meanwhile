@@ -2,6 +2,8 @@
 
 CLI、常驻服务和管理台通过 `story.database()` 打开同一种存档。`NativeDB` 提供调用方事务，`timeline` 做版本、分支和历史投影，`blocks.View` 提供只读、分观察者的逻辑视图。Rust WorldStore 负责所有写入。仅支持 Native 记录格式，更早的 `nodes.snapshot` 等 SQL 表需离线迁移。
 
+后续设计见[并发事件结算](CONCURRENT_EVENTS.md)与[跨世界信息与实体传递](CROSS_WORLD.md)。两份草案都保留单父节点，目前尚未接入服务。
+
 ## 存储契约
 
 - SQLite 的 `application_id=0x4d574c44`、`user_version=1` 与逻辑世界的 `schema_version=14` 是三件事。禁止靠改 PRAGMA 转换存档。
