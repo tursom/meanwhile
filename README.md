@@ -24,7 +24,42 @@ It was supposed to be a tavern.
 
 **世界不会因为叙事镜头的移开而停止存在。** 在 **Meanwhile** 里，你不需要手写复杂的提示词或手工维护状态栏——直接用你习惯的 AI Coding Agent 打开这个仓库，用自然语言就能开启并掌控整个世界。
 
-## 如何开始游玩
+## Meanwhile v2 工作台
+
+从仓库根目录启动，使用 Python 3.13+ 虚拟环境、Rust、C++ 工具链、libclang、Go、Node.js 24+ 和 `zstd`。v2 使用独立的工作区。已有故事档仍按下文的 v1 流程打开。
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[test]' -r meanwhile/server/requirements.txt 'maturin>=1.9,<2'
+maturin develop --locked -m native/v2/crates/py/Cargo.toml
+npm --prefix web ci
+python3 tools/codegen.py --check
+npm --prefix web run build
+go -C client build -o story .
+python3 -m web.serve
+```
+
+打开 <http://127.0.0.1:8766>，使用账号 `local` 和启动时输入的密码登录。这个启动器只供受信本机使用，每次启动重新指定密码，默认数据目录为 `~/.meanwhile-studio/`。同一目录只运行一个服务进程。多人部署见 [v2 宿主说明](meanwhile/server/README.md)。
+
+在「工作区」新建 `demo`，勾选 `std.time_stepped`，作用域填 `main`，初始节点填 `clock,task`。进入工作台，选 `Initialize`，时钟节点填 `clock`，预演、核对并确认应用。随后可用 `Clock` 查询时间，或在「蓝图图谱」中检查字段和依赖。
+
+在「个人令牌」签发 `game` 令牌并通过安全配置提供 `STORY_TOKEN`。`apply`、`query`、`resume` 接受文件或标准输入的单个 JSON 对象，凭据只从环境读取。下例读取刚创建的时钟。
+
+```sh
+export STORY_URL=http://127.0.0.1:8766
+client/story --workspace demo --branch main --json query - <<'JSON'
+{"query":"std.time_stepped.Clock","params":{"clock":{"t":"ref","v":{"origin":"persistent","scope":"main","id":{"kind":"node","id":"clock"}}}}}
+JSON
+```
+
+`client/story apply --help` 和 `client/story query --help` 显示构建时的操作表。实际可用的操作取决于工作区锁定的蓝图。提交时保留 `expected_rev` 和 `batch.request_id`，挂起后沿用同一服务、工作区、凭据及返回的 `continuation`。不要将 v1 版号或存档路径传给 v2。
+
+开发时，修改 HTTP 接口、协议或蓝图后运行 `python3 tools/codegen.py --write`，再用 `--check` 验证生成物。Web 单测用 `npm --prefix web test`。首次运行浏览器测试可用 `npm --prefix web exec -- playwright install chromium --only-shell`，或通过 `CHROMIUM_PATH` 指定本机浏览器。运行 `npm --prefix web run e2e` 会构建前端并在独立临时服务上测试，不连接已有部署。
+
+目前旧版评测、Registry 资源目录对照测试和客户端兼容协议仍使用 v1 文件。移除这些依赖并在不含旧目录的副本中完成回归后，才能退役旧入口。
+
+## 如何开始游玩（v1 故事档）
 
 ### 1. 打开项目（推荐同时启动管理台）
 

@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "node --test test/*.test.mjs",
-    "e2e": "playwright test"
+    "e2e": "npm run build && cd .. && python3 -m web.e2e.serve"
   },
   "dependencies": {
     "js-yaml": "^4.1.0",

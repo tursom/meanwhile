@@ -1,0 +1,71 @@
+.workbench, .workbench :is(fieldset, label, form, .wb-grid > *) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workbench fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.workbench :is(input:not([type=checkbox]), select, textarea) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.workbench :is(textarea, pre) {
+  font: 0.84rem/1.55 ui-monospace, monospace;
+  max-height: 22rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.workbench :is(.wb-grid, .wb-selectors) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.85rem;
+}
+
+.workbench .wb-selectors {
+  grid-template-columns: minmax(0, 3fr) minmax(6rem, 1fr);
+}
+
+.workbench .wb-check {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+  padding-block: 0.5rem;
+  cursor: pointer;
+}
+
+.workbench .wb-check input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+}
+
+.workbench :is(.wb-review, .wb-result) {
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: #fff7e9;
+  border-left: 3px solid #bd7f22;
+}
+
+.workbench .wb-result {
+  background: #edf8f4;
+  border-color: #268369;
+}
+
+.workbench .wb-clock {
+  font-size: 1.4rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench summary { cursor: pointer; }
+
+@media (max-width: 560px) {
+  .workbench .wb-selectors { grid-template-columns: minmax(0, 1fr); }
+}
