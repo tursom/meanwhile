@@ -30,6 +30,70 @@ named_map!(search_indexes, SearchIndexSpec);
 fn invalid(message: impl Into<String>) -> KernelError {
     KernelError::new(ErrorCode::SchemaInvalid, message)
 }
+
+impl FieldSchema {
+    pub fn in_bounds(&self, value: &Value) -> bool {
+        if *value == Value::Null {
+            return true;
+        }
+        let bound = |n: i64| -> Option<Value> {
+            match value {
+                Value::Int(_) => Some(Value::Int(n)),
+                Value::Decimal(_) => Some(Value::Decimal(n.to_string().parse().ok()?)),
+                Value::Rational(_) => Some(Value::Rational(n.to_string().parse().ok()?)),
+                _ => None,
+            }
+        };
+        self.min
+            .is_none_or(|n| bound(n).is_some_and(|lo| *value >= lo))
+            && self
+                .max
+                .is_none_or(|n| bound(n).is_some_and(|hi| *value <= hi))
+    }
+
+    /// Materialize a validated literal when a component is first attached.
+    /// An explicit optional null is distinct from an absent default.
+    pub fn default_literal(&self) -> Result<Option<Value>, KernelError> {
+        fn literal(ty: &str, v: &Json) -> Result<Value, KernelError> {
+            let bad = || invalid("invalid default literal");
+            let inner = |prefix| ty.strip_prefix(prefix)?.strip_suffix(')');
+            if let Some(t) = inner("optional(") {
+                return if v.is_null() {
+                    Ok(Value::Null)
+                } else {
+                    literal(t, v)
+                };
+            }
+            if let Some(t) = inner("list(") {
+                return v
+                    .as_array()
+                    .ok_or_else(bad)?
+                    .iter()
+                    .map(|item| literal(t, item))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Value::List);
+            }
+            let number = || {
+                v.as_i64()
+                    .map(|i| i.to_string())
+                    .or_else(|| v.as_str().map(str::to_owned))
+                    .ok_or_else(bad)
+            };
+            Ok(match ty {
+                "int" => Value::Int(v.as_i64().ok_or_else(bad)?),
+                "str" => Value::Str(v.as_str().ok_or_else(bad)?.into()),
+                "bool" => Value::Bool(v.as_bool().ok_or_else(bad)?),
+                "decimal" => Value::Decimal(number()?.parse().map_err(|_| bad())?),
+                "rational" => Value::Rational(number()?.parse().map_err(|_| bad())?),
+                _ => return Err(bad()),
+            })
+        }
+        self.default
+            .as_ref()
+            .map(|v| literal(&self.ty, v))
+            .transpose()
+    }
+}
 impl BlueprintDoc {
     pub fn from_yaml(source: &str) -> Result<Self, KernelError> {
         let mut doc: Self = serde_yaml::from_str(source).map_err(|e| {

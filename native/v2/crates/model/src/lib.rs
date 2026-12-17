@@ -252,6 +252,22 @@ pub struct IndexHit {
     pub sort_key: Vec<Value>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ComputeHit {
+    pub entity: EntityRef,
+    pub score: Option<Value>,
+    pub depth: u32,
+    pub via_edge: Option<EntityRef>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ComputeResult {
+    pub items: Vec<ComputeHit>,
+    pub complete: bool,
+    pub truncated_by: Option<BudgetKind>,
+    pub pending_overlay_refs: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {

@@ -87,60 +87,17 @@ pub(super) fn field_type(comp: &CompiledCompSchema, field: &str) -> Check<Ty> {
 }
 
 fn validate_field(field: &FieldSchema) -> Check<()> {
-    use Ty::*;
     let ty = Ty::parse(&field.ty)?;
     if (field.min.is_some() || field.max.is_some()) && !ty.required().numeric()
         || matches!((field.min, field.max), (Some(a), Some(b)) if a > b)
     {
         return Err(invalid("invalid field bounds"));
     }
-    let Some(default) = &field.default else {
-        return Ok(());
-    };
-    // The wire representation preserves explicit null separately from omission.
-    let mut pending = vec![(default, &ty)];
-    while let Some((v, ty)) = pending.pop() {
-        if v.is_null() && matches!(ty, Optional(_)) {
-            continue;
-        }
-        let valid = match ty.required() {
-            Bool => v.is_boolean(),
-            Str => v.is_string(),
-            Int => v.as_i64().is_some_and(|i| {
-                field.min.is_none_or(|lo| i >= lo) && field.max.is_none_or(|hi| i <= hi)
-            }),
-            Decimal | Rational => {
-                let text = v
-                    .as_i64()
-                    .map(|i| i.to_string())
-                    .or_else(|| v.as_str().map(str::to_owned));
-                let parse = |s: &str| -> Option<Value> {
-                    if *ty.required() == Decimal {
-                        Some(Value::Decimal(s.parse().ok()?))
-                    } else {
-                        Some(Value::Rational(s.parse().ok()?))
-                    }
-                };
-                text.as_deref().and_then(parse).is_some_and(|n| {
-                    field
-                        .min
-                        .and_then(|i| parse(&i.to_string()))
-                        .is_none_or(|lo| n >= lo)
-                        && field
-                            .max
-                            .and_then(|i| parse(&i.to_string()))
-                            .is_none_or(|hi| n <= hi)
-                })
-            }
-            List(inner) => v.as_array().is_some_and(|items| {
-                pending.extend(items.iter().map(|item| (item, inner.as_ref())));
-                true
-            }),
-            _ => false,
-        };
-        if !valid {
-            return Err(invalid(format!("invalid default for {ty:?}")));
-        }
+    if field
+        .default_literal()?
+        .is_some_and(|value| !field.in_bounds(&value))
+    {
+        return Err(invalid(format!("invalid default for {ty:?}")));
     }
     Ok(())
 }

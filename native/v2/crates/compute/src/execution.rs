@@ -173,25 +173,23 @@ pub(crate) struct Execution<'a> {
     truncated: Option<BudgetKind>,
 }
 
-impl ComputeHit {
-    /// Canonical payload, plus the depth and two presence tags.
-    fn byte_len(&self) -> usize {
-        let ref_len = |r: &EntityRef| Value::Ref(r.clone()).canonical_bytes().len();
-        6 + ref_len(&self.entity)
-            + self.via_edge.as_ref().map_or(0, ref_len)
-            + self.score.as_ref().map_or(0, |v| v.canonical_bytes().len())
-    }
+/// Canonical payload, plus the depth and two presence tags.
+fn byte_len(hit: &ComputeHit) -> usize {
+    let ref_len = |r: &EntityRef| Value::Ref(r.clone()).canonical_bytes().len();
+    6 + ref_len(&hit.entity)
+        + hit.via_edge.as_ref().map_or(0, ref_len)
+        + hit.score.as_ref().map_or(0, |v| v.canonical_bytes().len())
 }
 
 impl Execution<'_> {
     pub(crate) fn emit(&mut self, hit: ComputeHit) -> Result<()> {
-        self.charge(BudgetKind::Bytes, hit.byte_len() as u64)?;
+        self.charge(BudgetKind::Bytes, byte_len(&hit) as u64)?;
         self.items.push(hit);
         Ok(())
     }
 
     pub(crate) fn replace(&mut self, index: usize, hit: ComputeHit) -> Result<()> {
-        let growth = hit.byte_len().saturating_sub(self.items[index].byte_len());
+        let growth = byte_len(&hit).saturating_sub(byte_len(&self.items[index]));
         self.charge(BudgetKind::Bytes, growth as u64)?;
         self.items[index] = hit;
         Ok(())

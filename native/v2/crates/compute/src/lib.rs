@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use meanwhile_blueprint::EdgeFilter;
 use meanwhile_blueprint::{CompiledPackSet, GraphOpSpec};
-pub use meanwhile_model::Direction;
 use meanwhile_model::{
-    BudgetKind, BudgetMeter, CompBitset, CompTypeId, Edge, EntityRef, ErrorCode, Generation,
-    KernelError, Node, Value,
+    BudgetMeter, CompBitset, CompTypeId, Edge, EntityRef, ErrorCode, Generation, KernelError, Node,
+    Value,
 };
+pub use meanwhile_model::{ComputeHit, ComputeResult, Direction};
 
 mod execution;
 mod neighborhood;
@@ -44,22 +44,6 @@ pub trait GraphView {
 pub struct ReadTracker {
     pub entities: BTreeSet<(EntityRef, Option<CompTypeId>)>,
     pub adj_scans: BTreeSet<(EntityRef, Direction, Option<CompTypeId>)>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ComputeHit {
-    pub entity: EntityRef,
-    pub score: Option<Value>,
-    pub depth: u32,
-    pub via_edge: Option<EntityRef>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ComputeResult {
-    pub items: Vec<ComputeHit>,
-    pub complete: bool,
-    pub truncated_by: Option<BudgetKind>,
-    pub pending_overlay_refs: Vec<String>,
 }
 
 pub trait GraphOperator: Send + Sync {
