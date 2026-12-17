@@ -49,6 +49,43 @@ struct Scope {
 }
 
 impl Root {
+    pub fn materialized(&self) -> bool {
+        self.scopes.values().all(|s| s.body.is_some())
+            && self.audit.values().all(|v| v.body.is_some())
+    }
+    pub fn release_pages(&mut self) {
+        for child in self.scopes.values_mut() {
+            child.body = None;
+        }
+        for child in self.audit.values_mut() {
+            child.body = None;
+        }
+    }
+    pub fn resolve_changes<W: Visitor>(
+        &mut self,
+        changes: &ScopedChangeSet,
+        visitor: &mut W,
+    ) -> Result<(), W::Error> {
+        use PatchOp::*;
+        for patch in &changes.patches {
+            match patch {
+                PutNode { scope, .. }
+                | DeleteNode { scope, .. }
+                | PutEdge { scope, .. }
+                | DeleteEdge { scope, .. }
+                | SetComponent { scope, .. }
+                | RemoveComponent { scope, .. }
+                | AppendInbox { scope, .. } => self.resolve_scope(scope, visitor)?,
+                PutAudit { .. } => (),
+            }
+        }
+        for row in &changes.outbox {
+            if matches!(row.kind.as_str(), "index_upsert" | "index_tombstone") {
+                self.resolve_scope(&row.scope, visitor)?;
+            }
+        }
+        Ok(())
+    }
     pub fn node_at(
         &self,
         scope: &ScopeId,

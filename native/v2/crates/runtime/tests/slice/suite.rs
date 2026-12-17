@@ -199,11 +199,15 @@ impl Case {
         )
     }
 }
-#[path = "external.rs"]
-mod external;
-#[path = "km.rs"]
-mod km;
-#[path = "rpg.rs"]
-mod rpg;
-#[path = "security.rs"]
-mod security;
+mod external {
+    include!("external.rs");
+}
+mod km {
+    include!("km.rs");
+}
+mod rpg {
+    include!("rpg.rs");
+}
+mod security {
+    include!("security.rs");
+}

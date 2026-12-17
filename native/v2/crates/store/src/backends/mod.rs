@@ -130,7 +130,7 @@ impl Visitor for Writer<'_> {
     fn block<T: Content>(&mut self, b: &mut Block<T>) -> Result<()> {
         let hash = b.hash();
         let address = key(b'b', &hash.0);
-        if self.added.contains(&hash) || self.kv.get(&address)?.is_some() {
+        if b.body.is_none() || self.added.contains(&hash) || self.kv.get(&address)?.is_some() {
             return Ok(());
         }
         let mut body = b.body.as_deref().ok_or_else(corrupt)?.clone();
@@ -159,9 +159,6 @@ struct Catalog {
 struct Working {
     generation: u64,
     state: State,
-    // Only revision headers are loaded at open. Child blocks remain shared
-    // across revisions, even after reopening a large history.
-    loaded: BTreeSet<Revision>,
 }
 impl Working {
     fn load(kv: &dyn Kv, initial: &Root, head: Catalog) -> Result<Self> {
@@ -217,20 +214,28 @@ impl Working {
         Ok(Self {
             state,
             generation: head.generation,
-            ..Default::default()
         })
     }
-    fn resolve(&mut self, kv: &dyn Kv, rev: Revision) -> Result<()> {
-        if !self.loaded.contains(&rev) {
-            let block = &mut self.state.history.get_mut(&rev).ok_or_else(corrupt)?.root;
+    fn resolve(
+        &mut self,
+        kv: &dyn Kv,
+        rev: Revision,
+        changes: Option<&ScopedChangeSet>,
+    ) -> Result<()> {
+        let block = &mut self.state.history.get_mut(&rev).ok_or_else(corrupt)?.root;
+        if !block.materialized() {
             let mut data = (**block).clone();
-            data.walk(&mut Reader {
+            let mut reader = Reader {
                 kv,
                 cache: &mut self.state.cache,
                 depth: 0,
-            })?;
+            };
+            if let Some(changes) = changes {
+                data.resolve_changes(changes, &mut reader)?;
+            } else {
+                data.walk(&mut reader)?;
+            }
             *block = Block::addressed(data, block.hash());
-            self.loaded.insert(rev);
         }
         Ok(())
     }
@@ -300,12 +305,25 @@ impl Working {
             };
         }
         self.state.check_head(branch, expected)?;
-        self.resolve(kv, expected)?;
+        self.resolve(kv, expected, Some(&changes))?;
         let start = self.state.outbox.len();
         let prev = self.state.history.keys().next_back().copied();
         let rev = self.state.commit(branch, expected, changes, receipt)?;
         self.publish(kv, prev, Some(&id), start)?;
-        self.loaded.insert(rev);
+        // Retain the header for ancestry, not every previous working set.
+        // Snapshots already handed out own their original Arc.
+        let old = &mut self
+            .state
+            .history
+            .get_mut(&expected)
+            .ok_or_else(corrupt)?
+            .root;
+        let mut header = (**old).clone();
+        header.release_pages();
+        *old = Block::addressed(header, old.hash());
+        if self.state.cache.len() > 4096 {
+            self.state.cache = BlockCache::default();
+        }
         self.state.receipts.clear();
         self.state
             .outbox
@@ -430,7 +448,7 @@ impl WorldStore for PersistentBackend {
         self.check_process()?;
         let pin = |w: &Working, rev: Revision| -> Box<dyn Snapshot> {
             let root = w.state.history[&rev].root.clone();
-            if w.loaded.contains(&rev) {
+            if root.materialized() {
                 Box::new(root)
             } else {
                 Box::new(snapshot::ColdSnapshot {

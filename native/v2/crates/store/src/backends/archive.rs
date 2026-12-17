@@ -3,7 +3,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -120,68 +120,74 @@ fn destination<T>(uri: &str, run: impl FnOnce(&mut dyn Kv) -> Result<T>) -> Resu
 }
 pub(super) fn restore(store: &PersistentBackend, path: &str, uri: &str) -> Result<Value> {
     let config = encode(&store.0.initial.metadata())?;
-    let file = File::open(path).map_err(io)?;
-    destination(uri, |kv| {
-        let mut child = Command::new("zstd")
-            .args(["-q", "-d", "-c"])
-            .stdin(file)
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(io)?;
-        let stream = child.stdout.take().ok_or_else(corrupt)?;
-        let loaded = (|| {
-            let mut input = BufReader::new(stream);
-            let mut magic = [0; MAGIC.len()];
-            input.read_exact(&mut magic).map_err(|_| corrupt())?;
-            if magic != MAGIC {
-                return Err(corrupt());
-            }
-            let mut hash = Sha256::new();
-            let mut prev = Vec::new();
-            let (mut head, mut lock) = (false, false);
-            loop {
-                let k = read(&mut input, &mut hash)?;
-                if k.is_empty() {
-                    break;
-                }
-                if k <= prev {
-                    return Err(corrupt());
-                }
-                let v = read(&mut input, &mut hash)?;
-                if k == CONFIG {
-                    if v != config {
-                        return Err(error(
-                            ErrorCode::VersionConflict,
-                            "archive pack or bridge mismatch",
-                        ));
-                    }
-                    lock = true;
-                }
-                if k == HEAD {
-                    decode::<Catalog>(&v)?;
-                    head = true;
-                }
-                kv.put(&k, &v)?;
-                prev = k;
-            }
-            let mut expected = [0; 32];
-            input.read_exact(&mut expected).map_err(|_| corrupt())?;
-            if !head
-                || !lock
-                || hash.finalize()[..] != expected
-                || input.read(&mut [0]).map_err(io)? != 0
-            {
-                return Err(corrupt());
-            }
-            Ok(())
-        })();
-        let status = child.wait().map_err(io)?;
-        loaded?;
-        if !status.success() {
+    let mut file = File::open(path).map_err(io)?;
+    // Reject corrupt or mismatched archives before creating a destination.
+    // Keep the same file open and verify again during the atomic import.
+    unpack(file.try_clone().map_err(io)?, &config, &mut |_, _| Ok(()))?;
+    file.rewind().map_err(io)?;
+    destination(uri, |kv| unpack(file, &config, &mut |k, v| kv.put(k, v)))?;
+    Ok(result("target_uri", uri))
+}
+fn unpack(file: File, config: &[u8], visit: &mut Visit<'_>) -> Result<()> {
+    let mut child = Command::new("zstd")
+        .args(["-q", "-d", "-c"])
+        .stdin(file)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(io)?;
+    let stream = child.stdout.take().ok_or_else(corrupt)?;
+    let loaded = (|| {
+        let mut input = BufReader::new(stream);
+        let mut magic = [0; MAGIC.len()];
+        input.read_exact(&mut magic).map_err(|_| corrupt())?;
+        if magic != MAGIC {
             return Err(corrupt());
         }
-        Ok(result("target_uri", uri))
-    })
+        let mut hash = Sha256::new();
+        let mut prev = Vec::new();
+        let (mut head, mut lock) = (false, false);
+        loop {
+            let k = read(&mut input, &mut hash)?;
+            if k.is_empty() {
+                break;
+            }
+            if k <= prev {
+                return Err(corrupt());
+            }
+            let v = read(&mut input, &mut hash)?;
+            if k == CONFIG {
+                if v != config {
+                    return Err(error(
+                        ErrorCode::VersionConflict,
+                        "archive pack or bridge mismatch",
+                    ));
+                }
+                lock = true;
+            }
+            if k == HEAD {
+                decode::<Catalog>(&v)?;
+                head = true;
+            }
+            visit(&k, &v)?;
+            prev = k;
+        }
+        let mut expected = [0; 32];
+        input.read_exact(&mut expected).map_err(|_| corrupt())?;
+        if !head
+            || !lock
+            || hash.finalize()[..] != expected
+            || input.read(&mut [0]).map_err(io)? != 0
+        {
+            return Err(corrupt());
+        }
+        Ok(())
+    })();
+    let status = child.wait().map_err(io)?;
+    loaded?;
+    if !status.success() {
+        return Err(corrupt());
+    }
+    Ok(())
 }
 
 pub(super) fn copy(
@@ -193,7 +199,7 @@ pub(super) fn copy(
     let mut dest = store.transaction(false, |w, kv| {
         let rev = w.state.resolve(branch, at)?;
         for r in w.state.lineage(rev).collect::<Vec<_>>() {
-            w.resolve(kv, r)?;
+            w.resolve(kv, r, None)?;
         }
         let mut state = w.state.copy_at(rev);
         state.outbox.clear();

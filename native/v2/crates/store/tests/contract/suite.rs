@@ -10,12 +10,15 @@ use meanwhile_store::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Barrier};
 
-#[path = "graph.rs"]
-mod graph;
-#[path = "history.rs"]
-mod history;
-#[path = "indexes.rs"]
-mod indexes;
+mod graph {
+    include!("graph.rs");
+}
+mod history {
+    include!("history.rs");
+}
+mod indexes {
+    include!("indexes.rs");
+}
 
 fn scope() -> ScopeId {
     ScopeId("a".into())

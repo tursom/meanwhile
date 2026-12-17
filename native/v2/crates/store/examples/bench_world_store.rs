@@ -9,6 +9,7 @@ use std::env;
 use std::error::Error;
 use std::fs;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Instant;
@@ -95,7 +96,12 @@ fn allocated(dir: &Path) -> io::Result<u64> {
         if kind.is_dir() {
             total += allocated(&entry.path())?;
         } else if kind.is_file() {
-            total += entry.metadata()?.blocks() * 512;
+            #[cfg(unix)]
+            {
+                total += entry.metadata()?.blocks() * 512;
+            }
+            #[cfg(not(unix))]
+            return Err(io::Error::other("Linux I/O counters required"));
         }
     }
     Ok(total)

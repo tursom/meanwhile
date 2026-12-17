@@ -103,6 +103,64 @@ fn check(db: &PersistentBackend, n: u8) {
     assert!(db.get_receipt(&(n + 1).to_string()).unwrap().is_none());
     assert_eq!(db.read_outbox(0, 10).unwrap().len(), n as usize);
 }
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn reopened_commit_does_not_read_an_unrelated_scope() {
+    struct Exclude<'a> {
+        kv: &'a mut dyn Kv,
+        forbidden: Vec<u8>,
+    }
+    impl Kv for Exclude<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            assert_ne!(key, self.forbidden);
+            self.kv.get(key)
+        }
+        fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+            self.kv.put(key, value)
+        }
+        fn scan(&self, k: &[u8], f: &mut Visit<'_>) -> Result<()> {
+            self.kv.scan(k, f)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let uri = format!("sqlite:{}/db", dir.path().display());
+    let (mut c, r) = update(1);
+    let hidden = ScopeId("other".into());
+    let mut extra = c.patches[0].clone();
+    let PatchOp::PutNode { scope, node } = &mut extra else {
+        unreachable!()
+    };
+    node.generation = Generation(2);
+    *scope = hidden.clone();
+    c.patches.push(extra);
+    open(&uri).commit("main", Revision(0), c, r).unwrap();
+    let db = open(&uri);
+    let hash = db
+        .open_snapshot("main", None)
+        .unwrap()
+        .scope_root_hash(&hidden)
+        .unwrap()
+        .unwrap();
+    let (c, r) = update(2);
+    db.transaction(true, |w, kv| {
+        let mut guarded = Exclude {
+            kv,
+            forbidden: key(b'b', &hash.0),
+        };
+        w.commit(&mut guarded, "main", Revision(1), c, r)?;
+        Ok(())
+    })
+    .unwrap();
+    check(&db, 2);
+    let node = db
+        .open_snapshot("main", None)
+        .unwrap()
+        .read_node(&hidden, &NodeId("x".into()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(node.components[&CompTypeId(1)], Value::Int(1));
+}
 fn durability(scheme: &str) {
     let dir = tempfile::tempdir().unwrap();
     let uri = format!("{scheme}:{}/db", dir.path().display());
@@ -182,5 +240,6 @@ fn cross_backend_archive_and_damage() {
         db.manage(restore("bad")).unwrap_err().code,
         ErrorCode::StorageCorrupt
     );
+    assert!(!Path::new(&path("bad")).exists());
     check(&db, 1);
 }

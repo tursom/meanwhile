@@ -17,7 +17,7 @@ pub(super) fn pack(raw: Vec<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len() / 2 + 256);
     out.extend(PALETTE);
     out.extend(&raw[..128]);
-    for pair in raw[128..].chunks_exact(2) {
+    for pair in raw[128..].as_chunks::<2>().0 {
         let mut code = 0;
         for byte in pair {
             let idx = &mut codes[*byte as usize];
