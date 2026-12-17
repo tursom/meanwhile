@@ -11,10 +11,12 @@ mod memory;
 mod metrics;
 mod pages;
 #[cfg(feature = "graph-metrics")]
-pub use metrics::{graph_metrics, graph_profile, GraphProfile};
+pub use metrics::{graph_metrics, graph_profile, patch_bytes, BlockStats, GraphProfile};
 
 pub use meanwhile_model::{Direction, IndexHit};
 pub use memory::backends::migration;
+#[cfg(feature = "graph-metrics")]
+pub use memory::backends::prototype;
 pub use memory::backends::{PersistentBackend, ReadCacheStats};
 pub use memory::MemoryBackend;
 

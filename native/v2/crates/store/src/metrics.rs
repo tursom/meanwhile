@@ -1,9 +1,9 @@
 //! Opt-in counters for single-threaded graph workloads. Exclude KV loads from
 //! the HAMT timer. Per-thread counters keep parallel contract tests isolated.
 use std::cell::Cell;
-#[cfg(feature = "graph-metrics")]
-use std::cell::RefCell;
 use std::time::Instant;
+#[cfg(feature = "graph-metrics")]
+use std::{cell::RefCell, collections::BTreeMap};
 
 thread_local! {
     #[cfg(feature = "graph-metrics")]
@@ -17,7 +17,23 @@ thread_local! {
 
 #[cfg(feature = "graph-metrics")]
 #[derive(Default)]
+pub struct BlockStats {
+    pub reads: u64,
+    pub bytes: u64,
+    pub kv_ns: u64,
+    pub decode_ns: u64,
+    pub verify_ns: u64,
+    pub writes: u64,
+    pub written: u64,
+}
+
+/// Per-thread detail for the scale benchmark. Shard leaves include entity
+/// payloads, so keep them separate from routing-only internal branches.
+#[cfg(feature = "graph-metrics")]
+#[derive(Default)]
 pub struct GraphProfile {
+    pub blocks: BTreeMap<&'static str, BlockStats>,
+    pub key_sha_ns: u64,
     pub cache_hits: u64,
     pub evictions: u64,
     pub transactions: u64,
@@ -41,12 +57,29 @@ pub fn graph_profile<T>(f: impl FnOnce() -> T) -> (T, GraphProfile) {
 }
 
 #[cfg(feature = "graph-metrics")]
+pub fn patch_bytes(patch: &crate::PatchOp) -> Result<usize, rmp_serde::encode::Error> {
+    rmp_serde::to_vec(patch).map(|v| v.len())
+}
+
+#[cfg(feature = "graph-metrics")]
 pub(crate) fn detail(f: impl FnOnce(&mut GraphProfile)) {
     DETAIL.with_borrow_mut(|p| {
         if let Some(p) = p {
             f(p)
         }
     });
+}
+
+#[cfg(feature = "graph-metrics")]
+pub(crate) fn key_digest<K: crate::blocks::Content>(key: &K) -> crate::Hash32 {
+    if !DETAIL.with_borrow(Option::is_some) {
+        return key.digest();
+    }
+    let start = Instant::now();
+    let hash = key.digest();
+    let ns = start.elapsed().as_nanos() as u64;
+    detail(|p| p.key_sha_ns += ns);
+    hash
 }
 
 /// Cumulative CAS reads, encoded bytes read, HAMT lookup ns and encoded CAS

@@ -74,7 +74,7 @@ pub(super) fn packs() -> CompiledPackSet {
     p
 }
 
-fn scope() -> ScopeId {
+pub(super) fn scope() -> ScopeId {
     ScopeId("bench".into())
 }
 pub(super) fn token(tags: bool) -> AuthorityToken {
@@ -96,7 +96,7 @@ pub(super) fn seed(i: u32) -> EntityRef {
         id: EntityId::Node(node(i)),
     }
 }
-fn node(i: u32) -> NodeId {
+pub(super) fn node(i: u32) -> NodeId {
     NodeId(format!("n{i:010}"))
 }
 pub(super) fn edge(i: u64, src: u32, dst: u32, comp: CompTypeId) -> Edge {
@@ -117,20 +117,23 @@ pub(super) fn edge(i: u64, src: u32, dst: u32, comp: CompTypeId) -> Edge {
     }
 }
 
-pub(super) fn populate(db: &dyn WorldStore, c: &Config, kind: &str) -> Result<()> {
+// Wrap entities as we build them so single-scope trials need no second copy.
+pub(super) fn graph<N, E>(
+    c: &Config,
+    kind: &str,
+    wrap_node: impl Fn(Node) -> N,
+    wrap_edge: impl Fn(Edge) -> E,
+) -> (Vec<N>, Vec<E>) {
     let hub = kind == "hub";
     let nodes = (0..c.nodes)
         .chain(hub.then_some(c.nodes))
         .map(|i| {
             let tag = Value::Map([("tag".into(), Value::Str("ok".into()))].into());
-            (
-                scope(),
-                Node {
-                    id: node(i),
-                    generation: Generation(1),
-                    components: [(META, tag)].into(),
-                },
-            )
+            wrap_node(Node {
+                id: node(i),
+                generation: Generation(1),
+                components: [(META, tag)].into(),
+            })
         })
         .collect();
     // A breadth-first tree near the root; wrap leaves back into the same scope.
@@ -143,30 +146,43 @@ pub(super) fn populate(db: &dyn WorldStore, c: &Config, kind: &str) -> Result<()
             } else {
                 LINK
             };
-            edges.push((
-                scope(),
-                edge(i, src, ((i + 1) % c.nodes as u64) as u32, comp),
-            ));
+            edges.push(wrap_edge(edge(
+                i,
+                src,
+                ((i + 1) % c.nodes as u64) as u32,
+                comp,
+            )));
         }
     }
     if hub {
         for i in 0..c.hub_edges {
             let comp = if i % 2 == 0 { LINK } else { OTHER };
-            edges.push((
-                scope(),
-                edge(edges.len() as u64, c.nodes, i % c.nodes, comp),
-            ));
+            edges.push(wrap_edge(edge(
+                edges.len() as u64,
+                c.nodes,
+                i % c.nodes,
+                comp,
+            )));
         }
     }
+    (nodes, edges)
+}
+
+pub(super) fn populate(db: &dyn WorldStore, c: &Config, kind: &str) -> Result<()> {
+    let (nodes, edges) = graph(c, kind, |n| (scope(), n), |e| (scope(), e));
     initialize_graph(db, nodes, edges, vec![])?;
     Ok(())
 }
 
 pub(super) fn insertion(c: &Config, rev: u64) -> (ScopedChangeSet, Receipt) {
     let id = c.nodes as u64 * c.degree as u64 + c.hub_edges as u64 + rev;
+    put_edge(edge(id, c.nodes, (rev % c.nodes as u64) as u32, LINK), rev)
+}
+
+pub(super) fn put_edge(edge: Edge, rev: u64) -> (ScopedChangeSet, Receipt) {
     let patch = PatchOp::PutEdge {
         scope: scope(),
-        edge: edge(id, c.nodes, (rev % c.nodes as u64) as u32, LINK),
+        edge,
     };
     let receipt = Receipt {
         request_id: format!("add-{rev}"),
@@ -189,7 +205,16 @@ pub(super) fn spec(
     guard: bool,
     primary_comp: Option<CompTypeId>,
 ) -> GraphOpSpec {
-    let direction = Direction::Outgoing;
+    directed_spec(op, hops, guard, primary_comp, Direction::Outgoing)
+}
+
+pub(super) fn directed_spec(
+    op: &str,
+    hops: u32,
+    guard: bool,
+    primary_comp: Option<CompTypeId>,
+    direction: Direction,
+) -> GraphOpSpec {
     let edge_filter = EdgeFilter {
         primary_comp,
         ..Default::default()

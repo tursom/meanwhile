@@ -20,6 +20,10 @@ use meanwhile_runtime::AnchorEdge;
 
 #[path = "bench_graph/fixture.rs"]
 mod fixture;
+#[path = "bench_graph/layouts.rs"]
+mod layouts;
+#[path = "bench_graph/scale.rs"]
+mod scale;
 use fixture::*;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -191,6 +195,18 @@ fn main() -> Result<()> {
         if c.backend != "all" && c.backend != backend {
             continue;
         }
+        if let Some(layout) = c.layout.as_deref() {
+            if c.scenario == "hybrid" {
+                layouts::hybrid::run(&c, backend, layout, &mut rows)?;
+            } else {
+                layouts::run(&c, backend, layout, &mut rows)?;
+            }
+            continue;
+        }
+        if c.scenario == "scale" {
+            scale::run(&c, backend, &mut rows)?;
+            continue;
+        }
         if c.wants("cold") || c.wants("hot") {
             run(&c, backend, "regular", &mut rows)?;
         }
@@ -226,12 +242,15 @@ fn main() -> Result<()> {
 struct Config {
     backend: String,
     scenario: String,
+    layout: Option<String>,
+    append_rounds: Option<u32>,
     nodes: u32,
     degree: u32,
     hub_edges: u32,
     hops: u32,
     samples: u32,
     warmup: u32,
+    cache_generation: Option<std::num::NonZeroUsize>,
 }
 
 impl Config {
@@ -239,17 +258,20 @@ impl Config {
         let mut c = Self {
             backend: "all".into(),
             scenario: "all".into(),
+            layout: None,
+            append_rounds: None,
             nodes: 10_000,
             degree: 5,
             hub_edges: 20_000,
             hops: 3,
             samples: 10,
             warmup: 1,
+            cache_generation: None,
         };
         let mut args = std::env::args().skip(1);
         while let Some(key) = args.next() {
             if key == "--help" {
-                println!("bench_graph [--backend all|memory|sqlite|blobdb] [--scenario all|cold|hot|mixed|hub] [--nodes 10000] [--degree 5] [--hub-edges 20000] [--hops 3] [--samples 10] [--warmup 1]");
+                println!("bench_graph [--backend all|memory|sqlite|blobdb] [--scenario all|cold|hot|mixed|hub|scale|layouts|hybrid] [--nodes 10000] [--degree 5] [--hub-edges 20000] [--hops 3] [--samples 10] [--warmup 1] [--cache-generation 2048]\nlayouts and hybrid require one backend and one layout and always measure four hops.\nlayouts --layout base|slot|split|radix|scatter|scatter-nodes|scatter-edges\nhybrid --layout base|radix|scatter|flat-scatter|hybrid|hybrid-ordered [--append-rounds 4] (32 sources per round, 0 skips appends, 32 replacements always)");
                 std::process::exit(0);
             }
             let value = args
@@ -260,18 +282,45 @@ impl Config {
                     c.backend = value
                 }
                 "--scenario"
-                    if matches!(value.as_str(), "all" | "hot" | "cold" | "mixed" | "hub") =>
+                    if matches!(
+                        value.as_str(),
+                        "all" | "hot" | "cold" | "mixed" | "hub" | "scale" | "layouts" | "hybrid"
+                    ) =>
                 {
                     c.scenario = value
                 }
+                "--layout" => c.layout = Some(value),
+                "--append-rounds" => c.append_rounds = Some(value.parse()?),
                 "--nodes" => c.nodes = value.parse()?,
                 "--degree" => c.degree = value.parse()?,
                 "--hub-edges" => c.hub_edges = value.parse()?,
                 "--hops" => c.hops = value.parse()?,
                 "--samples" => c.samples = value.parse()?,
                 "--warmup" => c.warmup = value.parse()?,
+                "--cache-generation" => c.cache_generation = Some(value.parse()?),
                 _ => return Err(format!("invalid option {key} {value}").into()),
             }
+        }
+        if c.append_rounds.is_some() && c.scenario != "hybrid" {
+            return Err("--append-rounds requires --scenario hybrid".into());
+        }
+        if matches!(c.scenario.as_str(), "layouts" | "hybrid") {
+            if c.backend == "all" || c.layout.is_none() {
+                return Err(
+                    format!("{} requires a single --backend and --layout", c.scenario).into(),
+                );
+            }
+        } else if c.layout.is_some() {
+            return Err("--layout requires --scenario layouts or hybrid".into());
+        }
+        if c.cache_generation.is_some()
+            && (!matches!(c.scenario.as_str(), "scale" | "layouts" | "hybrid")
+                || c.backend == "memory")
+        {
+            return Err(
+                "--cache-generation requires scale, layouts or hybrid with a persistent backend"
+                    .into(),
+            );
         }
         if c.samples == 0
             || c.degree == 0

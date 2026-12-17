@@ -14,6 +14,8 @@ mod archive;
 mod lsm;
 pub mod migration;
 mod packing;
+#[cfg(feature = "graph-metrics")]
+pub mod prototype;
 mod read_cache;
 use read_cache::ReadCache;
 pub use read_cache::ReadCacheStats;
@@ -104,12 +106,30 @@ struct Reader<'a> {
 }
 impl Reader<'_> {
     fn read<T: Content>(kv: &dyn Kv, hash: Hash32) -> Result<T> {
+        #[cfg(feature = "graph-metrics")]
+        let start = std::time::Instant::now();
         let bytes = kv.get(&key(b'b', &hash.0))?.ok_or_else(corrupt)?;
         #[cfg(any(test, feature = "graph-metrics"))]
         crate::metrics::read(bytes.len());
+        #[cfg(feature = "graph-metrics")]
+        let got = std::time::Instant::now();
         let body: T = decode(&bytes)?;
+        #[cfg(feature = "graph-metrics")]
+        let decoded = std::time::Instant::now();
         if body.digest() != hash {
             return Err(corrupt());
+        }
+        #[cfg(feature = "graph-metrics")]
+        {
+            let verified = std::time::Instant::now();
+            crate::metrics::detail(|p| {
+                let stats = p.blocks.entry(body.metric_class()).or_default();
+                stats.reads += 1;
+                stats.bytes += bytes.len() as u64;
+                stats.kv_ns += (got - start).as_nanos() as u64;
+                stats.decode_ns += (decoded - got).as_nanos() as u64;
+                stats.verify_ns += (verified - decoded).as_nanos() as u64;
+            });
         }
         Ok(body)
     }
@@ -170,6 +190,12 @@ impl Visitor for Writer<'_> {
         self.kv.put(&address, &data)?;
         #[cfg(any(test, feature = "graph-metrics"))]
         crate::metrics::write(data.len());
+        #[cfg(feature = "graph-metrics")]
+        crate::metrics::detail(|p| {
+            let stats = p.blocks.entry(body.metric_class()).or_default();
+            stats.writes += 1;
+            stats.written += data.len() as u64;
+        });
         if (512..=65536).contains(&data.len()) && self.strings.len() < 16 {
             self.strings.push((hash, data));
         }

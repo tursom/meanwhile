@@ -13,7 +13,7 @@ pub(super) struct ColdSnapshot {
     pub root: Block<Root>,
 }
 
-struct PagesReader<'a> {
+pub(super) struct PagesReader<'a> {
     kv: Option<&'a dyn Kv>,
     cache: &'a mut ReadCache,
     missed: bool,
@@ -44,7 +44,7 @@ impl Loader for PagesReader<'_> {
     }
 }
 impl ColdSnapshot {
-    fn read<T>(&self, f: impl Fn(&mut PagesReader) -> Result<T>) -> Result<T> {
+    pub(super) fn read<T>(&self, f: impl Fn(&mut PagesReader) -> Result<T>) -> Result<T> {
         self.store.check_process()?;
         #[cfg(feature = "graph-metrics")]
         let mark = crate::cache_trace::begin_path();

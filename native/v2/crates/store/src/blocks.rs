@@ -557,7 +557,7 @@ impl<K: Content + Ord, V: Content> Hamt<K, V> {
         let mut timer = crate::metrics::Lookup::start();
         let mut slots = &self.slots;
         let mut shard;
-        for byte in key.digest().0 {
+        for byte in lookup_digest(key).0 {
             let Some(address) = slots.get(&(byte & 63)) else {
                 return Ok(None);
             };
@@ -591,7 +591,7 @@ impl<K: Content + Ord, V: Content> Hamt<K, V> {
         #[cfg(any(test, feature = "graph-metrics"))]
         let _timer = crate::metrics::Lookup::start();
         let mut map = self;
-        for byte in key.digest().0 {
+        for byte in lookup_digest(key).0 {
             match &**map.slots.get(&(byte & 63))? {
                 Shard::Leaf(entries) => return entries.get(key),
                 Shard::Branch(next) => map = next,
@@ -682,6 +682,18 @@ impl<K: Content + Ord, V: Content> Content for Hamt<K, V> {
     }
     links!(slots);
 }
+#[inline]
+fn lookup_digest<K: Content>(key: &K) -> Hash32 {
+    #[cfg(feature = "graph-metrics")]
+    {
+        crate::metrics::key_digest(key)
+    }
+    #[cfg(not(feature = "graph-metrics"))]
+    {
+        key.digest()
+    }
+}
+
 impl<K: Content + Ord, V: Content> Content for Shard<K, V> {
     fn heap_bytes(&self) -> usize {
         match self {

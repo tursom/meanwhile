@@ -1,5 +1,7 @@
 # ADJ-01 多跳图基准
 
+验证 ADJ-06 持久布局时，参见[布局对照说明](../../../../../docs/v2/adj06_experiment.md)。`layouts` 使用独立临时库，启用 `graph-bench` 后可选。`all` 和 `scale` 不会运行布局实验。
+
 在 `native/v2` 下运行。先用小图验证三个后端和 JSON 输出。
 
 ```sh
@@ -44,3 +46,39 @@ done
 每个读样本从 `open_snapshot` 开始，创建新的 runtime `View`、tracker、预算并执行 compute 内置算子。结果比较、造图、库重开和关闭不计入查询。除冷读外各读组先执行 `--warmup` 次，热读仍可能发生缓存淘汰。写入不预热，排除补丁构造。
 
 标准输出为一个 JSON 对象。`results` 每行的 `p50_ns`、`p95_ns` 按最近秩计算。`latency_ns`、`read_blocks`、`read_bytes`、`hamt_ns`、`write_bytes` 为按采样顺序对齐的数组，后四项是单次操作前后 store 计数差值。KV 块字节不含文件系统和后台压缩开销。`reopen_ns` 仅持久库冷读有值。`peak_rss_kib` 是 Linux 进程 `VmHWM`，包含造图和同进程全部场景，无法读取时为 `null`。按后端和场景拆进程可隔离峰值。
+
+## `scale` 大图专项
+
+`scale` 单独启用，原 `all` 的场景和输出保持不变。在 `native/v2` 下按规模和后端分进程运行。`TMPDIR` 应指向用于测试的本地磁盘。百万节点时进程可能使用数十 GiB 内存，建库期间数据库和日志需要额外空间。默认串行执行，每个进程仅生成一个临时合成库。
+
+```sh
+set -e
+export CARGO_TARGET_DIR="$PWD/target"
+export TMPDIR="$CARGO_TARGET_DIR/adj-temp"
+mkdir -p "$TMPDIR" "$CARGO_TARGET_DIR/adj-results"
+cargo build --release --locked -p meanwhile-runtime --features graph-bench --example bench_graph
+bench="$CARGO_TARGET_DIR/release/examples/bench_graph"
+out="$CARGO_TARGET_DIR/adj-results"
+for n in 10000 100000 500000 1000000; do
+  for backend in memory sqlite blobdb; do
+    "$bench" --scenario scale --backend "$backend" --nodes "$n" --samples 7 --hops 4 > "$out/$backend-$n.json"
+  done
+done
+for n in 100000 1000000; do
+  for backend in sqlite blobdb; do
+    "$bench" --scenario scale --backend "$backend" --nodes "$n" --samples 7 --hops 4 \
+      --cache-generation 32768 > "$out/ab-$backend-$n.json"
+  done
+done
+```
+
+`--cache-generation` 用于持久后端的历史双代对照。`scale` 和布局实验显式保留旧基线，默认每代 2,048 块，写入缓存保持默认。按块数限制不保证固定字节数。正式后端已采用按字节计量的 LRU，参见 [读缓存复测](bench_cache/README.md)。
+
+| `case` | 采样方法 |
+| --- | --- |
+| `populate` | 一次性建图。持久库首次关闭后统计文件长度之和 `disk_bytes`，含后端自身文件。Memory 无磁盘写入。 |
+| `resident` | 新提交的完整驻留快照，每组单独预热，断言所有样本均为零 KV 读。二跳只测普通 BFS，三跳至 `--hops` 测三算子与 guard、ABAC 组合。`separate_key_sha_ns` 来自相同次数的第二轮查找计时，避免额外计时探针抬高第一轮 HAMT 占比。 |
+| `cold` / `warm` | 同一样本先重开持久库执行一次，再立即新建 View 重查一次，不清 OS 页缓存。测普通 BFS 各跳数及最大深度下同时启用 guard 和 ABAC 的三算子。每次结果和驻留版本逐项比较，重开时间单列。 |
+| `branches` | 同句柄上创建两个分支，同时发起两读两写。每个写线程逐次提交一条不同的新边，每个读线程查分支头和固定父快照。轮数取 `max(samples,10)`。验证父快照和兄弟分支不可见，结束后逐边检查归属。`wall_ns` 是整组时间，四行不可相加。 |
+
+`blocks` 将所有样本按 CAS 类型累计。`*_branch` 为 HAMT 内部分支，`node_leaf`、`edge_leaf` 含实体本体，`adj_leaf` 含节点邻接块引用。`kv_ns` 计获取编码块，`decode_ns` 含解包与反序列化，`verify_ns` 计内容摘要校验。三者均与 `hamt_ns` 分离。`key_sha_ns` 为路径键摘要，已计入 `hamt_ns`。`cache_hits` 计冷快照读缓存命中，包括未命中后重走路径的命中。读场景的块缓存命中率为 `cache_hits / (cache_hits + sum(read_blocks))`。`evictions` 是淘汰的条目数，可包含同一块多次淘汰。`transactions` 含打开分支头快照的事务。单边写放大按 `sum(write_bytes) / (rounds × patch_bytes)` 计算，分母为 MessagePack 编码的单条 `PutEdge`。此比值不包含回执、目录、WAL 和后台压缩等物理开销。

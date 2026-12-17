@@ -1,5 +1,7 @@
 # 图邻接实测与后续决策
 
+本文记录首轮 1 万节点基准。后续已完成 [10 万至 100 万节点验证与缓存对照](graph_adjacency_scale.md)，ADJ-05 和 ADJ-06 的最新判断见该报告。
+
 已实施 [ADJ-01 至 ADJ-04](graph_adjacency_design.md)，包括按补丁加载冷写路径和大桶二级目录。当前格式为 `config/3`，`config/2` 只在[离线副本迁移](graph_adjacency_migration.md)中读取。后续若采用 `NodeSlot`，需要另一个格式版本。
 
 ## 复测方法
