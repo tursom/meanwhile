@@ -160,6 +160,7 @@ export const ModelRuntime = {
     getModel(p, m) { assert.equal(p + '/' + m, 'venice/glm-5-3-flash-uncensored'); return m; },
     completeSimple(model, { systemPrompt, messages, tools }) {
         assert.equal(process.env.STORY_TOKEN, undefined);
+        assert.equal(process.env.PATH, undefined);
         assert.equal(systemPrompt, '你是游戏主持人，先用 bash 无参数运行 client/story 阅读入口，按返回的 CLI 引导完成玩家请求，把决定留给玩家。');
         assert.deepEqual(tools.map(t => t.name), ['bash']);
         if (n++ === 0) {
@@ -177,7 +178,9 @@ export const ModelRuntime = {
         (sdk / 'dist/core').mkdir(parents=True)
         (sdk / 'dist/index.js').write_text(fake)
         (sdk / 'dist/core/auth-storage.js').write_text('export class ReadOnlyAuthStorage {}')
-        with patch.object(cli, 'sdk_path', return_value=sdk), patch.dict(os.environ, STORY_TOKEN='private'), \
+        # setup-node installs Node outside the fallback search path of a clean environment.
+        with patch.object(os, 'defpath', str(sdk)), patch.object(cli, 'sdk_path', return_value=sdk), \
+                patch.dict(os.environ, STORY_TOKEN='private'), \
                 cli.model_session(MODEL, offline=True) as answer:
             calls = []
 

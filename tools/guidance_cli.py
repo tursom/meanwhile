@@ -41,6 +41,10 @@ def sdk_path():
 def model_session(model, *, offline=False):
     with TemporaryDirectory() as cwd:
         sdk = sdk_path()
+        # Resolve the runner's Node before switching to the isolated cwd and environment.
+        node = shutil.which('node')
+        if not node:
+            raise ChildProcessError('Node.js not found')
         agent = Path(cwd) if offline else Path(os.environ.get('PI_CODING_AGENT_DIR') or '~/.pi/agent').expanduser().absolute()
         env = dict(HOME=cwd, PI_CODING_AGENT_DIR=str(agent), PI_OFFLINE='1')
         if not offline and 'VENICE_API_KEY' in os.environ:
@@ -50,7 +54,7 @@ def model_session(model, *, offline=False):
         with host, child, host.makefile('rb') as events:
             host.settimeout(120)
             # No child-process permission (including shell-based provider key helpers).
-            command = ['node', '--permission', *([] if offline else ['--allow-net']),
+            command = [Path(node).absolute(), '--permission', *([] if offline else ['--allow-net']),
                        *(f'--allow-fs-read={p}' for p in allowed),
                        Path(__file__).with_suffix('.mjs').resolve(), sdk.as_uri()]
             proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=child, stdout=child, stderr=subprocess.DEVNULL)

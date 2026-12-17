@@ -69,11 +69,21 @@ impl Drop for Registration {
     }
 }
 
+struct LockedMarker(File);
+
+impl Drop for LockedMarker {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a duplicate descriptor alive until exec.
+        // Release the lock before the registration allows another open.
+        let _ = self.0.unlock();
+    }
+}
+
 struct Shared {
     db: DB,
     writer: Mutex<()>,
     // Field order keeps the file lock and registration through DB shutdown.
-    marker: Mutex<File>,
+    marker: Mutex<LockedMarker>,
     registration: Registration,
 }
 impl Drop for Shared {
@@ -119,15 +129,46 @@ fn validate(path: &Path, marker: &mut File) -> Result<()> {
     Ok(())
 }
 
+// RocksDB appends names like "/LOG", which Windows rejects on verbatim paths.
+// Keep the canonical registry key and verify the Win32 spelling names the same directory.
+#[cfg(windows)]
+fn rocks_directory(path: &Path) -> Result<PathBuf> {
+    let unsupported = || {
+        KernelError::new(
+            ErrorCode::InternalError,
+            "BlobDB directory has no equivalent Win32 path",
+        )
+    };
+    let name = path.to_str().ok_or_else(unsupported)?;
+    let normal = if let Some(share) = name.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{share}"))
+    } else if let Some(drive) = name.strip_prefix(r"\\?\") {
+        if !Path::new(drive).is_absolute() {
+            return Err(unsupported());
+        }
+        PathBuf::from(drive)
+    } else {
+        return Ok(path.to_owned());
+    };
+    if normal.canonicalize().map_err(io)? != path {
+        return Err(unsupported());
+    }
+    Ok(normal)
+}
+
 impl Shared {
     fn open(registration: Registration) -> Result<Arc<Self>> {
         let path = &registration.0;
+        #[cfg(windows)]
+        let data = rocks_directory(path)?.join("data");
+        #[cfg(not(windows))]
+        let data = path.join("data");
         let create = fs::read_dir(path).map_err(io)?.next().is_none();
         let marker_path = path.join("WORLDSTORE");
         if !create && !marker_path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(invalid());
         }
-        let mut marker = File::options()
+        let marker = File::options()
             .read(true)
             .write(true)
             .create_new(create)
@@ -136,8 +177,10 @@ impl Shared {
         marker
             .try_lock()
             .map_err(|_| KernelError::new(ErrorCode::VersionConflict, "BlobDB directory in use"))?;
+        let mut locked = LockedMarker(marker);
+        let marker = &mut locked.0;
         if !create {
-            validate(path, &mut marker)?;
+            validate(path, marker)?;
         }
 
         let mut opts = Options::default();
@@ -150,7 +193,7 @@ impl Shared {
         opts.set_enable_blob_gc(false); // Historical CAS keys stay live.
         opts.set_keep_log_file_num(2);
         opts.set_log_level(rocksdb::LogLevel::Warn);
-        let db = DB::open(&opts, path.join("data")).map_err(rocks)?;
+        let db = DB::open(&opts, data).map_err(rocks)?;
         if create {
             marker
                 .write_all(FORMAT)
@@ -164,7 +207,7 @@ impl Shared {
         Ok(Arc::new(Self {
             db,
             writer: Mutex::new(()),
-            marker: Mutex::new(marker),
+            marker: Mutex::new(locked),
             registration,
         }))
     }
@@ -198,7 +241,7 @@ impl Database {
         while let Some(entry) = slots.get(&key) {
             if let Some(shared) = entry.upgrade() {
                 drop(slots);
-                validate(&key, &mut *shared.marker.lock().map_err(poisoned)?)?;
+                validate(&key, &mut shared.marker.lock().map_err(poisoned)?.0)?;
                 return Ok(Self(shared));
             }
             slots = CHANGED.wait(slots).map_err(poisoned)?;
@@ -316,6 +359,20 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn last_close_unlocks_even_with_a_duplicated_descriptor() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path())?;
+        // Model a concurrent process spawn between fork and exec.
+        let inherited = db.0.marker.lock().unwrap().0.try_clone().map_err(io)?;
+        drop(db);
+        let reopened = Database::open(dir.path())?;
+        drop(inherited);
+        drop(reopened);
+        Ok(())
+    }
+
     #[test]
     fn refuses_foreign_directories_and_releases_failed_reservations() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
@@ -334,7 +391,7 @@ mod tests {
         drop(db);
         marker.try_lock().unwrap();
         assert!(Database::open(path).is_err());
-        drop(marker);
+        marker.unlock().map_err(io)?;
         Database::open(path)?;
         Ok(())
     }
