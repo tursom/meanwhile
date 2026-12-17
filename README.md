@@ -6,6 +6,8 @@ Meanwhile 用同一套图运行时主持文字角色扮演，也能记录团队�
 
 **当前版本为 v2**。新工作区使用独立数据目录。已有 v1 存档、账号、工坊锁和工作区修订不能直接传给 v2。升级前保留原服务的备份和配套版本。本文的安装、启动和测试均不需要旧引擎。历史协议资料保存在 [docs/history](docs/history/README.md)。
 
+**从早期 v2 升级**时，请先停服备份，再按[索引兼容性检查与副本迁移](docs/v2/index_migration.md)检查资源库、锁定蓝图及全部分支。旧索引过滤条件和组件编号都可能阻止重开。请先在新目录完成验证，再切换服务。
+
 ## 本机启动
 
 在仓库根目录准备 Python 3.13+、Rust、C++ 工具链、libclang、Go、Node.js 24+、npm 和 `zstd`。以下命令使用 Linux/macOS shell。Windows 可用 `py -m venv .venv` 后在 PowerShell 执行 `.\.venv\Scripts\Activate.ps1`，构建 Go 时输出 `story.exe`。

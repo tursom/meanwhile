@@ -1,0 +1,113 @@
+{
+  "manifest": {
+    "binding_keys": [
+      "row"
+    ],
+    "bridges": [],
+    "docs": [
+      {
+        "actions": {
+          "Mark": {
+            "body": [
+              {
+                "component": "C",
+                "fields": {
+                  "body": "text"
+                },
+                "op": "patch",
+                "target": "link"
+              }
+            ],
+            "params": {
+              "link": "ref(edge)",
+              "text": "str"
+            },
+            "required_perm": "write"
+          }
+        },
+        "components": {
+          "A": {
+            "target": "node"
+          },
+          "B": {
+            "edge_index": true,
+            "target": "edge"
+          },
+          "C": {
+            "fields": {
+              "body": {
+                "type": "str"
+              }
+            },
+            "requires": [
+              "B"
+            ],
+            "target": "edge"
+          }
+        },
+        "format": "meanwhile.blueprint/2",
+        "pack": {
+          "id": "lab.edge",
+          "version": 1
+        },
+        "queries": {
+          "Peers": {
+            "body": [
+              {
+                "graph": {
+                  "direction": "outgoing",
+                  "edge_filter": {
+                    "primary_comp": "B",
+                    "required_all": [
+                      "B"
+                    ]
+                  },
+                  "limit": 8,
+                  "op": "neighbors"
+                },
+                "op": "graph_op",
+                "seed": "root"
+              }
+            ],
+            "params": {
+              "root": "ref(node)"
+            }
+          }
+        },
+        "scope_facets": {
+          "Owner": {
+            "fields": {
+              "home": {
+                "type": "ref(node)"
+              },
+              "home_generation": {
+                "type": "int"
+              }
+            },
+            "privileged": true
+          }
+        },
+        "search_indexes": {
+          "words": {
+            "analyzers": [
+              "token_bm25"
+            ],
+            "fields": [
+              "body"
+            ],
+            "target": "C"
+          }
+        }
+      }
+    ],
+    "id": "旧工作区",
+    "scopes": [
+      "s"
+    ],
+    "source": {
+      "digest": "sha256:1bc0f517a507e96916ec0d58b6450f62ff8ae3ffa4a1d7858d08c34e5589209e",
+      "name": "lab"
+    }
+  },
+  "store": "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"
+}

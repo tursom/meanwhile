@@ -29,6 +29,14 @@ pub(super) fn digest(packs: &Packages) -> Check<Hash32> {
 }
 
 pub(super) fn lower(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()> {
+    lower_with_diagnostics(packs, plan, None)
+}
+
+pub(super) fn lower_with_diagnostics(
+    packs: &Packages,
+    plan: &mut CompiledPackSet,
+    mut diagnostics: Option<&mut Vec<KernelError>>,
+) -> Check<()> {
     let mut meter = BudgetMeter::new(BudgetLimit::default());
     let mut ordinal = 0x8000_0000;
     let mut routes = BTreeMap::new();
@@ -41,6 +49,7 @@ pub(super) fn lower(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()> {
             ordinal: &mut ordinal,
             on: None,
             routes: &mut routes,
+            diagnostics: diagnostics.as_deref_mut(),
         };
         cx.declarations()?;
         cx.actions()?;
@@ -61,6 +70,7 @@ struct Lower<'a, 'p> {
     ordinal: &'p mut u32,
     on: Option<String>,
     routes: &'p mut BTreeMap<(String, String), SourceSpan>,
+    diagnostics: Option<&'p mut Vec<KernelError>>,
 }
 
 impl<'a> Lower<'a, '_> {
@@ -237,6 +247,15 @@ impl<'a> Lower<'a, '_> {
         Ok(())
     }
 
+    fn index_error(&mut self, error: KernelError) -> Check<()> {
+        if let Some(errors) = &mut self.diagnostics {
+            errors.push(error);
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+
     fn indexes(&mut self) -> Check<()> {
         let doc = self.doc;
         for (name, spec) in &doc.indexes {
@@ -266,8 +285,9 @@ impl<'a> Lower<'a, '_> {
             let filter_path = format!("{path}.where");
             let filter_expr = self.optional(&env, &filter_path, &spec.filter_expr, Ty::Bool)?;
             if let Some(expr) = filter_expr {
-                self.check_index_filter(id, expr)
-                    .map_err(|e| at(e, doc, &filter_path))?;
+                if let Err(e) = self.check_index_filter(id, expr) {
+                    self.index_error(at(e, doc, &filter_path))?;
+                }
             }
             self.plan.indexes.insert(
                 format!("{}.{name}", doc.pack.id),
@@ -284,9 +304,9 @@ impl<'a> Lower<'a, '_> {
             let locate = |e| at(e, doc, &path);
             // Both kinds share the qualified index name in the store and outbox.
             if doc.indexes.contains_key(name) {
-                return Err(locate(invalid(format!(
+                self.index_error(locate(invalid(format!(
                     "search index {name} conflicts with ordered index of the same name"
-                ))));
+                ))))?;
             }
             let id = self.component(&spec.target_component).map_err(locate)?;
             if !spec.scope_partitioned || spec.fields.is_empty() || spec.analyzers.is_empty() {

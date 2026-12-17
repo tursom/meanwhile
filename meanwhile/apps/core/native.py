@@ -20,6 +20,7 @@ class NativeEngine:
         self.binding, self.codec = binding, codec
         self.handles = {}
         self.lock = RLock()
+        self.write_limit = None
 
     def invoke(self, func, req, *args):
         try:
@@ -43,22 +44,30 @@ class NativeEngine:
     def compile_blueprint(self, docs: list[dict]) -> dict:
         return self.codec.unpackb(self.invoke(self.binding.compile_blueprint, docs), raw=False)
 
-    def execute(self, func, workspace_id: str, req: dict) -> dict:
+    def execute(self, func, workspace_id: str, req: dict, *, write=False) -> dict:
         with self.lock:
             handle = self.handles.get(workspace_id)
         if handle is None:
             raise MeanwhileError(ErrorCode.NOT_FOUND, 'workspace not open')
-        output = self.invoke(func, req, handle)
+        if write and self.write_limit is not None:
+            # Private binding envelope, outside the runtime command and its
+            # idempotency digest. Resumes get the current owner's limit anew.
+            with self.write_limit(workspace_id) as limit:
+                output = self.invoke(func, (limit, req), handle)
+        else:
+            output = self.invoke(func, req, handle)
         return self.codec.unpackb(output, raw=False, strict_map_key=False)
 
     def apply(self, workspace_id: str, req: dict) -> dict:
-        return self.execute(self.binding.apply, workspace_id, req)
+        return self.execute(self.binding.apply, workspace_id, req, write=True)
 
     def query(self, workspace_id: str, req: dict) -> dict:
         return self.execute(self.binding.query, workspace_id, req)
 
     def resume(self, workspace_id: str, req: dict) -> dict:
-        return self.execute(self.binding.resume, workspace_id, req)
+        return self.execute(self.binding.resume, workspace_id, req,
+                            write=req['payload']['kind'] == 'barrier_replies')
 
     def manage(self, workspace_id: str, cmd: dict) -> dict:
-        return unpack_value(self.execute(self.binding.manage, workspace_id, cmd))
+        write = cmd['cmd'] in ('create_branch', 'switch_branch', 'tag', 'undo')
+        return unpack_value(self.execute(self.binding.manage, workspace_id, cmd, write=write))

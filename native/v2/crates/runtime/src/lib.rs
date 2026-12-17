@@ -18,6 +18,7 @@ mod pipeline;
 mod protocol;
 mod query;
 mod view;
+pub use pipeline::migration::rebuild_index_rows;
 use pipeline::TransactionPipeline;
 pub use protocol::*;
 use query::QueryEngine;

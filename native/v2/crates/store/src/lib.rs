@@ -8,6 +8,7 @@ mod memory;
 mod pages;
 
 pub use meanwhile_model::{Direction, IndexHit};
+pub use memory::backends::migration;
 pub use memory::backends::PersistentBackend;
 pub use memory::MemoryBackend;
 

@@ -106,7 +106,7 @@ pub(super) fn archive(store: &PersistentBackend, path: &str) -> Result<Value> {
     .map_err(io)?;
     Ok(result("archive_path", path))
 }
-fn destination<T>(uri: &str, run: impl FnOnce(&mut dyn Kv) -> Result<T>) -> Result<T> {
+pub(super) fn destination<T>(uri: &str, run: impl FnOnce(&mut dyn Kv) -> Result<T>) -> Result<T> {
     let (_, path) = uri
         .split_once(':')
         .ok_or_else(|| error(ErrorCode::SchemaInvalid, "invalid destination URI"))?;
@@ -120,15 +120,30 @@ fn destination<T>(uri: &str, run: impl FnOnce(&mut dyn Kv) -> Result<T>) -> Resu
 }
 pub(super) fn restore(store: &PersistentBackend, path: &str, uri: &str) -> Result<Value> {
     let config = encode(&store.0.initial.metadata())?;
+    restore_locked(path, uri, &config, &[CONFIG])?;
+    Ok(result("target_uri", uri))
+}
+pub(super) fn restore_locked(
+    path: &str,
+    uri: &str,
+    config: &[u8],
+    formats: &[&[u8]],
+) -> Result<()> {
     let mut file = File::open(path).map_err(io)?;
     // Reject corrupt or mismatched archives before creating a destination.
     // Keep the same file open and verify again during the atomic import.
-    unpack(file.try_clone().map_err(io)?, &config, &mut |_, _| Ok(()))?;
+    unpack(
+        file.try_clone().map_err(io)?,
+        config,
+        formats,
+        &mut |_, _| Ok(()),
+    )?;
     file.rewind().map_err(io)?;
-    destination(uri, |kv| unpack(file, &config, &mut |k, v| kv.put(k, v)))?;
-    Ok(result("target_uri", uri))
+    destination(uri, |kv| {
+        unpack(file, config, formats, &mut |k, v| kv.put(k, v))
+    })
 }
-fn unpack(file: File, config: &[u8], visit: &mut Visit<'_>) -> Result<()> {
+fn unpack(file: File, config: &[u8], formats: &[&[u8]], visit: &mut Visit<'_>) -> Result<()> {
     let mut child = Command::new("zstd")
         .args(["-q", "-d", "-c"])
         .stdin(file)
@@ -155,11 +170,11 @@ fn unpack(file: File, config: &[u8], visit: &mut Visit<'_>) -> Result<()> {
                 return Err(corrupt());
             }
             let v = read(&mut input, &mut hash)?;
-            if k == CONFIG {
-                if v != config {
+            if k.starts_with(b"config/") {
+                if lock || !formats.contains(&k.as_slice()) || v != config {
                     return Err(error(
                         ErrorCode::VersionConflict,
-                        "archive pack or bridge mismatch",
+                        "archive format, pack or bridge mismatch",
                     ));
                 }
                 lock = true;

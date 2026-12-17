@@ -28,15 +28,31 @@ python -m meanwhile.cli studio demo
 python -m meanwhile.cli timeline demo
 ```
 
+## SQLite 写入配额
+
+`disk_quota` 按账号目录内的文件字节数计量。普通提交、屏障续算、创世应用和受信同步先做请求预留，再在 SQLite 事务内核验数据库、WAL 和共享内存文件的占用上界。接近限额时会把脏页写入尚未提交的 WAL 后再核算。自动检查点可能让数据库和 WAL 同时增长，因此实际可提交的批次大小会受当前 WAL 状态影响。
+
+超额会返回 `BUDGET_EXCEEDED` 和 `written=false`，修订、回执和 SSE 均不发布。释放空间后可用原请求 ID 和原稿重试。续算若已进入执行阶段并返回 `retryable=false`，需从最初的批次重新发起，再回答新屏障。
+
 ## 受信导入和同步
 
 部署方在服务进程内调用 `app.state.jobs`，由受信适配器核实目标账号和来源。`uid` 对应 `/api/v2/me` 的 `principal`。不要把该入口转发给 HTTP 客户端，也不要直接执行用户资源库里的导入指令。普通创建请求仍只能选择蓝图和裸节点，游戏、协作和创世凭据均不授予 `system_sync`。
 
 1. 调用 `import_workspace(uid, ImportWorkspace(id=..., source=..., options=...))`。`source` 标明来源及版本，`StoreOptions` 提供完整的受信蓝图和初始图。节点、边、桥和特权绑定的格式见[原生绑定说明](../../native/v2/crates/py/README.md)。适配器给 `initial_bindings` 指定行名，宿主用声明的槽、作用域和所有者限定行名，自动生成 `binding_keys`。导入会在暂存目录核验整图、绑定代次和打开后的实际占用，失败不发布工作区。
 2. 保存导入回执中的 `source.digest` 和 `source_lock`。前者覆盖完整导入配置，后者绑定来源、工作区名和实例密钥。复制、恢复、同名重建后，原同步任务不能操作新实例。
-3. 调用 `sync(uid, SyncBatch(id=..., source_lock=..., branch='main', expected_rev=..., event_id=..., commands=...))`。只接受锁定蓝图中要求 `system_sync` 的动作，授予范围限于命令作用域。适配器负责核验上游事实，例如仓库、完整 OID 和父提交位置，或桥接投递的来源和允许字段。用稳定的来源事件 ID 做幂等键，重试时保留原稿、分支及原修订。遇到交互屏障会终止任务并释放句柄。
+3. 调用 `sync(uid, SyncBatch(id=..., source_lock=..., branch='main', expected_rev=..., event_id=..., commands=...))`。只接受锁定蓝图中要求 `system_sync` 的动作，授予范围限于命令作用域。适配器负责核验上游事实，例如仓库、完整 OID 和父提交位置，或桥接投递的来源和允许字段。遇到交互屏障会终止任务并释放句柄。
 
-完整调用示例见 [old-town、chime 和 Git 的真实服务测试](tests/test_import.py)。
+### 同步临时证据
+
+需要复验时，适配器先核实证据来自本次导入对应的上游，检查读取权限并脱敏，再将 `overlays=[EphemeralBatch(...)]` 与 `commands` 放入同一个 `SyncBatch`。`source_lock` 用于核验工作区实例和导入来源，上游事实的真实性仍由适配器负责。每个批次的 `authority_scope`、锚边的持久端点和组件字段中的持久引用均限于本任务命令已获授权的作用域。越界时整批返回 `UNAUTHORIZED`。
+
+例如 `km.check.Verify` 的 `sample` 参数可引用 `origin='ephemeral'`、`overlay=9`、节点 ID 为 `sample` 的临时节点。对应批次设置 `overlay_id=9`，节点的 `components` 用锁定工作区 `/studio` 返回的 `schemas['km.check.Correlation']['id']` 整数作键，值为带齐字段的 `map`。运行时校验临时组件和图结构。临时图仅在该批执行期间可读，后续 `km.check.Recover` 引用 `Verify` 写入的持久结果节点。较新的失败会阻止用旧通过结果关单。
+
+`budget` 默认为协议的 `BudgetLimit()`，适配器可调低各项上限。宿主从 `max_bytes` 中扣除非空 `overlays` 列表的规范 JSON 字节数，运行时按剩余字节预算执行，并将临时节点计入 `max_nodes`。上调上限或超出预算均返回 `BUDGET_EXCEEDED`。
+
+同一来源锁和 `event_id` 确定幂等键。重试时保留原分支、预期修订、命令、证据和预算。在授权版本不变时，原稿重试返回 `replayed=true`，同一事件已提交后仅改证据内容也会触发 `IDEMPOTENCY_CONFLICT`。
+
+完整调用示例见 [old-town、chime、Git 和 KM 复验的真实服务测试](tests/test_import.py)。
 
 ## 测试与评测
 

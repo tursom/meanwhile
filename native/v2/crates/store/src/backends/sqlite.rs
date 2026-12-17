@@ -3,7 +3,12 @@
 use super::{Kv, Result, Visit};
 use meanwhile_model::{ErrorCode, KernelError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use std::{fs, io, path::Path, sync::Mutex, time::Duration};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
 
 const APPLICATION: i64 = 0x4d574c44; // MWLD
 const VERSION: i64 = 2;
@@ -65,6 +70,7 @@ fn check_path(path: &Path) -> Result<bool> {
 
 pub(super) struct Database {
     conn: Mutex<Connection>,
+    path: PathBuf,
     pid: u32,
 }
 
@@ -134,6 +140,7 @@ impl Database {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            path: path.to_owned(),
             pid: std::process::id(),
         })
     }
@@ -141,6 +148,7 @@ impl Database {
     pub(super) fn transaction<T>(
         &self,
         write: bool,
+        limit: Option<u64>,
         run: impl FnOnce(&mut dyn Kv) -> Result<T>,
     ) -> Result<T> {
         if self.pid != std::process::id() {
@@ -165,9 +173,81 @@ impl Database {
         }
         // rusqlite rolls back on drop, including callback and COMMIT errors.
         let result = run(&mut Rows { conn: &tx, write })?;
+        if let Some(bytes) = limit.filter(|_| write) {
+            if !fits(&tx, &self.path, bytes)? {
+                tx.rollback().map_err(sql)?;
+                // Rollback hides uncommitted frames but does not shrink the
+                // WAL. Reclaim them before returning control to the host.
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .map_err(sql)?;
+                return Err(KernelError::new(
+                    ErrorCode::BudgetExceeded,
+                    "insufficient disk quota",
+                ));
+            }
+        }
         tx.commit().map_err(sql)?;
         Ok(result)
     }
+}
+
+// Bound the files *after* COMMIT, including a possible auto-checkpoint.
+// The bundled SQLite VFS uses powersafe overwrite (no sector padding),
+// a 32-byte WAL header, 24-byte frame headers and 32 KiB wal-index regions
+// holding 4062 frames in the first region and 4096 thereafter.
+fn fits(tx: &Connection, path: &Path, limit: u64) -> Result<bool> {
+    let size = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        fs::metadata(name)
+            .map(|m| m.len())
+            .map_err(|e| KernelError::new(ErrorCode::InternalError, e.to_string()))
+    };
+    let pages: u64 = tx
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .map_err(sql)?;
+    let page: u64 = tx
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .map_err(sql)?;
+    let main = size("")?;
+    let checkpoint: u64 = tx
+        .query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0))
+        .map_err(sql)?;
+    let bound = |dirty: u64| -> Result<u64> {
+        let wal = size("-wal")?.max(32) + dirty * (page + 24);
+        let frames = (wal - 32).div_ceil(page + 24);
+        let regions = (frames + 34).div_ceil(4096);
+        let shm = size("-shm")?;
+        // Unix can map regions in pairs on systems with 64 KiB pages.
+        let required = regions * 32768;
+        let index = if required > shm {
+            required.next_multiple_of(65536)
+        } else {
+            shm
+        };
+        // Below the automatic checkpoint threshold, the database grows
+        // only on last close, when the WAL disappears. Otherwise both
+        // files may occupy their full size at once.
+        let files = if frames < checkpoint {
+            (main + wal).max(pages * page)
+        } else {
+            main.max(pages * page) + wal
+        };
+        Ok(files + index)
+    };
+    // Each remaining dirty page can append at most one frame. Usually
+    // even the whole database fits, so avoid disturbing normal WAL writes.
+    if bound(pages)? <= limit {
+        return Ok(true);
+    }
+    if pages * page > limit {
+        return Ok(false);
+    }
+    // No live statements or blobs remain after the callback. Flush all
+    // unpinned pages within the rollback boundary. Only page 1 can still
+    // be pinned, and SQLite always needs one frame for the commit marker.
+    tx.cache_flush().map_err(sql)?;
+    Ok(bound(1)? <= limit)
 }
 
 struct Rows<'a> {
@@ -233,6 +313,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn limited_transaction_accounts_for_wal_and_checkpoint_before_commit() -> Result<()> {
+        for threshold in [1, 1000] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store");
+            let db = Database::open(&path)?;
+            db.conn
+                .lock()
+                .unwrap()
+                .pragma_update(None, "wal_autocheckpoint", threshold)
+                .map_err(sql)?;
+            let usage = || {
+                fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().metadata().unwrap().len())
+                    .sum::<u64>()
+            };
+            let value = vec![1; 128 * 1024];
+            // The main file alone fits. With a checkpoint the newly written
+            // pages must fit both in the main file and in the retained WAL.
+            let limit = 200 * 1024;
+            let result = db.transaction(true, Some(limit), |tx| tx.put(b"row", &value));
+            if threshold == 1 {
+                assert_eq!(result.unwrap_err().code, ErrorCode::BudgetExceeded);
+                assert_eq!(db.transaction(false, None, |tx| tx.get(b"row"))?, None);
+            } else {
+                result?;
+            }
+            assert!(usage() <= limit);
+            drop(db);
+            assert!(usage() <= limit);
+            let reopened = Database::open(&path)?;
+            let row = reopened.transaction(false, None, |tx| tx.get(b"row"))?;
+            assert_eq!(row, (threshold != 1).then_some(value));
+            assert!(usage() <= limit);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn wal_pins_reads_and_reserves_writes_before_the_callback() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store");
@@ -244,14 +363,14 @@ mod tests {
             .unwrap()
             .busy_timeout(Duration::ZERO)
             .map_err(sql)?;
-        db.transaction(false, |view| {
-            other.transaction(true, |tx| tx.put(b"key", b"new"))?;
+        db.transaction(false, None, |view| {
+            other.transaction(true, None, |tx| tx.put(b"key", b"new"))?;
             assert_eq!(view.get(b"key")?, None);
             assert!(view.put(b"key", b"rejected").is_err());
             Ok(())
         })?;
-        db.transaction(true, |tx| {
-            let busy = other.transaction(true, |_| Ok(())).unwrap_err();
+        db.transaction(true, None, |tx| {
+            let busy = other.transaction(true, None, |_| Ok(())).unwrap_err();
             assert_eq!(busy.code, ErrorCode::VersionConflict);
             assert_eq!(tx.get(b"key")?.as_deref(), Some(b"new".as_slice()));
             Ok(())

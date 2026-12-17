@@ -9,6 +9,7 @@ use meanwhile_index::{Bound, IndexEngine};
 use meanwhile_store::{DeliveryRecord, OutboxEntry, PatchOp, Receipt, ScopedChangeSet};
 mod changes;
 mod delivery;
+pub(crate) mod migration;
 mod steps;
 use steps::Step;
 
@@ -124,10 +125,10 @@ impl TransactionPipeline {
                 return Err(denied());
             }
         }
-        let digest = changes::request_digest(&req, packs);
+        let digest = changes::request_digest(&req, packs.pack_digest);
         if !req.batch.preview {
             if let Some(receipt) = store.get_receipt(&req.batch.request_id)? {
-                return changes::replay(store, &req, digest, receipt);
+                return changes::replay(store, packs, &req, digest, receipt);
             }
         }
         let snapshot = store.open_snapshot(&req.branch, None)?;

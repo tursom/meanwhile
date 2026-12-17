@@ -12,6 +12,7 @@ use std::sync::Mutex;
 mod archive;
 #[cfg(feature = "blobdb")]
 mod lsm;
+pub mod migration;
 mod packing;
 mod snapshot;
 #[cfg(feature = "sqlite")]
@@ -48,9 +49,19 @@ impl Db {
         }
     }
     fn transaction<T>(&self, write: bool, run: impl FnOnce(&mut dyn Kv) -> Result<T>) -> Result<T> {
+        self.transaction_with_limit(write, None, run)
+    }
+    fn transaction_with_limit<T>(
+        &self,
+        write: bool,
+        limit: Option<u64>,
+        run: impl FnOnce(&mut dyn Kv) -> Result<T>,
+    ) -> Result<T> {
+        #[cfg(not(feature = "sqlite"))]
+        let _ = limit;
         match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(db) => db.transaction(write, run),
+            Self::Sqlite(db) => db.transaction(write, limit, run),
             #[cfg(feature = "blobdb")]
             Self::Blob(db) => db.transaction(write, run),
             #[cfg(not(any(feature = "sqlite", feature = "blobdb")))]
@@ -353,8 +364,18 @@ struct Shared {
 /// Open a SQLite file (`sqlite:/path`) or a BlobDB directory (`blobdb:/path`).
 /// The compiled pack lock and bridge configuration must match on every open.
 #[derive(Clone)]
-pub struct PersistentBackend(Arc<Shared>);
+pub struct PersistentBackend(Arc<Shared>, Option<u64>);
 impl PersistentBackend {
+    /// A per-call view. Concurrent readers and later writes keep their own limits.
+    #[cfg(feature = "sqlite")]
+    pub fn with_sqlite_limit(&self, bytes: u64) -> Result<Self> {
+        match &self.0.db {
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(_) => Ok(Self(self.0.clone(), Some(bytes))),
+            #[cfg(feature = "blobdb")]
+            Db::Blob(_) => Err(error(ErrorCode::SchemaInvalid, "expected SQLite store")),
+        }
+    }
     pub fn open(uri: &str, packs: &CompiledPackSet, bridges: Vec<BridgeSpec>) -> Result<Self> {
         let db = Db::open(uri)?;
         let initial = Root::initial(packs, bridges);
@@ -378,14 +399,17 @@ impl PersistentBackend {
             w.publish(kv, None, None, 0)?;
             Ok(w)
         })?;
-        Ok(Self(Arc::new(Shared {
-            db,
-            pid: std::process::id(),
-            initial,
-            cache: Mutex::new(Some(cache)),
-            pages: Mutex::default(),
-            resolved: Mutex::default(),
-        })))
+        Ok(Self(
+            Arc::new(Shared {
+                db,
+                pid: std::process::id(),
+                initial,
+                cache: Mutex::new(Some(cache)),
+                pages: Mutex::default(),
+                resolved: Mutex::default(),
+            }),
+            None,
+        ))
     }
     fn check_process(&self) -> Result<()> {
         if self.0.pid != std::process::id() {
@@ -403,7 +427,7 @@ impl PersistentBackend {
     ) -> Result<T> {
         self.check_process()?;
         let mut cache = self.0.cache.lock().map_err(poisoned)?;
-        let result = self.0.db.transaction(write, |kv| {
+        let result = self.0.db.transaction_with_limit(write, self.1, |kv| {
             let head: Catalog = decode(&kv.get(HEAD)?.ok_or_else(corrupt)?)?;
             if cache
                 .as_ref()

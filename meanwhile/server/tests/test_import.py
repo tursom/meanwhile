@@ -7,6 +7,9 @@ import yaml
 from meanwhile.apps.core import MeanwhileError
 from meanwhile.apps.core.local import BlueprintLoader
 from meanwhile.apps.core.native import unpack_value
+from meanwhile.apps.core.workspace import canonical
+from meanwhile.contracts import BudgetLimit, ErrorCode
+from meanwhile.contracts.protocol import AnchorEdge, EphemeralBatch
 from meanwhile.server.jobs import ImportWorkspace, SyncBatch
 from meanwhile.server.testing import ephemeral_server
 
@@ -22,8 +25,8 @@ def value(x):
     return dict(t=type(x).__name__, v=x)
 
 
-def call(scope, action, **args):
-    return dict(action=action, scope=scope, args=args)
+def call(authority_scope, action, **args):
+    return dict(action=action, scope=authority_scope, args=args)
 
 
 def batch(rev, *commands):
@@ -164,3 +167,184 @@ def test_git_sync_source_and_authority(deployment):
     s.call(W + '/copy', dict(expected_rev=2, name='clone'), 'manage')
     with pytest.raises(MeanwhileError, match='source'):
         jobs.sync(uid, sync.model_copy(update={'id': 'clone'}))
+
+
+def node(name):
+    return ref('km', name)
+
+
+@pytest.fixture
+def km_import(deployment):
+    s, uid, host, jobs = deployment
+    docs = host.library().resolve(['km.check'])
+    components = {
+        name: {'km.release.Build': dict(buildId=value(name), digest=value(name))}
+        for name in ('frontend', 'backend')}
+    components['round'] = {'km.collab.DebugRound': dict(
+        openedAt=value(0), sourceKey=value('PR42'), baseline=value('A'), environment=value('test'))}
+    components['risk'] = {'km.collab.RiskItem': dict(
+        key=value('display'), expectedScopes=value(1), episode=value(1), revision=value(0),
+        state=value('new'), reason=value(''), pendingSync=value(False))}
+    components['impact'] = {'km.check.Retest': dict(
+        frontend=node('frontend'), page=node('detail'), agreement=node('B'), environment=value('test'),
+        service=value('orders'), flag=value('true'), expected=value('123.00'))}
+    nodes = [*components, 'deployment', 'detail', 'B', 'pass', 'fail', 'later', 'recovery']
+    affects = dict(src='risk', dst='impact', components={'km.collab.Affects': {}})
+    installed = jobs.import_workspace(uid, ImportWorkspace(id='demo', source='ci/v1', options=dict(
+        docs=docs, initial_nodes={'km': nodes, 'other': ['detail']}, initial_components={'km': components},
+        initial_edges={'km': {'affects': affects}})))
+    lock = installed['source_lock']
+    activate = call('km', 'km.release.Activate', segment=node('deployment'), build=node('backend'),
+                    at=value(5), environment=value('test'), service=value('orders'), scope=value('*'),
+                    config=value('cfg'), proof=value('router'))
+    register = call('km', 'km.collab.RegisterImpact', impact=node('impact'), risk=node('risk'), round=node('round'),
+                    revision=value('B'), scope=value('mobile'), caller=value('app'), assertion=value('display'),
+                    state=value('open'), at=value(6), proof=value('pilot'))
+    setup = SyncBatch(id='demo', expected_rev=1, source_lock=lock, event_id='setup', commands=[activate, register])
+    assert jobs.sync(uid, setup)['revision'] == 2
+    return lock, s.call(W + '/studio', token='manage')['schemas']
+
+
+def verification(km_import, rev, record, at, actual='123.00'):
+    lock, schemas = km_import
+    sample = dict(t='ref', v=dict(origin='ephemeral', overlay=9, id=dict(kind='node', id='sample')))
+    verify = call('km', 'km.check.Verify', impact=node('impact'), record=node(record),
+                  deployment=node('deployment'), sample=sample)
+    correlation = dict(mode=value('live'), page=node('detail'), loaded=node('frontend'), hit=node('deployment'),
+                       request=value('trace/' + record), adopted=value(1), evaluated=value('true'),
+                       target=value('test'), observedAt=value(at), actual=value(actual))
+    components = {schemas['km.check.Correlation']['id']: dict(t='map', v=correlation)}
+    overlay = dict(overlay_id=9, authority_scope='km', nodes=[dict(id='sample', generation=1, components=components)])
+    return SyncBatch(id='demo', expected_rev=rev, source_lock=lock, event_id=record,
+                     commands=[verify], overlays=[overlay])
+
+
+def recovery(lock, rev, result):
+    recover = call('km', 'km.check.Recover', impact=node('impact'), record=node('recovery'), result=node(result),
+                   episode=value(1), received=value(20), oldTrafficEnded=value(True))
+    return SyncBatch(id='demo', expected_rev=rev, source_lock=lock, event_id='recover', commands=[recover])
+
+
+def rows(s, query, **params):
+    result = s.call(W + '/query', dict(query=query, params=params))
+    assert result['complete']
+    return unpack_value(result['data'])
+
+
+def results(s):
+    return rows(s, 'km.check.Results', frontend=node('frontend'), deployment=node('deployment'),
+                page=node('detail'), agreement=node('B'), assertion=value('display'))
+
+
+def rejected(jobs, uid, job, code):
+    with pytest.raises(MeanwhileError) as exc:
+        jobs.sync(uid, job)
+    assert exc.value.code == code and exc.value.written is False
+
+
+def test_km_verification_replay_and_recovery(deployment, km_import):
+    s, uid, host, jobs = deployment
+    lock, _ = km_import
+    passed = verification(km_import, 2, 'pass', 8)
+    assert jobs.sync(uid, passed)['revision'] == 3
+    host.engine.close('demo')
+    replay = jobs.sync(uid, passed)
+    assert replay['replayed'] and replay['revision'] == 3
+    # Same byte count, commands, event and authority. Only the evidence differs.
+    rejected(jobs, uid, verification(km_import, 2, 'pass', 8, '123.01'), ErrorCode.IDEMPOTENCY_CONFLICT)
+    assert results(s) == [dict(observedAt=8, actual='123.00', expected='123.00', verdict='pass', proof='trace/pass')]
+    assert jobs.sync(uid, recovery(lock, 3, 'pass'))['revision'] == 4
+    assert rows(s, 'km.collab.Risk', item=node('risk'))[0]['state'] == 'recovered'
+    assert rows(s, 'km.collab.History', impact=node('impact')) == [
+        dict(state='recovered', episode=1, proof='trace/pass')]
+
+
+def test_km_newer_failure_blocks_old_pass_even_after_redelivery(deployment, km_import):
+    s, uid, _, jobs = deployment
+    lock, _ = km_import
+    passed = verification(km_import, 2, 'pass', 8)
+    assert jobs.sync(uid, passed)['revision'] == 3
+    failed = verification(km_import, 3, 'fail', 9, '12300.00')
+    combined = failed.model_copy(deep=True)
+    combined.commands.extend(recovery(lock, 3, 'pass').commands)
+    rejected(jobs, uid, combined, ErrorCode.GUARD_REJECTED)
+    assert [r['verdict'] for r in results(s)] == ['pass']
+    assert jobs.sync(uid, failed)['revision'] == 4
+    assert jobs.sync(uid, passed)['replayed']
+    rejected(jobs, uid, recovery(lock, 4, 'pass'), ErrorCode.GUARD_REJECTED)
+    assert s.call(W, token='manage')['branches']['main'] == 4
+    assert [r['verdict'] for r in results(s)] == ['pass', 'fail']
+    assert rows(s, 'km.collab.History', impact=node('impact')) == []
+    assert rows(s, 'km.collab.Pending', round=value('PR42'), revision=value('B'))[0]['state'] == 'open'
+    assert jobs.sync(uid, verification(km_import, 4, 'later', 10))['revision'] == 5
+    assert jobs.sync(uid, recovery(lock, 5, 'later'))['revision'] == 6
+    assert rows(s, 'km.collab.History', impact=node('impact'))[0]['proof'] == 'trace/later'
+
+
+def test_km_evidence_requires_trusted_source_and_command_scopes(deployment, km_import):
+    s, uid, _, jobs = deployment
+    _, schemas = km_import
+    job = verification(km_import, 2, 'pass', 8)
+    rejected(jobs, uid, job.model_copy(update={'source_lock': 'wrong'}), ErrorCode.VERSION_CONFLICT)
+    mixed = job.model_copy(deep=True)
+    mixed.commands.append(mixed.commands[0].model_copy(update={'action': 'km.collab.AcceptRisk'}))
+    rejected(jobs, uid, mixed, ErrorCode.UNAUTHORIZED)
+
+    # 'other' exists in the imported workspace but has no command in this job.
+    extra = job.model_copy(deep=True)
+    extra.overlays.append(EphemeralBatch(overlay_id=10, authority_scope='other'))
+    rejected(jobs, uid, extra, ErrorCode.UNAUTHORIZED)
+    anchored = job.model_copy(deep=True)
+    anchored.overlays[0].anchor_edges.append(AnchorEdge(
+        edge=dict(id='link', generation=1, src='detail', dst='sample',
+                  components={schemas['km.check.Sample']['id']: dict(t='map', v={})}),
+        src_ref=ref('other', 'detail')['v'], dst_ref=job.commands[0].args['sample'].v))
+    rejected(jobs, uid, anchored, ErrorCode.UNAUTHORIZED)
+    foreign = job.model_copy(deep=True)
+    correlation = foreign.overlays[0].nodes[0].components[schemas['km.check.Correlation']['id']]
+    correlation.v['page'].v.scope = 'other'
+    rejected(jobs, uid, foreign, ErrorCode.UNAUTHORIZED)
+
+    # Use a wire-valid bare sample so HTTP reaches the permission check before
+    # argument lookup, even with strict integer component keys in the DTO.
+    body = batch(2, job.commands[0].model_dump())
+    body['batch']['overlays'] = [dict(overlay_id=9, authority_scope='km',
+                                     nodes=[dict(id='sample', generation=1, components={})])]
+    for path, token in [('/apply', 'game'), ('/collab/changes', 'collab'), ('/story/author/preview', 'author')]:
+        assert s.call(W + path, body, token, 401)['error']['code'] == 'UNAUTHORIZED'
+    assert s.call(W, token='manage')['branches']['main'] == 2
+    assert jobs.sync(uid, job)['revision'] == 3
+
+
+def test_km_evidence_schema_guards_and_lifetime(deployment, km_import):
+    s, uid, _, jobs = deployment
+    _, schemas = km_import
+    job = verification(km_import, 2, 'pass', 8)
+    duplicate = job.model_copy(deep=True)
+    duplicate.overlays.append(duplicate.overlays[0])
+    rejected(jobs, uid, duplicate, ErrorCode.SCHEMA_INVALID)
+    broken = job.model_copy(deep=True)
+    fields = broken.overlays[0].nodes[0].components[schemas['km.check.Correlation']['id']].v
+    fields['adopted'].v = -1
+    rejected(jobs, uid, broken, ErrorCode.SCHEMA_INVALID)
+    fields['adopted'].v = 2
+    rejected(jobs, uid, broken, ErrorCode.GUARD_REJECTED)
+    assert results(s) == []
+    assert jobs.sync(uid, job)['revision'] == 3
+    missing = verification(km_import, 3, 'later', 9)
+    missing.overlays.clear()
+    rejected(jobs, uid, missing, ErrorCode.NOT_FOUND)
+    assert s.call(W, token='manage')['branches']['main'] == 3
+
+
+def test_km_evidence_shares_execution_budget(deployment, km_import):
+    s, uid, _, jobs = deployment
+    job = verification(km_import, 2, 'pass', 8)
+    size = len(canonical(job.model_dump()['overlays']))
+    for budget in [BudgetLimit(max_nodes=BudgetLimit().max_nodes + 1), BudgetLimit(max_nodes=0),
+                   BudgetLimit(max_bytes=size - 1), BudgetLimit(max_bytes=size)]:
+        rejected(jobs, uid, job.model_copy(update={'budget': budget}), ErrorCode.BUDGET_EXCEEDED)
+    assert s.call(W, token='manage')['branches']['main'] == 2
+    assert results(s) == []
+    job.budget.max_nodes = 1
+    assert jobs.sync(uid, job)['revision'] == 3

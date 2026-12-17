@@ -1,5 +1,6 @@
 """Per-owner file adapter. Only the native store opens world databases."""
 from contextlib import contextmanager
+from functools import partial
 import hmac
 import json
 from pathlib import Path
@@ -81,6 +82,17 @@ def usage(root: Path) -> int:
     return sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
 
 
+@contextmanager
+def sqlite_limit(root: Path, lock, quota, key: str):
+    # The owner writer lock excludes other commits. Also exclude opening a
+    # cold workspace (which creates WAL/SHM files) during this measurement.
+    with lock:
+        path = folder(root / 'workspaces', key)
+        database = {path / name for name in ('store', 'store-wal', 'store-shm')}
+        other = sum(p.stat().st_size for p in root.rglob('*') if p not in database and p.is_file())
+        yield max(0, quota() - other)
+
+
 class DiskQuota:
     def __init__(self, root: Path, limit: int, check_epoch, file_lock):
         self.root, self.limit = root, limit
@@ -104,9 +116,11 @@ class LocalWorkspaces:
     def __init__(self, root: Path, engine: NativeEngine, defaults: list[dict], *, quota=None):
         self.root, self.engine, self.defaults = root, engine, defaults
         self.quota = quota
+        self.lock = RLock()
+        if quota is not None:
+            self.engine.write_limit = partial(sqlite_limit, root, self.lock, quota)
         self.workspaces = WorkspaceService(engine)
         self.studio = StudioService(engine)
-        self.lock = RLock()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def library(self) -> LibraryService:
@@ -147,6 +161,7 @@ class LocalWorkspaces:
     def isolated(self, key: str):
         """A one-shot job cannot leave a resumable transaction on the shared handle."""
         engine = NativeEngine(self.engine.binding, self.engine.codec)
+        engine.write_limit = self.engine.write_limit
         with self.lock:
             options = self.store_options(self.open(key))
             engine.open(key, f'sqlite:{self.path(key) / "store"}', options)

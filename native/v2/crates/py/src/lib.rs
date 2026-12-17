@@ -139,9 +139,38 @@ struct Options {
     initial_bindings: BTreeMap<String, bootstrap::Binding>,
     binding_keys: BTreeSet<String>,
 }
+enum Backend {
+    Memory(Box<MemoryBackend>),
+    Persistent(PersistentBackend),
+}
+impl Backend {
+    fn as_ref(&self) -> &dyn WorldStore {
+        match self {
+            Self::Memory(db) => db.as_ref(),
+            Self::Persistent(db) => db,
+        }
+    }
+    fn write<T: DeserializeOwned>(
+        &self,
+        bytes: &[u8],
+        run: impl FnOnce(&dyn WorldStore, T) -> ResultOf<Vec<u8>>,
+    ) -> ResultOf<Vec<u8>> {
+        // The local host may wrap the normal request in a MsgPack fixarray
+        // [file_limit, request]. No write DTO itself has arity two.
+        if bytes.first() == Some(&0x92) {
+            let (limit, req): (u64, T) = decode(bytes)?;
+            let Self::Persistent(db) = self else {
+                return Err(invalid("disk quota requires a persistent store"));
+            };
+            run(&db.with_sqlite_limit(limit)?, req)
+        } else {
+            run(self.as_ref(), decode(bytes)?)
+        }
+    }
+}
 #[pyclass(frozen, module = "meanwhile_v2")]
 struct StoreHandle {
-    store: Box<dyn WorldStore>,
+    store: Backend,
     packs: Arc<CompiledPackSet>,
     runtime: RuntimeEngine,
 }
@@ -152,9 +181,11 @@ impl StoreHandle {
             return Err(invalid("empty initial node set"));
         }
         let bridges = std::mem::take(&mut options.bridges);
-        let store: Box<dyn WorldStore> = match uri {
-            "memory" | "memory:" | "memory://" => Box::new(MemoryBackend::new(&packs, bridges)),
-            _ => Box::new(PersistentBackend::open(uri, &packs, bridges)?),
+        let store = match uri {
+            "memory" | "memory:" | "memory://" => {
+                Backend::Memory(Box::new(MemoryBackend::new(&packs, bridges)))
+            }
+            _ => Backend::Persistent(PersistentBackend::open(uri, &packs, bridges)?),
         };
         options.bootstrap(store.as_ref(), &packs)?;
         Ok(Self {
@@ -176,11 +207,9 @@ fn apply<'py>(
     req_msgpack: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     call(py, true, || {
-        encode(
-            &store
-                .runtime
-                .apply(store.store.as_ref(), &store.packs, decode(req_msgpack)?)?,
-        )
+        store.store.write(req_msgpack, |db, req| {
+            encode(&store.runtime.apply(db, &store.packs, req)?)
+        })
     })
 }
 #[pyfunction]
@@ -204,16 +233,16 @@ fn resume<'py>(
     req_msgpack: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     call(py, true, || {
-        let req: ResumeRequest = decode(req_msgpack)?;
-        let db = store.store.as_ref();
-        match req.payload {
-            ResumePayload::BarrierReplies { .. } => {
-                encode(&store.runtime.resume_apply(db, &store.packs, req)?)
-            }
-            ResumePayload::Overlays { .. } | ResumePayload::Search { .. } => {
-                encode(&store.runtime.resume_query(db, &store.packs, req)?)
-            }
-        }
+        store
+            .store
+            .write(req_msgpack, |db, req: ResumeRequest| match req.payload {
+                ResumePayload::BarrierReplies { .. } => {
+                    encode(&store.runtime.resume_apply(db, &store.packs, req)?)
+                }
+                ResumePayload::Overlays { .. } | ResumePayload::Search { .. } => {
+                    encode(&store.runtime.resume_query(db, &store.packs, req)?)
+                }
+            })
     })
 }
 #[pyfunction]
@@ -223,7 +252,9 @@ fn manage<'py>(
     req_msgpack: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     call(py, true, || {
-        encode(&store.store.manage(decode(req_msgpack)?)?)
+        store
+            .store
+            .write(req_msgpack, |db, cmd| encode(&db.manage(cmd)?))
     })
 }
 #[pymodule]

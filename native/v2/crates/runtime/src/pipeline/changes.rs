@@ -23,11 +23,11 @@ pub(super) fn ordered_key(
         .map(Some)
 }
 
-pub(super) fn request_digest(req: &ApplyRequest, packs: &CompiledPackSet) -> Hash32 {
+pub(super) fn request_digest(req: &ApplyRequest, pack_digest: Hash32) -> Hash32 {
     // Bind replay to this authority, branch and locked program. Command maps
     // are ordered, and numeric values use the same normal form as the store.
     let mut h = Sha256::new();
-    h.update(packs.pack_digest.0);
+    h.update(pack_digest.0);
     h.update(req.expected_rev.0.to_be_bytes());
     for text in [
         &req.branch,
@@ -48,11 +48,14 @@ pub(super) fn request_digest(req: &ApplyRequest, packs: &CompiledPackSet) -> Has
 
 pub(super) fn replay(
     store: &dyn WorldStore,
+    packs: &CompiledPackSet,
     req: &ApplyRequest,
     digest: Hash32,
     receipt: Receipt,
 ) -> ResultOf<ApplyOutcome> {
-    if digest != receipt.request_digest {
+    if digest != receipt.request_digest
+        && !super::migration::matches_receipt(store, packs, req, &receipt)?
+    {
         return Err(KernelError::new(
             ErrorCode::IdempotencyConflict,
             "request ID reused",
@@ -224,59 +227,81 @@ impl TransactionPipeline {
                     comp,
                     value: value.clone(),
                 });
-                let Value::Map(fields) = value else {
-                    return Err(bad());
+            }
+            Self::index_rows(
+                cx.packs,
+                &graph,
+                &mut self.budget,
+                entity,
+                changes,
+                cx.snapshot.revision(),
+                &mut self.changes.outbox,
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn index_rows(
+        packs: &CompiledPackSet,
+        graph: &View<'_>,
+        budget: &mut BudgetMeter,
+        entity: &EntityRef,
+        changes: &BTreeMap<CompTypeId, Value>,
+        revision: Revision,
+        outbox: &mut Vec<OutboxEntry>,
+    ) -> ResultOf<()> {
+        let (scope, _) = persistent(entity)?;
+        for (&comp, value) in changes {
+            let Value::Map(fields) = value else {
+                return Err(bad());
+            };
+            let mut index = |name: &str, row: Option<(&str, Value)>| {
+                let mut map = Fields::from([("index".into(), Value::Str(name.into()))]);
+                let kind = if let Some((k, v)) = row {
+                    map.insert(k.into(), v);
+                    "index_upsert"
+                } else {
+                    "index_tombstone"
                 };
-                let mut index = |name: &str, row: Option<(&str, Value)>| {
-                    let mut map = Fields::from([("index".into(), Value::Str(name.into()))]);
-                    let kind = if let Some((k, v)) = row {
-                        map.insert(k.into(), v);
-                        "index_upsert"
-                    } else {
-                        "index_tombstone"
-                    };
-                    self.changes.outbox.push(OutboxEntry {
-                        outbox_seq: 0,
-                        revision: cx.snapshot.revision(),
-                        scope: scope.clone(),
-                        kind: kind.into(),
-                        entity: Some(entity.clone()),
-                        payload: Value::Map(map),
-                    });
-                };
-                for (name, spec) in &cx.packs.indexes {
-                    if spec.target_component != comp {
-                        continue;
-                    }
-                    let key =
-                        ordered_key(cx.packs, &graph, &mut self.budget, spec, entity, fields)?;
-                    index(name, key.map(|k| ("key", Value::List(k))));
+                outbox.push(OutboxEntry {
+                    outbox_seq: 0,
+                    revision,
+                    scope: scope.clone(),
+                    kind: kind.into(),
+                    entity: Some(entity.clone()),
+                    payload: Value::Map(map),
+                });
+            };
+            for (name, spec) in &packs.indexes {
+                if spec.target_component != comp {
+                    continue;
                 }
-                for (name, spec) in &cx.packs.search_indexes {
-                    if spec.target_component != comp {
-                        continue;
-                    }
-                    let mut text = vec![];
-                    for key in &spec.fields {
-                        match fields.get(key) {
-                            Some(Value::Str(s)) => text.push(s.as_str()),
-                            Some(Value::List(items)) => {
-                                for item in items {
-                                    if let Value::Str(s) = item {
-                                        text.push(s.as_str())
-                                    }
+                let key = ordered_key(packs, graph, budget, spec, entity, fields)?;
+                index(name, key.map(|k| ("key", Value::List(k))));
+            }
+            for (name, spec) in &packs.search_indexes {
+                if spec.target_component != comp {
+                    continue;
+                }
+                let mut text = vec![];
+                for key in &spec.fields {
+                    match fields.get(key) {
+                        Some(Value::Str(s)) => text.push(s.as_str()),
+                        Some(Value::List(items)) => {
+                            for item in items {
+                                if let Value::Str(s) = item {
+                                    text.push(s.as_str())
                                 }
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
-                    let terms =
-                        meanwhile_index::postings_with_analyzers(&text.join(" "), &spec.analyzers)
-                            .into_iter()
-                            .map(|(k, v)| (k, Value::Int(v.into())))
-                            .collect();
-                    index(name, Some(("terms", Value::Map(terms))));
                 }
+                let terms =
+                    meanwhile_index::postings_with_analyzers(&text.join(" "), &spec.analyzers)
+                        .into_iter()
+                        .map(|(k, v)| (k, Value::Int(v.into())))
+                        .collect();
+                index(name, Some(("terms", Value::Map(terms))));
             }
         }
         Ok(())

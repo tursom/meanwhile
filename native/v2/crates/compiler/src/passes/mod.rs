@@ -2,6 +2,7 @@ mod access;
 mod dag;
 mod expr;
 mod lower;
+pub mod migration;
 mod schema;
 
 use crate::PlanCache;

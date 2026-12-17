@@ -11,6 +11,7 @@ mod passes;
 pub use cache::PlanCache;
 use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
 use meanwhile_model::KernelError;
+pub use passes::migration;
 use std::sync::Arc;
 
 pub fn compile_pack_set(docs: &[BlueprintDoc]) -> Result<Arc<CompiledPackSet>, Vec<KernelError>> {
