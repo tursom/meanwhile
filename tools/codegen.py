@@ -63,17 +63,13 @@ def compatibility_contracts():
     return queries, json.loads(building)
 
 
-def protocols():
+def protocols(compiled):
     model = (ROOT / 'native/v2/crates/model/src/lib.rs').read_text(encoding='utf8')
     variants = model.split('pub enum ErrorCode {', 1)[1].split('}', 1)[0]
     codes = {re.sub(r'(?<!^)([A-Z])', r'_\1', word).upper()
              for word in re.findall(r'^\s*(\w+),', variants, re.M)}
     if codes != set(ErrorCode):
         raise ValueError(f'Rust/Python error codes differ: {sorted(codes ^ set(ErrorCode))}')
-    docs = read_packs(ROOT / 'packs')
-    if not docs:
-        raise ValueError('no blueprints found')
-    compiled = compile_blueprint(docs)
     legacy_queries, building = compatibility_contracts()
     queries = [{'name': key, 'kind': 'story'} for key in legacy_queries]
     for kind, entries in [('query', compiled.ops.queries), ('view', compiled.views)]:
@@ -116,7 +112,7 @@ def go_set(name, entries):
     return f'func {name}(s string) bool {{ switch s {{case {cases}: return true}}; return false }}\n'
 
 
-def go_protocols(p):
+def go_protocols(p, pack_digest):
     for key, contract in [('Apply', ApplyOutcome), ('Query', QueryOutcome)]:
         schema = TypeAdapter(contract).json_schema()
         if schema['discriminator']['propertyName'] != 'status':
@@ -149,6 +145,7 @@ def go_protocols(p):
         if table == 'Queries':
             lines.append(go_set('StoryQuery', (q['name'] for q in p[key] if q['kind'] == 'story')))
         else:
+            lines.append(f'const PackDigest = {dump(pack_digest)}\n')
             lines.append(go_lookup('OperationAliases', {op['type']: op['alias'] for op in p[key] if 'alias' in op}))
             lines.append('type Operation struct { Kind, RequiredPerm string; Params map[string]string }\n')
         lines.append(f'var {table} = map[string]Operation{{')
@@ -201,15 +198,21 @@ export const createSDK = (options?: Parameters<typeof createClient<paths>>[0]) =
 
 
 def outputs():
-    from meanwhile.server.main import create_app
+    from meanwhile.server import create_app
     with TemporaryDirectory() as tmp:
         spec = create_app(root=Path(tmp)).openapi()
-    p = protocols()
+    docs = read_packs(ROOT / 'packs')
+    if not docs:
+        raise ValueError('no blueprints found')
+    compiled = compile_blueprint(docs)
+    pack_digest = 'sha256:' + bytes(compiled.pack_digest).hex()
+    p = protocols(compiled)
     yield ROOT / 'schema/openapi.json', json_file(spec)
     yield ROOT / 'schema/protocols.json', json_file(p)
     yield from sdk(spec)
-    yield from go_protocols(p)
-    yield TS / 'protocols.ts', (HEADER + 'export const protocols = ' + dump(p, pretty=True) + ' as const\n').encode()
+    yield from go_protocols(p, pack_digest)
+    yield TS / 'protocols.ts', (HEADER + f'export const packDigest = {dump(pack_digest)}\n'
+                                + 'export const protocols = ' + dump(p, pretty=True) + ' as const\n').encode()
     yield generate_story_operations.TARGET, generate_story_operations.generate()
 
 

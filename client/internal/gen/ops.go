@@ -2,6 +2,8 @@
 
 package gen
 
+const PackDigest = "sha256:aa1c67902a99448a3d060309bf40ff596939ca0ced54c4d061613b93022d7e7a"
+
 var OperationAliases = map[string]string{
 	"building.Prepare": "prepare",
 	"inventory.Give":   "give",
@@ -19,11 +21,12 @@ var Actions = map[string]Operation{
 	"km.api.Publish":                       {Kind: "action", RequiredPerm: "write", Params: map[string]string{"days": "int", "item": "ref(node)"}},
 	"km.api.Remind":                        {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"at": "int", "days": "int", "milestone": "ref(node)", "owner": "str", "plan": "ref(node)"}},
 	"km.api.Retract":                       {Kind: "action", RequiredPerm: "approve", Params: map[string]string{"at": "int", "mapping": "ref(node)", "reason": "str"}},
+	"km.check.AssessRemoval":               {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"allChannels": "bool", "assessment": "ref(node)", "at": "int", "expected": "int", "independent": "bool", "plan": "ref(node)"}},
 	"km.check.Compare":                     {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"after": "int", "at": "int", "baselineConditions": "str", "before": "int", "conditions": "str", "example": "ref(node)", "item": "ref(node)", "proof": "str", "record": "ref(node)"}},
 	"km.check.Recover":                     {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"episode": "int", "impact": "ref(node)", "oldTrafficEnded": "bool", "received": "int", "record": "ref(node)", "result": "ref(node)"}},
 	"km.check.Require":                     {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"baseline": "ref(node)", "candidate": "ref(node)", "conditions": "str", "due": "int", "field": "ref(node)", "fixture": "str", "item": "ref(node)", "scope": "str", "trigger": "str"}},
-	"km.check.Summarize":                   {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"at": "int", "expected": "int", "revision": "str", "summary": "ref(node)"}},
-	"km.check.Verify":                      {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"deployment": "ref(node)", "expected": "str", "impact": "ref(node)", "record": "ref(node)", "sample": "ref(node)"}},
+	"km.check.Summarize":                   {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"at": "int", "candidate": "ref(node)", "expected": "int", "revision": "str", "scope": "str", "summary": "ref(node)"}},
+	"km.check.Verify":                      {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"deployment": "ref(node)", "impact": "ref(node)", "record": "ref(node)", "sample": "ref(node)"}},
 	"km.collab.AcceptRisk":                 {Kind: "action", RequiredPerm: "approve", Params: map[string]string{"at": "int", "impact": "ref(node)", "reason": "str", "record": "ref(node)"}},
 	"km.collab.ArchiveLate":                {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"episode": "int", "impact": "ref(node)", "observed": "int", "proof": "str", "received": "int", "record": "ref(node)", "state": "str"}},
 	"km.collab.AskReview":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"at": "int", "kind": "str", "policy": "ref(node)", "request": "ref(node)", "revision": "str", "task": "ref(node)"}},
@@ -33,7 +36,7 @@ var Actions = map[string]Operation{
 	"km.collab.Exempt":                     {Kind: "action", RequiredPerm: "approve", Params: map[string]string{"at": "int", "notice": "ref(node)", "reason": "str", "reviewer": "str", "revision": "str", "scope": "str"}},
 	"km.collab.Notify":                     {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"notice": "ref(node)"}},
 	"km.collab.RecordReceipt":              {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "str", "at": "int", "due": "optional(int)", "kind": "str", "reason": "str", "record": "ref(node)", "revision": "str", "source": "str", "task": "ref(node)", "waitingFor": "optional(str)"}},
-	"km.collab.RegisterImpact":             {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"impact": "ref(node)"}},
+	"km.collab.RegisterImpact":             {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"assertion": "str", "at": "int", "caller": "str", "impact": "ref(node)", "proof": "str", "revision": "str", "risk": "ref(node)", "round": "ref(node)", "scope": "str", "state": "str"}},
 	"km.collab.Review":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"left": "ref(node)", "right": "ref(node)"}},
 	"km.collab.Synced":                     {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"episode": "int", "item": "ref(node)", "revision": "int"}},
 	"km.git.ImportCommit":                  {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"algorithm": "str", "item": "ref(node)", "message": "str", "oid": "str", "parents": "list(str)", "repository": "str", "tree": "str"}},
@@ -46,10 +49,12 @@ var Actions = map[string]Operation{
 	"std.activities.Decide":                {Kind: "action", RequiredPerm: "write", Params: map[string]string{"activity": "ref(node)", "actor": "ref(node)", "choice": "str"}},
 	"std.activities.End":                   {Kind: "action", RequiredPerm: "write", Params: map[string]string{"activity": "ref(node)", "actor": "ref(node)", "status": "str"}},
 	"std.activities.Start":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"activity": "ref(node)", "actor": "ref(node)", "clock": "ref(node)", "duration": "int", "interval": "int", "kind": "str", "resource": "ref(node)", "review": "bool", "shared": "bool", "time_budget": "int"}},
+	"std.building.Demote":                  {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"item": "ref(node)", "now": "int", "source": "ref(node)"}},
 	"std.building.Drain":                   {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "device": "ref(node)"}},
 	"std.building.Materialize":             {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "item": "ref(node)", "name": "str", "revision": "int", "source": "ref(node)"}},
 	"std.building.Prepare":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "device": "ref(node)", "ingredient": "ref(node)", "product": "ref(node)", "recipe": "ref(node)", "revision": "int", "source": "ref(node)"}},
 	"std.building.Process":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "device": "ref(node)", "ingredient": "ref(node)", "product": "ref(node)", "recipe": "ref(node)"}},
+	"std.building.ScheduleDemotion":        {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"due": "int", "item": "ref(node)", "source": "ref(node)"}},
 	"std.clothing.Adjust":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "item": "ref(node)", "rolled": "bool", "side": "str"}},
 	"std.clothing.ChangeFootwear":          {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "empty_confirmed": "bool", "item": "ref(node)", "previous": "str", "side": "str"}},
 	"std.clothing.ChangePair":              {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "empty_confirmed": "bool", "left": "ref(node)", "previous": "str", "right": "ref(node)"}},
@@ -91,6 +96,7 @@ var Actions = map[string]Operation{
 	"std.intimacy.SetDeviceMode":           {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "device": "ref(node)", "mode": "str"}},
 	"std.intimacy.SetPowerExchange":        {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "dynamic": "str", "pair": "ref(edge)", "protocol": "str", "state": "str"}},
 	"std.intimacy.SetRelationship":         {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "agreement": "str", "exclusivity": "str", "pair": "ref(edge)", "state": "str", "structure": "str"}},
+	"std.intimacy.SetSubspace":             {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "depth": "int", "drop_risk": "int"}},
 	"std.intimacy.SignalStop":              {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "signal": "str"}},
 	"std.intimacy.Stimulate":               {Kind: "action", RequiredPerm: "write", Params: map[string]string{"arousal": "int", "overstimulation": "int", "pleasure": "int", "subject": "ref(node)"}},
 	"std.intimacy.Stretch":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"diameter": "int", "part": "ref(node)"}},
@@ -103,6 +109,7 @@ var Actions = map[string]Operation{
 	"std.inventory.Hold":                   {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "hand": "str", "item": "ref(node)"}},
 	"std.inventory.PickUp":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "item": "ref(node)"}},
 	"std.inventory.Place":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "box": "ref(node)", "item": "ref(node)", "relation": "str"}},
+	"std.inventory.RegisterPlacement":      {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"item": "ref(node)"}},
 	"std.inventory.Release":                {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "hand": "str", "item": "ref(node)"}},
 	"std.inventory.Reseal":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"actor": "ref(node)", "item": "ref(node)"}},
 	"std.inventory.SyncScene":              {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"actor": "ref(node)", "scene": "ref(node)"}},
