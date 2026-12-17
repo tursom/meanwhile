@@ -12,16 +12,9 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 from urllib.parse import quote
 
-from fastapi import HTTPException
-
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from story_server.test_http import CLIENT, MAIN, IsolatedHTTP, bridge
-from story_server.service import Gameplay
+from meanwhile.server.testing_v1 import CLIENT, MAIN, ROOT, legacy_server, snapshot
 from tools.guidance_metrics import MessageMeter, attempt, fingerprints, model_id, summary
 
 
@@ -61,8 +54,7 @@ GUIDE_MARKERS = ('【现在判断】', '【主持 ·', 'client/story', '【现�
 def setup_case(service, case, story):
     if not story:
         return
-    answers = {'gear': ['蓝皮书']} if case in ('give', 'handover') else {}
-    bridge.create_new_save('测试档', story, seed=19, switch_to=True, answers=answers)
+    service.create_save(story, 19, book=case in ('give', 'handover'))
     if case not in ('interrupt', 'rewrite', 'handover'):
         return
     version = service.call(MAIN + '/context')['version']
@@ -77,32 +69,7 @@ def setup_case(service, case, story):
             turn = dict(input='我递出蓝皮书。', narration='安娜接过书。', minutes=1,
                         actions=[dict(id='give', type='inventory.Give', roles=roles, params={})])
         version = service.call(MAIN + '/turns', dict(request_id=f'setup-{i}', version=version, turn=turn))['version']
-
-
-def observe_writes(service, case):
-    """Inject one fault at the transaction boundary; never expose the observer to the model."""
-    commit = Gameplay.commit
-    attempts, receipts = [], []
-
-    def submit(game, save, branch, version, turn, request_id, regenerate):
-        attempts.append(request_id)
-        if case == 'conflict' and len(attempts) == 1:
-            other = dict(input='我等了三分钟。', narration='檐角又滴了一阵雨。', minutes=3)
-            commit(game, save, branch, version, other, 'other-host', None)
-        result, replay = commit(game, save, branch, version, turn, request_id, regenerate)
-        if not replay:
-            receipts.append(result)
-            if case == 'lost' and len(attempts) == 1:
-                raise HTTPException(502, '上游响应丢失')
-        return result, replay
-
-    service.enterContext(patch.object(Gameplay, 'commit', submit))
-    return attempts, receipts
-
-
-def snapshot(service, path=MAIN):
-    body = dict(command='show', args=['--json'], structured=True)
-    return service.call(path + '/query', body)['data']['snapshot']
+    service.drain()  # Setup turns are outside the measured session.
 
 
 def book_owner(state):
@@ -266,12 +233,10 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                                      failures=[name for name, ok in checks.items() if not ok])
         return result
 
-    service = IsolatedHTTP()
     history, steps, trace, answers, inputs = [], [], [], [], []
-    try:
-        service.setUp()
+    with legacy_server(fault=case if case in ('lost', 'conflict') else None) as service:
         setup_case(service, case, story)
-        attempts, receipts = observe_writes(service, case)
+        attempts, receipts = [], []
         owners = []
         with TemporaryDirectory() as directory:
             cwd = Path(directory)
@@ -337,7 +302,7 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                     if meter is not None:
                         rows.append(meter.row)
                     before = len(receipts)
-                    answer = None
+                    answer = failure = None
                     if check_input:
                         env['STORY_INPUT_SHA256'] = sha256(player.encode()).hexdigest()
                     try:
@@ -348,15 +313,18 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                             history.append({'player': player})
                             answer = json_answer()
                     except (ChildProcessError, ConnectionError, TimeoutError, subprocess.TimeoutExpired):
-                        return incomplete('native_process' if native else 'model_process')
+                        failure = 'native_process' if native else 'model_process'
                     except ValueError:
                         # Never copy raw protocol errors or blocked arguments into statistics.
-                        return incomplete('invalid_protocol_or_call')
+                        failure = 'invalid_protocol_or_call'
                     finally:
+                        events = service.drain()
+                        attempts.extend(events['attempts'])
+                        receipts.extend(write['receipt'] for write in events['writes'])
                         if meter is not None:
                             meter.finish(answer is not None, len(receipts) - before)
                     if answer is None:
-                        return incomplete('within_limit')
+                        return incomplete(failure or 'within_limit')
                     answers.append(answer)
                     slots = service.call('/api/v1/saves')['saves']
                     steps.append(slots[0]['step'] if len(slots) == 1 else None)
@@ -443,8 +411,6 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
         if collect_metrics and len(messages) == 1 and advances:
             rows[0]['accepted'] = all(checks.values())
         return report(checks, steps=steps, responses=answers)
-    finally:
-        service.doCleanups()
 
 
 def parse_args(argv=None):

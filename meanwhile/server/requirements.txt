@@ -1,0 +1,5 @@
+# Install the root project and the native/v2/crates/py extension first.
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+argon2-cffi>=25.1,<26
+portalocker>=3.2,<4

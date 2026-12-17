@@ -1,0 +1,123 @@
+from fastapi import FastAPI, Request
+
+from meanwhile.apps.core.local import Create, NamedPosition, Position, RestorePosition
+from meanwhile.contracts import CompiledSummary
+from meanwhile.contracts.protocol import DTO, Timeline
+from meanwhile.server.host import tenant, write
+from meanwhile.server.policy import policy
+
+
+class EditPack(DTO):
+    expected_revision: str
+    document: dict
+
+
+class RemovePack(DTO):
+    expected_revision: str
+
+
+class Delete(Position):
+    confirm: bool
+
+
+base = '/api/v2/workspaces'
+item = base + '/{id}'
+
+
+def mutate(request, id, op, body, **kwargs):
+    owner = tenant(request)
+
+    def commit():
+        result = owner.host.mutate(id, op, body)
+        if op == 'delete':
+            for key in list(owner.pending):
+                if key[0] == id:
+                    owner.pending.pop(key, None)
+        return result
+
+    return write(request, body, commit, key=id, branch=body.branch, **kwargs)
+
+
+def register(app: FastAPI):
+    @app.get(base)
+    @policy(scope='manage')
+    def workspaces(request: Request):
+        return {'workspaces': tenant(request).host.list()}
+
+    @app.post(base)
+    @policy(scope='manage', change_topic='workspace.created')
+    def create(request: Request, body: Create):
+        return write(request, body, lambda: tenant(request).host.create(body), key=body.id)
+
+    @app.get(item)
+    @policy(scope='manage')
+    def show(request: Request, id: str):
+        return tenant(request).host.describe(id)
+
+    @app.delete(item)
+    @policy(scope='manage', change_topic='workspace.deleted', require_confirmation=True)
+    def delete(request: Request, id: str, body: Delete):
+        return mutate(request, id, 'delete', body, confirmed=body.confirm)
+
+    @app.get(item + '/timeline')
+    @policy(scope='manage')
+    def timeline(request: Request, id: str, branch: str = 'main', cursor: str | None = None, limit: int = 20):
+        host = tenant(request).host
+        host.open(id)
+        return host.workspaces.manage(id, Timeline(cmd='timeline', branch=branch, cursor=cursor, limit=limit))
+
+    @app.post(item + '/branches')
+    @policy(scope='manage', change_topic='workspace.branches')
+    def branches(request: Request, id: str, body: NamedPosition):
+        return mutate(request, id, 'branches', body)
+
+    @app.post(item + '/fork')
+    @policy(scope='manage', change_topic='workspace.branches')
+    def fork(request: Request, id: str, body: NamedPosition):
+        return mutate(request, id, 'fork', body)
+
+    @app.post(item + '/tag')
+    @policy(scope='manage', change_topic='workspace.tags')
+    def tag(request: Request, id: str, body: NamedPosition):
+        return mutate(request, id, 'tag', body)
+
+    @app.post(item + '/undo')
+    @policy(scope='manage', change_topic='workspace.commit')
+    def undo(request: Request, id: str, body: Position):
+        return mutate(request, id, 'undo', body)
+
+    @app.post(item + '/copy')
+    @policy(scope='manage', change_topic='workspace.created')
+    def copy(request: Request, id: str, body: NamedPosition):
+        return mutate(request, id, 'copy', body, clone=True)
+
+    @app.post(item + '/archive')
+    @policy(scope='manage', change_topic='workspace.archive')
+    def archive(request: Request, id: str, body: NamedPosition):
+        return mutate(request, id, 'archive', body, archive=True)
+
+    @app.post(item + '/restore')
+    @policy(scope='manage', change_topic='workspace.created')
+    def restore(request: Request, id: str, body: RestorePosition):
+        return mutate(request, id, 'restore', body, clone=True, archive=True)
+
+    @app.get(item + '/studio')
+    @policy(scope='manage')
+    def studio(request: Request, id: str) -> CompiledSummary:
+        host = tenant(request).host
+        return host.studio.schema(host.open(id)['docs'])
+
+    @app.get('/api/v2/library/packs')
+    @policy(scope='manage')
+    def packs(request: Request):
+        return tenant(request).host.library().catalog()
+
+    @app.put('/api/v2/library/packs/{pkg}')
+    @policy(scope='manage', change_topic='library.packs')
+    def put_pack(request: Request, pkg: str, body: EditPack):
+        return write(request, body, lambda: tenant(request).host.edit(pkg, body.document, body.expected_revision))
+
+    @app.delete('/api/v2/library/packs/{pkg}')
+    @policy(scope='manage', change_topic='library.packs')
+    def remove_pack(request: Request, pkg: str, body: RemovePack):
+        return write(request, body, lambda: tenant(request).host.edit(pkg, None, body.expected_revision))
