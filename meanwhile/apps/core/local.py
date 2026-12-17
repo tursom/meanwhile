@@ -1,0 +1,219 @@
+"""Per-owner file adapter. Only the native store opens world databases."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+from threading import RLock
+from typing import Annotated
+from uuid import uuid4
+
+import yaml
+from pydantic import Field
+
+from meanwhile.contracts import AuthorityToken, ErrorCode, ScopeGrant, StoreOptions
+from meanwhile.contracts.protocol import DTO, Permission, U64
+
+from .library import LibraryService, StudioService
+from .native import NativeEngine
+from .workspace import MeanwhileError, WorkspaceService, canonical, digest, management
+
+Name = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class BlueprintLoader(yaml.SafeLoader):
+    # YAML 1.2 keeps the blueprint reaction key `on` a string.
+    def resolve(self, kind, value, implicit):
+        tag = super().resolve(kind, value, implicit)
+        if tag == 'tag:yaml.org,2002:bool' and value.lower() not in ('true', 'false'):
+            return 'tag:yaml.org,2002:str'
+        return tag
+
+
+def read_packs(root: Path) -> list[dict]:
+    return [yaml.load(path.read_text(encoding='utf8'), Loader=BlueprintLoader)
+            for path in sorted(root.glob('*/*/blueprint.yaml'))]
+
+
+class Create(DTO):
+    id: Name
+    packs: list[Name]
+    initial_nodes: dict[Name, list[Name]] = Field(default_factory=dict)
+    revision: str | None = None
+
+
+class Position(DTO):
+    expected_rev: U64
+    branch: Name = 'main'
+
+
+class NamedPosition(Position):
+    name: Name
+    at: U64 | None = None
+
+
+class RestorePosition(NamedPosition):
+    archive: Name
+
+
+def folder(root: Path, key: str) -> Path:
+    # Display names (including non-ASCII names) are never filesystem paths.
+    return root / digest(key).removeprefix('sha256:')
+
+
+def publish(path: Path, data: bytes):
+    temp = path.with_name('.' + uuid4().hex)
+    try:
+        temp.write_bytes(data)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def usage(root: Path) -> int:
+    return sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
+
+
+class DiskQuota:
+    def __init__(self, root: Path, limit: int, check_epoch, file_lock):
+        self.root, self.limit = root, limit
+        self.check_auth_epoch, self.file_lock = check_epoch, file_lock
+
+    @contextmanager
+    def reserve_disk(self, user_id: str, bytes_needed: int, *, archive: bool = False):
+        path = folder(self.root, user_id)
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with self.file_lock(path / '.writer'):
+            if (bytes_needed < 0 or usage(path) + bytes_needed > self.limit
+                    or shutil.disk_usage(path).free < bytes_needed):
+                raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'insufficient disk quota')
+            yield
+
+
+class LocalWorkspaces:
+    """Lives as long as the host so native continuation handles survive requests."""
+    def __init__(self, root: Path, engine: NativeEngine, defaults: list[dict]):
+        self.root, self.engine, self.defaults = root, engine, defaults
+        self.workspaces = WorkspaceService(engine)
+        self.studio = StudioService(engine)
+        self.lock = RLock()
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    def library(self) -> LibraryService:
+        path = self.root / 'library.json'
+        docs = json.loads(path.read_bytes()) if path.exists() else self.defaults
+        return LibraryService(self.engine, docs)
+
+    def edit(self, pkg: str, document: dict | None, expected_revision: str) -> dict:
+        revised = self.library().edit(pkg, document, expected_revision)
+        publish(self.root / 'library.json', canonical(list(revised.packs.values())))
+        return revised.catalog()
+
+    def path(self, key: str) -> Path:
+        return folder(self.root / 'workspaces', key)
+
+    def list(self) -> list[str]:
+        return sorted(json.loads(p.read_bytes())['id']
+                      for p in (self.root / 'workspaces').glob('*/manifest.json'))
+
+    def open(self, key: str) -> dict:
+        with self.lock:
+            path = self.path(key)
+            try:
+                info = json.loads((path / 'manifest.json').read_bytes())
+            except FileNotFoundError:
+                raise MeanwhileError(ErrorCode.NOT_FOUND, 'unknown workspace') from None
+            self.engine.open(key, f'sqlite:{path / "store"}', StoreOptions(docs=info['docs']))
+            return info
+
+    def authority(self, key: str, principal: str, epoch: int, perms: list[Permission],
+                  *, write: bool) -> AuthorityToken:
+        return AuthorityToken(principal=principal, auth_epoch=epoch,
+                              purpose='user_write' if write else 'user_query',
+                              scope_grants={s: ScopeGrant(perms=perms) for s in self.open(key)['scopes']})
+
+    def describe(self, key: str) -> dict:
+        info = self.open(key)
+        return {'id': key, 'packs': [d['pack'] for d in info['docs']], 'scopes': info['scopes'],
+                **self.workspaces.branches(key)}
+
+    def install(self, key: str, info: dict, initialize) -> dict:
+        dest = self.path(key)
+        dest.parent.mkdir(exist_ok=True)
+        if dest.exists():
+            raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'workspace already exists')
+        with TemporaryDirectory(dir=self.root) as temp:
+            stage = Path(temp)
+            initialize(f'sqlite:{stage / "store"}')
+            (stage / 'manifest.json').write_bytes(canonical({**info, 'id': key}))
+            stage.rename(dest)
+        result = self.describe(key)
+        return {**result, 'revision': result['branches']['main']}
+
+    def create(self, req: Create) -> dict:
+        library = self.library()
+        if req.revision is not None and req.revision != library.catalog()['revision']:
+            raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'library changed')
+        docs = library.resolve(req.packs)
+        options = StoreOptions(docs=docs, initial_nodes=req.initial_nodes)
+
+        def initialize(uri):
+            # Close SQLite before publishing the directory (also required on Windows).
+            staging = NativeEngine(self.engine.binding, self.engine.codec)
+            staging.open(req.id, uri, options)
+            staging.close(req.id)
+
+        return self.install(req.id, {'docs': docs, 'scopes': sorted(req.initial_nodes) or ['main']}, initialize)
+
+    def mutate(self, key: str, op: str, req: Position) -> dict:
+        info = self.open(key)
+        self.workspaces.require_revision(key, req.branch, req.expected_rev)
+        if op == 'delete':
+            with self.lock, TemporaryDirectory(dir=self.root) as temp:
+                self.engine.close(key)
+                self.path(key).rename(Path(temp) / 'deleted')
+            return {'id': key, 'revision': req.expected_rev}
+        if op == 'undo':
+            cmd = {'cmd': op, **req.model_dump()}
+        elif isinstance(req, NamedPosition):
+            cmd = {'cmd': op, 'name': req.name, 'branch': req.branch, 'at': req.at}
+            if op in ('branches', 'fork'):
+                cmd['cmd'], cmd['from_branch'] = 'create_branch', cmd.pop('branch')
+            if op in ('archive', 'restore', 'copy'):
+                if op == 'archive':
+                    cmd = {'cmd': op, 'archive_path': str(folder(self.path(key), req.name))}
+                    self.workspaces.manage(key, management.validate_python(cmd))
+                    return {'archive': req.name, 'revision': req.expected_rev}
+                if op == 'restore':
+                    archive = folder(self.path(key), req.archive if isinstance(req, RestorePosition) else req.name)
+                    if not archive.is_file():
+                        raise MeanwhileError(ErrorCode.NOT_FOUND, 'unknown archive')
+                    cmd = {'cmd': op, 'archive_path': str(archive)}
+                else:
+                    del cmd['name']
+                    # A whole-store round trip also preserves the bootstrap receipt
+                    # that older native copy implementations cannot deserialize.
+                    # Never use this for a partial lineage or sibling branches.
+                    heads = self.workspaces.branches(key)
+                    if (req.branch == 'main' and req.at in (None, req.expected_rev)
+                            and set(heads['branches']) == {'main'}):
+                        with TemporaryDirectory(dir=self.root) as temp:
+                            path = str(Path(temp) / 'snapshot.zst')
+                            self.workspaces.manage(key, management.validate_python(
+                                {'cmd': 'archive', 'archive_path': path}))
+                            return self.mutate_from_archive(req.name, key, info, path)
+
+                def initialize(uri):
+                    self.workspaces.manage(key, management.validate_python({**cmd, 'target_uri': uri}))
+
+                return self.install(req.name, info, initialize)
+        else:
+            raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'missing name')
+        return self.workspaces.manage(key, management.validate_python(cmd))
+
+    def mutate_from_archive(self, name, key, info, path):
+        def initialize(uri):
+            self.workspaces.manage(key, management.validate_python(
+                {'cmd': 'restore', 'archive_path': path, 'target_uri': uri}))
+
+        return self.install(name, info, initialize)
