@@ -6,6 +6,8 @@ from urllib.request import Request, build_opener, ProxyHandler
 from fastapi import APIRouter
 import pytest
 
+from meanwhile.apps.core import MeanwhileError
+from meanwhile.apps.core.local import Create
 from meanwhile.contracts import ErrorEnvelope
 from meanwhile.server import create_app
 from meanwhile.server.policy import audit_route_policies, policy
@@ -50,6 +52,21 @@ def test_audit_covers_excluded_and_nested_routes(tmp_path):
     app.include_router(router, prefix=API)
     with pytest.raises(RuntimeError, match='unmarked'):
         audit_route_policies(app)
+
+
+def test_shutdown_releases_stores_even_with_retained_host_and_error(tmp_path):
+    app = create_app(root=tmp_path)
+    with serve(app):
+        host = app.state.deployment.tenant('owner').host
+        host.create(Create.model_validate(CREATE))
+        host.describe('demo')
+        wal = host.path('demo') / 'store-wal'
+        assert wal.exists()
+        with pytest.raises(MeanwhileError) as failure:
+            host.engine.manage('demo', {'cmd': 'invalid'})
+    assert failure.value.__traceback__ is not None
+    assert not host.engine.handles
+    assert not wal.exists()
 
 
 def test_parallel_servers_and_accounts_are_isolated():

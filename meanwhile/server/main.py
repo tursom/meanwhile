@@ -62,7 +62,7 @@ def create_app(*, root: Path | None = None, mode: Literal['single', 'multi'] = '
         try:
             yield
         finally:
-            app.state.deployment.tenants.clear()
+            app.state.deployment.close()
 
     app = FastAPI(title='Meanwhile', version='2', lifespan=lifespan, redirect_slashes=False,
                   dependencies=[Depends(authorize)], responses={'default': {'model': ErrorEnvelope}})

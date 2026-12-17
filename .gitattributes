@@ -1,5 +1,6 @@
 # Workshop dependency pins include the original manifest bytes.
 content/*/package.yaml text eol=lf
 
-# The guidance generator compares the checked-in file with gofmt output byte for byte.
+# Generated Go files checked byte for byte against gofmt output.
 client/guide_copy_gen.go text eol=lf
+client/internal/story/operations_gen.go text eol=lf

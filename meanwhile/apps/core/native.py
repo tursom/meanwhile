@@ -31,6 +31,9 @@ class NativeEngine:
                                  span=exc.span) from exc
         except (OverflowError, ValueError, TypeError) as exc:
             raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'invalid MsgPack data') from exc
+        finally:
+            # Retained exception tracebacks must not pin a native store after close().
+            del args
 
     def open(self, workspace_id: str, uri: str, options: StoreOptions):
         with self.lock:
@@ -41,6 +44,10 @@ class NativeEngine:
         with self.lock:
             self.handles.pop(workspace_id, None)
 
+    def close_all(self):
+        with self.lock:
+            self.handles.clear()
+
     def compile_blueprint(self, docs: list[dict]) -> dict:
         return self.codec.unpackb(self.invoke(self.binding.compile_blueprint, docs), raw=False)
 
@@ -49,13 +56,16 @@ class NativeEngine:
             handle = self.handles.get(workspace_id)
         if handle is None:
             raise MeanwhileError(ErrorCode.NOT_FOUND, 'workspace not open')
-        if write and self.write_limit is not None:
-            # Private binding envelope, outside the runtime command and its
-            # idempotency digest. Resumes get the current owner's limit anew.
-            with self.write_limit(workspace_id) as limit:
-                output = self.invoke(func, (limit, req), handle)
-        else:
-            output = self.invoke(func, req, handle)
+        try:
+            if write and self.write_limit is not None:
+                # Private binding envelope, outside the runtime command and its
+                # idempotency digest. Resumes get the current owner's limit anew.
+                with self.write_limit(workspace_id) as limit:
+                    output = self.invoke(func, (limit, req), handle)
+            else:
+                output = self.invoke(func, req, handle)
+        finally:
+            del handle
         return self.codec.unpackb(output, raw=False, strict_map_key=False)
 
     def apply(self, workspace_id: str, req: dict) -> dict:

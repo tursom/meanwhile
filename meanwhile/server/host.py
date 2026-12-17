@@ -39,6 +39,13 @@ class Deployment:
                 self.tenants[uid] = Tenant(host, EventBus())
             return self.tenants[uid]
 
+    def close(self):
+        with self.lock:
+            for owner in self.tenants.values():
+                owner.pending.clear()
+                owner.host.engine.close_all()
+            self.tenants.clear()
+
 
 def tenant(request: Request) -> Tenant:
     return request.app.state.deployment.tenant(request.state.principal.user_id)
