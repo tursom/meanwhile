@@ -2,19 +2,290 @@ format: meanwhile.blueprint/2
 pack: { id: km.collab, version: 1 }
 requires: [{ id: km.api, version: 1 }]
 components:
-  Receipt: { target: edge, edge_index: true }
+  # Legacy group membership uses Receipt on an edge. New immutable receipts
+  # live on event nodes so that several replies can coexist for one task.
+  Receipt:
+    target: any
+    edge_index: true
+    fields:
+      task: { type: 'ref(node)' }
+      revision: { type: str }
+      actor: { type: str }
+      kind: { type: str }
+      at: { type: int }
+      reason: { type: str }
+      waitingFor: { type: 'optional(str)' }
+      due: { type: 'optional(int)' }
+      source: { type: str }
+  Task:
+    target: node
+    fields: { owner: { type: str }, work: { type: str }, scope: { type: str }, days: { type: int } }
+  Cites: { target: edge, edge_index: true }
+  Submitted: { target: edge, edge_index: true }
+  Notice:
+    target: node
+    fields: { task: { type: 'ref(node)' }, revision: { type: str }, scope: { type: str }, decision: { type: 'ref(node)' } }
+  Dispatched:
+    target: node
+    role: auxiliary
+    requires: [Notice]
+    fields: { revision: { type: str } }
+  Exemption:
+    target: node
+    fields: { reason: { type: str }, reviewer: { type: str }, at: { type: int } }
+  Assertion:
+    target: node
+    fields: { task: { type: 'ref(node)' }, revision: { type: str }, source: { type: str }, day: { type: int }, allows: { type: bool } }
+  Evidence:
+    target: node
+    fields: { source: { type: str }, externalId: { type: str }, revision: { type: str }, capturedAt: { type: int } }
+  ReviewPolicy:
+    target: node
+    fields: { tier: { type: str }, effectiveFrom: { type: int }, scope: { type: str }, role: { type: str } }
+  ReviewRequest:
+    target: node
+    fields: { kind: { type: str }, openedAt: { type: int }, targetRevision: { type: str }, task: { type: 'ref(node)' }, role: { type: str } }
+  DebugRound:
+    target: node
+    fields: { openedAt: { type: int }, sourceKey: { type: str }, baseline: { type: str }, environment: { type: str } }
+  # P-00. Tag the endpoints AND edges of a shared graph. A full-scope
+  # processor owns RiskItem. Local views read Impact only.
+  Audience:
+    target: any
+    role: auxiliary
+    fields: { audience: { type: str } }
+  RiskItem:
+    target: node
+    fields:
+      key: { type: str }
+      expectedScopes: { type: int, min: 1 }
+      episode: { type: int, min: 0 }
+      revision: { type: int, min: 0 }
+      state: { type: str }
+      reason: { type: str }
+      pendingSync: { type: bool }
+  Affects: { target: edge, edge_index: true }
+  Impact:
+    target: node
+    fields:
+      risk: { type: 'ref(node)' }
+      round: { type: str }
+      revision: { type: str }
+      scope: { type: str }
+      caller: { type: str }
+      assertion: { type: str }
+      episode: { type: int, min: 1 }
+      state: { type: str }
+      observedAt: { type: int }
+      reason: { type: str }
+  Tally:
+    target: node
+    role: auxiliary
+    fields: { seen: { type: int }, changed: { type: int }, failures: { type: int }, pending: { type: int }, exceptions: { type: int } }
+  Transition:
+    target: node
+    fields:
+      impact: { type: 'ref(node)' }
+      episode: { type: int }
+      observedAt: { type: int }
+      state: { type: str }
+      proof: { type: str }
+      receivedAt: { type: int }
+  Route: { target: edge, edge_index: true, fields: { cost: { type: int, min: 1 } } }
+indexes:
+  receipts: { target: Receipt, order_by: [task, revision, at, entity_id] }
+  impacts: { target: Impact, order_by: [round, revision, caller, assertion, scope, entity_id] }
+  transitions: { target: Transition, order_by: [impact, observedAt, entity_id] }
+predicates:
+  conflicts:
+    params: { assertion: 'ref(node)', decision: 'ref(node)' }
+    expr: 'get(assertion, Assertion.allows) != (get(assertion, Assertion.day) <= get(decision, km.api.Clause.days))'
+  actionable:
+    params: { impact: 'ref(node)' }
+    expr: 'get(impact, Impact.state) == "open" or get(impact, Impact.state) == "retest"'
 occurrences:
   Conflict: { fields: { left: 'ref(node)', right: 'ref(node)' } }
+  ApprovedChange: { fields: { notice: 'ref(node)' } }
+  RiskChanged: { fields: { item: 'ref(node)', impact: 'ref(node)', previous: str, proof: str } }
 actions:
+  RegisterImpact:
+    required_perm: system_sync
+    params: { impact: 'ref(node)', risk: 'ref(node)', round: 'ref(node)', revision: str, caller: str, scope: str, assertion: str, state: str, at: int, proof: str }
+    guards:
+      - 'not has(impact, Impact) and len(proof) > 0 and len(caller) > 0 and get(round, DebugRound.openedAt) <= at'
+      - 'get(risk, RiskItem.state) == "new" and (state == "open" or state == "retest" or state == "recovered")'
+    body:
+      - op: patch
+        target: impact
+        component: Impact
+        fields:
+          risk: risk
+          round: 'get(round, DebugRound.sourceKey)'
+          revision: revision
+          scope: scope
+          caller: caller
+          assertion: assertion
+          episode: 'get(risk, RiskItem.episode)'
+          state: state
+          observedAt: at
+          reason: proof
+  # Accepted events are immutable. An out-of-order observation goes to
+  # ArchiveLate and never drives the current reduction by arrival time.
+  Escalate:
+    required_perm: system_sync
+    params: { impact: 'ref(node)', record: 'ref(node)', observed: int, received: int, proof: str, state: str, episode: int }
+    guards:
+      - 'not has(record, Transition) and observed > get(impact, Impact.observedAt) and len(proof) > 0'
+      - 'state == "open" or (state == "retest" and actionable(impact))'
+      - 'episode == get(get(impact, Impact.risk), RiskItem.episode) + choose(get(get(impact, Impact.risk), RiskItem.state) == "recovered", 1, 0)'
+    body:
+      - { op: patch, target: record, component: Transition, fields: { impact: impact, episode: episode, observedAt: observed, receivedAt: received, state: state, proof: proof } }
+      - { op: patch, target: impact, component: Impact, fields: { state: state, episode: episode, observedAt: observed, reason: proof } }
+      - op: emit
+        occurrence: RiskChanged
+        fields: { item: 'get(impact, Impact.risk)', impact: impact, previous: 'get(get(impact, Impact.risk), RiskItem.state)', proof: proof }
+  ArchiveLate:
+    required_perm: system_sync
+    params: { impact: 'ref(node)', record: 'ref(node)', observed: int, received: int, proof: str, state: str, episode: int }
+    guards: ['not has(record, Transition) and observed < get(impact, Impact.observedAt) and episode <= get(impact, Impact.episode)']
+    body:
+      - { op: patch, target: record, component: Transition, fields: { impact: impact, episode: episode, observedAt: observed, receivedAt: received, state: state, proof: proof } }
+  AcceptRisk:
+    required_perm: approve
+    params: { impact: 'ref(node)', record: 'ref(node)', at: int, reason: str }
+    guards: ['not has(record, Transition) and actionable(impact) and at > get(impact, Impact.observedAt) and len(reason) > 0']
+    body:
+      - op: patch
+        target: record
+        component: Transition
+        fields: { impact: impact, episode: 'get(impact, Impact.episode)', observedAt: at, receivedAt: at, state: '"exception"', proof: reason }
+      - { op: patch, target: impact, component: Impact, fields: { state: '"exception"', observedAt: at, reason: reason } }
+      - op: emit
+        occurrence: RiskChanged
+        fields: { item: 'get(impact, Impact.risk)', impact: impact, previous: 'get(get(impact, Impact.risk), RiskItem.state)', proof: reason }
+  Synced:
+    required_perm: system_sync
+    params: { item: 'ref(node)', episode: int, revision: int }
+    guards: ['get(item, RiskItem.episode) == episode and get(item, RiskItem.revision) == revision and get(item, RiskItem.pendingSync)']
+    body:
+      - { op: set_field, target: item, component: RiskItem, field: pendingSync, value: 'false' }
+  Notify:
+    required_perm: system_sync
+    params: { notice: 'ref(node)' }
+    guards:
+      - 'not has(notice, Exemption) and not has(notice, Dispatched) and get(get(notice, Notice.decision), km.api.Decision.approved)'
+      - 'not has(get(notice, Notice.decision), km.api.Superseded)'
+      - 'get(notice, Notice.scope) == get(get(notice, Notice.task), Task.scope) and get(notice, Notice.scope) == get(get(notice, Notice.decision), km.api.Decision.scope)'
+    body:
+      - { op: patch, target: notice, component: Dispatched, fields: { revision: 'get(notice, Notice.revision)' } }
+      - { op: emit, occurrence: ApprovedChange, fields: { notice: notice } }
+  Exempt:
+    required_perm: approve
+    params: { notice: 'ref(node)', revision: str, scope: str, reviewer: str, reason: str, at: int }
+    guards: ['not has(notice, Exemption) and get(notice, Notice.revision) == revision and get(notice, Notice.scope) == scope and len(reason) > 0']
+    body:
+      - { op: patch, target: notice, component: Exemption, fields: { reviewer: reviewer, reason: reason, at: at } }
+  RecordReceipt:
+    required_perm: write
+    params: { record: 'ref(node)', task: 'ref(node)', revision: str, actor: str, kind: str, at: int, reason: str, waitingFor: 'optional(str)', due: 'optional(int)', source: str }
+    guards:
+      - 'not has(record, Receipt) and len(source) > 0 and len(revision) > 0'
+      - 'kind == "notified" or kind == "read" or kind == "confirmed" or kind == "accepted" or kind == "blocked" or kind == "delivered"'
+      - 'kind == "accepted" or due == null'
+      - 'kind != "blocked" or (waitingFor != null and len(reason) > 0)'
+    body:
+      - op: patch
+        target: record
+        component: Receipt
+        fields: { task: task, revision: revision, actor: actor, kind: kind, at: at, reason: reason, waitingFor: waitingFor, due: due, source: source }
+  AskReview:
+    required_perm: write
+    params: { request: 'ref(node)', task: 'ref(node)', policy: 'ref(node)', revision: str, at: int, kind: str }
+    guards: ['not has(request, ReviewRequest) and get(policy, ReviewPolicy.effectiveFrom) <= at and get(policy, ReviewPolicy.scope) == get(task, Task.scope)']
+    body:
+      - op: patch
+        target: request
+        component: ReviewRequest
+        fields: { kind: kind, openedAt: at, targetRevision: revision, task: task, role: 'get(policy, ReviewPolicy.role)' }
+  Challenge:
+    required_perm: write
+    params: { assertion: 'ref(node)', decision: 'ref(node)' }
+    guards: ['conflicts(assertion, decision)']
+    body:
+      - op: barrier
+        kind: must_complete
+        reason: conflicting_case
+        fields: { case: 'get(assertion, Assertion.source)', day: 'get(assertion, Assertion.day)', decision: 'get(decision, km.api.Clause.source)' }
+  Clarify:
+    required_perm: approve
+    params: { rejected: 'ref(node)', chosen: 'ref(node)', at: int, reason: str }
+    guards:
+      - 'not has(rejected, km.api.Superseded) and not has(chosen, km.api.Superseded) and len(reason) > 0'
+      - 'get(rejected, km.api.Decision.approved) and get(chosen, km.api.Decision.approved)'
+      - 'get(rejected, std.time_wall.EffectiveInterval.start) == get(chosen, std.time_wall.EffectiveInterval.start) and get(rejected, std.time_wall.EffectiveInterval.end) == get(chosen, std.time_wall.EffectiveInterval.end)'
+      - 'get(rejected, km.api.Decision.scope) == get(chosen, km.api.Decision.scope) and get(rejected, km.api.Clause.days) != get(chosen, km.api.Clause.days)'
+      - 'get(rejected, std.time_wall.ObservedAt.at) <= at and get(chosen, std.time_wall.ObservedAt.at) <= at'
+    body:
+      - { op: patch, target: rejected, component: km.api.Superseded, fields: { at: at, replacement: chosen, reason: reason } }
   Review:
     params: { left: 'ref(node)', right: 'ref(node)' }
     required_perm: write
     guards:
       - 'get(left, km.api.Clause.days) != get(right, km.api.Clause.days)'
+      - 'get(left, std.time_wall.EffectiveInterval.start) < get(right, std.time_wall.EffectiveInterval.end) and get(right, std.time_wall.EffectiveInterval.start) < get(left, std.time_wall.EffectiveInterval.end)'
+      - 'has(left, km.api.Decision) == has(right, km.api.Decision) and (not has(left, km.api.Decision) or get(left, km.api.Decision.scope) == get(right, km.api.Decision.scope))'
+      - 'not has(left, km.api.Superseded) and not has(right, km.api.Superseded)'
     body:
       - { op: emit, occurrence: Conflict, fields: { left: left, right: right } }
 reactions:
-  - on: Conflict
+  - 'on': ApprovedChange
+    body:
+      - op: deliver
+        channel: checkpoint
+        fields:
+          revision: 'get(event.notice, Notice.revision)'
+          owner: 'get(get(event.notice, Notice.task), Task.owner)'
+          work: 'get(get(event.notice, Notice.task), Task.work)'
+          currentDays: 'get(get(event.notice, Notice.task), Task.days)'
+          checkFrom: 'get(get(event.notice, Notice.task), Task.days) + 1'
+          checkThrough: 'get(get(event.notice, Notice.decision), km.api.Clause.days)'
+          source: 'get(get(event.notice, Notice.decision), km.api.Clause.source)'
+  # P-09/P-15. Count from the actual adjacent scopes inside the same
+  # transaction. A partial grant must never close the global item.
+  - 'on': RiskChanged
+    body:
+      - { op: patch, target: event.item, component: Tally, fields: { seen: '0', changed: '0', failures: '0', pending: '0', exceptions: '0' } }
+      - op: for_each
+        seed: event.item
+        limit: 1000
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Affects }, limit: 1001 }
+        body:
+          - { op: guard, expr: 'get(node, Impact.risk) == event.item' }
+          - op: patch
+            target: event.item
+            component: Tally
+            fields:
+              seen: 'get(event.item, Tally.seen) + 1'
+              changed: 'get(event.item, Tally.changed) + choose(node == event.impact, 1, 0)'
+              failures: 'get(event.item, Tally.failures) + choose(get(node, Impact.state) == "open", 1, 0)'
+              pending: 'get(event.item, Tally.pending) + choose(get(node, Impact.state) == "retest", 1, 0)'
+              exceptions: 'get(event.item, Tally.exceptions) + choose(get(node, Impact.state) == "exception", 1, 0)'
+          - { op: guard, expr: 'actionable(node) or get(node, Impact.state) == "recovered" or get(node, Impact.state) == "exception"' }
+      - { op: guard, expr: 'get(event.item, Tally.changed) == 1 and get(event.item, Tally.seen) == get(event.item, RiskItem.expectedScopes)' }
+      - op: patch
+        target: event.item
+        component: RiskItem
+        fields:
+          state: 'choose(get(event.item, Tally.failures) > 0, "open", choose(get(event.item, Tally.pending) > 0, "retest", choose(get(event.item, Tally.exceptions) > 0, "exception", "recovered")))'
+          episode: 'get(event.impact, Impact.episode)'
+          revision: 'get(event.item, RiskItem.revision) + 1'
+          reason: event.proof
+          pendingSync: 'true'
+  - 'on': RiskChanged
+    where: 'get(event.impact, Impact.state) == "open" and (event.previous == "new" or event.previous == "recovered")'
+    body:
+      - { op: deliver, channel: risk, fields: { scope: 'get(event.impact, Impact.scope)', caller: 'get(event.impact, Impact.caller)', proof: event.proof } }
+  - 'on': Conflict
     body:
       - op: barrier
         kind: must_complete
@@ -32,3 +303,118 @@ queries:
   Page:
     body:
       - { op: index_range, index: km.api.decisions, limit: 1 }
+views:
+  Accepted:
+    params: { group: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: group
+        graph: { op: aggregate, direction: outgoing, edge_filter: { primary_comp: Submitted }, edge_guard: 'has(node, Receipt) and get(node, Receipt.kind) == "accepted"', value_expr: '1', reducer: count, limit: 10000 }
+      - { op: project, fields: { accepted: acc, coverage: '"authorized_only"' } }
+  Proposal:
+    params: { previous: 'ref(node)', proposed: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: previous
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Cites }, limit: 512 }
+      - op: project
+        fields:
+          owner: 'get(node, Task.owner)'
+          work: 'get(node, Task.work)'
+          evidence: 'get(previous, km.api.Clause.source)'
+          proposal: 'get(proposed, km.api.Clause.source)'
+          approved: 'get(proposed, km.api.Decision.approved)'
+  NoticeStatus:
+    params: { notice: 'ref(node)' }
+    body:
+      - op: project
+        fields: { exempt: 'has(notice, Exemption)', reason: 'choose(has(notice, Exemption), get(notice, Exemption.reason), null)', revision: 'get(notice, Notice.revision)' }
+  Handoff:
+    params: { task: 'ref(node)', revision: str }
+    body:
+      - { op: index_range, index: receipts, prefix: [task, revision], limit: 512 }
+      - op: project
+        fields:
+          kind: 'get(node, Receipt.kind)'
+          actor: 'get(node, Receipt.actor)'
+          at: 'get(node, Receipt.at)'
+          reason: 'get(node, Receipt.reason)'
+          waitingFor: 'get(node, Receipt.waitingFor)'
+          due: 'get(node, Receipt.due)'
+          evidence: 'get(node, Receipt.source)'
+  ReviewDetails:
+    params: { request: 'ref(node)' }
+    body:
+      - op: project
+        fields:
+          task: 'get(request, ReviewRequest.task)'
+          role: 'get(request, ReviewRequest.role)'
+          revision: 'get(request, ReviewRequest.targetRevision)'
+          kind: 'get(request, ReviewRequest.kind)'
+  InspectCase:
+    params: { assertion: 'ref(node)', decision: 'ref(node)' }
+    body:
+      - op: project
+        fields: { conflict: 'conflicts(assertion, decision)', case: 'get(assertion, Assertion.source)', day: 'get(assertion, Assertion.day)', revision: 'get(assertion, Assertion.revision)' }
+  LocalProgress:
+    params: { round: str, revision: str }
+    body:
+      - { op: index_range, index: impacts, prefix: [round, revision], limit: 512 }
+      - op: project
+        fields: &progress
+          caller: 'get(node, Impact.caller)'
+          scope: 'get(node, Impact.scope)'
+          state: 'get(node, Impact.state)'
+          reason: 'get(node, Impact.reason)'
+          pending: 'actionable(node)'
+          coverage: '"authorized_only"'
+  NextCaller:
+    params: { round: str, revision: str, after: str }
+    body:
+      - { op: index_range, index: impacts, prefix: [round, revision], gt: after, limit: 1 }
+      - { op: project, fields: *progress }
+  CallerIssues:
+    params: { round: str, revision: str, caller: str }
+    body:
+      - { op: index_range, index: impacts, prefix: [round, revision, caller], limit: 512 }
+      - op: project
+        fields:
+          assertion: 'get(node, Impact.assertion)'
+          scope: 'get(node, Impact.scope)'
+          state: 'get(node, Impact.state)'
+          evidence: 'get(node, Impact.reason)'
+  Pending:
+    params: { round: str, revision: str }
+    body:
+      - { op: index_range, index: impacts, prefix: [round, revision], limit: 512 }
+      - { op: project, where: 'actionable(node)', fields: *progress }
+  # Resolve queued IDs again under the recipient's fresh grant. A missing
+  # or revoked entity is NotFound and carries no deliverable payload.
+  Notification:
+    params: { impact: 'ref(node)', proof: str }
+    body:
+      - op: project
+        where: 'actionable(impact) and get(impact, Impact.reason) == proof'
+        fields: { scope: 'get(impact, Impact.scope)', caller: 'get(impact, Impact.caller)', proof: proof }
+  Risk:
+    params: { item: 'ref(node)' }
+    body:
+      - op: project
+        fields:
+          key: 'get(item, RiskItem.key)'
+          state: 'get(item, RiskItem.state)'
+          episode: 'get(item, RiskItem.episode)'
+          revision: 'get(item, RiskItem.revision)'
+          pendingSync: 'get(item, RiskItem.pendingSync)'
+          active: 'get(item, RiskItem.state) == "open" or get(item, RiskItem.state) == "retest"'
+  History:
+    params: { impact: 'ref(node)' }
+    body:
+      - { op: index_range, index: transitions, prefix: [impact], limit: 512 }
+      - { op: project, fields: { state: 'get(node, Transition.state)', episode: 'get(node, Transition.episode)', proof: 'get(node, Transition.proof)' } }
+  Routes:
+    params: { origin: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: origin
+        graph: { op: shortest_path, direction: outgoing, edge_filter: { primary_comp: Route }, cost_expr: 'get(edge, Route.cost)' }

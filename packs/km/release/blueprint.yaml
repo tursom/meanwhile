@@ -1,0 +1,116 @@
+format: meanwhile.blueprint/2
+pack: { id: km.release, version: 1 }
+requires: [{ id: km.git, version: 1 }]
+components:
+  Build:
+    target: node
+    fields: { buildId: { type: str }, digest: { type: str } }
+  BuiltFrom: { target: edge, edge_index: true }
+  Serves: { target: edge, edge_index: true }
+  Attempt:
+    target: node
+    fields: { requestedAt: { type: int }, outcome: { type: str } }
+  Traffic:
+    target: node
+    fields:
+      environment: { type: str }
+      service: { type: str }
+      scope: { type: str }
+      from: { type: int }
+      build: { type: 'ref(node)' }
+      configRevision: { type: str }
+      proof: { type: str }
+  Distribution:
+    target: node
+    fields:
+      application: { type: str }
+      channel: { type: str }
+      scope: { type: str }
+      from: { type: int }
+      build: { type: 'ref(node)' }
+  Exit:
+    target: node
+    role: auxiliary
+    fields: { at: { type: int }, proof: { type: str } }
+  RuntimeIdentity:
+    target: node
+    ephemeral: true
+    fields: { instanceKey: { type: str }, artifactDigest: { type: str }, deployment: { type: 'ref(node)' } }
+indexes:
+  live: { target: Traffic, order_by: [environment, service, from, entity_id] }
+  offered: { target: Distribution, order_by: [application, channel, from, entity_id] }
+predicates:
+  active:
+    params: { at: int, segment: 'ref(node)' }
+    expr: 'not has(segment, Exit) or at < get(segment, Exit.at)'
+actions:
+  # P-04. A failed/scheduled attempt cannot itself serve traffic. An exit
+  # closes only this interval. Rollback opens a fresh one with the old build.
+  Activate:
+    required_perm: system_sync
+    params: { segment: 'ref(node)', environment: str, service: str, scope: str, at: int, build: 'ref(node)', config: str, proof: str }
+    guards:
+      - 'not has(segment, Traffic) and not has(segment, Distribution) and not has(segment, Attempt)'
+      - 'has(build, Build) and len(proof) > 0'
+    body:
+      - op: patch
+        target: segment
+        component: Traffic
+        fields: { environment: environment, service: service, scope: scope, from: at, build: build, configRevision: config, proof: proof }
+  Distribute:
+    required_perm: system_sync
+    params: { segment: 'ref(node)', application: str, channel: str, scope: str, at: int, build: 'ref(node)' }
+    guards: ['not has(segment, Distribution) and not has(segment, Traffic) and has(build, Build)']
+    body:
+      - op: patch
+        target: segment
+        component: Distribution
+        fields: { application: application, channel: channel, scope: scope, from: at, build: build }
+  End:
+    required_perm: system_sync
+    params: { segment: 'ref(node)', at: int, proof: str }
+    guards:
+      - 'not has(segment, Exit) and len(proof) > 0'
+      - '(has(segment, Traffic) and get(segment, Traffic.from) < at) or (has(segment, Distribution) and get(segment, Distribution.from) < at)'
+    body:
+      - { op: patch, target: segment, component: Exit, fields: { at: at, proof: proof } }
+queries:
+  Candidates:
+    params: { environment: str, service: str, scope: str, at: int }
+    body:
+      - { op: index_range, index: live, prefix: [environment, service], lte: at, limit: 512 }
+      - op: project
+        where: 'active(at, node) and (scope == "*" or get(node, Traffic.scope) == "*" or get(node, Traffic.scope) == scope)'
+        fields:
+          deployment: node
+          build: 'get(node, Traffic.build)'
+          scope: 'get(node, Traffic.scope)'
+          from: 'get(node, Traffic.from)'
+          proof: 'get(node, Traffic.proof)'
+          config: 'get(node, Traffic.configRevision)'
+  Available:
+    params: { application: str, channel: str, at: int, scope: str }
+    body:
+      - { op: index_range, index: offered, prefix: [application, channel], lte: at, limit: 512 }
+      - op: project
+        where: 'active(at, node) and (scope == "*" or get(node, Distribution.scope) == "*" or get(node, Distribution.scope) == scope)'
+        fields: { available: 'get(node, Distribution.build)', from: 'get(node, Distribution.from)', scope: 'get(node, Distribution.scope)' }
+  Sources:
+    params: { build: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: build
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: BuiltFrom }, node_filter: 'has(node, km.git.Commit)', limit: 128 }
+      - op: project
+        fields: { commit: node, oid: 'get(node, km.git.ObjectId.oid)', digest: 'get(build, Build.digest)' }
+  Deployed:
+    params: { commit: 'ref(node)', at: int }
+    body:
+      - op: graph_op
+        seed: commit
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: BuiltFrom }, limit: 512 }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Serves }, limit: 512 }
+      - op: project
+        where: 'has(node, Traffic) and get(node, Traffic.from) <= at and active(at, node)'
+        fields: { deployment: node, environment: 'get(node, Traffic.environment)', service: 'get(node, Traffic.service)', scope: 'get(node, Traffic.scope)' }

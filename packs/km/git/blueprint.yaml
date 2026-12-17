@@ -1,0 +1,102 @@
+format: meanwhile.blueprint/2
+pack: { id: km.git, version: 1 }
+# P-01. The importer allocates one node per repository/algorithm/full oid,
+# and one parent slot per (child, position). A shallow boundary has slots
+# but no resolved Parent edges until those objects become readable.
+components:
+  ObjectId:
+    target: node
+    fields: { repository: { type: str }, algorithm: { type: str }, oid: { type: str } }
+  Commit:
+    target: node
+    # ImportCommit installs ObjectId atomically. The store validates each
+    # component in ID order (Commit precedes ObjectId on first attachment).
+    fields: { tree: { type: str }, message: { type: str }, parents: { type: 'list(str)' } }
+  Authorship:
+    target: node
+    role: auxiliary
+    requires: [Commit]
+    fields: { author: { type: str }, authoredAt: { type: int }, committer: { type: str }, committedAt: { type: int } }
+  ParentSlot:
+    target: edge
+    fields: { position: { type: int, min: 1 }, oid: { type: str } }
+  Parent:
+    target: edge
+    edge_index: true
+    fields: { child: { type: 'ref(node)' }, parent: { type: 'ref(node)' }, position: { type: int, min: 1 } }
+  ParentOrder:
+    target: edge
+    role: auxiliary
+    requires: [Parent]
+    fields: { position: { type: int, min: 1 } }
+  RefObservation:
+    target: node
+    fields:
+      repository: { type: str }
+      refName: { type: str }
+      observedAt: { type: int }
+      action: { type: str }
+      target: { type: 'optional(ref(node))' }
+indexes:
+  parent_order: { target: Parent, order_by: [child, position, entity_id] }
+  observations: { target: RefObservation, order_by: [repository, refName, observedAt, entity_id] }
+actions:
+  ImportCommit:
+    required_perm: system_sync
+    params: { item: 'ref(node)', repository: str, algorithm: str, oid: str, tree: str, message: str, parents: 'list(str)' }
+    guards:
+      - 'not has(item, ObjectId) and not has(item, Commit)'
+      - '(algorithm == "sha1" and len(oid) == 40) or (algorithm == "sha256" and len(oid) == 64)'
+    body:
+      - { op: patch, target: item, component: ObjectId, fields: { repository: repository, algorithm: algorithm, oid: oid } }
+      - { op: patch, target: item, component: Commit, fields: { tree: tree, message: message, parents: parents } }
+  ResolveParent:
+    required_perm: system_sync
+    params: { link: 'ref(edge)', child: 'ref(node)', parent: 'ref(node)', position: int }
+    guards:
+      - 'not has(link, Parent) and child != parent and has(parent, Commit)'
+      - 'get(link, ParentSlot.position) == position and get(link, ParentSlot.oid) == get(parent, ObjectId.oid)'
+      - 'get(child, ObjectId.repository) == get(parent, ObjectId.repository) and get(child, ObjectId.algorithm) == get(parent, ObjectId.algorithm)'
+      - 'position >= 1 and position <= len(get(child, Commit.parents)) and contains(get(child, Commit.parents), get(parent, ObjectId.oid))'
+    body:
+      - { op: patch, target: link, component: Parent, fields: { child: child, parent: parent, position: position } }
+      - { op: patch, target: link, component: ParentOrder, fields: { position: position } }
+  ObserveRef:
+    required_perm: system_sync
+    params: { observation: 'ref(node)', repository: str, name: str, at: int, action: str, target: 'optional(ref(node))' }
+    guards:
+      - 'not has(observation, RefObservation) and (action == "delete") == (target == null)'
+    body:
+      - op: patch
+        target: observation
+        component: RefObservation
+        fields: { repository: repository, refName: name, observedAt: at, action: action, target: target }
+queries:
+  Parents:
+    params: { commit: 'ref(node)' }
+    body:
+      - { op: index_range, index: parent_order, prefix: [commit], limit: 128 }
+      - op: project
+        fields: { position: 'get(edge, ParentOrder.position)', parent: 'get(edge, Parent.parent)', tree: 'get(get(edge, Parent.parent), Commit.tree)' }
+  History:
+    params: { commit: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: commit
+        graph: { op: traverse, direction: outgoing, edge_filter: { primary_comp: Parent }, max_depth: 128 }
+      - op: project
+        fields: { commit: node, oid: 'get(node, ObjectId.oid)', tree: 'get(node, Commit.tree)', parents: 'get(node, Commit.parents)' }
+  Boundary:
+    params: { commit: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: commit
+        graph: { op: aggregate, direction: outgoing, edge_filter: { primary_comp: Parent }, value_expr: '1', reducer: count, limit: 1000 }
+      - op: project
+        fields: { declared: 'get(commit, Commit.parents)', resolved: acc, complete: 'len(get(commit, Commit.parents)) == acc' }
+  References:
+    params: { repository: str, name: str, at: int }
+    body:
+      - { op: index_range, index: observations, prefix: [repository, name], lte: at, limit: 256 }
+      - op: project
+        fields: { action: 'get(node, RefObservation.action)', target: 'get(node, RefObservation.target)', observedAt: 'get(node, RefObservation.observedAt)' }

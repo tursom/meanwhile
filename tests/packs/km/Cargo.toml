@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "km-s5"
+edition = "2021"
+version = "0.2.0"
+publish = false
+
+[dev-dependencies]
+meanwhile-blueprint = { path = "../../../native/v2/crates/blueprint" }
+meanwhile-compiler = { path = "../../../native/v2/crates/compiler" }
+meanwhile-compute = { path = "../../../native/v2/crates/compute" }
+meanwhile-index = { path = "../../../native/v2/crates/index" }
+meanwhile-model = { path = "../../../native/v2/crates/model" }
+meanwhile-runtime = { path = "../../../native/v2/crates/runtime" }
+meanwhile-store = { path = "../../../native/v2/crates/store" }
