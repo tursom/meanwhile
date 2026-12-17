@@ -35,7 +35,7 @@ class Deployment:
         with self.lock:
             if uid not in self.tenants:
                 host = LocalWorkspaces(folder(self.root, uid), NativeEngine(meanwhile_v2, msgpack),
-                                       read_packs(self.packs))
+                                       read_packs(self.packs), quota=lambda: self.quota)
                 self.tenants[uid] = Tenant(host, EventBus())
             return self.tenants[uid]
 
@@ -45,7 +45,8 @@ def tenant(request: Request) -> Tenant:
 
 
 def write(request: Request, body, commit, *, key='', branch='main', archive=False,
-          clone=False, preview=False, confirmed=False, principal: Principal | None = None):
+          clone=False, preview=False, confirmed=False, principal: Principal | None = None,
+          change_topic: str | None = None):
     state = request.app.state
     rule = request.state.policy
     p = principal or request.state.principal
@@ -63,6 +64,8 @@ def write(request: Request, body, commit, *, key='', branch='main', archive=Fals
         needed += len(canonical(owner.host.library().packs))
     if archive or clone:
         needed += usage(owner.host.path(key)) * (2 if clone else 1)
+    if rule.change_topic == 'workspace.deleted':
+        needed = 0
     return unit.run(principal=p.user_id, epoch=p.epoch, workspace_id=key, branch=branch,
-                    topic=None if preview else rule.change_topic, bytes_needed=needed,
+                    topic=None if preview else change_topic or rule.change_topic, bytes_needed=needed,
                     archive=archive, commit=commit)

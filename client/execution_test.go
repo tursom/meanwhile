@@ -114,6 +114,15 @@ func TestExecution(t *testing.T) {
 func TestV2RejectsConflictsBeforeIO(t *testing.T) {
 	serveRaw(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected network request") })
 	t.Setenv("STORY_TOKEN", "game-secret")
+	t.Setenv(manageToken, "manage-secret")
+	for _, input := range []string{
+		`{"expected_rev":1,"confirm":true}`,
+		`{"expected_rev":1,"confirm":false,"delete_token":"snapshot"}`,
+		`{"confirm":true,"delete_token":"snapshot"}`,
+		`{"expected_rev":null,"confirm":true,"delete_token":"snapshot"}`,
+	} {
+		guideContains(t, workspaceRun(t, true, input, "--workspace", "id", "delete"), "delete_token")
+	}
 	workspaceRun(t, true, `{}`, "--workspace", "..", "query")
 	workspaceRun(t, true, `{}`, "--workspace", "old", "--save", "new", "query")
 	workspaceRun(t, true, `{"token":null}`, "--workspace", "id", "apply")

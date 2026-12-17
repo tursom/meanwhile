@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import FastAPI, Request
@@ -7,7 +8,7 @@ from meanwhile.apps.collab import ChangeService, ImpactQueryService, ReviewServi
 from meanwhile.apps.core import MeanwhileError
 from meanwhile.apps.story import AuthorService, PlayService
 from meanwhile.contracts import (
-    ApplyOutcome, ApplyRequest, BudgetLimit, CommandBatch, ErrorCode, QueryOutcome,
+    ApplyOutcome, ApplyRequest, AuthorityToken, BudgetLimit, CommandBatch, ErrorCode, QueryOutcome,
     QueryRequest, ResumeRequest, Value,
 )
 from meanwhile.contracts.protocol import BarrierReplies, DTO, EphemeralBatch, Overlays, Search, Suspended, U64
@@ -54,10 +55,17 @@ def authority(request, key, *, writing=False, author=False, collab=False):
     return tenant(request).host.authority(key, p.user_id, p.epoch, perms, write=writing)
 
 
-def remember(request, key, result, token, branch, preview):
+@dataclass(frozen=True)
+class Pending:
+    token_id: str
+    token: AuthorityToken
+    branch: str
+    topic: str | None
+
+
+def remember(owner, key, result, pending: Pending):
     if 'continuation' in result:
-        p = request.state.principal
-        tenant(request).pending[key, result['continuation']] = (p.token_id, token, branch, preview)
+        owner.pending[key, result['continuation']] = pending
     return result
 
 
@@ -71,10 +79,11 @@ def execute(request, key, body: Apply, op):
                           collab=op in ('change', 'review'))
         req = ApplyRequest(branch=body.branch, expected_rev=body.expected_rev, batch=body.batch, token=token)
         if op.startswith('author'):
-            author = AuthorService(service, owner.host.approval_key(key))
-            if op == 'author_preview':
-                return author.preview(key, req)
-            result = author.apply(key, req, body.approval)
+            with owner.host.isolated(key) as isolated:
+                author = AuthorService(isolated, owner.host.approval_key(key))
+                if op == 'author_preview':
+                    return author.preview(key, req)
+                return author.apply(key, req, body.approval)
         elif op == 'change':
             result = ChangeService(service).submit(key, req)
         elif op == 'review':
@@ -85,7 +94,8 @@ def execute(request, key, body: Apply, op):
             result = PlayService(service).turn(key, req)
         else:
             result = service.apply(key, req)
-        return remember(request, key, result, token, body.branch, preview)
+        topic = None if preview else request.state.policy.change_topic
+        return remember(owner, key, result, Pending(request.state.principal.token_id, token, body.branch, topic))
 
     if op in ('verify', 'author_preview'):
         return commit()
@@ -113,7 +123,12 @@ def orchestrate(request, key, result):
         except (MeanwhileError, OSError, ValueError):
             # Preserve the native continuation for an explicit answer.
             break
-        result = resume_pending(request, key, Resume(continuation=pending.continuation, payload=replies))
+        try:
+            result = resume_pending(request, key, Resume(continuation=pending.continuation, payload=replies))
+        except MeanwhileError as error:
+            if not error.context.get('retryable'):
+                raise
+            break
     return result
 
 
@@ -122,21 +137,35 @@ def resume_pending(request, id, body):
     p = request.state.principal
     key = (id, body.continuation)
     pending = owner.pending.get(key)
-    if not pending or pending[0] != p.token_id:
-        raise MeanwhileError(ErrorCode.INVALID_CONTINUATION, 'unknown continuation')
-    _, token, branch, preview = pending
-    if p.epoch != token.auth_epoch:
-        raise MeanwhileError(ErrorCode.AUTH_EPOCH_EXPIRED, 'credentials changed')
+
+    def unknown():
+        return MeanwhileError(ErrorCode.INVALID_CONTINUATION, 'unknown continuation', context={'retryable': False})
+
+    if not pending or pending.token_id != p.token_id:
+        raise unknown()
 
     def commit():
+        # Another writer may have completed this wave while we waited for the lock.
+        if owner.pending.get(key) is not pending:
+            raise unknown()
+        # Forward the current epoch so the kernel also retires revoked state.
+        token = pending.token.model_copy(update={'auth_epoch': p.epoch})
         req = ResumeRequest(token=token, continuation=body.continuation, payload=body.payload)
-        result = owner.host.workspaces.resume(id, req)
+        try:
+            result = owner.host.workspaces.resume(id, req)
+        except MeanwhileError as error:
+            retryable = error.code == ErrorCode.INVALID_CONTINUATION and owner.pending.get(key) is pending
+            error.context['retryable'] = retryable
+            if not retryable:
+                owner.pending.pop(key, None)
+            raise
         owner.pending.pop(key, None)
-        return remember(request, id, result, token, branch, preview)
+        return remember(owner, id, result, pending)
 
-    if token.purpose == 'user_query':
+    if pending.token.purpose == 'user_query':
         return commit()
-    return write(request, body, commit, key=id, branch=branch, preview=preview)
+    return write(request, body, commit, key=id, branch=pending.branch,
+                 preview=pending.topic is None, change_topic=pending.topic)
 
 
 def read(request, key, body: Query, op):
@@ -150,7 +179,8 @@ def read(request, key, body: Query, op):
         result = PlayService(service).context(key, req)
     else:
         result = service.query(key, req)
-    return remember(request, key, result, token, req.branch, True)
+    pending = Pending(request.state.principal.token_id, token, req.branch, None)
+    return remember(tenant(request), key, result, pending)
 
 
 def register(app: FastAPI):

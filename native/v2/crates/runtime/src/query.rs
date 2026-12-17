@@ -3,7 +3,7 @@
 use crate::eval::{args, eval};
 use crate::view::{view, view_version, View, WorkingSetOverlay};
 use crate::{
-    EphemeralBatch, OverlayRequest, Pending, QueryOutcome, QueryRequest, ResumePayload,
+    bad_reply, EphemeralBatch, OverlayRequest, Pending, QueryOutcome, QueryRequest, ResumePayload,
     RuntimeEngine, SearchChunk, SearchRequest,
 };
 use meanwhile_blueprint::{CompiledPackSet, ExprPlanId, GraphSpecId, QueryPlan, QueryStmt};
@@ -27,8 +27,9 @@ fn invalid(message: &str) -> KernelError {
     KernelError::new(ErrorCode::SchemaInvalid, message)
 }
 
-fn bad_reply() -> KernelError {
-    KernelError::new(ErrorCode::InvalidContinuation, "unexpected query reply")
+pub(super) enum Reply {
+    Search(SearchChunk),
+    Overlays(Vec<EphemeralBatch>, bool, BudgetMeter),
 }
 
 pub(crate) struct QueryEngine {
@@ -121,37 +122,75 @@ impl QueryEngine {
         cursor.run(engine, snapshot.as_ref(), packs, req, Next::Continue)
     }
 
-    pub(crate) fn resume_query(
+    pub(super) fn prepare_reply(
+        &self,
+        snapshot: &dyn Snapshot,
+        packs: &CompiledPackSet,
+        payload: ResumePayload,
+    ) -> Result<Reply, KernelError> {
+        match (&self.wait, payload) {
+            (Wait::Search(request), ResumePayload::Search { chunks }) => {
+                let [chunk] = chunks.try_into().map_err(|_| bad_reply())?;
+                let valid = match &chunk {
+                    SearchChunk::Loaded {
+                        search_index,
+                        indexed_rev,
+                        ..
+                    } => {
+                        search_index == &request.search_index
+                            && *indexed_rev <= request.snapshot_rev
+                    }
+                    SearchChunk::Unavailable { search_index, .. } => {
+                        search_index == &request.search_index
+                    }
+                };
+                valid.then_some(Reply::Search(chunk)).ok_or_else(bad_reply)
+            }
+            (Wait::Overlay { requests, .. }, ResumePayload::Overlays { chunks }) => {
+                let (loaded, complete) =
+                    Cursor::accept_overlays(packs, requests, chunks, &self.req.overlays)?;
+                let mut budget = self.cursor.budget.clone();
+                // Only the new slice is charged. A failed mount must not change the cursor.
+                view(
+                    snapshot,
+                    packs,
+                    &self.req.token,
+                    &WorkingSetOverlay::default(),
+                    &loaded,
+                )
+                .map_err(|_| bad_reply())?
+                .charge_overlays(&mut budget)?;
+                Ok(Reply::Overlays(loaded, complete, budget))
+            }
+            _ => Err(bad_reply()),
+        }
+    }
+
+    pub(super) fn resume_query(
         self,
         engine: &RuntimeEngine,
         snapshot: Box<dyn Snapshot>,
         packs: &CompiledPackSet,
-        payload: ResumePayload,
+        reply: Reply,
     ) -> Result<QueryOutcome, KernelError> {
         let Self {
             mut req,
             mut cursor,
             wait,
         } = self;
-        let next = match (wait, payload) {
-            (Wait::Search(request), ResumePayload::Search { chunks }) => {
-                let [chunk] = chunks.try_into().map_err(|_| bad_reply())?;
-                Next::Search(request, chunk)
-            }
-            (Wait::Overlay { requests, replay }, ResumePayload::Overlays { chunks }) => {
-                let loaded = cursor.accept_overlays(packs, requests, chunks, &req.overlays)?;
+        let next = match (wait, reply) {
+            (Wait::Search(request), Reply::Search(chunk)) => Next::Search(request, chunk),
+            (Wait::Overlay { requests, replay }, Reply::Overlays(loaded, complete, budget)) => {
+                cursor.budget = budget;
+                cursor.complete &= complete;
+                cursor.resolved.extend(
+                    requests
+                        .into_iter()
+                        .map(|r| (r.authority_scope, r.evidence_ref)),
+                );
                 if loaded.is_empty() {
                     Next::Continue
                 } else {
-                    // Charge only the newly mounted slice, never previously paid nodes.
-                    view(
-                        snapshot.as_ref(),
-                        packs,
-                        &req.token,
-                        &WorkingSetOverlay::default(),
-                        &loaded,
-                    )?
-                    .charge_overlays(&mut cursor.budget)?;
                     req.overlays.extend(loaded);
                     match replay {
                         Some((graph, seeds)) => Next::Traverse(graph, seeds),

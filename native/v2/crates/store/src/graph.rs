@@ -6,13 +6,15 @@ use crate::{
     EntityId, EntityRef, Hash32, IndexHit, KernelError, Node, NodeId, PatchOp, Revision, ScopeId,
     ScopedChangeSet, Snapshot, Value,
 };
-use meanwhile_blueprint::{CompiledCompSchema, CompiledPackSet, TargetKind};
+use meanwhile_blueprint::{CompiledCompSchema, CompiledPackSet};
 use meanwhile_model::ErrorCode;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
+
+mod patches;
 
 #[derive(Serialize)]
 struct Metadata {
@@ -167,56 +169,36 @@ impl Root {
 
     /// Work on an unpublished root. No cache, history or log mutations until
     /// every patch and every outbox row has succeeded.
-    pub fn apply(&mut self, changes: &mut ScopedChangeSet) -> Result<(), KernelError> {
-        let schemas = self.meta.clone();
-        let mut deliveries = Vec::new();
-        for patch in changes.patches.drain(..) {
-            match patch {
-                PatchOp::PutNode { scope, node } => {
-                    schemas.check(&node.components, false)?;
-                    self.scope(scope).nodes.insert(node.id.clone(), node);
-                }
-                PatchOp::DeleteNode { scope, id } => {
-                    self.scope(scope).nodes.remove(&id).ok_or_else(missing)?;
-                }
-                PatchOp::PutEdge { scope, edge } => self.scope(scope).put_edge(edge, &schemas)?,
-                PatchOp::DeleteEdge { scope, id } => {
-                    let graph = self.scope(scope);
-                    let old = graph.edges.remove(&id).ok_or_else(missing)?;
-                    graph.adjacency(&old, &schemas, false);
-                }
-                PatchOp::SetComponent {
-                    scope,
-                    entity,
-                    comp,
-                    value,
-                } => self
-                    .scope(scope)
-                    .component(entity, comp, Some(value), &schemas)?,
-                PatchOp::RemoveComponent {
-                    scope,
-                    entity,
-                    comp,
-                } => self.scope(scope).component(entity, comp, None, &schemas)?,
-                PatchOp::PutAudit { key, value } => {
-                    persistent(&value)?;
-                    self.audit.insert(key, Block::new(value));
-                }
-                PatchOp::AppendInbox {
-                    scope,
-                    mut delivery,
-                } => {
-                    if scope != delivery.target_scope {
-                        return Err(invalid("delivery target mismatch"));
-                    }
-                    persistent(&delivery.payload)?;
-                    delivery.at_rev = self.revision;
-                    deliveries.push(delivery);
-                }
+    pub fn apply(
+        &mut self,
+        base: &dyn Snapshot,
+        changes: &mut ScopedChangeSet,
+    ) -> Result<(), KernelError> {
+        let meta = self.meta.clone();
+        let staged = patches::prepare(base, &meta.schemas, std::mem::take(&mut changes.patches))?;
+        for ((scope, id), node) in staged.nodes {
+            let nodes = &mut self.scope(scope).nodes;
+            if let Some(node) = node {
+                nodes.insert(id, node);
+            } else {
+                nodes.remove(&id);
             }
         }
+        for ((scope, id), edge) in staged.edges {
+            let graph = self.scope(scope);
+            if let Some(edge) = edge {
+                graph.put_edge(edge, &meta);
+            } else if let Some(old) = graph.edges.remove(&id) {
+                graph.adjacency(&old, &meta, false);
+            }
+        }
+        for (key, value) in staged.audit {
+            self.audit.insert(key, Block::new(value));
+        }
+        let mut deliveries = staged.deliveries;
         deliveries.sort_by_key(|d| d.at_seq);
-        for delivery in deliveries {
+        for mut delivery in deliveries {
+            delivery.at_rev = self.revision;
             let graph = self.scope(delivery.target_scope.clone());
             graph.delivered = graph
                 .delivered
@@ -225,11 +207,7 @@ impl Root {
             graph.inbox.edit().insert(graph.delivered, delivery);
         }
         for entry in &changes.outbox {
-            persistent(&entry.payload)?;
-            if matches!(entry.entity, Some(EntityRef::Ephemeral { .. })) {
-                return Err(ephemeral());
-            }
-            if let Some(update) = Update::parse(entry)? {
+            if let Some(update) = patches::checked_update(entry)? {
                 if update.row.is_none()
                     && !self
                         .scopes
@@ -271,69 +249,8 @@ pub(crate) fn persistent(value: &Value) -> Result<(), KernelError> {
     }
 }
 
-impl Metadata {
-    fn check(
-        &self,
-        components: &BTreeMap<CompTypeId, Value>,
-        edge: bool,
-    ) -> Result<(), KernelError> {
-        if edge && components.is_empty() {
-            return Err(invalid("edge requires a component"));
-        }
-        for (id, value) in components {
-            persistent(value)?;
-            if let Some(schema) = self.schemas.get(id) {
-                if schema.ephemeral {
-                    return Err(ephemeral());
-                }
-                if matches!(
-                    (&schema.target, edge),
-                    (TargetKind::Node, true) | (TargetKind::Edge, false)
-                ) {
-                    return Err(invalid("component target mismatch"));
-                }
-                if !schema.requires.iter().all(|c| components.contains_key(c)) {
-                    return Err(invalid("missing required component"));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 impl Scope {
-    fn component(
-        &mut self,
-        entity: EntityId,
-        comp: CompTypeId,
-        value: Option<Value>,
-        meta: &Metadata,
-    ) -> Result<(), KernelError> {
-        let apply = |components: &mut BTreeMap<CompTypeId, Value>| -> Result<(), KernelError> {
-            if let Some(value) = value {
-                components.insert(comp, value);
-            } else {
-                components.remove(&comp).ok_or_else(missing)?;
-            }
-            Ok(())
-        };
-        match entity {
-            EntityId::Node(id) => {
-                let mut node = self.nodes.get(&id).ok_or_else(missing)?.clone();
-                apply(&mut node.components)?;
-                meta.check(&node.components, false)?;
-                self.nodes.insert(id, node);
-            }
-            EntityId::Edge(id) => {
-                let mut edge = self.edges.get(&id).ok_or_else(missing)?.clone();
-                apply(&mut edge.components)?;
-                self.put_edge(edge, meta)?;
-            }
-        }
-        Ok(())
-    }
-    fn put_edge(&mut self, edge: Edge, meta: &Metadata) -> Result<(), KernelError> {
-        meta.check(&edge.components, true)?;
+    fn put_edge(&mut self, edge: Edge, meta: &Metadata) {
         if let Some(old) = self.edges.get(&edge.id) {
             if old.src == edge.src
                 && old.dst == edge.dst
@@ -341,13 +258,12 @@ impl Scope {
                 && old.components.keys().eq(edge.components.keys())
             {
                 self.edges.insert(edge.id.clone(), edge);
-                return Ok(());
+                return;
             }
             self.adjacency(&old.clone(), meta, false);
         }
         self.adjacency(&edge, meta, true);
         self.edges.insert(edge.id.clone(), edge);
-        Ok(())
     }
     fn adjacency(&mut self, edge: &Edge, meta: &Metadata, add: bool) {
         let bits = component_mask(edge);

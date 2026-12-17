@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { routes } from '../gen/client'
+import type { Workspace } from '../resources'
 import { unwrap, useSession } from '../session'
 
 const operations = {
@@ -8,10 +9,12 @@ const operations = {
 }
 type Operation = keyof typeof operations
 interface Props {
-  id: string; branch: string; revision: number
+  workspace: Workspace; branch: string
   changed: (target?: string) => void
 }
-export function Manage({ id, branch, revision, changed }: Props) {
+export function Manage({ workspace, branch, changed }: Props) {
+  const { id, branches, delete_token } = workspace
+  const revision = branches[branch]
   const { sdk, cache } = useSession()
   const [op, setOp] = useState<Operation>('branches')
   const [busy, setBusy] = useState(false)
@@ -31,7 +34,10 @@ export function Manage({ id, branch, revision, changed }: Props) {
     if (!destructive && (!name || (creates && (/[/\\]/.test(name) || ['.', '..'].includes(name))))) {
       setError('请检查目标名称'); return
     }
-    if (destructive && !confirm(`确认${operations[op]}？\n${id} · ${branch} · #${revision}${op === 'delete' ? '\n所有分支和归档都会删除，此操作不可恢复。' : ''}`)) return
+    if (op === 'delete') {
+      const heads = Object.entries(branches).map(([name, rev]) => `${name} · #${rev}`).join('\n')
+      if (!confirm(`确认删除工作区「${id}」？\n所有分支和归档都会删除，此操作不可恢复。\n${heads}`)) return
+    } else if (op === 'undo' && !confirm(`确认${operations[op]}？\n${id} · ${branch} · #${revision}`)) return
     setBusy(true)
     try {
       switch (op) {
@@ -42,7 +48,11 @@ export function Manage({ id, branch, revision, changed }: Props) {
         case 'archive': await unwrap(sdk.POST(routes.WorkspacesIdArchive, named)); break
         case 'restore': await unwrap(sdk.POST(routes.WorkspacesIdRestore, { params, body: { ...pos, name, archive } })); break
         case 'undo': await unwrap(sdk.POST(routes.WorkspacesIdUndo, { params, body: pos })); break
-        case 'delete': await unwrap(sdk.DELETE(routes.WorkspacesId, { params, body: { ...pos, confirm: true } })); break
+        case 'delete': {
+          const body = { ...pos, confirm: true, delete_token }
+          await unwrap(sdk.DELETE(routes.WorkspacesId, { params, body }))
+          break
+        }
       }
       if (creates || op === 'delete') cache.invalidate({ topic: creates ? 'workspace.created' : 'workspace.deleted', workspace_id: creates ? name : id, branch })
       changed(op === 'delete' ? '' : creates ? name : undefined)

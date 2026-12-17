@@ -377,6 +377,7 @@ dependencies = [
 name = "meanwhile-index"
 version = "0.2.0"
 dependencies = [
+ "meanwhile-blueprint",
  "meanwhile-model",
  "serde",
 ]

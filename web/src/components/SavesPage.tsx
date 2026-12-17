@@ -50,7 +50,7 @@ function Details({ id, choose }: { id: string; choose: (id: string) => void }) {
           <div>作用域　{data.scopes.join(' · ')}</div>
           {Object.entries(data.tags).map(([key, rev]) => <small key={key}>{key} · #{rev}</small>)}
         </div>
-        <Manage key={branch} id={id} branch={branch} revision={revision} changed={name => name === undefined ? refresh() : choose(name)}/>
+        <Manage key={branch} workspace={data} branch={branch} changed={name => name === undefined ? refresh() : choose(name)}/>
       </div>
       <Timeline id={id} branch={branch} head={revision} key={JSON.stringify([branch, revision])}/>
     </div>}

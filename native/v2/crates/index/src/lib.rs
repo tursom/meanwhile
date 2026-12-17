@@ -13,7 +13,7 @@ mod pages;
 pub mod scoring;
 mod search;
 
-pub use analyze::postings;
+pub use analyze::{postings, postings_with_analyzers};
 pub use meanwhile_model::IndexHit;
 pub use pages::{IndexPages, IndexPartition, OrderedIndex, SearchIndex};
 

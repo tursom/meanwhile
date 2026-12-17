@@ -4,7 +4,7 @@ use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
 use meanwhile_compiler::PlanCache;
 use meanwhile_model::{ErrorCode, KernelError, NodeId, ScopeId};
 use meanwhile_runtime::{OperatorRegistry, ResumePayload, ResumeRequest, RuntimeEngine};
-use meanwhile_store::{initialize_nodes, BridgeSpec, MemoryBackend, PersistentBackend, WorldStore};
+use meanwhile_store::{BridgeSpec, MemoryBackend, PersistentBackend, WorldStore};
 use pyo3::{
     create_exception,
     exceptions::PyException,
@@ -17,6 +17,8 @@ use std::{
     io::Cursor,
     sync::{Arc, LazyLock},
 };
+
+mod bootstrap;
 
 create_exception!(meanwhile_v2, MeanwhileNativeError, PyException);
 static PLANS: LazyLock<Arc<PlanCache>> = LazyLock::new(|| Arc::new(PlanCache::new(64)));
@@ -132,6 +134,10 @@ struct Options {
     docs: Vec<BlueprintDoc>,
     bridges: Vec<BridgeSpec>,
     initial_nodes: BTreeMap<ScopeId, BTreeSet<NodeId>>,
+    initial_components: BTreeMap<ScopeId, BTreeMap<NodeId, bootstrap::Components>>,
+    initial_edges: BTreeMap<ScopeId, BTreeMap<meanwhile_model::EdgeId, bootstrap::Link>>,
+    initial_bindings: BTreeMap<String, bootstrap::Binding>,
+    binding_keys: BTreeSet<String>,
 }
 #[pyclass(frozen, module = "meanwhile_v2")]
 struct StoreHandle {
@@ -140,22 +146,17 @@ struct StoreHandle {
     runtime: RuntimeEngine,
 }
 impl StoreHandle {
-    fn open(uri: &str, options: Options) -> ResultOf<Self> {
+    fn open(uri: &str, mut options: Options) -> ResultOf<Self> {
         let packs = compile(&options.docs)?;
         if options.initial_nodes.values().any(BTreeSet::is_empty) {
             return Err(invalid("empty initial node set"));
         }
+        let bridges = std::mem::take(&mut options.bridges);
         let store: Box<dyn WorldStore> = match uri {
-            "memory" | "memory:" | "memory://" => {
-                Box::new(MemoryBackend::new(&packs, options.bridges))
-            }
-            _ => Box::new(PersistentBackend::open(uri, &packs, options.bridges)?),
+            "memory" | "memory:" | "memory://" => Box::new(MemoryBackend::new(&packs, bridges)),
+            _ => Box::new(PersistentBackend::open(uri, &packs, bridges)?),
         };
-        // Only bare identities can be bootstrapped. Indexed component writes
-        // always go through the action pipeline and its normal authorization.
-        if !options.initial_nodes.is_empty() {
-            initialize_nodes(store.as_ref(), options.initial_nodes)?;
-        }
+        options.bootstrap(store.as_ref(), &packs)?;
         Ok(Self {
             store,
             packs,

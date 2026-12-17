@@ -1,5 +1,6 @@
-use crate::analyze::LENGTH;
-use crate::{in_scope, postings, scan, IndexEngine, IndexPageReader, SearchHit, SearchResult};
+use crate::analyze::{postings_with_analyzers, ALL, LENGTH};
+use crate::{in_scope, scan, IndexEngine, IndexPageReader, SearchHit, SearchResult};
+use meanwhile_blueprint::AnalyzerKind;
 use meanwhile_model::{BudgetKind, BudgetMeter, EntityRef, ErrorCode, KernelError, ScopeId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -118,6 +119,27 @@ impl IndexEngine {
         limit: u32,
         budget: &mut BudgetMeter,
     ) -> Result<SearchResult, KernelError> {
+        Self::text_search_with_analyzers(
+            reader,
+            authorized_scopes,
+            search_name,
+            query,
+            ALL,
+            limit,
+            budget,
+        )
+    }
+
+    /// Search an index built with the specified subset of analyzers.
+    pub fn text_search_with_analyzers(
+        reader: &dyn IndexPageReader,
+        authorized_scopes: &[ScopeId],
+        search_name: &str,
+        query: &str,
+        analyzers: &[AnalyzerKind],
+        limit: u32,
+        budget: &mut BudgetMeter,
+    ) -> Result<SearchResult, KernelError> {
         if authorized_scopes.is_empty() {
             return Ok(SearchResult {
                 hits: Vec::new(),
@@ -133,7 +155,7 @@ impl IndexEngine {
         let mut corpus = Corpus::default();
         let mut scores = BTreeMap::new();
         let mut truncated_by = None;
-        let mut terms = postings(query);
+        let mut terms = postings_with_analyzers(query, analyzers);
         terms.remove(LENGTH);
         // Process whole words and pairs ahead of fuzzy evidence on a tight budget.
         let mut terms: Vec<_> = terms.into_keys().collect();

@@ -213,6 +213,66 @@ fn reject_unbounded_recursion_and_unpartitioned_search() {
 }
 
 #[test]
+fn index_filters_require_row_local_dependencies_even_inside_predicates() {
+    let source = |filter: &str| {
+        doc(
+            "p",
+            &format!(
+                "components:
+  Data:
+    target: node
+    fields:
+      active: {{type: bool}}
+      peer: {{type: 'ref(node)'}}
+      links: {{type: 'list(ref(node))'}}
+  Off: {{target: node, fields: {{disabled: {{type: bool}}}}}}
+predicates:
+  enabled: {{expr: 'not has(node, Off)'}}
+  local: {{params: {{item: 'ref(node)'}}, expr: 'get(item, Data.active)'}}
+indexes:
+  live:
+    target: Data
+    where: '{filter}'
+    order_by: [peer, entity_id]"
+            ),
+        )
+    };
+    for filter in [
+        "not has(node, Off)",
+        "not get(node, Off.disabled)",
+        "active or enabled()",
+        "get(peer, Data.active)",
+        "has(choose(active, peer, node), Data)",
+        "len(links) > 0",
+        "acc > 0",
+    ] {
+        let err = reject(&[source(filter)]);
+        assert_eq!(err.code, CompileError, "{filter}");
+        assert!(err.message.contains("index filter"), "{err:?}");
+        assert_eq!(err.span.unwrap().rule, "indexes.live.where");
+    }
+    compile_pack_set(&[source(
+        "active and has(node, Data) and get(self, Data.active) and local(node)",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn index_names_are_shared_between_kinds_only_within_a_pack() {
+    let ordered = "indexes: {I: {target: Data, order_by: [s]}}";
+    let search = "search_indexes: {I: {target: Data, fields: [s], analyzers: [token_bm25]}}";
+    let component = "components: {Data: {target: node, fields: {s: {type: str}}}}";
+    let err = reject(&[doc("p", &format!("{component}\n{ordered}\n{search}"))]);
+    assert_eq!(err.code, SchemaInvalid);
+    assert_eq!(err.span.unwrap().rule, "search_indexes.I");
+    compile_pack_set(&[
+        doc("p", &format!("{component}\n{ordered}")),
+        doc("q", &format!("{component}\n{search}")),
+    ])
+    .unwrap();
+}
+
+#[test]
 fn empty_emissions_preserve_the_back_edge_location() {
     let src = "occurrences: {A: {fields: {}}, B: {fields: {}}}
 reactions:

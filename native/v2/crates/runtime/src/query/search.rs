@@ -9,11 +9,17 @@ impl Cursor {
         cx: &Context<'_>,
         request: &SearchRequest,
     ) -> Result<Vec<SearchHit>, KernelError> {
-        let result = IndexEngine::text_search(
+        let spec = cx
+            .packs
+            .search_indexes
+            .get(&request.search_index)
+            .ok_or_else(|| invalid("unknown search index"))?;
+        let result = IndexEngine::text_search_with_analyzers(
             cx.view,
             &request.authorized_scopes,
             &request.search_index,
             &request.query_text,
+            &spec.analyzers,
             request.limit,
             &mut self.budget,
         )?;
@@ -27,20 +33,12 @@ impl Cursor {
         request: SearchRequest,
         chunk: SearchChunk,
     ) -> Result<(), KernelError> {
+        // The index and revision were checked before consuming the continuation.
         let (mut hits, lag) = match chunk {
             SearchChunk::Loaded {
-                search_index,
-                indexed_rev,
-                hits,
-            } if search_index == request.search_index && indexed_rev <= request.snapshot_rev => {
-                (hits, indexed_rev < request.snapshot_rev)
-            }
-            SearchChunk::Unavailable { search_index, .. }
-                if search_index == request.search_index =>
-            {
-                (vec![], true)
-            }
-            _ => return Err(bad_reply()),
+                indexed_rev, hits, ..
+            } => (hits, indexed_rev < request.snapshot_rev),
+            SearchChunk::Unavailable { .. } => (vec![], true),
         };
         let prior = self.text.take();
         let mut scores = BTreeMap::new();
@@ -71,7 +69,7 @@ impl Cursor {
             .packs
             .search_indexes
             .get(&request.search_index)
-            .ok_or_else(bad_reply)?;
+            .ok_or_else(|| invalid("unknown search index"))?;
         // Order the partition-authorized candidates before examining the
         // budget. Even a partial prefix must be independent of host order.
         hits.retain(|hit| {

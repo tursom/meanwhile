@@ -49,7 +49,8 @@ def test_cli_approval_replay_resume_and_fork(client, tmp_path):
             'Initialize', now=dict(t='int', v=0), unit=dict(t='str', v='minute'))]))
         run('apply', init, fail='UNAUTHORIZED')
         preview = run('author-preview', init)
-        assert run('show')['branches'] == {'main': 1}
+        initial = run('show')
+        assert initial['branches'] == {'main': 1}
         approved = dict(init, approval=preview['approval'], confirm=True)
         run('author-apply', dict(approved, expected_rev=2), fail='UNAUTHORIZED')
         assert run('author-apply', approved)['revision'] == 2
@@ -70,14 +71,22 @@ def test_cli_approval_replay_resume_and_fork(client, tmp_path):
         assert run('context', view, '--branch', 'prior')['data']['v'][0]['v']['now']['v'] == 0
         assert run('timeline')['entries'][0]['revision'] == 4
         assert run('timeline', None, '--branch', 'prior')['entries'][0]['revision'] != 4
-        prior = run('show')['branches']['prior']
+        snapshot = run('show')
+        prior = snapshot['branches']['prior']
         copied = run('copy', dict(name='old', expected_rev=prior), '--branch', 'prior')
         assert copied['branches'] == {'main': prior}
         env['STORY_WORKSPACE'] = 'old'
         assert run('query', view)['data']['v'][0]['v']['now']['v'] == 0
         env['STORY_WORKSPACE'] = 'vault'
-        assert run('delete', dict(expected_rev=4, confirm=True))['id'] == 'vault'
+        delete = dict(expected_rev=4, confirm=True, delete_token=snapshot['delete_token'])
+        run('apply', dict(schedule, expected_rev=prior), '--branch', 'prior', '--request-id', 'prior-alarm')
+        run('delete', delete, fail='VERSION_CONFLICT')
+        current = run('show')
+        assert current['branches']['main'] == 4 and current['branches']['prior'] > prior
+        assert run('delete', dict(delete, delete_token=current['delete_token']))['id'] == 'vault'
         run('create', create)
+        run('delete', dict(expected_rev=1, confirm=True, delete_token=initial['delete_token']), fail='VERSION_CONFLICT')
+        assert run('show')['branches'] == initial['branches']
         run('author-apply', approved, fail='UNAUTHORIZED')
 
 

@@ -81,6 +81,37 @@ test('另一个标签页的分支事件刷新工作区，不重载资源库，�
   await expect(button(other, '双页')).toHaveCount(0)
 })
 
+test('删除工作区时新增分支使确认失效，重新核对所有分支后才能删除', async ({ page }) => {
+  await login(page)
+  await create(page, 'delete-demo')
+  await page.getByRole('combobox', { name: '操作', exact: true }).selectOption('delete')
+  const path = routes.WorkspacesId.replace('{id}', 'delete-demo')
+  // Add a branch after confirmation but before the DELETE reaches the real host.
+  await page.route(`**${path}`, async route => {
+    if (route.request().method() === 'DELETE') {
+      const result = await route.fetch({ url: `${route.request().url()}/branches`, method: 'POST',
+        postData: { name: 'side', expected_rev: 1 } })
+      expect(result.ok()).toBeTruthy()
+    }
+    await route.continue()
+  }, { times: 1 })
+  const confirmations: string[] = []
+  page.on('dialog', async dialog => {
+    confirmations.push(dialog.message())
+    await dialog.accept()
+  })
+  await button(page, '删除工作区').click()
+  await expect(page.getByRole('alert')).toContainText('VERSION_CONFLICT')
+  await expect(page.getByRole('option', { name: 'side' })).toBeAttached()
+  await button(page, '删除工作区').click()
+  await expect(page.getByRole('heading', { name: '工作区', exact: true })).toBeVisible()
+  await expect(button(page, 'delete-demo')).toHaveCount(0)
+  expect(confirmations).toHaveLength(2)
+  expect(confirmations[0]).not.toContain('side')
+  expect(confirmations[1]).toContain('main · #1')
+  expect(confirmations[1]).toContain('side · #2')
+})
+
 test('工坊提交完整文档并使用最新版本删除临时包', async ({ page }) => {
   await login(page)
   await button(page, '资源库').click()

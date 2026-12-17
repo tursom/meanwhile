@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Request
 
-from meanwhile.apps.core.local import Create, NamedPosition, Position, RestorePosition
+from meanwhile.apps.core.local import Create, Delete, NamedPosition, Position, RestorePosition
 from meanwhile.contracts import CompiledSummary
 from meanwhile.contracts.protocol import DTO, Timeline
 from meanwhile.server.host import tenant, write
@@ -14,10 +14,6 @@ class EditPack(DTO):
 
 class RemovePack(DTO):
     expected_revision: str
-
-
-class Delete(Position):
-    confirm: bool
 
 
 base = '/api/v2/workspaces'

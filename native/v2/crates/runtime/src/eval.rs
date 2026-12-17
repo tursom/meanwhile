@@ -99,6 +99,15 @@ pub(crate) fn args(
     Ok(values.values().cloned().collect())
 }
 pub(super) fn validate(value: &Value, ty: &str, view: &View<'_>) -> Result<(), KernelError> {
+    validate_value(value, ty, &|entity| view.visible(entity))
+}
+
+/// Bootstrap references are resolved against the complete incoming graph.
+pub fn validate_value(
+    value: &Value,
+    ty: &str,
+    visible: &impl Fn(&EntityRef) -> Result<bool, KernelError>,
+) -> Result<(), KernelError> {
     let bad = || KernelError::new(ErrorCode::SchemaInvalid, "type mismatch");
     if let Some(inner) = ty
         .strip_prefix("optional(")
@@ -107,7 +116,7 @@ pub(super) fn validate(value: &Value, ty: &str, view: &View<'_>) -> Result<(), K
         return if value == &Value::Null {
             Ok(())
         } else {
-            validate(value, inner, view)
+            validate_value(value, inner, visible)
         };
     }
     match value {
@@ -117,11 +126,11 @@ pub(super) fn validate(value: &Value, ty: &str, view: &View<'_>) -> Result<(), K
                 .and_then(|s| s.strip_suffix(')'))
                 .ok_or_else(bad)?;
             for v in items {
-                validate(v, inner, view)?;
+                validate_value(v, inner, visible)?;
             }
         }
         Value::Ref(entity) => {
-            if !view.visible(entity)? {
+            if !visible(entity)? {
                 return Err(missing());
             }
             let id = match entity {

@@ -19,11 +19,12 @@ const workspaceUsage = `Meanwhile v2 · story [--url URL] [--workspace ID] [--br
   me / list / packs / stories / show / studio / timeline
   create / branches / fork / tag / undo / copy / archive / restore / delete
   apply / query / resume / context / turn / verify
-  author-preview / author-apply / author-resume
+  author-preview / author-apply  创世遇到屏障即终止，调整草稿后重新预演
   change / review / impact / search / collab-resume
   apply --help / query --help   查看构建时蓝图操作和参数
   prompts / length              本地工具
 请求体从单个 JSON 文件或标准输入读取。版本、命令与审批以当前工作区为准。
+删除整个工作区前用 show 核对所有分支，提交同次读取的 expected_rev、delete_token 与 confirm=true。
 服务地址 STORY_URL，默认 http://127.0.0.1:8766。凭据按用途使用 STORY_TOKEN、STORY_MANAGE_TOKEN、STORY_AUTHOR_TOKEN、STORY_COLLAB_TOKEN。`
 
 type endpoint struct{ method, path, env string }
@@ -60,7 +61,6 @@ var endpoints = map[string]endpoint{
 	"verify":         {http.MethodPost, gen.WorkspacesIdStoryTurnsVerifyPath, gameToken},
 	"author-preview": {http.MethodPost, gen.WorkspacesIdStoryAuthorPreviewPath, authorToken},
 	"author-apply":   {http.MethodPost, gen.WorkspacesIdStoryAuthorApplyPath, authorToken},
-	"author-resume":  {http.MethodPost, gen.WorkspacesIdResumePath, authorToken},
 	"change":         {http.MethodPost, gen.WorkspacesIdCollabChangesPath, collabToken},
 	"review":         {http.MethodPost, gen.WorkspacesIdCollabReviewsPath, collabToken},
 	"impact":         {http.MethodPost, gen.WorkspacesIdCollabImpactPath, collabToken},
@@ -114,17 +114,27 @@ func (opt options) executionBody(cmd string, args []string, in io.Reader) (objec
 		}
 		body["batch"], _ = json.Marshal(batch)
 	}
-	if cmd == "author-apply" && (string(body["confirm"]) != "true" || len(body["approval"]) <= 2) {
-		return nil, errors.New("创世必须提交获批原稿、approval 与 confirm=true")
+	if cmd == "author-apply" {
+		var approval string
+		if string(body["confirm"]) != "true" || json.Unmarshal(body["approval"], &approval) != nil || strings.TrimSpace(approval) == "" {
+			return nil, errors.New("创世必须提交获批原稿、approval 与 confirm=true")
+		}
 	}
-	if cmd == "delete" && string(body["confirm"]) != "true" {
-		return nil, errors.New("删除工作区需要 confirm=true")
+	if cmd == "delete" {
+		var revision *uint64
+		var token string
+		if string(body["confirm"]) != "true" || json.Unmarshal(body["expected_rev"], &revision) != nil || revision == nil ||
+			json.Unmarshal(body["delete_token"], &token) != nil || strings.TrimSpace(token) == "" {
+			return nil, errors.New("删除工作区需要核对 show 返回的所有分支，提交 expected_rev、delete_token 与 confirm=true")
+		}
 	}
 	return body, nil
 }
 
 func (opt options) workspaceCommand(cmd string, args []string, in io.Reader, out io.Writer) error {
 	switch cmd {
+	case "author-resume":
+		return errors.New("INVALID_CONTINUATION · 创世操作无法续算，请调整草稿后重新预演")
 	case "prompts":
 		return runPrompts(args, out)
 	case "length":
@@ -200,11 +210,33 @@ func (opt options) workspaceCommand(cmd string, args []string, in io.Reader, out
 	}
 	var valid = true
 	switch cmd {
-	case "apply", "turn", "verify", "author-apply", "change", "review":
+	case "apply", "turn", "verify", "change", "review":
 		valid = gen.ApplyStatus(result.Status)
+	case "author-apply":
+		valid = result.Status == "committed"
+	case "author-preview":
+		var expected *uint64
+		var trial struct {
+			Preview struct {
+				Status       string            `json:"status"`
+				Continuation json.RawMessage   `json:"continuation"`
+				Revision     *uint64           `json:"revision"`
+				Replayed     *bool             `json:"replayed"`
+				Deliveries   []json.RawMessage `json:"deliveries"`
+				ViewData     object            `json:"view_data"`
+			} `json:"preview"`
+			Approval string `json:"approval"`
+		}
+		if json.Unmarshal(body.(object)["expected_rev"], &expected) != nil || expected == nil ||
+			json.Unmarshal(data, &trial) != nil || trial.Preview.Status != "committed" ||
+			trial.Preview.Revision == nil || *trial.Preview.Revision != *expected ||
+			trial.Preview.Replayed == nil || *trial.Preview.Replayed || trial.Preview.Deliveries == nil || trial.Preview.ViewData == nil ||
+			trial.Preview.Continuation != nil || strings.TrimSpace(trial.Approval) == "" {
+			return errors.New("创世预演未完整获批，无法续算或应用，请核对草稿后重新预演")
+		}
 	case "query", "context", "impact", "search":
 		valid = gen.QueryStatus(result.Status)
-	case "resume", "author-resume", "collab-resume":
+	case "resume", "collab-resume":
 		valid = gen.ApplyStatus(result.Status) || gen.QueryStatus(result.Status)
 	}
 	if !valid {

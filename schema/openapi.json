@@ -532,6 +532,12 @@
             "title": "Confirm",
             "type": "boolean"
           },
+          "delete_token": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Delete Token",
+            "type": "string"
+          },
           "expected_rev": {
             "exclusiveMaximum": 1.8446744073709552e+19,
             "minimum": 0.0,
@@ -541,7 +547,8 @@
         },
         "required": [
           "expected_rev",
-          "confirm"
+          "confirm",
+          "delete_token"
         ],
         "title": "Delete",
         "type": "object"

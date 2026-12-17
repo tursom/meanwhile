@@ -202,6 +202,38 @@ impl<'a> Lower<'a, '_> {
         self.indexes()
     }
 
+    // Scheduling and publication only revisit the modified component on this
+    // entity. Check the expanded plan so predicates cannot hide dependencies.
+    fn check_index_filter(&self, target: CompTypeId, expr: ExprPlanId) -> Check<()> {
+        use ExprOp::*;
+        let plan = &self.plan.expr_plans[expr as usize];
+        let schema = &self.plan.comp_schemas[&target];
+        let unsupported = |message| error(ErrorCode::CompileError, message);
+        for op in &plan.ops {
+            match *op {
+                LoadSlot(_, SlotRef::CurrentNode | SlotRef::SelfEntity) => {}
+                LoadSlot(_, SlotRef::CurrentEdge) if schema.target == TargetKind::Edge => {}
+                LoadSlot(..) => return Err(unsupported("unbound slot in index filter")),
+                HasComp(_, _, id) | GetField(_, _, id, _) if id != target => {
+                    return Err(unsupported(
+                        "index filters can only read the target component",
+                    ));
+                }
+                GetField(_, _, _, field) => {
+                    // References can be redacted independently of writes to this
+                    // row. Excluding them also rules out reads on other entities.
+                    if field_type(schema, &plan.fields[usize::from(field)])?.contains_ref() {
+                        return Err(unsupported(
+                            "index filters cannot read reference-valued fields",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn indexes(&mut self) -> Check<()> {
         let doc = self.doc;
         for (name, spec) in &doc.indexes {
@@ -228,8 +260,12 @@ impl<'a> Lower<'a, '_> {
             }
             let mut env = Env::default();
             env.index = Some(id);
-            let filter_expr =
-                self.optional(&env, &format!("{path}.where"), &spec.filter_expr, Ty::Bool)?;
+            let filter_path = format!("{path}.where");
+            let filter_expr = self.optional(&env, &filter_path, &spec.filter_expr, Ty::Bool)?;
+            if let Some(expr) = filter_expr {
+                self.check_index_filter(id, expr)
+                    .map_err(|e| at(e, doc, &filter_path))?;
+            }
             self.plan.indexes.insert(
                 format!("{}.{name}", doc.pack.id),
                 CompiledIndexSpec {
@@ -243,6 +279,12 @@ impl<'a> Lower<'a, '_> {
             let path = format!("search_indexes.{name}");
             self.mark(&path);
             let locate = |e| at(e, doc, &path);
+            // Both kinds share the qualified index name in the store and outbox.
+            if doc.indexes.contains_key(name) {
+                return Err(locate(invalid(format!(
+                    "search index {name} conflicts with ordered index of the same name"
+                ))));
+            }
             let id = self.component(&spec.target_component).map_err(locate)?;
             if !spec.scope_partitioned || spec.fields.is_empty() || spec.analyzers.is_empty() {
                 return Err(locate(invalid(

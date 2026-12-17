@@ -218,6 +218,32 @@ pub fn initialize_nodes(
     store: &dyn WorldStore,
     nodes: std::collections::BTreeMap<ScopeId, BTreeSet<NodeId>>,
 ) -> Result<Revision, KernelError> {
+    let nodes = nodes
+        .into_iter()
+        .flat_map(|(scope, ids)| {
+            ids.into_iter().map(move |id| {
+                (
+                    scope.clone(),
+                    Node {
+                        id,
+                        generation: Generation(1),
+                        components: Default::default(),
+                    },
+                )
+            })
+        })
+        .collect();
+    initialize_graph(store, nodes, vec![], vec![])
+}
+
+/// Trusted bootstrap only. The adapter resolves names and validates fields
+/// before passing the complete initial graph to this single CAS publication.
+pub fn initialize_graph(
+    store: &dyn WorldStore,
+    nodes: Vec<(ScopeId, Node)>,
+    edges: Vec<(ScopeId, Edge)>,
+    facets: Vec<(String, Value)>,
+) -> Result<Revision, KernelError> {
     use blocks::Content;
     use meanwhile_model::ErrorCode;
     if store.open_snapshot("main", None)?.revision() != Revision(0) {
@@ -226,27 +252,27 @@ pub fn initialize_nodes(
             "store already initialized",
         ));
     }
-    let mut patches = Vec::new();
-    let mut identities = Vec::new();
-    for (scope, ids) in nodes {
-        for id in ids {
-            identities.push((scope.clone(), id.clone()));
-            patches.push(PatchOp::PutNode {
-                scope: scope.clone(),
-                node: Node {
-                    id,
-                    generation: Generation(1),
-                    components: Default::default(),
-                },
-            });
-        }
-    }
-    if patches.is_empty() {
+    if nodes.is_empty() {
         return Err(KernelError::new(
             ErrorCode::SchemaInvalid,
             "empty initial node set",
         ));
     }
+    let request_digest = (nodes.digest(), (edges.digest(), facets.digest())).digest();
+    let patches = nodes
+        .into_iter()
+        .map(|(scope, node)| PatchOp::PutNode { scope, node })
+        .chain(
+            edges
+                .into_iter()
+                .map(|(scope, edge)| PatchOp::PutEdge { scope, edge }),
+        )
+        .chain(
+            facets
+                .into_iter()
+                .map(|(key, value)| PatchOp::PutAudit { key, value }),
+        )
+        .collect();
     store.commit(
         "main",
         Revision(0),
@@ -256,7 +282,7 @@ pub fn initialize_nodes(
         },
         Receipt {
             request_id: String::new(),
-            request_digest: identities.digest(),
+            request_digest,
             revision: Revision(0),
             payload: Value::Null,
         },

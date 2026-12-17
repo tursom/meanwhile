@@ -1,5 +1,6 @@
 """Per-owner file adapter. Only the native store opens world databases."""
 from contextlib import contextmanager
+import hmac
 import json
 from pathlib import Path
 from secrets import token_bytes
@@ -48,6 +49,11 @@ class Position(DTO):
     branch: Name = 'main'
 
 
+class Delete(Position):
+    confirm: bool
+    delete_token: Name
+
+
 class NamedPosition(Position):
     name: Name
     at: U64 | None = None
@@ -85,16 +91,19 @@ class DiskQuota:
         path = folder(self.root, user_id)
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.file_lock(path / '.writer'):
-            if (bytes_needed < 0 or usage(path) + bytes_needed > self.limit
-                    or shutil.disk_usage(path).free < bytes_needed):
+            # A zero reservation is for reclamation. Keep the writer lock and
+            # epoch check even when the owner is already above the limit.
+            if bytes_needed and (bytes_needed < 0 or usage(path) + bytes_needed > self.limit
+                                 or shutil.disk_usage(path).free < bytes_needed):
                 raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'insufficient disk quota')
             yield
 
 
 class LocalWorkspaces:
     """Lives as long as the host so native continuation handles survive requests."""
-    def __init__(self, root: Path, engine: NativeEngine, defaults: list[dict]):
+    def __init__(self, root: Path, engine: NativeEngine, defaults: list[dict], *, quota=None):
         self.root, self.engine, self.defaults = root, engine, defaults
+        self.quota = quota
         self.workspaces = WorkspaceService(engine)
         self.studio = StudioService(engine)
         self.lock = RLock()
@@ -126,8 +135,25 @@ class LocalWorkspaces:
                 raise MeanwhileError(ErrorCode.NOT_FOUND, 'unknown workspace') from None
             if not (path / 'store').is_file():
                 raise MeanwhileError(ErrorCode.STORAGE_CORRUPT, 'workspace store missing')
-            self.engine.open(key, f'sqlite:{path / "store"}', StoreOptions(docs=info['docs']))
+            self.engine.open(key, f'sqlite:{path / "store"}', self.store_options(info))
             return info
+
+    @staticmethod
+    def store_options(info: dict) -> StoreOptions:
+        return StoreOptions.model_validate({'docs': info['docs'], 'bridges': info.get('bridges', []),
+                                            'binding_keys': info.get('binding_keys', [])})
+
+    @contextmanager
+    def isolated(self, key: str):
+        """A one-shot job cannot leave a resumable transaction on the shared handle."""
+        engine = NativeEngine(self.engine.binding, self.engine.codec)
+        with self.lock:
+            options = self.store_options(self.open(key))
+            engine.open(key, f'sqlite:{self.path(key) / "store"}', options)
+            try:
+                yield WorkspaceService(engine)
+            finally:
+                engine.close(key)
 
     def approval_key(self, key: str) -> bytes:
         self.open(key)
@@ -140,9 +166,14 @@ class LocalWorkspaces:
                               scope_grants={s: ScopeGrant(perms=perms) for s in self.open(key)['scopes']})
 
     def describe(self, key: str) -> dict:
-        info = self.open(key)
-        return {'id': key, 'packs': [d['pack'] for d in info['docs']], 'scopes': info['scopes'],
-                **self.workspaces.branches(key)}
+        with self.lock:
+            info = self.open(key)
+            secret = (self.path(key) / 'approval.key').read_bytes()
+            state = self.workspaces.branches(key)
+            message = b'meanwhile.v2.workspace.delete\0' + canonical({'id': key, 'branches': state['branches']})
+            token = 'hmac-sha256:' + hmac.digest(secret, message, 'sha256').hex()
+            return {'id': key, 'packs': [d['pack'] for d in info['docs']], 'scopes': info['scopes'],
+                    **state, 'delete_token': token}
 
     def install(self, key: str, info: dict, initialize) -> dict:
         dest = self.path(key)
@@ -155,6 +186,16 @@ class LocalWorkspaces:
             (stage / 'manifest.json').write_bytes(canonical({**info, 'id': key}))
             # Even a copy or a recreated name at the same revision is a new target.
             (stage / 'approval.key').write_bytes(token_bytes(32))
+            if self.quota is not None:
+                # Measure the entire owner directory under the writer lock. Reopen
+                # the checkpointed database as describe() will, including WAL/SHM.
+                probe = NativeEngine(self.engine.binding, self.engine.codec)
+                try:
+                    probe.open(key, f'sqlite:{stage / "store"}', self.store_options(info))
+                    if usage(self.root) > self.quota():
+                        raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'insufficient disk quota')
+                finally:
+                    probe.close(key)
             stage.rename(dest)
         result = self.describe(key)
         return {**result, 'revision': result['branches']['main']}
@@ -165,23 +206,38 @@ class LocalWorkspaces:
             raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'library changed')
         docs = library.resolve(req.packs)
         options = StoreOptions(docs=docs, initial_nodes=req.initial_nodes)
+        return self.initialize(req.id, options)
+
+    def initialize(self, key: str, options: StoreOptions, *, source: dict | None = None) -> dict:
+        info = {'docs': options.docs, 'scopes': sorted(options.initial_nodes) or ['main'],
+                'bridges': [b.model_dump() for b in options.bridges], 'binding_keys': options.binding_keys}
+        if source is not None:
+            info['source'] = source
 
         def initialize(uri):
             # Close SQLite before publishing the directory (also required on Windows).
             staging = NativeEngine(self.engine.binding, self.engine.codec)
-            staging.open(req.id, uri, options)
-            staging.close(req.id)
+            staging.open(key, uri, options)
+            staging.close(key)
 
-        return self.install(req.id, {'docs': docs, 'scopes': sorted(req.initial_nodes) or ['main']}, initialize)
+        return self.install(key, info, initialize)
 
     def mutate(self, key: str, op: str, req: Position) -> dict:
+        if op == 'delete':
+            if not isinstance(req, Delete) or not req.confirm:
+                raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'confirmation required')
+            with self.lock:
+                current = self.describe(key)
+                if (current['branches'].get(req.branch) != req.expected_rev
+                        or not req.delete_token.isascii()
+                        or not hmac.compare_digest(req.delete_token, current['delete_token'])):
+                    raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'workspace or branch heads changed')
+                with TemporaryDirectory(dir=self.root) as temp:
+                    self.engine.close(key)
+                    self.path(key).rename(Path(temp) / 'deleted')
+            return {'id': key, 'revision': req.expected_rev}
         info = self.open(key)
         self.workspaces.require_revision(key, req.branch, req.expected_rev)
-        if op == 'delete':
-            with self.lock, TemporaryDirectory(dir=self.root) as temp:
-                self.engine.close(key)
-                self.path(key).rename(Path(temp) / 'deleted')
-            return {'id': key, 'revision': req.expected_rev}
         if op == 'undo':
             cmd = {'cmd': op, **req.model_dump()}
         elif isinstance(req, NamedPosition):

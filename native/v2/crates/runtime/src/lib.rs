@@ -10,7 +10,10 @@ use std::collections::{hash_map::RandomState, BTreeMap};
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+mod continuation_tests;
 mod eval;
+pub use eval::validate_value;
 mod pipeline;
 mod protocol;
 mod query;
@@ -34,7 +37,8 @@ struct Suspended {
 #[derive(Default)]
 struct ContinuationTable {
     next: u64,
-    entries: BTreeMap<String, Suspended>,
+    // A claimed slot still counts towards capacity while its reply is checked.
+    entries: BTreeMap<String, Option<Suspended>>,
 }
 
 pub struct RuntimeEngine {
@@ -44,6 +48,12 @@ pub struct RuntimeEngine {
 }
 fn invalid() -> KernelError {
     KernelError::new(ErrorCode::InvalidContinuation, "invalid continuation")
+}
+fn bad_reply() -> KernelError {
+    KernelError::new(
+        ErrorCode::InvalidContinuation,
+        "invalid reply, retry with the same continuation",
+    )
 }
 fn missing() -> KernelError {
     KernelError::new(ErrorCode::NotFound, "not found")
@@ -121,26 +131,29 @@ impl RuntimeEngine {
         let key = hex::encode(h.finalize());
         table.entries.insert(
             key.clone(),
-            Suspended {
+            Some(Suspended {
                 branch: branch.into(),
                 revision,
                 token: token.clone(),
                 visible,
                 digest: packs.pack_digest,
                 state,
-            },
+            }),
         );
         Ok(ContinuationToken(key))
     }
-    fn take(
+    fn take<T>(
         &self,
-        req: &ResumeRequest,
+        store: &dyn WorldStore,
+        req: ResumeRequest,
         packs: &CompiledPackSet,
         apply: bool,
-    ) -> Result<Suspended, KernelError> {
+        prepare: impl FnOnce(&Pending, &dyn Snapshot, ResumePayload) -> Result<T, KernelError>,
+    ) -> Result<(Pending, Box<dyn Snapshot>, T), KernelError> {
         let mut table = self.continuations.lock().map_err(|_| invalid())?;
         let key = &req.continuation.0;
-        let active = table.entries.get(key).ok_or_else(invalid)?;
+        let slot = table.entries.get_mut(key).ok_or_else(invalid)?;
+        let active = slot.as_ref().ok_or_else(invalid)?;
         if active.token.auth_epoch != req.token.auth_epoch {
             table.entries.remove(key);
             return Err(KernelError::new(
@@ -148,13 +161,41 @@ impl RuntimeEngine {
                 "authorization changed",
             ));
         }
-        if req.token != active.token
-            || packs.pack_digest != active.digest
-            || matches!(active.state, Pending::Apply(_)) != apply
-        {
+        if req.token != active.token || packs.pack_digest != active.digest {
             return Err(invalid());
         }
-        table.entries.remove(key).ok_or_else(invalid)
+        if matches!(active.state, Pending::Apply(_)) != apply {
+            return Err(bad_reply());
+        }
+        let active = slot.take().ok_or_else(invalid)?;
+        drop(table);
+
+        // Never hold the table mutex across store reads or untrusted reply validation.
+        // Snapshot errors are terminal. Only rejected input restores the untouched state.
+        let checked = (|| {
+            let at = (!apply).then_some(active.revision);
+            let snapshot = store.open_snapshot(&active.branch, at)?;
+            if snapshot.revision() != active.revision {
+                return Err(KernelError::new(
+                    ErrorCode::VersionConflict,
+                    "branch advanced",
+                ));
+            }
+            active.check(snapshot.as_ref(), packs)?;
+            let reply = prepare(&active.state, snapshot.as_ref(), req.payload)?;
+            Ok((snapshot, reply))
+        })();
+        let mut table = self.continuations.lock().map_err(|_| invalid())?;
+        match checked {
+            Err(error) if error.code == ErrorCode::InvalidContinuation => {
+                table.entries.insert(key.clone(), Some(active));
+                Err(error)
+            }
+            result => {
+                table.entries.remove(key);
+                result.map(|(snapshot, reply)| (active.state, snapshot, reply))
+            }
+        }
     }
     pub fn resume_apply(
         &self,
@@ -162,19 +203,17 @@ impl RuntimeEngine {
         packs: &CompiledPackSet,
         req: ResumeRequest,
     ) -> Result<ApplyOutcome, KernelError> {
-        let active = self.take(&req, packs, true)?;
-        let snapshot = store.open_snapshot(&active.branch, None)?;
-        if snapshot.revision() != active.revision {
-            return Err(KernelError::new(
-                ErrorCode::VersionConflict,
-                "branch advanced",
-            ));
-        }
-        active.check(snapshot.as_ref(), packs)?;
-        let Pending::Apply(tx) = active.state else {
+        let (state, snapshot, reply) =
+            self.take(store, req, packs, true, |state, _, payload| {
+                let Pending::Apply(tx) = state else {
+                    return Err(invalid());
+                };
+                tx.prepare_reply(payload)
+            })?;
+        let Pending::Apply(tx) = state else {
             return Err(invalid());
         };
-        tx.resume(self, store, snapshot, packs, req.payload)
+        tx.resume(self, store, snapshot, packs, reply)
     }
     pub fn resume_query(
         &self,
@@ -182,20 +221,27 @@ impl RuntimeEngine {
         packs: &CompiledPackSet,
         req: ResumeRequest,
     ) -> Result<QueryOutcome, KernelError> {
-        let active = self.take(&req, packs, false)?;
-        let snapshot = store.open_snapshot(&active.branch, Some(active.revision))?;
-        active.check(snapshot.as_ref(), packs)?;
-        let Pending::Query(query) = active.state else {
+        let (state, snapshot, reply) =
+            self.take(store, req, packs, false, |state, snapshot, payload| {
+                let Pending::Query(query) = state else {
+                    return Err(invalid());
+                };
+                query.prepare_reply(snapshot, packs, payload)
+            })?;
+        let Pending::Query(query) = state else {
             return Err(invalid());
         };
-        query.resume_query(self, snapshot, packs, req.payload)
+        query.resume_query(self, snapshot, packs, reply)
     }
 }
 impl Suspended {
     fn check(&self, snapshot: &dyn Snapshot, packs: &CompiledPackSet) -> Result<(), KernelError> {
         check_lock(snapshot, packs)?;
         if self.visible != view::view_version(snapshot, &self.token)? {
-            return Err(invalid());
+            return Err(KernelError::new(
+                ErrorCode::VersionConflict,
+                "snapshot changed",
+            ));
         }
         Ok(())
     }

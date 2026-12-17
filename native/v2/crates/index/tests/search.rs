@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+use meanwhile_blueprint::AnalyzerKind::{CjkNgram, FuzzyTrigram, TokenBm25};
 use meanwhile_index::{
-    postings, IndexEngine, IndexHit, IndexPageReader, IndexPages, SearchHit, SearchResult,
+    postings, postings_with_analyzers, IndexEngine, IndexHit, IndexPageReader, IndexPages,
+    SearchHit, SearchResult,
 };
 use meanwhile_model::{
     BudgetKind, BudgetLimit, BudgetMeter, EntityId, EntityRef, ErrorCode, Generation, KernelError,
@@ -67,6 +69,30 @@ fn posting_protocol_counts_lexical_length_and_preserves_boundaries() {
     assert!(!terms.contains_key("b:单日"));
     assert!(postings(" \t，...!").is_empty());
     assert_eq!(postings("dl")["w:dl"], 1);
+}
+
+#[test]
+fn enabled_analyzers_control_frequencies_boundaries_and_document_length() {
+    let analyze = |kinds: &[_]| postings_with_analyzers("中Ab文 ab x", kinds);
+    assert_eq!(
+        analyze(&[TokenBm25]),
+        BTreeMap::from([("dl".into(), 3), ("w:ab".into(), 2), ("w:x".into(), 1),])
+    );
+    assert_eq!(
+        analyze(&[FuzzyTrigram]),
+        BTreeMap::from([("dl".into(), 2), ("t:^ab".into(), 2), ("t:ab$".into(), 2),])
+    );
+    assert_eq!(
+        analyze(&[CjkNgram]),
+        BTreeMap::from([("dl".into(), 2), ("c:中".into(), 1), ("c:文".into(), 1),])
+    );
+    assert_eq!(analyze(&[TokenBm25, FuzzyTrigram, TokenBm25])["dl"], 3);
+    assert_eq!(
+        analyze(&[TokenBm25, CjkNgram, FuzzyTrigram]),
+        postings("中Ab文 ab x")
+    );
+    assert!(postings_with_analyzers("x", &[FuzzyTrigram]).is_empty());
+    assert!(postings_with_analyzers("中文", &[TokenBm25]).is_empty());
 }
 
 #[test]

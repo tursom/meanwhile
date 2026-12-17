@@ -146,9 +146,10 @@ def test_author_rejects_wrong_target_key_and_malformed_approval(draft):
 def test_suspended_preview_cannot_authorize_a_write(draft):
     engine = Engine()
     engine.suspended = True
-    result = AuthorService(WorkspaceService(engine), b'key').preview('w', draft)
-    assert result['approval'] is None
-    text = GuidanceService().render(result['preview'])
+    with pytest.raises(MeanwhileError, match='无法续算') as rejected:
+        AuthorService(WorkspaceService(engine), b'key').preview('w', draft)
+    assert rejected.value.code == ErrorCode.GUARD_REJECTED and rejected.value.written is False
+    text = GuidanceService().render(engine.apply('w', draft.model_dump()))
     assert '等待' in text and 'private' not in text
 
 

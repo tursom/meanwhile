@@ -776,6 +776,8 @@ export interface components {
             branch?: string;
             /** Confirm */
             confirm: boolean;
+            /** Delete Token */
+            delete_token: string;
             /** Expected Rev */
             expected_rev: number;
         };

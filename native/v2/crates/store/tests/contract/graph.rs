@@ -195,6 +195,80 @@ fn edge_retarget_component_changes_and_delete_refresh_both_directions() {
 }
 
 #[test]
+fn component_dependencies_use_the_final_edge_including_stored_components() {
+    let db = graph();
+    let id = EdgeId("e".into());
+    let set = |comp| PatchOp::SetComponent {
+        scope: scope(),
+        entity: EntityId::Edge(id.clone()),
+        comp: CompTypeId(comp),
+        value: Value::Int(1),
+    };
+    let remove = |comp| PatchOp::RemoveComponent {
+        scope: scope(),
+        entity: EntityId::Edge(id.clone()),
+        comp: CompTypeId(comp),
+    };
+    // Component 5 requires 1, including when first installed via PutEdge.
+    commit(&db, vec![edge("e", "a", "b", &[2, 5]), set(1)]);
+    commit(&db, vec![set(5)]);
+    let pinned = snapshot(&db);
+    let invalid = vec![remove(1), edge("other", "a", "b", &[1])];
+    let err = db
+        .commit(
+            "main",
+            pinned.revision(),
+            changes(invalid),
+            receipt("invalid"),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::SchemaInvalid);
+    assert_eq!(snapshot(&db).revision(), pinned.revision());
+    assert!(db.get_receipt("invalid").unwrap().is_none());
+
+    commit(&db, vec![remove(1), remove(5)]);
+    assert_eq!(scan(&*pinned, "a", Direction::Outgoing, Some(1)).len(), 1);
+    assert!(scan(&*snapshot(&db), "a", Direction::Outgoing, Some(1)).is_empty());
+    commit(&db, vec![set(5), set(1)]);
+    let rows = scan(&*snapshot(&db), "b", Direction::Incoming, Some(1));
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].comp_bitset.contains(CompTypeId(5)));
+}
+
+#[test]
+fn component_dependencies_skip_deleted_edges_but_never_mask_invalid_patches() {
+    let db = graph();
+    let delete = || PatchOp::DeleteEdge {
+        scope: scope(),
+        id: EdgeId("e".into()),
+    };
+    let set = |comp| PatchOp::SetComponent {
+        scope: scope(),
+        entity: EntityId::Edge(EdgeId("e".into())),
+        comp: CompTypeId(comp),
+        value: Value::Int(1),
+    };
+    let rev = commit(&db, vec![edge("e", "a", "b", &[1])]);
+    for (patches, code) in [
+        (vec![delete(), set(1)], ErrorCode::NotFound),
+        (vec![set(4), delete()], ErrorCode::EphemeralWriteForbidden),
+        (vec![set(0), delete()], ErrorCode::SchemaInvalid),
+        (
+            vec![edge("e", "a", "b", &[]), set(1)],
+            ErrorCode::SchemaInvalid,
+        ),
+    ] {
+        let err = db
+            .commit("main", rev, changes(patches), receipt("invalid"))
+            .unwrap_err();
+        assert_eq!(err.code, code);
+        assert_eq!(snapshot(&db).revision(), rev);
+    }
+    commit(&db, vec![edge("e", "a", "b", &[5]), delete()]);
+    assert!(scan(&*snapshot(&db), "a", Direction::Outgoing, None).is_empty());
+}
+
+#[test]
 fn invalid_patches_abort_whole_batch_and_leave_request_reusable() {
     let db = graph();
     let count = db.block_count();

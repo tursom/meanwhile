@@ -270,10 +270,11 @@ impl TransactionPipeline {
                             _ => {}
                         }
                     }
-                    let terms = meanwhile_index::postings(&text.join(" "))
-                        .into_iter()
-                        .map(|(k, v)| (k, Value::Int(v.into())))
-                        .collect();
+                    let terms =
+                        meanwhile_index::postings_with_analyzers(&text.join(" "), &spec.analyzers)
+                            .into_iter()
+                            .map(|(k, v)| (k, Value::Int(v.into())))
+                            .collect();
                     index(name, Some(("terms", Value::Map(terms))));
                 }
             }
@@ -289,6 +290,7 @@ impl TransactionPipeline {
         let view_data = Value::Map(self.replies);
         no_overlay(&view_data)?;
         let revision = if self.req.batch.preview {
+            self.changes.validate(cx.snapshot, cx.packs)?;
             cx.snapshot.revision()
         } else {
             let receipt = Receipt {

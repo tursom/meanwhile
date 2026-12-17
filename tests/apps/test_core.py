@@ -7,7 +7,7 @@ import pytest
 
 from meanwhile.apps.core import (LibraryService, MeanwhileError, MeteredInferenceAdapter,
                                   OrchestrationService, Scheduler, WorkspaceUnitOfWork)
-from meanwhile.apps.core.local import Create, LocalWorkspaces, NamedPosition, RestorePosition, read_packs
+from meanwhile.apps.core.local import Create, Delete, LocalWorkspaces, NamedPosition, RestorePosition, read_packs
 from meanwhile.apps.core.native import NativeEngine
 from meanwhile.cli.main import main
 from meanwhile.contracts import ErrorCode
@@ -31,8 +31,14 @@ def test_persistent_workspace_lifecycle(tmp_path):
     assert host.mutate(key, 'branches', pos)['branch'] == 'side'
     host.mutate(key, 'archive', pos)
     host.mutate(key, 'restore', RestorePosition(name='restored', archive='side', expected_rev=1))
-    assert host.describe('restored')['branches'] == host.describe(key)['branches']
-    host.mutate(key, 'delete', pos)
+    current = host.describe(key)
+    restored = host.describe('restored')
+    assert restored['branches'] == current['branches']
+    assert restored['delete_token'] != current['delete_token']
+    with pytest.raises(MeanwhileError) as exc:
+        host.mutate(key, 'delete', pos)
+    assert exc.value.code == ErrorCode.UNAUTHORIZED
+    host.mutate(key, 'delete', Delete(expected_rev=1, confirm=True, delete_token=current['delete_token']))
     assert host.list() == ['restored', 'side']
     host.create(Create(id='new', packs=[]))
     host.mutate('new', 'fork', NamedPosition(name='other', expected_rev=0))
@@ -108,8 +114,13 @@ def test_offline_approval_cannot_be_reused_after_recreation(tmp_path, capsys):
     run('create', create)
     assert run('apply', req, 1)['error']['code'] == 'UNAUTHORIZED'
     approved = dict(req, confirm=True, approval=run('author-preview', req)['approval'])
-    run('delete', {'expected_rev': 1})
+    delete = dict(expected_rev=1, confirm=True, delete_token=run('show', {})['delete_token'])
+    assert run('delete', dict(expected_rev=1, confirm=True), 1)['error']['code'] == 'SCHEMA_INVALID'
+    assert run('delete', dict(delete, confirm=False), 1)['error']['code'] == 'UNAUTHORIZED'
+    assert run('delete', delete)['id'] == 'demo'
     run('create', create)
+    assert run('delete', delete, 1)['error']['code'] == 'VERSION_CONFLICT'
+    assert run('show', {})['branches'] == {'main': 1}
     assert run('author-apply', approved, 1)['error']['code'] == 'UNAUTHORIZED'
     approved['approval'] = run('author-preview', req)['approval']
     assert run('author-apply', approved)['revision'] == 2

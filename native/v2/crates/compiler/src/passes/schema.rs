@@ -47,6 +47,14 @@ impl Ty {
         matches!(self, Self::Int | Self::Decimal | Self::Rational)
     }
 
+    pub fn contains_ref(&self) -> bool {
+        match self {
+            Self::Ref(_) => true,
+            Self::Optional(inner) | Self::List(inner) => inner.contains_ref(),
+            _ => false,
+        }
+    }
+
     pub fn required(&self) -> &Self {
         if let Self::Optional(inner) = self {
             inner

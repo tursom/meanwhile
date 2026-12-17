@@ -23,7 +23,7 @@ export function Author({ id, review, onConfirm }: {
         if (checked) onConfirm({ ...request, approval, confirm: true })
       }}>确认应用</button>
     </div> : <p role="alert" className="error">{preview.status === 'suspended'
-      ? '预演遇到屏障，服务端未签发审批凭据。请处理阻塞条件后重新预演。'
+      ? '创世预演遇到屏障，已终止且未写入。无法续算或审批，请调整草稿后重新预演。'
       : '服务端未签发审批凭据，无法应用本次预演。'}</p>}
   </section>
 }

@@ -8,7 +8,7 @@
 |---|---|---|
 | 读取与执行 | `STORY_TOKEN` | `context`、`query`、`verify`、`apply`、`turn`、`resume` |
 | 管理 | `STORY_MANAGE_TOKEN` | `list`、`packs`、`stories`、`create`、`show`、`studio`、`timeline`、`branches`、`fork`、`tag`、`undo`、`copy`、`archive`、`restore`、`delete` |
-| 创世 | `STORY_AUTHOR_TOKEN` | `author-preview`、`author-apply`、`author-resume` |
+| 创世 | `STORY_AUTHOR_TOKEN` | `author-preview`、`author-apply` |
 | 协作 | `STORY_COLLAB_TOKEN` | `change`、`review`、`impact`、`search`、`collab-resume` |
 
 从 Studio 的「个人令牌」页签发所需用途的凭据。使用 `me` 核对当前身份。请勿把凭据写进命令行参数、请求文件或版本库。会话管理、签发和撤销由 Studio 提供。
@@ -53,7 +53,19 @@ client/story --branch main timeline
 
 `verify` 是只读预演。`apply` 也可通过 `batch.preview=true` 预演。预演返回的结果不能当作已提交的回执。正式提交若发生网络错误，先核对时间线，重放时保留同一个请求 ID 和内容。`--request-id` 可填写缺失的批次 ID，与文件中已有 ID 冲突时客户端拒绝发送。
 
-`status=suspended`、`needs_search` 或 `needs_overlay` 时，使用同一服务和令牌，把返回的 `continuation` 与对应 `payload` 交给 `resume`。服务端将句柄绑定到原分支。创世和协作的续算分别用 `author-resume` 与 `collab-resume`。确认写入创世操作前须核对服务端预演和玩家指令，在原稿上添加返回的 `approval` 与 `confirm=true`。缺少审批或修改草稿后必须重新预演。删除工作区也需要在请求体显式传 `confirm=true`。
+普通执行返回 `suspended`、`needs_search` 或 `needs_overlay` 时，使用同一服务、工作区和令牌，把返回的 `continuation` 与对应 `payload` 交给 `resume`。协作用 `collab-resume`。回复不匹配时可更正后用原句柄重试。再次挂起须使用新句柄。分支已推进导致写入冲突或凭据版本过期时，原句柄失效。
+
+## 创世预演与确认
+
+`author-preview` 只有完整跑完才签发 `approval`。创世审批不能覆盖后补的屏障回复。遇到屏障时服务以 `422 GUARD_REJECTED` 终止本次操作，未写入，不保留续算句柄。请调整草稿，核对分支头后重新预演。
+
+核对预演结果和玩家指令，等待玩家明确确认。仅在同一工作区、分支和修订上，向原稿添加返回的 `approval` 与 `confirm=true` 后提交 `author-apply`。改稿、变更版本或缺少审批时须重新预演确认。
+
+## 删除工作区
+
+`delete` 会永久删除整个工作区，包括所有分支和归档。先用 `client/story --workspace ID --json show` 核对 `id` 和全部 `branches`。确认删除后，用 `client/story --workspace ID --branch main delete -` 提交 JSON 对象，`expected_rev` 填此次 `branches.main` 的值，`delete_token` 原样填写同次返回的字符串，并显式传 `confirm=true`。选择其他分支时使用该分支的修订号。
+
+同名重建、增加分支或任一分支推进都会使旧凭据失效。收到 `VERSION_CONFLICT` 后重新 `show` 并核对全部分支，重新确认后再提交。
 
 ## 契约与兼容性
 

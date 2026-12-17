@@ -202,14 +202,15 @@ def test_management_conflict_and_quota(server):
         if op == 'restore':
             body['archive'] = 'copy'
         if op == 'delete':
-            body['confirm'] = True
+            body.update(confirm=True, delete_token=s.call(W, token='manage')['delete_token'])
         s.call(W if op == 'delete' else W + '/' + op, body, 'manage', 409,
                method='DELETE' if op == 'delete' else 'POST')
     assert s.call(W + '/undo', {'expected_rev': 4}, 'manage')['revision'] == 5
-    s.call(ROOT + '/copy', {'expected_rev': 1, 'confirm': True}, 'manage', method='DELETE')
+    token = s.call(ROOT + '/copy', token='manage')['delete_token']
+    s.call(ROOT + '/copy', dict(expected_rev=1, confirm=True, delete_token=token), 'manage', method='DELETE')
     s.app.state.deployment.quota = 0
     for path, body, kind, method in [
-        (ROOT, CREATE, 'manage', 'POST'), (W, dict(expected_rev=5, confirm=True), 'manage', 'DELETE'),
+        (ROOT, CREATE, 'manage', 'POST'),
         (W + '/apply', command(5, 'q'), 'game', 'POST'), (W + '/story/turns', command(5, 'r'), 'game', 'POST'),
         (PACKS + '/test', {'expected_revision': 'x'}, 'manage', 'DELETE'),
         (W + '/archive', pos, 'manage', 'POST'), (W + '/copy', pos, 'manage', 'POST'),

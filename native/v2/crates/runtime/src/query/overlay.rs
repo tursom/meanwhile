@@ -227,25 +227,21 @@ impl Cursor {
     }
 
     pub(super) fn accept_overlays(
-        &mut self,
         packs: &CompiledPackSet,
-        requests: Vec<OverlayRequest>,
+        requests: &[OverlayRequest],
         chunks: Vec<OverlayChunk>,
         existing: &[EphemeralBatch],
-    ) -> Result<Vec<EphemeralBatch>, KernelError> {
+    ) -> Result<(Vec<EphemeralBatch>, bool), KernelError> {
         if requests.len() != chunks.len() {
             return Err(bad_reply());
         }
-        let mut expected = BTreeMap::<String, BTreeMap<ScopeId, Vec<String>>>::new();
+        let mut complete = true;
+        let mut expected = BTreeMap::<&str, BTreeMap<&ScopeId, &[String]>>::new();
         for request in requests {
-            self.resolved.insert((
-                request.authority_scope.clone(),
-                request.evidence_ref.clone(),
-            ));
             expected
-                .entry(request.evidence_ref)
+                .entry(&request.evidence_ref)
                 .or_default()
-                .insert(request.authority_scope, request.required_comps);
+                .insert(&request.authority_scope, &request.required_comps);
         }
         let mut ids: BTreeSet<_> = existing.iter().map(|batch| batch.overlay_id).collect();
         let mut loaded = Vec::new();
@@ -257,7 +253,7 @@ impl Cursor {
                     batch,
                 } => {
                     let required = expected
-                        .get_mut(&evidence_ref)
+                        .get_mut(evidence_ref.as_str())
                         .and_then(|scopes| scopes.remove(&batch.authority_scope))
                         .ok_or_else(bad_reply)?;
                     if !ids.insert(batch.overlay_id) {
@@ -282,7 +278,7 @@ impl Cursor {
                             .get(name)
                             .is_some_and(|id| present.contains(id))
                     }) {
-                        self.complete = false;
+                        complete = false;
                     }
                     loaded.push(batch);
                 }
@@ -293,12 +289,12 @@ impl Cursor {
         // so equal locators from different scopes work in either chunk order.
         for key in missing {
             expected
-                .get_mut(&key)
+                .get_mut(key.as_str())
                 .and_then(BTreeMap::pop_first)
                 .ok_or_else(bad_reply)?;
-            self.complete = false;
+            complete = false;
         }
         loaded.sort_unstable_by_key(|batch| batch.overlay_id);
-        Ok(loaded)
+        Ok((loaded, complete))
     }
 }

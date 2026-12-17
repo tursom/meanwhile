@@ -9,8 +9,7 @@ components:
     fields: { repository: { type: str }, algorithm: { type: str }, oid: { type: str } }
   Commit:
     target: node
-    # ImportCommit installs ObjectId atomically. The store validates each
-    # component in ID order (Commit precedes ObjectId on first attachment).
+    # ImportCommit installs ObjectId in the same transaction.
     fields: { tree: { type: str }, message: { type: str }, parents: { type: 'list(str)' } }
   Authorship:
     target: node

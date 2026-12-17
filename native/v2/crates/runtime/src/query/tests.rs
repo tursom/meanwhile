@@ -1,5 +1,6 @@
 use super::*;
 use crate::{AnchorEdge, ContinuationToken, OverlayChunk, ResumeRequest};
+use meanwhile_blueprint::AnalyzerKind::{CjkNgram, FuzzyTrigram, TokenBm25};
 use meanwhile_blueprint::{
     CompiledCompSchema, CompiledIndexSpec, CompiledSearchSpec, ExprOp, ExprPlan, GraphOpSpec, Reg,
     SlotRef, TargetKind,
@@ -10,6 +11,8 @@ use meanwhile_index::{postings, SearchHit};
 use meanwhile_model::*;
 use meanwhile_store::{MemoryBackend, OutboxEntry, PatchOp, Receipt, ScopedChangeSet, WorldStore};
 use std::sync::Arc;
+
+mod retry;
 
 const DATA: CompTypeId = CompTypeId(1);
 const LINK: CompTypeId = CompTypeId(2);
@@ -103,7 +106,7 @@ impl Fixture {
             CompiledSearchSpec {
                 target_component: DATA,
                 fields: vec!["k".into()],
-                analyzers: vec![],
+                analyzers: vec![CjkNgram, TokenBm25, FuzzyTrigram],
                 scope_partitioned: true,
             },
         );
@@ -490,6 +493,34 @@ fn lexical_and_semantic_seeds_are_grounded_once_per_entity() {
         .map(|b| Value::Ref(b.anchor_edges[0].dst_ref.clone()))
         .collect();
     assert_eq!(done(result, true), expected);
+}
+
+#[test]
+fn lexical_and_fallback_skip_disabled_terms_even_in_legacy_postings() {
+    // Fixture stores all term families, as older snapshots did.
+    let token_only = |stmt| {
+        let mut f = Fixture::new(vec![stmt]);
+        f.packs.search_indexes.get_mut("p.t").unwrap().analyzers = vec![TokenBm25];
+        f.packs.expr_plans[0].ops[0] = ExprOp::LoadConst(Reg(0), str_value("alphax"));
+        f
+    };
+    let mut direct = token_only(text());
+    direct.req.budget.max_scans = 0;
+    assert!(done(direct.start(), true).is_empty());
+
+    let fallback = token_only(semantic());
+    let QueryOutcome::NeedsSearch { continuation, .. } = fallback.start() else {
+        panic!()
+    };
+    let result = fallback
+        .resume(
+            continuation,
+            ResumePayload::Search {
+                chunks: vec![search(0, vec![])],
+            },
+        )
+        .unwrap();
+    assert!(done(result, false).is_empty());
 }
 
 #[test]

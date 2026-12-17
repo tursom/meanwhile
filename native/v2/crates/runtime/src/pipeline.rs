@@ -167,26 +167,27 @@ impl TransactionPipeline {
         .charge_overlays(&mut tx.budget)?;
         tx.run(engine, store, snapshot, packs)
     }
+    pub(super) fn prepare_reply(&self, payload: ResumePayload) -> ResultOf<Value> {
+        let ResumePayload::BarrierReplies { mut replies } = payload else {
+            return Err(bad_reply());
+        };
+        let task = self.waiting.as_ref().ok_or_else(invalid)?;
+        let reply = replies.remove(task).ok_or_else(bad_reply)?;
+        if !replies.is_empty() || reply == Value::Null {
+            return Err(bad_reply());
+        }
+        no_overlay(&reply).map_err(|_| bad_reply())?;
+        Ok(reply)
+    }
     pub(super) fn resume(
         mut self,
         engine: &RuntimeEngine,
         store: &dyn WorldStore,
         snapshot: Box<dyn Snapshot>,
         packs: &CompiledPackSet,
-        payload: ResumePayload,
+        reply: Value,
     ) -> ResultOf<ApplyOutcome> {
-        let ResumePayload::BarrierReplies { mut replies } = payload else {
-            return Err(invalid());
-        };
         let task = self.waiting.take().ok_or_else(invalid)?;
-        if replies.len() != 1 {
-            return Err(invalid());
-        }
-        let reply = replies.remove(&task).ok_or_else(invalid)?;
-        no_overlay(&reply)?;
-        if reply == Value::Null {
-            return Err(invalid());
-        }
         self.budget
             .charge(BudgetKind::Bytes, reply.canonical_bytes().len() as u64)?;
         self.changes.patches.push(PatchOp::PutAudit {

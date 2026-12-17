@@ -209,10 +209,17 @@ impl State {
         state.check_head(branch, expected_rev)?;
         crate::graph::persistent(&receipt.payload)?;
         let rev = state.next_revision()?;
-        let mut root = state.history[&expected_rev]
-            .root
-            .successor(rev, expected_rev);
-        root.apply(&mut changeset)?;
+        let base = &state.history[&expected_rev].root;
+        // An import with pinned audit rows establishes the workspace baseline.
+        // Undoing that revision would make its manifest impossible to reopen.
+        let pinned = receipt.request_id.is_empty()
+            && expected_rev == Revision(0)
+            && changeset
+                .patches
+                .iter()
+                .any(|patch| matches!(patch, crate::PatchOp::PutAudit { .. }));
+        let mut root = base.successor(rev, expected_rev);
+        root.apply(base, &mut changeset)?;
         let mut seq = state.outbox.last().map_or(0, |e| e.outbox_seq);
         for entry in &mut changeset.outbox {
             seq = seq
@@ -222,7 +229,7 @@ impl State {
             entry.revision = rev;
         }
         receipt.revision = rev;
-        state.publish(branch, root, Some(expected_rev));
+        state.publish(branch, root, (!pinned).then_some(expected_rev));
         state.outbox.extend(changeset.outbox);
         state.receipts.insert(receipt.request_id.clone(), receipt);
         Ok(rev)

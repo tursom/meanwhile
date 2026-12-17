@@ -72,6 +72,16 @@ components:
       caller: { type: str }
       revision: { type: str }
       proof: { type: str }
+  # One per Impact. A tie between distinct records leaves no unique latest
+  # result until a strictly later observation arrives. Replays skip Verify.
+  LatestVerification:
+    target: node
+    role: auxiliary
+    requires: [Retest]
+    fields:
+      episode: { type: int, min: 1 }
+      observedAt: { type: int }
+      result: { type: 'optional(ref(node))' }
   Retest:
     target: node
     fields: { frontend: { type: 'ref(node)' }, page: { type: 'ref(node)' }, agreement: { type: 'ref(node)' }, environment: { type: str }, service: { type: str }, flag: { type: str }, expected: { type: str } }
@@ -152,6 +162,11 @@ predicates:
       and get(sample, Correlation.hit) == deployment and get(sample, Correlation.target) == get(deployment, km.release.Traffic.environment)
       and get(deployment, km.release.Traffic.from) <= get(sample, Correlation.observedAt)
       and km.release.active(get(sample, Correlation.observedAt), deployment)
+  advances_verification:
+    params: { impact: 'ref(node)', record: 'ref(node)' }
+    expr: >-
+      not has(impact, LatestVerification) or get(impact, LatestVerification.episode) != get(impact, km.collab.Impact.episode)
+      or get(record, Result.observedAt) > get(impact, LatestVerification.observedAt)
   migrated:
     params: { assessment: 'ref(node)' }
     expr: >-
@@ -248,6 +263,12 @@ actions:
       - 'get(impact, Retest.environment) == get(deployment, km.release.Traffic.environment) and get(impact, Retest.service) == get(deployment, km.release.Traffic.service)'
       - 'get(deployment, km.release.Traffic.scope) == "*" or get(impact, km.collab.Impact.scope) == get(deployment, km.release.Traffic.scope)'
       - 'get(impact, Retest.flag) == "" or get(sample, Correlation.evaluated) == get(impact, Retest.flag)'
+      # Recover may precede Verify in the same batch. A contradictory result
+      # cannot leave this scope recovered. Reopen a confirmed recurrence first.
+      - >-
+        get(impact, km.collab.Impact.state) != "recovered"
+        or get(sample, Correlation.observedAt) < get(impact, km.collab.Impact.observedAt)
+        or (get(sample, Correlation.observedAt) > get(impact, km.collab.Impact.observedAt) and get(sample, Correlation.actual) == get(impact, Retest.expected))
     body:
       - op: patch
         target: record
@@ -267,11 +288,21 @@ actions:
           caller: 'get(impact, km.collab.Impact.caller)'
           revision: 'get(impact, km.collab.Impact.revision)'
           proof: 'get(sample, Correlation.request)'
+      - op: patch
+        target: impact
+        component: LatestVerification
+        fields:
+          episode: 'get(impact, km.collab.Impact.episode)'
+          observedAt: 'choose(advances_verification(impact, record), get(record, Result.observedAt), get(impact, LatestVerification.observedAt))'
+          result: >-
+            choose(advances_verification(impact, record), record,
+              choose(get(record, Result.observedAt) == get(impact, LatestVerification.observedAt), null, get(impact, LatestVerification.result)))
   Recover:
     required_perm: system_sync
     params: { record: 'ref(node)', impact: 'ref(node)', result: 'ref(node)', episode: int, received: int, oldTrafficEnded: bool }
     guards:
       - 'not has(record, km.collab.Transition) and km.collab.actionable(impact) and oldTrafficEnded and get(result, Result.impact) == impact'
+      - 'has(impact, LatestVerification) and get(impact, LatestVerification.episode) == episode and get(impact, LatestVerification.result) == result'
       - 'get(result, Result.expected) == get(impact, Retest.expected) and get(result, Result.observedAt) <= received'
       - 'episode == get(impact, km.collab.Impact.episode) and get(result, Result.observedAt) > get(impact, km.collab.Impact.observedAt) and get(result, Result.verdict) == "pass"'
       - 'get(result, Result.scope) == get(impact, km.collab.Impact.scope) and get(result, Result.assertion) == get(impact, km.collab.Impact.assertion)'

@@ -332,10 +332,30 @@ class BridgeSpec(DTO):
     allowed_fields: list[str]
 
 
+InitialComponents = dict[str, dict[str, Value]]
+
+
+class InitialEdge(DTO):
+    src: str
+    dst: str
+    components: InitialComponents = Field(min_length=1)
+
+
+class InitialBinding(DTO):
+    facet: str
+    scope: str
+    owner: str
+    nodes: dict[str, str] = Field(min_length=1)
+
+
 class StoreOptions(DTO):
     docs: list[dict[str, Any]] = Field(default_factory=list)
     bridges: list[BridgeSpec] = Field(default_factory=list)
     initial_nodes: dict[str, list[str]] = Field(default_factory=dict)
+    initial_components: dict[str, dict[str, InitialComponents]] = Field(default_factory=dict)
+    initial_edges: dict[str, dict[str, InitialEdge]] = Field(default_factory=dict)
+    initial_bindings: dict[str, InitialBinding] = Field(default_factory=dict)
+    binding_keys: list[str] = Field(default_factory=list)
 
 
 class ComponentInfo(DTO):

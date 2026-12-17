@@ -1,6 +1,8 @@
+use meanwhile_blueprint::AnalyzerKind::{self, CjkNgram, FuzzyTrigram, TokenBm25};
 use std::collections::BTreeMap;
 
 pub(crate) const LENGTH: &str = "dl";
+pub(crate) const ALL: &[AnalyzerKind] = &[CjkNgram, TokenBm25, FuzzyTrigram];
 
 fn cjk(c: char) -> bool {
     matches!(c as u32,
@@ -14,22 +16,28 @@ fn emit(terms: &mut BTreeMap<String, u32>, term: String) {
     *freq = freq.saturating_add(1);
 }
 
-fn flush_word(terms: &mut BTreeMap<String, u32>, word: &mut String) {
+fn flush_word(terms: &mut BTreeMap<String, u32>, word: &str, token: bool, fuzzy: bool) -> u32 {
     if word.is_empty() {
-        return;
+        return 0;
     }
-    emit(terms, format!("w:{word}"));
+    if token {
+        emit(terms, format!("w:{word}"));
+    }
+    if !fuzzy {
+        return 1;
+    }
     // One boundary marker at each end keeps short words searchable and
     // preserves a shared prefix/suffix through an internal spelling error.
     let mut chars = word.chars();
-    if let (Some(mut a), Some(mut b)) = (chars.next(), chars.next()) {
-        emit(terms, format!("t:^{a}{b}"));
-        for c in chars.chain(['$']) {
-            emit(terms, format!("t:{a}{b}{c}"));
-            (a, b) = (b, c);
-        }
+    let (Some(mut a), Some(mut b)) = (chars.next(), chars.next()) else {
+        return u32::from(token);
+    };
+    emit(terms, format!("t:^{a}{b}"));
+    for c in chars.chain(['$']) {
+        emit(terms, format!("t:{a}{b}{c}"));
+        (a, b) = (b, c);
     }
-    word.clear();
+    1
 }
 
 /// Analyze one complete document. Persist **all** entries verbatim as
@@ -38,20 +46,29 @@ fn flush_word(terms: &mut BTreeMap<String, u32>, word: &mut String) {
 /// grams. Its posting list supplies the visible corpus size and total length.
 /// Empty documents have no postings. Keys are opaque to the storage layer.
 pub fn postings(text: &str) -> BTreeMap<String, u32> {
+    postings_with_analyzers(text, ALL)
+}
+
+/// Use the same enabled term families for documents and queries. Count each
+/// searchable word or CJK character once, regardless of analyzer overlap.
+pub fn postings_with_analyzers(text: &str, analyzers: &[AnalyzerKind]) -> BTreeMap<String, u32> {
+    let ngram = analyzers.contains(&CjkNgram);
+    let token = analyzers.contains(&TokenBm25);
+    let fuzzy = analyzers.contains(&FuzzyTrigram);
     let mut terms = BTreeMap::new();
     let mut length = 0u32;
     let mut word = String::new();
     let mut previous = None;
-    for c in text.chars() {
+    for c in text.chars().chain([' ']) {
         if c.is_alphanumeric() && !cjk(c) {
             previous = None;
-            if word.is_empty() {
-                length = length.saturating_add(1);
+            if token || fuzzy {
+                word.extend(c.to_lowercase());
             }
-            word.extend(c.to_lowercase());
         } else {
-            flush_word(&mut terms, &mut word);
-            if cjk(c) && c.is_alphanumeric() {
+            length = length.saturating_add(flush_word(&mut terms, &word, token, fuzzy));
+            word.clear();
+            if ngram && cjk(c) && c.is_alphanumeric() {
                 length = length.saturating_add(1);
                 emit(&mut terms, format!("c:{c}"));
                 if let Some(a) = previous {
@@ -63,7 +80,6 @@ pub fn postings(text: &str) -> BTreeMap<String, u32> {
             }
         }
     }
-    flush_word(&mut terms, &mut word);
     if length != 0 {
         terms.insert(LENGTH.to_owned(), length);
     }

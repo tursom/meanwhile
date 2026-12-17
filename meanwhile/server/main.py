@@ -16,6 +16,7 @@ from meanwhile.contracts import ErrorCode, ErrorEnvelope
 from .account_secrets import AccountError
 from .accounts import Accounts
 from .host import Deployment
+from .jobs import TrustedJobs
 from .policy import audit_route_policies, authorize
 from .routers import execution, identity, stories, workspaces
 
@@ -68,6 +69,7 @@ def create_app(*, root: Path | None = None, mode: Literal['single', 'multi'] = '
     root = (root or Path.home() / '.meanwhile-server').resolve()
     app.state.accounts = Accounts(root, mode, users or {})
     app.state.deployment = Deployment(root, packs or Path('packs'), disk_quota)
+    app.state.jobs = TrustedJobs(app.state.deployment, app.state.accounts)
     app.state.features = frozenset(features or ())
     app.state.search, app.state.overlay = search, overlay
     app.state.inference_reasons = frozenset(inference_reasons)

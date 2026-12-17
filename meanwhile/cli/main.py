@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from meanwhile.apps.collab import ChangeService, ImpactQueryService, ReviewService
 from meanwhile.apps.core import MeanwhileError, Scheduler, WorkspaceUnitOfWork
 from meanwhile.apps.core.local import (
-    Create, DiskQuota, LocalWorkspaces, NamedPosition, Position, RestorePosition,
+    Create, Delete, DiskQuota, LocalWorkspaces, NamedPosition, Position, RestorePosition,
     folder, read_packs, usage,
 )
 from meanwhile.apps.core.native import NativeEngine
@@ -29,7 +29,8 @@ class LocalEvents:
 
 def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, *, follow=False) -> dict:
     owner = 'local'
-    host = LocalWorkspaces(folder(root, owner), NativeEngine(meanwhile_v2, msgpack), read_packs(packs))
+    host = LocalWorkspaces(folder(root, owner), NativeEngine(meanwhile_v2, msgpack), read_packs(packs),
+                           quota=lambda: quota)
     service = host.workspaces
     play = PlayService(service)
     unit = WorkspaceUnitOfWork(Scheduler(), DiskQuota(root, quota, lambda p, e: (p, e) == (owner, 1),
@@ -60,7 +61,7 @@ def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, 
         if op == 'create':
             return host.create(Create(id=key, **body))
         if op in ('branches', 'fork', 'tag', 'undo', 'delete', 'copy', 'archive', 'restore'):
-            schema = {'delete': Position, 'undo': Position, 'restore': RestorePosition}.get(op, NamedPosition)
+            schema = {'delete': Delete, 'undo': Position, 'restore': RestorePosition}.get(op, NamedPosition)
             return host.mutate(key, op, schema.model_validate(body))
         write = 'write' in perms
         token = host.authority(key, owner, 1, perms, write=write)
@@ -74,14 +75,15 @@ def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, 
                 return CastingService(service).form(key, req)
             return play.context(key, req)
         if op in ('author-preview', 'author-apply'):
-            author = AuthorService(service, host.approval_key(key))
-            draft = body.copy()
-            if op == 'author-preview':
-                return author.preview(key, ApplyRequest(token=token, **draft))
-            if draft.pop('confirm', False) is not True:
-                raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'confirmation required')
-            approval = draft.pop('approval')
-            return author.apply(key, ApplyRequest(token=token, **draft), approval)
+            with host.isolated(key) as isolated:
+                author = AuthorService(isolated, host.approval_key(key))
+                draft = body.copy()
+                if op == 'author-preview':
+                    return author.preview(key, ApplyRequest(token=token, **draft))
+                if draft.pop('confirm', False) is not True:
+                    raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'confirmation required')
+                approval = draft.pop('approval')
+                return author.apply(key, ApplyRequest(token=token, **draft), approval)
         req = ApplyRequest(token=token, **body)
         if op == 'casting-preview':
             return CastingService(service).preview(key, req)
@@ -101,7 +103,7 @@ def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, 
         if 'write' not in perms or preview:
             result = dispatch()
         else:
-            estimate = 65536 + len(canonical(body))
+            estimate = 0 if op == 'delete' else 65536 + len(canonical(body))
             if op == 'create':
                 estimate += len(canonical(host.library().resolve(Create(id=key, **body).packs)))
             if op in ('archive', 'copy', 'restore'):

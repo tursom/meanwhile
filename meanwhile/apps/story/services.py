@@ -3,6 +3,7 @@ import hmac
 
 from meanwhile.apps.core import MeanwhileError, WorkspaceService, digest
 from meanwhile.contracts import ApplyRequest, ErrorCode, QueryRequest
+from meanwhile.contracts.protocol import Committed
 
 
 def _preview(req: ApplyRequest) -> ApplyRequest:
@@ -52,7 +53,8 @@ class AuthorService:
         self.workspaces = workspaces
         self._secret = secret
 
-    def _approval(self, id: str, req: ApplyRequest) -> str:
+    @staticmethod
+    def _authorize(req: ApplyRequest) -> None:
         token = req.token
         if not token.principal.strip() or token.purpose != 'user_write':
             raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'authoring requires a user write token')
@@ -61,6 +63,7 @@ class AuthorService:
             if grant is None or 'author' not in grant.perms:
                 raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'author permission required in every target scope')
 
+    def _approval(self, id: str, req: ApplyRequest) -> str:
         # The preview flag is the only difference between simulation and execution.
         # Cover the full token (including redactions), overlays, budget and request ID.
         fingerprint = digest({'workspace_id': id, 'request': req.model_dump(mode='json', by_alias=True)})
@@ -69,19 +72,23 @@ class AuthorService:
 
     def preview(self, id: str, req: ApplyRequest) -> dict:
         draft = _preview(req.model_copy(deep=True))
-        approval = self._approval(id, draft)
+        self._authorize(draft)
         result = self.workspaces.apply(id, draft)
-        # A barrier can still change the proposed effects. Do not sign a partial run.
         if result['status'] != 'committed':
-            approval = None
-        elif result['revision'] != draft.expected_rev:
+            raise MeanwhileError(ErrorCode.GUARD_REJECTED, '创世预演遇到屏障，已终止且未写入。无法续算或审批，请调整草稿后重新预演。')
+        receipt = Committed.model_validate(result)
+        if receipt.replayed or receipt.revision != draft.expected_rev:
             raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'preview revision changed')
-        return {'preview': result, 'approval': approval}
+        return {'preview': result, 'approval': self._approval(id, draft)}
 
     def apply(self, id: str, req: ApplyRequest, approval: str) -> dict:
         draft = _preview(req.model_copy(deep=True))
+        self._authorize(draft)
         expected = self._approval(id, draft)
         if not isinstance(approval, str) or not approval.isascii() or not hmac.compare_digest(approval, expected):
             raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'invalid author approval')
         draft.batch.preview = False
-        return self.workspaces.apply(id, draft)
+        result = self.workspaces.apply(id, draft)
+        if result.get('status') != 'committed':
+            raise MeanwhileError(ErrorCode.GUARD_REJECTED, '创世操作已终止，无法追加屏障回复。请重新预演。')
+        return result

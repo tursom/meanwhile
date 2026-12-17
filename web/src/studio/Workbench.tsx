@@ -116,7 +116,7 @@ function Editor({ operation, scope, id, branch, revision, run, clear }: {
           {permission === 'author' ? '创世预演' : permission ? '执行行动' : '执行查询'}
         </button>
         <small className="muted">{!allowed ? `需要 ${permission} 权限，工作台不支持此操作` :
-          permission === 'author' ? '确认前不会写入' : permission ? `将写入 ${branch} · 基于版本 ${revision}` :
+          permission === 'author' ? '仅完整预演后可确认写入，遇到屏障将终止预演' : permission ? `将写入 ${branch} · 基于版本 ${revision}` :
             `只读 · 版本 ${revision}`}</small>
       </div>
     </form>
@@ -124,7 +124,9 @@ function Editor({ operation, scope, id, branch, revision, run, clear }: {
       review && <Author key={review.request.batch.request_id} id={id} review={review}
       onConfirm={body => run(async () => {
         setReview(undefined)
-        return await unwrap(sdk.POST(routes.WorkspacesIdStoryAuthorApply, { params, body }))
+        const receipt = await unwrap(sdk.POST(routes.WorkspacesIdStoryAuthorApply, { params, body }))
+        if (receipt?.status !== 'committed') throw new Error('创世操作无法续算，请核对分支版本后重新预演。')
+        return receipt
       })}/>}
   </>
 }
@@ -142,6 +144,12 @@ function WorkspacePanel({ id, branch, revision, schema, scopes, onCommit }: Prop
     options.find(o => o.name === 'std.time_stepped.Initialize') ?? options[0]
 
   function clear() { setError(''); setResult(undefined) }
+  async function resume(body: S['Resume']) {
+    const response = sdk.POST(routes.WorkspacesIdResume, { params: { path: { id } }, body })
+    const { error } = await response
+    if (error?.error.context?.retryable === false) setResult(undefined)
+    return unwrap(response)
+  }
   async function run(work: () => Promise<Outcome | void>) {
     if (busy) return
     setBusy(true)
@@ -162,9 +170,7 @@ function WorkspacePanel({ id, branch, revision, schema, scopes, onCommit }: Prop
     <fieldset disabled={busy} className="stack">
       {result && result.status !== 'committed' && result.status !== 'done' ?
         <WorkbenchResume key={result.continuation} pending={result} onDiscard={clear}
-          onResume={body => run(async () => await unwrap(sdk.POST(routes.WorkspacesIdResume, {
-            params: { path: { id } }, body,
-          })))}/> : operation ? <>
+          onResume={body => run(() => resume(body))}/> : operation ? <>
           <div className="wb-selectors">
             <label>操作<select aria-label="操作" value={operation.name} onChange={e => { clear(); select(e.target.value) }}>
               {['行动', '创世', '查询', '视图'].map(group => {
