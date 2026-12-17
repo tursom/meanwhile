@@ -8,8 +8,9 @@ use meanwhile_model::{
 };
 use meanwhile_store::Snapshot;
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 mod adjacency;
 mod indexes;
@@ -27,6 +28,16 @@ pub(crate) struct CompositeGraphView<'a> {
     token: &'a AuthorityToken,
     working: &'a WorkingSetOverlay,
     overlays: overlay::OverlaySet<'a>,
+    cache: RefCell<ViewCache<'a>>,
+    overflow_edges: bool,
+}
+
+// Membership records the visibility decision too: None means missing or denied.
+// Entries are valid only for this immutable snapshot, token and working set.
+#[derive(Default)]
+struct ViewCache<'a> {
+    nodes: HashMap<EntityRef, Option<(Shared<'a, Node>, &'a ScopeGrant)>>,
+    edges: HashMap<EntityRef, Option<(Arc<LinkedEdge<'a>>, &'a ScopeGrant)>>,
 }
 
 pub(crate) struct RedactingView<G> {
@@ -56,6 +67,13 @@ pub(crate) fn view<'a>(
             token,
             working,
             overlays: overlay::OverlaySet::mount(packs, token, overlays)?,
+            cache: RefCell::default(),
+            overflow_edges: packs
+                .comp_schemas
+                .range(CompTypeId(CompBitset::BITS)..)
+                .any(|(_, schema)| {
+                    !schema.ephemeral && schema.target != meanwhile_blueprint::TargetKind::Node
+                }),
         },
     })
 }
@@ -102,52 +120,67 @@ fn persistent_node(scope: &ScopeId, id: &NodeId) -> EntityRef {
 }
 
 #[derive(Clone)]
+enum Shared<'a, T> {
+    Persistent(Arc<T>),
+    Overlay(&'a T),
+}
+
+impl<T> std::ops::Deref for Shared<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        match self {
+            Self::Persistent(value) => value,
+            Self::Overlay(value) => value,
+        }
+    }
+}
+
 struct LinkedEdge<'a> {
-    edge: Cow<'a, Edge>,
+    edge: Shared<'a, Edge>,
     src: EntityRef,
     dst: EntityRef,
 }
 
-impl CompositeGraphView<'_> {
-    fn merge(&self, entity: &EntityRef, components: &mut Components) {
-        if let Some(changed) = self.working.get(entity) {
-            components.extend(changed.iter().map(|(&comp, value)| (comp, value.clone())));
-        }
-    }
-
-    fn node(&self, entity: &EntityRef) -> Result<Option<Cow<'_, Node>>, KernelError> {
+impl<'a> CompositeGraphView<'a> {
+    fn node(&self, entity: &EntityRef) -> Result<Option<Shared<'a, Node>>, KernelError> {
         let EntityId::Node(id) = entity_id(entity) else {
             return Ok(None);
         };
         match entity {
             EntityRef::Persistent { scope, .. } => {
-                let mut node = self.snapshot.read_node(scope, id)?;
-                if let Some(n) = &mut node {
-                    self.merge(entity, &mut n.components);
+                let mut node = self.snapshot.read_node_arc(scope, id)?;
+                if let (Some(n), Some(changes)) = (&mut node, self.working.get(entity)) {
+                    Arc::make_mut(n).components.extend(changes.clone());
                 }
-                Ok(node.map(Cow::Owned))
+                Ok(node.map(Shared::Persistent))
             }
-            EntityRef::Ephemeral { .. } => {
-                Ok(self.overlays.nodes.get(entity).copied().map(Cow::Borrowed))
-            }
+            EntityRef::Ephemeral { .. } => Ok(self
+                .overlays
+                .nodes
+                .get(entity)
+                .copied()
+                .map(Shared::Overlay)),
         }
     }
 
-    fn edge(&self, entity: &EntityRef) -> Result<Option<LinkedEdge<'_>>, KernelError> {
+    fn edge(&self, entity: &EntityRef) -> Result<Option<Arc<LinkedEdge<'a>>>, KernelError> {
         let EntityId::Edge(id) = entity_id(entity) else {
             return Ok(None);
         };
         match entity {
             EntityRef::Persistent { scope, .. } => {
-                let Some(mut edge) = self.snapshot.read_edge(scope, id)? else {
+                let Some(mut edge) = self.snapshot.read_edge_arc(scope, id)? else {
                     return Ok(None);
                 };
-                self.merge(entity, &mut edge.components);
-                Ok(Some(LinkedEdge {
+                if let Some(changes) = self.working.get(entity) {
+                    Arc::make_mut(&mut edge).components.extend(changes.clone());
+                }
+                Ok(Some(Arc::new(LinkedEdge {
                     src: persistent_node(scope, &edge.src),
                     dst: persistent_node(scope, &edge.dst),
-                    edge: Cow::Owned(edge),
-                }))
+                    edge: Shared::Persistent(edge),
+                })))
             }
             EntityRef::Ephemeral { .. } => Ok(self.overlays.edges.get(entity).cloned()),
         }
@@ -181,12 +214,12 @@ fn allows(g: &ScopeGrant, components: &Components) -> bool {
         })
 }
 
-impl View<'_> {
+impl<'a> View<'a> {
     pub(crate) fn scopes(&self) -> Vec<ScopeId> {
         readable_scopes(self.inner.token).cloned().collect()
     }
 
-    fn authority(&self, entity: &EntityRef) -> Option<(&ScopeId, &ScopeGrant)> {
+    fn authority(&self, entity: &EntityRef) -> Option<(&'a ScopeId, &'a ScopeGrant)> {
         let scope = match entity {
             EntityRef::Persistent { scope, .. } => scope,
             EntityRef::Ephemeral { overlay, .. } => self.inner.overlays.scopes.get(overlay)?,
@@ -223,34 +256,53 @@ impl View<'_> {
     fn readable_node(
         &self,
         entity: &EntityRef,
-    ) -> Result<Option<(Cow<'_, Node>, &ScopeGrant)>, KernelError> {
+    ) -> Result<Option<(Shared<'a, Node>, &'a ScopeGrant)>, KernelError> {
+        if let Some(hit) = self.inner.cache.borrow().nodes.get(entity) {
+            return Ok(hit.clone());
+        }
         let Some((_, g)) = self.authority(entity) else {
             return Ok(None);
         };
-        let Some(node) = self.inner.node(entity)? else {
-            return Ok(None);
-        };
-        Ok(allows(g, &node.components).then_some((node, g)))
+        let result = self
+            .inner
+            .node(entity)?
+            .filter(|node| allows(g, &node.components))
+            .map(|node| (node, g));
+        self.inner
+            .cache
+            .borrow_mut()
+            .nodes
+            .insert(entity.clone(), result.clone());
+        Ok(result)
     }
 
     fn readable_edge(
         &self,
         entity: &EntityRef,
-    ) -> Result<Option<(LinkedEdge<'_>, &ScopeGrant)>, KernelError> {
+    ) -> Result<Option<(Arc<LinkedEdge<'a>>, &'a ScopeGrant)>, KernelError> {
+        if let Some(hit) = self.inner.cache.borrow().edges.get(entity) {
+            return Ok(hit.clone());
+        }
         let Some((_, g)) = self.authority(entity) else {
             return Ok(None);
         };
-        let Some(link) = self.inner.edge(entity)? else {
-            return Ok(None);
+        let result = match self.inner.edge(entity)? {
+            Some(link)
+                if !link.edge.components.is_empty()
+                    && allows(g, &link.edge.components)
+                    && self.readable_node(&link.src)?.is_some()
+                    && self.readable_node(&link.dst)?.is_some() =>
+            {
+                Some((link, g))
+            }
+            _ => None,
         };
-        if link.edge.components.is_empty()
-            || !allows(g, &link.edge.components)
-            || self.readable_node(&link.src)?.is_none()
-            || self.readable_node(&link.dst)?.is_none()
-        {
-            return Ok(None);
-        }
-        Ok(Some((link, g)))
+        self.inner
+            .cache
+            .borrow_mut()
+            .edges
+            .insert(entity.clone(), result.clone());
+        Ok(result)
     }
 
     fn redact(&self, g: &ScopeGrant, components: &mut Components) -> Result<(), KernelError> {
@@ -314,7 +366,7 @@ impl GraphView for View<'_> {
         let Some((node, g)) = self.readable_node(&id)? else {
             return Ok(None);
         };
-        let mut node = node.into_owned();
+        let mut node = (*node).clone();
         self.redact(g, &mut node.components)?;
         Ok(Some(node))
     }
@@ -323,7 +375,7 @@ impl GraphView for View<'_> {
         let Some((link, g)) = self.readable_edge(&id)? else {
             return Ok(None);
         };
-        let mut edge = link.edge.into_owned();
+        let mut edge = (*link.edge).clone();
         self.redact(g, &mut edge.components)?;
         Ok(Some(edge))
     }

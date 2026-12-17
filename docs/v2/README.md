@@ -6,6 +6,8 @@
 
 组件编号规则、图查询过滤和旧存档兼容性见[全局组件 ID 与 128 位边过滤](component_ids.md)。
 
+图存储的实施范围见[邻接设计](graph_adjacency_design.md)，实测结果与后续阶段的启用条件见[多跳基准报告](graph_adjacency_results.md)。升级 `config/2` 时请使用[离线副本迁移](graph_adjacency_migration.md)。
+
 ## 阅读与使用顺序
 
 1. **[architecture_audit.md](./architecture_audit.md)** — 现状架构审计（全仓依赖环、Rust/Python 边界问题、契约漂移与扩展瓶颈）。

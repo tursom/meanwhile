@@ -1,5 +1,6 @@
 use super::*;
 use crate::PatchOp;
+mod locality;
 
 #[test]
 fn compact_values_round_trip() {

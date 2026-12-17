@@ -176,10 +176,13 @@ impl WorldStore for MemoryBackend {
         changeset: ScopedChangeSet,
         receipt: Receipt,
     ) -> Result<Revision, KernelError> {
-        self.0
-            .write()
-            .map_err(poisoned)?
-            .commit(branch, expected_rev, changeset, receipt)
+        self.0.write().map_err(poisoned)?.commit(
+            branch,
+            expected_rev,
+            changeset,
+            receipt,
+            &mut crate::blocks::Resident,
+        )
     }
     fn manage(&self, cmd: ManageCommand) -> Result<Value, KernelError> {
         self.0.write().map_err(poisoned)?.manage(cmd)
@@ -193,6 +196,7 @@ impl State {
         expected_rev: Revision,
         mut changeset: ScopedChangeSet,
         mut receipt: Receipt,
+        loader: &mut impl crate::blocks::Loader,
     ) -> Result<Revision, KernelError> {
         let state = self;
         // Replay precedes the CAS check. Retrying after a lost response normally
@@ -219,7 +223,7 @@ impl State {
                 .iter()
                 .any(|patch| matches!(patch, crate::PatchOp::PutAudit { .. }));
         let mut root = base.successor(rev, expected_rev);
-        root.apply(base, &mut changeset)?;
+        root.apply_with(base, &mut changeset, loader)?;
         let mut seq = state.outbox.last().map_or(0, |e| e.outbox_seq);
         for entry in &mut changeset.outbox {
             seq = seq

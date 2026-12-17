@@ -127,7 +127,7 @@ class ExportTest(unittest.TestCase):
         self.export()
         stream = subprocess.check_output(['zstd', '-qdc', self.target])
         for broken in (b'meanwhile.transfer/1\n', stream[:10], stream[:-1], stream + b'\0',
-                       stream[:-32] + bytes(32), stream.replace(b'config/2', b'config/1', 1)):
+                       stream[:-32] + bytes(32), stream.replace(b'config/3', b'config/2', 1)):
             with self.subTest(length=len(broken)), TemporaryDirectory(dir=self.folder) as output:
                 target = Path(output) / 'failed.blobdb.zst'
                 self.target.write_bytes(subprocess.check_output(['zstd', '-qc'], input=broken))

@@ -6,7 +6,7 @@ use meanwhile_model::OverlayId;
 pub(super) struct OverlaySet<'a> {
     pub(super) scopes: BTreeMap<OverlayId, &'a ScopeId>,
     pub(super) nodes: BTreeMap<EntityRef, &'a Node>,
-    pub(super) edges: BTreeMap<EntityRef, LinkedEdge<'a>>,
+    pub(super) edges: BTreeMap<EntityRef, Arc<LinkedEdge<'a>>>,
     pub(super) outgoing: BTreeMap<EntityRef, Vec<EntityRef>>,
     pub(super) incoming: BTreeMap<EntityRef, Vec<EntityRef>>,
 }
@@ -111,11 +111,11 @@ impl<'a> OverlaySet<'a> {
             .edges
             .insert(
                 key,
-                LinkedEdge {
-                    edge: Cow::Borrowed(edge),
+                Arc::new(LinkedEdge {
+                    edge: Shared::Overlay(edge),
                     src,
                     dst,
-                },
+                }),
             )
             .is_some()
         {

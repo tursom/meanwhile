@@ -1,4 +1,4 @@
-use crate::blocks::{links, Block, Content, Hamt, Loader, Visitor};
+use crate::blocks::{links, Block, Content, Hamt, Loader, Resident};
 use crate::indexes::{Index, Update};
 use crate::pages::{Pages, PAGE_SIZE};
 use crate::{
@@ -10,12 +10,14 @@ use meanwhile_blueprint::{CompiledCompSchema, CompiledPackSet};
 use meanwhile_model::ErrorCode;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod adjacency;
 mod migration;
 mod patches;
+mod reads;
+use adjacency::Buckets;
 
 #[derive(Serialize)]
 struct Metadata {
@@ -38,12 +40,10 @@ pub(crate) struct Root {
 fn empty_metadata() -> Arc<Metadata> {
     Root::initial(&CompiledPackSet::default(), Vec::new()).meta
 }
-type Buckets = Hamt<NodeId, BTreeMap<CompTypeId, Pages<EdgeId, AdjEntry>>>;
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Scope {
-    nodes: Hamt<NodeId, Node>,
-    edges: Hamt<EdgeId, Edge>,
-    unindexed_edges: u64,
+    nodes: Hamt<NodeId, Arc<Node>>,
+    edges: Hamt<EdgeId, Arc<Edge>>,
     adj_out: Buckets,
     adj_in: Buckets,
     indexes: BTreeMap<String, Block<Index>>,
@@ -64,70 +64,64 @@ impl Root {
             child.body = None;
         }
     }
-    pub fn resolve_changes<W: Visitor>(
+    // Only prepare needs the original entities. Index and adjacency writes
+    // resolve paths later, against the result of preceding edits in this batch.
+    pub fn resolve_changes(
         &mut self,
         changes: &ScopedChangeSet,
-        visitor: &mut W,
-    ) -> Result<(), W::Error> {
+        loader: &mut impl Loader,
+    ) -> Result<(), KernelError> {
         use PatchOp::*;
         for patch in &changes.patches {
-            match patch {
+            let scope = match patch {
                 PutNode { scope, .. }
                 | DeleteNode { scope, .. }
                 | PutEdge { scope, .. }
                 | DeleteEdge { scope, .. }
                 | SetComponent { scope, .. }
                 | RemoveComponent { scope, .. }
-                | AppendInbox { scope, .. } => self.resolve_scope(scope, visitor)?,
-                PutAudit { .. } => (),
+                | AppendInbox { scope, .. } => scope,
+                PutAudit { .. } => continue,
+            };
+            if let Some(s) = self.scopes.get_mut(scope) {
+                let s = s.hydrate(loader)?;
+                match patch {
+                    PutNode {
+                        node: Node { id, .. },
+                        ..
+                    }
+                    | DeleteNode { id, .. }
+                    | SetComponent {
+                        entity: EntityId::Node(id),
+                        ..
+                    }
+                    | RemoveComponent {
+                        entity: EntityId::Node(id),
+                        ..
+                    } => s.nodes.resolve_key(id, false, loader)?,
+                    PutEdge {
+                        edge: Edge { id, .. },
+                        ..
+                    }
+                    | DeleteEdge { id, .. }
+                    | SetComponent {
+                        entity: EntityId::Edge(id),
+                        ..
+                    }
+                    | RemoveComponent {
+                        entity: EntityId::Edge(id),
+                        ..
+                    } => s.edges.resolve_key(id, false, loader)?,
+                    AppendInbox { .. } | PutAudit { .. } => (),
+                }
             }
         }
         for row in &changes.outbox {
             if matches!(row.kind.as_str(), "index_upsert" | "index_tombstone") {
-                self.resolve_scope(&row.scope, visitor)?;
+                if let Some(s) = self.scopes.get_mut(&row.scope) {
+                    s.fetch(loader)?;
+                }
             }
-        }
-        Ok(())
-    }
-    pub fn node_at(
-        &self,
-        scope: &ScopeId,
-        id: &NodeId,
-        loader: &mut impl Loader,
-    ) -> Result<Option<Node>, KernelError> {
-        let Some(s) = self.scopes.get(scope) else {
-            return Ok(None);
-        };
-        loader.load(s)?.nodes.read(id, loader)
-    }
-    pub fn edge_at(
-        &self,
-        scope: &ScopeId,
-        id: &EdgeId,
-        loader: &mut impl Loader,
-    ) -> Result<Option<Edge>, KernelError> {
-        let Some(s) = self.scopes.get(scope) else {
-            return Ok(None);
-        };
-        loader.load(s)?.edges.read(id, loader)
-    }
-    pub fn resolve_scope<W: Visitor>(
-        &mut self,
-        scope: &ScopeId,
-        visitor: &mut W,
-    ) -> Result<(), W::Error> {
-        if let Some(s) = self.scopes.get_mut(scope) {
-            s.walk(visitor)?;
-        }
-        Ok(())
-    }
-    pub fn resolve_audit<W: Visitor>(
-        &mut self,
-        key: &str,
-        visitor: &mut W,
-    ) -> Result<(), W::Error> {
-        if let Some(v) = self.audit.get_mut(key) {
-            v.walk(visitor)?;
         }
         Ok(())
     }
@@ -175,22 +169,34 @@ impl Root {
         base: &dyn Snapshot,
         changes: &mut ScopedChangeSet,
     ) -> Result<(), KernelError> {
+        self.apply_with(base, changes, &mut Resident)
+    }
+    pub fn apply_with(
+        &mut self,
+        base: &dyn Snapshot,
+        changes: &mut ScopedChangeSet,
+        loader: &mut impl Loader,
+    ) -> Result<(), KernelError> {
         let meta = self.meta.clone();
         let staged = patches::prepare(base, &meta.schemas, std::mem::take(&mut changes.patches))?;
         for ((scope, id), node) in staged.nodes {
             let nodes = &mut self.scope(scope).nodes;
             if let Some(node) = node {
-                nodes.insert(id, node);
+                nodes.insert(id, Arc::new(node));
             } else {
+                nodes.resolve_key(&id, true, loader)?;
                 nodes.remove(&id);
             }
         }
         for ((scope, id), edge) in staged.edges {
             let graph = self.scope(scope);
             if let Some(edge) = edge {
-                graph.put_edge(edge, &meta);
-            } else if let Some(old) = graph.edges.remove(&id) {
-                graph.adjacency(&old, &meta, false);
+                graph.put_edge(edge, &meta, loader)?;
+            } else {
+                graph.edges.resolve_key(&id, true, loader)?;
+                if let Some(old) = graph.edges.remove(&id) {
+                    graph.adjacency(&old, &meta, false, loader)?;
+                }
             }
         }
         for (key, value) in staged.audit {
@@ -205,7 +211,10 @@ impl Root {
                 .delivered
                 .checked_add(1)
                 .ok_or_else(|| invalid("inbox exhausted"))?;
-            graph.inbox.edit().insert(graph.delivered, delivery);
+            graph.inbox.fetch(loader)?;
+            let pages = graph.inbox.edit();
+            pages.resolve_key(&graph.delivered, loader)?;
+            pages.insert(graph.delivered, delivery);
         }
         for entry in &changes.outbox {
             if let Some(update) = patches::checked_update(entry)? {
@@ -218,8 +227,10 @@ impl Root {
                     continue;
                 }
                 let indexes = &mut self.scope(entry.scope.clone()).indexes;
-                let idx = indexes.entry(update.index.to_owned()).or_default().edit();
-                idx.replace(update.id, update.row);
+                let idx = indexes.entry(update.index.to_owned()).or_default();
+                idx.fetch(loader)?;
+                let idx = idx.edit();
+                idx.replace(update.id, update.row, loader)?;
                 if idx.is_empty() {
                     indexes.remove(update.index);
                 }
@@ -251,126 +262,26 @@ pub(crate) fn persistent(value: &Value) -> Result<(), KernelError> {
 }
 
 impl Scope {
-    fn put_edge(&mut self, edge: Edge, meta: &Metadata) {
+    fn put_edge(
+        &mut self,
+        edge: Edge,
+        meta: &Metadata,
+        loader: &mut impl Loader,
+    ) -> Result<(), KernelError> {
         if let Some(old) = self.edges.get(&edge.id) {
             if old.src == edge.src
                 && old.dst == edge.dst
                 && old.generation == edge.generation
                 && old.components.keys().eq(edge.components.keys())
             {
-                self.edges.insert(edge.id.clone(), edge);
-                return;
+                self.edges.insert(edge.id.clone(), Arc::new(edge));
+                return Ok(());
             }
-            self.adjacency(&old.clone(), meta, false);
+            self.adjacency(&old.clone(), meta, false, loader)?;
         }
-        self.adjacency(&edge, meta, true);
-        self.edges.insert(edge.id.clone(), edge);
-    }
-    fn adjacency(&mut self, edge: &Edge, meta: &Metadata, add: bool) {
-        let bits = component_mask(edge);
-        let mut indexed = false;
-        // Bucket keys retain full-width IDs, including IDs outside the bitset.
-        for &comp in edge
-            .components
-            .keys()
-            .filter(|c| meta.schemas.get(c).is_some_and(|s| s.edge_index))
-        {
-            indexed = true;
-            for (adj, node, peer) in [
-                (&mut self.adj_out, &edge.src, &edge.dst),
-                (&mut self.adj_in, &edge.dst, &edge.src),
-            ] {
-                let buckets = adj.entry(node);
-                let pages = buckets.entry(comp).or_default();
-                if add {
-                    pages.insert(
-                        edge.id.clone(),
-                        AdjEntry {
-                            edge_id: edge.id.clone(),
-                            peer: peer.clone(),
-                            generation: edge.generation,
-                            comp_bitset: bits,
-                        },
-                    );
-                } else {
-                    pages.remove(&edge.id);
-                    if pages.is_empty() {
-                        buckets.remove(&comp);
-                    }
-                    if buckets.is_empty() {
-                        adj.remove(node);
-                    }
-                }
-            }
-        }
-        if !indexed {
-            if add {
-                self.unindexed_edges += 1;
-            } else {
-                self.unindexed_edges -= 1;
-            }
-        }
-    }
-    fn scan(
-        &self,
-        node: &NodeId,
-        dir: Direction,
-        comp: Option<CompTypeId>,
-        page: u32,
-    ) -> (Vec<AdjEntry>, bool) {
-        let mut sources = Vec::new();
-        for (adj, include) in [
-            (&self.adj_out, dir != Direction::Incoming),
-            (&self.adj_in, dir != Direction::Outgoing),
-        ] {
-            if !include {
-                continue;
-            }
-            if let Some(buckets) = adj.get(node) {
-                if let Some(c) = comp {
-                    sources.extend(buckets.get(&c));
-                } else {
-                    sources.extend(buckets.values());
-                }
-            }
-        }
-        let offset = (page as usize).saturating_mul(PAGE_SIZE);
-        let mut result = if comp.is_none() && self.unindexed_edges != 0 {
-            // A generic traversal must also see edges without any indexed
-            // component. Merge the edge shards only on this fallback path.
-            let mut leaves = Vec::new();
-            self.edges.leaves(&mut leaves);
-            merge(leaves)
-                .filter_map(|edge| {
-                    if dir != Direction::Incoming && &edge.src == node {
-                        Some((edge, &edge.dst))
-                    } else if dir != Direction::Outgoing && &edge.dst == node {
-                        Some((edge, &edge.src))
-                    } else {
-                        None
-                    }
-                })
-                .skip(offset)
-                .take(PAGE_SIZE + 1)
-                .map(|(edge, peer)| AdjEntry {
-                    edge_id: edge.id.clone(),
-                    peer: peer.clone(),
-                    generation: edge.generation,
-                    comp_bitset: component_mask(edge),
-                })
-                .collect()
-        } else if let [source] = sources.as_slice() {
-            source.window(offset, PAGE_SIZE + 1)
-        } else {
-            merge(sources.into_iter().map(Pages::iter).collect())
-                .skip(offset)
-                .take(PAGE_SIZE + 1)
-                .cloned()
-                .collect()
-        };
-        let more = result.len() > PAGE_SIZE;
-        result.truncate(PAGE_SIZE);
-        (result, more)
+        self.adjacency(&edge, meta, true, loader)?;
+        self.edges.insert(edge.id.clone(), Arc::new(edge));
+        Ok(())
     }
 }
 
@@ -382,129 +293,10 @@ fn component_mask(edge: &Edge) -> CompBitset {
     bits
 }
 
-// Keep just the head of each sorted stream, deduplicating across directions
-// and components before applying pagination.
-fn merge<'a, T: 'a>(
-    mut streams: Vec<impl Iterator<Item = (&'a EdgeId, &'a T)> + 'a>,
-) -> impl Iterator<Item = &'a T> {
-    let mut heap = BinaryHeap::new();
-    let mut heads = Vec::new();
-    for (i, stream) in streams.iter_mut().enumerate() {
-        let head = stream.next();
-        if let Some((key, _)) = head {
-            heap.push(Reverse((key, i)));
-        }
-        heads.push(head);
-    }
-    let mut prev = None;
-    std::iter::from_fn(move || loop {
-        let Reverse((key, i)) = heap.pop()?;
-        let (_, row) = heads[i].take()?;
-        heads[i] = streams[i].next();
-        if let Some((next, _)) = heads[i] {
-            heap.push(Reverse((next, i)));
-        }
-        if prev.replace(key) != Some(key) {
-            return Some(row);
-        }
-    })
-}
-
-impl Snapshot for Block<Root> {
-    fn revision(&self) -> Revision {
-        self.revision
-    }
-    fn locked_packs(&self) -> &[(String, u32, Hash32)] {
-        &self.meta.locks
-    }
-    fn bridges(&self) -> &[BridgeSpec] {
-        &self.meta.bridges
-    }
-    fn scope_root_hash(&self, scope: &ScopeId) -> Result<Option<Hash32>, KernelError> {
-        Ok(self.scopes.get(scope).map(Block::hash))
-    }
-    fn read_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Node>, KernelError> {
-        Ok(self
-            .scopes
-            .get(scope)
-            .and_then(|s| s.nodes.get(id))
-            .cloned())
-    }
-    fn read_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Edge>, KernelError> {
-        Ok(self
-            .scopes
-            .get(scope)
-            .and_then(|s| s.edges.get(id))
-            .cloned())
-    }
-    fn scan_adj(
-        &self,
-        scope: &ScopeId,
-        node: &NodeId,
-        dir: Direction,
-        comp: Option<CompTypeId>,
-        page: u32,
-    ) -> Result<(Vec<AdjEntry>, bool), KernelError> {
-        Ok(self
-            .scopes
-            .get(scope)
-            .map(|s| s.scan(node, dir, comp, page))
-            .unwrap_or_default())
-    }
-    fn read_ordered_entries(
-        &self,
-        scope: &ScopeId,
-        index_name: &str,
-        prefix: &[Value],
-    ) -> Result<Vec<IndexHit>, KernelError> {
-        Ok(self
-            .scopes
-            .get(scope)
-            .and_then(|s| s.indexes.get(index_name))
-            .map(|i| i.ordered(scope, prefix))
-            .unwrap_or_default())
-    }
-    fn read_search_postings(
-        &self,
-        scope: &ScopeId,
-        search_name: &str,
-        term: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
-        Ok(self
-            .scopes
-            .get(scope)
-            .and_then(|s| s.indexes.get(search_name))
-            .map(|i| i.postings(scope, term))
-            .unwrap_or_default())
-    }
-    fn read_inbox(
-        &self,
-        scope: &ScopeId,
-        after_seq: u64,
-        limit: u32,
-    ) -> Result<Vec<DeliveryRecord>, KernelError> {
-        let Some(first) = after_seq.checked_add(1) else {
-            return Ok(Vec::new());
-        };
-        let Some(s) = self.scopes.get(scope) else {
-            return Ok(Vec::new());
-        };
-        Ok(s.inbox
-            .from(&first)
-            .take(limit as usize)
-            .map(|(_, d)| d.clone())
-            .collect())
-    }
-    fn read_audit(&self, key: &str) -> Result<Option<Value>, KernelError> {
-        Ok(self.audit.get(key).map(|v| (**v).clone()))
-    }
-}
-
 impl Content for Scope {
     fn encode(&self, h: &mut Sha256) {
         self.nodes.encode(h);
         self.edges.encode(h);
-        self.unindexed_edges.encode(h);
         self.adj_out.encode(h);
         self.adj_in.encode(h);
         self.indexes.encode(h);

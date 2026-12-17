@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+graph-bench = ["meanwhile-store/graph-metrics", "meanwhile-store/sqlite", "meanwhile-store/blobdb"]
+
+[[example]]
+name = "bench_graph"
+required-features = ["graph-bench"]
+
 [dependencies]
 meanwhile-model = { path = "../model" }
 meanwhile-blueprint = { path = "../blueprint" }

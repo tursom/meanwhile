@@ -5,6 +5,7 @@ use crate::{CompTypeId, EntityRef};
 use sha2::{Digest, Sha256};
 
 pub const RECEIPT_LOCK: &str = "meanwhile/migration/indexes-v1/receipt";
+pub(super) const CONFIG_V2: &[u8] = b"config/2";
 pub(crate) type Rows<'a> = dyn Fn(&dyn Snapshot, &EntityRef, &BTreeMap<CompTypeId, Value>, &mut Vec<OutboxEntry>) -> Result<()>
     + 'a;
 
@@ -25,7 +26,8 @@ impl Report {
     }
 }
 
-/// Unpack into a disposable database using the original pack and bridge lock.
+/// Unpack into a disposable database without ever opening a config/2 store
+/// through the runtime. Require the workspace's original pack and bridge lock.
 pub fn unpack_copy(
     path: &str,
     uri: &str,
@@ -33,7 +35,7 @@ pub fn unpack_copy(
     bridges: &[BridgeSpec],
 ) -> Result<()> {
     let config = encode(&Root::initial(packs, bridges.to_vec()).metadata())?;
-    archive::restore_locked(path, uri, &config, &[CONFIG])
+    archive::restore_locked(path, uri, &config, &[CONFIG, CONFIG_V2])
 }
 
 // Receipt encoding can point into an old CAS page. Materialize the complete
@@ -123,6 +125,7 @@ fn format(kv: &dyn Kv) -> Result<&'static [u8]> {
         }
         found = Some(match k {
             CONFIG => CONFIG,
+            CONFIG_V2 => CONFIG_V2,
             _ => return Err(mismatch()),
         });
         Ok(())
@@ -145,11 +148,21 @@ fn load(kv: &dyn Kv, initial: &Root, config: &[u8]) -> Result<Working> {
 }
 
 fn resolve(w: &mut Working, kv: &dyn Kv, rev: Revision, config: &[u8]) -> Result<Record> {
-    if w.state.cache.len() > 4096 {
-        w.state.cache = BlockCache::default();
-    }
-    if config != CONFIG {
-        return Err(corrupt());
+    if config == CONFIG_V2 {
+        // Keep the original header and its hash intact for sibling revisions.
+        let record = w.state.history.get(&rev).ok_or_else(corrupt)?;
+        let mut root = (*record.root).clone();
+        root.upgrade_v2(&mut Reader {
+            kv,
+            cache: &mut w.state.cache,
+            depth: 0,
+        })?;
+        root.seal(&mut BlockCache::default());
+        let hash = root.digest();
+        return Ok(Record {
+            root: Block::addressed(root, hash),
+            undo_to: record.undo_to,
+        });
     }
     w.resolve(kv, rev, None)?;
     let record = w.state.history.get_mut(&rev).ok_or_else(corrupt)?;

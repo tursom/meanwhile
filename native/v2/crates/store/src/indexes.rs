@@ -1,6 +1,6 @@
 //! Runtime supplies complete index rows via the transactional outbox. A reverse
 //! mapping bounds replacement work to the old and new keys for this entity.
-use crate::blocks::{links, Content, Hamt};
+use crate::blocks::{links, Content, Hamt, Loader};
 use crate::pages::Pages;
 use crate::{EntityId, EntityRef, IndexHit, KernelError, NodeId, OutboxEntry, ScopeId, Value};
 use meanwhile_model::ErrorCode;
@@ -81,17 +81,62 @@ impl<'a> Update<'a> {
 }
 
 impl Index {
+    pub fn ordered_at(
+        &self,
+        scope: &ScopeId,
+        prefix: &[Value],
+        loader: &mut impl Loader,
+    ) -> Result<Vec<IndexHit>, KernelError> {
+        let lower = (prefix.to_vec(), EntityId::Node(NodeId(String::new())));
+        let mut hits = vec![];
+        self.ordered.visit(Some(&lower), loader, |(key, id), _| {
+            if !key.starts_with(prefix) {
+                return false;
+            }
+            hits.push(IndexHit {
+                entity: persistent(scope, id),
+                sort_key: key.clone(),
+            });
+            true
+        })?;
+        Ok(hits)
+    }
+    pub fn postings_at(
+        &self,
+        scope: &ScopeId,
+        term: &str,
+        loader: &mut impl Loader,
+    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
+        let mut hits = vec![];
+        if let Some(postings) = self.search.read(&term.to_owned(), loader)? {
+            postings.visit(None, loader, |id, n| {
+                hits.push((persistent(scope, id), *n));
+                true
+            })?;
+        }
+        Ok(hits)
+    }
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
-    pub fn replace(&mut self, id: &EntityId, row: Option<Row>) {
+    pub fn replace(
+        &mut self,
+        id: &EntityId,
+        row: Option<Row>,
+        loader: &mut impl Loader,
+    ) -> Result<(), KernelError> {
+        self.rows.resolve_key(id, true, loader)?;
         match self.rows.remove(id) {
             Some(Row::Ordered(key)) => {
-                self.ordered.remove(&(key, id.clone()));
+                let key = (key, id.clone());
+                self.ordered.resolve_key(&key, loader)?;
+                self.ordered.remove(&key);
             }
             Some(Row::Search(terms)) => {
                 for term in terms.keys() {
+                    self.search.resolve_key(term, true, loader)?;
                     let postings = self.search.entry(term);
+                    postings.resolve_key(id, loader)?;
                     postings.remove(id);
                     if postings.is_empty() {
                         self.search.remove(term);
@@ -101,17 +146,25 @@ impl Index {
             None => {}
         }
         let Some(row) = row else {
-            return;
+            return Ok(());
         };
         match &row {
-            Row::Ordered(key) => self.ordered.insert((key.clone(), id.clone()), 0),
+            Row::Ordered(key) => {
+                let key = (key.clone(), id.clone());
+                self.ordered.resolve_key(&key, loader)?;
+                self.ordered.insert(key, 0);
+            }
             Row::Search(terms) => {
                 for (term, freq) in terms {
-                    self.search.entry(term).insert(id.clone(), *freq);
+                    self.search.resolve_key(term, false, loader)?;
+                    let postings = self.search.entry(term);
+                    postings.resolve_key(id, loader)?;
+                    postings.insert(id.clone(), *freq);
                 }
             }
         }
         self.rows.insert(id.clone(), row);
+        Ok(())
     }
 
     pub fn ordered(&self, scope: &ScopeId, prefix: &[Value]) -> Vec<IndexHit> {

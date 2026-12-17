@@ -1,6 +1,7 @@
 //! Sorted leaf pages addressed by their smallest key. Splitting a full page
 //! does not move the contents of any subsequent page.
-use crate::blocks::{links, Block, Content};
+use crate::blocks::{links, Block, Content, Loader};
+use crate::KernelError;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::BTreeMap;
@@ -18,6 +19,20 @@ impl<K, V> Default for Pages<K, V> {
 }
 
 impl<K: Content + Ord, V: Content> Pages<K, V> {
+    pub fn resolve_key<L: Loader>(&mut self, key: &K, loader: &mut L) -> Result<(), KernelError> {
+        if !L::RESIDENT {
+            let start = self
+                .0
+                .range(..=key)
+                .next_back()
+                .or_else(|| self.0.first_key_value())
+                .map(|(k, _)| k.clone());
+            if let Some(start) = start {
+                self.0.get_mut(&start).unwrap().fetch(loader)?;
+            }
+        }
+        Ok(())
+    }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -68,21 +83,33 @@ impl<K: Content + Ord, V: Content> Pages<K, V> {
         self.0.values().flat_map(|page| page.iter())
     }
 
-    pub fn window(&self, mut offset: usize, count: usize) -> Vec<V> {
-        let mut pages = self.0.values();
-        for page in pages.by_ref() {
-            if offset < page.len() {
-                return page
-                    .values()
-                    .skip(offset)
-                    .chain(pages.flat_map(|p| p.values()))
-                    .take(count)
-                    .cloned()
-                    .collect();
+    /// Seek by page minimum and stop as soon as a prefix or limit ends.
+    pub fn visit(
+        &self,
+        lower: Option<&K>,
+        loader: &mut impl Loader,
+        mut emit: impl FnMut(&K, &V) -> bool,
+    ) -> Result<(), KernelError> {
+        let Some(first) = self.0.first_key_value() else {
+            return Ok(());
+        };
+        let start = lower
+            .and_then(|k| self.0.range(..=k).next_back())
+            .unwrap_or(first)
+            .0;
+        for (_, address) in self.0.range(start..) {
+            let page = loader.load(address)?;
+            let range = (
+                lower.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Included),
+                std::ops::Bound::Unbounded,
+            );
+            for (key, value) in page.range(range) {
+                if !emit(key, value) {
+                    return Ok(());
+                }
             }
-            offset -= page.len();
         }
-        Vec::new()
+        Ok(())
     }
 }
 
@@ -111,11 +138,17 @@ fn split_rekey_delete_and_range_match_a_flat_map() {
     pages.seal(&mut cache);
     for start in 0..505 {
         assert!(pages.from(&start).eq(flat.range(start..)));
-        let offset = start as usize;
-        assert!(pages
-            .window(offset, PAGE_SIZE)
+        let mut actual = vec![];
+        pages
+            .visit(Some(&start), &mut crate::blocks::Resident, |k, v| {
+                actual.push((*k, *v));
+                actual.len() < PAGE_SIZE
+            })
+            .unwrap();
+        assert!(actual
             .iter()
-            .eq(flat.values().skip(offset).take(PAGE_SIZE)));
+            .copied()
+            .eq(flat.range(start..).take(PAGE_SIZE).map(|(k, v)| (*k, *v))));
     }
     assert_eq!(pinned.iter().count(), 500);
     for key in flat.keys() {

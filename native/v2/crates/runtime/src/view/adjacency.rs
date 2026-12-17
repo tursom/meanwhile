@@ -23,7 +23,7 @@ impl View<'_> {
         let Some((_, grant)) = self.readable_node(node)? else {
             return Ok(vec![]);
         };
-        let mut candidates = BTreeSet::new();
+        let mut candidates = BTreeMap::new();
         if let EntityRef::Persistent {
             scope,
             id: EntityId::Node(id),
@@ -34,13 +34,33 @@ impl View<'_> {
         // An anchor's authority can differ from that of its persistent endpoint.
         let overlays = &self.inner.overlays;
         if dir != Direction::Incoming {
-            candidates.extend(overlays.outgoing.get(node).into_iter().flatten().cloned());
+            candidates.extend(
+                overlays
+                    .outgoing
+                    .get(node)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .map(|e| (e, None)),
+            );
         }
         if dir != Direction::Outgoing {
-            candidates.extend(overlays.incoming.get(node).into_iter().flatten().cloned());
+            candidates.extend(
+                overlays
+                    .incoming
+                    .get(node)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .map(|e| (e, None)),
+            );
         }
         let mut summaries = Vec::new();
-        for edge in candidates {
+        for (edge, summary) in candidates {
+            if let Some(summary) = summary {
+                summaries.push(summary);
+                continue;
+            }
             let Some((link, g)) = self.readable_edge(&edge)? else {
                 continue;
             };
@@ -65,8 +85,8 @@ impl View<'_> {
             if matches_mask(comp_bitset, filter) {
                 summaries.push(EdgeSummary {
                     edge,
-                    src: link.src,
-                    dst: link.dst,
+                    src: link.src.clone(),
+                    dst: link.dst.clone(),
                     generation: link.edge.generation,
                     comp_bitset,
                 });
@@ -82,7 +102,7 @@ impl View<'_> {
         dir: Direction,
         filter: &EdgeFilter,
         g: &ScopeGrant,
-        candidates: &mut BTreeSet<EntityRef>,
+        candidates: &mut BTreeMap<EntityRef, Option<EdgeSummary>>,
     ) -> Result<(), KernelError> {
         let hidden = mask(g.hidden_comps.iter().copied());
         let visible_bits = |bits: CompBitset| CompBitset {
@@ -106,6 +126,12 @@ impl View<'_> {
                 .get(id)
                 .is_some_and(|s| s.edge_index)
         });
+        // Both loses orientation. Overflow membership and tag values are not
+        // encoded in AdjEntry, so keep those on the full authorization path.
+        let fast = dir != Direction::Both
+            && g.allowed_tags.is_none()
+            && !self.inner.overflow_edges
+            && filter.primary_comp.is_none_or(|c| c.0 < CompBitset::BITS);
         let mut page = 0;
         loop {
             let (entries, more) = self
@@ -117,10 +143,36 @@ impl View<'_> {
                     scope: scope.clone(),
                     id: EntityId::Edge(entry.edge_id),
                 };
-                if matches_mask(visible_bits(entry.comp_bitset), filter)
-                    || self.inner.working.contains_key(&id)
-                {
-                    candidates.insert(id);
+                let bits = visible_bits(entry.comp_bitset);
+                if self.inner.working.contains_key(&id) {
+                    candidates.insert(id, None);
+                } else if matches_mask(bits, filter) {
+                    if !fast || bits == CompBitset::default() {
+                        candidates.insert(id, None);
+                        continue;
+                    }
+                    let peer = persistent_node(scope, &entry.peer);
+                    if filter.primary_comp.is_some_and(|c| !bits.contains(c))
+                        || self.readable_node(&peer)?.is_none()
+                    {
+                        continue;
+                    }
+                    let start = persistent_node(scope, node);
+                    let (src, dst) = if dir == Direction::Outgoing {
+                        (start, peer)
+                    } else {
+                        (peer, start)
+                    };
+                    candidates.insert(
+                        id.clone(),
+                        Some(EdgeSummary {
+                            edge: id,
+                            src,
+                            dst,
+                            generation: entry.generation,
+                            comp_bitset: bits,
+                        }),
+                    );
                 }
             }
             if !more {
@@ -144,7 +196,7 @@ impl View<'_> {
                             .is_some_and(|s| s.edge_index)
                 })
             {
-                candidates.insert(id.clone());
+                candidates.insert(id.clone(), None);
             }
         }
         Ok(())

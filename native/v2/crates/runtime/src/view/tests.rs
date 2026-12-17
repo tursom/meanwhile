@@ -12,6 +12,7 @@ use meanwhile_store::{
     WorldStore,
 };
 use proptest::prelude::*;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const META: CompTypeId = CompTypeId(1);
 const LINK: CompTypeId = CompTypeId(2);
@@ -157,6 +158,8 @@ fn batch() -> EphemeralBatch {
 // version reads. Each adjacency page holds just one edge.
 #[derive(Default)]
 struct Data {
+    node_reads: AtomicUsize,
+    edge_reads: AtomicUsize,
     nodes: BTreeMap<NodeId, Node>,
     edges: BTreeMap<EdgeId, Edge>,
     hits: Vec<IndexHit>,
@@ -191,10 +194,12 @@ impl Snapshot for Data {
     }
     fn read_node(&self, s: &ScopeId, id: &NodeId) -> Result<Option<Node>, KernelError> {
         assert_eq!(*s, scope("a"));
+        self.node_reads.fetch_add(1, Relaxed);
         Ok(self.nodes.get(id).cloned())
     }
     fn read_edge(&self, s: &ScopeId, id: &EdgeId) -> Result<Option<Edge>, KernelError> {
         assert_eq!(*s, scope("a"));
+        self.edge_reads.fetch_add(1, Relaxed);
         Ok(self.edges.get(id).cloned())
     }
     fn scan_adj(
@@ -261,6 +266,70 @@ impl Snapshot for Data {
     fn read_audit(&self, _: &str) -> Result<Option<Value>, KernelError> {
         unreachable!()
     }
+}
+
+#[test]
+fn directed_summary_checks_peers_and_both_uses_cached_bodies() {
+    let mut data = Data::default();
+    data.add(node("x", META, label("ok")));
+    data.add(node("y", META, label("ok")));
+    data.add(node("hidden", PRIVATE, label("no")));
+    for peer in ["y", "hidden", "missing"] {
+        data.link(edge(peer, "x", peer, LINK, label("ok")));
+    }
+    let packs = packs();
+    let auth = token();
+    let working = WorkingSetOverlay::new();
+    let v = view(&data, &packs, &auth, &working, &[]).unwrap();
+    for (start, dir) in [("x", Direction::Outgoing), ("y", Direction::Incoming)] {
+        let edges = v
+            .edges(node_ref(start), dir, &EdgeFilter::default())
+            .unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].src, node_ref("x"));
+        assert_eq!(edges[0].dst, node_ref("y"));
+    }
+    assert_eq!(data.edge_reads.load(Relaxed), 0);
+    for _ in 0..2 {
+        let edges = v
+            .edges(node_ref("y"), Direction::Both, &EdgeFilter::default())
+            .unwrap();
+        assert_eq!(edges[0].src, node_ref("x"));
+        assert_eq!(v.component(edge_ref("y"), LINK).unwrap(), Some(label("ok")));
+        assert!(!v.visible(&node_ref("missing")).unwrap());
+    }
+    assert_eq!(data.node_reads.load(Relaxed), 4);
+    assert_eq!(data.edge_reads.load(Relaxed), 1);
+}
+
+#[test]
+fn overflow_and_hidden_components_require_full_edge_check_per_view() {
+    let mut data = Data::default();
+    data.add(node("x", META, label("ok")));
+    let mut e = edge("loop", "x", "x", PRIVATE, label("no"));
+    let high = CompTypeId(128);
+    e.components.insert(high, label("ok"));
+    data.link(e);
+    let mut packs = packs();
+    packs
+        .comp_schemas
+        .insert(high, packs.comp_schemas[&LINK].clone());
+    let mut auth = token();
+    let working = WorkingSetOverlay::new();
+    for count in [1, 0] {
+        let v = view(&data, &packs, &auth, &working, &[]).unwrap();
+        let edges = v
+            .edges(node_ref("x"), Direction::Outgoing, &EdgeFilter::default())
+            .unwrap();
+        assert_eq!(edges.len(), count);
+        assert_eq!(v.visible(&edge_ref("loop")).unwrap(), count == 1);
+        auth.scope_grants
+            .get_mut(&scope("a"))
+            .unwrap()
+            .hidden_comps
+            .insert(high);
+    }
+    assert_eq!(data.edge_reads.load(Relaxed), 2);
 }
 
 #[test]

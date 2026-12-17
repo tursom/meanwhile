@@ -94,7 +94,7 @@ def verify_host(path, info, expected):
 def replacements(history):
     if history:
         for name, report in [('store', history['store']), *history['archives'].items()]:
-            if report['legacy']:
+            if report['legacy'] or report['format'] == 'config/2':
                 yield name
 
 

@@ -32,10 +32,8 @@ miniz_oxide = "0.8.9"
 num-bigint = "0.4"
 num-rational = "0.4"
 num-traits = "0.2"
-petgraph = { version = "0.8.3", default-features = false, features = ["std", "stable_graph"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime"] }
-fjall = { version = "3.1.13", default-features = false }
 pyo3 = { version = "0.27", features = ["abi3-py310", "extension-module"] }
 tempfile = "3"
 proptest = "1"

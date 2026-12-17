@@ -12,27 +12,63 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Deref;
 use std::sync::Arc;
 
+type GenerationMap = HashMap<(TypeId, Hash32), Arc<dyn Any + Send + Sync>>;
 #[derive(Default)]
-pub(crate) struct BlockCache(HashMap<(TypeId, Hash32), Arc<dyn Any + Send + Sync>>);
+pub(crate) struct BlockCache {
+    hot: GenerationMap,
+    warm: GenerationMap,
+    limit: Option<usize>,
+}
 
 impl BlockCache {
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.hot.len() + self.warm.len()
     }
-    pub fn get<T: Content>(&self, hash: Hash32) -> Option<Arc<T>> {
-        self.0
-            .get(&(TypeId::of::<T>(), hash))?
-            .clone()
-            .downcast()
-            .ok()
+    // MemoryBackend owns an unbounded interning table for all revisions.
+    // Persistent stores may evict immutable pages at any time.
+    pub fn bounded() -> Self {
+        Self {
+            limit: Some(2048),
+            ..Default::default()
+        }
+    }
+    fn rotate(&mut self) {
+        if self.limit.is_some_and(|n| self.hot.len() >= n) {
+            self.warm.clear();
+            std::mem::swap(&mut self.hot, &mut self.warm);
+        }
+    }
+    pub fn get<T: Content>(&mut self, hash: Hash32) -> Option<Arc<T>> {
+        let key = (TypeId::of::<T>(), hash);
+        if let Some(body) = self.hot.get(&key) {
+            return body.clone().downcast().ok();
+        }
+        let body = self.warm.remove(&key)?.downcast::<T>().ok()?;
+        self.cache(hash, body.clone());
+        Some(body)
     }
     pub fn cache<T: Content>(&mut self, hash: Hash32, body: Arc<T>) {
-        self.0.insert((TypeId::of::<T>(), hash), body);
+        self.rotate();
+        self.hot.insert((TypeId::of::<T>(), hash), body);
     }
 }
 
 pub(crate) trait Loader {
+    const RESIDENT: bool = false;
     fn load<T: Content>(&mut self, block: &Block<T>) -> Result<Arc<T>, crate::KernelError>;
+}
+
+pub(crate) struct Resident;
+impl Loader for Resident {
+    const RESIDENT: bool = true;
+    fn load<T: Content>(&mut self, block: &Block<T>) -> Result<Arc<T>, crate::KernelError> {
+        block.body.clone().ok_or_else(|| {
+            crate::KernelError::new(
+                meanwhile_model::ErrorCode::StorageCorrupt,
+                "missing resident block",
+            )
+        })
+    }
 }
 
 // Sealing, persisting and resolving addresses must visit exactly the same links.
@@ -118,6 +154,24 @@ impl<T> Deref for Block<T> {
 }
 
 impl<T: Content> Block<T> {
+    /// Hydration only attaches immutable content. Unlike edit(), it keeps the
+    /// published address valid while descending into a child on a cold path.
+    pub fn hydrate(&mut self, loader: &mut impl Loader) -> Result<&mut T, crate::KernelError> {
+        self.fetch(loader)?;
+        Ok(Arc::make_mut(self.body.as_mut().expect("loaded")))
+    }
+    pub fn fetch(&mut self, loader: &mut impl Loader) -> Result<(), crate::KernelError> {
+        if self.body.is_none() {
+            self.body = Some(loader.load(self)?);
+        }
+        Ok(())
+    }
+    pub fn unresolved(hash: Hash32) -> Self {
+        Self {
+            hash: Some(hash),
+            body: None,
+        }
+    }
     pub fn new(body: T) -> Self {
         Self {
             hash: None,
@@ -150,7 +204,7 @@ impl<T: Content> Content for Block<T> {
         // A memory copy already owns the immutable root. Register each reachable
         // Arc just once, without cloning page contents or retaining sibling forks.
         if let std::collections::hash_map::Entry::Vacant(slot) =
-            cache.0.entry((TypeId::of::<T>(), self.hash()))
+            cache.hot.entry((TypeId::of::<T>(), self.hash()))
         {
             let body = self.body.as_ref().expect("resolved memory block");
             slot.insert(body.clone());
@@ -167,14 +221,11 @@ impl Visitor for BlockCache {
         let body = block.body.as_mut().expect("new block");
         Arc::make_mut(body).seal(self);
         let hash = body.digest();
-        let cached = self
-            .0
-            .entry((TypeId::of::<T>(), hash))
-            .or_insert_with(|| body.clone());
-        *body = cached
-            .clone()
-            .downcast()
-            .expect("cache keyed by block type");
+        if let Some(cached) = self.get(hash) {
+            *body = cached;
+        } else {
+            self.cache(hash, body.clone());
+        }
         block.hash = Some(hash);
         Ok(())
     }
@@ -207,6 +258,17 @@ fields!(CompTypeId, 0);
 fields!(CompBitset, lo, hi);
 fields!(Node, id, generation, components);
 fields!(Edge, id, src, dst, generation, components);
+// Entity leaves contain no CAS links. Arc is transparent to serde and hashing.
+impl Content for Arc<Node> {
+    fn encode(&self, h: &mut Sha256) {
+        (**self).encode(h);
+    }
+}
+impl Content for Arc<Edge> {
+    fn encode(&self, h: &mut Sha256) {
+        (**self).encode(h);
+    }
+}
 fields!(AdjEntry, edge_id, peer, generation, comp_bitset);
 fields!(
     DeliveryRecord,
@@ -327,15 +389,54 @@ impl<K, V> Default for Hamt<K, V> {
     }
 }
 impl<K: Content + Ord, V: Content> Hamt<K, V> {
+    /// Removal can collapse a 65-entry branch. Its sibling *shards* (not their
+    /// referenced subgraphs) are then needed to reconstitute the parent leaf.
+    pub fn resolve_key<L: Loader>(
+        &mut self,
+        key: &K,
+        removing: bool,
+        loader: &mut L,
+    ) -> Result<(), crate::KernelError> {
+        if L::RESIDENT {
+            return Ok(());
+        }
+        let mut map = self;
+        for byte in key.digest().0 {
+            let Some(block) = map.slots.get_mut(&(byte & 63)) else {
+                return Ok(());
+            };
+            match block.hydrate(loader)? {
+                Shard::Leaf(_) => return Ok(()),
+                Shard::Branch(branch) => {
+                    if removing && branch.len <= LEAF_SIZE + 1 {
+                        for sibling in branch.slots.values_mut() {
+                            sibling.fetch(loader)?;
+                        }
+                    }
+                    map = branch;
+                }
+            }
+        }
+        Err(crate::KernelError::new(
+            meanwhile_model::ErrorCode::StorageCorrupt,
+            "invalid shard depth",
+        ))
+    }
     // A cold point read follows one route, without materializing sibling shards.
     pub fn read(&self, key: &K, loader: &mut impl Loader) -> Result<Option<V>, crate::KernelError> {
+        #[cfg(any(test, feature = "graph-metrics"))]
+        let mut timer = crate::metrics::Lookup::start();
         let mut slots = &self.slots;
         let mut shard;
         for byte in key.digest().0 {
             let Some(address) = slots.get(&(byte & 63)) else {
                 return Ok(None);
             };
-            shard = loader.load(address)?;
+            #[cfg(any(test, feature = "graph-metrics"))]
+            let loaded = timer.exclude(|| loader.load(address));
+            #[cfg(not(any(test, feature = "graph-metrics")))]
+            let loaded = loader.load(address);
+            shard = loaded?;
             match &*shard {
                 Shard::Leaf(entries) => return Ok(entries.get(key).cloned()),
                 Shard::Branch(branch) => slots = &branch.slots,
@@ -358,6 +459,8 @@ impl<K: Content + Ord, V: Content> Hamt<K, V> {
         }
     }
     pub fn get(&self, key: &K) -> Option<&V> {
+        #[cfg(any(test, feature = "graph-metrics"))]
+        let _timer = crate::metrics::Lookup::start();
         let mut map = self;
         for byte in key.digest().0 {
             match &**map.slots.get(&(byte & 63))? {
@@ -480,6 +583,25 @@ impl<K: Content + Ord, V: Content> Content for Shard<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotating_cache_promotes_warm_pages_without_dropping_the_hot_generation() {
+        let mut cache = BlockCache {
+            limit: Some(2),
+            ..Default::default()
+        };
+        let key = |n| Hash32([n; 32]);
+        for i in 1u8..=3 {
+            cache.cache(key(i), Arc::new(i));
+        }
+        assert_eq!(cache.get::<u8>(key(1)).as_deref(), Some(&1));
+        cache.cache(key(4), Arc::new(4u8));
+        assert!(cache.get::<u8>(key(2)).is_none());
+        for i in [1u8, 3, 4] {
+            assert_eq!(cache.get::<u8>(key(i)).as_deref(), Some(&i));
+        }
+        assert!(cache.len() <= 4);
+    }
 
     #[test]
     fn equal_content_is_interned_and_editing_detaches_the_arc() {

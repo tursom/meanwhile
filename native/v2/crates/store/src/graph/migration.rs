@@ -1,5 +1,35 @@
 use super::*;
+use crate::blocks::Visitor;
 use crate::migration::{Rows, RECEIPT_LOCK};
+
+// config/2 only. Preserve both the MessagePack field order and the old CAS
+// digest, including derived pages we will discard. Arc is wire-transparent.
+type LegacyBuckets = Hamt<NodeId, BTreeMap<CompTypeId, Pages<EdgeId, AdjEntry>>>;
+#[derive(Clone, Serialize, Deserialize)]
+struct LegacyScope {
+    nodes: Hamt<NodeId, Arc<Node>>,
+    edges: Hamt<EdgeId, Arc<Edge>>,
+    unindexed_edges: u64,
+    adj_out: LegacyBuckets,
+    adj_in: LegacyBuckets,
+    indexes: BTreeMap<String, Block<Index>>,
+    inbox: Block<Pages<u64, DeliveryRecord>>,
+    delivered: u64,
+}
+
+impl Content for LegacyScope {
+    fn encode(&self, h: &mut Sha256) {
+        self.nodes.encode(h);
+        self.edges.encode(h);
+        self.unindexed_edges.encode(h);
+        self.adj_out.encode(h);
+        self.adj_in.encode(h);
+        self.indexes.encode(h);
+        self.inbox.encode(h);
+        self.delivered.encode(h);
+    }
+    links!(nodes, edges, adj_out, adj_in, indexes, inbox);
+}
 
 fn entries<K: Content + Ord, V: Content>(map: &Hamt<K, V>) -> impl Iterator<Item = (&K, &V)> {
     let mut leaves = vec![];
@@ -8,6 +38,43 @@ fn entries<K: Content + Ord, V: Content>(map: &Hamt<K, V>) -> impl Iterator<Item
 }
 
 impl Root {
+    /// Working::load has authenticated the unchanged root header. Resolve each
+    /// scope under its original type, then derive both directions from edges.
+    pub(crate) fn upgrade_v2(
+        &mut self,
+        reader: &mut impl Visitor<Error = KernelError>,
+    ) -> Result<(), KernelError> {
+        self.audit.walk(reader)?;
+        for block in self.scopes.values_mut() {
+            let mut old = Block::<LegacyScope>::unresolved(block.hash());
+            old.walk(reader)?;
+            let mut scope = Scope {
+                nodes: old.nodes.clone(),
+                edges: old.edges.clone(),
+                indexes: old.indexes.clone(),
+                inbox: old.inbox.clone(),
+                delivered: old.delivered,
+                ..Default::default()
+            };
+            for (id, node) in entries(&old.nodes) {
+                if id != &node.id {
+                    return Err(invalid("node key mismatch"));
+                }
+            }
+            for (id, edge) in entries(&old.edges) {
+                if id != &edge.id
+                    || old.nodes.get(&edge.src).is_none()
+                    || old.nodes.get(&edge.dst).is_none()
+                {
+                    return Err(invalid("edge key or endpoint mismatch"));
+                }
+                scope.adjacency(edge, &self.meta, true, &mut crate::blocks::Resident)?;
+            }
+            *block = Block::new(scope);
+        }
+        Ok(())
+    }
+
     /// Compare the cold destination to the source by logical component identity,
     /// independently of page boundaries, physical IDs and derived indexes.
     pub(crate) fn verify_rebuild(

@@ -1,5 +1,6 @@
-//! A pinned revision header only references immutable CAS rows. Historical
-//! reads can therefore release the catalog transaction before following links.
+//! Pinned headers reference immutable rows. Try the whole read from resident
+//! pages before starting a transaction. Never hold the cache lock while waiting
+//! to enter a DB transaction (the miss path takes those locks in reverse order).
 use super::*;
 use crate::blocks::Loader;
 use crate::{
@@ -11,7 +12,13 @@ pub(super) struct ColdSnapshot {
     pub store: PersistentBackend,
     pub root: Block<Root>,
 }
-impl Loader for Reader<'_> {
+
+struct PagesReader<'a> {
+    kv: Option<&'a dyn Kv>,
+    cache: &'a mut BlockCache,
+    missed: bool,
+}
+impl Loader for PagesReader<'_> {
     fn load<T: Content>(&mut self, b: &Block<T>) -> Result<Arc<T>> {
         if let Some(body) = &b.body {
             return Ok(body.clone());
@@ -19,41 +26,44 @@ impl Loader for Reader<'_> {
         if let Some(body) = self.cache.get(b.hash()) {
             return Ok(body);
         }
-        let body = Arc::new(self.read::<T>(b.hash())?);
+        let Some(kv) = self.kv else {
+            self.missed = true;
+            return Err(error(ErrorCode::InternalError, "page not resident"));
+        };
+        let body = Arc::new(
+            Reader {
+                kv,
+                cache: self.cache,
+                depth: 0,
+            }
+            .read::<T>(b.hash())?,
+        );
         self.cache.cache(b.hash(), body.clone());
         Ok(body)
     }
 }
 impl ColdSnapshot {
-    fn read<T>(&self, f: impl FnOnce(&mut Reader) -> Result<T>) -> Result<T> {
+    fn read<T>(&self, f: impl Fn(&mut PagesReader) -> Result<T>) -> Result<T> {
+        self.store.check_process()?;
+        {
+            let mut cache = self.store.0.pages.lock().map_err(poisoned)?;
+            let mut reader = PagesReader {
+                kv: None,
+                cache: &mut cache,
+                missed: false,
+            };
+            let result = f(&mut reader);
+            if !reader.missed {
+                return result;
+            }
+        }
         self.store.0.db.transaction(false, |kv| {
             let mut cache = self.store.0.pages.lock().map_err(poisoned)?;
-            if cache.len() > 4096 {
-                *cache = BlockCache::default();
-            }
-            f(&mut Reader {
-                kv,
-                depth: 0,
+            f(&mut PagesReader {
+                kv: Some(kv),
                 cache: &mut cache,
+                missed: false,
             })
-        })
-    }
-    fn scope(&self, scope: &ScopeId) -> Result<Block<Root>> {
-        self.store.0.db.transaction(false, |kv| {
-            let mut cache = self.store.0.resolved.lock().map_err(poisoned)?;
-            if cache.len() > 4096 {
-                *cache = BlockCache::default();
-            }
-            let mut data = (*self.root).clone();
-            data.resolve_scope(
-                scope,
-                &mut Reader {
-                    kv,
-                    depth: 0,
-                    cache: &mut cache,
-                },
-            )?;
-            Ok(Block::addressed(data, self.root.hash()))
         })
     }
 }
@@ -71,10 +81,16 @@ impl Snapshot for ColdSnapshot {
         self.root.scope_root_hash(scope)
     }
     fn read_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Node>> {
-        self.read(|loader| self.root.node_at(scope, id, loader))
+        Ok(self.read_node_arc(scope, id)?.as_deref().cloned())
+    }
+    fn read_node_arc(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Arc<Node>>> {
+        self.read(|l| self.root.node_at(scope, id, l))
     }
     fn read_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Edge>> {
-        self.read(|loader| self.root.edge_at(scope, id, loader))
+        Ok(self.read_edge_arc(scope, id)?.as_deref().cloned())
+    }
+    fn read_edge_arc(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Arc<Edge>>> {
+        self.read(|l| self.root.edge_at(scope, id, l))
     }
     fn scan_adj(
         &self,
@@ -84,7 +100,7 @@ impl Snapshot for ColdSnapshot {
         comp: Option<CompTypeId>,
         page: u32,
     ) -> Result<(Vec<AdjEntry>, bool)> {
-        self.scope(scope)?.scan_adj(scope, node, dir, comp, page)
+        self.read(|l| self.root.adj_page_at(scope, node, dir, comp, page, l))
     }
     fn read_ordered_entries(
         &self,
@@ -92,8 +108,7 @@ impl Snapshot for ColdSnapshot {
         index: &str,
         prefix: &[Value],
     ) -> Result<Vec<IndexHit>> {
-        self.scope(scope)?
-            .read_ordered_entries(scope, index, prefix)
+        self.read(|l| self.root.ordered_entries_at(scope, index, prefix, l))
     }
     fn read_search_postings(
         &self,
@@ -101,16 +116,12 @@ impl Snapshot for ColdSnapshot {
         index: &str,
         term: &str,
     ) -> Result<Vec<(EntityRef, u32)>> {
-        self.scope(scope)?.read_search_postings(scope, index, term)
+        self.read(|l| self.root.search_postings_at(scope, index, term, l))
     }
     fn read_inbox(&self, scope: &ScopeId, after: u64, limit: u32) -> Result<Vec<DeliveryRecord>> {
-        self.scope(scope)?.read_inbox(scope, after, limit)
+        self.read(|l| self.root.inbox_at(scope, after, limit, l))
     }
     fn read_audit(&self, key: &str) -> Result<Option<Value>> {
-        self.read(|reader| {
-            let mut data = (*self.root).clone();
-            data.resolve_audit(key, reader)?;
-            Block::addressed(data, self.root.hash()).read_audit(key)
-        })
+        self.read(|l| self.root.audit_at(key, l))
     }
 }

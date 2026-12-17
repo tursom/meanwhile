@@ -5,7 +5,11 @@ mod blocks;
 mod graph;
 mod indexes;
 mod memory;
+#[cfg(any(test, feature = "graph-metrics"))]
+mod metrics;
 mod pages;
+#[cfg(feature = "graph-metrics")]
+pub use metrics::graph_metrics;
 
 pub use meanwhile_model::{Direction, IndexHit};
 pub use memory::backends::migration;
@@ -18,6 +22,7 @@ use meanwhile_model::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AdjEntry {
@@ -64,6 +69,20 @@ pub trait Snapshot: Send + Sync {
     fn scope_root_hash(&self, scope: &ScopeId) -> Result<Option<Hash32>, KernelError>;
     fn read_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Node>, KernelError>;
     fn read_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Edge>, KernelError>;
+    fn read_node_arc(
+        &self,
+        scope: &ScopeId,
+        id: &NodeId,
+    ) -> Result<Option<Arc<Node>>, KernelError> {
+        Ok(self.read_node(scope, id)?.map(Arc::new))
+    }
+    fn read_edge_arc(
+        &self,
+        scope: &ScopeId,
+        id: &EdgeId,
+    ) -> Result<Option<Arc<Edge>>, KernelError> {
+        Ok(self.read_edge(scope, id)?.map(Arc::new))
+    }
     /// Zero-based page ordered by edge ID. `Some` selects an indexed bucket,
     /// `None` includes every edge. Each edge occurs once, even for self-loops.
     fn scan_adj(

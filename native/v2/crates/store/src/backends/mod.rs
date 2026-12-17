@@ -57,6 +57,8 @@ impl Db {
         limit: Option<u64>,
         run: impl FnOnce(&mut dyn Kv) -> Result<T>,
     ) -> Result<T> {
+        #[cfg(any(test, feature = "graph-metrics"))]
+        crate::metrics::TRANSACTIONS.set(crate::metrics::TRANSACTIONS.get() + 1);
         #[cfg(not(feature = "sqlite"))]
         let _ = limit;
         match self {
@@ -100,10 +102,25 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn read<T: Content>(&self, hash: Hash32) -> Result<T> {
         let bytes = self.kv.get(&key(b'b', &hash.0))?.ok_or_else(corrupt)?;
+        #[cfg(any(test, feature = "graph-metrics"))]
+        crate::metrics::read(bytes.len());
         let body: T = decode(&bytes)?;
         if body.digest() != hash {
             return Err(corrupt());
         }
+        Ok(body)
+    }
+}
+impl crate::blocks::Loader for Reader<'_> {
+    fn load<T: Content>(&mut self, b: &Block<T>) -> Result<Arc<T>> {
+        if let Some(body) = &b.body {
+            return Ok(body.clone());
+        }
+        if let Some(body) = self.cache.get(b.hash()) {
+            return Ok(body);
+        }
+        let body = Arc::new(self.read::<T>(b.hash())?);
+        self.cache.cache(b.hash(), body.clone());
         Ok(body)
     }
 }
@@ -148,6 +165,8 @@ impl Visitor for Writer<'_> {
         body.walk(self)?;
         let data = encode(&body)?;
         self.kv.put(&address, &data)?;
+        #[cfg(any(test, feature = "graph-metrics"))]
+        crate::metrics::write(data.len());
         if (512..=65536).contains(&data.len()) && self.strings.len() < 16 {
             self.strings.push((hash, data));
         }
@@ -156,7 +175,7 @@ impl Visitor for Writer<'_> {
     }
 }
 
-const CONFIG: &[u8] = b"config/2";
+const CONFIG: &[u8] = b"config/3";
 const HEAD: &[u8] = b"head";
 #[derive(Serialize, Deserialize)]
 struct Catalog {
@@ -174,6 +193,7 @@ struct Working {
 impl Working {
     fn load(kv: &dyn Kv, initial: &Root, head: Catalog) -> Result<Self> {
         let mut state = State {
+            cache: BlockCache::bounded(),
             active: head.active,
             branches: head.branches,
             tags: head.tags,
@@ -316,11 +336,44 @@ impl Working {
             };
         }
         self.state.check_head(branch, expected)?;
-        self.resolve(kv, expected, Some(&changes))?;
         let start = self.state.outbox.len();
         let prev = self.state.history.keys().next_back().copied();
-        let rev = self.state.commit(branch, expected, changes, receipt)?;
+        let partial = !self.state.history[&expected].root.materialized();
+        let rev = if partial {
+            // The full-graph interner must never return a partially loaded
+            // block to a resident snapshot, archive copy or migration.
+            let full = std::mem::replace(&mut self.state.cache, BlockCache::bounded());
+            self.resolve(kv, expected, Some(&changes))?;
+            let mut paths = std::mem::replace(&mut self.state.cache, BlockCache::bounded());
+            let rev = self.state.commit(
+                branch,
+                expected,
+                changes,
+                receipt,
+                &mut Reader {
+                    kv,
+                    cache: &mut paths,
+                    depth: 0,
+                },
+            )?;
+            self.state.cache = full;
+            rev
+        } else {
+            self.state.commit(
+                branch,
+                expected,
+                changes,
+                receipt,
+                &mut crate::blocks::Resident,
+            )?
+        };
         self.publish(kv, prev, Some(&id), start)?;
+        if partial {
+            let new = &mut self.state.history.get_mut(&rev).ok_or_else(corrupt)?.root;
+            let mut header = (**new).clone();
+            header.release_pages();
+            *new = Block::addressed(header, new.hash());
+        }
         // Retain the header for ancestry, not every previous working set.
         // Snapshots already handed out own their original Arc.
         let old = &mut self
@@ -332,9 +385,6 @@ impl Working {
         let mut header = (**old).clone();
         header.release_pages();
         *old = Block::addressed(header, old.hash());
-        if self.state.cache.len() > 4096 {
-            self.state.cache = BlockCache::default();
-        }
         self.state.receipts.clear();
         self.state
             .outbox
@@ -359,7 +409,6 @@ struct Shared {
     initial: Root,
     cache: Mutex<Option<Working>>,
     pages: Mutex<BlockCache>,
-    resolved: Mutex<BlockCache>,
 }
 /// Open a SQLite file (`sqlite:/path`) or a BlobDB directory (`blobdb:/path`).
 /// The compiled pack lock and bridge configuration must match on every open.
@@ -381,6 +430,14 @@ impl PersistentBackend {
         let initial = Root::initial(packs, bridges);
         let config = encode(&initial.metadata())?;
         let cache = db.transaction(true, |kv| {
+            kv.scan(b"config/", &mut |key, _| match key {
+                CONFIG => Ok(()),
+                migration::CONFIG_V2 => Err(error(
+                    ErrorCode::VersionConflict,
+                    "config/2 requires offline adjacency migration",
+                )),
+                _ => Err(error(ErrorCode::VersionConflict, "unknown store format")),
+            })?;
             if let Some(saved) = kv.get(CONFIG)? {
                 if saved != config {
                     return Err(error(
@@ -393,6 +450,7 @@ impl PersistentBackend {
             }
             kv.scan(b"", &mut |_, _| Err(corrupt()))?;
             let mut w = Working::default();
+            w.state.cache = BlockCache::bounded();
             w.state.active = "main".into();
             w.state.publish("main", initial.clone(), None);
             kv.put(CONFIG, &config)?;
@@ -405,8 +463,7 @@ impl PersistentBackend {
                 pid: std::process::id(),
                 initial,
                 cache: Mutex::new(Some(cache)),
-                pages: Mutex::default(),
-                resolved: Mutex::default(),
+                pages: Mutex::new(BlockCache::bounded()),
             }),
             None,
         ))
