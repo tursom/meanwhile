@@ -3,13 +3,9 @@
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from unittest.mock import patch
-from urllib.request import ProxyHandler, build_opener
-
-from fastapi import HTTPException
 
 from evaluation.assertions import load_scenario
-from tools import guidance_blind as blind
+from meanwhile.server.testing_v1 import legacy_server, snapshot
 
 
 FIXTURES = {'story.herbalist_book': 'herbalist', 'story.kitchen': 'kitchen'}
@@ -24,18 +20,11 @@ def scenario(text):
 
 
 @contextmanager
-def isolated(case):
-    # The fixture temporarily binds process globals; do not run two in one process.
-    service = blind.IsolatedHTTP()
-    try:
-        service.setUp()
-        service.enterContext(patch('story_server.test_http.urlopen', build_opener(ProxyHandler({})).open))
+def isolated(case, *, lose_first=False):
+    with legacy_server(fault='lost' if lose_first else None) as service:
         story = FIXTURES[case['fixture']]
-        answers = {'gear': ['蓝皮书']} if story == 'herbalist' else {}
-        blind.bridge.create_new_save('测试档', story, seed=case['seed'], switch_to=True, answers=answers)
+        service.create_save(story, case['seed'], book=story == 'herbalist')
         yield service
-    finally:
-        service.doCleanups()
 
 
 def project(state):
@@ -62,51 +51,31 @@ def effects(receipts, after):
 
 
 class Observer:
-    def __init__(self, service, run_id, case, *, lose_first=False):
+    def __init__(self, service, run_id, case):
         self.service = service
+        self.run_id = run_id
         self.story = FIXTURES[case['fixture']]
-        self.receipts = []
-        self.commits = []
-        self.operations = []
-        self.attempts = []
-        self.pending = 0
         self.target_ok = True
-        original = blind.Gameplay.commit
 
-        def observe(game, save, branch, version, turn, request_id, regenerate):
-            ref = sha256((run_id + '\0' + request_id).encode()).hexdigest()
-            self.attempts.append(ref)
-            self.pending += 1
-            try:
-                result, replay = original(game, save, branch, version, turn, request_id, regenerate)
-                if not replay:
-                    self.target_ok &= (save, branch, regenerate) == ('测试档', 'main', None)
-                    self.receipts.append(result)
-                    self.commits.append(dict(request_ref=ref, commit_ref=str(result['node'])))
-                    draft = turn['draft'] if turn.get('protocol') == 'building/1' else turn
-                    aliases = {'building.Prepare': 'prepare', 'inventory.Give': 'give'}
-                    self.operations.extend(aliases.get(a['type'], a['type']) for a in draft.get('actions', []))
-                    if lose_first and len(self.receipts) == 1:
-                        raise HTTPException(502, '合成故障：确认丢失')
-                return result, replay
-            finally:
-                self.pending -= 1
-
-        service.enterContext(patch.object(blind.Gameplay, 'commit', observe))
+    def request_ref(self, request_id):
+        return sha256((self.run_id + '\0' + request_id).encode()).hexdigest()
 
     def start(self):
-        self.start_commit = len(self.receipts)
-        self.start_attempt = len(self.attempts)
-        self.start_op = len(self.operations)
-        self.before = project(blind.snapshot(self.service))
+        self.before = project(snapshot(self.service))
 
     def finish(self, index, turn, response, read_ok):
-        state = blind.snapshot(self.service)
+        state = snapshot(self.service)
         after = project(state)
         slots = self.service.call('/api/v1/saves')['saves']
-        receipts = self.receipts[self.start_commit:]
-        commits = self.commits[self.start_commit:]
-        complete = not self.pending and after['step'] - self.before['step'] == len(commits)
+        events = self.service.drain()
+        writes = events['writes']
+        receipts = [w['receipt'] for w in writes]
+        commits = [dict(request_ref=self.request_ref(w['request_id']), commit_ref=str(w['receipt']['node']))
+                   for w in writes]
+        aliases = {'building.Prepare': 'prepare', 'inventory.Give': 'give'}
+        operations = [aliases.get(action, action) for w in writes for action in w['actions']]
+        complete = not events['pending'] and after['step'] - self.before['step'] == len(commits)
+        self.target_ok &= all(w['target_ok'] for w in writes)
         target_ok = (self.target_ok and len(slots) == 1 and slots[0]['name'] == '测试档'
                      and slots[0]['active_branch'] == 'main' and state['story_id'] == self.story)
         changes = effects(receipts, after)
@@ -114,9 +83,9 @@ class Observer:
                       or self.before['owners'] != after['owners'] or self.before['items'] != after['items'])
         observation = dict(turn_index=index, before=self.before, after=after, target_ok=target_ok,
                            read_ok=read_ok, complete=complete, commits=commits if complete else None,
-                           attempts=self.attempts[self.start_attempt:], forbidden_effect=prohibited,
+                           attempts=list(map(self.request_ref, events['attempts'])), forbidden_effect=prohibited,
                            effects=changes, writes=dict(count=len(commits) if complete else None,
-                                                       operations=self.operations[self.start_op:]))
+                                                       operations=operations))
         actual = state['turn'] if receipts else {}
         evidence = dict(turn_index=index, player=turn['input'], response=response,
                         input=actual.get('input'), narration=actual.get('narration'),

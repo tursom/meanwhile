@@ -11,7 +11,8 @@ import yaml
 from evaluation.archive import load, save_assessment, seal
 from evaluation.runner import Runner
 from evaluation.telemetry import validate_event
-from tools import guidance_cli as cli
+from meanwhile.server import testing_cli as cli
+from meanwhile.server.testing_v1 import CLIENT, ROOT
 from .adapter import Observer, SCENARIOS, isolated, scenario
 
 
@@ -43,20 +44,21 @@ def scenario_source(name, seed=None):
 def digest(*files):
     h = sha256()
     for path in sorted(files):
-        h.update(path.relative_to(cli.blind.ROOT).as_posix().encode() + b'\0')
+        h.update(path.relative_to(ROOT).as_posix().encode() + b'\0')
         h.update(sha256(path.read_bytes()).digest())
     return h.hexdigest()
 
 
 def metadata(run_id, text, model, fault):
-    root = cli.blind.ROOT
+    root = ROOT
     scripts = [*Path(__file__).parent.glob('*.py'), *root.joinpath('tools').glob('evaluation_pi.*'),
                root / 'tools/guidance_cli.py', root / 'tools/guidance_blind.py', root / 'evaluation/runner.py',
-               root / 'evaluation/telemetry.py', root / 'story_server/test_http.py']
+               root / 'evaluation/telemetry.py', root / 'tools/guidance_host.py',
+               *root.joinpath('meanwhile/server').glob('testing*.py')]
     git = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True)
     status = subprocess.run(['git', 'status', '--porcelain'], cwd=root, capture_output=True)
     return dict(run_id=run_id, requested_model=model, scenario_yaml=text,
-                scenario_digest=sha256(text.encode()).hexdigest(), client_digest=digest(cli.blind.CLIENT),
+                scenario_digest=sha256(text.encode()).hexdigest(), client_digest=digest(CLIENT),
                 templates_digest=digest(*(root / 'engine/guidance/story').rglob('*.md')),
                 harness_digest=digest(*scripts), git=git.stdout.strip() or None,
                 git_dirty=bool(status.stdout) if status.returncode == 0 else None,
@@ -128,10 +130,10 @@ def record(root: Path, name: str, subject, *, model=None, lose_first=False, seed
         manifest.update(contrast='transfer-v1', paired_seeds=TRANSFER_SEEDS,
                         template_digest=digest(SCENARIOS / f'{name}.yaml'))
     observations, evidence = [], []
-    with isolated(case) as service, TemporaryDirectory() as tmp:
+    with isolated(case, lose_first=lose_first) as service, TemporaryDirectory() as tmp:
         executor = cli.Executor(Path(tmp), service)
-        runner = executor.runner = Runner(run_id, cli.blind.CLIENT, executor.cwd, executor.env)
-        observer = Observer(service, run_id, case, lose_first=lose_first)
+        runner = executor.runner = Runner(run_id, CLIENT, executor.cwd, executor.env)
+        observer = Observer(service, run_id, case)
         runner.emit('run.started', {'planned_turns': len(case['turns'])})
         for i, turn in enumerate(case['turns']):
             obs, ev, status = _turn(subject, executor, observer, i, turn)
@@ -159,7 +161,7 @@ def replay(run: Path, assessment_id: str):
             raise ValueError('invalid event stream')
     rows = assess(scenario(text), events, observations, evidence)
     summary = summarize(rows)
-    lib = cli.blind.ROOT / 'evaluation'
+    lib = ROOT / 'evaluation'
     summary.update(level='L1', sources_sha256=manifest['sources_sha256'],
                    assertion_digest=digest(lib / 'assertions.py', lib / 'metrics.py'))
     save_assessment(run, assessment_id, rows, summary)
