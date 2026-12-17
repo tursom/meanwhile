@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "meanwhile-v2"
+dynamic = ["version"]
+requires-python = ">=3.10"
+dependencies = ["msgpack>=1.0,<2"]
+
+[tool.maturin]
+module-name = "meanwhile_v2"
+bindings = "pyo3"

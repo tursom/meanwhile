@@ -211,3 +211,54 @@ pub trait WorldStore: Send + Sync {
     ) -> Result<Revision, KernelError>;
     fn manage(&self, cmd: ManageCommand) -> Result<Value, KernelError>;
 }
+
+/// Create bare identities on the initial main branch. The runtime reserves the
+/// empty request ID. Concurrent initializations must agree on the exact set.
+pub fn initialize_nodes(
+    store: &dyn WorldStore,
+    nodes: std::collections::BTreeMap<ScopeId, BTreeSet<NodeId>>,
+) -> Result<Revision, KernelError> {
+    use blocks::Content;
+    use meanwhile_model::ErrorCode;
+    if store.open_snapshot("main", None)?.revision() != Revision(0) {
+        return Err(KernelError::new(
+            ErrorCode::VersionConflict,
+            "store already initialized",
+        ));
+    }
+    let mut patches = Vec::new();
+    let mut identities = Vec::new();
+    for (scope, ids) in nodes {
+        for id in ids {
+            identities.push((scope.clone(), id.clone()));
+            patches.push(PatchOp::PutNode {
+                scope: scope.clone(),
+                node: Node {
+                    id,
+                    generation: Generation(1),
+                    components: Default::default(),
+                },
+            });
+        }
+    }
+    if patches.is_empty() {
+        return Err(KernelError::new(
+            ErrorCode::SchemaInvalid,
+            "empty initial node set",
+        ));
+    }
+    store.commit(
+        "main",
+        Revision(0),
+        ScopedChangeSet {
+            patches,
+            outbox: vec![],
+        },
+        Receipt {
+            request_id: String::new(),
+            request_digest: identities.digest(),
+            revision: Revision(0),
+            payload: Value::Null,
+        },
+    )
+}

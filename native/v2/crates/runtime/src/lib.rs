@@ -2,7 +2,7 @@
 //! In-memory execution facade. No store lock is held while waiting on a host.
 use meanwhile_blueprint::CompiledPackSet;
 use meanwhile_compiler::PlanCache;
-use meanwhile_compute::OperatorRegistry;
+pub use meanwhile_compute::OperatorRegistry;
 use meanwhile_model::*;
 use meanwhile_store::{Snapshot, WorldStore};
 use sha2::{Digest, Sha256};
