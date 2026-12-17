@@ -8,6 +8,7 @@ from graphlib import CycleError, TopologicalSorter
 import resource_catalog as catalog
 import setting
 
+from meanwhile.contracts.packaging import RELEASE_FORMAT, parse_manifest, provides
 from . import imports, trust
 from .locks import Conflict, digest, entries, serialize
 from .remote import MAX_BYTES, MAX_PACKAGES
@@ -32,9 +33,9 @@ class Candidate:
         m = self.manifest
         requires = {dep: dict(namespace='local', version=version, sha256=packages[dep].sha)
                     for dep, version in m.get('requires', {}).items()}
-        return dict(source='@local', format='meanwhile.release/2', id=m['id'], package_id=m['package_id'],
+        return dict(source='@local', format=RELEASE_FORMAT, id=m['id'], package_id=m['package_id'],
                     version=m['version'], size=len(self.raw.encode()), sha256=self.sha, namespace='local',
-                    digest=digest(serialize(m).encode()), requires=requires, provides=catalog.provides(m),
+                    digest=digest(serialize(m).encode()), requires=requires, provides=provides(m),
                     kind='package', license='', rating='general', description='')
 
 
@@ -225,7 +226,7 @@ def preview(manager, snapshot, *, profile_id, manifests, workspace, decisions, e
             total += len(data)
             if len(data) > MAX_BYTES or total > 16 * 1024 * 1024 or len(candidates) >= MAX_PACKAGES:
                 raise ValueError('每包最多 2 MiB，组合最多 64 包、16 MiB')
-            candidates[key] = Candidate(raw, catalog.parse_manifest(raw), origin, key, sha, pins or {})
+            candidates[key] = Candidate(raw, parse_manifest(raw), origin, key, sha, pins or {})
             by_sha[sha].append(candidates[key])
         elif origin not in candidates[key].origin.split('、'):
             candidates[key].origin += '、' + origin

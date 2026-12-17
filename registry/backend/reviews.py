@@ -9,7 +9,7 @@ from pydantic import Field, TypeAdapter
 from sqlalchemy import JSON, BigInteger, ForeignKey, literal, or_, select
 from sqlalchemy.orm import Mapped, mapped_column
 
-from workshop.attest import fingerprint, issue, key_id, load_key, subject, validate, verify
+from meanwhile.contracts.packaging import fingerprint, issue, key_id, load_key, subject, validate, verify
 
 from .auth import Body
 from .db import Base, Dependency

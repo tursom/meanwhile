@@ -1,30 +1,15 @@
 """Resolve local aliases and pin a closed dependency graph, never remote locations."""
 
-import hashlib
-import json
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from meanwhile.contracts.packaging import MAX_TOTAL, digest, release_digest, serialize
 from .remote import MAX_PACKAGES, Digest, Name, PackagePin, Registry, coordinate_parts
 
 
 class Conflict(ValueError):
     pass
-
-
-def digest(raw):
-    return hashlib.sha256(raw).hexdigest()
-
-
-def serialize(obj):
-    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
-
-
-def release_digest(document, requires):
-    identity = {k: document[k] for k in ('format', 'package_id', 'version', 'provides', 'size', 'sha256', 'license')}
-    identity['requires'] = requires
-    return digest(serialize(identity).encode())
 
 
 def registry(alias):
@@ -170,7 +155,7 @@ def resolve(source, roots, overrides, previous=None, shared=None):
             paths[release.id] = path
             identities[release.package_id] = path
             total += release.size
-            if total > 16 * 1024 * 1024:
+            if total > MAX_TOTAL:
                 raise ValueError('组合不能超过 16 MiB')
             packages[key] = alias, release
         visiting.add(key)

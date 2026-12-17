@@ -5,11 +5,13 @@ from fastapi.responses import JSONResponse
 from pydantic import StringConstraints
 from sqlalchemy import select, update
 
+from meanwhile.contracts.packaging import Version, release_digest
+
 from . import policy, reviews
 from .auth import Actor, Admin, Body, Name, reader
 from .db import Audit, Blob, Dependency, Namespace, Release, Report, Submission
 from .policy import is_visible
-from .publishing import Version, available, facts, link, progress, publish, release_digest
+from .publishing import available, dependency_digests, facts, link, progress, publish
 from .validation import lookup, pinned, sha
 
 router = APIRouter(prefix='/v1')
@@ -182,7 +184,7 @@ def decide(request: Request, actor: Admin, body: Verdict | Withdraw | Resolve | 
                 if not body.reason:
                     raise HTTPException(422, '驳回须注明原因')
                 targets = {k: lookup(s, pin['namespace'], k, pin['version']) for k, pin in doc['requires'].items()}
-                if not all(targets.values()) or release_digest(doc, targets) != doc['release_digest']:
+                if not all(targets.values()) or release_digest(doc, dependency_digests(targets)) != doc['release_digest']:
                     raise HTTPException(503, '发行摘要不符')
                 reviews.sign(s, doc, 'rejected', row.id)
                 row.status = 'rejected'
@@ -216,7 +218,7 @@ def decide(request: Request, actor: Admin, body: Verdict | Withdraw | Resolve | 
             target = link(doc)
             checked_blob(s, doc)
             targets = {k: pinned(s, k, pin) for k, pin in doc['requires'].items()}
-            if release_digest(doc, targets) != doc['release_digest'] or doc['sha256'] != release.sha256:
+            if release_digest(doc, dependency_digests(targets)) != doc['release_digest'] or doc['sha256'] != release.sha256:
                 raise HTTPException(503, '发行摘要不符')
             reviews.checked(doc)
             snapshot = facts(doc, targets, reviewed=True, listed=True)

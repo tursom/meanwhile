@@ -1,3 +1,5 @@
+# Install from the repository root so the isolated validation worker can import meanwhile.
+.
 fastapi==0.168.1
 uvicorn==0.57.0
 SQLAlchemy==2.0.59

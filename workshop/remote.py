@@ -5,24 +5,18 @@ import http.client
 import json
 import os
 import re
-from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
-from typing_extensions import TypedDict
+from pydantic import ValidationError
 
+from meanwhile.contracts.packaging import (
+    MAX_BYTES, MAX_PACKAGES, NAME, VERSION, Dependency, Digest, Name, PackagePin,
+    PermanentId as UUID, Provision, Rating, ReleaseDescriptor as Release, Version,
+)
 from .storage import index, scope, standalone
 
-
-MAX_BYTES = 2 * 1024 * 1024
-MAX_PACKAGES = 64
-NAME = r'[a-z][a-z0-9_]{0,63}'
-VERSION = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
-Name = Annotated[str, Field(pattern=f'^{NAME}$')]
-Version = Annotated[str, Field(pattern=f'^{VERSION}$', max_length=64)]
-Digest = Annotated[str, Field(pattern='^[a-f0-9]{64}$')]
-UUID = Annotated[str, Field(pattern=r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')]
-Rating = Literal['general', 'teen', 'mature']
+__all__ = ['MAX_BYTES', 'MAX_PACKAGES', 'NAME', 'VERSION', 'Dependency', 'Digest', 'Name', 'PackagePin',
+           'UUID', 'Provision', 'Rating', 'Release', 'Version', 'Registry', 'RegistryError', 'coordinate_parts']
 
 
 def coordinate_parts(coordinate):
@@ -30,58 +24,6 @@ def coordinate_parts(coordinate):
     if not match or len(match[3]) > 64:
         raise ValueError('包坐标应为作者/包名@精确版本')
     return match.groups()
-
-
-class Dependency(BaseModel, strict=True):
-    namespace: Name
-    version: Version
-    sha256: Digest
-
-
-class Provision(TypedDict):
-    id: Annotated[str, Field(pattern=rf'^{NAME}\.[A-Za-z][A-Za-z0-9_]*$')]
-    resource_id: UUID
-    resource_version: Version
-    coexistence: Literal['parallel', 'singleton']
-    definition_digest: Digest
-
-
-class PackagePin(Dependency):
-    format: Literal['meanwhile.release/2']
-    id: Name
-    package_id: UUID
-    provides: list[Provision]
-    kind: Literal['package', 'bundle'] = 'package'
-    size: int = Field(gt=0, le=MAX_BYTES)
-    digest: Digest
-    release_digest: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
-    requires: dict[Name, Dependency] = Field(max_length=MAX_PACKAGES)
-
-    @model_validator(mode='after')
-    def check_provides(self):
-        names, ids = set(), set()
-        for item in self.provides:
-            name = item['id']
-            if not name.startswith(self.id + '.') or name in names or item['resource_id'] in ids:
-                raise ValueError('提供的资源 ID 重复或不属于该包')
-            names.add(name)
-            ids.add(item['resource_id'])
-        return self
-
-
-class Release(PackagePin):
-    attestations: list[dict] = Field(default_factory=list, max_length=128, exclude_if=lambda v: not v)
-    license: str = Field(max_length=256)
-    rating: Rating
-    description: str = Field(max_length=8192)
-
-    @property
-    def coordinate(self):
-        return f'{self.namespace}/{self.id}@{self.version}'
-
-    @property
-    def path(self):
-        return f'/packages/{self.namespace}/{self.id}/versions/{self.version}'
 
 
 class RegistryError(Exception):

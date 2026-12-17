@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from meanwhile.contracts.packaging import RELEASE_FORMAT, release_digest
+
 from . import policy, publishing, reviews
 from . import policy_ir as ir
 from .auth import Admin
@@ -82,7 +84,8 @@ def outbound(s, state, intent, user=None):
         targets = {k: pinned(s, k, pin) for k, pin in sorted(doc['requires'].items())}
         for child in targets.values():
             visit(child)
-        if (doc['format'] != 'meanwhile.release/2' or publishing.release_digest(doc, targets) != doc['release_digest']
+        children = publishing.dependency_digests(targets)
+        if (doc['format'] != RELEASE_FORMAT or release_digest(doc, children) != doc['release_digest']
                 or row.sha256 != doc['sha256']):
             raise HTTPException(503, 'sync_invalid_release')
         facts = publishing.facts(doc, targets, reviewed=row.reviewed, listed=True)
@@ -92,7 +95,7 @@ def outbound(s, state, intent, user=None):
         decisions.append(evaluate(s, 'sync_out', facts, user))
         items.append(Item(namespace=row.namespace, id=row.name, version=row.version, package_id=doc['package_id'],
                           size=doc['size'], sha256=row.sha256, release_digest=doc['release_digest'],
-                          requires={k: t.document['release_digest'] for k, t in targets.items()},
+                          requires=children,
                           attestations=doc.get('attestations', []), metadata=ir.digest(metadata(doc))))
 
     visit(root)
@@ -274,7 +277,7 @@ def receive(request: Request, actor: Admin, body: Delivery):
         check_ticket(s, state, body)
         targets = publishing.available(s, doc)
         if (doc['release_digest'] != item.release_digest
-                or {k: v.document['release_digest'] for k, v in targets.items()} != item.requires):
+                or publishing.dependency_digests(targets) != item.requires):
             raise HTTPException(422, 'sync_digest_mismatch')
         peer = route.peer(state, outbound=False)
         evidence = reviews.external(doc, s)

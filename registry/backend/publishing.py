@@ -1,11 +1,16 @@
 import json
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import Field, StringConstraints, field_validator
+from pydantic import Field, ValidationError, field_validator
 from sqlalchemy import select
+
+from meanwhile.contracts.packaging import (
+    MAX_PACKAGES, RELEASE_FORMAT, Dependency as DependencyPin, Rating, ReleaseDescriptor, Version as Version,
+    release_digest,
+)
 
 from . import policy, policy_ir, reviews
 from .auth import Actor, Body, Name, identify
@@ -13,14 +18,10 @@ from .db import Audit, Blob, Dependency, Namespace, Package, Release, Submission
 from .validation import check_size, closure, lookup, pinned, sha, validate
 
 router = APIRouter(prefix='/v1')
-Version = Annotated[str, StringConstraints(pattern=r'^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$', max_length=64)]
-Rating = Literal['general', 'teen', 'mature']
 
 
-class Pin(Body):
-    namespace: Name
-    version: Version
-    sha256: str = Field(pattern='^[0-9a-f]{64}$')
+class Pin(DependencyPin, Body):
+    """Apply the registry's strict request policy to a shared dependency pin."""
 
 
 class Source(Body):
@@ -34,7 +35,7 @@ class Draft(Source):
     license: str = Field(min_length=1, max_length=128)
     rating: Rating
     description: str = Field(max_length=4000)
-    requires: dict[Name, Pin] = Field(max_length=63)
+    requires: dict[Name, Pin] = Field(max_length=MAX_PACKAGES - 1)
     attestations: list[dict] = Field(default_factory=list, max_length=128)
 
     @field_validator('attestations')
@@ -70,10 +71,10 @@ def coordinate(doc):
 
 
 def available(s, doc):
-    if doc.get('format') != 'meanwhile.release/2' or not {'package_id', 'provides', 'dependency_ids'} <= doc.keys():
+    if doc.get('format') != RELEASE_FORMAT or not {'package_id', 'provides', 'dependency_ids'} <= doc.keys():
         raise HTTPException(422, '需要 meanwhile.release/2，请重新投稿')
     targets = {key: pinned(s, key, pin) for key, pin in doc['requires'].items()}
-    digest = release_digest(doc, targets)
+    digest = release_digest(doc, dependency_digests(targets))
     if 'release_digest' in doc and doc['release_digest'] != digest:
         raise HTTPException(503, '待审发行摘要不符')
     doc['release_digest'] = digest
@@ -88,11 +89,8 @@ def available(s, doc):
     return targets
 
 
-def release_digest(doc, targets):
-    # Bind immutable bytes and exact dependency releases, not mirror coordinates or review state.
-    identity = {k: doc[k] for k in ('format', 'package_id', 'version', 'provides', 'size', 'sha256', 'license')}
-    identity['requires'] = {k: row.document['release_digest'] for k, row in targets.items()}
-    return policy_ir.digest(identity)
+def dependency_digests(targets):
+    return {k: row.document['release_digest'] for k, row in targets.items()}
 
 
 def facts(doc, targets, *, reviewed=False, listed=False):
@@ -152,7 +150,12 @@ def prepare(db, body):
     with db.session() as s:
         dependencies = closure(s, meta['requires'], len(raw))
     result = validate(raw=body.raw, requires=meta['requires'], dependencies=dependencies, kind=body.kind)
-    return {'format': 'meanwhile.release/2', 'size': len(raw), 'sha256': sha(raw), **meta, **result}
+    doc = {'format': RELEASE_FORMAT, 'size': len(raw), 'sha256': sha(raw), **meta, **result}
+    try:
+        ReleaseDescriptor.model_validate(doc)
+    except ValidationError as exc:
+        raise HTTPException(422, '发行描述不符合协议') from exc
+    return doc  # Keep registry-only search and validation metadata.
 
 
 @router.post('/submissions')

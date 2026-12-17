@@ -1,0 +1,547 @@
+--- a/journal/layers.rs
++++ b/journal/layers.rs
+@@ -7,4 +7,9 @@
+ use std::collections::{BTreeMap, BTreeSet};
+
++#[cfg(test)]
++pub(crate) mod projection;
++#[cfg(test)]
++pub(crate) mod witness;
++
+ pub(crate) const FORMAT: &str = "meanwhile.scopes/5";
+ pub(crate) const POLICY: &str = "@scope/retention/1";
+@@ -16,4 +21,16 @@
+
+ pub(crate) fn enabled(value: &Value) -> bool {
++    #[cfg(test)]
++    if matches!(
++        value.as_str(),
++        Some(
++            super::BITMAP_LAYERS
++                | super::BITMAP_MATTERS
++                | super::RELATIVE_LAYERS
++                | super::RELATIVE_MATTERS
++        )
++    ) {
++        return true;
++    }
+     matches!(value.as_str(), Some(FORMAT | super::matters::FORMAT))
+ }
+@@ -56,5 +73,12 @@
+     }
+     for (root, updates) in initial {
+-        reduce(rows, state, &root, updates)?;
++        reduce(
++            rows,
++            state,
++            &root,
++            updates,
++            #[cfg(test)]
++            None,
++        )?;
+     }
+     Ok(())
+@@ -66,4 +90,5 @@
+     rehearsed: Vec<String>,
+     accepted: &super::Accepted,
++    #[cfg(test)] mut probe: Option<projection::Probe>,
+ ) -> Result<()> {
+     if !enabled(&private[MANIFEST]) {
+@@ -88,5 +113,16 @@
+     }
+     for (root, changes) in updates {
+-        reduce(rows, state, &root, changes)?;
++        reduce(
++            rows,
++            state,
++            &root,
++            changes,
++            #[cfg(test)]
++            probe.as_mut(),
++        )?;
++    }
++    #[cfg(test)]
++    if let Some(probe) = probe {
++        probe.finish(rows)?;
+     }
+     Ok(())
+@@ -225,4 +261,5 @@
+     root: &str,
+     updates: Vec<Update>,
++    #[cfg(test)] mut probe: Option<&mut projection::Probe>,
+ ) -> Result<()> {
+     let key = format!("{root}/retained/1");
+@@ -257,4 +294,8 @@
+             item["detail"] = old["detail"].clone();
+         } else {
++            #[cfg(test)]
++            if let Some(check) = probe.as_deref_mut() {
++                check.before(root, seq, &local, row)?;
++            }
+             if row["precision"] == "clear" && row["role"] == "core.Witnessed" {
+                 if let Some(proxy) = row["cues"]["visual/1"].as_u64() {
+--- a/journal/local.rs
++++ b/journal/local.rs
+@@ -71,6 +71,13 @@
+         save_id: &str,
+         node: u64,
++        #[cfg(test)] tails: &mut recall::incremental::Tails,
+     ) -> Result<Value> {
+-        let full = || blocks::read(tx, cid, &[]);
++        let full = || {
++            #[cfg(test)]
++            if let Some(trial) = &self.bitmap {
++                trial.full_read();
++            }
++            blocks::read(tx, cid, &[])
++        };
+         if before["graph"]["events"] != after["graph"]["events"]
+             || before["pending"] != after["pending"]
+@@ -95,4 +102,8 @@
+         ];
+         for root in &roots {
++            #[cfg(test)]
++            if let Some(trial) = &self.bitmap {
++                keys.push(trial.coverage(root));
++            }
+             for suffix in [
+                 "observations/next",
+@@ -109,6 +120,17 @@
+         }
+         let mut rows = json!({});
++        #[cfg(test)]
++        if let Some(trial) = &self.bitmap {
++            trial.count_header(keys.len());
++        }
+         load(tx, cid, &mut rows, keys)?;
++        #[cfg(test)]
++        if let Some(trial) = self.bitmap.as_ref().filter(|t| t.mixed) {
++            let extra = trial.enrollment_keys(before, after, &rows[MANIFEST], &roots)?;
++            load(tx, cid, &mut rows, extra)?;
++        }
+         let mut tail = Vec::new();
++        #[cfg(test)]
++        let mut planned = recall::incremental::Tails::default();
+         for root in &roots {
+             let next = rows
+@@ -120,4 +142,10 @@
+                 return full(); // Rebuilding a posting needs the entire stream.
+             }
++            #[cfg(test)]
++            if self.bitmap.as_ref().is_some_and(|trial| trial.incremental)
++                && recall::incremental::plan(&mut planned, &rows, root, next)?
++            {
++                continue;
++            }
+             for seq in next - next % recall::WIDTH..next {
+                 tail.push(format!("{root}observations/rows/{seq:020}"));
+@@ -127,6 +155,15 @@
+         // A pre-existing ingress could redirect the read set to an older row.
+         let mut probe = rows.clone();
+-        self.clone()
+-            .apply(before, after, &mut probe, save_id, node)?;
++        let plan = self.clone();
++        #[cfg(test)]
++        let plan = Self {
++            bitmap: None,
++            ..plan
++        };
++        plan.apply(before, after, &mut probe, save_id, node)?;
++        #[cfg(test)]
++        if let Some(trial) = &self.bitmap {
++            trial.plan(&roots, &rows, &probe, &mut tail)?;
++        }
+         tail.extend(
+             probe
+@@ -137,4 +174,8 @@
+                 .cloned(),
+         );
++        #[cfg(test)]
++        if let Some(trial) = &self.bitmap {
++            trial.count_tail(tail.len());
++        }
+         load(tx, cid, &mut rows, tail)?;
+         if rows
+@@ -146,4 +187,8 @@
+             return full();
+         }
++        #[cfg(test)]
++        {
++            *tails = planned;
++        }
+         Ok(rows)
+     }
+--- a/journal/matters.rs
++++ b/journal/matters.rs
+@@ -173,5 +173,12 @@
+ ) -> Result<()> {
+     let entries = evidence.as_array().ok_or(INVALID)?;
+-    if private[MANIFEST] != FORMAT || !(1..=64).contains(&entries.len()) {
++    let supported = private[MANIFEST] == FORMAT;
++    #[cfg(test)]
++    let supported = supported
++        || matches!(
++            private[MANIFEST].as_str(),
++            Some(super::BITMAP_MATTERS | super::RELATIVE_MATTERS)
++        );
++    if !supported || !(1..=64).contains(&entries.len()) {
+         return Err(INVALID);
+     }
+--- a/journal.rs
++++ b/journal.rs
+@@ -6,4 +6,16 @@
+ use std::collections::{BTreeMap, BTreeSet};
+
++#[cfg(test)]
++mod bitmap;
++#[cfg(test)]
++pub(crate) const BITMAP_FORMAT: &str = "trial.bitmap/1";
++#[cfg(test)]
++pub(crate) const BITMAP_LAYERS: &str = "trial.bitmap/5";
++#[cfg(test)]
++pub(crate) const BITMAP_MATTERS: &str = "trial.bitmap/6";
++#[cfg(test)]
++pub(crate) const RELATIVE_LAYERS: &str = "trial.relative/5";
++#[cfg(test)]
++pub(crate) const RELATIVE_MATTERS: &str = "trial.relative/6";
+ pub(crate) mod layers;
+ mod local;
+@@ -15,4 +27,7 @@
+ #[serde(deny_unknown_fields)]
+ pub struct Journal {
++    #[cfg(test)]
++    #[serde(skip)]
++    bitmap: Option<bitmap::Trial>,
+     channel: [i64; 2],
+     visual_version: Option<u8>,
+@@ -190,4 +205,17 @@
+
+ impl Journal {
++    #[cfg(test)]
++    pub(crate) fn bitmap_single(&self) -> bool {
++        self.bitmap.as_ref().is_some_and(|trial| trial.single)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn bitmap_mixed(&self) -> Option<bool> {
++        self.bitmap
++            .as_ref()
++            .filter(|trial| trial.mixed)
++            .map(|trial| trial.relative)
++    }
++
+     // Resolve each local action against its actual execution position. Separate
+     // delivery paths for the same outcome deliberately share one occurrence.
+@@ -395,4 +423,14 @@
+         }
+         let mut batch = contributions::Batch::default();
++        #[cfg(test)]
++        let mut bitmap = self.bitmap;
++        #[cfg(test)]
++        if let Some(trial) = bitmap.as_ref().filter(|trial| trial.mixed) {
++            trial.enroll(before, after, rows)?;
++        }
++        #[cfg(test)]
++        let write_long = !bitmap.as_ref().is_some_and(|trial| trial.single);
++        #[cfg(not(test))]
++        let write_long = true;
+         for delivery in self.deliveries {
+             let (origin, historical) = match delivery.source {
+@@ -435,7 +473,11 @@
+                 let key = format!("{root}contributions/1/{}", identity.key()?);
+                 let path = format!("{root}observations/rows/{seq:020}");
++                #[cfg(test)]
++                if let Some(shadow) = &mut bitmap {
++                    shadow.check(rows, &root, seq, prior, &key)?;
++                }
+                 if let Some(receipt) = prior {
+                     if receipt >= next
+-                        || rows.get(&key).and_then(Value::as_u64) != prior
++                        || (write_long && rows.get(&key).and_then(Value::as_u64) != prior)
+                         || !rows.contains_key(&path)
+                     {
+@@ -500,5 +542,5 @@
+                 }
+                 if rows.insert(ingress, json!(seq)).is_some()
+-                    || rows.insert(key, json!(seq)).is_some()
++                    || (write_long && rows.insert(key, json!(seq)).is_some())
+                     || rows.insert(path, account).is_some()
+                 {
+@@ -534,4 +576,8 @@
+             }
+         }
++        #[cfg(test)]
++        if let Some(shadow) = bitmap {
++            shadow.finish(rows)?;
++        }
+         rows.insert("$serial".into(), serial.into());
+         Ok(accepted)
+--- a/recall.rs
++++ b/recall.rs
+@@ -9,4 +9,10 @@
++#[cfg(test)]
++pub(crate) mod incremental;
+ pub(crate) const FORMAT: &str = "meanwhile.scopes/4";
+ pub(crate) fn indexed(value: &Value) -> bool {
++    #[cfg(test)]
++    if value == crate::journal::BITMAP_FORMAT {
++        return true;
++    }
+     value == FORMAT || crate::journal::layers::enabled(value)
+ }
+@@ -25,10 +31,19 @@
+
+ fn summarize(rows: &Map<String, Value>, prefix: &str, page: u64) -> Result<Value> {
++    summarize_from(rows, prefix, page, 0)
++}
++
++fn summarize_from(
++    rows: &Map<String, Value>,
++    prefix: &str,
++    page: u64,
++    offset: u64,
++) -> Result<Value> {
+     let mut ids = Vec::new();
+     let mut cues = BTreeSet::new();
+     let mut latest = (0, 0, 0);
+     let (mut base, mut stability, mut anchor) = (0, 0, 0);
+-    for offset in 0..WIDTH {
+-        let seq = page * WIDTH + offset;
++    for index in offset..WIDTH {
++        let seq = page * WIDTH + index;
+         let Some(row) = rows.get(&format!("{prefix}/{seq:020}")) else {
+             continue;
+@@ -60,5 +75,9 @@
+         result["ids"] = json!(ids);
+     } else {
+-        if ids.iter().copied().ne((page * WIDTH..).take(ids.len())) {
++        if ids
++            .iter()
++            .copied()
++            .ne((page * WIDTH + offset..).take(ids.len()))
++        {
+             return Err(INVALID);
+         }
+@@ -70,1 +89,14 @@
+-pub(crate) fn refresh(before: &Value, after: &mut Value) -> Result<()> {
++pub(crate) fn refresh(before: &Value, after: &mut Value) -> Result<()> {
++    refresh_dirty(
++        before,
++        after,
++        #[cfg(test)]
++        Default::default(),
++    )
++}
++
++pub(crate) fn refresh_dirty(
++    before: &Value,
++    after: &mut Value,
++    #[cfg(test)] tails: incremental::Tails,
++) -> Result<()> {
+@@ -98,5 +130,15 @@
+     }
+     for (root, stream, page) in dirty {
+-        let summary = summarize(rows, &format!("{root}/{stream}"), page)?;
++        let prefix = format!("{root}/{stream}");
++        #[cfg(test)]
++        let summary = match tails
++            .get(&root)
++            .filter(|tail| stream == "observations/rows" && tail.page == page)
++        {
++            Some(tail) => tail.append(rows, &prefix)?,
++            None => summarize(rows, &prefix, page)?,
++        };
++        #[cfg(not(test))]
++        let summary = summarize(rows, &prefix, page)?;
+         let dir = rows.entry(format!("{root}/recall/1")).or_insert(json!({}));
+         let pages = dir
+--- a/settlement.rs
++++ b/settlement.rs
+@@ -12,4 +12,8 @@
+
+ fn journal_owned(key: &str) -> bool {
++    #[cfg(test)]
++    if key.starts_with("@scope/actors/") && key.contains("/bitmap/") {
++        return true;
++    }
+     key == "$serial"
+         || key == crate::journal::UNBOUND
+@@ -70,5 +74,5 @@
+     let next = &outcome.state;
+     let updated = &outcome.private;
+-    if !matches!(
++    let supported = matches!(
+         private[MANIFEST].as_str(),
+         Some(
+@@ -80,5 +84,32 @@
+                 | crate::journal::matters::FORMAT
+         )
+-    ) || updated[MANIFEST] != private[MANIFEST]
++    );
++    #[cfg(test)]
++    let supported = if let Some(relative) = outcome
++        .journal
++        .as_ref()
++        .and_then(crate::journal::Journal::bitmap_mixed)
++    {
++        use crate::journal::*;
++        match private[MANIFEST].as_str() {
++            Some(layers::FORMAT | matters::FORMAT) => true,
++            Some(BITMAP_LAYERS | BITMAP_MATTERS) => !relative,
++            Some(RELATIVE_LAYERS | RELATIVE_MATTERS) => relative,
++            _ => false,
++        }
++    } else if outcome
++        .journal
++        .as_ref()
++        .is_some_and(crate::journal::Journal::bitmap_single)
++    {
++        matches!(
++            private[MANIFEST].as_str(),
++            Some(crate::recall::FORMAT | crate::journal::BITMAP_FORMAT)
++        )
++    } else {
++        supported
++    };
++    if !supported
++        || updated[MANIFEST] != private[MANIFEST]
+         || ["story_id", "world_id", "schema_version"]
+             .iter()
+@@ -90,2 +121,11 @@
+         "play" => true,
++        #[cfg(test)]
++        "play.matters"
++            if matches!(
++                private[MANIFEST].as_str(),
++                Some(crate::journal::BITMAP_MATTERS | crate::journal::RELATIVE_MATTERS)
++            ) =>
++        {
++            true
++        }
+         "play.matters" if private[MANIFEST] == crate::journal::matters::FORMAT => true,
+--- a/world/host.rs
++++ b/world/host.rs
+@@ -27,4 +27,6 @@
+         };
+         Ok(Self {
++            #[cfg(test)]
++            activity_grant: false,
+             backend,
+             plans: PlanCache::default(),
+--- a/world.rs
++++ b/world.rs
+@@ -46,4 +46,6 @@
+
+ pub struct Candidate {
++    #[cfg(test)]
++    pub(crate) precision_check: Option<crate::journal::layers::witness::Check>,
+     local_private: bool,
+     #[cfg_attr(not(feature = "python"), allow(dead_code))]
+@@ -70,4 +72,6 @@
+
+ pub struct Engine {
++    #[cfg(test)]
++    pub(crate) activity_grant: bool,
+     backend: Store,
+     plans: PlanCache,
+@@ -86,4 +90,6 @@
+     pub fn memory() -> Self {
+         Self {
++            #[cfg(test)]
++            activity_grant: false,
+             backend: Store::Memory(Memory::default()),
+             plans: PlanCache::default(),
+@@ -93,4 +99,6 @@
+     pub fn sqlite(path: impl AsRef<std::path::Path>, create: bool) -> Result<Self> {
+         Ok(Self {
++            #[cfg(test)]
++            activity_grant: false,
+             backend: Store::Sqlite(crate::storage::sqlite::Sqlite::open(path.as_ref(), create)?),
+             plans: PlanCache::default(),
+@@ -432,4 +440,11 @@
+             ))?));
+             let replay = receipt(tx, &intent.request_id, Some(&digest))?;
++            #[cfg(test)]
++            if let Some(result) = &replay {
++                use crate::journal::layers::projection;
++                let record = catalog.node(tx, result["node"].as_u64().ok_or(Error::Missing)?)?;
++                let pins = blocks::read_keys(tx, &record.private, &[projection::ARTIFACT.into()])?;
++                projection::authorize(&pins, self.activity_grant)?;
++            }
+             let (baseline, state, private, local_private) = if replay.is_some() {
+                 (None, Value::Null, Value::Null, false)
+@@ -459,4 +474,6 @@
+             };
+             Ok(Candidate {
++                #[cfg(test)]
++                precision_check: None,
+                 local_private,
+                 external_receipt: false,
+@@ -488,4 +505,6 @@
+         crate::stages::start();
+         let Candidate {
++            #[cfg(test)]
++            precision_check,
+             local_private,
+             external_receipt,
+@@ -526,10 +545,27 @@
+         }
+         let rehearsed = crate::settlement::validate(&intent, &state, &private, &outcome, preview)?;
++        #[cfg(test)]
++        let mounted = crate::journal::layers::projection::authorize(&private, self.activity_grant)?;
++        #[cfg(test)]
++        if (mounted || precision_check.is_some()) && outcome.journal.is_none() {
++            return Err(Error::Invalid("missing precision journal"));
++        }
+         #[cfg(feature = "stage-timing")]
+         crate::stages::mark("validate");
++        #[cfg(test)]
++        let mut tails = crate::recall::incremental::Tails::default();
+         if let Some(mut journal) = outcome.journal {
+             if local_private {
+                 private = self.backend.run(false, |tx| {
+-                    journal.working_set(tx, &base.private, &state, &outcome.state, &save_id, next)
++                    journal.working_set(
++                        tx,
++                        &base.private,
++                        &state,
++                        &outcome.state,
++                        &save_id,
++                        next,
++                        #[cfg(test)]
++                        &mut tails,
++                    )
+                 })?;
+                 outcome.private = private.clone();
+@@ -538,4 +574,14 @@
+             let accepted =
+                 journal.apply(&state, &outcome.state, &mut outcome.private, &save_id, next)?;
++            #[cfg(test)]
++            let probe = crate::journal::layers::projection::bind(
++                precision_check,
++                &private,
++                &outcome.private,
++                &outcome.state,
++                &accepted,
++                &save_id,
++                next,
++            )?;
+             crate::journal::layers::publish(
+                 &mut outcome.private,
+@@ -543,4 +589,6 @@
+                 rehearsed,
+                 &accepted,
++                #[cfg(test)]
++                probe,
+             )?;
+             if intent.kind == "play.matters" {
+@@ -569,3 +617,8 @@
+-        crate::recall::refresh(&private, &mut outcome.private)?;
++        crate::recall::refresh_dirty(
++            &private,
++            &mut outcome.private,
++            #[cfg(test)]
++            tails,
++        )?;
+         #[cfg(feature = "stage-timing")]
+         crate::stages::mark("journal");

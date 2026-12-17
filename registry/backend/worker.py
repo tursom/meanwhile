@@ -49,15 +49,17 @@ def summarize(manifest):
 
 
 def validate(catalog, raw, requires=None, dependencies=None, kind='package'):
-    root = catalog.parse_manifest(raw)
+    from meanwhile.contracts.packaging import MAX_PACKAGES, parse_manifest, provides
+
+    root = parse_manifest(raw)
     name, version = root['id'], root['version']
-    if len(root.get('requires', {})) >= 64:
+    if len(root.get('requires', {})) >= MAX_PACKAGES:
         raise ValueError('直接依赖最多 63 个')
     if len(name) > 64 or len(version) > 64 or any(
             len(k) > 64 or len(v) > 64 for k, v in root.get('requires', {}).items()):
         raise ValueError('包名和版本最多 64 字符')
     identity = {'id': name, 'version': version, 'package_id': root['package_id'],
-                'dependency_ids': root.get('dependency_ids', {}), 'provides': catalog.provides(root)}
+                'dependency_ids': root.get('dependency_ids', {}), 'provides': provides(root)}
     if requires is None:
         return {**identity, 'requires': root.get('requires', {})}
     if root.get('requires', {}) != {k: v['version'] for k, v in requires.items()}:
@@ -66,7 +68,7 @@ def validate(catalog, raw, requires=None, dependencies=None, kind='package'):
         raise ValueError(f'循环依赖或同名包冲突：{name}')
     if kind == 'bundle' and (not requires or root['resources']):
         raise ValueError('整合包必须引用至少一个根包，且不能包含自己的资源')
-    manifests = {key: catalog.parse_manifest(value) for key, value in dependencies.items()}
+    manifests = {key: parse_manifest(value) for key, value in dependencies.items()}
     manifests[name] = root
     compiled = catalog.load_closed(manifests)
     return {**identity, 'digest': compiled['packages'][name]['digest'],

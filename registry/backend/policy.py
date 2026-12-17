@@ -6,7 +6,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import and_, select
-from workshop import attest
+
+from meanwhile.contracts import packaging as attest
 
 from . import policy_ir as ir
 from . import reviews

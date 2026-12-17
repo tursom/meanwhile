@@ -1,4 +1,3 @@
-import hashlib
 import json
 import subprocess
 import sys
@@ -8,16 +7,11 @@ from threading import BoundedSemaphore
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from meanwhile.contracts.packaging import MAX_BYTES, MAX_PACKAGES, MAX_TOTAL, digest as sha
+
 from .db import Blob, Release
 
-MAX_BYTES = 2 << 20
-MAX_PACKAGES = 64
-MAX_TOTAL = 16 << 20
 workers = BoundedSemaphore(2)
-
-
-def sha(data: bytes):
-    return hashlib.sha256(data).hexdigest()
 
 
 def check_size(raw):

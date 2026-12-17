@@ -1,0 +1,33 @@
+{
+  "artifact": "sha256:7faa12c0a30e4915a9853011c36a3c53ef025ce592b7a6be6771737a4c222389",
+  "boundary": "accepted_batch",
+  "sources": {
+    "left": {"before_detail": 0},
+    "right": {"before_detail": 1},
+    "clear": {"received": "clear_witness"},
+    "topic": {"received": "topic", "proxy": 0}
+  },
+  "effect": {"guard_ast": {"field": "f3"}, "append_to": "f4", "fields": ["f3"], "max_entries": 32},
+  "inputs": {"left": "f0", "right": "f1", "clear": "f2", "topic": "f3"},
+  "window": {
+    "op": "window",
+    "mode": "multi_slot_preempt",
+    "policy": {"preempt_threshold": 1},
+    "capacity": 1,
+    "values": {"m0": 1},
+    "held": [],
+    "score_ast": 1,
+    "slots": {"f3": {"id": "f3", "kind": "Boolean"}},
+    "plans": [{
+      "id": "p0",
+      "input": "frame",
+      "output": "frame",
+      "eligibility_ast": {"op": "and", "args": [
+        {"op": "and", "args": [{"field": "f0"}, {"field": "f1"}]},
+        {"op": "and", "args": [{"field": "f2"}, {"field": "f3"}]}
+      ]},
+      "levels": [{"id": "l0", "cost": 1, "fields": ["f3"]}],
+      "limits": {"max_hops": 1, "max_visited_nodes": 32, "max_bytes": 64}
+    }]
+  }
+}

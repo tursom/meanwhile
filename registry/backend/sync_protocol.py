@@ -3,19 +3,17 @@ import hmac
 import json
 import os
 import time
-from typing import Annotated
 
 from fastapi import HTTPException
 from pydantic import Field, TypeAdapter
 
+from meanwhile.contracts.packaging import Digest, PermanentId as Site, Version
+
 from . import policy
 from . import policy_ir as ir
 from .auth import Body, Name
-from .publishing import Version
 from .validation import MAX_BYTES, MAX_PACKAGES, MAX_TOTAL, sha
 
-Digest = Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
-Site = Annotated[str, Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')]
 TTL = 600
 META = {'license', 'rating', 'description', 'kind', 'attestations'}
 

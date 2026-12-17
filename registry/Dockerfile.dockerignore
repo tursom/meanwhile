@@ -1,6 +1,8 @@
 **
 !engine/resource_catalog.py
-!workshop/attest.py
+!engine/user_scope.py
+!pyproject.toml
+!meanwhile/**/*.py
 !registry/__init__.py
 !registry/requirements.txt
 !registry/backend/*.py

@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/codec",
+    "crates/model",
+    "crates/blueprint",
+    "crates/compiler",
+    "crates/vm",
+    "crates/index",
+    "crates/compute",
+    "crates/store",
+    "crates/runtime",
+    "crates/py",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+# 复用现有 Cargo.lock 已有版本，禁止引入 tokio / anyhow / eyre / dashmap / rayon
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_yaml = "0.9"
+rmp-serde = "1"
+thiserror = "2"
+sha2 = "0.10"
+hex = "0.4"
+crc32fast = "1"
+miniz_oxide = "0.8.9"
+num-bigint = "0.4"
+num-rational = "0.4"
+num-traits = "0.2"
+petgraph = { version = "0.8.3", default-features = false, features = ["std", "stable_graph"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime"] }
+fjall = { version = "3.1.13", default-features = false }
+pyo3 = { version = "0.27", features = ["abi3-py310", "extension-module"] }
+tempfile = "3"
+proptest = "1"

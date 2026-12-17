@@ -6,7 +6,7 @@ import sqlite3
 import time
 from uuid import uuid4
 
-import resource_catalog
+from meanwhile.contracts.packaging import PACKAGE_FORMAT, RELEASE_FORMAT, parse_manifest, provides
 import setting
 
 from .locks import (Conflict, SharedLock, check_format, digest, entries, reconnect, registries, registry,
@@ -19,8 +19,8 @@ from . import local, swarm, transfer, trust
 def publication(manifest, raw, license, requires):
     if not all(requires.values()):
         raise Conflict('依赖缺少发行摘要')
-    doc = dict(format='meanwhile.release/2', package_id=manifest['package_id'], version=manifest['version'],
-               sha256=digest(raw.encode()), size=len(raw.encode()), provides=resource_catalog.provides(manifest),
+    doc = dict(format=RELEASE_FORMAT, package_id=manifest['package_id'], version=manifest['version'],
+               sha256=digest(raw.encode()), size=len(raw.encode()), provides=provides(manifest),
                license=license, requires=requires)
     doc['release_digest'] = release_digest(doc, requires)
     return doc
@@ -29,9 +29,9 @@ def publication(manifest, raw, license, requires):
 def decode(package, raw):
     if len(raw) != package.size or digest(raw) != package.sha256:
         raise Conflict(f'{package.coordinate} 原文摘要或大小不符')
-    manifest = resource_catalog.parse_manifest(raw.decode('utf-8'))
+    manifest = parse_manifest(raw.decode('utf-8'))
     if (manifest['id'] != package.id or manifest['version'] != package.version
-            or manifest['package_id'] != package.package_id or resource_catalog.provides(manifest) != package.provides
+            or manifest['package_id'] != package.package_id or provides(manifest) != package.provides
             or manifest.get('requires', {}) != {k: v.version for k, v in package.requires.items()}
             or digest(serialize(manifest).encode()) != package.digest):
         raise Conflict(f'{package.coordinate} 清单与锁定信息不符')
@@ -383,7 +383,7 @@ class Manager:
         raw = sources[id]
         if len(raw.encode()) > MAX_BYTES:
             raise ValueError('单包不能超过 2 MiB')
-        manifest = resource_catalog.parse_manifest(raw)
+        manifest = parse_manifest(raw)
         requires = manifest.get('requires', {})
         if manifest['id'] != id or bindings.keys() - requires.keys():
             raise ValueError('包名或依赖绑定与清单不一致')
@@ -440,9 +440,9 @@ class Manager:
         # Like player drafts, a local bundle retains its identity across versions and mirrors.
         self.db.execute('INSERT INTO bundles VALUES (?,?) ON CONFLICT(name) DO NOTHING', (id, str(uuid4())))
         uid = self.db.execute('SELECT package_id FROM bundles WHERE name=?', (id,)).fetchone()[0]
-        raw = serialize(dict(format=resource_catalog.FORMAT, package_id=uid, id=id, version=version,
+        raw = serialize(dict(format=PACKAGE_FORMAT, package_id=uid, id=id, version=version,
                              requires=requires, dependency_ids={k: packages[k] for k in requires}, resources=[]))
-        manifest = resource_catalog.parse_manifest(raw)
+        manifest = parse_manifest(raw)
         pins = {p['id']: p['release_digest'] for p in entries(self.current_lock(profile_id, lock_id)) if p['id'] in deps}
         doc = publication(manifest, raw, license, pins)
         if size + len(raw.encode()) > 16 * 1024 * 1024:

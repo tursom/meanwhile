@@ -4,14 +4,15 @@ from dataclasses import asdict, dataclass
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
+
+from meanwhile.contracts.packaging import Name
 
 from .db import Audit, Namespace, Token, User
 from .validation import sha
 
 router = APIRouter(prefix='/v1')
-Name = Annotated[str, StringConstraints(pattern=r'^[a-z][a-z0-9_]{0,63}$')]
 RESERVED = frozenset({'official', 'registry', 'admin', 'core'})
 
 
