@@ -1,0 +1,180 @@
+#![forbid(unsafe_code)]
+
+use meanwhile_blueprint::*;
+use meanwhile_compiler::{compile_pack_set, PlanCache};
+use meanwhile_model::{ErrorCode, Hash32};
+use std::sync::{Arc, Barrier};
+
+const A: [&str; 3] = [
+    include_str!("../../../../../packs/std/time_stepped/blueprint.yaml"),
+    include_str!("../../../../../packs/rpg/speech/blueprint.yaml"),
+    include_str!("../../../../../packs/rpg/spatial/blueprint.yaml"),
+];
+const B: [&str; 3] = [
+    include_str!("../../../../../packs/km/collab/blueprint.yaml"),
+    include_str!("../../../../../packs/km/api/blueprint.yaml"),
+    include_str!("../../../../../packs/std/time_wall/blueprint.yaml"),
+];
+
+fn parse(src: &str) -> BlueprintDoc {
+    BlueprintDoc::from_yaml(src).unwrap()
+}
+
+#[test]
+fn step_slots_event_fields_cross_pack_edge_guard_and_map() {
+    let docs = A.map(parse);
+    let plan = compile_pack_set(&docs).unwrap();
+    let action = &plan.actions["std.time_stepped.Advance"];
+    assert!(matches!(
+        plan.expr_plans[action.guards[0] as usize].ops[0],
+        ExprOp::LoadSlot(_, SlotRef::Param(1))
+    ));
+    let ActionStmt::StepLoop {
+        clock,
+        index,
+        component,
+        hook,
+        body,
+        ..
+    } = &action.body[0]
+    else {
+        panic!()
+    };
+    assert_eq!(
+        *component,
+        plan.comp_by_name["std.time_stepped.SteppedClock"]
+    );
+    assert_eq!(index, "std.time_stepped.stepped_due");
+    assert!(plan.extension_hooks[hook.as_ref().unwrap()].is_empty());
+    assert!(matches!(
+        plan.expr_plans[*clock as usize].ops[0],
+        ExprOp::LoadSlot(_, SlotRef::Param(0))
+    ));
+    let ActionStmt::Emit { fields, occurrence } = &body[0] else {
+        panic!()
+    };
+    for (i, name) in ["start", "end", "checkpoint"].iter().enumerate() {
+        assert!(
+            matches!(plan.expr_plans[fields[*name] as usize].ops[0],ExprOp::LoadSlot(_,SlotRef::Local(j)) if j as usize == i+2)
+        );
+    }
+    let cond = plan.reactions_by_occ[occurrence][0].filter_expr.unwrap();
+    assert!(matches!(
+        plan.expr_plans[cond as usize].ops[0],
+        ExprOp::LoadSlot(_, SlotRef::EventField(0))
+    ));
+    let filter = plan.indexes[index].filter_expr.unwrap();
+    assert_eq!(plan.expr_plans[filter as usize].fields, ["active"]);
+    assert!(plan.views.contains_key("std.time_stepped.Clock"));
+    let GraphOpSpec::Neighbors {
+        edge_filter,
+        edge_guard: Some(id),
+        ..
+    } = &plan.graph_specs[0]
+    else {
+        panic!()
+    };
+    assert_eq!(
+        edge_filter.primary_comp,
+        Some(plan.comp_by_name["std.spatial.Passage"])
+    );
+    assert!(matches!(
+        plan.expr_plans[*id as usize].ops[0],
+        ExprOp::LoadSlot(_, SlotRef::CurrentEdge)
+    ));
+    assert_eq!(
+        plan.source_map[id],
+        docs[1].span("reactions.0.body.0.graph.edge_guard")
+    );
+    let mut pc = 0xc000_0000;
+    for (i, expr) in plan.expr_plans.iter().enumerate() {
+        for _ in &expr.ops {
+            assert_eq!(plan.source_map[&pc], plan.source_map[&(i as u32)]);
+            pc += 1;
+        }
+    }
+}
+
+#[test]
+fn closure_is_deterministic_and_content_addressed() {
+    let mut docs = B.map(parse);
+    let a = compile_pack_set(&docs).unwrap();
+    assert_eq!(
+        a.pack_order
+            .iter()
+            .map(|p| p.0.as_str())
+            .collect::<Vec<_>>(),
+        ["std.time_wall", "km.api", "km.collab"]
+    );
+    assert_ne!(a.pack_digest, Hash32([0; 32]));
+    assert_eq!(a.queries.len(), 5);
+    assert!(a.search_indexes["km.api.notes"].scope_partitioned);
+    assert_eq!(
+        a.comp_schemas[&a.comp_by_name["km.api.Clause"]]
+            .requires
+            .len(),
+        2
+    );
+    let QueryStmt::ExpandOverlay { required_comps, .. } = &a.queries["km.api.Trace"].body[0] else {
+        panic!()
+    };
+    assert_eq!(required_comps, &["km.api.Invocation", "km.api.Attempt"]);
+    docs.reverse();
+    docs[0] = parse(&format!("# note\n{}", B[2]));
+    let b = compile_pack_set(&docs).unwrap();
+    assert_eq!(a.pack_digest, b.pack_digest);
+    assert_eq!(a.comp_by_name, b.comp_by_name);
+    docs[0].pack.version += 1;
+    assert!(compile_pack_set(&docs).is_err());
+    docs[1].requires[0].version += 1;
+    assert_ne!(a.pack_digest, compile_pack_set(&docs).unwrap().pack_digest);
+}
+
+#[test]
+fn lru_hits_refresh_order_and_capacity_zero_disables_reuse() {
+    let docs = A.map(parse);
+    let cache = PlanCache::new(2);
+    let first = cache.get_or_compile(&docs[..1]).unwrap();
+    let second = cache.get_or_compile(&docs[2..]).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &cache.get_or_compile(&docs[..1]).unwrap()
+    ));
+    cache.get_or_compile(&docs).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &cache.get_or_compile(&docs[..1]).unwrap()
+    ));
+    assert!(!Arc::ptr_eq(
+        &second,
+        &cache.get_or_compile(&docs[2..]).unwrap()
+    ));
+    let disabled = PlanCache::new(0);
+    assert!(!Arc::ptr_eq(
+        &disabled.get_or_compile(&docs).unwrap(),
+        &disabled.get_or_compile(&docs).unwrap()
+    ));
+    assert_eq!(
+        cache.get_or_compile(&docs[1..2]).unwrap_err()[0].code,
+        ErrorCode::SchemaInvalid
+    );
+}
+
+#[test]
+fn concurrent_cache_misses_share_one_plan() {
+    let cache = PlanCache::new(1);
+    let gate = Barrier::new(8);
+    let docs = B.map(parse);
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    gate.wait();
+                    cache.get_or_compile(&docs).unwrap()
+                })
+            })
+            .collect();
+        let plans: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(plans.iter().all(|plan| Arc::ptr_eq(&plans[0], plan)));
+    });
+}

@@ -1,0 +1,152 @@
+use super::*;
+
+pub(super) fn tokens(mut input: &str) -> Check<Vec<&str>> {
+    let mut result = vec![];
+    while !input.is_empty() {
+        input = input.trim_start();
+        let Some(&first) = input.as_bytes().first() else {
+            break;
+        };
+        let len = match first {
+            b'\'' | b'"' => {
+                let mut escaped = false;
+                let mut end = None;
+                for (i, b) in input.bytes().enumerate().skip(1) {
+                    if escaped {
+                        escaped = false;
+                    } else if b == b'\\' {
+                        escaped = true;
+                    } else if b == first {
+                        end = Some(i + 1);
+                        break;
+                    }
+                }
+                end.ok_or_else(|| bad("unterminated string"))?
+            }
+            b'0'..=b'9' => input.bytes().take_while(u8::is_ascii_digit).count(),
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => input
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+                .count(),
+            b'=' | b'!' | b'<' | b'>' if input.as_bytes().get(1) == Some(&b'=') => 2,
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'(' | b')' | b',' => 1,
+            _ => return Err(bad("invalid token or floating point literal")),
+        };
+        result.push(&input[..len]);
+        if result.len() > u16::MAX as usize {
+            return Err(exhausted());
+        }
+        input = &input[len..];
+    }
+    Ok(result)
+}
+
+pub(super) fn string(token: &str) -> Check<String> {
+    if !token.starts_with(['\'', '"']) {
+        return Err(bad("expected quoted string"));
+    }
+    let mut out = String::new();
+    let mut chars = token[1..token.len() - 1].chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            out.push(match chars.next() {
+                Some(q @ ('\'' | '"' | '\\')) => q,
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some('r') => '\r',
+                _ => return Err(bad("invalid string escape")),
+            });
+        } else {
+            out.push(ch);
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn precedence(op: &str) -> u8 {
+    match op {
+        "or" => 1,
+        "and" => 2,
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => 4,
+        "+" | "-" => 5,
+        "*" | "/" | "%" => 6,
+        _ => 0,
+    }
+}
+
+pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Check<(ExprOp, Ty)> {
+    use ExprOp::*;
+    if matches!(op, "==" | "!=") {
+        if left != Ty::Null && right != Ty::Null && !left.accepts(&right) && !right.accepts(&left) {
+            return Err(bad("incompatible equality operands"));
+        }
+    } else if left != right || !(left.numeric() || precedence(op) == 4 && left == Ty::Str) {
+        return Err(bad(format!("invalid operands {left:?} {op} {right:?}")));
+    }
+    let inst = match op {
+        "+" => Add,
+        "-" => Sub,
+        "*" => Mul,
+        "/" => Div,
+        "%" => Mod,
+        "==" => Eq,
+        "!=" => Ne,
+        "<" => Lt,
+        "<=" => Le,
+        ">" => Gt,
+        ">=" => Ge,
+        _ => return Err(bad("unknown operator")),
+    };
+    Ok((
+        inst(a, a, b),
+        if precedence(op) == 4 { Ty::Bool } else { left },
+    ))
+}
+
+pub(super) fn join(a: &Ty, b: &Ty) -> Check<Ty> {
+    if a.accepts(b) {
+        Ok(a.clone())
+    } else if b.accepts(a) {
+        Ok(b.clone())
+    } else if *a == Ty::Null || *b == Ty::Null {
+        Ok(Ty::Optional(Box::new(
+            if *a == Ty::Null { b } else { a }.clone(),
+        )))
+    } else {
+        Err(bad(format!("incompatible types {a:?} and {b:?}")))
+    }
+}
+
+pub(super) fn builtin(name: &str, args: &[Ty]) -> Check<Option<(PureBuiltin, Ty)>> {
+    use PureBuiltin::*;
+    use Ty::*;
+    Ok(Some(match (name, args) {
+        ("clamp", [a, b, c]) if a.numeric() && a == b && b == c => (Clamp, a.clone()),
+        ("abs", [x]) if x.numeric() => (Abs, x.clone()),
+        ("len", [Str | List(_)]) => (Len, Int),
+        ("contains", [Str, Str]) => (Contains, Bool),
+        ("contains", [List(inner), x]) if inner.accepts(x) => (Contains, Bool),
+        ("starts_with", [Str, Str]) => (StartsWith, Bool),
+        ("merge_rank_rrf", [x @ List(_), rest @ ..]) if rest.iter().all(|r| r == x) => {
+            (MergeRankRrf, x.clone())
+        }
+        ("coalesce" | "min_non_null" | "max_non_null", [first, rest @ ..]) => {
+            let mut ty = rest.iter().try_fold(first.clone(), |t, n| join(&t, n))?;
+            if args.iter().any(|a| !matches!(a, Null | Optional(_))) {
+                ty = ty.required().clone();
+            }
+            let builtin = match name {
+                "coalesce" => Coalesce,
+                "min_non_null" => MinNonNull,
+                _ => MaxNonNull,
+            };
+            (builtin, ty)
+        }
+        (
+            "clamp" | "abs" | "len" | "contains" | "starts_with" | "merge_rank_rrf" | "coalesce"
+            | "min_non_null" | "max_non_null",
+            _,
+        ) => return Err(bad(format!("invalid arguments to {name}"))),
+        _ => return Ok(None),
+    }))
+}

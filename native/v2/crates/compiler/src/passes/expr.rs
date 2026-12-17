@@ -1,0 +1,451 @@
+//! Precedence climbing with a register stack. Each subexpression writes its
+//! result to `dst` and may use only higher registers as scratch. Both paths of
+//! a short circuit therefore agree on the result register without a phi op.
+mod syntax;
+
+use super::{
+    schema::{field_type, Ty},
+    *,
+};
+use syntax::*;
+use ExprOp::*;
+
+fn bad(message: impl Into<String>) -> KernelError {
+    error(ErrorCode::CompileError, message)
+}
+fn exhausted() -> KernelError {
+    error(
+        ErrorCode::BudgetExceeded,
+        "expression exceeds compiler limits",
+    )
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Env {
+    slots: BTreeMap<String, (Ty, SlotRef)>,
+    bindings: BTreeMap<String, (Ty, Reg)>,
+    pub index: Option<CompTypeId>,
+    pub acc: Option<Ty>,
+    params: usize,
+}
+
+impl Env {
+    pub fn new(params: &Params, event: bool) -> Check<Self> {
+        let mut env = Self::default();
+        if !event {
+            env.params = params.len();
+        }
+        for (i, (name, ty)) in params.iter().enumerate() {
+            if !ident(name) {
+                return Err(invalid(format!("invalid parameter {name}")));
+            }
+            let idx = u16::try_from(i).map_err(|_| exhausted())?;
+            let (key, slot) = if event {
+                (format!("event.{name}"), SlotRef::EventField(idx))
+            } else {
+                (name.clone(), SlotRef::Param(idx))
+            };
+            env.slots.insert(key, (Ty::parse(ty)?, slot));
+        }
+        Ok(env)
+    }
+
+    pub fn with_node(&self) -> Self {
+        let mut inner = self.clone();
+        inner.slots.remove("node");
+        inner
+    }
+
+    pub fn step(&self) -> Check<Self> {
+        let mut inner = self.with_node();
+        for (i, (key, ty)) in [
+            ("start", Ty::Int),
+            ("end", Ty::Int),
+            ("checkpoint", Ty::Bool),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let slot = u8::try_from(self.params + i).map_err(|_| exhausted())?;
+            inner.slots.insert(key.into(), (ty, SlotRef::Local(slot)));
+        }
+        inner.params += 3;
+        Ok(inner)
+    }
+}
+
+pub(super) fn compile(
+    packs: &Packages,
+    plan: &CompiledPackSet,
+    doc: &BlueprintDoc,
+    env: &Env,
+    source: &str,
+    meter: &mut BudgetMeter,
+) -> Check<(ExprPlan, Ty)> {
+    let mut out = Emitter {
+        packs,
+        plan,
+        ops: vec![],
+        fields: vec![],
+        calls: BTreeSet::new(),
+        meter,
+    };
+    let result = out.parse(doc, env, source, Reg(0), 0)?;
+    out.emit(Return(Reg(0)))?;
+    // Forward-only control flow is a DAG. Compute the exact longest path,
+    // including the return instruction and the jump past a choose branch.
+    let mut cost = vec![0; out.ops.len()];
+    for (i, op) in out.ops.iter().enumerate().rev() {
+        cost[i] = 1 + match *op {
+            Return(_) => 0,
+            Jump(target) => cost[target as usize],
+            JumpIfFalse(_, target) | JumpIfTrue(_, target) => {
+                cost[i + 1].max(cost[target as usize])
+            }
+            _ => cost[i + 1],
+        };
+    }
+    Ok((
+        ExprPlan {
+            ops: out.ops,
+            fields: out.fields,
+            max_ops: cost[0],
+        },
+        result,
+    ))
+}
+
+struct Emitter<'a> {
+    packs: &'a Packages<'a>,
+    plan: &'a CompiledPackSet,
+    ops: Vec<ExprOp>,
+    fields: Vec<String>,
+    calls: BTreeSet<String>,
+    meter: &'a mut BudgetMeter,
+}
+
+impl Emitter<'_> {
+    fn emit(&mut self, op: ExprOp) -> Check<()> {
+        if self.ops.len() >= u16::MAX as usize {
+            return Err(exhausted());
+        }
+        self.ops.push(op);
+        Ok(())
+    }
+
+    fn pc(&self) -> u16 {
+        self.ops.len() as u16
+    }
+
+    fn parse(
+        &mut self,
+        doc: &BlueprintDoc,
+        env: &Env,
+        source: &str,
+        dst: Reg,
+        depth: usize,
+    ) -> Check<Ty> {
+        // Count each expansion, not just the unique predicate source. This
+        // limits repeated tokenization and literal copying during inlining.
+        self.meter.charge(BudgetKind::Bytes, source.len() as u64)?;
+        let input = tokens(source)?;
+        let mut parser = Parser {
+            doc,
+            env,
+            input: &input,
+            out: self,
+        };
+        let result = parser.expression(dst, 1, depth)?;
+        if !parser.input.is_empty() {
+            return Err(bad("unexpected trailing token"));
+        }
+        Ok(result)
+    }
+}
+
+struct Parser<'a, 'p> {
+    doc: &'a BlueprintDoc,
+    env: &'a Env,
+    input: &'a [&'a str],
+    out: &'a mut Emitter<'p>,
+}
+
+fn reg(dst: Reg, increment: usize) -> Check<Reg> {
+    let idx = dst.0 as usize + increment;
+    if idx >= 64 {
+        return Err(exhausted());
+    }
+    Ok(Reg(idx as u8))
+}
+
+impl<'a> Parser<'a, '_> {
+    fn take(&mut self) -> Check<&'a str> {
+        let (token, rest) = self
+            .input
+            .split_first()
+            .ok_or_else(|| bad("unexpected end of expression"))?;
+        self.input = rest;
+        Ok(token)
+    }
+
+    fn eat(&mut self, token: &str) -> bool {
+        if self.input.first() != Some(&token) {
+            return false;
+        }
+        self.input = &self.input[1..];
+        true
+    }
+
+    fn expect(&mut self, token: &str) -> Check<()> {
+        if self.eat(token) {
+            Ok(())
+        } else {
+            Err(bad(format!("expected {token}")))
+        }
+    }
+
+    fn expression(&mut self, dst: Reg, min: u8, depth: usize) -> Check<Ty> {
+        if depth > 64 {
+            return Err(exhausted());
+        }
+        let mut ty = self.atom(dst, depth + 1)?;
+        let mut compared = false;
+        while let Some(&op) = self.input.first() {
+            let p = precedence(op);
+            if p < min {
+                break;
+            }
+            self.take()?;
+            if p <= 2 {
+                Ty::Bool.expect(&ty)?;
+                let jump = self.out.ops.len();
+                self.out.emit(Jump(0))?;
+                Ty::Bool.expect(&self.expression(dst, p + 1, depth + 1)?)?;
+                let end = self.out.pc();
+                self.out.ops[jump] = if op == "and" {
+                    JumpIfFalse(dst, end)
+                } else {
+                    JumpIfTrue(dst, end)
+                };
+            } else {
+                if p == 4 && compared {
+                    return Err(bad("chained comparison"));
+                }
+                compared |= p == 4;
+                let rhs = reg(dst, 1)?;
+                let other = self.expression(rhs, p + 1, depth + 1)?;
+                let (inst, result) = binary(op, dst, rhs, ty, other)?;
+                self.out.emit(inst)?;
+                ty = result;
+            }
+        }
+        Ok(ty)
+    }
+
+    fn atom(&mut self, dst: Reg, depth: usize) -> Check<Ty> {
+        let name = self.take()?;
+        let (value, ty) = match name {
+            "(" => {
+                let ty = self.expression(dst, 1, depth)?;
+                self.expect(")")?;
+                return Ok(ty);
+            }
+            "not" => {
+                Ty::Bool.expect(&self.expression(dst, 3, depth)?)?;
+                self.out.emit(Not(dst, dst))?;
+                return Ok(Ty::Bool);
+            }
+            "-" if self.eat("9223372036854775808") => (Value::Int(i64::MIN), Ty::Int),
+            "-" => {
+                let ty = self.expression(dst, 7, depth)?;
+                if !ty.numeric() {
+                    return Err(bad("expected numeric operand"));
+                }
+                self.out.emit(Neg(dst, dst, dst))?;
+                return Ok(ty);
+            }
+            "true" | "false" => (Value::Bool(name == "true"), Ty::Bool),
+            "null" => (Value::Null, Ty::Null),
+            _ if name.starts_with(['\'', '"']) => (Value::Str(string(name)?), Ty::Str),
+            _ if name.as_bytes()[0].is_ascii_digit() => (
+                Value::Int(name.parse().map_err(|_| bad("integer out of range"))?),
+                Ty::Int,
+            ),
+            _ if self.eat("(") => return self.call(name, dst, depth),
+            _ => return self.variable(name, dst),
+        };
+        self.out.emit(LoadConst(dst, value))?;
+        Ok(ty)
+    }
+
+    fn variable(&mut self, name: &str, dst: Reg) -> Check<Ty> {
+        use SlotRef::*;
+        if let Some((ty, src)) = self.env.bindings.get(name) {
+            // Unary coalesce is identity even for null. No Move opcode exists.
+            self.out
+                .emit(CallBuiltin(dst, PureBuiltin::Coalesce, vec![*src]))?;
+            return Ok(ty.clone());
+        }
+        if let Some(id) = self.env.index {
+            let comp = &self.out.plan.comp_schemas[&id];
+            if comp.fields.contains_key(name) {
+                self.out.emit(LoadSlot(
+                    dst,
+                    if comp.target == TargetKind::Edge {
+                        CurrentEdge
+                    } else {
+                        CurrentNode
+                    },
+                ))?;
+                return self.read_field(dst, id, name);
+            }
+        }
+        let (ty, slot) = if let Some(pair) = self.env.slots.get(name) {
+            pair.clone()
+        } else {
+            match name {
+                "node" => (Ty::Ref(TargetKind::Node), CurrentNode),
+                "edge" => (Ty::Ref(TargetKind::Edge), CurrentEdge),
+                "self" => (Ty::Ref(TargetKind::Any), SelfEntity),
+                "acc" => (self.env.acc.clone().unwrap_or(Ty::Int), Accumulator),
+                _ => return Err(bad(format!("unknown slot or field {name}"))),
+            }
+        };
+        self.out.emit(LoadSlot(dst, slot))?;
+        Ok(ty)
+    }
+
+    fn read_field(&mut self, dst: Reg, id: CompTypeId, field: &str) -> Check<Ty> {
+        let ty = field_type(&self.out.plan.comp_schemas[&id], field)?;
+        let idx = self.out.fields.len() as u16;
+        self.out.fields.push(field.to_owned());
+        self.out.emit(GetField(dst, dst, id, idx))?;
+        Ok(ty)
+    }
+
+    fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Check<Ty> {
+        match name {
+            "has" | "get" => {
+                let target = self.expression(dst, 1, depth)?;
+                self.expect(",")?;
+                let path = self.take()?;
+                self.expect(")")?;
+                let (component, field) = if name == "get" {
+                    let (c, f) = path
+                        .rsplit_once('.')
+                        .ok_or_else(|| bad("expected Component.field"))?;
+                    (c, Some(f))
+                } else {
+                    (path, None)
+                };
+                let full = self.out.packs.component(self.doc, component)?;
+                let id = self.out.plan.comp_by_name[&full];
+                let kind = self.out.plan.comp_schemas[&id].target;
+                if target != Ty::Ref(TargetKind::Any) {
+                    Ty::Ref(kind).expect(&target)?;
+                }
+                if let Some(f) = field {
+                    return self.read_field(dst, id, f);
+                }
+                self.out.emit(HasComp(dst, dst, id))?;
+                return Ok(Ty::Bool);
+            }
+            "choose" => {
+                Ty::Bool.expect(&self.expression(dst, 1, depth)?)?;
+                self.expect(",")?;
+                let test = self.out.ops.len();
+                self.out.emit(Jump(0))?;
+                let yes = self.expression(dst, 1, depth)?;
+                self.expect(",")?;
+                let skip = self.out.ops.len();
+                self.out.emit(Jump(0))?;
+                self.out.ops[test] = JumpIfFalse(dst, self.out.pc());
+                let no = self.expression(dst, 1, depth)?;
+                self.expect(")")?;
+                self.out.ops[skip] = Jump(self.out.pc());
+                return join(&yes, &no);
+            }
+            "decimal" | "rational" => {
+                let text = string(self.take()?)?;
+                self.expect(")")?;
+                let value = if name == "decimal" {
+                    Value::Decimal(text.parse().map_err(|_| bad("invalid decimal"))?)
+                } else {
+                    Value::Rational(text.parse().map_err(|_| bad("invalid rational"))?)
+                };
+                self.out.emit(LoadConst(dst, value))?;
+                return Ty::parse(name);
+            }
+            _ => {}
+        }
+        let mut types = vec![];
+        let mut regs = vec![];
+        if !self.eat(")") {
+            loop {
+                let r = reg(dst, regs.len())?;
+                types.push(self.expression(r, 1, depth)?);
+                regs.push(r);
+                if self.eat(")") {
+                    break;
+                }
+                self.expect(",")?;
+            }
+        }
+        if let Some((builtin, ty)) = builtin(name, &types)? {
+            self.out.emit(CallBuiltin(dst, builtin, regs))?;
+            return Ok(ty);
+        }
+        self.inline(name, dst, depth, types, regs)
+    }
+
+    fn inline(
+        &mut self,
+        name: &str,
+        dst: Reg,
+        depth: usize,
+        types: Vec<Ty>,
+        regs: Vec<Reg>,
+    ) -> Check<Ty> {
+        let full = self.out.packs.resolve(self.doc, name, |d, n| {
+            d.predicates.contains_key(n) || d.capabilities.contains_key(n)
+        })?;
+        if !self.out.calls.insert(full.clone()) {
+            return Err(error(
+                ErrorCode::CycleDetected,
+                format!("recursive predicate {name}"),
+            ));
+        }
+        let (owner, key) = full.rsplit_once('.').unwrap();
+        let doc = self.out.packs.docs[owner];
+        let capability = doc.capabilities.contains_key(key);
+        let pred = doc
+            .predicates
+            .get(key)
+            .unwrap_or_else(|| &doc.capabilities[key]);
+        let mut env = Env {
+            acc: self.env.acc.clone(),
+            ..Env::default()
+        };
+        if capability && pred.params.is_empty() && types.len() == 1 {
+            Ty::Ref(TargetKind::Any).expect(&types[0])?;
+            env.bindings
+                .insert("self".into(), (types[0].clone(), regs[0]));
+        } else {
+            if types.len() != pred.params.len() {
+                return Err(bad("predicate arity mismatch"));
+            }
+            for ((param, ty), (actual, r)) in pred.params.iter().zip(types.into_iter().zip(&regs)) {
+                Ty::parse(ty)?.expect(&actual)?;
+                env.bindings.insert(param.clone(), (actual, *r));
+            }
+        }
+        let result = reg(dst, regs.len())?;
+        let ty = self.out.parse(doc, &env, &pred.expr, result, depth)?;
+        self.out.calls.remove(&full);
+        if !regs.is_empty() {
+            self.out
+                .emit(CallBuiltin(dst, PureBuiltin::Coalesce, vec![result]))?;
+        }
+        Ok(ty)
+    }
+}
