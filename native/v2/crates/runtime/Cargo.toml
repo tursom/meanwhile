@@ -3,3 +3,18 @@ name = "meanwhile-runtime"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+meanwhile-model = { path = "../model" }
+meanwhile-blueprint = { path = "../blueprint" }
+meanwhile-compiler = { path = "../compiler" }
+meanwhile-vm = { path = "../vm" }
+meanwhile-index = { path = "../index" }
+meanwhile-compute = { path = "../compute" }
+meanwhile-store = { path = "../store" }
+serde.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

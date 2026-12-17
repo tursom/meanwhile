@@ -1,0 +1,302 @@
+use super::*;
+
+// The step scheduler and final publication must evaluate membership and
+// form keys identically, including removal of a previously matching row.
+pub(super) fn ordered_key(
+    packs: &CompiledPackSet,
+    graph: &View<'_>,
+    budget: &mut BudgetMeter,
+    spec: &meanwhile_blueprint::CompiledIndexSpec,
+    entity: &EntityRef,
+    fields: &Fields,
+) -> ResultOf<Option<Vec<Value>>> {
+    if let Some(expr) = spec.filter_expr {
+        if eval(packs, graph, budget, expr, &[], &[], Some(entity), None)? != Value::Bool(true) {
+            return Ok(None);
+        }
+    }
+    spec.order_by
+        .iter()
+        .filter(|k| *k != "entity_id")
+        .map(|k| fields.get(k).cloned().ok_or_else(bad))
+        .collect::<ResultOf<_>>()
+        .map(Some)
+}
+
+pub(super) fn request_digest(req: &ApplyRequest, packs: &CompiledPackSet) -> Hash32 {
+    // Bind replay to this authority, branch and locked program. Command maps
+    // are ordered, and numeric values use the same normal form as the store.
+    let mut h = Sha256::new();
+    h.update(packs.pack_digest.0);
+    h.update(req.expected_rev.0.to_be_bytes());
+    for text in [
+        &req.branch,
+        &req.batch.request_id,
+        &format!("{:?}", req.token),
+        &format!("{:?}", req.batch.budget),
+        &format!("{:?}", req.batch.overlays),
+    ] {
+        h.update(Value::Str(text.clone()).canonical_bytes());
+    }
+    for call in &req.batch.commands {
+        h.update(Value::Str(call.action.clone()).canonical_bytes());
+        h.update(Value::Str(call.scope.0.clone()).canonical_bytes());
+        h.update(Value::Map(call.args.clone()).canonical_bytes());
+    }
+    Hash32(h.finalize().into())
+}
+
+pub(super) fn replay(
+    store: &dyn WorldStore,
+    req: &ApplyRequest,
+    digest: Hash32,
+    receipt: Receipt,
+) -> ResultOf<ApplyOutcome> {
+    if digest != receipt.request_digest {
+        return Err(KernelError::new(
+            ErrorCode::IdempotencyConflict,
+            "request ID reused",
+        ));
+    }
+    let revision = receipt.revision;
+    let snapshot = store.open_snapshot(&req.branch, Some(revision))?;
+    let corrupt = || KernelError::new(ErrorCode::StorageCorrupt, "invalid receipt");
+    let Value::List(items) = receipt.payload else {
+        return Err(corrupt());
+    };
+    let [data, Value::List(records)] = items.as_slice() else {
+        return Err(corrupt());
+    };
+    Ok(ApplyOutcome::Committed {
+        revision,
+        view_version: view_version(snapshot.as_ref(), &req.token)?,
+        replayed: true,
+        deliveries: records
+            .iter()
+            .map(|v| delivery::decode(v, revision))
+            .collect::<ResultOf<_>>()?,
+        view_data: data.clone(),
+    })
+}
+
+impl TransactionPipeline {
+    pub(super) fn patch(
+        &mut self,
+        cx: &Execution<'_>,
+        b: &Bindings,
+        e: &EntityRef,
+        comp: CompTypeId,
+        edits: Fields,
+    ) -> ResultOf<()> {
+        let (scope, _) = persistent(e)?;
+        let schema = cx.packs.comp_schemas.get(&comp).ok_or_else(bad)?;
+        if schema.ephemeral {
+            return Err(KernelError::new(
+                ErrorCode::EphemeralWriteForbidden,
+                "read-only component",
+            ));
+        }
+        if *scope != b.scope {
+            return Err(denied());
+        }
+        let grant = self.req.token.scope_grants.get(scope).ok_or_else(denied)?;
+        if grant.hidden_comps.contains(&comp)
+            || grant
+                .redacted_fields
+                .get(&comp)
+                .is_some_and(|s| !s.is_empty())
+        {
+            return Err(denied());
+        }
+        let graph = self.view(cx)?;
+        if !graph.visible(e)? {
+            return Err(missing());
+        }
+        let mut fields = match graph.component(e.clone(), comp)? {
+            Some(Value::Map(m)) => m,
+            None => {
+                let mut defaults = Fields::new();
+                for (key, field) in &schema.fields {
+                    if let Some(value) = field.default_literal()? {
+                        defaults.insert(key.clone(), value);
+                    }
+                }
+                defaults
+            }
+            _ => return Err(bad()),
+        };
+        for (key, val) in edits {
+            no_overlay(&val)?;
+            let spec = schema.fields.get(&key).ok_or_else(bad)?;
+            crate::eval::validate(&val, &spec.ty, &graph)?;
+            if !spec.in_bounds(&val) {
+                return Err(bad());
+            }
+            fields.insert(key, val);
+        }
+        if fields.keys().ne(schema.fields.keys()) {
+            return Err(bad());
+        }
+        let next = Value::Map(fields);
+        self.budget
+            .charge(BudgetKind::Bytes, next.canonical_bytes().len() as u64)?;
+        self.working
+            .entry(e.clone())
+            .or_default()
+            .insert(comp, next);
+        if !self.view(cx)?.visible(e)? {
+            return Err(denied());
+        }
+        Ok(())
+    }
+    pub(super) fn transfer(
+        &mut self,
+        cx: &Execution<'_>,
+        b: &Bindings,
+        [a, z]: [EntityRef; 2],
+        comp: CompTypeId,
+        field: String,
+        amount: Value,
+    ) -> ResultOf<()> {
+        let graph = self.view(cx)?;
+        let get = |e| {
+            let Some(Value::Map(mut fields)) = graph.component(e, comp)? else {
+                return Err(missing());
+            };
+            fields.remove(&field).ok_or_else(missing)
+        };
+        let (src, dst) = (get(a.clone())?, get(z.clone())?);
+        if a == z || src < amount {
+            return Err(bad());
+        }
+        let debit = match &amount {
+            Value::Int(n) if *n >= 0 => Value::Int(-n),
+            Value::Rational(n) if n >= &Default::default() => Value::Rational(-n),
+            Value::Decimal(n) if n.coeff >= Default::default() => Value::Decimal(Decimal40 {
+                coeff: -&n.coeff,
+                scale: n.scale,
+            }),
+            _ => return Err(bad()),
+        };
+        let from = meanwhile_vm::add(&src, &debit)?;
+        let to = meanwhile_vm::add(&dst, &amount)?;
+        // Reject transfers that would silently lose precision on either leg.
+        if meanwhile_vm::add(&from, &amount)? != src || meanwhile_vm::add(&to, &debit)? != dst {
+            return Err(bad());
+        }
+        self.patch(cx, b, &a, comp, Fields::from([(field.clone(), from)]))?;
+        self.patch(cx, b, &z, comp, Fields::from([(field, to)]))
+    }
+    fn materialize(&mut self, cx: &Execution<'_>) -> ResultOf<()> {
+        let graph = view(
+            cx.snapshot,
+            cx.packs,
+            &self.req.token,
+            &self.working,
+            &self.req.batch.overlays,
+        )?;
+        for (entity, changes) in &self.working {
+            let (scope, id) = persistent(entity)?;
+            for (&comp, value) in changes {
+                self.changes.patches.push(PatchOp::SetComponent {
+                    scope: scope.clone(),
+                    entity: id.clone(),
+                    comp,
+                    value: value.clone(),
+                });
+                let Value::Map(fields) = value else {
+                    return Err(bad());
+                };
+                let mut index = |name: &str, row: Option<(&str, Value)>| {
+                    let mut map = Fields::from([("index".into(), Value::Str(name.into()))]);
+                    let kind = if let Some((k, v)) = row {
+                        map.insert(k.into(), v);
+                        "index_upsert"
+                    } else {
+                        "index_tombstone"
+                    };
+                    self.changes.outbox.push(OutboxEntry {
+                        outbox_seq: 0,
+                        revision: cx.snapshot.revision(),
+                        scope: scope.clone(),
+                        kind: kind.into(),
+                        entity: Some(entity.clone()),
+                        payload: Value::Map(map),
+                    });
+                };
+                for (name, spec) in &cx.packs.indexes {
+                    if spec.target_component != comp {
+                        continue;
+                    }
+                    let key =
+                        ordered_key(cx.packs, &graph, &mut self.budget, spec, entity, fields)?;
+                    index(name, key.map(|k| ("key", Value::List(k))));
+                }
+                for (name, spec) in &cx.packs.search_indexes {
+                    if spec.target_component != comp {
+                        continue;
+                    }
+                    let mut text = vec![];
+                    for key in &spec.fields {
+                        match fields.get(key) {
+                            Some(Value::Str(s)) => text.push(s.as_str()),
+                            Some(Value::List(items)) => {
+                                for item in items {
+                                    if let Value::Str(s) = item {
+                                        text.push(s.as_str())
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let terms = meanwhile_index::postings(&text.join(" "))
+                        .into_iter()
+                        .map(|(k, v)| (k, Value::Int(v.into())))
+                        .collect();
+                    index(name, Some(("terms", Value::Map(terms))));
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn finish(
+        mut self,
+        store: &dyn WorldStore,
+        cx: &Execution<'_>,
+    ) -> ResultOf<ApplyOutcome> {
+        self.materialize(cx)?;
+        let view_data = Value::Map(self.replies);
+        no_overlay(&view_data)?;
+        let revision = if self.req.batch.preview {
+            cx.snapshot.revision()
+        } else {
+            let receipt = Receipt {
+                request_id: self.req.batch.request_id,
+                request_digest: self.digest,
+                revision: cx.snapshot.revision(),
+                payload: Value::List(vec![
+                    view_data.clone(),
+                    Value::List(self.deliveries.iter().map(delivery::encode).collect()),
+                ]),
+            };
+            store.commit(
+                &self.req.branch,
+                self.req.expected_rev,
+                self.changes,
+                receipt,
+            )?
+        };
+        for delivery in &mut self.deliveries {
+            delivery.at_rev = revision;
+        }
+        let snapshot = store.open_snapshot(&self.req.branch, Some(revision))?;
+        Ok(ApplyOutcome::Committed {
+            revision,
+            view_version: view_version(snapshot.as_ref(), &self.req.token)?,
+            replayed: false,
+            deliveries: self.deliveries,
+            view_data,
+        })
+    }
+}

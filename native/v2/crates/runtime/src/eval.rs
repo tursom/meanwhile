@@ -1,0 +1,147 @@
+use super::*;
+use crate::view::View;
+use meanwhile_blueprint::{ExprPlanId, Params};
+use meanwhile_compute::GraphView;
+use meanwhile_vm::{EvalContext, ScalarVm};
+
+struct Frame<'a> {
+    view: &'a dyn GraphView,
+    params: &'a [Value],
+    event: &'a [Value],
+    node: Option<&'a EntityRef>,
+    acc: Option<&'a Value>,
+}
+impl EvalContext for Frame<'_> {
+    fn param(&self, i: u16) -> Option<&Value> {
+        self.params.get(i as usize)
+    }
+    fn event_field(&self, i: u16) -> Option<&Value> {
+        self.event.get(i as usize)
+    }
+    fn current_node(&self) -> Option<EntityRef> {
+        self.node.cloned()
+    }
+    fn current_edge(&self) -> Option<EntityRef> {
+        self.node
+            .filter(|n| {
+                matches!(
+                    n,
+                    EntityRef::Persistent {
+                        id: EntityId::Edge(_),
+                        ..
+                    } | EntityRef::Ephemeral {
+                        id: EntityId::Edge(_),
+                        ..
+                    }
+                )
+            })
+            .cloned()
+    }
+    fn accumulator(&self) -> Option<&Value> {
+        self.acc
+    }
+    fn has_comp(&self, target: EntityRef, comp: CompTypeId) -> Result<bool, KernelError> {
+        Ok(self.view.component(target, comp)?.is_some())
+    }
+    fn get_field(
+        &self,
+        target: EntityRef,
+        comp: CompTypeId,
+        field: &str,
+    ) -> Result<Value, KernelError> {
+        let Some(Value::Map(mut fields)) = self.view.component(target, comp)? else {
+            return Err(missing());
+        };
+        fields.remove(field).ok_or_else(missing)
+    }
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval(
+    packs: &CompiledPackSet,
+    view: &View<'_>,
+    budget: &mut BudgetMeter,
+    id: ExprPlanId,
+    params: &[Value],
+    event: &[Value],
+    node: Option<&EntityRef>,
+    acc: Option<&Value>,
+) -> Result<Value, KernelError> {
+    let plan = packs.expr_plans.get(id as usize).ok_or_else(missing)?;
+    ScalarVm::eval(
+        plan,
+        &Frame {
+            view,
+            params,
+            event,
+            node,
+            acc,
+        },
+        budget,
+    )
+    .map_err(|mut e| {
+        e.span = packs.source_map.get(&id).cloned();
+        e
+    })
+}
+
+pub(crate) fn args(
+    schema: &Params,
+    values: &BTreeMap<String, Value>,
+    view: &View<'_>,
+) -> Result<Vec<Value>, KernelError> {
+    let bad = || KernelError::new(ErrorCode::SchemaInvalid, "invalid parameters");
+    if !values.keys().eq(schema.keys()) {
+        return Err(bad());
+    }
+    for (value, ty) in values.values().zip(schema.values()) {
+        validate(value, ty, view)?;
+    }
+    Ok(values.values().cloned().collect())
+}
+pub(super) fn validate(value: &Value, ty: &str, view: &View<'_>) -> Result<(), KernelError> {
+    let bad = || KernelError::new(ErrorCode::SchemaInvalid, "type mismatch");
+    if let Some(inner) = ty
+        .strip_prefix("optional(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return if value == &Value::Null {
+            Ok(())
+        } else {
+            validate(value, inner, view)
+        };
+    }
+    match value {
+        Value::List(items) => {
+            let inner = ty
+                .strip_prefix("list(")
+                .and_then(|s| s.strip_suffix(')'))
+                .ok_or_else(bad)?;
+            for v in items {
+                validate(v, inner, view)?;
+            }
+        }
+        Value::Ref(entity) => {
+            if !view.visible(entity)? {
+                return Err(missing());
+            }
+            let id = match entity {
+                EntityRef::Persistent { id, .. } | EntityRef::Ephemeral { id, .. } => id,
+            };
+            if !matches!(
+                (id, ty),
+                (_, "ref" | "ref(any)")
+                    | (EntityId::Edge(_), "ref(edge)")
+                    | (EntityId::Node(_), "ref(node)")
+            ) {
+                return Err(bad());
+            }
+        }
+        Value::Int(_) if ty == "int" => {}
+        Value::Bool(_) if ty == "bool" => {}
+        Value::Str(_) if ty == "str" => {}
+        Value::Decimal(_) if ty == "decimal" => {}
+        Value::Rational(_) if ty == "rational" => {}
+        _ => return Err(bad()),
+    }
+    Ok(())
+}

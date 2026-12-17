@@ -27,6 +27,14 @@ extension_points:
 occurrences:
   IntervalElapsed: { fields: { clock: 'ref(node)', start: int, end: int, checkpoint: bool } }
 actions:
+  Schedule:
+    params: { item: 'ref(node)', clock: 'ref(node)', at: int }
+    required_perm: write
+    body:
+      - op: patch
+        target: item
+        component: DueAt
+        fields: { clock: clock, at: at, active: 'true' }
   Advance:
     params: { clock: 'ref(node)', delta: int }
     required_perm: write
