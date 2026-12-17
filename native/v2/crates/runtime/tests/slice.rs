@@ -3,6 +3,9 @@ mod memory {
     fn backend(p: &CompiledPackSet, b: Vec<BridgeSpec>) -> (Backend, Option<tempfile::TempDir>) {
         (Backend::new(p, b), None)
     }
+    fn reopen(c: Case) -> Case {
+        c
+    }
     include!("slice/suite.rs");
 }
 macro_rules! disk_suite {
@@ -16,6 +19,14 @@ macro_rules! disk_suite {
                 let dir = tempfile::tempdir().unwrap();
                 let uri = format!("{}:{}/store", stringify!($scheme), dir.path().display());
                 (Backend::open(&uri, p, b).unwrap(), Some(dir))
+            }
+            fn reopen(mut c: Case) -> Case {
+                let dir = c._dir.as_ref().unwrap();
+                let uri = format!("{}:{}/store", stringify!($scheme), dir.path().display());
+                let bridges = c.snapshot().bridges().to_vec();
+                drop(c.store);
+                c.store = Backend::open(&uri, &c.packs, bridges).unwrap();
+                c
             }
             include!("slice/suite.rs");
         }

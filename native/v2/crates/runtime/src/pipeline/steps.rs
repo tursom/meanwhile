@@ -127,6 +127,12 @@ impl TransactionPipeline {
             }
             let key =
                 changes::ordered_key(cx.packs, &graph, &mut self.budget, spec, entity, fields)?;
+            // The working set retains hidden references for publication. As on
+            // snapshot reads, suppress the entire key before scheduling a step.
+            let key = match key {
+                Some(values) if graph.readable_key(&values)? => Some(values),
+                _ => None,
+            };
             index.changed.insert(entity.clone(), key);
         }
         let due = IndexEngine::index_min(

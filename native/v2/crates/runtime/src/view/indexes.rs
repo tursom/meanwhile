@@ -69,7 +69,7 @@ impl View<'_> {
 
     // Replacing a hidden value in a key would still disclose its position or
     // prefix match. Reject the entire key before it reaches the merge/limit.
-    fn readable_key<'a>(
+    pub(crate) fn readable_key<'a>(
         &self,
         items: impl IntoIterator<Item = &'a Value>,
     ) -> Result<bool, KernelError> {

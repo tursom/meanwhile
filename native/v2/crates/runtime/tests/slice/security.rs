@@ -2,6 +2,178 @@ use super::*;
 use proptest::prelude::*;
 
 #[test]
+fn restricted_edits_preserve_unedited_refs_without_disclosing_them() {
+    let c = Case::new(&["format: meanwhile.blueprint/2
+pack: { id: refs, version: 1 }
+components:
+  Data:
+    target: node
+    fields:
+      n: { type: int }
+      links: { type: 'list(ref(node))' }
+indexes:
+  by_links: { target: Data, order_by: [links, n, entity_id] }
+actions:
+  Init:
+    params: { item: 'ref(node)', links: 'list(ref(node))' }
+    required_perm: write
+    body:
+      - { op: patch, target: item, component: Data, fields: { n: '1', links: links } }
+  Edit:
+    params: { item: 'ref(node)' }
+    required_perm: write
+    body:
+      - { op: set_field, target: item, component: Data, field: n, value: '42' }
+      - op: barrier
+        kind: ready
+        reason: inspect
+        fields: { n: 'get(item, Data.n)', links: 'get(item, Data.links)' }
+views:
+  Read:
+    params: { item: 'ref(node)' }
+    body:
+      - { op: project, fields: { n: 'get(item, Data.n)', links: 'get(item, Data.links)' } }"]);
+    let hidden = ScopeId("hidden".into());
+    let secret = Ref(EntityRef::Persistent {
+        scope: hidden.clone(),
+        id: EntityId::Node(NodeId("b".into())),
+    });
+    c.seed(vec![
+        c.put("a", []),
+        c.put("v", []),
+        PatchOp::PutNode {
+            scope: hidden.clone(),
+            node: Node {
+                id: NodeId("b".into()),
+                generation: Generation(1),
+                components: BTreeMap::new(),
+            },
+        },
+    ]);
+    let mut full = token();
+    full.scope_grants
+        .insert(hidden, full.scope_grants[&scope()].clone());
+    let links = List(vec![
+        secret.clone(),
+        node("v"),
+        secret.clone(),
+        node("a"),
+        secret,
+    ]);
+    let mut init = c.batch(
+        "init",
+        vec![call(
+            "refs.Init",
+            [("item", node("a")), ("links", links.clone())],
+        )],
+    );
+    init.token = full.clone();
+    c.apply(init);
+
+    let visible = map([("n", Int(42)), ("links", List(vec![node("v"), node("a")]))]);
+    let mut edit = c.batch("edit", vec![call("refs.Edit", [("item", node("a"))])]);
+    edit.batch.budget.max_bytes = visible.canonical_bytes().len();
+    for replay in [false, true] {
+        let ApplyOutcome::Committed {
+            view_data: Value::Map(replies),
+            replayed,
+            ..
+        } = c.apply(edit.clone())
+        else {
+            panic!("expected a ready barrier reply")
+        };
+        assert_eq!(replayed, replay);
+        assert_eq!(replies.values().collect::<Vec<_>>(), [&visible]);
+    }
+    let c = reopen(c);
+    let mut read = query("refs.Read", [("item", node("a"))]);
+    assert_eq!(c.data(read.clone()), List(vec![visible]));
+    read.token = full;
+    assert_eq!(
+        c.data(read.clone()),
+        List(vec![map([("n", Int(42)), ("links", links.clone())])])
+    );
+    let hits = c
+        .snapshot()
+        .read_ordered_entries(&scope(), "refs.by_links", &[])
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].sort_key, [links, Int(42)]);
+
+    // An explicit replacement must supersede the stored list, even if the
+    // next command in the same batch only edits n.
+    let replace = call("refs.Init", [("item", node("a")), ("links", List(vec![]))]);
+    c.apply(c.batch(
+        "replace",
+        vec![replace, call("refs.Edit", [("item", node("a"))])],
+    ));
+    assert_eq!(
+        c.data(read),
+        List(vec![map([("n", Int(42)), ("links", List(vec![]))])])
+    );
+}
+
+#[test]
+fn hidden_edge_field_survives_patch_without_scheduling_a_hidden_key() {
+    let c = Case::new(&["format: meanwhile.blueprint/2
+pack: { id: timer, version: 1 }
+components:
+  Clock: { target: node, fields: { now: { type: int } } }
+  Private: { target: node }
+  Alarm:
+    target: edge
+    fields: { clock: { type: 'ref(node)' }, at: { type: int }, owner: { type: 'ref(node)' } }
+indexes:
+  due: { target: Alarm, order_by: [clock, at, owner, entity_id] }
+actions:
+  Advance:
+    params: { clock: 'ref(node)', alarm: 'ref(edge)' }
+    required_perm: write
+    body:
+      - { op: patch, target: alarm, component: Alarm, fields: { at: '3' } }
+      - op: step_loop
+        clock: clock
+        component: Clock
+        field: now
+        target: '5'
+        index: due
+        max_steps: 2
+        body:
+          - { op: guard, expr: 'not checkpoint' }"]);
+    let alarm = |at| {
+        map([
+            ("clock", node("t")),
+            ("at", Int(at)),
+            ("owner", node("owner")),
+        ])
+    };
+    c.seed(vec![
+        c.put("t", [("timer.Clock", map([("now", Int(0))]))]),
+        c.put("task", []),
+        c.put("owner", [("timer.Private", map([]))]),
+        c.edge("a", "t", "task", "timer.Alarm", alarm(1)),
+    ]);
+    let advance = call(
+        "timer.Advance",
+        [("clock", node("t")), ("alarm", Ref(edge_ref("a")))],
+    );
+    let mut req = c.batch("advance", vec![advance]);
+    req.token
+        .scope_grants
+        .get_mut(&scope())
+        .unwrap()
+        .hidden_comps
+        .insert(c.id("timer.Private"));
+    c.apply(req);
+    let edge = c
+        .snapshot()
+        .read_edge(&scope(), &EdgeId("a".into()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(edge.components[&c.id("timer.Alarm")], alarm(3));
+}
+
+#[test]
 fn default_values_and_conservation_rollback() {
     let source = "format: meanwhile.blueprint/2
 pack: { id: bank, version: 1 }

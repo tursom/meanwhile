@@ -88,7 +88,7 @@ impl TransactionPipeline {
         comp: CompTypeId,
         edits: Fields,
     ) -> ResultOf<()> {
-        let (scope, _) = persistent(e)?;
+        let (scope, id) = persistent(e)?;
         let schema = cx.packs.comp_schemas.get(&comp).ok_or_else(bad)?;
         if schema.ephemeral {
             return Err(KernelError::new(
@@ -112,7 +112,26 @@ impl TransactionPipeline {
         if !graph.visible(e)? {
             return Err(missing());
         }
-        let mut fields = match graph.component(e.clone(), comp)? {
+        // SetComponent replaces the entire value. Only after checking access to
+        // the target, merge edits into its full transaction-local or stored value.
+        let current = match self.working.get(e).and_then(|m| m.get(&comp)) {
+            Some(value) => Some(value.clone()),
+            None => match id {
+                EntityId::Node(id) => cx
+                    .snapshot
+                    .read_node(scope, id)?
+                    .ok_or_else(missing)?
+                    .components
+                    .remove(&comp),
+                EntityId::Edge(id) => cx
+                    .snapshot
+                    .read_edge(scope, id)?
+                    .ok_or_else(missing)?
+                    .components
+                    .remove(&comp),
+            },
+        };
+        let mut fields = match current {
             Some(Value::Map(m)) => m,
             None => {
                 let mut defaults = Fields::new();
@@ -137,16 +156,17 @@ impl TransactionPipeline {
         if fields.keys().ne(schema.fields.keys()) {
             return Err(bad());
         }
-        let next = Value::Map(fields);
-        self.budget
-            .charge(BudgetKind::Bytes, next.canonical_bytes().len() as u64)?;
         self.working
             .entry(e.clone())
             .or_default()
-            .insert(comp, next);
-        if !self.view(cx)?.visible(e)? {
-            return Err(denied());
-        }
+            .insert(comp, Value::Map(fields));
+        // Recheck visibility after tag edits and bill only the visible fields.
+        let visible = self
+            .view(cx)?
+            .component(e.clone(), comp)?
+            .ok_or_else(denied)?;
+        self.budget
+            .charge(BudgetKind::Bytes, visible.canonical_bytes().len() as u64)?;
         Ok(())
     }
     pub(super) fn transfer(
