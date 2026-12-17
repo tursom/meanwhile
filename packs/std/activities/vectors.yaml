@@ -1,0 +1,104 @@
+nodes: [clock, remote, anna, bob, table, tank, search, read, late, failed, stopped, walk, orphan]
+components:
+  clock: { std.time_stepped.SteppedClock: { now: 600, unit: minute } }
+  remote: { std.time_stepped.SteppedClock: { now: 600, unit: minute } }
+edges:
+  - { id: s, src: clock, dst: search, components: { std.activities.Drives: {} } }
+  - { id: r, src: clock, dst: read, components: { std.activities.Drives: {} } }
+  - { id: l, src: clock, dst: late, components: { std.activities.Drives: {} } }
+  - { id: f, src: clock, dst: failed, components: { std.activities.Drives: {} } }
+  - { id: p, src: clock, dst: stopped, components: { std.activities.Drives: {} } }
+  - { id: w, src: clock, dst: walk, components: { std.activities.Drives: {} } }
+steps:
+  - action: std.activities.Start
+    args: { activity: '@orphan', actor: '@anna', clock: '@clock', resource: '@table', shared: false, kind: search, duration: 6, interval: 2, time_budget: 8, review: true }
+    error: GUARD_REJECTED
+  - action: std.activities.Start
+    args: { activity: '@search', actor: '@anna', clock: '@remote', resource: '@table', shared: false, kind: search, duration: 6, interval: 2, time_budget: 8, review: true }
+    error: GUARD_REJECTED
+  - action: std.activities.Start
+    args: { activity: '@search', actor: '@anna', clock: '@clock', resource: '@table', shared: true, kind: search, duration: 6, interval: 2, time_budget: 8, review: true }
+  - action: std.activities.Start
+    args: { activity: '@read', actor: '@anna', clock: '@clock', resource: '@tank', shared: false, kind: read, duration: 2, interval: 2, time_budget: 2, review: false }
+    error: GUARD_REJECTED
+  - action: std.activities.Start
+    args: { activity: '@read', actor: '@bob', clock: '@clock', resource: '@table', shared: false, kind: read, duration: 2, interval: 2, time_budget: 2, review: false }
+    error: GUARD_REJECTED
+  - action: std.activities.Start
+    args: { activity: '@read', actor: '@bob', clock: '@clock', resource: '@table', shared: true, kind: read, duration: 2, interval: 2, time_budget: 2, review: false }
+  - { query: std.activities.Occupancy, args: { resource: '@table' }, expect: [{ holders: 2, shared: true }] }
+  - { action: std.time_stepped.Advance, args: { clock: '@remote', delta: 2 } }
+  - { query: std.activities.Active, args: { actor: '@anna' }, expect: [{ activity: '@search', status: active }] }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 1 } }
+  - query: std.activities.Show
+    args: { activity: '@search' }
+    expect: [{ actor: '@anna', kind: search, status: active, started_at: 600, committed_until: 601, checkpoints: 0, deadline: 608, due: 602 }]
+  # Bob's checkpoint at the same instant cannot revive a cancelled schedule.
+  - batch:
+      - { action: std.time_stepped.Cancel, args: { item: '@search' } }
+      - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 1 } }
+    error: GUARD_REJECTED
+  - action: std.time_stepped.Advance
+    args: { clock: '@clock', delta: 1 }
+    barrier: checkpoint
+    input: { at: 602 }
+    deliveries: [{ channel: activity, fields: { recipient: '@bob', activity: '@read', status: completed, at: 602 } }]
+  - query: std.activities.Show
+    args: { activity: '@read' }
+    expect: [{ actor: '@bob', kind: read, status: completed, started_at: 600, committed_until: 602, checkpoints: 1, deadline: 602, due: 0 }]
+  - { query: std.activities.Active, args: { actor: '@bob' }, expect: [] }
+  - { query: std.activities.Occupancy, args: { resource: '@table' }, expect: [{ holders: 1, shared: true }] }
+  - { query: std.activities.Active, args: { actor: '@anna' }, expect: [{ activity: '@search', status: paused }] }
+  - { action: std.activities.Decide, args: { activity: '@search', actor: '@bob', choice: stop }, error: GUARD_REJECTED }
+  - { action: std.activities.Decide, args: { activity: '@search', actor: '@anna', choice: skip }, error: GUARD_REJECTED }
+  - { action: std.activities.Adjust, args: { activity: '@search', actor: '@anna', at: 604 }, error: GUARD_REJECTED }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 1 } }
+  - query: std.activities.Show
+    args: { activity: '@search' }
+    expect: [{ actor: '@anna', kind: search, status: paused, started_at: 600, committed_until: 602, checkpoints: 1, deadline: 608, due: 608 }]
+  - { action: std.activities.Decide, args: { activity: '@search', actor: '@anna', choice: continue } }
+  - { query: std.time_stepped.NextDue, args: { clock: '@clock', through: 610 }, expect: [{ item: '@search', at: 605 }] }
+  - { action: std.activities.Adjust, args: { activity: '@search', actor: '@anna', at: 603 }, error: GUARD_REJECTED }
+  - { action: std.activities.Adjust, args: { activity: '@search', actor: '@anna', at: 607 } }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 5 }, barrier: checkpoint, input: { at: 607 } }
+  - query: std.activities.Show
+    args: { activity: '@search' }
+    expect: [{ actor: '@anna', kind: search, status: completed, started_at: 600, committed_until: 607, checkpoints: 2, deadline: 608, due: 0 }]
+  - { query: std.activities.Occupancy, args: { resource: '@table' }, expect: [{ holders: 0, shared: false }] }
+  - { action: std.activities.End, args: { activity: '@search', actor: '@anna', status: interrupted }, error: GUARD_REJECTED }
+  - action: std.activities.Start
+    args: { activity: '@late', actor: '@bob', clock: '@clock', resource: '@tank', shared: false, kind: develop, duration: 9, interval: 3, time_budget: 5, review: false }
+  - action: std.activities.Start
+    args: { activity: '@failed', actor: '@anna', clock: '@clock', resource: '@tank', shared: true, kind: develop, duration: 8, interval: 2, time_budget: 8, review: false }
+    error: GUARD_REJECTED
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 3 }, barrier: checkpoint, input: { at: 611 } }
+  - query: std.activities.Show
+    args: { activity: '@late' }
+    expect: [{ actor: '@bob', kind: develop, status: active, started_at: 608, committed_until: 611, checkpoints: 1, deadline: 613, due: 613 }]
+  - batch:
+      - { action: std.time_stepped.Cancel, args: { item: '@late' } }
+      - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 5 } }
+    error: GUARD_REJECTED
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 2 }, barrier: checkpoint, input: { at: 613 } }
+  - query: std.activities.Show
+    args: { activity: '@late' }
+    expect: [{ actor: '@bob', kind: develop, status: interrupted, started_at: 608, committed_until: 613, checkpoints: 1, deadline: 613, due: 0 }]
+  - action: std.activities.Start
+    args: { activity: '@failed', actor: '@anna', clock: '@clock', resource: '@tank', shared: false, kind: develop, duration: 8, interval: 2, time_budget: 8, review: false }
+  - { action: std.activities.End, args: { activity: '@failed', actor: '@anna', status: completed }, error: GUARD_REJECTED }
+  - action: std.activities.End
+    args: { activity: '@failed', actor: '@anna', status: failed }
+    deliveries: [{ channel: activity, fields: { recipient: '@anna', activity: '@failed', status: failed, at: 613 } }]
+  - { query: std.time_stepped.NextDue, args: { clock: '@clock', through: 630 }, expect: [] }
+  - action: std.activities.Start
+    args: { activity: '@stopped', actor: '@anna', clock: '@clock', resource: '@table', shared: false, kind: search, duration: 8, interval: 2, time_budget: 8, review: true }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 2 }, barrier: checkpoint, input: { at: 615 } }
+  - { action: std.activities.Decide, args: { activity: '@stopped', actor: '@anna', choice: stop } }
+  - { query: std.activities.Active, args: { actor: '@anna' }, expect: [] }
+  - action: std.activities.Start
+    args: { activity: '@walk', actor: '@anna', clock: '@clock', resource: '@table', shared: false, kind: walk, duration: 3, interval: 1, time_budget: 3, review: true }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 1 }, barrier: checkpoint, input: { at: 616 } }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 2 }, barrier: checkpoint, input: { at: 618 } }
+  - query: std.activities.Show
+    args: { activity: '@walk' }
+    expect: [{ actor: '@anna', kind: walk, status: interrupted, started_at: 615, committed_until: 618, checkpoints: 1, deadline: 618, due: 0 }]

@@ -1,0 +1,41 @@
+dream:
+  nodes: [clock, tide]
+  components:
+    clock: { std.time_stepped.SteppedClock: { now: 0, unit: 刻 } }
+  steps:
+    - batch:
+        - { action: std.time_stepped.Schedule, args: { clock: '@clock', item: '@tide', at: 8 } }
+        - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 6 } }
+        - { action: chime.Ring, args: { dream: '@clock' } }
+    - query: chime.Status
+      args: { clock: '@clock' }
+      expect: [{ now: 6, bells: 1, fuel: 9 }]
+real:
+  nodes: [clock, radio]
+  components:
+    clock: { std.time_stepped.SteppedClock: { now: 100, unit: 分钟 } }
+  edges:
+    - { id: receiver, src: clock, dst: radio, components: { std.time_stepped.Wakes: {} } }
+  steps:
+    - query: std.time_stepped.Clock
+      args: { clock: '@clock' }
+      expect: [{ now: 100 }]
+    - action: std.time_stepped.Advance
+      args: { clock: '@clock', delta: 1 }
+      deliveries: []
+    - action: std.time_stepped.Advance
+      args: { clock: '@clock', delta: 1 }
+      barrier: checkpoint
+      input: { at: 102 }
+      deliveries: [{ channel: alarm, fields: { at: 102, message: 收音机里响了一声。仔细听听吗？ } }]
+after_waking:
+  - query: chime.Status
+    args: { clock: '@clock' }
+    expect: [{ now: 6, bells: 1, fuel: 9 }]
+  - action: std.time_stepped.Advance
+    args: { clock: '@clock', delta: 10 }
+    barrier: checkpoint
+    input: { at: 8 }
+  - query: chime.Status
+    args: { clock: '@clock' }
+    expect: [{ now: 16, bells: 1, fuel: 0 }]

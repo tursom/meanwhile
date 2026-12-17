@@ -1,0 +1,284 @@
+format: meanwhile.blueprint/2
+pack: {id: std.building, version: 1}
+requires: [{id: std.inventory, version: 1}]
+
+# Source nodes are pinned scene entries. One listed node per (scene, template).
+# A consumed detail stays at count zero so it cannot be issued a second time.
+components:
+  Catalog:
+    target: node
+    fields:
+      policy: {type: str}
+      strict: {type: bool}
+      high_water: {type: int, min: 0}
+  Source:
+    target: node
+    fields:
+      scene: {type: 'ref(node)'}
+      mode: {type: str}
+      template: {type: str}
+      name: {type: str}
+      device: {type: bool}
+      ambiguous: {type: bool}
+      count: {type: int, min: 0}
+      revision: {type: int, min: 0}
+  SourceTank:
+    target: node
+    requires: [Source]
+    fields: &tank
+      water_ml: {type: int, min: 0}
+      capacity_ml: {type: int, min: 0}
+  # An absolute deadline is supplied by the host's clock. Only unmodified,
+  # loose ordinary items may return to their original detail or group.
+  Lifecycle:
+    target: node
+    requires: [std.inventory.Item]
+    fields: {source: {type: 'ref(node)'}, due: {type: int, min: 0}, state: {type: str}}
+  Device:
+    target: node
+    requires: [std.inventory.Item]
+    fields: {kind: {type: str}}
+  Reservoir:
+    target: node
+    requires: [Device]
+    fields: *tank
+  Material:
+    target: node
+    requires: [std.inventory.Item]
+    fields: {kind: {type: str}, portions: {type: int, min: 0}}
+  Recipe:
+    target: node
+    fields:
+      ingredient: {type: str}
+      water_ml: {type: int, min: 1}
+      portions: {type: int, min: 1}
+      product: {type: str}
+predicates:
+  demotable:
+    params: {item: 'ref(node)', source: 'ref(node)'}
+    expr: >-
+      has(item, Lifecycle) and get(item, Lifecycle.source) == source and get(item, Lifecycle.state) != 'retired'
+      and std.inventory.movable(item) and get(item, std.inventory.Placement.relation) == 'at'
+      and not has(item, Device) and not has(item, Material) and not has(item, std.inventory.Container)
+      and has(source, Source) and get(item, std.inventory.Placement.at) == get(source, Source.scene)
+      and get(item, std.inventory.Item.name) == get(source, Source.name)
+      and (get(source, Source.mode) == 'group' or (get(source, Source.mode) == 'detail' and get(source, Source.count) == 0))
+  can_issue:
+    params: {scene: 'ref(node)', source: 'ref(node)'}
+    expr: >-
+      has(scene, Catalog) and has(source, Source) and get(source, Source.scene) == scene
+      and get(source, Source.count) > 0 and len(get(source, Source.name)) > 0
+      and len(get(source, Source.template)) > 0 and (
+        (get(source, Source.mode) == 'detail' and get(source, Source.count) == 1)
+        or (get(source, Source.mode) == 'group' and not get(source, Source.device))
+        or (get(source, Source.mode) == 'listed' and get(scene, Catalog.policy) == 'listed' and get(source, Source.count) == 1)
+        or (get(source, Source.mode) == 'commonsense' and get(scene, Catalog.policy) == 'commonsense' and not get(source, Source.device)))
+  usable:
+    params: {actor: 'ref(node)', device: 'ref(node)'}
+    expr: >-
+      std.inventory.reachable(actor, device) and has(device, Device) and has(device, Reservoir)
+      and get(device, Reservoir.water_ml) <= get(device, Reservoir.capacity_ml)
+  shortage:
+    params: {device: 'ref(node)', ingredient: 'ref(node)', recipe: 'ref(node)'}
+    expr: >-
+      choose(get(device, Reservoir.water_ml) < get(recipe, Recipe.water_ml), 'insufficient_water',
+      choose(get(ingredient, Material.portions) < get(recipe, Recipe.portions), 'insufficient_ingredient', ''))
+occurrences:
+  Revised: {fields: {source: 'ref(node)', scene: 'ref(node)'}}
+  Issue:
+    fields: {actor: 'ref(node)', item: 'ref(node)', source: 'ref(node)', revision: int, name: str}
+  Promoted:
+    fields: {actor: 'ref(node)', item: 'ref(node)', source: 'ref(node)', scene: 'ref(node)'}
+  Operate:
+    fields: &process {actor: 'ref(node)', device: 'ref(node)', recipe: 'ref(node)', ingredient: 'ref(node)', product: 'ref(node)'}
+  Assessed:
+    fields: {actor: 'ref(node)', device: 'ref(node)', recipe: 'ref(node)', ingredient: 'ref(node)', product: 'ref(node)', reason: str}
+actions:
+  ScheduleDemotion:
+    params: {item: 'ref(node)', source: 'ref(node)', due: int}
+    required_perm: system_sync
+    guards: ['due >= 0 and demotable(item, source)']
+    body:
+      - {op: patch, target: item, component: Lifecycle, fields: {due: due, state: "'scheduled'"}}
+  Demote:
+    params: {item: 'ref(node)', source: 'ref(node)', now: int}
+    required_perm: system_sync
+    guards:
+      - "demotable(item, source) and get(item, Lifecycle.state) == 'scheduled' and get(item, Lifecycle.due) <= now"
+      - 'get(source, Source.count) < 9223372036854775807'
+    body:
+      - {op: set_field, target: item, component: Lifecycle, field: state, value: "'retired'"}
+      - {op: patch, target: item, component: std.inventory.Placement, fields: {relation: "'retired'", at: source}}
+      - {op: set_field, target: source, component: Source, field: count, value: 'get(source, Source.count) + 1'}
+      - {op: emit, occurrence: Revised, fields: {source: source, scene: 'get(source, Source.scene)'}}
+  Materialize:
+    params: {actor: 'ref(node)', item: 'ref(node)', source: 'ref(node)', revision: int, name: str}
+    required_perm: write
+    body:
+      - op: emit
+        occurrence: Issue
+        fields: {actor: actor, source: source, item: item, revision: revision, name: name}
+  Prepare:
+    params: {actor: 'ref(node)', source: 'ref(node)', revision: int, device: 'ref(node)', recipe: 'ref(node)', ingredient: 'ref(node)', product: 'ref(node)'}
+    required_perm: write
+    body:
+      - op: emit
+        occurrence: Issue
+        fields: {actor: actor, source: source, item: device, revision: revision, name: "''"}
+      - &operate
+        op: emit
+        occurrence: Operate
+        fields: {actor: actor, device: device, ingredient: ingredient, recipe: recipe, product: product}
+  Process:
+    params: *process
+    required_perm: write
+    body: [*operate]
+  Drain:
+    params: {actor: 'ref(node)', device: 'ref(node)'}
+    required_perm: write
+    guards: ['usable(actor, device)']
+    body:
+      - op: deliver
+        channel: building.drained
+        fields: {actor: actor, device: device, discarded_ml: 'get(device, Reservoir.water_ml)'}
+      - {op: set_field, target: device, component: Reservoir, field: water_ml, value: '0'}
+reactions:
+  - 'on': std.inventory.Relocated
+    where: "has(event.item, Lifecycle) and get(event.item, Lifecycle.state) == 'scheduled'"
+    body:
+      - {op: set_field, target: event.item, component: Lifecycle, field: state, value: "'permanent'"}
+  - 'on': Issue
+    body:
+      - {op: guard, expr: "std.inventory.vacant(event.item, 'building') and has(event.actor, std.inventory.Carrier)"}
+      - {op: guard, expr: 'can_issue(get(event.actor, std.inventory.Carrier.scene), event.source)'}
+      - {op: guard, expr: 'get(event.source, Source.revision) == event.revision'}
+      - op: guard
+        expr: >-
+          event.name == '' or (get(event.source, Source.mode) == 'commonsense'
+          and get(event.source, Source.template) == 'ordinary' and len(event.name) <= 256)
+      - op: guard
+        expr: >-
+          not has(event.source, SourceTank) or (get(event.source, Source.device)
+          and get(event.source, Source.mode) == 'detail'
+          and get(event.source, SourceTank.water_ml) <= get(event.source, SourceTank.capacity_ml))
+      - {op: claim, target: event.item, path: [allocation]}
+      - op: patch
+        target: event.item
+        component: std.inventory.Item
+        fields: {name: "choose(event.name == '', get(event.source, Source.name), event.name)"}
+      - op: patch
+        target: event.item
+        component: std.inventory.Placement
+        fields: {at: 'get(event.source, Source.scene)', relation: "'at'", worn: 'false'}
+      - op: emit
+        occurrence: Promoted
+        fields: {actor: event.actor, item: event.item, source: event.source, scene: 'get(event.source, Source.scene)'}
+  - 'on': Promoted
+    where: >-
+      (get(event.source, Source.mode) == 'detail' or get(event.source, Source.mode) == 'group')
+      and (get(event.source, Source.ambiguous) or get(event.scene, Catalog.strict))
+    body:
+      - op: barrier
+        kind: must_complete
+        reason: source_match
+        fields: {actor: event.actor, source: event.source, item: event.item, scene: event.scene, name: 'get(event.source, Source.name)', revision: 'get(event.source, Source.revision)'}
+  - 'on': Promoted
+    where: "get(event.source, Source.mode) != 'commonsense'"
+    body:
+      - {op: set_field, target: event.source, component: Source, field: count, value: 'get(event.source, Source.count) - 1'}
+  - 'on': Promoted
+    where: "get(event.source, Source.mode) == 'group'"
+    body:
+      - {op: emit, occurrence: Revised, fields: {source: event.source, scene: event.scene}}
+  - 'on': Promoted
+    where: >-
+      not get(event.source, Source.device) and (get(event.source, Source.mode) == 'group' or get(event.source, Source.mode) == 'detail')
+    body:
+      - {op: patch, target: event.item, component: Lifecycle, fields: {source: event.source, due: '0', state: "'permanent'"}}
+  - 'on': Revised
+    body:
+      - {op: guard, expr: 'max_non_null(get(event.scene, Catalog.high_water), get(event.source, Source.revision)) < 9223372036854775807'}
+      - op: set_field
+        target: event.scene
+        component: Catalog
+        field: high_water
+        value: 'max_non_null(get(event.scene, Catalog.high_water), get(event.source, Source.revision)) + 1'
+      - {op: set_field, target: event.source, component: Source, field: revision, value: 'get(event.scene, Catalog.high_water)'}
+  - 'on': Promoted
+    where: 'get(event.source, Source.device)'
+    body:
+      - {op: patch, target: event.item, component: Device, fields: {kind: 'get(event.source, Source.template)'}}
+  - 'on': Promoted
+    where: 'has(event.source, SourceTank)'
+    body:
+      - op: patch
+        target: event.item
+        component: Reservoir
+        fields: {water_ml: 'get(event.source, SourceTank.water_ml)', capacity_ml: 'get(event.source, SourceTank.capacity_ml)'}
+      - {op: set_field, target: event.source, component: SourceTank, field: water_ml, value: '0'}
+  - 'on': Operate
+    body:
+      - {op: guard, expr: 'event.device != event.ingredient and usable(event.actor, event.device)'}
+      - {op: guard, expr: 'has(event.ingredient, Material) and std.inventory.reachable(event.actor, event.ingredient)'}
+      - {op: guard, expr: "std.inventory.vacant(event.product, 'building') and has(event.recipe, Recipe)"}
+      - {op: guard, expr: 'get(event.recipe, Recipe.ingredient) == get(event.ingredient, Material.kind)'}
+      - {op: guard, expr: 'len(get(event.recipe, Recipe.product)) > 0 and len(get(event.recipe, Recipe.ingredient)) > 0'}
+      - {op: guard, expr: 'get(event.recipe, Recipe.water_ml) > 0 and get(event.recipe, Recipe.portions) > 0'}
+      # Reserve within the batch even when insufficient stock blocks production.
+      - {op: claim, target: event.product, path: [allocation]}
+      - op: emit
+        occurrence: Assessed
+        fields:
+          actor: event.actor
+          device: event.device
+          ingredient: event.ingredient
+          recipe: event.recipe
+          product: event.product
+          reason: 'shortage(event.device, event.ingredient, event.recipe)'
+  - 'on': Assessed
+    where: "event.reason != ''"
+    body:
+      - op: deliver
+        channel: building.process
+        fields: {actor: event.actor, status: "'blocked'", reason: event.reason, water_ml: '0', portions: '0'}
+  - 'on': Assessed
+    where: "event.reason == ''"
+    body:
+      - op: set_field
+        target: event.device
+        component: Reservoir
+        field: water_ml
+        value: 'get(event.device, Reservoir.water_ml) - get(event.recipe, Recipe.water_ml)'
+      - op: set_field
+        target: event.ingredient
+        component: Material
+        field: portions
+        value: 'get(event.ingredient, Material.portions) - get(event.recipe, Recipe.portions)'
+      - {op: patch, target: event.product, component: std.inventory.Item, fields: {name: 'get(event.recipe, Recipe.product)'}}
+      - op: patch
+        target: event.product
+        component: std.inventory.Placement
+        fields: {at: 'get(event.actor, std.inventory.Carrier.scene)', relation: "'at'", worn: 'false'}
+      - {op: patch, target: event.product, component: Material, fields: {kind: 'get(event.recipe, Recipe.product)', portions: '1'}}
+      - op: deliver
+        channel: building.process
+        fields: {actor: event.actor, status: "'success'", product: event.product, water_ml: 'get(event.recipe, Recipe.water_ml)', portions: 'get(event.recipe, Recipe.portions)'}
+queries:
+  InspectSource:
+    params: {actor: 'ref(node)', source: 'ref(node)'}
+    body:
+      - op: project
+        where: 'has(actor, std.inventory.Carrier) and can_issue(get(actor, std.inventory.Carrier.scene), source)'
+        fields: {name: 'get(source, Source.name)', count: 'get(source, Source.count)', revision: 'get(source, Source.revision)'}
+  InspectDevice:
+    params: {actor: 'ref(node)', device: 'ref(node)'}
+    body:
+      - op: project
+        where: 'usable(actor, device)'
+        fields: {kind: 'get(device, Device.kind)', water_ml: 'get(device, Reservoir.water_ml)', capacity_ml: 'get(device, Reservoir.capacity_ml)'}
+  Stock:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    body:
+      - op: project
+        where: 'has(item, Material) and std.inventory.reachable(actor, item)'
+        fields: {kind: 'get(item, Material.kind)', portions: 'get(item, Material.portions)'}

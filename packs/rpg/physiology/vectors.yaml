@@ -1,0 +1,109 @@
+nodes: [clock, remote, owner, idle, alarm]
+edges:
+  - { id: local, src: clock, dst: owner, components: { std.physiology.Regulates: {} } }
+  - { id: distant, src: remote, dst: idle, components: { std.physiology.Regulates: {} } }
+components:
+  clock: { std.time_stepped.SteppedClock: { now: 0, unit: minute } }
+  remote: { std.time_stepped.SteppedClock: { now: 60, unit: minute } }
+  owner:
+    std.physiology.Reservoir:
+      content: saliva
+      current: 0
+      capacity: 30
+      fill_amount: 1
+      fill_minutes: 180
+      progress_minutes: 0
+      overflowing: false
+      produced: 0
+      leaked: 0
+    std.physiology.Bladder:
+      current: 0
+      capacity: 300
+      urine_amount: 1
+      cycle_minutes: 2
+      progress_minutes: 0
+      other_volume: 0
+      other_content: 无
+      overflowing: false
+      produced: 0
+      leaked: 0
+  idle:
+    std.physiology.Reservoir: { content: other, current: 1, capacity: 2, fill_amount: 0, fill_minutes: 3, progress_minutes: 2, overflowing: false, produced: 0, leaked: 0 }
+    std.physiology.Secretion:
+      intensity: 0
+      threshold: 50
+      baseline_rate: 10
+      response: 100
+      max_rate: 70
+      burst: 3
+      burst_response: 10
+      max_bolus: 8
+      cooldown_minutes: 3
+      cooldown_remaining: 0
+      progress: 0
+      produced: 0
+steps:
+  - { action: std.physiology.Bind, args: { owner: '@owner', clock: '@remote' }, error: GUARD_REJECTED }
+  - { action: std.physiology.Bind, args: { owner: '@owner', clock: '@clock' } }
+  - { action: std.physiology.Bind, args: { owner: '@idle', clock: '@remote' } }
+  - { action: std.physiology.Bind, args: { owner: '@idle', clock: '@remote' }, error: GUARD_REJECTED }
+  - { action: std.physiology.DrainReservoir, args: { owner: '@owner', amount: 1 }, error: GUARD_REJECTED }
+  - { action: std.physiology.DrainBladder, args: { owner: '@owner', amount: 1 }, error: GUARD_REJECTED }
+  - { action: std.physiology.FillBladder, args: { owner: '@owner', amount: 0, content: 茶 }, error: GUARD_REJECTED }
+  - { action: std.physiology.FillBladder, args: { owner: '@owner', amount: 20, content: '   ' }, error: GUARD_REJECTED }
+  - { action: std.physiology.FillReservoir, args: { owner: '@owner', amount: -1 }, error: GUARD_REJECTED }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 60 } }
+  - { action: std.physiology.FillBladder, args: { owner: '@owner', amount: 200, content: 奶茶 } }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 10 } }
+  - query: std.physiology.ShowBladder
+    args: { owner: '@owner' }
+    expect: [{ current: 235, capacity: 300, urine: 35, other_volume: 200, other_content: 奶茶, progress_minutes: 0, overflowing: false, produced: 35, leaked: 0 }]
+  - { action: std.physiology.DrainBladder, args: { owner: '@owner', amount: 100 } }
+  - query: std.physiology.ShowBladder
+    args: { owner: '@owner' }
+    expect: [{ current: 135, capacity: 300, urine: 0, other_volume: 135, other_content: 奶茶, progress_minutes: 0, overflowing: false, produced: 35, leaked: 0 }]
+  - { action: std.physiology.DrainBladder, args: { owner: '@owner', amount: 200 } }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 109 } }
+  - query: std.physiology.ShowReservoir
+    args: { owner: '@owner' }
+    expect: [{ content: saliva, current: 0, capacity: 30, progress_minutes: 179, overflowing: false, produced: 0, leaked: 0 }]
+  - query: std.physiology.ShowBladder
+    args: { owner: '@owner' }
+    expect: [{ current: 54, capacity: 300, urine: 54, other_volume: 0, other_content: 无, progress_minutes: 1, overflowing: false, produced: 89, leaked: 0 }]
+  - { action: std.time_stepped.Schedule, args: { item: '@alarm', clock: '@clock', at: 180 } }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 3 }, barrier: checkpoint, input: { at: 180 } }
+  - query: std.physiology.ShowReservoir
+    args: { owner: '@owner' }
+    expect: [{ content: saliva, current: 1, capacity: 30, progress_minutes: 2, overflowing: false, produced: 1, leaked: 0 }]
+  - { action: std.physiology.FillReservoir, args: { owner: '@owner', amount: 29 } }
+  - { action: std.physiology.FillReservoir, args: { owner: '@owner', amount: 1 }, error: GUARD_REJECTED }
+  - query: std.physiology.ShowReservoir
+    args: { owner: '@owner' }
+    expect: [{ content: saliva, current: 30, capacity: 30, progress_minutes: 2, overflowing: true, produced: 1, leaked: 0 }]
+  - { action: std.physiology.DrainReservoir, args: { owner: '@owner', amount: 50 } }
+  - { action: std.time_stepped.Advance, args: { clock: '@clock', delta: 10000 } }
+  - query: std.physiology.ShowReservoir
+    args: { owner: '@owner' }
+    expect: [{ content: saliva, current: 30, capacity: 30, progress_minutes: 102, overflowing: true, produced: 56, leaked: 25 }]
+  - query: std.physiology.ShowBladder
+    args: { owner: '@owner' }
+    expect: [{ current: 300, capacity: 300, urine: 300, other_volume: 0, other_content: 无, progress_minutes: 0, overflowing: true, produced: 5091, leaked: 4756 }]
+  - { query: std.physiology.ShowBladder, args: { owner: '@idle' }, expect: [] }
+  - query: std.physiology.ShowSecretion
+    args: { owner: '@idle' }
+    expect: [{ intensity: 0, rate: 10, progress: 0, cooldown_remaining: 0, produced: 0 }]
+  - { action: std.physiology.TriggerSecretionBurst, args: { owner: '@idle' }, error: GUARD_REJECTED }
+  - { action: std.physiology.SetStimulation, args: { owner: '@idle', intensity: 80 } }
+  - { action: std.physiology.TriggerSecretionBurst, args: { owner: '@idle' }, error: GUARD_REJECTED }
+  - { action: std.time_stepped.Advance, args: { clock: '@remote', delta: 2 } }
+  - query: std.physiology.ShowSecretion
+    args: { owner: '@idle' }
+    expect: [{ intensity: 80, rate: 70, progress: 40, cooldown_remaining: 1, produced: 9 }]
+  - { action: std.time_stepped.Advance, args: { clock: '@remote', delta: 2 } }
+  - { action: std.physiology.TriggerSecretionBurst, args: { owner: '@idle' } }
+  - query: std.physiology.ShowSecretion
+    args: { owner: '@idle' }
+    expect: [{ intensity: 80, rate: 70, progress: 80, cooldown_remaining: 3, produced: 18 }]
+  - query: std.physiology.ShowReservoir
+    args: { owner: '@idle' }
+    expect: [{ content: other, current: 1, capacity: 2, progress_minutes: 2, overflowing: false, produced: 0, leaked: 0 }]

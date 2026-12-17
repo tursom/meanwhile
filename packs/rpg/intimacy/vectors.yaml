@@ -1,0 +1,156 @@
+nodes: [a, b, c, room, part1, part2, device, src, dst, via, other, clock, gland, supply, sink, local, reserve, invalid, mixed]
+components:
+  clock: {std.time_stepped.SteppedClock: {now: 0, unit: minute}}
+  gland:
+    std.physiology.Secretion: &rate {intensity: 0, threshold: 50, baseline_rate: 50, response: 0, max_rate: 0, burst: 3, burst_response: 0, max_bolus: 0, cooldown_minutes: 2, cooldown_remaining: 0, progress: 0, produced: 0}
+    std.intimacy.Outlet: {source: '@supply', destination: '@sink'}
+  supply:
+    std.intimacy.Account: {owner: '@gland', substance: sweat, current: 0, capacity: 1, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}
+  sink:
+    std.intimacy.Account: {owner: '@a', substance: sweat, current: 0, capacity: 4, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}
+  local:
+    std.physiology.Secretion: *rate
+    std.intimacy.Outlet: {source: '@reserve', destination: '@reserve'}
+  reserve:
+    std.intimacy.Account: {owner: '@local', substance: tears, current: 0, capacity: 2, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}
+  invalid:
+    std.physiology.Secretion: *rate
+    std.intimacy.Outlet: {source: '@mixed', destination: '@sink'}
+  mixed:
+    std.intimacy.Account: {owner: '@invalid', substance: tears, current: 0, capacity: 0, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}
+  a:
+    std.inventory.Carrier: {scene: '@room'}
+    std.intimacy.Participant: {adult: true}
+    std.intimacy.Arousal: {arousal: 5, pleasure: 7, overstimulation: 0}
+    std.intimacy.Climax: {phase: aroused, orgasms: 2}
+    std.intimacy.Recovery: {fatigue: 2, soreness: 8, cooldown: 10}
+  b: {std.intimacy.Participant: {adult: true}}
+  c: {std.intimacy.Participant: {adult: true}}
+  part1:
+    std.intimacy.Part: {owner: '@a'}
+    std.intimacy.Dilation: {current: 0, trained: 22, elasticity: 60, strain: 0}
+  part2: {std.intimacy.Part: {owner: '@a'}}
+  device: {std.inventory.ItemSlot: {purpose: intimacy}}
+  src:
+    std.intimacy.Account: {owner: '@a', substance: oil, current: 0, capacity: 0, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}
+  dst:
+    std.intimacy.Account: {owner: '@part1', substance: oil, current: 0, capacity: 6, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}
+  via:
+    std.intimacy.Account: {owner: '@device', substance: oil, current: 0, capacity: 0, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}
+  other:
+    std.intimacy.Account: {owner: '@b', substance: wax, current: 0, capacity: 0, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}
+edges:
+  - {id: cycle, src: clock, dst: gland, components: {std.physiology.Regulates: {}}}
+  - id: ab
+    src: a
+    dst: b
+    components: {std.intimacy.Pair: {first: '@a', second: '@b'}}
+steps:
+  - {action: std.physiology.Bind, args: {clock: '@clock', owner: '@gland'}}
+  - {action: std.time_stepped.Advance, args: {clock: '@clock', delta: 4}}
+  - {action: std.physiology.SetStimulation, args: {owner: '@gland', intensity: 50}}
+  - {query: std.intimacy.Balance, args: {account: '@supply'}, expect: [{current: 0, capacity: 1, produced: 5, received: 0, emitted: 5, leaked: 0, transferred_out: 0, removed: 0}]}
+  - {query: std.intimacy.Balance, args: {account: '@sink'}, expect: [{current: 4, capacity: 4, produced: 0, received: 5, emitted: 0, leaked: 1, transferred_out: 0, removed: 0}]}
+  - {action: std.physiology.SetStimulation, args: {owner: '@local', intensity: 50}}
+  - {query: std.intimacy.Balance, args: {account: '@reserve'}, expect: [{current: 2, capacity: 2, produced: 3, received: 0, emitted: 0, leaked: 1, transferred_out: 0, removed: 0}]}
+  - {action: std.physiology.SetStimulation, args: {owner: '@invalid', intensity: 50}, error: GUARD_REJECTED}
+  - {query: std.intimacy.Balance, args: {account: '@mixed'}, expect: [{current: 0, capacity: 0, produced: 0, received: 0, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}]}
+  - {action: std.intimacy.SetConsentState, args: {actor: '@a', state: willing}, error: GUARD_REJECTED}
+  - {action: std.intimacy.SetConsent, args: {actor: '@a', state: invalid, scope: contact, note: private}, error: GUARD_REJECTED}
+  - {action: std.intimacy.SetConsent, args: {actor: '@a', state: willing, scope: contact, note: private}}
+  - {action: std.intimacy.SetConsent, args: {actor: '@b', state: conditional, scope: contact, note: limited}}
+  - {action: std.intimacy.SetBoundaries, args: {actor: '@a', safeword: red, hard_limits: limits, soft_limits: ask, aftercare_note: rest}}
+  - {action: std.intimacy.SetRelationship, args: {actor: '@a', pair: '#ab', structure: monogamy, exclusivity: exclusive, state: active, agreement: private}}
+  - {query: std.intimacy.Relationship, args: {actor: '@c', pair: '#ab'}, expect: []}
+  - {query: std.intimacy.Relationship, args: {actor: '@b', pair: '#ab'}, expect: [{structure: monogamy, exclusivity: exclusive, state: active, agreement: private}]}
+  - {action: std.intimacy.SetPowerExchange, args: {actor: '@b', pair: '#ab', dynamic: other, protocol: light, state: negotiating}}
+  - {query: std.intimacy.Power, args: {actor: '@a', pair: '#ab'}, expect: [{dynamic: other, protocol: light, state: negotiating}]}
+  - {action: std.intimacy.DraftAgreement, args: {actor: '@a', pair: '#ab', risk_level: low, scope: contact, safe_limit: brief, stop_signal: red, recovery_plan: rest}}
+  - {action: std.intimacy.ConfirmAgreement, args: {actor: '@a', pair: '#ab'}}
+  - {action: std.intimacy.ConfirmAgreement, args: {actor: '@a', pair: '#ab'}, error: GUARD_REJECTED}
+  - {action: std.intimacy.ConfirmAgreement, args: {actor: '@b', pair: '#ab'}, error: GUARD_REJECTED}
+  - {query: std.intimacy.Agreement, args: {actor: '@a', pair: '#ab'}, expect: [{scope: contact, state: draft, authorized: false}]}
+  - {action: std.intimacy.SetConsentState, args: {actor: '@b', state: willing}}
+  - {action: std.intimacy.ConfirmAgreement, args: {actor: '@b', pair: '#ab'}}
+  - {query: std.intimacy.Agreement, args: {actor: '@b', pair: '#ab'}, expect: [{scope: contact, state: active, authorized: true}]}
+  - {query: std.intimacy.Agreement, args: {actor: '@c', pair: '#ab'}, expect: []}
+  - {action: std.intimacy.SignalStop, args: {actor: '@a', signal: yellow}, error: GUARD_REJECTED}
+  - {action: std.intimacy.SignalStop, args: {actor: '@a', signal: red}}
+  - {query: std.intimacy.ConsentStatus, args: {actor: '@a'}, expect: [{state: paused, scope: contact, note: private, revision: 2}]}
+  - {query: std.intimacy.Care, args: {actor: '@a'}, expect: [{level: standard, state: pending, notes: rest}]}
+  - {action: std.intimacy.SetSubspace, args: {actor: '@a', depth: 15, drop_risk: 101}, error: GUARD_REJECTED}
+  - {action: std.intimacy.SetSubspace, args: {actor: '@a', depth: 15, drop_risk: 20}}
+  - {query: std.intimacy.SubspaceStatus, args: {actor: '@a'}, expect: [{depth: 15, drop_risk: 20}]}
+  - {action: std.intimacy.SetAftercare, args: {actor: '@a', level: light, state: in_progress, notes: quiet}}
+  - {action: std.intimacy.SetAftercare, args: {actor: '@a', level: light, state: complete, notes: quiet}}
+  - {query: std.intimacy.Care, args: {actor: '@a'}, expect: [{level: light, state: complete, notes: quiet}]}
+  - {action: std.intimacy.SetConsentState, args: {actor: '@a', state: willing}}
+  - {query: std.intimacy.Agreement, args: {actor: '@b', pair: '#ab'}, expect: [{scope: contact, state: paused, authorized: false}]}
+  - {action: std.intimacy.RevokeAgreement, args: {actor: '@c', pair: '#ab'}, error: GUARD_REJECTED}
+  - {action: std.intimacy.RevokeAgreement, args: {actor: '@b', pair: '#ab'}}
+  - {query: std.intimacy.Agreement, args: {actor: '@a', pair: '#ab'}, expect: [{scope: contact, state: ended, authorized: false}]}
+  - {action: std.intimacy.RecordUse, args: {actor: '@a', part: '@part1', times: 2}}
+  - {action: std.intimacy.RecordUse, args: {actor: '@a', part: '@part1', times: 1}}
+  - {action: std.intimacy.RecordUse, args: {actor: '@a', part: '@part1', times: 0}, error: GUARD_REJECTED}
+  - {action: std.intimacy.RecordUse, args: {actor: '@a', part: '@part1', times: 9007199254740991}, error: GUARD_REJECTED}
+  - {action: std.intimacy.RecordUse, args: {actor: '@a', part: '@room', times: 1}, error: GUARD_REJECTED}
+  - {query: std.intimacy.Usage, args: {part: '@part1'}, expect: [{uses: 3}]}
+  - {query: std.intimacy.Usage, args: {part: '@part2'}, expect: [{uses: 0}]}
+  - {action: std.intimacy.Stimulate, args: {subject: '@a', arousal: 5, pleasure: 3, overstimulation: 0}}
+  - {action: std.intimacy.Stimulate, args: {subject: '@a', arousal: 1, pleasure: 91, overstimulation: 0}, error: GUARD_REJECTED}
+  - {action: std.intimacy.RecordClimax, args: {subject: '@a'}}
+  - {action: std.intimacy.RecordClimax, args: {subject: '@a'}, error: GUARD_REJECTED}
+  - {query: std.intimacy.Response, args: {subject: '@a'}, expect: [{arousal: 10, pleasure: 10, overstimulation: 0, phase: climax, orgasms: 3}]}
+  - {action: std.intimacy.Recover, args: {subject: '@a', minutes: 6}}
+  - {query: std.intimacy.RecoveryStatus, args: {subject: '@a'}, expect: [{fatigue: 0, soreness: 2, cooldown: 4}]}
+  - {action: std.intimacy.Stretch, args: {part: '@part1', diameter: 23}, error: GUARD_REJECTED}
+  - {action: std.intimacy.Stretch, args: {part: '@part1', diameter: 15}}
+  - action: std.intimacy.MaterializeToy
+    args: &create {actor: '@a', device: '@device', name: tool, kind: other, length: 40, girth: 16, ends: 2, through: true, max_intensity: 30, max_pressure: 25}
+  - {action: std.intimacy.MaterializeToy, args: *create, error: GUARD_REJECTED}
+  - {action: std.intimacy.SetDeviceMode, args: {actor: '@a', device: '@device', mode: pulsed}, error: GUARD_REJECTED}
+  - {action: std.intimacy.InsertToy, args: &attach {actor: '@a', device: '@device', target: '@part1', end: a, depth: 10}, error: GUARD_REJECTED}
+  - {action: std.intimacy.SetConsent, args: {actor: '@a', state: willing, scope: device, note: ''}}
+  - {action: std.intimacy.SetDeviceMode, args: {actor: '@a', device: '@device', mode: pulsed}}
+  - {action: std.intimacy.SetDeviceIntensity, args: {actor: '@a', device: '@device', intensity: 31}, error: GUARD_REJECTED}
+  - {action: std.intimacy.SetDeviceIntensity, args: {actor: '@a', device: '@device', intensity: 25}}
+  - {action: std.intimacy.InsertToy, args: *attach}
+  - {action: std.inventory.Drop, args: {actor: '@a', item: '@device'}, error: GUARD_REJECTED}
+  - {action: std.intimacy.LockCoupling, args: {actor: '@a', device: '@device'}, error: GUARD_REJECTED}
+  - {action: std.intimacy.AttachCouplingEnd, args: {actor: '@a', device: '@device', target: '@part1', end: b}, error: GUARD_REJECTED}
+  - {action: std.intimacy.AttachCouplingEnd, args: &second {actor: '@a', device: '@device', target: '@part2', end: b}}
+  - {action: std.intimacy.LockCoupling, args: {actor: '@a', device: '@device'}}
+  - {action: std.intimacy.ApplyCouplingPressure, args: {actor: '@a', device: '@device', pressure: 26}, error: GUARD_REJECTED}
+  - {action: std.intimacy.ApplyCouplingPressure, args: {actor: '@a', device: '@device', pressure: 20}}
+  - {query: std.intimacy.Device, args: {actor: '@a', device: '@device'}, expect: [{status: applied, mode: pulsed, intensity: 25, hygiene: used, uses: 1, locked: true, pressure: 20, complete: true}]}
+  - {action: std.intimacy.DetachCouplingEnd, args: *second, error: GUARD_REJECTED}
+  - {action: std.intimacy.UnlockCoupling, args: {actor: '@b', device: '@device'}, error: GUARD_REJECTED}
+  - {action: std.intimacy.SetAccountCapacity, args: {account: '@src', capacity: 10}}
+  - {action: std.intimacy.ApplyFlow, args: {account: '@src', flow: produce, amount: 8}}
+  - {action: std.intimacy.ApplyFlow, args: {account: '@src', flow: receive, amount: 5}}
+  - {query: std.intimacy.Balance, args: {account: '@src'}, expect: [{current: 10, capacity: 10, produced: 8, received: 5, emitted: 0, leaked: 3, transferred_out: 0, removed: 0}]}
+  - {action: std.intimacy.TransferAccount, args: {source: '@src', target: '@other', amount: 1}, error: GUARD_REJECTED}
+  - {action: std.intimacy.TransferAccount, args: {source: '@src', target: '@dst', amount: 2}}
+  - {action: std.intimacy.Apply, args: {source: '@src', target: '@dst', amount: 1, route: skin, mode: smear}}
+  - {action: std.intimacy.Ingest, args: {source: '@src', target: '@dst', amount: 1, route: skin, mode: drink}, error: GUARD_REJECTED}
+  - {action: std.intimacy.Ingest, args: {source: '@src', target: '@dst', amount: 1, route: oral, mode: drink}}
+  - {action: std.intimacy.TransferThroughCoupling, args: &flow {source: '@src', via: '@via', target: '@dst', amount: 2}, error: GUARD_REJECTED}
+  - {action: std.intimacy.SetCouplingChannel, args: {actor: '@a', device: '@device', channel: open}}
+  - {action: std.intimacy.TransferThroughCoupling, args: *flow}
+  - {action: std.intimacy.TransferThroughCoupling, args: *flow, error: GUARD_REJECTED}
+  - {query: std.intimacy.Balance, args: {account: '@via'}, expect: [{current: 0, capacity: 0, produced: 0, received: 2, emitted: 0, leaked: 0, transferred_out: 2, removed: 0}]}
+  - {query: std.intimacy.Balance, args: {account: '@dst'}, expect: [{current: 6, capacity: 6, produced: 0, received: 6, emitted: 0, leaked: 0, transferred_out: 0, removed: 0}]}
+  - {action: std.intimacy.ApplyFlow, args: {account: '@src', flow: remove, amount: 5}, error: GUARD_REJECTED}
+  - {action: std.intimacy.ApplyFlow, args: {account: '@src', flow: remove, amount: 1}}
+  - {query: std.intimacy.Balance, args: {account: '@src'}, expect: [{current: 3, capacity: 10, produced: 8, received: 5, emitted: 2, leaked: 3, transferred_out: 4, removed: 1}]}
+  - {action: std.intimacy.SetConsentState, args: {actor: '@a', state: withdrawn}}
+  - {action: std.intimacy.SetDeviceIntensity, args: {actor: '@a', device: '@device', intensity: 26}, error: GUARD_REJECTED}
+  - {action: std.intimacy.ApplyCouplingPressure, args: {actor: '@a', device: '@device', pressure: 21}, error: GUARD_REJECTED}
+  - {action: std.intimacy.UnlockCoupling, args: {actor: '@a', device: '@device'}}
+  - {action: std.intimacy.DetachCouplingEnd, args: *second}
+  - {action: std.intimacy.CleanDevice, args: {actor: '@a', device: '@device', note: washed}, error: GUARD_REJECTED}
+  - {action: std.intimacy.RemoveToy, args: {actor: '@a', device: '@device', target: '@part1', end: a}}
+  - {action: std.intimacy.CleanDevice, args: {actor: '@a', device: '@device', note: washed}}
+  - {action: std.intimacy.SetDeviceMode, args: {actor: '@a', device: '@device', mode: 'off'}}
+  - {query: std.intimacy.Device, args: {actor: '@a', device: '@device'}, expect: [{status: removed, mode: 'off', intensity: 25, hygiene: clean, uses: 0, locked: false, pressure: 0, complete: false}]}
+  - {action: std.inventory.Drop, args: {actor: '@a', item: '@device'}}

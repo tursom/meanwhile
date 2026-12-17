@@ -1,0 +1,29 @@
+nodes: [decision, reminder]
+steps:
+  - action: std.time_wall.Observe
+    args: { subject: '@decision', since: 5, until: 15, observed: 10 }
+  - action: std.time_wall.Observe
+    args: { subject: '@decision', since: 5, until: 20, observed: 12 }
+    error: GUARD_REJECTED
+  - query: std.time_wall.AsOf
+    args: { subject: '@decision', effective: 5, observed: 9 }
+    expect: []
+  - query: std.time_wall.AsOf
+    args: { subject: '@decision', effective: 5, observed: 10 }
+    expect: [{ start: 5, end: 15 }]
+  - query: std.time_wall.AsOf
+    args: { subject: '@decision', effective: 15, observed: 20 }
+    expect: []
+  - action: std.time_wall.Schedule
+    args: { item: '@reminder', at: 10 }
+  - action: std.time_wall.Complete
+    args: { item: '@reminder', now: 9 }
+    error: GUARD_REJECTED
+  - query: std.time_wall.Due
+    args: { now: 10 }
+    expect: [{ item: '@reminder', at: 10 }]
+  - action: std.time_wall.Complete
+    args: { item: '@reminder', now: 10 }
+  - query: std.time_wall.Due
+    args: { now: 11 }
+    expect: []

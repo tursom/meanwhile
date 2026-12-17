@@ -1,0 +1,25 @@
+nodes: [time, first, second]
+steps:
+  - action: std.time_stepped.Initialize
+    args: { clock: '@time', now: 1, unit: minute }
+  - action: std.time_stepped.Schedule
+    args: { item: '@first', clock: '@time', at: 1 }
+    error: GUARD_REJECTED
+  - batch:
+      - { action: std.time_stepped.Schedule, args: { item: '@second', clock: '@time', at: 7 } }
+      - { action: std.time_stepped.Schedule, args: { item: '@first', clock: '@time', at: 3 } }
+  - query: std.time_stepped.NextDue
+    args: { clock: '@time', through: 7 }
+    expect: [{ item: '@first', at: 3 }]
+  - action: std.time_stepped.Cancel
+    args: { item: '@first' }
+  - action: std.time_stepped.Advance
+    args: { clock: '@time', delta: 9 }
+    barrier: checkpoint
+    input: { at: 7 }
+  - query: std.time_stepped.Clock
+    args: { clock: '@time' }
+    expect: [{ now: 10 }]
+  - query: std.time_stepped.NextDue
+    args: { clock: '@time', through: 99 }
+    expect: []

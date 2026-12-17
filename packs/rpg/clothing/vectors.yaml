@@ -1,0 +1,87 @@
+nodes: [a, b, room, shirt, coat, inner, locked, old_l, old_r, shoe_l, shoe_r, tiny]
+components:
+  a:
+    std.inventory.Carrier: {scene: '@room'}
+    std.inventory.Hands: {left: '@a', right: '@a'}
+    std.clothing.FootLength: {left_low: 230, left_high: 240, right_low: 238, right_high: 238}
+  b: {std.inventory.Carrier: {scene: '@room'}}
+  shirt: &blank {std.inventory.ItemSlot: {purpose: clothing}}
+  old_l: *blank
+  old_r: *blank
+  coat:
+    std.inventory.Item: {name: jacket}
+    std.inventory.Placement: &owned {at: '@a', relation: carried, worn: false}
+    std.clothing.Garment: {slot: coat, sleeves: true, fastening: closed, side: either, left_rolled: false, right_rolled: false}
+    std.clothing.Fit: {size: XL, cut: regular, material: cotton}
+    std.clothing.Exterior: {wear: pristine}
+    std.clothing.Condition: {durability: 6, capacity: 10}
+  inner:
+    std.inventory.Item: {name: undershirt}
+    std.inventory.Placement: *owned
+    std.clothing.Garment: {slot: inner, sleeves: false, fastening: none, side: either, left_rolled: false, right_rolled: false}
+  locked:
+    std.inventory.Item: {name: chain}
+    std.inventory.Placement: *owned
+    std.clothing.Garment: {slot: accessory, sleeves: false, fastening: locked, side: either, left_rolled: false, right_rolled: false}
+  shoe_l:
+    std.inventory.Item: {name: sneakers}
+    std.inventory.Placement: &loose {at: '@room', relation: at, worn: false}
+    std.clothing.Garment: {slot: shoes, sleeves: false, fastening: closed, side: left, left_rolled: false, right_rolled: false}
+    std.clothing.ShoeLimits: {min_mm: 235, max_mm: 245}
+  shoe_r:
+    std.inventory.Item: {name: sneakers}
+    std.inventory.Placement: *loose
+    std.clothing.Garment: &right {slot: shoes, sleeves: false, fastening: closed, side: right, left_rolled: false, right_rolled: false}
+    std.clothing.ShoeLimits: {min_mm: 238, max_mm: 240}
+  tiny:
+    std.inventory.Item: {name: boots}
+    std.inventory.Placement: *loose
+    std.clothing.Garment: *right
+    std.clothing.ShoeLimits: {min_mm: 210, max_mm: 230}
+steps:
+  - {action: std.clothing.Describe, args: {actor: '@a', description: shirt, slot: top, remaining: slippers, remaining_slot: shoes}}
+  - {action: std.clothing.Describe, args: {actor: '@b', description: '', slot: '', remaining: '', remaining_slot: ''}}
+  - {action: std.clothing.ChangeFootwear, args: {actor: '@b', item: '@b', side: left, previous: keep, empty_confirmed: true}, error: GUARD_REJECTED}
+  - {action: std.clothing.Wear, args: {actor: '@a', item: '@inner'}}
+  - {query: std.clothing.Outfit, args: {actor: '@a'}, expect: []}
+  - {action: std.clothing.Wear, args: {actor: '@a', item: '@locked'}, error: GUARD_REJECTED}
+  - {action: std.clothing.Refine, args: {actor: '@a', source: sweater, slot: top, sleeves: true, item: '@shirt'}, error: GUARD_REJECTED}
+  - {action: std.clothing.Refine, args: {actor: '@a', source: shirt, slot: top, sleeves: true, item: '@shirt'}}
+  - {query: std.clothing.Description, args: {actor: '@a'}, expect: [{description: slippers, remaining: ''}]}
+  - {action: std.clothing.Describe, args: {actor: '@a', description: '', slot: '', remaining: '', remaining_slot: ''}, error: GUARD_REJECTED}
+  - {action: std.clothing.TakeOff, args: {actor: '@a', item: '@inner'}, error: GUARD_REJECTED}
+  - {action: std.inventory.Hold, args: {actor: '@a', item: '@coat', hand: left}}
+  - {action: std.clothing.Wear, args: {actor: '@a', item: '@coat'}}
+  - {query: std.inventory.Grip, args: {actor: '@a'}, expect: [{left: '@a', right: '@a'}]}
+  - {action: std.inventory.Give, args: {actor: '@a', recipient: '@b', item: '@coat'}, error: GUARD_REJECTED}
+  - {action: std.clothing.Adjust, args: {actor: '@a', item: '@shirt', side: left, rolled: true}, error: GUARD_REJECTED}
+  - {action: std.clothing.Adjust, args: {actor: '@a', item: '@coat', side: left, rolled: true}}
+  - {action: std.clothing.Adjust, args: {actor: '@a', item: '@shirt', side: left, rolled: true}}
+  - {action: std.clothing.Adjust, args: {actor: '@a', item: '@shirt', side: right, rolled: true}, error: GUARD_REJECTED}
+  - {query: std.clothing.Outfit, args: {actor: '@a'}, expect: [{label: jacket, slot: coat, left_rolled: true, right_rolled: false}]}
+  - {action: std.clothing.TakeOff, args: {actor: '@a', item: '@shirt'}, error: GUARD_REJECTED}
+  - {action: std.clothing.Damage, args: {actor: '@a', item: '@coat', amount: 7}, error: GUARD_REJECTED}
+  - {action: std.clothing.Damage, args: {actor: '@a', item: '@coat', amount: 1}}
+  - {query: std.clothing.ConditionReport, args: {actor: '@a', item: '@coat'}, expect: [{durability: 5, capacity: 10, wear: pristine}]}
+  - {action: std.clothing.TakeOff, args: {actor: '@a', item: '@coat'}}
+  - {query: std.clothing.Outfit, args: {actor: '@a'}, expect: [{label: shirt, slot: top, left_rolled: true, right_rolled: false}]}
+  - {action: std.clothing.TakeOff, args: {actor: '@a', item: '@shirt'}}
+  - {action: std.clothing.Wear, args: {actor: '@b', item: '@shirt'}, error: GUARD_REJECTED}
+  - {action: std.inventory.Give, args: {actor: '@a', recipient: '@b', item: '@shirt'}}
+  - {action: std.clothing.Wear, args: {actor: '@b', item: '@shirt'}}
+  - {query: std.clothing.Outfit, args: {actor: '@b'}, expect: [{label: shirt, slot: top, left_rolled: false, right_rolled: false}]}
+  - {action: std.clothing.ChangeFootwear, args: {actor: '@a', item: '@shoe_l', side: left, previous: keep, empty_confirmed: true}, error: GUARD_REJECTED}
+  - {action: std.clothing.RefineShoes, args: {actor: '@a', source: slippers, left: '@old_l', right: '@old_r'}}
+  - {query: std.clothing.Outfit, args: {actor: '@a'}, expect: [{label: slippers, slot: shoes, left_rolled: false, right_rolled: false}]}
+  - {query: std.clothing.CheckFit, args: {actor: '@a', item: '@shoe_l', side: left}, expect: [{fit: uncertain, fastening: closed}]}
+  - {query: std.clothing.CheckFit, args: {actor: '@a', item: '@tiny', side: right}, expect: [{fit: too_small, fastening: closed}]}
+  - {action: std.clothing.ChangeFootwear, args: {actor: '@a', item: '@shoe_l', side: right, previous: keep, empty_confirmed: false}, error: GUARD_REJECTED}
+  - {action: std.clothing.ChangePair, args: {actor: '@a', left: '@shoe_l', right: '@tiny', previous: at_feet, empty_confirmed: false}, error: GUARD_REJECTED}
+  - {query: std.clothing.Footwear, args: {actor: '@a'}, expect: [{left: '@old_l', right: '@old_r'}]}
+  - {query: std.inventory.Locate, args: {item: '@shoe_l'}, expect: [{at: '@room', relation: at, worn: false}]}
+  - {action: std.clothing.ChangePair, args: {actor: '@a', left: '@shoe_l', right: '@shoe_r', previous: at_feet, empty_confirmed: false}}
+  - {query: std.clothing.Footwear, args: {actor: '@a'}, expect: [{left: '@shoe_l', right: '@shoe_r'}]}
+  - {query: std.clothing.CheckFit, args: {actor: '@a', item: '@shoe_r', side: right}, expect: [{fit: within_known_limits, fastening: open}]}
+  - {query: std.inventory.Locate, args: {item: '@old_l'}, expect: [{at: '@room', relation: at, worn: false}]}
+  - {action: std.clothing.ChangeFootwear, args: {actor: '@a', item: '@old_l', side: left, previous: keep, empty_confirmed: false}}
+  - {query: std.inventory.Locate, args: {item: '@shoe_l'}, expect: [{at: '@a', relation: carried, worn: false}]}

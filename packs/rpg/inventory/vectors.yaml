@@ -1,0 +1,74 @@
+nodes: [a, b, away, room, yard, box, tea, refill, coat]
+components:
+  a:
+    std.inventory.Carrier: {scene: '@room'}
+    std.inventory.Hands: {left: '@a', right: '@a'}
+  b:
+    std.inventory.Carrier: {scene: '@room'}
+  away:
+    std.inventory.Carrier: {scene: '@yard'}
+  box:
+    std.inventory.Item: {name: tin}
+    std.inventory.Placement: {at: '@room', relation: at, worn: false}
+    std.inventory.Container: {load_limit_g: 500, capacity_ml: 800}
+    std.inventory.Seal: {seal: intact}
+  tea:
+    std.inventory.Item: {name: tea}
+    std.inventory.Placement: {at: '@box', relation: in, worn: false}
+    std.inventory.Package: {mass_g: 125, volume_ml: 150}
+    std.inventory.Lot: {kind: tea, quantity: 6}
+  refill:
+    std.inventory.Item: {name: refill}
+    std.inventory.Placement: {at: '@room', relation: at, worn: false}
+    std.inventory.Lot: {kind: tea, quantity: 1}
+  coat:
+    std.inventory.Item: {name: coat}
+    std.inventory.Placement: {at: '@a', relation: carried, worn: true}
+steps:
+  - {action: std.inventory.RegisterPlacement, args: {item: '@coat'}}
+  - {query: std.inventory.Inventory, args: {actor: '@a'}, expect: [{item: '@coat', name: coat, held: false, worn: true}]}
+  - {action: std.inventory.PickUp, args: {actor: '@away', item: '@box'}, error: GUARD_REJECTED}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@tea'}, error: GUARD_REJECTED}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@box'}}
+  - {action: std.inventory.BreakSeal, args: {actor: '@a', item: '@box'}}
+  - {action: std.inventory.PickUp, args: {actor: '@b', item: '@tea'}, error: GUARD_REJECTED}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@tea'}}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@tea'}, error: GUARD_REJECTED}
+  - {action: std.inventory.Hold, args: {actor: '@a', item: '@tea', hand: left}}
+  - {action: std.inventory.Hold, args: {actor: '@a', item: '@box', hand: left}, error: GUARD_REJECTED}
+  - {action: std.inventory.Release, args: {actor: '@a', item: '@box', hand: left}, error: GUARD_REJECTED}
+  - {action: std.inventory.Release, args: {actor: '@a', item: '@tea', hand: left}}
+  - {action: std.inventory.Hold, args: {actor: '@a', item: '@tea', hand: left}}
+  - {action: std.inventory.Hold, args: {actor: '@a', item: '@tea', hand: right}}
+  - {action: std.inventory.Give, args: {actor: '@a', item: '@tea', recipient: '@a'}, error: GUARD_REJECTED}
+  - {action: std.inventory.Give, args: {actor: '@a', item: '@tea', recipient: '@away'}, error: GUARD_REJECTED}
+  - {query: std.inventory.Grip, args: {actor: '@a'}, expect: [{left: '@tea', right: '@tea'}]}
+  - {action: std.inventory.Give, args: {actor: '@a', item: '@tea', recipient: '@b'}}
+  - {query: std.inventory.Grip, args: {actor: '@a'}, expect: [{left: '@a', right: '@a'}]}
+  - {query: std.inventory.Inventory, args: {actor: '@b'}, expect: [{item: '@tea', name: tea, held: false, worn: false}]}
+  - {action: std.inventory.Drop, args: {actor: '@a', item: '@tea'}, error: GUARD_REJECTED}
+  - {action: std.inventory.Drop, args: {actor: '@a', item: '@coat'}, error: GUARD_REJECTED}
+  - {action: std.inventory.Drop, args: {actor: '@b', item: '@tea'}}
+  - {query: std.inventory.Inventory, args: {actor: '@b'}, expect: []}
+  - {query: std.inventory.Locate, args: {item: '@tea'}, expect: [{at: '@room', relation: at, worn: false}]}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@tea'}}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@refill'}}
+  - {action: std.inventory.TransferLot, args: {actor: '@a', source: '@tea', destination: '@refill', amount: 0}, error: GUARD_REJECTED}
+  - {action: std.inventory.TransferLot, args: {actor: '@a', source: '@tea', destination: '@refill', amount: 6}, error: GUARD_REJECTED}
+  - {action: std.inventory.TransferLot, args: {actor: '@a', source: '@tea', destination: '@refill', amount: 4}}
+  - {query: std.inventory.Count, args: {item: '@tea'}, expect: [{kind: tea, quantity: 2}]}
+  - {query: std.inventory.Count, args: {item: '@refill'}, expect: [{kind: tea, quantity: 5}]}
+  - {action: std.inventory.Place, args: {actor: '@a', item: '@box', box: '@box', relation: in}, error: GUARD_REJECTED}
+  - {action: std.inventory.Place, args: {actor: '@a', item: '@tea', box: '@box', relation: in}}
+  - {query: std.inventory.Contents, args: {actor: '@a', box: '@box'}, expect: [{item: '@tea', relation: in}]}
+  - {action: std.inventory.Reseal, args: {actor: '@a', item: '@box'}}
+  - {query: std.inventory.InspectSeal, args: {item: '@box'}, expect: [{seal: resealed}]}
+  - {query: std.inventory.Contents, args: {actor: '@a', box: '@box'}, expect: []}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@tea'}, error: GUARD_REJECTED}
+  - batch:
+      - {action: std.inventory.SyncScene, args: {actor: '@a', scene: '@yard'}}
+      - {action: std.inventory.Drop, args: {actor: '@a', item: '@box'}}
+  - {query: std.inventory.Locate, args: {item: '@box'}, expect: [{at: '@yard', relation: at, worn: false}]}
+  - {action: std.inventory.BreakSeal, args: {actor: '@b', item: '@box'}, error: GUARD_REJECTED}
+  - {action: std.inventory.BreakSeal, args: {actor: '@away', item: '@box'}}
+  - {action: std.inventory.PickUp, args: {actor: '@away', item: '@tea'}}
