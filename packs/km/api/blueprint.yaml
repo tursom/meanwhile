@@ -2,6 +2,100 @@ format: meanwhile.blueprint/2
 pack: { id: km.api, version: 1 }
 requires: [{ id: std.time_wall, version: 1 }]
 components:
+  Http:
+    target: node
+    fields: { interface: { type: str }, revision: { type: str }, method: { type: str }, path: { type: str } }
+  Field:
+    target: node
+    fields: { interface: { type: str }, fieldId: { type: str }, direction: { type: str } }
+  FieldRevision:
+    target: node
+    fields: { source: { type: str }, revision: { type: str }, declaration: { type: str }, direction: { type: str } }
+  Shape:
+    target: node
+    requires: [FieldRevision]
+    fields:
+      location: { type: str }
+      path: { type: str }
+      type: { type: str }
+      required: { type: 'optional(bool)' }
+      nullable: { type: 'optional(bool)' }
+  Unit:
+    target: any
+    role: auxiliary
+    fields: { code: { type: str } }
+  # P-14: revision -> Evolution -> revision. Each decision gets a new
+  # identity, so split/merge, replacement and retraction preserve both ends.
+  BelongsTo: { target: edge, edge_index: true }
+  Input: { target: edge, edge_index: true }
+  Output: { target: edge, edge_index: true }
+  Evolution:
+    target: node
+    fields: { kind: { type: str }, scope: { type: str }, recordedAt: { type: int }, source: { type: str } }
+  Confirmation:
+    target: node
+    requires: [Evolution]
+    fields: { at: { type: int }, decision: { type: str } }
+  Retraction:
+    target: node
+    requires: [Confirmation]
+    fields: { at: { type: int }, reason: { type: str } }
+  Provides: { target: edge, edge_index: true }
+  Implements: { target: edge, edge_index: true }
+  HasCall: { target: edge, edge_index: true }
+  SourceSite:
+    target: edge
+    role: auxiliary
+    fields: { path: { type: str }, symbol: { type: str } }
+  PageAction:
+    target: node
+    fields: { application: { type: str }, route: { type: str }, action: { type: str } }
+  Triggers: { target: edge, edge_index: true }
+  Call:
+    target: node
+    fields: { application: { type: str }, revision: { type: str }, site: { type: str } }
+  Reads: { target: edge, edge_index: true }
+  Sends: { target: edge, edge_index: true }
+  Binding:
+    target: edge
+    fields:
+      call: { type: 'ref(node)' }
+      definition: { type: 'ref(node)' }
+      location: { type: str }
+      wirePath: { type: str }
+      type: { type: str }
+      transform: { type: str }
+  OnMissing:
+    target: edge
+    role: auxiliary
+    requires: [Reads]
+    fields: { action: { type: str } }
+  OnNull:
+    target: edge
+    role: auxiliary
+    requires: [Reads]
+    fields: { action: { type: str } }
+  Coexistence:
+    target: node
+    fields:
+      effectiveFrom: { type: int }
+      scope: { type: str }
+      consistencyRule: { type: str }
+      legacy: { type: 'ref(node)' }
+      replacement: { type: 'ref(node)' }
+      scale: { type: int, min: 1 }
+  Deprecation:
+    target: node
+    fields: { announcedAt: { type: int }, guidance: { type: str } }
+  Sunset:
+    target: node
+    fields: { plannedAt: { type: int }, zone: { type: str }, observationDays: { type: int, min: 0 } }
+  Superseded:
+    target: node
+    fields: { at: { type: int }, reason: { type: str }, replacement: { type: 'ref(node)' } }
+  Reminder:
+    target: node
+    fields: { plan: { type: 'ref(node)' }, owner: { type: str }, days: { type: int, min: 0 } }
   Clause:
     target: node
     requires: [std.time_wall.EffectiveInterval, std.time_wall.ObservedAt]
@@ -12,6 +106,13 @@ components:
   Summary:
     target: node
     fields: { title: { type: str }, body: { type: str } }
+  Retrospective:
+    target: node
+    fields: { source: { type: str }, basis: { type: str }, method: { type: str }, outcome: { type: str } }
+  Documents: { target: edge, edge_index: true }
+  Decision:
+    target: node
+    fields: { scope: { type: str }, approved: { type: bool } }
   Verifies: { target: edge, edge_index: true }
   Evidence:
     target: node
@@ -28,10 +129,51 @@ search_indexes:
     target: Summary
     fields: [title, body]
     analyzers: [cjk_ngram, token_bm25, fuzzy_trigram]
+predicates:
+  confirmed:
+    params: { at: int, mapping: 'ref(node)', scope: str }
+    expr: >-
+      get(mapping, Evolution.scope) == scope and has(mapping, Confirmation) and get(mapping, Confirmation.at) <= at
+      and (not has(mapping, Retraction) or get(mapping, Retraction.at) > at)
+  effective_plan:
+    params: { at: int, plan: 'ref(node)' }
+    expr: 'get(plan, Coexistence.effectiveFrom) <= at and (not has(plan, Superseded) or at < get(plan, Superseded.at))'
 actions:
+  Confirm:
+    required_perm: approve
+    params: { mapping: 'ref(node)', at: int, decision: str }
+    guards: ['not has(mapping, Confirmation) and get(mapping, Evolution.recordedAt) <= at and len(decision) > 0']
+    body:
+      - { op: patch, target: mapping, component: Confirmation, fields: { at: at, decision: decision } }
+  Retract:
+    required_perm: approve
+    params: { mapping: 'ref(node)', at: int, reason: str }
+    guards: ['not has(mapping, Retraction) and get(mapping, Confirmation.at) <= at and len(reason) > 0']
+    body:
+      - { op: patch, target: mapping, component: Retraction, fields: { at: at, reason: reason } }
+  Extend:
+    required_perm: approve
+    params: { plan: 'ref(node)', replacement: 'ref(node)', at: int, reason: str }
+    guards:
+      - 'not has(plan, Superseded) and plan != replacement and len(reason) > 0'
+      - 'get(plan, Coexistence.scope) == get(replacement, Coexistence.scope) and get(replacement, Coexistence.effectiveFrom) == at'
+      - 'get(plan, Coexistence.legacy) == get(replacement, Coexistence.legacy) and get(plan, Coexistence.replacement) == get(replacement, Coexistence.replacement)'
+      - 'get(replacement, Sunset.plannedAt) > get(plan, Sunset.plannedAt)'
+    body:
+      - { op: patch, target: plan, component: Superseded, fields: { at: at, replacement: replacement, reason: reason } }
+  Remind:
+    required_perm: system_sync
+    params: { milestone: 'ref(node)', plan: 'ref(node)', at: int, owner: str, days: int }
+    guards:
+      - 'effective_plan(at, plan) and not has(milestone, Reminder) and not has(plan, Superseded)'
+      - 'get(plan, Sunset.plannedAt) - at == days'
+    body:
+      - { op: patch, target: milestone, component: Reminder, fields: { plan: plan, owner: owner, days: days } }
+      - { op: deliver, channel: sunset_review, fields: { owner: owner, plan: plan, days: days } }
   Publish:
     params: { item: 'ref(node)', days: int }
     required_perm: write
+    guards: ['not has(item, Decision) or get(item, Clause.days) == days']
     body:
       - { op: set_field, target: item, component: Clause, field: days, value: days }
   Describe:
@@ -45,7 +187,7 @@ queries:
     body:
       - { op: index_range, index: decisions, limit: 100 }
       - op: project
-        where: 'get(node, std.time_wall.EffectiveInterval.start) <= created and created < get(node, std.time_wall.EffectiveInterval.end) and get(node, std.time_wall.ObservedAt.at) <= observed'
+        where: 'not has(node, Decision) and get(node, std.time_wall.EffectiveInterval.start) <= created and created < get(node, std.time_wall.EffectiveInterval.end) and get(node, std.time_wall.ObservedAt.at) <= observed'
         fields: { days: 'get(node, Clause.days)', source: 'get(node, Clause.source)', basis: 'get(node, Clause.basis)' }
   Trace:
     params: { request: 'ref(node)' }
@@ -64,5 +206,146 @@ queries:
       - op: graph_op
         graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Verifies }, limit: 20 }
       - op: project
-        where: 'get(node, std.time_wall.EffectiveInterval.start) <= created and created < get(node, std.time_wall.EffectiveInterval.end)'
+        where: 'not has(node, Decision) and get(node, std.time_wall.EffectiveInterval.start) <= created and created < get(node, std.time_wall.EffectiveInterval.end)'
         fields: { basis: 'get(node, Clause.basis)', source: 'get(node, Clause.source)' }
+views:
+  Terms:
+    params: { scope: str, created: int, observed: int }
+    body:
+      - { op: index_range, index: decisions, limit: 512 }
+      - op: project
+        where: >-
+          has(node, Decision) and get(node, Decision.scope) == scope and get(node, Decision.approved)
+          and get(node, std.time_wall.EffectiveInterval.start) <= created and created < get(node, std.time_wall.EffectiveInterval.end)
+          and get(node, std.time_wall.ObservedAt.at) <= observed
+          and (not has(node, Superseded) or observed < get(node, Superseded.at))
+        fields: { days: 'get(node, Clause.days)', source: 'get(node, Clause.source)', basis: 'get(node, Clause.basis)', effective: 'get(node, std.time_wall.EffectiveInterval.start)' }
+  # S-08. Only records reached via a Documents edge supply historical advice.
+  Lessons:
+    params: { text: str, current: 'ref(node)' }
+    body:
+      - { op: text_search, index: notes, query: text, limit: 20 }
+      - { op: semantic_search, index: notes, query: text, limit: 20 }
+      - op: graph_op
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Documents }, node_filter: 'has(node, Retrospective)', limit: 64 }
+      - op: project
+        fields:
+          source: 'get(node, Retrospective.source)'
+          validation: 'get(node, Retrospective.method)'
+          outcome: 'get(node, Retrospective.outcome)'
+          historical: 'get(node, Retrospective.basis)'
+          current: 'get(current, Clause.basis)'
+          different: 'get(node, Retrospective.basis) != get(current, Clause.basis)'
+  Implementations:
+    params: { definition: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: definition
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Implements }, limit: 256 }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Provides, required_all: [SourceSite] }, limit: 512 }
+  Readers:
+    params: { definition: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: definition
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Reads }, node_filter: 'has(node, Call)', limit: 1024 }
+      - op: project
+        fields: { call: node, application: 'get(node, Call.application)', site: 'get(node, Call.site)', revision: 'get(node, Call.revision)' }
+  Pages:
+    params: { definition: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: definition
+        graph: { op: neighbors, direction: incoming, edge_filter: { required_any: [Reads, Sends] }, limit: 1024 }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Triggers }, node_filter: 'has(node, PageAction)', limit: 1024 }
+      - op: project
+        fields: { application: 'get(node, PageAction.application)', route: 'get(node, PageAction.route)', action: 'get(node, PageAction.action)' }
+  Identity:
+    params: { definition: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: definition
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: BelongsTo }, node_filter: 'has(node, Field)', limit: 2 }
+      - op: project
+        where: 'get(node, Field.direction) == get(definition, FieldRevision.direction)'
+        fields: { field: node, interface: 'get(node, Field.interface)', fieldId: 'get(node, Field.fieldId)', direction: 'get(node, Field.direction)' }
+  EvolutionEvidence:
+    params: { definition: 'ref(node)', scope: str, at: int }
+    body:
+      - op: graph_op
+        seed: definition
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Output }, limit: 128 }
+      - op: project
+        where: 'get(node, Evolution.scope) == scope and get(node, Evolution.recordedAt) <= at'
+        fields:
+          mapping: node
+          kind: 'get(node, Evolution.kind)'
+          source: 'get(node, Evolution.source)'
+          confirmed: 'confirmed(at, node, scope)'
+          retracted: 'has(node, Retraction) and get(node, Retraction.at) <= at'
+  Predecessors:
+    params: { definition: 'ref(node)', scope: str, at: int, migration: bool }
+    body:
+      - op: graph_op
+        seed: definition
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Output }, limit: 128 }
+      - op: project
+        where: 'confirmed(at, node, scope) and (migration or get(node, Evolution.kind) == "rename" or get(node, Evolution.kind) == "unit")'
+        fields: { decision: 'get(node, Confirmation.decision)' }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Input }, limit: 128 }
+  AffectedCalls:
+    params: { definition: 'ref(node)', scope: str, at: int }
+    body:
+      - op: graph_op
+        seed: definition
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Output }, limit: 128 }
+      - { op: project, where: 'confirmed(at, node, scope)', fields: { mapping: node } }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Input }, limit: 128 }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { required_any: [Reads, Sends] }, limit: 1024 }
+  BindingCheck:
+    params: { link: 'ref(edge)', target: 'ref(node)' }
+    body:
+      - op: project
+        where: 'get(link, Binding.definition) == target'
+        fields: &binding
+          call: 'get(link, Binding.call)'
+          definition: 'get(link, Binding.definition)'
+          direction: 'choose(has(link, Reads), "response", "request")'
+          wireConflict: >-
+            get(link, Binding.location) != get(target, Shape.location) or get(link, Binding.wirePath) != get(target, Shape.path)
+            or get(link, Binding.type) != get(target, Shape.type)
+          unit: 'choose(has(link, Unit) and has(target, Unit), choose(get(link, Unit.code) == get(target, Unit.code), "match", "conflict"), "unknown")'
+          missing: 'choose(has(link, OnMissing), get(link, OnMissing.action), "unknown")'
+          nullValue: 'choose(has(link, OnNull), get(link, OnNull.action), "unknown")'
+          transform: 'get(link, Binding.transform)'
+  # Cross-version checks need an actual path through an active decision.
+  # No row means correspondence not established. Replacements and splits
+  # affect migration planning but cannot transfer compatibility assertions.
+  MappedBindingCheck:
+    params: { link: 'ref(edge)', target: 'ref(node)', scope: str, at: int }
+    body:
+      - op: graph_op
+        seed: target
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Output }, limit: 128 }
+      - op: project
+        where: 'confirmed(at, node, scope) and (get(node, Evolution.kind) == "unit" or get(node, Evolution.kind) == "rename")'
+        fields: { decision: 'get(node, Confirmation.decision)' }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Input }, limit: 128 }
+      - op: project
+        where: 'get(link, Binding.definition) == node and get(node, FieldRevision.direction) == get(target, FieldRevision.direction)'
+        fields: *binding
+  Countdown:
+    params: { plan: 'ref(node)', at: int }
+    body:
+      - op: project
+        where: 'effective_plan(at, plan)'
+        fields:
+          scheduled: 'has(plan, Sunset)'
+          days: 'choose(has(plan, Sunset), get(plan, Sunset.plannedAt) - at, null)'
+          due: 'has(plan, Sunset) and get(plan, Sunset.plannedAt) <= at'

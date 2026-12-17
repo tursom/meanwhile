@@ -1,0 +1,469 @@
+format: meanwhile.blueprint/2
+pack: { id: km.check, version: 1 }
+requires:
+  - { id: km.api, version: 1 }
+  - { id: km.release, version: 1 }
+  - { id: km.collab, version: 1 }
+components:
+  Example:
+    target: node
+    fields:
+      fixtureRevision: { type: str }
+      field: { type: 'ref(node)' }
+      businessValue: { type: int }
+      unit: { type: str }
+      expected: { type: int }
+      source: { type: str }
+  Obligation:
+    target: node
+    fields:
+      trigger: { type: str }
+      dueAt: { type: int }
+      candidate: { type: 'ref(node)' }
+      baseline: { type: 'ref(node)' }
+      field: { type: 'ref(node)' }
+      fixtureRevision: { type: str }
+      conditions: { type: str }
+      scope: { type: str }
+      status: { type: str }
+      lastRun: { type: int }
+  Comparison:
+    target: node
+    fields:
+      obligation: { type: 'ref(node)' }
+      example: { type: 'ref(node)' }
+      conditions: { type: str }
+      baselineConditions: { type: str }
+      before: { type: int }
+      after: { type: int }
+      observedDelta: { type: int }
+      comparability: { type: bool }
+      verdict: { type: str }
+      observedAt: { type: int }
+      proof: { type: str }
+  Coverage:
+    target: node
+    fields:
+      candidate: { type: 'ref(node)' }
+      scope: { type: str }
+      counted: { type: int, min: 0 }
+      asOf: { type: int }
+      sourceRevision: { type: str }
+      expectedCount: { type: int, min: 0 }
+      checkedCount: { type: int, min: 0 }
+      failedCount: { type: int, min: 0 }
+      complete: { type: bool }
+  Covers: { target: edge, edge_index: true }
+  # An approved, scoped summary contains no raw invocation or locator data.
+  Result:
+    target: node
+    fields:
+      impact: { type: 'ref(node)' }
+      observedAt: { type: int }
+      expected: { type: str }
+      actual: { type: str }
+      verdict: { type: str }
+      frontend: { type: 'ref(node)' }
+      deployment: { type: 'ref(node)' }
+      page: { type: 'ref(node)' }
+      agreement: { type: 'ref(node)' }
+      assertion: { type: str }
+      scope: { type: str }
+      caller: { type: str }
+      revision: { type: str }
+      proof: { type: str }
+  Retest:
+    target: node
+    fields: { frontend: { type: 'ref(node)' }, page: { type: 'ref(node)' }, agreement: { type: 'ref(node)' }, environment: { type: str }, service: { type: str }, flag: { type: str }, expected: { type: str } }
+  # Only an authorized adapter can supply the correlation facts for a
+  # particular request. Ambiguity is represented explicitly at each step.
+  Correlation:
+    target: node
+    ephemeral: true
+    fields:
+      mode: { type: str }
+      page: { type: 'ref(node)' }
+      loaded: { type: 'optional(ref(node))' }
+      hit: { type: 'optional(ref(node))' }
+      request: { type: str }
+      adopted: { type: int, min: 0 }
+      evaluated: { type: 'optional(str)' }
+      target: { type: str }
+      observedAt: { type: int }
+      actual: { type: str }
+  Migration:
+    target: node
+    fields:
+      assessedAt: { type: int }
+      readMode: { type: str }
+      withoutLegacyVerdict: { type: str }
+      rollbackSafe: { type: bool }
+      observedDays: { type: int, min: 0 }
+      plan: { type: 'ref(node)' }
+      caller: { type: str }
+  Supports: { target: edge, edge_index: true }
+  RemovalAssessment:
+    target: node
+    fields:
+      plan: { type: 'ref(node)' }
+      at: { type: int }
+      expected: { type: int, min: 1 }
+      seen: { type: int, min: 0 }
+      verified: { type: int, min: 0 }
+      routed: { type: bool }
+  # P-10/P-13. Evidence -> PageRun -> Exchange -> Invocation. An adopted
+  # response has an additional Adopted edge, never inferred from order.
+  PageRun:
+    target: node
+    ephemeral: true
+    fields: { observedAt: { type: int }, route: { type: str }, action: { type: str } }
+  Exchange:
+    target: node
+    ephemeral: true
+    fields: { observedAt: { type: int }, mode: { type: str }, method: { type: str }, target: { type: str }, request: { type: str }, more: { type: str } }
+  Invocation:
+    target: node
+    ephemeral: true
+    fields: { service: { type: str }, attemptId: { type: str }, observedAt: { type: int }, outcome: { type: str } }
+  FlagEvaluation:
+    target: node
+    ephemeral: true
+    fields: { key: { type: str }, site: { type: str }, evaluatedAt: { type: int }, variant: { type: str }, reason: { type: str } }
+  Sample: { target: edge, ephemeral: true, edge_index: true }
+  Loaded: { target: edge, ephemeral: true, edge_index: true }
+  Sent: { target: edge, ephemeral: true, edge_index: true }
+  Attempt: { target: edge, ephemeral: true, edge_index: true }
+  Adopted: { target: edge, ephemeral: true, edge_index: true }
+  Executed: { target: edge, ephemeral: true, edge_index: true }
+  Evaluated: { target: edge, ephemeral: true, edge_index: true }
+indexes:
+  due: { target: Obligation, order_by: [candidate, scope, dueAt, entity_id] }
+  comparisons: { target: Comparison, order_by: [obligation, observedAt, entity_id] }
+  combinations: { target: Result, order_by: [frontend, page, deployment, agreement, assertion, observedAt, entity_id] }
+predicates:
+  comparable:
+    params: { baseline: str, candidate: str, obligation: 'ref(node)' }
+    expr: 'baseline == candidate and candidate == get(obligation, Obligation.conditions)'
+  identified:
+    params: { deployment: 'ref(node)', frontend: 'ref(node)', page: 'ref(node)', sample: 'ref(node)' }
+    expr: >-
+      get(sample, Correlation.mode) == "live" and len(get(sample, Correlation.request)) > 0
+      and get(sample, Correlation.adopted) == 1 and get(sample, Correlation.loaded) == frontend and get(sample, Correlation.page) == page
+      and get(sample, Correlation.hit) == deployment and get(sample, Correlation.target) == get(deployment, km.release.Traffic.environment)
+      and get(deployment, km.release.Traffic.from) <= get(sample, Correlation.observedAt)
+      and km.release.active(get(sample, Correlation.observedAt), deployment)
+  migrated:
+    params: { assessment: 'ref(node)' }
+    expr: >-
+      get(assessment, Migration.readMode) == "new_only" and get(assessment, Migration.withoutLegacyVerdict) == "pass"
+      and get(assessment, Migration.rollbackSafe) and get(assessment, Migration.observedDays) >= get(get(assessment, Migration.plan), km.api.Sunset.observationDays)
+actions:
+  # P-12. Recompute from all supported combinations at a fixed checkpoint.
+  # With shared routing the support set must cover all reachable channels.
+  AssessRemoval:
+    required_perm: system_sync
+    params: { assessment: 'ref(node)', plan: 'ref(node)', at: int, expected: int, independent: bool, allChannels: bool }
+    guards: ['not has(assessment, RemovalAssessment) and km.api.effective_plan(at, plan) and has(plan, km.api.Sunset)']
+    body:
+      - op: patch
+        target: assessment
+        component: RemovalAssessment
+        fields: { plan: plan, at: at, expected: expected, seen: '0', verified: '0', routed: 'independent or allChannels' }
+      - op: for_each
+        seed: plan
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Supports }, limit: 10001 }
+        limit: 10000
+        body:
+          - op: patch
+            target: assessment
+            component: RemovalAssessment
+            fields:
+              seen: 'get(assessment, RemovalAssessment.seen) + 1'
+              verified: >-
+                get(assessment, RemovalAssessment.verified) + choose(has(node, Migration) and get(node, Migration.plan) == plan
+                and get(node, Migration.assessedAt) <= at and get(node, Migration.assessedAt) >= get(plan, km.api.Coexistence.effectiveFrom)
+                and migrated(node), 1, 0)
+  # P-08. The candidate manifest establishes the denominator before CI.
+  Require:
+    required_perm: system_sync
+    params: { item: 'ref(node)', trigger: str, due: int, candidate: 'ref(node)', baseline: 'ref(node)', field: 'ref(node)', fixture: str, conditions: str, scope: str }
+    guards:
+      - 'not has(item, Obligation) and has(candidate, km.release.Build) and has(baseline, km.release.Build) and has(field, km.api.FieldRevision)'
+    body:
+      - op: patch
+        target: item
+        component: Obligation
+        fields: { trigger: trigger, dueAt: due, candidate: candidate, baseline: baseline, field: field, fixtureRevision: fixture, conditions: conditions, scope: scope, status: '"missing"', lastRun: '-1' }
+  Compare:
+    required_perm: system_sync
+    params: { record: 'ref(node)', item: 'ref(node)', example: 'ref(node)', before: int, after: int, baselineConditions: str, conditions: str, at: int, proof: str }
+    guards:
+      - 'not has(record, Comparison) and at > get(item, Obligation.lastRun) and len(proof) > 0'
+      - 'get(example, Example.field) == get(item, Obligation.field) and get(example, Example.fixtureRevision) == get(item, Obligation.fixtureRevision)'
+      - 'len(get(example, Example.source)) > 0 and get(example, Example.source) != proof'
+    body:
+      - op: patch
+        target: record
+        component: Comparison
+        fields:
+          obligation: item
+          example: example
+          conditions: conditions
+          baselineConditions: baselineConditions
+          before: before
+          after: after
+          observedDelta: 'after - before'
+          comparability: 'comparable(baselineConditions, conditions, item)'
+          verdict: 'choose(comparable(baselineConditions, conditions, item), choose(after == get(example, Example.expected), "pass", "fail"), "incomparable")'
+          observedAt: at
+          proof: proof
+      - { op: patch, target: item, component: Obligation, fields: { status: 'get(record, Comparison.verdict)', lastRun: at } }
+  Summarize:
+    required_perm: system_sync
+    params: { summary: 'ref(node)', candidate: 'ref(node)', scope: str, at: int, revision: str, expected: int }
+    guards: ['expected > 0 and (not has(summary, Coverage) or (get(summary, Coverage.asOf) <= at and get(summary, Coverage.candidate) == candidate and get(summary, Coverage.scope) == scope))']
+    body:
+      - { op: patch, target: summary, component: Coverage, fields: { candidate: candidate, scope: scope, counted: '0', asOf: at, sourceRevision: revision, expectedCount: expected, checkedCount: '0', failedCount: '0', complete: 'false' } }
+      - op: for_each
+        seed: summary
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Covers }, limit: 10001 }
+        limit: 10000
+        body:
+          - { op: guard, expr: 'get(node, Obligation.lastRun) <= at and get(node, Obligation.candidate) == candidate and get(node, Obligation.scope) == scope' }
+          - op: patch
+            target: summary
+            component: Coverage
+            fields:
+              counted: 'get(summary, Coverage.counted) + 1'
+              checkedCount: 'get(summary, Coverage.checkedCount) + choose(get(node, Obligation.status) == "pass" or get(node, Obligation.status) == "fail", 1, 0)'
+              failedCount: 'get(summary, Coverage.failedCount) + choose(get(node, Obligation.status) == "fail", 1, 0)'
+      - { op: guard, expr: 'get(summary, Coverage.counted) == expected' }
+      - { op: set_field, target: summary, component: Coverage, field: complete, value: 'get(summary, Coverage.checkedCount) == expected' }
+  # P-05/P-07. Persist only an adjudicated combination and minimal proof.
+  Verify:
+    required_perm: system_sync
+    params: { record: 'ref(node)', sample: 'ref(node)', impact: 'ref(node)', deployment: 'ref(node)' }
+    guards:
+      - 'not has(record, Result) and identified(deployment, get(impact, Retest.frontend), get(impact, Retest.page), sample)'
+      - 'get(impact, Retest.environment) == get(deployment, km.release.Traffic.environment) and get(impact, Retest.service) == get(deployment, km.release.Traffic.service)'
+      - 'get(deployment, km.release.Traffic.scope) == "*" or get(impact, km.collab.Impact.scope) == get(deployment, km.release.Traffic.scope)'
+      - 'get(impact, Retest.flag) == "" or get(sample, Correlation.evaluated) == get(impact, Retest.flag)'
+    body:
+      - op: patch
+        target: record
+        component: Result
+        fields:
+          impact: impact
+          observedAt: 'get(sample, Correlation.observedAt)'
+          expected: 'get(impact, Retest.expected)'
+          actual: 'get(sample, Correlation.actual)'
+          verdict: 'choose(get(sample, Correlation.actual) == get(impact, Retest.expected), "pass", "fail")'
+          frontend: 'get(impact, Retest.frontend)'
+          deployment: deployment
+          page: 'get(impact, Retest.page)'
+          agreement: 'get(impact, Retest.agreement)'
+          assertion: 'get(impact, km.collab.Impact.assertion)'
+          scope: 'get(impact, km.collab.Impact.scope)'
+          caller: 'get(impact, km.collab.Impact.caller)'
+          revision: 'get(impact, km.collab.Impact.revision)'
+          proof: 'get(sample, Correlation.request)'
+  Recover:
+    required_perm: system_sync
+    params: { record: 'ref(node)', impact: 'ref(node)', result: 'ref(node)', episode: int, received: int, oldTrafficEnded: bool }
+    guards:
+      - 'not has(record, km.collab.Transition) and km.collab.actionable(impact) and oldTrafficEnded and get(result, Result.impact) == impact'
+      - 'get(result, Result.expected) == get(impact, Retest.expected) and get(result, Result.observedAt) <= received'
+      - 'episode == get(impact, km.collab.Impact.episode) and get(result, Result.observedAt) > get(impact, km.collab.Impact.observedAt) and get(result, Result.verdict) == "pass"'
+      - 'get(result, Result.scope) == get(impact, km.collab.Impact.scope) and get(result, Result.assertion) == get(impact, km.collab.Impact.assertion)'
+      - 'get(result, Result.caller) == get(impact, km.collab.Impact.caller) and get(result, Result.revision) == get(impact, km.collab.Impact.revision)'
+      - 'get(result, Result.frontend) == get(impact, Retest.frontend) and get(result, Result.page) == get(impact, Retest.page) and get(result, Result.agreement) == get(impact, Retest.agreement)'
+    body:
+      - op: patch
+        target: record
+        component: km.collab.Transition
+        fields: { impact: impact, episode: episode, observedAt: 'get(result, Result.observedAt)', state: '"recovered"', proof: 'get(result, Result.proof)', receivedAt: received }
+      - op: patch
+        target: impact
+        component: km.collab.Impact
+        fields: { state: '"recovered"', observedAt: 'get(result, Result.observedAt)', reason: 'get(result, Result.proof)' }
+      - op: emit
+        occurrence: km.collab.RiskChanged
+        fields: { item: 'get(impact, km.collab.Impact.risk)', impact: impact, previous: 'get(get(impact, km.collab.Impact.risk), km.collab.RiskItem.state)', proof: 'get(result, Result.proof)' }
+queries:
+  Obligations:
+    params: { candidate: 'ref(node)', scope: str }
+    body:
+      - { op: index_range, index: due, prefix: [candidate, scope], limit: 1000 }
+      - op: project
+        fields: { field: 'get(node, Obligation.field)', status: 'get(node, Obligation.status)', fixture: 'get(node, Obligation.fixtureRevision)', due: 'get(node, Obligation.dueAt)' }
+  Comparisons:
+    params: { item: 'ref(node)' }
+    body:
+      - { op: index_range, index: comparisons, prefix: [item], limit: 256 }
+      - op: project
+        fields:
+          candidate: 'get(item, Obligation.candidate)'
+          baseline: 'get(item, Obligation.baseline)'
+          before: 'get(node, Comparison.before)'
+          after: 'get(node, Comparison.after)'
+          changed: 'choose(get(node, Comparison.comparability), get(node, Comparison.observedDelta) != 0, null)'
+          verdict: 'get(node, Comparison.verdict)'
+          proof: 'get(node, Comparison.proof)'
+  # A comparable delta can start impact analysis without any successor spec.
+  DeltaReaders:
+    params: { record: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: 'get(get(record, Comparison.obligation), Obligation.field)'
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: km.api.Reads }, limit: 1024 }
+      - op: project
+        where: 'get(record, Comparison.comparability) and get(record, Comparison.observedDelta) != 0'
+        fields: { call: node, application: 'get(node, km.api.Call.application)', site: 'get(node, km.api.Call.site)', proof: 'get(record, Comparison.proof)' }
+  Results:
+    params: { frontend: 'ref(node)', deployment: 'ref(node)', page: 'ref(node)', agreement: 'ref(node)', assertion: str }
+    body:
+      - { op: index_range, index: combinations, prefix: [frontend, page, deployment, agreement, assertion], limit: 256 }
+      - op: project
+        fields: { observedAt: 'get(node, Result.observedAt)', expected: 'get(node, Result.expected)', actual: 'get(node, Result.actual)', verdict: 'get(node, Result.verdict)', proof: 'get(node, Result.proof)' }
+  Summary:
+    params: { summary: 'ref(node)', revision: str, through: int }
+    body:
+      - op: project
+        fields:
+          asOf: 'get(summary, Coverage.asOf)'
+          revision: 'get(summary, Coverage.sourceRevision)'
+          expected: 'get(summary, Coverage.expectedCount)'
+          checked: 'get(summary, Coverage.checkedCount)'
+          missing: 'get(summary, Coverage.expectedCount) - get(summary, Coverage.checkedCount)'
+          failed: 'get(summary, Coverage.failedCount)'
+          complete: 'get(summary, Coverage.sourceRevision) == revision and get(summary, Coverage.asOf) >= through and get(summary, Coverage.complete)'
+  # P-06: walk only source and build evidence. No Exchange scan here.
+  PageBuilds:
+    params: { page: 'ref(node)' }
+    body:
+      - op: graph_op
+        seed: page
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: km.api.Triggers }, limit: 256 }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: km.api.HasCall, required_all: [km.api.SourceSite] }, limit: 256 }
+      - op: graph_op
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: km.release.BuiltFrom }, limit: 256 }
+  DualField:
+    params: { plan: 'ref(node)', at: int, oldValue: 'optional(int)', newValue: 'optional(int)', truth: int, oldParser: bool, newParser: bool }
+    body:
+      - op: project
+        where: 'km.api.effective_plan(at, plan)'
+        fields:
+          legacy: 'oldValue == truth and oldParser'
+          replacement: 'newValue == truth * get(plan, km.api.Coexistence.scale) and newParser'
+          consistent: 'oldValue != null and newValue != null and newValue == coalesce(oldValue, 0) * get(plan, km.api.Coexistence.scale)'
+          rule: 'get(plan, km.api.Coexistence.consistencyRule)'
+  MigrationStatus:
+    params: { plan: 'ref(node)', at: int }
+    body:
+      - op: graph_op
+        seed: plan
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Supports }, limit: 1024 }
+      - op: project
+        where: 'km.api.effective_plan(at, plan)'
+        fields:
+          assessment: node
+          mode: 'choose(has(node, Migration) and get(node, Migration.plan) == plan and get(node, Migration.assessedAt) <= at, get(node, Migration.readMode), "unknown")'
+          clear: 'has(node, Migration) and has(plan, km.api.Sunset) and get(node, Migration.plan) == plan and get(node, Migration.assessedAt) <= at and migrated(node)'
+  RemovalReview:
+    params: { plan: 'ref(node)', at: int, assessment: 'ref(node)' }
+    body:
+      - op: project
+        where: 'get(assessment, RemovalAssessment.plan) == plan and get(assessment, RemovalAssessment.at) == at'
+        fields:
+          verified: 'get(assessment, RemovalAssessment.verified)'
+          recommend: >-
+            km.api.effective_plan(at, plan) and has(plan, km.api.Sunset) and get(plan, km.api.Sunset.plannedAt) <= at
+            and get(assessment, RemovalAssessment.routed) and get(assessment, RemovalAssessment.expected) == get(assessment, RemovalAssessment.seen)
+            and get(assessment, RemovalAssessment.verified) == get(assessment, RemovalAssessment.expected)
+  # Two bounded pages. Both are anchored at the same durable evidence.
+  # The second expansion suspends only for a non-empty continuation locator.
+  Attempts:
+    params: &traceParams { evidence: 'ref(node)' }
+    body:
+      - &first { op: expand_overlay, evidence_ref: 'get(evidence, km.api.Evidence.locator)', required_comps: [PageRun, Exchange, Sample, Sent] }
+      - &pages
+        op: graph_op
+        seed: evidence
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Sample }, limit: 32 }
+      - &sent
+        op: graph_op
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Sent }, limit: 32 }
+      - &matching
+        op: project
+        where: 'get(node, Exchange.request) == get(evidence, km.api.Evidence.locator) and get(node, Exchange.mode) == "live"'
+        fields: { exchange: node }
+      - &more { op: expand_overlay, evidence_ref: 'get(node, Exchange.more)', required_comps: [PageRun, Exchange, Sample, Sent, Invocation, Attempt] }
+      - *pages
+      - *sent
+      - *matching
+      - op: graph_op
+        graph: { op: traverse, direction: outgoing, edge_filter: { primary_comp: Attempt }, max_depth: 12 }
+      - op: project
+        where: 'has(node, Invocation)'
+        fields: { attempt: 'get(node, Invocation.attemptId)', service: 'get(node, Invocation.service)', outcome: 'get(node, Invocation.outcome)', at: 'get(node, Invocation.observedAt)' }
+  Adopted:
+    params: *traceParams
+    body:
+      - *first
+      - *pages
+      - *sent
+      - *matching
+      - *more
+      - *pages
+      - *sent
+      - *matching
+      - &adopted
+        op: graph_op
+        graph: { op: traverse, direction: outgoing, edge_filter: { primary_comp: Adopted, required_all: [Attempt] }, node_filter: 'has(node, Invocation) and get(node, Invocation.outcome) == "returned"', max_depth: 12 }
+      - &adoptedCalls { op: project, where: 'has(node, Invocation)', fields: { attempt: 'get(node, Invocation.attemptId)', service: 'get(node, Invocation.service)' } }
+  ResponseSource:
+    params: *traceParams
+    body:
+      - *first
+      - *pages
+      - *sent
+      - *matching
+      - *more
+      - *pages
+      - *sent
+      - *matching
+      - *adopted
+      - *adoptedCalls
+      - op: graph_op
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Executed }, limit: 64 }
+      - op: project
+        where: 'has(node, km.release.RuntimeIdentity)'
+        fields:
+          instance: 'get(node, km.release.RuntimeIdentity.instanceKey)'
+          deployment: 'get(node, km.release.RuntimeIdentity.deployment)'
+          verified: 'get(node, km.release.RuntimeIdentity.artifactDigest) == get(get(get(node, km.release.RuntimeIdentity.deployment), km.release.Traffic.build), km.release.Build.digest)'
+  Flags:
+    params: *traceParams
+    body:
+      - *first
+      - *pages
+      - *sent
+      - *matching
+      - *more
+      - *pages
+      - *sent
+      - *matching
+      - *adopted
+      - *adoptedCalls
+      - op: graph_op
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Evaluated }, limit: 64 }
+      - op: project
+        fields: { key: 'get(node, FlagEvaluation.key)', site: 'get(node, FlagEvaluation.site)', variant: 'get(node, FlagEvaluation.variant)', reason: 'get(node, FlagEvaluation.reason)', at: 'get(node, FlagEvaluation.evaluatedAt)' }
+  ActualLoad:
+    params: *traceParams
+    body:
+      - *first
+      - *pages
+      - op: graph_op
+        graph: { op: neighbors, direction: outgoing, edge_filter: { primary_comp: Loaded }, node_filter: 'has(node, km.release.Build)', limit: 32 }
