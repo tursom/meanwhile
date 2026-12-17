@@ -5,26 +5,70 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"story/internal/gen"
 )
 
-func executionPath(cmd string) string {
-	switch cmd {
-	case "apply":
-		return gen.WorkspacesIdApplyPath
-	case "query":
-		return gen.WorkspacesIdQueryPath
-	case "resume":
-		return gen.WorkspacesIdResumePath
-	}
-	return ""
+const workspaceUsage = `Meanwhile v2 · story [--url URL] [--workspace ID] [--branch BRANCH] [--request-id ID] [--json] COMMAND [FILE|-]
+  me / list / packs / stories / show / studio / timeline
+  create / branches / fork / tag / undo / copy / archive / restore / delete
+  apply / query / resume / context / turn / verify
+  author-preview / author-apply / author-resume
+  change / review / impact / search / collab-resume
+  apply --help / query --help   查看构建时蓝图操作和参数
+  prompts / length              本地工具
+请求体从单个 JSON 文件或标准输入读取。版本、命令与审批以当前工作区为准。
+服务地址 STORY_URL，默认 http://127.0.0.1:8766。凭据按用途使用 STORY_TOKEN、STORY_MANAGE_TOKEN、STORY_AUTHOR_TOKEN、STORY_COLLAB_TOKEN。`
+
+type endpoint struct{ method, path, env string }
+
+const (
+	gameToken   = "STORY_TOKEN"
+	manageToken = "STORY_MANAGE_TOKEN"
+	authorToken = "STORY_AUTHOR_TOKEN"
+	collabToken = "STORY_COLLAB_TOKEN"
+)
+
+var endpoints = map[string]endpoint{
+	"me":             {http.MethodGet, gen.MePath, gameToken},
+	"list":           {http.MethodGet, gen.WorkspacesPath, manageToken},
+	"packs":          {http.MethodGet, gen.LibraryPacksPath, manageToken},
+	"stories":        {http.MethodGet, gen.StoriesPath, manageToken},
+	"show":           {http.MethodGet, gen.WorkspacesIdPath, manageToken},
+	"studio":         {http.MethodGet, gen.WorkspacesIdStudioPath, manageToken},
+	"timeline":       {http.MethodGet, gen.WorkspacesIdTimelinePath, manageToken},
+	"create":         {http.MethodPost, gen.WorkspacesPath, manageToken},
+	"branches":       {http.MethodPost, gen.WorkspacesIdBranchesPath, manageToken},
+	"fork":           {http.MethodPost, gen.WorkspacesIdForkPath, manageToken},
+	"tag":            {http.MethodPost, gen.WorkspacesIdTagPath, manageToken},
+	"undo":           {http.MethodPost, gen.WorkspacesIdUndoPath, manageToken},
+	"copy":           {http.MethodPost, gen.WorkspacesIdCopyPath, manageToken},
+	"archive":        {http.MethodPost, gen.WorkspacesIdArchivePath, manageToken},
+	"restore":        {http.MethodPost, gen.WorkspacesIdRestorePath, manageToken},
+	"delete":         {http.MethodDelete, gen.WorkspacesIdPath, manageToken},
+	"apply":          {http.MethodPost, gen.WorkspacesIdApplyPath, gameToken},
+	"query":          {http.MethodPost, gen.WorkspacesIdQueryPath, gameToken},
+	"resume":         {http.MethodPost, gen.WorkspacesIdResumePath, gameToken},
+	"context":        {http.MethodPost, gen.WorkspacesIdStoryContextPath, gameToken},
+	"turn":           {http.MethodPost, gen.WorkspacesIdStoryTurnsPath, gameToken},
+	"verify":         {http.MethodPost, gen.WorkspacesIdStoryTurnsVerifyPath, gameToken},
+	"author-preview": {http.MethodPost, gen.WorkspacesIdStoryAuthorPreviewPath, authorToken},
+	"author-apply":   {http.MethodPost, gen.WorkspacesIdStoryAuthorApplyPath, authorToken},
+	"author-resume":  {http.MethodPost, gen.WorkspacesIdResumePath, authorToken},
+	"change":         {http.MethodPost, gen.WorkspacesIdCollabChangesPath, collabToken},
+	"review":         {http.MethodPost, gen.WorkspacesIdCollabReviewsPath, collabToken},
+	"impact":         {http.MethodPost, gen.WorkspacesIdCollabImpactPath, collabToken},
+	"search":         {http.MethodPost, gen.WorkspacesIdCollabSearchPath, collabToken},
+	"collab-resume":  {http.MethodPost, gen.WorkspacesIdResumePath, collabToken},
 }
 
-// Keep values as JSON. Decoding a revision or a VM integer through float64
-// would silently change the request (and its idempotency digest).
+// Decoding through float64 could change a revision, a VM integer or an approval digest.
 type object map[string]json.RawMessage
 
 func setString(body object, key, value string) error {
@@ -39,12 +83,6 @@ func setString(body object, key, value string) error {
 }
 
 func (opt options) executionBody(cmd string, args []string, in io.Reader) (object, error) {
-	if !validName(opt.save) || opt.branch != "" && !validName(opt.branch) {
-		return nil, errors.New("请指定有效的 --workspace 和分支名")
-	}
-	if len(args) > 1 || opt.guide || cmd != "apply" && opt.id != "" {
-		return nil, fmt.Errorf("用法: story --workspace ID %s [文件或 -]", cmd)
-	}
 	file := "-"
 	if len(args) == 1 {
 		file = args[0]
@@ -55,9 +93,13 @@ func (opt options) executionBody(cmd string, args []string, in io.Reader) (objec
 	}
 	var body object
 	if json.Unmarshal(data, &body) != nil || body["token"] != nil {
-		return nil, errors.New("请求不能包含 token，请使用 STORY_TOKEN")
+		return nil, errors.New("请求不能包含 token，请使用对应的环境变量")
 	}
-	if opt.branch != "" && cmd != "resume" {
+	if cmd == "create" {
+		if err := setString(body, "id", opt.save); err != nil {
+			return nil, err
+		}
+	} else if opt.branch != "" && endpoints[cmd].path != gen.WorkspacesIdResumePath {
 		if err := setString(body, "branch", opt.branch); err != nil {
 			return nil, err
 		}
@@ -65,47 +107,107 @@ func (opt options) executionBody(cmd string, args []string, in io.Reader) (objec
 	if opt.id != "" {
 		var batch object
 		if json.Unmarshal(body["batch"], &batch) != nil || batch == nil {
-			return nil, errors.New("apply 需要 batch 对象")
+			return nil, errors.New("--request-id 需要 batch 对象")
 		}
 		if err := setString(batch, "request_id", opt.id); err != nil {
 			return nil, err
 		}
 		body["batch"], _ = json.Marshal(batch)
 	}
+	if cmd == "author-apply" && (string(body["confirm"]) != "true" || len(body["approval"]) <= 2) {
+		return nil, errors.New("创世必须提交获批原稿、approval 与 confirm=true")
+	}
+	if cmd == "delete" && string(body["confirm"]) != "true" {
+		return nil, errors.New("删除工作区需要 confirm=true")
+	}
 	return body, nil
 }
 
-func (opt options) executeV2(api *apiClient, creds []credential, cmd, path string, args []string, in io.Reader, out io.Writer) error {
+func (opt options) workspaceCommand(cmd string, args []string, in io.Reader, out io.Writer) error {
+	switch cmd {
+	case "prompts":
+		return runPrompts(args, out)
+	case "length":
+		return showLength(args, out)
+	case "help":
+		_, err := fmt.Fprintln(out, workspaceUsage)
+		return err
+	}
 	if len(args) == 1 && args[0] == "--help" {
-		var ops map[string]gen.Operation
 		switch cmd {
 		case "apply":
-			ops = gen.Actions
+			return json.NewEncoder(out).Encode(gen.Actions)
 		case "query":
-			ops = gen.Queries
+			return json.NewEncoder(out).Encode(gen.Queries)
 		default:
-			_, err := fmt.Fprintln(out, "resume 读取 continuation 与 payload，使用挂起请求的工作区和凭据。")
+			_, err := fmt.Fprintln(out, workspaceUsage)
 			return err
 		}
-		return json.NewEncoder(out).Encode(ops)
 	}
-	body, err := opt.executionBody(cmd, args, in)
+	op, ok := endpoints[cmd]
+	if !ok || len(args) > 1 || opt.guide || opt.render || opt.length != "" ||
+		(op.method == http.MethodGet && (len(args) > 0 || opt.id != "")) {
+		return errors.New(workspaceUsage)
+	}
+	if (strings.Contains(op.path, "{id}") || cmd == "create") && !validName(opt.save) || opt.branch != "" && !validName(opt.branch) {
+		return errors.New("请指定有效的 --workspace 和分支名")
+	}
+	if opt.id != "" && (!utf8.ValidString(opt.id) || strings.TrimSpace(opt.id) == "" || strings.IndexFunc(opt.id, unicode.IsControl) >= 0) {
+		return errors.New("request_id 无效")
+	}
+	api, err := newAPI(opt.base)
 	if err != nil {
 		return err
 	}
-	if len(creds) == 0 {
-		return errors.New("v2 工作区请求需要 STORY_TOKEN")
+	if _, set := os.LookupEnv("STORY_ADMIN_TOKEN"); set {
+		return errors.New("STORY_ADMIN_TOKEN 已停用")
 	}
-	// Credentials are never combined. Only the selected game token goes to v2.
-	api.root, api.token = api.base, creds[0].token
+	for _, env := range []string{gameToken, manageToken, authorToken, collabToken} {
+		if token, set := os.LookupEnv(env); set {
+			if !validToken(token) {
+				return fmt.Errorf("%s 无效", env)
+			}
+			for _, other := range api.secrets {
+				if other == token {
+					return errors.New("不同用途需要独立令牌")
+				}
+			}
+			api.secrets = append(api.secrets, token)
+			if env == op.env || cmd == "me" && api.token == "" {
+				api.token = token
+			}
+		}
+	}
+	if api.token == "" {
+		return fmt.Errorf("%s 需要 %s", cmd, op.env)
+	}
+	path := strings.Replace(op.path, "{id}", url.PathEscape(opt.save), 1)
+	var body any
+	if op.method != http.MethodGet {
+		body, err = opt.executionBody(cmd, args, in)
+		if err != nil {
+			return err
+		}
+	} else if cmd == "timeline" && opt.branch != "" {
+		path += "?branch=" + url.QueryEscape(opt.branch)
+	}
 	var result struct {
 		Status string `json:"status"`
 	}
-	data, err := api.do("POST", strings.Replace(path, "{id}", url.PathEscape(opt.save), 1), body, &result)
+	data, err := api.do(op.method, path, body, &result)
 	if err != nil {
-		return err
+		return errors.New(api.redact(err.Error()))
 	}
-	if !(gen.ApplyStatus(result.Status) && cmd != "query" || gen.QueryStatus(result.Status) && cmd != "apply") {
+	var valid = true
+	switch cmd {
+	case "apply", "turn", "verify", "author-apply", "change", "review":
+		valid = gen.ApplyStatus(result.Status)
+	case "query", "context", "impact", "search":
+		valid = gen.QueryStatus(result.Status)
+	case "resume", "author-resume", "collab-resume":
+		valid = gen.ApplyStatus(result.Status) || gen.QueryStatus(result.Status)
+	}
+	if !valid {
 		return errors.New("无法识别执行结果，请核对工作区，勿自动重试")
 	}
 	return api.outputJSON(out, opt.raw, data)

@@ -4,9 +4,9 @@ import argparse
 import json
 from pathlib import Path
 
-from evaluation.archive import _records
+from evaluation.archive import read_records
 from evaluation.semantic import digest, require_review
-from story_server.evaluation.semantic import approval, evaluate, prepare, review
+from evaluation.story.semantic import approval, evaluate, prepare, review
 
 
 def main():
@@ -23,7 +23,7 @@ def main():
     if args.reviews or args.review_id:
         if not (args.reviews and args.review_id and args.assessment_id) or args.model or args.baseline:
             parser.error('offline review requires --reviews, --review-id and --assessment-id only')
-        result = review(root, args.assessment_id, args.review_id, _records(args.reviews.read_bytes()),
+        result = review(root, args.assessment_id, args.review_id, read_records(args.reviews),
                         version=args.rubric_version)
         print(json.dumps(result, ensure_ascii=False))
         return 0

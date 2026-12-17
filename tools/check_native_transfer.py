@@ -1,90 +1,88 @@
-"""Offline storage differential test. Synthetic data only; run from the repo root."""
+"""Differential v2 check using only synthetic SQLite, native archive and BlobDB stores."""
 import argparse
-from contextlib import closing
-from functools import partial
 import hashlib
-import importlib.util
-import io
 import json
 from pathlib import Path
 import random
-import sqlite3
+import sys
 import tempfile
 
-import export_native as transfer
-import story
-from test_blocks import large_world, turn, tree
-
-
-def extension(path):
-    spec = importlib.util.spec_from_file_location('meanwhile_native', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def populate(path, count, diverse):
-    rng = random.Random(832)
-    with closing(sqlite3.connect(path)) as db, db:
-        tree.schema(db)
-        tree.start(db, large_world(1000))
-        for i in range(count):
-            prefix = f'第{i:03}次。'
-            body = (''.join(chr(rng.randrange(0x4e00, 0x5600)) for _ in range(594)) if diverse
-                    else '她望着下雪的街道。' * 66)
-            draft = turn(input=f'观察{i}', narration=prefix+body,
-                         changes={'characters': {'anna': {'pose': f'坐在第{i}号椅子上'}}})
-            version = story.version(path, db, i, tree.window(db, i), branch='main')
-            args = argparse.Namespace(command='commit', version=version, turn=draft, regenerate=False)
-            out = io.StringIO()
-            result = story.execute(db, path, args, branch='main', emit=partial(print, file=out))
-            result['text'] = out.getvalue()
-            digest = hashlib.sha256(json.dumps([path.stem, 'main', version, draft, False], sort_keys=True).encode()).hexdigest()
-            db.execute('INSERT INTO turn_receipts VALUES (?,?,?)',
-                       (f'req-{i}', digest, json.dumps(result, ensure_ascii=False)))
+if __name__ == '__main__' and not __package__:
+    from launch import as_module
+    as_module(__file__)
+from tools import export_native, store_workload as workload
+from tools.convert_world_store import convert
 
 
 def equal(actual, expected, label):
-    # Plain Python equality conflates true, 1 and 1.0, and both signs of zero.
     if json.dumps(actual, sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True, allow_nan=False):
         raise ValueError(f'native transfer mismatch: {label}')
 
 
-def check(lib, directory, count, diverse):
-    old, stream, new = [directory / name for name in ('sample.sqlite', 'export.jsonl', 'new.db')]
-    populate(old, count, diverse)
-    transfer.export(old, stream)
-    with closing(lib.World(new, create=True)) as db:
-        info = json.loads(db.import_file(stream))
-    with closing(lib.World(new)) as db, stream.open('rb') as f:
-        def request(**cmd):
-            return json.loads(db.execute(json.dumps(cmd)))
-        header = json.loads(next(f))
-        header.pop('format')
-        equal(info, dict(header, next=count+1), 'header')
-        equal(info, request(op='info'), 'reopen')
-        for i in range(count+1):
-            row = json.loads(next(f))
-            for part in ('state', 'private', 'summary'):
-                equal(request(op='read', node=i, section=part), row.pop(part), (i, part))
-            record = request(op='read', node=i, section='record')
-            root = record.pop('root')
-            if len(root) != 64 or bytes.fromhex(root).hex() != root:
-                raise ValueError(f'invalid native root: {i}')
-            equal(record, row, i)
-        for _ in range(count):
-            row = json.loads(next(f))
-            equal(request(op='receipt', request_id=row['request_id']), row['result'], row['request_id'])
-        equal(json.loads(next(f))['nodes'], count+1, 'footer')
-    return {'old_bytes': old.stat().st_size, 'native_bytes': new.stat().st_size,
-            'verified_nodes': count+1, 'verified_receipts': count}
+def turns(count, diverse):
+    rng = random.Random(832)
+    for i in range(1, count + 1):
+        body = (''.join(chr(rng.randrange(0x4e00, 0x5600)) for _ in range(594)) if diverse
+                else '她望着下雪的街道。' * 66)
+        yield i, f'第{i:03}次。{body}', f'坐在第{i}号椅子上'
 
 
-if __name__ == '__main__':
+def history(db):
+    cursor = None
+    rows = []
+    while True:
+        page = db.manage('bench', dict(cmd='timeline', branch='main', cursor=cursor, limit=64))
+        rows.extend(page['entries'])
+        cursor = page['next_cursor']
+        if cursor is None:
+            return rows
+
+
+def check(directory, count, diverse):
+    source, archive, target = [directory / name for name in ('sample.sqlite', 'export.sqlite.zst', 'new.blobdb')]
+    receipts, views = [], []
+    with workload.opened(source, 'sqlite', create=True) as db:
+        for i, body, pose in turns(count, diverse):
+            result = db.apply('bench', workload.request(i, str(i), body, pose))
+            workload.check_commit(result, i + 1)
+            delivery, = result['deliveries']
+            equal(workload.unpack_value(delivery['payload']), {'text': body}, ('delivery', i))
+            receipts.append(result)
+            view = db.query('bench', workload.query(i + 1))
+            workload.check_page(view, i + 1, body, pose)
+            views.append(view)
+        db.manage('bench', dict(cmd='tag', name='bootstrap', branch='main', at=1))
+        catalog = db.manage('bench', {'cmd': 'list_branches'})
+        expected = [dict(revision=r, parent_rev=r - 1 if r else None) for r in range(count + 1, -1, -1)]
+        equal(history(db), expected, 'source lineage')
+    before = hashlib.sha256(source.read_bytes()).digest()
+    digest = export_native.export(source, archive, options=workload.OPTIONS)['sha256']
+    convert(archive, target, options=workload.OPTIONS, expect_digest=digest)
+    if hashlib.sha256(source.read_bytes()).digest() != before:
+        raise ValueError('source changed')
+    with workload.opened(target, 'blobdb') as db:
+        equal(db.manage('bench', {'cmd': 'list_branches'}), catalog, 'reopen')
+        equal(history(db), expected, 'restored lineage')
+        for i, body, pose in turns(count, diverse):
+            equal(db.query('bench', workload.query(i + 1)), views[i - 1], ('query', i))
+            replay = db.apply('bench', workload.request(i, str(i), body, pose))
+            equal(replay, {**receipts[i - 1], 'replayed': True}, ('receipt', i))
+        equal(history(db), expected, 'replay advanced head')
+    return dict(source_bytes=source.stat().st_size, archive_bytes=archive.stat().st_size,
+                native_bytes=sum(p.stat().st_size for p in target.rglob('*') if p.is_file()),
+                verified_nodes=len(expected), verified_receipts=count, sha256=digest)
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--lib', type=Path, default=Path('native/target/release/libmeanwhile_native.so'))
     parser.add_argument('--turns', type=int, default=100)
     parser.add_argument('--diverse', action='store_true')
     args = parser.parse_args()
+    if args.turns < 0:
+        parser.error('turns must be nonnegative')
     with tempfile.TemporaryDirectory() as folder:
-        print(json.dumps(check(extension(args.lib.resolve()), Path(folder), args.turns, args.diverse)))
+        print(json.dumps(check(Path(folder), args.turns, args.diverse)))
+
+
+if __name__ == '__main__':
+    main()

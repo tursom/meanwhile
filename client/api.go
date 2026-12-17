@@ -20,10 +20,10 @@ import (
 )
 
 type apiClient struct {
-	base, root, token string
-	http              http.Client
-	loopback, local   bool
-	secrets           []string
+	root, token     string
+	http            http.Client
+	loopback, local bool
+	secrets         []string
 }
 
 func newAPI(base string) (*apiClient, error) {
@@ -55,8 +55,7 @@ func newAPI(base string) (*apiClient, error) {
 		return nil, errors.New("远程服务必须使用 HTTPS；HTTP 仅限回环地址或 localhost")
 	}
 	return &apiClient{
-		base: strings.TrimRight(u.String(), "/"),
-		root: strings.TrimRight(u.String(), "/") + "/api/v1", loopback: loopback,
+		root: strings.TrimRight(u.String(), "/"), loopback: loopback,
 		http: http.Client{
 			Transport: transport, Timeout: 60 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

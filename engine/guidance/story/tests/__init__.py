@@ -1,1 +1,0 @@
-"""Story guidance regression fixtures."""

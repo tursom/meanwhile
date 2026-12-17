@@ -103,9 +103,13 @@ _RUNNER = {
 _OBSERVER = {
     'state.observed': dict(phase=_one('before', 'after'), observation_ref=_text,
                            complete=_bool, commits=_nullable(_list(_commit))),
+    'workspace.batch': dict(request_ref=_request, operations=_list(_one('give', 'prepare', 'other')),
+                            op=_one('apply', 'resume'), preview=_bool,
+                            status=_one('confirmed', 'replayed', 'unknown', 'suspended', 'rejected')),
+    'workspace.receipt': dict(request_ref=_request),
 }
 _SOURCES = {'runner': _RUNNER, 'observer': _OBSERVER, 'cli': _CLI}
-_CALL = {'cli.invoked', 'cli.returned', 'tool.delivered', *_WARNINGS}
+_CALL = {'cli.invoked', 'cli.returned', 'tool.delivered', 'workspace.batch', 'workspace.receipt', *_WARNINGS}
 _BASE = {'schema', 'run_id', 'turn_index', 'call_index', 'source', 'sequence', 'event', 'data'}
 
 

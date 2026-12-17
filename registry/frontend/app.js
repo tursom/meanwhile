@@ -135,7 +135,7 @@ function metadata(d) {
     d.tags.length > 0 && row(...d.tags.map(tag => badge(tag))),
     div('line stack compact', el('h3','',`直接依赖 · ${pins.length}`), pins.map(([id,pin]) =>
       el('details','', el('summary','mono', coord({...pin,id})), el('code','hash',pin.sha256)))),
-    ...[['SHA-256',d.sha256], ['引擎摘要', d.digest], ['发行摘要',d.release_digest]].filter(([,v]) => v).map(([key, hash]) =>
+    ...[['SHA-256',d.sha256], ['清单摘要', d.digest], ['发行摘要',d.release_digest]].filter(([,v]) => v).map(([key, hash]) =>
       div('stack compact',strip(muted(key),copy(hash)),el('code','hash',hash))),reviews(ui,d,explain))
 }
 

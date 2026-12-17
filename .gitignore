@@ -30,8 +30,9 @@ __pycache__/
 .coverage.*
 htmlcov/
 
-# Admin frontend
+# Browser builds and any local artifacts left over from older installations
 node_modules/
+.vite/
 /admin/dist/
 /admin/frontend/dist/
 *.tsbuildinfo
@@ -46,6 +47,10 @@ node_modules/
 /native/**/target/
 /native/*.so
 /native/*.pyd
+/tests/packs/*/target/
+*.egg-info/
+/build/
+/dist/
 *.log
 .idea/
 .vscode/

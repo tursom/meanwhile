@@ -1,6 +1,6 @@
 # 资源站策略 IR：`meanwhile.registry.policy/1`
 
-**实现范围：** Registry 执行 `upload`、`publish`、`sync_in`、`sync_out`，支持管理员预设、手工 IR 和影响预演。同步通过显式中继，不由 IR 代码自行访问网络。策略由站点管理员配置，作者、上传者、镜像和包内脚本均无权指定本站执行的规则。另见[工坊设计](../WORKSHOP.md)。
+Registry 执行 `upload`、`publish`、`sync_in`、`sync_out`，支持管理员预设、手工 IR 和影响预演。同步通过显式中继，不由 IR 代码自行访问网络。策略由站点管理员配置，作者、上传者、镜像和包内脚本均无权指定本站执行的规则。另见[站间同步](SYNC.md)。
 
 ## 管理 API
 
@@ -90,7 +90,7 @@
 
 ## 2. 规则和宿主的边界
 
-沿用 [Story Rules](../engine/RULESETS.md) 的 `ir` 版本、`get`、`op`、`args` 表达式和有限预算。新增站点专用的输入和决策结果，不直接执行 `story.rules/2` 的角色选择、世界图读写、事件或属性效果。可由 SDK 或 AI 生成 JSON，部署只接受经过校验的声明式 IR。
+[站点策略实现](backend/policy_ir.py) 校验 `ir` 版本，在有限预算内求值 `get`、`op`、`args` 表达式。输入和决策仅适用于资源站。部署只接受经过校验的声明式 IR。
 
 ```text
 请求 → 宿主强制检查 → 构造只读事实 → 求值策略 → 复核决定 → 宿主执行并记账

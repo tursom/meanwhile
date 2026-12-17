@@ -1,4 +1,4 @@
-"""Run outside the frozen transfer-v1 checkout, with that checkout as cwd."""
+"""Paired transfer experiments pinned to the active v2 build and fixtures."""
 
 import argparse
 from collections import Counter
@@ -7,19 +7,12 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import time
-
-BASE = '55e36a89b81fcf32d9782378bd66cadd01a1be5e'
-TAG = 'eval-baseline-p0.9-v1'
-ROOT = Path.cwd()
-sys.path.insert(0, str(ROOT))
 
 from evaluation.archive import load
 from evaluation.metrics import summarize
-from story_server.evaluation.experiment import (TRANSFER_CASES, metadata, record, replay,
-                                                scenario_source, transfer_plan)
+from evaluation.story.experiment import (PINS, ROOT, TRANSFER_CASES, metadata, record, replay,
+                                         scenario_source, transfer_plan)
 from tools import evaluation_pi as pi
 from tools.evaluate_story import check_proxy
 
@@ -126,6 +119,12 @@ def main():
     parser.add_argument('--until', type=int, choices=range(6, 51), default=50)
     args = parser.parse_args()
     root = args.root.resolve()
+    if args.phase == 'report':
+        from tools.transfer_report import render, validated
+        if args.resume_infra:
+            parser.error('report cannot resume or move samples')
+        render(list(validated(root)))
+        return
     check(not root.is_relative_to(ROOT), 'output must be outside baseline')
     os.umask(0o077)
     root.mkdir(exist_ok=True, mode=0o700)
@@ -133,11 +132,8 @@ def main():
     with (root / 'lock').open('a') as guard:
         fcntl.flock(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         facts = metadata('preflight', '', pi.MODEL, False)
-        check(facts['git'] == BASE and facts['git_dirty'] is False, 'not a clean baseline')
-        tag = subprocess.check_output(['git', 'rev-parse', 'refs/tags/' + TAG], text=True).strip()
-        check(tag == BASE, 'wrong baseline tag')
-        pins = {k: facts[k] for k in ('git', 'git_dirty', 'templates_digest', 'client_digest', 'harness_digest')}
-        config = dict(pins=pins, tag=TAG, model=pi.MODEL, interval=10, plan=[list(k) for k in transfer_plan()],
+        pins = {k: facts[k] for k in PINS}
+        config = dict(pins=pins, model=pi.MODEL, interval=10, plan=[list(k) for k in transfer_plan()],
                       scheduler=sha256(Path(__file__).read_bytes()).hexdigest())
         if (root / 'batch.json').exists():
             check(json.loads((root / 'batch.json').read_bytes()) == config, 'changed batch configuration')

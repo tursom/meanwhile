@@ -4,7 +4,7 @@
 
 ## Windows Docker Desktop
 
-Registry 的发布校验子进程依赖 Linux seccomp 和 `libseccomp.so.2`，不能直接用 Windows Python 运行。请启用 Docker Desktop 的 **Linux 容器**，使用 Compose v2（支持 `up --wait`）。镜像已安装 `libseccomp2`，不需要特权模式。Windows 上的游戏服务和 Go 客户端仍在宿主机运行；只连接已有资源站时不用安装 Docker。
+请启用 Docker Desktop 的 **Linux 容器**，使用支持 `up --wait` 的 Compose v2 和 BuildKit。镜像构建时编译 `meanwhile_v2`，首次构建需要下载 Rust 依赖并编译 RocksDB。运行容器无需特权模式。只连接已有资源站时无需安装 Docker。
 
 在独立的 PowerShell 5.1 / 7 窗口进入仓库根目录，确认 `docker info --format '{{.OSType}}'` 输出 `linux`。以下示例使用新项目 `meanwhile-demo` 和空闲的本机端口 `8041`。**只在首次建站时**生成两个独立密钥；已有站点应从安全存储载入原值，尤其不要为已有数据库卷重新生成密码。
 
@@ -29,15 +29,16 @@ docker compose -p meanwhile-demo -f .\registry\compose.yaml ps
 Invoke-RestMethod -Uri 'http://127.0.0.1:8041/v1/info'
 ```
 
-确认返回 `site_id` 和 `protocol` 后打开 <http://127.0.0.1:8041/>。使用站点管理员令牌登录，按需给作者签发普通令牌。在**另一窗口**按[Windows 游戏端配置](../workshop/README.md#windows-游戏端配置)接入。端口有变时同步调整检查地址和游戏端源地址。结束演示时在原窗口运行 `docker compose -p meanwhile-demo -f .\registry\compose.yaml down`，保留 PostgreSQL 卷；下次使用相同项目名和密钥。
+确认返回 `site_id` 和 `protocol` 后打开 <http://127.0.0.1:8041/>。使用站点管理员令牌登录，按需给作者签发普通令牌。在另一窗口按[工坊配置](../workshop/README.md#接入自己的资源站)接入。端口有变时同步调整检查地址和工坊源地址。结束演示时在原窗口运行 `docker compose -p meanwhile-demo -f .\registry\compose.yaml down`，保留 PostgreSQL 卷。下次使用相同项目名和密钥。
 
 ## 本机 SQLite 演示
 
-需要 Linux、Python 3.11+、`libseccomp.so.2`（Debian 包 `libseccomp2`）。其他系统建议用 Compose。已有独立虚拟环境时跳过安装。
+建议使用 Linux、Python 3.13+、Rust、C++ 工具链和 libclang。`registry/requirements.txt` 从仓库根目录安装主项目和 `./native/v2/crates/py`。发布校验使用 `python -I` 隔离进程，必须在运行服务的同一虚拟环境中安装两者。升级契约、SDK 或原生代码后重新安装。
 
 ```bash
 python3 -m venv registry/.venv
 registry/.venv/bin/python -m pip install -r registry/requirements.txt
+registry/.venv/bin/python -I -c 'import meanwhile.contracts.packaging, meanwhile.sdk, meanwhile_v2'
 
 export REGISTRY_ADMIN_TOKEN="$(openssl rand -hex 32)"
 demo=$(mktemp -d)
@@ -48,7 +49,7 @@ registry/.venv/bin/python -B -m uvicorn registry.backend.main:app --host 127.0.0
 
 打开 <http://127.0.0.1:8041/>。使用本机终端中的管理员令牌登录本站；不要把它发给其他人或放进 URL。可在「令牌」为 `alice` 创建所有者或发布令牌。发布页选择单个文件，预览将上传该文件供解析；核对原文、授权和每条依赖的作者与原文摘要，确认后才提交。发布后无法覆盖，含注释、隐藏资料的原文均可下载。浏览器发布需 localhost、127.0.0.1 或 HTTPS 安全上下文。令牌只在页面内存使用，刷新后重新登录。
 
-先用自有资料测试。获授权后，可按 `human → narrative → shared → life → fantasy` 顺序试发仓库中的五个示例包，搜索「林间药铺」。游戏端的搜索、组合、安装和开局见 [本机包管理器](../workshop/README.md)，游戏端只需普通站点令牌。Ctrl+C 停止，复用同一路径即可保留站点 UUID 与历史；清理演示时只移除本次临时目录。
+先用自有资料测试。获授权后，可按 `human → narrative → shared → life → fantasy` 顺序试发[五个示例包](tests/fixtures/fantasy)，搜索「林间药铺」。本机搜索、组合和安装见[工坊](../workshop/README.md)。Ctrl+C 停止，复用同一路径即可保留站点 UUID 与历史。清理演示时只移除本次临时目录。
 
 | 环境变量 | 行为 |
 | --- | --- |
@@ -71,7 +72,7 @@ curl -fsS http://127.0.0.1:8041/v1/info
 docker compose -f registry/compose.yaml down
 ```
 
-只在首次部署生成密钥，保存到受保护的环境文件或密钥系统。数据库密码使用随机十六进制，避免连接 URL 转义问题。已有卷的 PostgreSQL 密码不会随 Compose 环境变量自动更改。管理员令牌轮换后重建应用容器；其他令牌单独撤销。数据库不映射宿主端口，应用默认绑定回环 `REGISTRY_PORT=8041`。构建上下文为仓库根，`Dockerfile.dockerignore` 仅放行站点代码、静态文件、运行依赖清单及共享 `engine/resource_catalog.py`，无玩家目录挂载。
+只在首次部署生成密钥，保存到受保护的环境文件或密钥系统。数据库密码使用随机十六进制，避免连接 URL 转义问题。已有卷的 PostgreSQL 密码不会随 Compose 环境变量自动更改。管理员令牌轮换后重建应用容器，其他令牌单独撤销。数据库不映射宿主端口，应用默认绑定回环 `REGISTRY_PORT=8041`。构建上下文为仓库根，`Dockerfile.dockerignore` 仅放行站点代码、静态文件、依赖清单、`meanwhile` Python 源码和 `native/v2` 构建输入。最终镜像只安装生成的 wheel 和站点文件，无玩家目录挂载。
 
 公网需在前端代理终止 HTTPS、按真实来源限频、限制连接与请求体、设置上传超时，并禁止记录请求原文、Authorization 和令牌响应。容器默认不信任转发头，应用按直接对端 IP 每进程每分钟限制 900 个读请求、90 个写请求；反代后同一代理共享额度。上线前按规模评估，限制并发与数据库权限。首次启动自动建表，使用专用空库；`create_all` 不代替升级迁移。备份整个数据库（含原文、审计、UUID 与令牌摘要），升级前验证恢复，不要将带相同站点身份的副本当作另一独立站点上线。
 
@@ -79,11 +80,11 @@ docker compose -f registry/compose.yaml down
 
 默认按邀请开放。设置 `REGISTRY_OPEN_SIGNUP=1` 允许新账号注册，密码登录和 OIDC 配置见 [ACCOUNTS.md](ACCOUNTS.md)。新版使用专用空库，会建立策略修订表和发行可见性字段；不支持直接复用旧库或在线转换旧包。
 
-站内账号仅控制本站权限。获许可的转载者可以原样上传到自己的空间，保留包和资源 UUID，无需作者认证。账号和 UUID 不证明署名、许可或发行权，见[工坊设计](../WORKSHOP.md)。
+站内账号仅控制本站权限。获许可的转载者可以原样上传到自己的空间，保留包和资源 UUID，无需作者认证。账号和 UUID 不证明署名、许可或发行权，见[工坊签名说明](../workshop/README.md#作者签名和发布)。
 
 资源详情支持收藏、订阅、评价、评论、回复和分享版本链接。社区页提供作者、动态、下载榜、评分榜及推荐，详见 [COMMUNITY.md](COMMUNITY.md)。下载统计是成功响应的清单请求数，包含查看原文和客户端安装，不是独立玩家数。
 
-登录后从资源详情点「加入整合包」，在「整合包」中核对根包坐标，预览并发布。整合包对应 `kind: bundle`，必须 `resources: []` 并绑定至少一个可用的本站依赖。其他玩家按普通资源坐标安装整合包即可。跨站组合用本地管理台的锁文件导出、导入，不在站点转发原文。`GET /v1/packages` 支持 `kind=package|bundle`，用 `sort=version&namespace=...&id=...` 按数字版本降序分页获取仍可安装的版本。
+登录后从资源详情点「加入整合包」，在「整合包」中核对根包坐标，预览并发布。整合包对应 `kind: bundle`，必须 `resources: []` 并绑定至少一个可用的本站依赖。其他玩家按普通资源坐标安装整合包即可。跨站组合使用[工坊分享锁](../workshop/README.md#安装分享与更新)，不在站点转发原文。`GET /v1/packages` 支持 `kind=package|bundle`，用 `sort=version&namespace=...&id=...` 按数字版本降序分页获取仍可安装的版本。
 
 ## 可选 HTTPS 入口
 
@@ -131,20 +132,21 @@ curl -fsS "$base/packages/demo/example/versions/1.0.0/manifest"
 
 清单只接受 `format: meanwhile.package/2`，保留 `id,version,resources`，必填 `package_id`，可选展示名 `name`。清单 `requires` 为运行时名到精确版本的映射，非空时 `dependency_ids` 必须逐一绑定对应包 UUID。每个资源保留 `id,type,data`，另须 `resource_id,resource_version`，`coexistence` 可选 `parallel` 或 `singleton`（默认）。所有 UUID 采用小写标准带连字符形式。
 
-`/info.protocol` 是传输协议，不是发行格式。发行文档为 `meanwhile.release/2`，必须有 `package_id` 和从原文重算的 `provides:[{id,resource_id,resource_version,definition_digest,coexistence}]`，空包为 `[]`。`sha256` 计算原文字节（含注释和换行），`digest` 为引擎语义摘要。本站 `release_digest` 对 `format,package_id,version,provides,size,sha256,license,requires` 对象的紧凑、按键排序、UTF-8 JSON 做 SHA-256（非 ASCII 不转义；此处 `requires` 为运行时名到依赖 `release_digest` 的映射）。镜像空间和审核状态不参与摘要。同包 UUID 同版本不同发行摘要返回 409，不覆盖原件。
+`/info.protocol` 是传输协议，不是发行格式。发行文档为 `meanwhile.release/2`，必须有 `package_id` 和从原文重算的 `provides:[{id,resource_id,resource_version,definition_digest,coexistence}]`，空包为 `[]`。`sha256` 计算原文字节（含注释和换行），`digest` 为规范化清单的 SHA-256。本站 `release_digest` 对 `format,package_id,version,provides,size,sha256,license,requires` 对象的紧凑、按键排序、UTF-8 JSON 做 SHA-256（非 ASCII 不转义；此处 `requires` 为运行时名到依赖 `release_digest` 的映射）。镜像空间和审核状态不参与摘要。同包 UUID 同版本不同发行摘要返回 409，不覆盖原件。
 
 ## 运行保证与边界
 
 - 管理员首次发令牌时可建立邀请账号；`owner` 可在本空间创建 `publish`、`read` 令牌，不能授予审核权。`read` 可举报但不能发布。数据库只存令牌摘要。`official`、`admin`、`registry`、`core` 仅管理员保留。管理员直接向空命名空间发布时该空间归站点，不再转让；代发前应先创建实际作者。所有者撤销后，已签发的其他令牌需分别撤销。
 - 通过请求结构及授权检查的提交按 `(账号,request_id)` 固定请求摘要和首次回执，包含确定性校验失败。换内容返回 409；超时断线可查询或重放同一请求。审核结果另查当前进度。失败和驳回不占正式版本。已发布坐标与绑定不可变，已下架版本号也不能再用；审核批准时复查坐标及依赖可见性。下架在同一事务递归标记反向依赖，元数据保留 `withdrawn` 或 `blocked` 及原因，禁止下载；不影响已下载副本。
-- 清单走共享 `parse_manifest` 和 `load_closed`，只使用本次提交和站内精确闭包。原文按 SHA-256 去重，依赖有版本外键。每包最多 2 MiB，闭包含根最多 64 包、16 MiB。上传请求体上限 13 MiB（允许 JSON 转义），其他 POST 64 KiB。每个应用进程最多两个校验子进程，清空传入环境；Linux seccomp 禁止创建网络套接字及派生进程，限制地址空间 512 MiB、CPU 8 秒、墙钟 12 秒。受 Python 和解析器嵌套限制，不执行插件。子进程不是完整文件系统沙箱，独立部署时不要挂载敏感目录。站点校验不代表组合一定能开局，安装端仍须自行验包。
+- 清单通过 `meanwhile.contracts.packaging.parse_manifest` 解析。校验进程只使用本次投稿和站内精确依赖闭包，由 `meanwhile_v2` 编译蓝图。整份蓝图使用唯一的 `core.Blueprint` 资源，`data` 放置 `meanwhile.blueprint/2` 文档，包名和依赖必须与清单一致，版本取主版本号。示例中 `human`、`life` 的程序只按已知规范摘要作为静态资料接收。
+- 原文按 SHA-256 去重，依赖有版本外键。每包最多 2 MiB，闭包含根最多 64 包、16 MiB。投稿请求体上限 13 MiB。每个应用进程最多两个校验子进程，清空传入环境，墙钟超时 12 秒。Linux 下限制地址空间 512 MiB、CPU 软限制 8 秒。进程隔离不提供网络或文件系统沙箱，部署时不要挂载敏感目录。安装端仍须独立验包。
 - 常见错误：401 无令牌或失效、403 无权限、404 不存在或未发布、409 版本/请求冲突、410 禁止下载、413 超限、422 校验失败、429 限流、503 校验服务不可用或站内数据异常。错误文本在 `detail`。支持[离线作者签名](../workshop/KEYS.md)、[独立审核和撤销](REVIEW.md)、[显式站间同步](SYNC.md)。下架不删除私人副本。
 
 ## 验证
 
 ```bash
 registry/.venv/bin/python -m pip install -r registry/requirements-test.txt
-registry/.venv/bin/python -B -m pytest -q registry/tests
+registry/.venv/bin/python -B -m pytest -q registry/tests workshop tools/test_registry_v2.py
 node --check registry/frontend/app.js
 # 选做：已安装 Chromium 时可用 CHROMIUM 指向可执行文件
 registry/.venv/bin/python -m pip install playwright

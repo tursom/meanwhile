@@ -14,8 +14,9 @@ import warnings
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if __name__ == '__main__' and not __package__:
+    from launch import as_module
+    as_module(__file__)
 
 from workshop.attest import fingerprint, issue, key_id, load_key, subject, transition, validate, verify
 

@@ -2,6 +2,8 @@
 
 本目录存放 Meanwhile v2 重构的完整基线文档（现状诊断 → 目标架构 → 冻结契约 → 分步实施清单），可直接作为 Coding Agent（如 GPT）的实施依据。
 
+阶段 5 切换后，安装和验收以[当前入口](../../README.md)为准。参阅[切换记录](stage5_verification.md)了解回归范围和性能数据。计划中的旧源码路径可在提交 `c4b73f9` 查阅，旧版操作文档保存在 [docs/history](../history/README.md)。
+
 ## 阅读与使用顺序
 
 1. **[architecture_audit.md](./architecture_audit.md)** — 现状架构审计（全仓依赖环、Rust/Python 边界问题、契约漂移与扩展瓶颈）。

@@ -1,11 +1,9 @@
-"""Compare WorldStore timeline reads on equivalent, separately imported stores.
+"""Measure v2 timeline pages in fresh Linux readers on the same restored history.
 
-Use a Linux disk-backed --root. Run with the release python,lsm extension and
-engine/ on PYTHONPATH. Import is fixture setup and is excluded from the timings.
+The API provides branch heads, not a node count or arbitrary ancestor lookup.
+Count by scanning, check every parent separately and sample real page cursors.
 """
 import argparse
-from contextlib import closing
-import hashlib
 import json
 from pathlib import Path
 import random
@@ -14,33 +12,23 @@ import sys
 import tempfile
 from time import perf_counter_ns
 
-from bench_world_store import BACKENDS, sample
+if __name__ == '__main__' and not __package__:
+    from launch import as_module
+    as_module(__file__)
+from tools import store_workload as workload
+from tools.bench_world_store import BACKENDS, sample
 
 
 def fixture(path, count):
-    digest = hashlib.sha256()
-    with path.open('xb') as out:
-        def put(data):
-            digest.update(data)
-            out.write(data)
-
-        header = dict(format='meanwhile.transfer/1', save_id='timeline-bench', active='main',
-                      active_revision=count - 1, branches={'main': dict(head=count - 1, revision=count - 1)},
-                      tags={}, preferences={})
-        put(json.dumps(header).encode() + b'\n')
-        for i in range(count):
-            put(b'{"node":%d,"parent":%s,"step":%d,"state":{"step":%d},"private":{},'
-                b'"summary":{"step":%d,"timeline":{"step":%d}}}\n' %
-                (i, str(i - 1).encode() if i else b'null', i, i, i, i))
-        out.write(json.dumps(dict(sha256=digest.hexdigest(), nodes=count, receipts=0)).encode() + b'\n')
+    with workload.opened(path.parent / 'builder', 'sqlite', create=True, nodes=[]) as db:
+        for i in range(1, count):
+            workload.check_commit(db.apply('bench', workload.request(i - 1, str(i))), i)
+        db.manage('bench', dict(cmd='archive', archive_path=str(path)))
 
 
 def build(path, backend, data):
-    from native_story import Story
-    with closing(Story(path, backend=backend, create=True)) as db:
-        db._world.import_file(data)
-        if backend != 'sqlite':
-            db._world.flush_lsm()
+    with workload.opened(path.parent / 'driver', 'sqlite', create=True, nodes=[]) as db:
+        db.manage('bench', dict(cmd='restore', archive_path=str(data), target_uri=f'{backend}:{path}'))
 
 
 def memory(field):
@@ -48,96 +36,109 @@ def memory(field):
                 if line.startswith(field + ':'))
 
 
+def series(action, n, validate):
+    times = []
+    for _ in range(n):
+        start = perf_counter_ns()
+        value = action()
+        times.append(perf_counter_ns() - start)
+        validate(value)
+    return sample(times)
+
+
 def measure(path, backend, count):
-    from native_story import Story
-    import timeline
-
-    def series(action, n, validate):
-        times = []
-        for _ in range(n):
-            start = perf_counter_ns()
-            value = action()
-            times.append(perf_counter_ns() - start)
-            validate(value)
-        return sample(times)
-
-    rng = random.Random(923)
     start = perf_counter_ns()
-    with closing(Story(path, backend=backend)) as db:
-        info = db.info()
+    with workload.opened(path, backend) as db:
+        def head():
+            return db.manage('bench', {'cmd': 'list_branches'})['branches']['main']
+
+        def check_head(rev):
+            if rev != count - 1:
+                raise RuntimeError('unexpected head')
+
+        def page(cursor=None, limit=128):
+            return db.manage('bench', dict(cmd='timeline', branch='main', cursor=cursor, limit=limit))
+
+        def check(result, rev, limit=128):
+            rows = result['entries']
+            if len(rows) != min(limit, rev + 1) or (result['next_cursor'] is None) != (rev < limit):
+                raise RuntimeError('page size or cursor mismatch')
+            for row in rows:
+                if row != dict(revision=rev, parent_rev=rev - 1 if rev else None):
+                    raise RuntimeError('page data mismatch')
+                rev -= 1
+            return rev
+
+        check_head(head())
         reopen_ms = (perf_counter_ns() - start) / 1e6
-        if info['branches']['main']['head'] != count - 1:
-            raise RuntimeError('unexpected head')
         Path('/proc/self/clear_refs').write_text('5')
         baseline = memory('VmRSS')
-        def check_count(n):
-            if n != count:
-                raise RuntimeError('wrong count')
+        head_us = series(head, 101, check_head)
+        first_us = series(page, 21, lambda result: check(result, count - 1))
+        cursor, rev = None, count - 1
 
-        def check(rows, head):
-            if len(rows) != min(128, head + 1):
-                raise RuntimeError('page size mismatch')
-            for offset, row in enumerate(rows):
-                i = head - offset
-                if row != (i, i - 1 if i else None, i, {'step': i}):
-                    raise RuntimeError('page data mismatch')
-
-        count_us = series(lambda: timeline.node_count(db), 101, check_count)
-        first_us = series(lambda: timeline.node_page(db), 21, lambda page: check(page[0], count - 1))
-        cursor = None
-        head = count - 1
-
-        def advance(page):
-            nonlocal cursor, head
-            rows, cursor = page
-            check(rows, head)
-            head -= len(rows)
-            if (cursor is None) != (head < 0):
-                raise RuntimeError('cursor mismatch')
+        def advance(result):
+            nonlocal cursor, rev
+            rev = check(result, rev)
+            cursor = result['next_cursor']
             if cursor is None:
-                head = count - 1
-        scroll_us = series(lambda: timeline.node_page(db, cursor=cursor), 101, advance)
-        anchors = [rng.randrange(127, count) for _ in range(101)]
-        pick, expected = iter(anchors), iter(anchors)
-        ancestor_us = series(lambda: timeline.node_page(db, ancestor=next(pick)), len(anchors),
-                             lambda page: check(page[0], next(expected)))
+                rev = count - 1
+
+        scroll_us = series(lambda: page(cursor), 101, advance)
         start = perf_counter_ns()
-        scanned = sum(1 for _ in timeline.nodes(db))
+        anchors = []
+        scanned, cursor = 0, None
+        while True:
+            anchors.append((cursor, count - 1 - scanned))
+            result = page(cursor)
+            scanned += len(result['entries'])
+            cursor = result['next_cursor']
+            if cursor is None:
+                break
+            if not result['entries'] or scanned >= count:
+                raise RuntimeError('timeline cursor did not progress')
         scan_ms = (perf_counter_ns() - start) / 1e6
+        if scanned != count:
+            raise RuntimeError('timeline count mismatch')
+        picks = random.Random(923).choices(anchors, k=101)
+        queries, expected = iter(picks), iter(picks)
+        anchor_us = series(lambda: page(next(queries)[0]), len(picks), lambda p: check(p, next(expected)[1]))
+        # A different page width catches boundaries hidden by the first scan.
         start = perf_counter_ns()
-        verified = db._call('check_timeline')
+        cursor, rev = None, count - 1
+        while rev >= 0:
+            result = page(cursor, 97)
+            rev = check(result, rev, 97)
+            cursor = result['next_cursor']
         verify_ms = (perf_counter_ns() - start) / 1e6
-        if scanned != count or verified != count:
-            raise RuntimeError('timeline mismatch')
-        return dict(backend=backend, nodes=count, reopen_ms=round(reopen_ms, 3), count_us=count_us,
-                    first_us=first_us, scroll_us=scroll_us, ancestor_us=ancestor_us,
+        return dict(backend=backend, nodes=scanned, reopen_ms=round(reopen_ms, 3), head_us=head_us,
+                    first_us=first_us, scroll_us=scroll_us, anchor_us=anchor_us,
                     scan_ms=round(scan_ms, 3), verify_ms=round(verify_ms, 3),
                     baseline_kib=baseline, peak_growth_kib=memory('VmHWM') - baseline)
 
 
-def main():
+def main(*, sqlite_only=False):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path('native/target'))
-    parser.add_argument('--sizes', nargs='+', type=int, default=[10000, 100000])
-    parser.add_argument('--backends', nargs='+', choices=BACKENDS, default=BACKENDS)
-    parser.add_argument('--opens', type=int, default=1, help='reader processes per imported database')
+    parser.add_argument('--root', type=Path, default=Path('/var/tmp'))
+    parser.add_argument('--sizes', nargs='+', type=int, default=[1000, 10000, 100000] if sqlite_only else [10000, 100000])
+    backends = ('sqlite',) if sqlite_only else BACKENDS
+    parser.add_argument('--backends', nargs='+', choices=backends, default=backends)
+    parser.add_argument('--opens', type=int, default=1, help='reader processes per restored database')
     parser.add_argument('--worker', choices=('build', 'measure'), help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if min(args.sizes) < 128:
-        parser.error('at least 128 nodes required')
-    if args.opens < 1:
-        parser.error('at least one reader required')
+    if min(*args.sizes, args.opens) < 1:
+        parser.error('sizes and opens must be positive')
     if args.worker:
         path, backend = args.root / 'slot', args.backends[0]
         if args.worker == 'build':
-            build(path, backend, args.root.parent / 'fixture.jsonl')
+            build(path, backend, args.root.parent / 'fixture.zst')
         else:
             print(json.dumps(measure(path, backend, args.sizes[0])))
         return
     args.root.mkdir(parents=True, exist_ok=True)
     for count in args.sizes:
         with tempfile.TemporaryDirectory(dir=args.root) as parent:
-            fixture(Path(parent) / 'fixture.jsonl', count)
+            fixture(Path(parent) / 'fixture.zst', count)
             for backend in args.backends:
                 with tempfile.TemporaryDirectory(dir=parent) as root:
                     command = [sys.executable, '-B', __file__, '--root', root, '--sizes', str(count),

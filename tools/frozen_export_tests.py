@@ -1,11 +1,8 @@
-"""Only in the frozen v14/12 tree: python -B -m unittest tools.frozen_export_tests"""
-
-from contextlib import closing
+"""Offline v2 archive regressions. Run with pytest or python -m unittest tools.frozen_export_tests."""
 import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
 import stat
 import subprocess
 import sys
@@ -13,227 +10,173 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-if __package__:
-    from . import export_native as tool
-else:
-    import export_native as tool
+import meanwhile_v2
+import msgpack
 
-from runtime import game, store
-import state
-import timeline
-
-
-def turn(**extra):
-    return dict(input='wait\nagain', minutes=1, narration='稍后。', **extra)
+if __name__ == '__main__' and not __package__:
+    from launch import as_module
+    as_module(__file__)
+from meanwhile.apps.core import MeanwhileError
+from meanwhile.apps.core.local import Create, LocalWorkspaces
+from meanwhile.apps.core.native import NativeEngine
+from meanwhile.contracts import ErrorCode, StoreOptions
+from tools import convert_world_store as migration, export_native as tool, store_workload as workload
+from tools.check_native_transfer import check, history
 
 
 class ExportTest(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.source = self.folder / 'copy #1.sqlite'
-        self.target = self.folder / 'new.jsonl'
-        with closing(sqlite3.connect(self.source)) as db, db:
-            timeline.schema(db)
-            timeline.start(db, state.initial(seed=42))
-            self.identity, = db.execute('SELECT id FROM save_identity').fetchone()
+        self.target = self.folder / 'new.sqlite.zst'
+        with workload.opened(self.source, 'sqlite', create=True):
+            pass
 
-    def read(self, count, receipts):
-        raw = self.target.read_bytes()
-        self.assertNotIn(b'\r', raw)
-        self.assertTrue(raw.endswith(b'\n'))
-        lines = raw.splitlines(keepends=True)
-        self.assertEqual(len(lines), 2 + count + receipts)
-        header, *rows, footer = [json.loads(line.decode('utf-8')) for line in lines]
-        self.assertEqual(footer, dict(nodes=count, receipts=receipts,
-                                      sha256=hashlib.sha256(b''.join(lines[:-1])).hexdigest()))
-        for row in rows[:count]:
-            self.assertEqual(set(row), {'node', 'parent', 'step', 'state', 'private', 'summary'})
-        return header, rows[:count], rows[count:], footer
+    def tearDown(self):
+        self.assertFalse(list(self.folder.rglob('.convert-*')))
 
-    def test_cli_read_only_no_preferences_and_no_overwrite(self):
-        before = self.source.read_bytes()
-        stamp = self.source.stat().st_mtime_ns
-        args = [sys.executable, '-B', tool.__file__, self.source, self.target]
+    def export(self):
+        return tool.export(self.source, self.target, options=workload.OPTIONS)
+
+    def test_cli_read_only_and_no_overwrite(self):
+        self.source.chmod(0o400)
+        before, stamp = self.source.read_bytes(), self.source.stat()
+        options = self.folder / 'options.json'
+        options.write_text(workload.OPTIONS.model_dump_json())
+        args = [sys.executable, '-B', tool.__file__, self.source, self.target, '--options', options]
         result = subprocess.run(args, cwd=self.folder, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        header, nodes, _, footer = self.read(1, 0)
-        self.assertEqual(json.loads(result.stdout), footer)
-        self.assertEqual(header, dict(format='meanwhile.transfer/1', save_id=self.identity, active='main',
-                                      active_revision=0, branches={'main': dict(head=0, revision=0)},
-                                      tags={}, preferences={}))
-        self.assertEqual(nodes[0]['private'][game.MANIFEST], game.FORMAT)
-        self.assertIsNone(nodes[0]['parent'])
-        if os.name != 'nt':
-            self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
+        stream = subprocess.check_output(['zstd', '-qdc', self.target])
+        self.assertTrue(stream.startswith(b'meanwhile.store/2\0'))
+        self.assertEqual(json.loads(result.stdout), dict(format='meanwhile.store/2',
+                         sha256=hashlib.sha256(stream).hexdigest()))
+        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
         original = self.target.read_bytes()
         with self.assertRaises(FileExistsError):
-            tool.export(self.source, self.target)
+            self.export()
         with self.assertRaises(FileExistsError):
-            tool.export(self.source, self.source)
+            tool.export(self.target, self.target, options=workload.OPTIONS)
+        with self.assertRaises(ValueError):
+            tool.export(self.source, self.folder / 'retired.jsonl')
         self.assertEqual(self.target.read_bytes(), original)
         self.assertEqual(self.source.read_bytes(), before)
-        self.assertEqual(self.source.stat().st_mtime_ns, stamp)
-        self.assertEqual(set(self.folder.iterdir()), {self.source, self.target})
+        self.assertEqual(self.source.stat().st_mtime_ns, stamp.st_mtime_ns)
+        self.assertEqual(self.source.stat().st_ctime_ns, stamp.st_ctime_ns)
+        self.assertEqual(set(self.folder.iterdir()), {self.source, self.target, options})
 
-    def test_all_history_including_detached_leaf_receipts_and_private_memories(self):
-        event = dict(summary='shared', participants=['anna'], witnesses=['tursom'], perspectives={'anna': 'secret'})
-        simulation = dict(event_id='later', event_type='observation', projections_spec=[])
-        results = [dict(request_id='a', digest='1' * 64, result=dict(branch='side', node=3, step=2, text='a\r\n')),
-                   dict(request_id='z', digest='2' * 64, result=dict(branch='main', node=2, step=2,
-                        rendered='原文\n', text='old version\n原文\n\n', outcomes=[True, 1, None]))]
-        with closing(sqlite3.connect(self.source)) as db, db:
-            timeline.init_narration_length(db, '800-1200')
-            db.execute("INSERT INTO save_preferences VALUES ('other','001')")
-            timeline.play(db, turn(graph={'events': {'meeting': event}},
-                                   schedule=[dict(kind='lighting', scene='cafe', after=100, value='暗')]))
-            timeline.mark(db, 'tag', 1, branch=False)
-            timeline.mark(db, 'side', 1, branch=True)
-            timeline.play(db, turn(simulation={'schedule': [dict(task_id='later', due_time=99, event=simulation)]}),
-                          branch='main')
-            timeline.play(db, turn(graph={'events': {'meeting': None}}), branch='side')
-            timeline.move(db, 1, branch='main')  # node 2 is now completely unreferenced
-            for _ in range(timeline.INTERVAL):
-                timeline.play(db, turn(), branch='main')
-            timeline.mark(db, 'idle', 3, branch=True, activate=False)
-            for receipt in reversed(results):
-                db.execute('INSERT INTO turn_receipts VALUES (?,?,?)',
-                           (receipt['request_id'], receipt['digest'], json.dumps(receipt['result'])))
-            expected = list(timeline.iter_nodes(db))
-            summaries = [timeline.summary(db, n) for n, *_ in expected]
-        with patch.object(timeline, 'play', side_effect=AssertionError('must not replay turns')):
-            tool.export(self.source, self.target)
-        header, nodes, receipts, _ = self.read(len(expected), 2)
-        self.assertEqual(header, dict(format='meanwhile.transfer/1', save_id=self.identity, active='side',
-                        active_revision=3, branches={'side': dict(head=3, revision=1), 'idle': dict(head=3, revision=0),
-                        'main': dict(head=3 + timeline.INTERVAL, revision=3 + timeline.INTERVAL)},
-                        tags={'tag': 1}, preferences={'narration_length': '800-1200', 'other': '001'}))
-        self.assertEqual(receipts, results)
-        for row, (node, parent, step, facts), summary in zip(nodes, expected, summaries, strict=True):
-            self.assertEqual((row['node'], row['parent'], row['step']), (node, parent, step))
-            self.assertEqual(timeline._json(row['state']), timeline._json(facts))
-            self.assertEqual(row['summary'], summary)
-            self.assertNotIn('$blocks', row['private'])
-        self.assertTrue(nodes[1]['state']['pending'])
-        self.assertTrue(nodes[1]['state']['resources']['catalog'])
-        self.assertNotIn('meeting', nodes[3]['state']['graph']['events'])
-        self.assertFalse(any(key.startswith('@scope/actors/') for key in nodes[0]['private']))
-        accounts = {v['subject']: v['summary'] for k, v in nodes[3]['private'].items() if '/episodes/' in k}
-        self.assertEqual(accounts, {'anna': 'secret', 'tursom': 'shared'})
-        self.assertEqual(nodes[3]['private']['$serial'], 2)
-        self.assertTrue(nodes[2]['private']['$simulation'])
-        self.assertIn('scheduled/later', nodes[2]['private'])
-        self.assertIn('@schedule/000000000000000099/later', nodes[2]['private'])
-        self.assertNotIn('scheduled/later', nodes[4]['private'])
+    def test_all_history_including_undo_receipts_and_private_content(self):
+        first = workload.request(1, 'a', '原文\r\n\0', '坐下')
+        second = workload.request(2, 'z', '雪\nprivate', '站起')
+        denied = workload.query(3)
+        denied['token']['scope_grants'].clear()
+        with workload.opened(self.source, 'sqlite') as db:
+            one, two = db.apply('bench', first), db.apply('bench', second)
+            db.manage('bench', dict(cmd='undo', branch='main', expected_rev=3))
+            db.manage('bench', dict(cmd='create_branch', name='idle', from_branch='main', at=2))
+            db.manage('bench', dict(cmd='tag', name='before undo', branch='main', at=3))
+            catalog = db.manage('bench', dict(cmd='list_branches'))
+            views = [db.query('bench', workload.query(i)) for i in (2, 3, 4)]
+            workload.check_page(views[2], 4, '原文\r\n\0', '坐下')
+            expected = history(db)
+            with self.assertRaises(MeanwhileError) as hidden:
+                db.query('bench', denied)
+            self.assertEqual(hidden.exception.code, ErrorCode.NOT_FOUND)
+        restored = self.folder / 'restored.sqlite'
+        with patch.object(NativeEngine, 'apply', side_effect=AssertionError('must not replay to export')):
+            digest = self.export()['sha256']
+            migration.convert(self.target, restored, options=workload.OPTIONS, expect_digest=digest)
+        with workload.opened(restored, 'sqlite') as db:
+            self.assertEqual(db.manage('bench', dict(cmd='list_branches')), catalog)
+            self.assertEqual(history(db), expected)
+            self.assertEqual([db.query('bench', workload.query(i)) for i in (2, 3, 4)], views)
+            self.assertEqual(db.apply('bench', first), {**one, 'replayed': True})
+            self.assertEqual(db.apply('bench', second), {**two, 'replayed': True})
+            with self.assertRaises(MeanwhileError) as caught:
+                db.query('bench', denied)
+            self.assertEqual(caught.exception.code, hidden.exception.code)
 
-    def test_program_generations_pending_and_opaque_records_by_original_key(self):
-        pending = {'pending': {'token': {'frozen': [None, True, 1], 'timestamp': 77}}}
-        with closing(sqlite3.connect(self.source)) as db, db:
-            program = store.TimelineStore(db)
-            program.create('bound', 'plan', {'A': {'value': 1}}, pending, {'scopes': [{'id': 'A', 'gen': 1}]})
-            program.publish('bound', 1, {'A': {'value': 2}}, {}, {'scopes': [{'id': 'A', 'gen': 2}]})
-            program.rewind('bound', 1, 2)
-            view = timeline.reader(db, 2)
-            extra = {'opaque/\n雪': [False, 0, None], '@scope/custom': {'nested': {'': 'x'}}}
-            root = view.store.update(view.root, extra)
-            timeline._promote(db, 2, {**view.hot, '$blocks': root})
-            view.store.update('', {'unreachable': 1})
-            tags = dict(db.execute('SELECT name,node FROM tags'))
-        tool.export(self.source, self.target)
-        header, nodes, _, _ = self.read(3, 0)
-        self.assertEqual(header['tags'], tags)
-        self.assertEqual(header['branches']['bound'], dict(head=1, revision=3))
-        self.assertNotIn(store.ARTIFACT, nodes[0]['private'])
-        for gen in (1, 2):
-            private = nodes[gen]['private']
-            self.assertEqual(private[store.ARTIFACT], 'plan')
-            self.assertEqual(private[store.EXEC], pending if gen == 1 else {})
-            self.assertEqual(private[store.META], {'scopes': [{'id': 'A', 'gen': gen}]})
-            self.assertEqual(private[store.CONTENT + 'A'], [gen, {'value': gen}])
-            self.assertNotIn('unreachable', private)
-            self.assertNotIn(store.PREFIX, json.dumps(nodes[gen]['state']))
-        for key, value in extra.items():
-            self.assertEqual(nodes[2]['private'][key], value)
-            self.assertNotIn(key, nodes[1]['private'])
+    def test_workspace_manifest_and_pack_bridge_locks(self):
+        engine = NativeEngine(meanwhile_v2, msgpack)
+        host = LocalWorkspaces(self.folder / 'host', engine, [workload.DOC])
+        host.create(Create(id='demo', packs=['bench'], initial_nodes={'s': ['page']}))
+        engine.close('demo')
+        folder = host.path('demo')
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        options = migration.read_options(folder / 'manifest.json')
+        tool.export(folder / 'store', self.target, options=options)
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+        destination = self.folder / 'restored.sqlite'
+        bridges = [dict(id='link', from_scope='s', to_scope='other', channel='events', allowed_fields=['body'])]
+        for wrong in (StoreOptions(), StoreOptions(docs=options.docs, bridges=bridges)):
+            with self.assertRaises(MeanwhileError) as error:
+                migration.convert(self.target, destination, options=wrong)
+            self.assertEqual(error.exception.code, ErrorCode.VERSION_CONFLICT)
+            self.assertFalse(destination.exists())
+        migration.convert(self.target, destination, options=options)
+        with workload.opened(destination, 'sqlite') as db:
+            workload.check_commit(db.apply('bench', workload.request(1, 'new', 'after restore')), 2)
 
-    def test_sparse_ids_from_legacy_copy_are_not_renumbered(self):
-        copy = self.folder / 'sparse.sqlite'
-        with closing(sqlite3.connect(self.source)) as db, db, closing(sqlite3.connect(copy)) as dest, dest:
-            timeline.play(db, turn())
-            timeline.move(db, 0)
-            timeline.play(db, turn())
-            timeline.play(db, turn())
-            timeline.schema(dest)
-            timeline.export(db, dest, 3)
-        tool.export(copy, self.target)
-        header, nodes, _, _ = self.read(3, 0)
-        self.assertEqual(header['branches']['main'], dict(head=3, revision=0))
-        self.assertEqual([(n['node'], n['parent'], n['step']) for n in nodes],
-                         [(0, None, 0), (2, 0, 1), (3, 2, 2)])
+    def test_every_view_and_receipt_across_page_boundaries(self):
+        for count, diverse in ((0, False), (65, False), (130, True)):
+            with self.subTest(count=count), TemporaryDirectory(dir=self.folder) as directory:
+                stats = check(Path(directory), count, diverse)
+                self.assertEqual(stats['verified_nodes'], count + 2)
+                self.assertEqual(stats['verified_receipts'], count)
 
     def test_corruption_never_publishes_or_leaves_temp(self):
-        with closing(sqlite3.connect(self.source)) as db, db:
-            timeline.play(db, turn())
-            timeline.move(db, 0)
-        clean = self.source.read_bytes()
-        for sql in ('PRAGMA user_version=11', 'CREATE TABLE other(x)', "INSERT INTO tags VALUES ('bad',99)",
-                    'DELETE FROM summaries WHERE id=1', "UPDATE nodes SET snapshot='{}' WHERE id=1",
-                    "INSERT INTO turn_receipts VALUES ('r','digest','[]')",
-                    "INSERT INTO turn_receipts VALUES ('r','digest','{\"x\":1,\"x\":2}')",
-                    "INSERT INTO turn_receipts VALUES ('r','digest','{\"x\":NaN}')",
-                    "UPDATE active SET revision=-1", 'DELETE FROM cas_objects'):
-            with self.subTest(sql=sql), TemporaryDirectory(dir=self.folder) as output:
-                self.source.write_bytes(clean)
-                with closing(sqlite3.connect(self.source)) as db, db:
-                    db.execute('PRAGMA foreign_keys=OFF')
-                    db.execute(sql)
-                with self.assertRaises((ValueError, sqlite3.Error)):
-                    tool.export(self.source, Path(output) / 'bad.jsonl')
+        self.export()
+        stream = subprocess.check_output(['zstd', '-qdc', self.target])
+        for broken in (b'meanwhile.transfer/1\n', stream[:10], stream[:-1], stream + b'\0',
+                       stream[:-32] + bytes(32), stream.replace(b'config/2', b'config/1', 1)):
+            with self.subTest(length=len(broken)), TemporaryDirectory(dir=self.folder) as output:
+                target = Path(output) / 'failed.blobdb.zst'
+                self.target.write_bytes(subprocess.check_output(['zstd', '-qc'], input=broken))
+                with self.assertRaises(MeanwhileError):
+                    tool.export(self.target, target, options=workload.OPTIONS)
                 self.assertEqual(list(Path(output).iterdir()), [])
 
-    def test_sidecars_wal_and_missing_input(self):
-        with self.assertRaises(ValueError):
-            tool.export(self.folder / 'missing', self.target)
+    def test_sidecars_missing_and_foreign_input(self):
+        with self.assertRaises(FileNotFoundError):
+            tool.export(self.folder / 'missing.sqlite', self.target)
         for suffix in ('-wal', '-shm', '-journal'):
             path = self.source.with_name(self.source.name + suffix)
             with self.assertRaises(ValueError):
                 tool.export(self.source, path)
             path.touch()
             with self.assertRaises(ValueError):
-                tool.export(self.source, self.target)
+                self.export()
             path.unlink()
-        with closing(sqlite3.connect(self.source)) as db:
-            db.execute('PRAGMA journal_mode=WAL')
-        with self.assertRaisesRegex(ValueError, 'rollback-journal'):
-            tool.export(self.source, self.target)
+        self.source.write_bytes(b'{"format":"meanwhile.transfer/1"}\n')
+        with self.assertRaises(MeanwhileError):
+            self.export()
         self.assertEqual(list(self.folder.iterdir()), [self.source])
 
     def test_refuse_changed_source_before_publish(self):
-        write = tool._write
+        write = migration._transfer
 
-        def change(db, stream):
-            self.assertEqual(db.execute('PRAGMA query_only').fetchone(), (1,))
-            footer = write(db, stream)
+        def change(*args):
+            result = write(*args)
             stamp = self.source.stat().st_mtime_ns
             os.utime(self.source, ns=(stamp, stamp + 10**10))
-            return footer
+            return result
 
-        with patch.object(tool, '_write', change), self.assertRaisesRegex(ValueError, 'source changed'):
-            tool.export(self.source, self.target)
+        with patch.object(migration, '_transfer', change), self.assertRaisesRegex(ValueError, '源档'):
+            self.export()
         self.assertEqual(list(self.folder.iterdir()), [self.source])
 
     def test_failure_during_readback_and_racing_destination(self):
         with patch.object(hashlib, 'file_digest', return_value=hashlib.sha256()), self.assertRaisesRegex(
-                ValueError, 'readback'):
-            tool.export(self.source, self.target)
+                ValueError, '回读'):
+            self.export()
         self.assertEqual(list(self.folder.iterdir()), [self.source])
-        publish = tool.local_files.publish_new
+        publish = os.link
 
-        def race(folder, tmp, name):
+        def race(src, dst):
             self.target.write_bytes(b'created by another process')
-            publish(folder, tmp, name)
+            publish(src, dst)
 
-        with patch.object(tool.local_files, 'publish_new', race), self.assertRaises(FileExistsError):
-            tool.export(self.source, self.target)
+        with patch.object(os, 'link', race), self.assertRaises(FileExistsError):
+            self.export()
         self.assertEqual(self.target.read_bytes(), b'created by another process')
         self.assertEqual(set(self.folder.iterdir()), {self.source, self.target})
 

@@ -277,6 +277,8 @@ def _calls(events):
                 failures['cli:' + finished['error_code']] += 1
             elif data['error_code']:
                 failures['runner:' + data['error_code']] += 1
+        elif name in ('workspace.batch', 'workspace.receipt'):
+            complete &= call == returned
         elif name == 'tool.delivered':
             complete &= call == returned
             if call == returned and data['chars'] > 0:
@@ -293,6 +295,20 @@ def _actions(events, delivered):
     attempted = previewed = exposed = raw = False
     for e in events:
         name, data, draft = e['event'], e['data'], e.get('draft_id')
+        if name == 'workspace.batch':
+            # A v2 preview is a complete proposed batch. A later successful
+            # replacement without operations withdraws that proposal.
+            if data['operations']:
+                attempted = True
+                if data['preview'] and data['status'] == 'confirmed':
+                    live.add(('workspace', 'preview'))
+                    previewed = True
+                    exposed |= e['call_index'] in delivered
+                elif not data['preview'] and not previewed:
+                    raw = True
+            elif data['status'] == 'confirmed':
+                live.discard(('workspace', 'preview'))
+            continue
         if data.get('path') == 'raw':
             if name == 'submit.started' and data['operations']:
                 attempted = raw = True
@@ -324,7 +340,7 @@ def _settlement(obs, after, end):
     return count, {c['request_ref'] for c in commits}
 
 
-def _reconcile(events, written, settled, target_ok, origins):
+def _reconcile(events, written, settled, target_ok, origins, delivered):
     starts = []
     confirmed = set()
     recovered = set()
@@ -333,14 +349,22 @@ def _reconcile(events, written, settled, target_ok, origins):
     for e in events:
         name, data = e['event'], e['data']
         ref = data.get('request_ref')
-        if name == 'submit.started':
+        if name == 'workspace.batch' and not data['preview']:
+            if data['op'] == 'apply':
+                starts.append(ref)
+            if data['status'] == 'confirmed':
+                confirmed.add(ref)
+            if data['status'] == 'replayed':
+                replayed = True
+        elif name == 'submit.started':
             starts.append(ref)
         elif name == 'submit.confirmed':
             if data['replayed']:
                 replayed = True
             else:
                 confirmed.add(ref)
-        elif name == 'recover.completed' and data['status'] in ('verified', 'cached'):
+        elif (name == 'recover.completed' and data['status'] in ('verified', 'cached')
+              or name == 'workspace.receipt' and e['call_index'] in delivered):
             if ref in starts:
                 recovered.add(ref)
             elif ref in origins:
@@ -377,7 +401,7 @@ def _turn(turn, events, obs, evidence, invalid, origins):
     count, written = _settlement(obs, after, end)
     settled = count is not None
     target = obs.get('target_ok')
-    rec = _reconcile(events, written, settled, target, origins)
+    rec = _reconcile(events, written, settled, target, origins, delivered)
     trace &= rec['attributed']
     rec['confirmation_unknown'] = rec['silent_commit'] and not trace
     infra = end.get('status') == 'infra_error' or rec['reconciliation'] == 'false_confirmation'
@@ -466,6 +490,7 @@ def assess(scenario: dict, events: list[dict], observations: list[dict], evidenc
         result = _turn(turn, streams[i], observed.get(i, {}), answers.get(i, {}), i in invalid, origins)
         rows.append(dict(run_id=run_id, turn_index=i, **result))
         for event in streams[i]:
-            if event['event'] == 'submit.started':
+            if (event['event'] == 'submit.started' or event['event'] == 'workspace.batch'
+                    and event['data']['op'] == 'apply' and not event['data']['preview']):
                 origins.setdefault(event['data']['request_ref'], i)
     return rows

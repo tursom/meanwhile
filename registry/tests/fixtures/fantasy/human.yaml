@@ -1,0 +1,35 @@
+format: meanwhile.package/2
+package_id: 8a8fd7bf-49d7-5f91-a6da-e23699b2411f
+id: human
+version: 1.0.0
+resources:
+- id: human.Types
+  resource_id: 45c4f2e4-c66c-5fd5-81b2-c93ec171ddbe
+  resource_version: 1.0.0
+  type: core.TypePackage
+  data:
+    ir: story.types/1
+    id: human
+    version: 1.0.0
+    definitions: {}
+    archetypes:
+      human.ModernHuman:
+        capabilities:
+        - biology.Body
+        - psychology.Mind
+        - cognition.Memory
+        - cognition.Planner
+        - cognition.Skills
+        - social.Relations
+        - social.Intimacy
+        - economy.Wallet
+        - inventory.Carrier
+        - equipment.Wearable
+        - anatomy.Hands
+        - anatomy.Expression
+        - anatomy.Pose
+        - spatial.Located
+        - perception.Local
+  metadata:
+    name: human
+requires: {}

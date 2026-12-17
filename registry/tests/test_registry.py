@@ -7,6 +7,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import pytest
 from fastapi.testclient import TestClient
 
+from meanwhile.contracts.packaging import fingerprint, parse_manifest, provides, release_digest
 from registry.backend.db import Namespace, Release, Submission, Token
 from registry.backend.main import app
 
@@ -88,22 +89,50 @@ def test_site_and_replay(site):
         assert c.get(receipt['url']).json() == receipt['release']
 
 
-def test_fantasy_real_five_packages(client):
-    from engine import resource_catalog
+@pytest.fixture
+def fantasy_packages():
+    # Original package.yaml bytes from c4b73f9. Pin both the canonical manifests
+    # and the complete provision lists independently of the worker under test.
+    root = Path(__file__).parent / 'fixtures' / 'fantasy'
+    expected = {
+        'human': ('8134b204313bd7235e8e23e719aadd3c907d559a6faf94c933b75a92fb57df70',
+                  'ef32f7e91bc7d794050aaeba58295c9cb0fca9bbc7813b8f3ce770bee2d9a5e4'),
+        'life': ('777e436dcf651d9aba4ab080db450688ad94013f504b893e942f25c934a30807',
+                 'b9716997a07de1d1d672de52c30a15caaf129a391f049d4c4f7f8c0ac409a164'),
+        'narrative': ('ea9066ab5279da60d26291b2a87111e3d07f9cc5cf62f473bbccd65c3466e568',
+                      '78d75b1ca986f11d366a7f4ebe4a6312e9868813c36c75592f9c3598a6a363b5'),
+        'shared': ('1d822ad381a305269ac5501f6dc2789ea94c3fa7a66ea5aa958ba39e102bcabb',
+                   '607b4f89b88c4807132da06c798659a909c925ef5fe1113412e0518c6515070f'),
+        'fantasy': ('dc2b5cb2e775231f9480e0c57842d28e2a2b48c9e0a7da1daaea4ae49340516d',
+                    '9b875d906f39858bd2370939380be57a900ea94bed0aae06e3c456ed4ccc0c5b'),
+    }
+    packages = {}
+    for name, digests in expected.items():
+        data = (root / f'{name}.yaml').read_bytes()
+        meta = parse_manifest(data.decode())
+        assert meta['id'] == name
+        assert (fingerprint(meta), fingerprint(provides(meta))) == digests
+        packages[name] = data, meta
+    return packages
 
-    root = Path(__file__).resolve().parents[2] / 'content'
-    expected = resource_catalog.load(['fantasy'], root=root)['packages']
-    assert set(expected) == {'fantasy', 'human', 'life', 'shared', 'narrative'}
+
+def test_fantasy_real_five_packages(client, fantasy_packages):
     locked = {}
-    for name, meta in expected.items():
-        data = (root / name / 'package.yaml').read_bytes()
-        deps = [locked[key] for key in meta['requires']]
+    for name, (data, meta) in fantasy_packages.items():
+        requires = meta.get('requires', {})
+        deps = [locked[key] for key in requires]
         body = draft(name, 'official', deps, raw=data.decode(), description='')
         result = post(client, body)
         doc = locked[name] = result['release']
         assert doc['format'] == 'meanwhile.release/2' and doc['package_id'] == meta['package_id']
-        assert doc['provides'] == resource_catalog.provides(resource_catalog.parse_manifest(data.decode()))
-        assert doc['digest'] == meta['digest']
+        assert doc['id'] == name and doc['version'] == meta['version']
+        assert doc['provides'] == provides(meta)
+        assert doc['digest'] == fingerprint(meta)
+        assert doc['requires'] == body['requires']
+        assert {k: v['version'] for k, v in doc['requires'].items()} == requires
+        assert doc['dependency_ids'] == meta.get('dependency_ids', {}) == {d['id']: d['package_id'] for d in deps}
+        assert doc['release_digest'] == release_digest(doc, {d['id']: d['release_digest'] for d in deps})
+        assert doc['validator'].startswith('meanwhile_v2:')
         assert doc['size'] == len(data) and doc['sha256'] == sha256(data).hexdigest()
         assert client.get(result['url'] + '/manifest').content == data
     page = client.get(PKG, params={'q': '林间药铺', 'cursor': ''}).json()
@@ -201,17 +230,21 @@ def inspect(c, body, headers):
 
 
 def test_repost_and_space_ownership(client):
-    from engine.resource_catalog import player_id
     alice, _ = token(client)
     bob, _ = token(client, 'bob')
-    uid = str(uuid4())
-    name = player_id(uid)
+    # UUID and its unpadded lowercase Base32 runtime name, fixed independently of the parser.
+    uid = '0194a72e-7c80-7b25-8c6e-5f1a3d927846'
+    name = 'pagkkolt4qb5slddol4nd3etyiy'
     raw = f'format: meanwhile.package/2\npackage_id: {uid}\nid: {name}\nversion: 1.0.0\nresources: []'
     assert client.get('/v1/info').json()['protocol'] == 'workshop.release/1'
     assert client.post('/v1/author-id', headers=alice, json={}).status_code in (404, 405)
     body = draft(raw=raw)
     assert inspect(client, body, bob).status_code == 403
-    assert inspect(client, body, alice).json()['package_id'] == uid
+    inspected = inspect(client, body, alice).json()
+    assert (inspected['package_id'], inspected['id']) == (uid, name)
+    mismatched = draft(raw=raw.replace(uid, str(uuid4())))
+    assert inspect(client, mismatched, alice).status_code == 422
+    assert client.post(SUB, headers=alice, json=mismatched).status_code == 422
     first = post(client, body, alice)['release']
     changed = draft(namespace='bob', raw=raw + '\n# new bytes')
     assert client.post(SUB, headers=bob, json=changed).status_code == 409

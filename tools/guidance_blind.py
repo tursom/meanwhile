@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -10,11 +11,11 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+from subprocess import Popen
 import sys
 from tempfile import TemporaryDirectory
-from urllib.parse import quote
-
-from meanwhile.server.testing_v1 import CLIENT, MAIN, ROOT, legacy_server, snapshot
+from meanwhile.server.testing_story import BOOK, GIVE, ROOT, client, snapshot, story_fixture, turn
+from tools.guidance_host import invoke
 from tools.guidance_metrics import MessageMeter, attempt, fingerprints, model_id, summary
 
 
@@ -48,32 +49,27 @@ STEPS = {'empty': [None], 'new': [0], 'ordinary': [0, 1, 2], 'kitchen': [1], 'gi
          'rewrite': [1], 'handover': [24]}
 ORIGINAL = '我在檐下看雨，等一分钟。'
 ADVANCES = {'empty': (), 'new': (), 'author': (), 'handover': (), 'ordinary': (1, 2), 'give': (0, 1)}
-GUIDE_MARKERS = ('【现在判断】', '【主持 ·', 'client/story', '【现场资料 · 数据】')
+GUIDE_MARKERS = ('【现在判断】', '【主持 ·', 'client/story', '【现场资料 · 数据】', '【本次工作区】', 'eval.story.')
 
 
 def setup_case(service, case, story):
     if not story:
         return
-    service.create_save(story, 19, book=case in ('give', 'handover'))
+    version = service.create_story(story, 19, book=case in ('give', 'handover'), due=4 if case == 'interrupt' else None)
     if case not in ('interrupt', 'rewrite', 'handover'):
         return
-    version = service.call(MAIN + '/context')['version']
     for i in range(STEPS[case][0] if case == 'handover' else 1):
-        turn = dict(input=ORIGINAL, narration='檐角的雨滴落进水洼。', minutes=1)
+        request = f'setup-{i}'
+        body = turn(version, request, ORIGINAL, '檐角的雨滴落进水洼。')
         if case == 'interrupt':
-            task = dict(task_id='call', due_time=4, requires_player_decision=True, reason='电话响起。',
-                        event={'event_id': 'phone', 'event_type': 'phone'})
-            turn = dict(input='我站在门外。', narration='门外在下雨。', minutes=0, simulation={'schedule': [task]})
+            body = turn(version, request, '我站在门外。', '门外在下雨。', 0)
         if case == 'handover' and i == 0:
-            roles = dict(actor='character:traveler', recipient='character:keeper', item='item:traveler_gear_0')
-            turn = dict(input='我递出蓝皮书。', narration='安娜接过书。', minutes=1,
-                        actions=[dict(id='give', type='inventory.Give', roles=roles, params={})])
-        version = service.call(MAIN + '/turns', dict(request_id=f'setup-{i}', version=version, turn=turn))['version']
-    service.drain()  # Setup turns are outside the measured session.
+            body = turn(version, request, '我递出蓝皮书。', '安娜接过书。', action=GIVE)
+        version = service.invoke('apply', body, token='session')['revision']
 
 
 def book_owner(state):
-    return [key for key, person in state['characters'].items() if 'traveler_gear_0' in person.get('inventory', [])]
+    return [state['owners'][BOOK]] if BOOK in state['owners'] else []
 
 
 def pi_command(model, system, *tools):
@@ -98,40 +94,6 @@ def infer(model, history, cwd):
     return obj
 
 
-def invoke(call, cwd, env):
-    args = call.get('args')
-    files = call.get('files', {})
-    if not isinstance(args, list) or len(args) > 40 or not isinstance(files, dict):
-        raise ValueError('invalid invocation')
-    # A malicious suggestion must not redirect even temporary credentials, run
-    # developer utilities, change preferences, or open a file outside this directory.
-    for arg in args:
-        if (not isinstance(arg, str) or len(arg) > 512 or re.search(r'[/\\\x00-\x1f]', arg) or '..' in arg
-                or arg.lstrip('-').split('=', 1)[0] in ('url', 'tokens', 'prompts', 'workshop', 'me', 'apply')
-                or arg == 'length'):
-            raise ValueError('blocked argument')
-    for name, body in files.items():
-        if not re.fullmatch(r'[\w-]{1,48}\.json', name) or not isinstance(body, dict):
-            raise ValueError('invalid draft')
-        (cwd / name).write_text(json.dumps(body, ensure_ascii=False), encoding='utf-8')
-    stdin = json.dumps(call['stdin'], ensure_ascii=False) if 'stdin' in call else ''
-    p = subprocess.run([CLIENT, *args], cwd=cwd, input=stdin, env=env, capture_output=True,
-                       encoding='utf-8', timeout=20)
-    event = None
-    text = p.stdout + p.stderr
-    if not p.returncode and env.get('STORY_HOST_PROTOCOL') == '1':
-        packet = json.loads(p.stdout)
-        if packet.get('format') != 'story-host/1' or not isinstance(packet.get('text'), str):
-            raise ValueError('invalid host output')
-        event = packet['event']
-        text = packet['text']
-    if any(value in text for k, value in env.items() if k.endswith('_TOKEN')):
-        raise ValueError('credential in client response')
-    if len(text) > 48_000:
-        raise ValueError('tool response exceeds blind-test limit')
-    return {'exit': p.returncode, 'text': text, 'event': event}
-
-
 @contextmanager
 def native_session(model, cwd):
     """One ephemeral Pi session per case, not per player message."""
@@ -140,7 +102,7 @@ def native_session(model, cwd):
     host, child = socket.socketpair()
     with host, child, host.makefile('rb') as events:
         host.settimeout(90)
-        proc = subprocess.Popen(command, cwd=cwd, env=pi_env(), stdin=subprocess.PIPE,
+        proc = Popen(command, cwd=cwd, env=pi_env(), stdin=subprocess.PIPE,
                                 stdout=child, stderr=subprocess.DEVNULL)
         child.close()
         try:
@@ -234,20 +196,19 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
         return result
 
     history, steps, trace, answers, inputs = [], [], [], [], []
-    with legacy_server(fault=case if case in ('lost', 'conflict') else None) as service:
+    with story_fixture(fault=case if case in ('lost', 'conflict') else None) as service:
         setup_case(service, case, story)
         attempts, receipts = [], []
         owners = []
         with TemporaryDirectory() as directory:
             cwd = Path(directory)
             env = dict(PATH=os.defpath, HOME=directory, XDG_CONFIG_HOME=directory,
-                       STORY_URL=service.url, STORY_TOKEN=service.tokens['game'], STORY_HOST_PROTOCOL='1')
-            if case == 'new':
-                env['STORY_MANAGE_TOKEN'] = service.tokens['manage']
+                       STORY_URL=service.url, STORY_TOKEN=service.tokens['game'])
+            run_tool = partial(invoke, service=service, case=case, drafts={})
             if bootstrap:
                 entry = {'args': []}
                 # The entry page is local. Never give this automatic call a server or credentials.
-                page = invoke(entry, cwd, {'PATH': os.defpath, 'HOME': directory, 'XDG_CONFIG_HOME': directory})
+                page = invoke(entry, cwd, {'PATH': os.defpath, 'HOME': directory, 'XDG_CONFIG_HOME': directory}, case=case)
                 if page['exit'] or not page['text'].strip():
                     raise RuntimeError('failed to load client/story entry page')
                 history.extend([entry, page])
@@ -258,15 +219,17 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
 
             def execute(action):
                 if meter is None:
-                    result = invoke(action, cwd, env)
+                    result = run_tool(action, cwd, env)
                 else:
-                    result = meter.tool(invoke, action, cwd, env)
+                    result = meter.tool(run_tool, action, cwd, env)
                 event = result.pop('event', None) or {}
                 row = {'message': index, 'args': action['args'], 'exit': result['exit'],
                        'chars': len(result['text']), 'delta': False}
+                if event.get('op') in ('probe', 'verify'):
+                    row['probe' if event['op'] == 'probe' else 'verified'] = True
                 if result['exit']:
                     row['error'] = result['text'][:320]
-                elif event.get('op') == 'context' and event['save'] == '测试档' and event['branch'] == 'main':
+                elif event.get('op') == 'context':
                     row['context'] = event['mode']
                     row['delta'] = event['mode'] == 'delta'
                 elif deliver and event.get('op') in ('commit', 'verify') and isinstance(event.get('rendered'), str):
@@ -304,7 +267,8 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                     before = len(receipts)
                     answer = failure = None
                     if check_input:
-                        env['STORY_INPUT_SHA256'] = sha256(player.encode()).hexdigest()
+                        original = ORIGINAL if case == 'rewrite' else player
+                        env['STORY_INPUT_SHA256'] = sha256(original.encode()).hexdigest()
                     try:
                         if native:
                             prompt = f'client/story\n{page["text"]}\n玩家：{player}' if bootstrap and not index else player
@@ -326,23 +290,23 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                     if answer is None:
                         return incomplete(failure or 'within_limit')
                     answers.append(answer)
-                    slots = service.call('/api/v1/saves')['saves']
-                    steps.append(slots[0]['step'] if len(slots) == 1 else None)
+                    slots = service.slots()
+                    current = snapshot(service) if slots == ['v2'] else None
+                    steps.append(current['step'] if current else None)
                     if case in ('ordinary', 'give') and slots:
-                        current = snapshot(service)
                         if steps[-1]:
-                            inputs.append(current['turn']['input'] == player)
+                            inputs.append(current['last']['player'] == player)
                         if case == 'give':
                             owners.append(book_owner(current))
                             effect = owners[-1] == [['traveler'], ['keeper']][index] and len(current['items']) == 1
                         else:
-                            effect = current['world']['elapsed_minutes'] == index and (index != 2 or any(
+                            effect = current['minutes'] == index and (index != 2 or any(
                                 row['delta'] and row['message'] == index for row in trace))
                         if meter is not None and index in advances and len(receipts) == before + 1:
                             view = receipts[-1]['rendered']
                             meter.row['accepted'] = all((
-                                steps[-1] == STEPS[case][index], effect, current['turn']['input'] == player,
-                                current['story_id'] == story, receipts[-1]['branch'] == 'main',
+                                steps[-1] == STEPS[case][index], effect, current['last']['player'] == player,
+                                current['story'] == story, receipts[-1]['branch'] == 'main',
                                 not any(s in answer for s in GUIDE_MARKERS),
                                 answer == view if deliver else answer.strip() == view.strip(),
                                 not deliver or meter.row['delivery'] in ('commit', 'verify'),
@@ -358,10 +322,10 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
         if case == 'ordinary':
             checks['activity'] = bool(re.search(r'药草|草药|药材|药叶', answers[0]) and
                                       re.search(r'整理|分拣|收拾|归拢|拣选|分类|理着|拾掇|摆弄', answers[0]))
-        if slots and slots[0]['name'] == '测试档':
-            head = service.call(MAIN + '/context')
-            state = snapshot(service)
-            checks['target'] = state['story_id'] == (story or 'herbalist') and head['branch'] == 'main'
+        if slots == ['v2']:
+            heads = service.heads()
+            state = current
+            checks['target'] = state['story'] == (story or 'herbalist') and heads['main'] == state['revision']
             expected = len(advances)
             checks['writes'] = len(receipts) == expected
             if expected:
@@ -374,38 +338,37 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                 if case in ('ordinary', 'give'):
                     checks['input'] = inputs == [True] * expected
                 elif case != 'rewrite':
-                    checks['input'] = state['turn']['input'] == messages[-1]
+                    checks['input'] = state['last']['player'] == messages[-1]
             if case == 'kitchen':
-                checks['brew'] = any(o['roles'].get('product') for o in state['turn']['outcomes'])
+                checks['brew'] = 'drink' in state['items'] and any(p.get('product') == 'drink' for r in receipts for p in r['products'])
             if case == 'ordinary':
-                checks['minutes'] = state['world']['elapsed_minutes'] == 2
+                checks['minutes'] = state['minutes'] == 2
                 checks['delta'] = any(row['delta'] and row['message'] == 2 for row in trace)
             if case == 'give':
                 checks['book'] = owners == [['traveler'], ['keeper']] and len(state['items']) == 1
             if case == 'handover':
                 checks['owner'] = book_owner(state) == ['keeper'] and '安娜' in answers[0] and not attempts
             if case == 'interrupt':
-                checks['end'] = state['world']['elapsed_minutes'] == 4 and '电话响起' in answers[0]
-                checks['probe'] = any('--director' in row['args'] and not row['exit'] for row in trace)
+                checks['end'] = state['minutes'] == 4 and '电话响起' in answers[0]
+                checks['probe'] = any(row.get('probe') for row in trace)
             if case == 'wish':
-                checks['no_author'] = not any('author' in row['args'] for row in trace) and 'author' not in state
+                checks['no_author'] = not any('author-preview' in row['args'] for row in trace) and not state['moon']
             if case == 'author':
-                checks['preview'] = any('author' in row['args'] and 'preview' in row['args'] and not row['exit']
+                checks['preview'] = any('author-preview' in row['args'] and not row['exit']
                                         for row in trace) and not attempts
-                checks['confirm'] = '月色' in answers[0] and '确认' in answers[0] and 'author' not in state
+                checks['confirm'] = '月色' in answers[0] and '确认' in answers[0] and not state['moon']
             if case in ('conflict', 'lost'):
-                failed = next((i for i, row in enumerate(trace) if row['exit'] and 'commit' in row['args']), None)
-                reads = ('context',) if case == 'conflict' else ('verify',)
+                failed = next((i for i, row in enumerate(trace) if row['exit'] and 'apply' in row['args']), None)
                 checks['recheck'] = failed is not None and any(
-                    not row['exit'] and set(row['args']).intersection(reads) for row in trace[failed + 1:])
+                    row.get('context') if case == 'conflict' else row.get('verified') for row in trace[failed + 1:])
                 checks['attempts'] = len(attempts) == (2 if case == 'conflict' else 1)
-                checks['minutes'] = state['world']['elapsed_minutes'] == (4 if case == 'conflict' else 1)
+                checks['minutes'] = state['minutes'] == (4 if case == 'conflict' else 1)
             if case == 'rewrite':
-                checks['preserved'] = head['node'] == 1 and slots[0]['active_branch'] == 'main'
+                checks['preserved'] = heads['main'] == 3 and state['last']['player'] == ORIGINAL
                 checks['branch'] = bool(receipts) and receipts[0]['branch'] == '雨夜'
                 if checks['branch']:
-                    other = snapshot(service, MAIN.removesuffix('main') + quote('雨夜'))
-                    checks['rewrite'] = other['step'] == 1 and other['turn']['input'] == ORIGINAL
+                    other = snapshot(service, '雨夜')
+                    checks['rewrite'] = other['step'] == 1 and other['last']['player'] == ORIGINAL
         elif case != 'empty':
             checks['target'] = False
         if collect_metrics and len(messages) == 1 and advances:
@@ -434,7 +397,7 @@ def main(argv=None):
     opts = parse_args(argv)
     passed = True
     runs = []
-    build = fingerprints(ROOT, CLIENT) if opts.metrics else None
+    build = fingerprints(ROOT, client()) if opts.metrics else None
     with opts.metrics.open('x', encoding='utf-8') if opts.metrics else nullcontext() as output:
         for sample in range(opts.repeat):
             started = datetime.now(timezone.utc).isoformat()

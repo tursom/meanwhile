@@ -1,5 +1,0 @@
-pydantic>=2.14,<3
-PyYAML>=6.0.3,<7
-networkx>=3.5,<4
-argon2-cffi>=25.1,<26
-portalocker>=3.2,<4

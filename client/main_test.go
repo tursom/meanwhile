@@ -56,7 +56,7 @@ func serveRaw(t *testing.T, h http.HandlerFunc) string {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	t.Setenv("STORY_URL", srv.URL+"/")
-	for _, key := range []string{"STORY_TOKEN", "STORY_AUTHOR_TOKEN", "STORY_MANAGE_TOKEN", "STORY_ADMIN_TOKEN"} {
+	for _, key := range []string{"STORY_TOKEN", "STORY_AUTHOR_TOKEN", "STORY_MANAGE_TOKEN", "STORY_ADMIN_TOKEN", "STORY_COLLAB_TOKEN", "STORY_WORKSPACE"} {
 		unsetEnv(t, key)
 	}
 	t.Setenv("STORY_SAVE", "")

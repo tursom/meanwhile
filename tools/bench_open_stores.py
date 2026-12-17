@@ -1,10 +1,9 @@
-"""Linux resource use with multiple WorldStore handles in one reader process.
+"""Linux resource use with multiple v2 handles in one reader process.
 
-Run with the release python,lsm extension and engine/ on PYTHONPATH. A separate
-writer creates independent stores so its allocations don't affect reader RSS.
+A separate writer creates independent stores so its allocations don't affect reader RSS.
 """
 import argparse
-from contextlib import closing, ExitStack
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import random
@@ -13,7 +12,11 @@ import sys
 import tempfile
 from time import perf_counter_ns
 
-from bench_world_store import BACKENDS, command, payload, sample
+if __name__ == '__main__' and not __package__:
+    from launch import as_module
+    as_module(__file__)
+from tools import store_workload as workload
+from tools.bench_world_store import BACKENDS, page, sample
 
 
 def resources():
@@ -29,22 +32,14 @@ def resources():
 
 
 def build(root, backend, slots, case, count):
-    from native_story import Story
-
     for slot in range(slots):
-        with closing(Story(root / str(slot), backend=backend, create=True)) as db:
-            db._call('start', save_id=str(slot), state={'step': 0, 'page': None, 'pose': 0})
+        with workload.opened(root / str(slot), backend, create=True, nodes=[str(slot)]) as db:
             for i in range(1, count + 1):
-                result = json.loads(db._world.execute(command(case, i)))
-                if not result['published'] or result['result']['node'] != i:
-                    raise RuntimeError(result)
-            if backend != 'sqlite':
-                db._world.flush_lsm()
+                req = workload.request(i, str(i), *page(case, i), slot=str(slot), echo=case == 'turn')
+                workload.check_commit(db.apply('bench', req), i + 1)
 
 
 def measure(root, backend, sizes, case, count):
-    from native_story import Story
-
     order = list(range(1, count + 1))
     random.Random(923).shuffle(order)
     baseline = resources()
@@ -53,28 +48,27 @@ def measure(root, backend, sizes, case, count):
     with ExitStack() as stack:
         for size in sizes:
             for slot in range(len(stores), size):
-                db = stack.enter_context(closing(Story(root / str(slot), backend=backend)))
-                info = db.info()
-                if (info['save_id'] != str(slot) or
-                        info['branches']['main'] != dict(head=count, revision=count)):
+                db = stack.enter_context(workload.opened(root / str(slot), backend))
+                info = db.manage('bench', {'cmd': 'list_branches'})
+                if info['branches'] != {'main': count + 1}:
                     raise RuntimeError(info)
                 stores.append(db)
             # Visit every historical value once per handle at this stage. The
             # second pass measures interleaved reads while all handles stay open.
             for i in order:
-                expected = payload(case, i)
-                for db in stores:
-                    if db.read(i, 'page') != expected:
-                        raise RuntimeError(f'warmup mismatch at node {i}')
+                expected = page(case, i)
+                for slot, db in enumerate(stores):
+                    value = db.query('bench', workload.query(i + 1, str(slot)))
+                    workload.check_page(value, i + 1, *expected)
             times = []
             for i in reversed(order):
-                expected = payload(case, i)
-                for db in stores:
+                expected = page(case, i)
+                for slot, db in enumerate(stores):
+                    query = workload.query(i + 1, str(slot))
                     start = perf_counter_ns()
-                    value = db.read(i, 'page')
+                    value = db.query('bench', query)
                     times.append(perf_counter_ns() - start)
-                    if value != expected:
-                        raise RuntimeError(f'read mismatch at node {i}')
+                    workload.check_page(value, i + 1, *expected)
             stages.append(dict(stores=size, reads=len(times), read_us=sample(times), **resources()))
     return dict(backend=backend, case=case, commits_per_store=count, baseline=baseline,
                 stages=stages, closed=resources())
@@ -82,7 +76,7 @@ def measure(root, backend, sizes, case, count):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path('native/target'))
+    parser.add_argument('--root', type=Path, default=Path('/var/tmp'))
     parser.add_argument('--backends', nargs='+', choices=BACKENDS, default=BACKENDS)
     parser.add_argument('--sizes', nargs='+', type=int, default=[1, 4, 8, 16])
     parser.add_argument('--case', choices=('turn', 'large'), default='large')

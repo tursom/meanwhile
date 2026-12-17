@@ -5,11 +5,69 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
 	"story/internal/gen"
 )
+
+func workspaceRun(t *testing.T, wantError bool, input string, args ...string) string {
+	t.Helper()
+	var out strings.Builder
+	err := runCLI(args, strings.NewReader(input), &out)
+	if (err != nil) != wantError || err != nil && out.Len() != 0 {
+		t.Fatalf("%v: output=%q err=%v", args, out.String(), err)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return out.String()
+}
+
+func TestWorkspaceRoutesMatchPublishedContract(t *testing.T) {
+	data, err := os.ReadFile("../schema/openapi.json")
+	if os.IsNotExist(err) {
+		t.Skip("standalone client")
+	}
+	var spec struct {
+		Paths map[string]map[string]json.RawMessage
+	}
+	if err != nil || json.Unmarshal(data, &spec) != nil {
+		t.Fatalf("invalid OpenAPI: %v", err)
+	}
+	for command, op := range endpoints {
+		if spec.Paths[op.path][strings.ToLower(op.method)] == nil {
+			t.Errorf("%s not in OpenAPI", command)
+		}
+	}
+}
+
+func TestWorkspaceCredentialIsolation(t *testing.T) {
+	for _, tc := range []struct{ command, token, path string }{
+		{"list", manageToken, gen.WorkspacesPath},
+		{"author-preview", authorToken, gen.WorkspacesIdStoryAuthorPreviewPath},
+		{"review", collabToken, gen.WorkspacesIdCollabReviewsPath},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			calls := 0
+			serveRaw(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Header.Get("Authorization") != "Bearer "+tc.token || r.URL.Path != strings.Replace(tc.path, "{id}", "demo", 1) {
+					t.Error("credential or workspace mismatch")
+				}
+				w.WriteHeader(403)
+			})
+			for _, env := range []string{gameToken, manageToken, collabToken, authorToken} {
+				t.Setenv(env, env)
+			}
+			workspaceRun(t, true, "{}", "--workspace", "demo", tc.command)
+			if calls != 1 {
+				t.Errorf("got %d calls, want one", calls)
+			}
+		})
+	}
+}
 
 func TestExecution(t *testing.T) {
 	for _, tc := range []struct{ cmd, status, input string }{
@@ -46,7 +104,9 @@ func TestExecution(t *testing.T) {
 			if tc.cmd == "apply" {
 				args = append(args, "--request-id", "input-id")
 			}
-			invoke(t, tc.input, response, append(args, tc.cmd, "-")...)
+			if got := workspaceRun(t, false, tc.input, append(args, tc.cmd, "-")...); got != response {
+				t.Fatalf("unexpected receipt: %s", got)
+			}
 		})
 	}
 }
@@ -54,12 +114,12 @@ func TestExecution(t *testing.T) {
 func TestV2RejectsConflictsBeforeIO(t *testing.T) {
 	serveRaw(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected network request") })
 	t.Setenv("STORY_TOKEN", "game-secret")
-	failure(t, `{}`, "--workspace", "..", "query")
-	failure(t, `{}`, "--workspace", "old", "--save", "new", "query")
-	failure(t, `{"token":null}`, "--workspace", "id", "apply")
-	failure(t, `{"branch":"other"}`, "--workspace", "id", "--branch", "main", "query")
-	failure(t, `{"batch":{"request_id":"other"}}`, "--workspace", "id", "--request-id", "id", "apply")
-	failure(t, `{}`, "--workspace", "id", "--request-id", "id", "resume")
+	workspaceRun(t, true, `{}`, "--workspace", "..", "query")
+	workspaceRun(t, true, `{}`, "--workspace", "old", "--save", "new", "query")
+	workspaceRun(t, true, `{"token":null}`, "--workspace", "id", "apply")
+	workspaceRun(t, true, `{"branch":"other"}`, "--workspace", "id", "--branch", "main", "query")
+	workspaceRun(t, true, `{"batch":{"request_id":"other"}}`, "--workspace", "id", "--request-id", "id", "apply")
+	workspaceRun(t, true, `{}`, "--workspace", "id", "--request-id", "id", "resume")
 }
 
 func TestV2Error(t *testing.T) {
@@ -68,7 +128,7 @@ func TestV2Error(t *testing.T) {
 		io.WriteString(w, `{"error":{"code":"VERSION_CONFLICT","detail":"old game-secret","written":false,"span":{"pack_id":"example","rule":"Read","line":3,"col":4},"context":{}}}`)
 	})
 	t.Setenv("STORY_TOKEN", "game-secret")
-	msg := failure(t, `{}`, "--save", "id", "query")
+	msg := workspaceRun(t, true, `{}`, "--save", "id", "query")
 	guideContains(t, msg, "VERSION_CONFLICT", "written=false", "old [redacted]", "3:4")
 	if strings.Contains(msg, "game-secret") {
 		t.Fatal("secret in error")
@@ -80,6 +140,6 @@ func TestGeneratedCatalog(t *testing.T) {
 		t.Error("unsafe command or constraint")
 	}
 	for cmd, name := range map[string]string{"query": "std.time_stepped.Clock", "apply": "std.time_stepped.Advance"} {
-		guideContains(t, guideRun(t, "", cmd, "--help"), name, "ref(node)")
+		guideContains(t, workspaceRun(t, false, "", cmd, "--help"), name, "ref(node)")
 	}
 }

@@ -1,5 +1,6 @@
-# Install from the repository root so the isolated validation worker can import meanwhile.
+# Install both local projects from the repository root for the isolated worker.
 .
+./native/v2/crates/py
 fastapi==0.168.1
 uvicorn==0.57.0
 SQLAlchemy==2.0.59

@@ -32,6 +32,15 @@ fn store() -> Backend {
 fn snapshot(db: &dyn WorldStore) -> Box<dyn Snapshot> {
     db.open_snapshot("main", None).unwrap()
 }
+#[test]
+fn initial_nodes_receipt_round_trip() {
+    let db = store();
+    let nodes = BTreeMap::from([(scope(), BTreeSet::from([nid("clock")]))]);
+    let rev = meanwhile_store::initialize_nodes(&db, nodes).unwrap();
+    let receipt = db.get_receipt("").unwrap().unwrap();
+    assert_eq!(receipt.revision, rev);
+    assert_eq!(receipt.payload, Value::Null);
+}
 fn receipt(request: &str) -> Receipt {
     Receipt {
         request_id: request.into(),

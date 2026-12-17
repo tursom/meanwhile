@@ -25,9 +25,11 @@ def fingerprints(root, client):
             h.update(sha256(path.read_bytes()).digest())
         return h.hexdigest()
 
-    return dict(client=digest([client]), templates=digest((root / 'engine/guidance/story').rglob('*.md')),
-                harness=digest([root / 'tools' / name for name in
-                                ('guidance_blind.py', 'guidance_metrics.py', 'guidance_native.ts')]))
+    return dict(client=sha256(client.read_bytes()).hexdigest(),
+                templates=digest(p for p in (root / 'meanwhile/contracts/guidance/story').rglob('*')
+                                 if p.is_file() and p.suffix in ('.md', '.yaml', '.json')),
+                harness=digest([root / 'evaluation/story/blueprint.yaml', *root.joinpath('tools').glob('guidance*.*'),
+                                *root.joinpath('meanwhile/server').glob('testing*.py')]))
 
 
 def attempt(message, elapsed_ms):

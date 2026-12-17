@@ -181,7 +181,7 @@ def test_conflicting_resource_revision():
 
 @pytest.mark.parametrize('name', ['life', 'human'])
 def test_legacy_programs_are_content_pinned(name):
-    raw = (ROOT / 'content' / name / 'package.yaml').read_text()
+    raw = (ROOT / 'registry/tests/fixtures/fantasy' / f'{name}.yaml').read_text(encoding='utf-8')
     result = validate(raw=raw, requires={}, dependencies={})
     assert result['validator'].endswith('+pinned:' + name)
     manifest = parse_manifest(raw)

@@ -1,7 +1,5 @@
-# Journal and recall experiments
+# Journal 与 recall 历史试验
 
-Run `cargo test --locked --manifest-path native/experiments/Cargo.toml` from the repository root with `patch` on `PATH`. This independent crate exercises the v1 SQLite and memory backends. Neither production workspace builds it.
+这里保留原来从 v1 生产文件剥离的研究模块、两个精度向量和检查点补丁，方便和新实现对照。试验需要 v1 私有事务结构，未加入 `native/v2` 构建。随 v1 内核退役，原来复制生产源码并注入试验代码的 Cargo 入口已移除。
 
-The trials need private fields and checkpoints inside a transaction. `build.rs` copies the v1 source and the experimental modules into Cargo's `OUT_DIR`, then applies `hooks.patch` there with zero fuzz. A failed hunk indicates that a checkpoint needs review against the current v1 implementation. The two JSON fixtures in `native/src/journal/layers/` are also consumed by the Python precision tests.
-
-For the optional cross-language tests, prepare `engine/.venv` and run `cargo test --locked --manifest-path native/experiments/Cargo.toml -- --ignored --skip measure_crowd`. The remaining ignored test is a Linux release-mode benchmark.
+历史试验的配套源码和运行说明见提交 `c4b73f9` 的 `native/experiments/`。当前运行时的快照、权限、内存和磁盘回归请执行[主工作区测试](../README.md)。

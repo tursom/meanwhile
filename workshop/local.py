@@ -5,10 +5,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 
-import resource_catalog as catalog
-import setting
-
 from meanwhile.contracts.packaging import RELEASE_FORMAT, parse_manifest, provides
+from registry.backend.worker import can_isolate, compile_packages
 from . import imports, trust
 from .locks import Conflict, digest, entries, serialize
 from .remote import MAX_BYTES, MAX_PACKAGES
@@ -64,13 +62,19 @@ def _revision_choices(manifests, paths, decisions, pins):
                     and isinstance(fields := item['data'].get('fields'), dict)
                     and all(isinstance(f, dict) and f.get('type') in ('text', 'texts', 'integer', 'boolean')
                             for f in fields.values())}
-    for uid, group in sorted(catalog.revision_groups(resolved).items()):
+    groups = defaultdict(list)
+    for name in sorted(resolved):
+        package = resolved[name]
+        items = {item['id']: item for item in package['resources']}
+        for info in provides(package):
+            groups[info['resource_id']].append((info, items[info['id']]))
+    for uid, group in sorted(groups.items()):
         variants = defaultdict(list)
         for info, item in group:
             variants[info['resource_version'], info['definition_digest']].append((info, item))
         if len(variants) > 1:
             same_version = len({version for version, _ in variants}) < len(variants)
-            parallel = all(info['coexistence'] == 'parallel' and catalog.can_isolate(item)
+            parallel = all(info['coexistence'] == 'parallel' and can_isolate(item)
                            for info, item in group)
             choices = [_option('parallel', '分别绑定各自版本', None if parallel and not same_version else
                                '同版本摘要冲突' if same_version else '存在单例或无法隔离的定义')]
@@ -85,7 +89,7 @@ def _revision_choices(manifests, paths, decisions, pins):
                     elif version not in item.get('accepts', []):
                         reason = f"{item['id']} 未声明接受 {version}"
                     elif (item['type'] != target['type'] or item['type'] not in simple_types
-                          or not catalog.can_isolate(item) or 'extends' in item or 'extends' in target):
+                          or not can_isolate(item) or 'extends' in item or 'extends' in target):
                         reason = '类型、引用、继承或系统行为不能直接改绑'
                     if reason:
                         break
@@ -305,8 +309,7 @@ def preview(manager, snapshot, *, profile_id, manifests, workspace, decisions, e
         conflicts.extend(rows)
         if all(c['selected'] for c in rows):
             try:
-                with setting.use_manifests(resolved):
-                    pass
+                compile_packages(resolved, allow_parallel=True)
             except (ValueError, RecursionError) as exc:
                 errors.add(f'装配校验失败：{str(exc)[:1200]}')
             if not errors:

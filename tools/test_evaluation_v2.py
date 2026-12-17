@@ -1,23 +1,22 @@
 """Exercise the real client and both native execution paths without a live deployment."""
 import json
-import subprocess
 from uuid import uuid4
 
 from evaluation.runner import Runner
 from meanwhile.server.testing import ephemeral_server
+from meanwhile.server.testing_story import client
 
 
 def test_v2_client_and_disposable_host(tmp_path):
-    binary = tmp_path / 'story'
-    subprocess.run(['go', '-C', 'client', 'build', '-o', str(binary), '.'], check=True)
+    binary = client()
     with ephemeral_server() as s:
         path = '/api/v2/workspaces'
-        s.call(path, dict(id='fixture', packs=['std.speech', 'km.api'], initial_nodes={'s': ['player']}), 'manage')
+        s.call(path, dict(id='v2', packs=['std.speech', 'km.api'], initial_nodes={'s': ['player']}), 'manage')
         runner = Runner(uuid4().hex, binary, tmp_path, {'HOME': str(tmp_path), 'STORY_URL': s.url,
                                                       'STORY_TOKEN': s.tokens['game']})
 
         def invoke(op, **body):
-            result = runner.invoke(0, ['--workspace', 'fixture', '--json', op, '-'], stdin=json.dumps(body))
+            result = runner.invoke(0, ['--workspace', 'v2', '--json', op, '-'], stdin=json.dumps(body))
             assert result.returncode == 0, result.stderr
             runner.delivered(0, len(result.stdout))
             return json.loads(result.stdout)
@@ -33,6 +32,6 @@ def test_v2_client_and_disposable_host(tmp_path):
         reply = {'kind': 'unavailable', 'search_index': pending['requests'][0]['search_index'], 'reason': 'offline'}
         done = invoke('resume', continuation=pending['continuation'], payload=dict(kind='search', chunks=[reply]))
         assert done['status'] == 'done' and not done['complete']
-        assert s.call(path + '/fixture', token='manage')['branches'] == {'main': 2}
+        assert s.call(path + '/v2', token='manage')['branches'] == {'main': 2}
         assert runner.complete(0)
         assert s.tokens['game'] not in json.dumps(runner.events)

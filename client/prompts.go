@@ -19,13 +19,14 @@ func runPrompts(args []string, out io.Writer) error {
 	}
 	tool := filepath.Join(filepath.Dir(filepath.Dir(exe)), "tools", "story_prompts.py")
 	if info, err := os.Stat(tool); err != nil || !info.Mode().IsRegular() {
-		return errors.New("prompts 仅支持源码工作区，请在项目根目录使用 python3 -I tools/story_prompts.py")
+		return errors.New("prompts 仅支持源码工作区，请在项目根目录使用 python3 -m tools.story_prompts")
 	}
 	python := "python3"
 	if runtime.GOOS == "windows" {
 		python = "python"
 	}
-	cmd := exec.Command(python, append([]string{"-I", "-B", "-S", "-X", "utf8", tool}, args...)...)
+	cmd := exec.Command(python, append([]string{"-E", "-s", "-B", "-X", "utf8", "-m", "tools.story_prompts"}, args...)...)
+	cmd.Dir = filepath.Dir(filepath.Dir(tool))
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}

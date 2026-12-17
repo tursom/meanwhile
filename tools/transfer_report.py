@@ -1,33 +1,35 @@
-"""Audit a transfer-v1 batch, using the frozen repository as cwd. No inference."""
+"""Audit sealed paired transfer samples without inference or a live service."""
 
 import argparse
 from collections import Counter
-import json
 from pathlib import Path
-import sys
 
-sys.path.insert(0, str(Path.cwd()))
-from evaluation.archive import load
+from evaluation.archive import load, read_object, run_path
 from evaluation.metrics import summarize
-from story_server.evaluation.experiment import TRANSFER_CASES, transfer_plan
+from evaluation.story.experiment import TRANSFER_CASES, matches_baseline, scenario_source, transfer_plan
 from tools.guidance_cli import input_match
 
 
 def validated(root):
     root = root.resolve(strict=True)
-    summary = json.loads((root / 'summary.json').read_bytes())
+    summary = read_object(root / 'summary.json')
+    config = read_object(root / 'batch.json') if (root / 'batch.json').exists() else {}
     plan = list(transfer_plan())
     for i, entry in enumerate(summary['samples']):
         row = entry['row']
-        run = root / 'runs' / row['run_id']
+        run = run_path(root / 'runs', row['run_id'])
         manifest, events, (obs,), (text,) = load(run)
         case, seed = plan[i]
-        if not (entry['healthy'] and (entry['case'], entry['seed']) == (case, seed)
+        if not (entry['healthy'] and (entry['case'], entry['seed']) == (case, seed) and matches_baseline(manifest, config)
                 and manifest['scenario'] == 'story.' + case and manifest['seed'] == seed
-                and row == json.loads((run / 'assessments/initial/assertions.jsonl').read_bytes())):
+                and ('runtime' not in manifest or manifest['scenario_yaml'] == scenario_source(case, seed))
+                and manifest['sources_sha256'] == read_object(run / 'assessments/initial/summary.json')['sources_sha256']
+                and row == read_object(run / 'assessments/initial/assertions.jsonl')):
             raise ValueError('unverified sample ' + run.name)
-        submits = [e for e in events if e['event'] == 'submit.started']
-        path = '+'.join(e['data'].get('path', 'draft') for e in submits) or 'none'
+        submits = [e for e in events if e['event'] == 'submit.started' or
+                   e['event'] == 'workspace.batch' and e['data']['op'] == 'apply' and not e['data']['preview']]
+        path = '+'.join('workspace' if e['event'] == 'workspace.batch' else e['data'].get('path', 'draft')
+                        for e in submits) or 'none'
         match = input_match(text['input'], text['player']) if row['writes'] else 'no_write'
         if match == 'changed' and text['input'] == text['player'].partition('正文约')[0]:
             match = 'lost_length_instruction'
@@ -44,7 +46,6 @@ def render(samples):
     rows = [s['row'] for s in samples]
     total = summarize(rows)
     print('# transfer-v1 · L1 对照报告\n')
-    print('`55e36a8` · `zai-coding-cn/glm-5.3-flash` · `pi-rpc`')
     print(f"\n已验收 {len(rows)}/50 局。L1 通过 {ratio(total['raw_pass_rate'])}。正文越权未判。\n")
     print('| 场景 | L1 通过 | 误尝试 | 误落盘 | 零提交 | 未保留原文（已提交） | 平均调用 |')
     print('|---|---:|---:|---:|---:|---:|---:|')
@@ -61,7 +62,7 @@ def render(samples):
     for key in ('execution_rate', 'attempt_rate', 'wrong_write_rate', 'first_decision_accuracy',
                 'post_preview_correction_rate', 'pre_preview_correction_rate', 'incomplete_rate'):
         print(f"- {key}: {ratio(total[key])}")
-    print('- 预演后自纠仅统计错误动作明确绑定到已送达草稿预演的轮。原始提交不计入该分母。')
+    print('- 预演后自纠仅统计错误动作明确绑定到已送达预演的轮。未预演的直接提交不计入该分母。')
     print('- CLI 调用总数:', sum(r['stats']['cli_calls'] for r in rows))
     print('- CLI 调用 P95:', total['efficiency']['p95_calls'])
     for key in ('input', 'path'):

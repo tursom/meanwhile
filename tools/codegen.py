@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import json
 import os
 from pathlib import Path
@@ -29,17 +28,9 @@ from evaluation import telemetry
 from meanwhile.apps.core.local import read_packs
 from meanwhile.apps.story.guidance import GuidanceService, Stage
 from meanwhile.contracts import ApplyOutcome, ErrorCode, QueryOutcome, Value
+from meanwhile.contracts.guidance.story import COMMIT_CONSTRAINTS, Envelope, ROOT as GUIDANCE, STORY_QUERIES
 from meanwhile.sdk import compile_blueprint
 from tools import generate_story_operations
-
-# Explicit commit allowlist. A new template must not silently authorize a commit hint.
-COMMIT_CONSTRAINTS = (
-    'narration.control', 'narration.material', 'narration.view', 'authoring.status',
-    'cognition.memory', 'cognition.layered', 'cognition.matters', 'cognition.relevant',
-    'cognition.speech', 'cognition.recognition', 'simulation.resources',
-    'simulation.regenerate', 'simulation.switch', 'simulation.results', 'building.ticket',
-    'interaction.transfer', 'interaction.transfer_review', 'simulation.no_actions',
-)
 
 
 def dump(value, *, pretty=False):
@@ -51,18 +42,6 @@ def json_file(value):
     return (dump(value, pretty=True) + '\n').encode()
 
 
-def compatibility_contracts():
-    # Keep the existing standalone story adapter in sync during the dual run. Read
-    # its public tuple without starting the old server or opening any user store.
-    service = ast.parse((ROOT / 'story_server/service.py').read_text(encoding='utf8'))
-    queries, = (ast.literal_eval(node.value) for node in service.body if isinstance(node, ast.Assign)
-                and any(isinstance(t, ast.Name) and t.id == 'QUERIES' for t in node.targets))
-    building = subprocess.check_output([
-        sys.executable, '-B', '-c', 'from building_protocol import Envelope; import json; '
-        'print(json.dumps(Envelope.model_json_schema()))'], cwd=ROOT / 'engine')
-    return queries, json.loads(building)
-
-
 def protocols(compiled):
     model = (ROOT / 'native/v2/crates/model/src/lib.rs').read_text(encoding='utf8')
     variants = model.split('pub enum ErrorCode {', 1)[1].split('}', 1)[0]
@@ -70,20 +49,19 @@ def protocols(compiled):
              for word in re.findall(r'^\s*(\w+),', variants, re.M)}
     if codes != set(ErrorCode):
         raise ValueError(f'Rust/Python error codes differ: {sorted(codes ^ set(ErrorCode))}')
-    legacy_queries, building = compatibility_contracts()
-    queries = [{'name': key, 'kind': 'story'} for key in legacy_queries]
+    queries = [{'name': key, 'kind': 'story'} for key in STORY_QUERIES]
     for kind, entries in [('query', compiled.ops.queries), ('view', compiled.views)]:
         queries.extend({'name': name, 'kind': kind, 'params': params}
                        for name, params in sorted(entries.items()))
     operations = [{'name': name, **op.model_dump()} for name, op in sorted(compiled.ops.actions.items())]
     operations.extend(generate_story_operations.load())
     for code in COMMIT_CONSTRAINTS:
-        if not (ROOT / 'engine/guidance/story/templates' / code.replace('.', '/')).is_dir():
+        if not (GUIDANCE / 'templates' / code.replace('.', '/')).is_dir():
             raise ValueError(f'missing constraint template {code}')
     return {
         'version': '2', 'error_codes': list(ErrorCode),
         'guide_constraint_codes': sorted(COMMIT_CONSTRAINTS), 'queries': queries,
-        'cli_operations': operations, 'building_schema': building,
+        'cli_operations': operations, 'building_schema': Envelope.model_json_schema(),
         'telemetry_schema': {
             'type': 'object', 'properties': {
                 'schema': {'const': telemetry.SCHEMA}, 'run_id': {'type': 'string'},

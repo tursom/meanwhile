@@ -4,7 +4,7 @@
 
 ## 下载白名单
 
-在**下载端**启动管理服务前设置环境变量，列出你允许它访问的全部节点。例如同机两个节点：
+在**下载端**运行工坊前设置环境变量，列出你允许它访问的全部节点。以下示例使用同机两个节点。
 
 ```sh
 export STORY_SWARM_PEERS='["127.0.0.1:9041","127.0.0.1:9042"]'
@@ -20,11 +20,11 @@ PowerShell：`$env:STORY_SWARM_PEERS = '["127.0.0.1:9041","127.0.0.1:9042"]'`。
 
 只共享有权再分发的原文，原文包括注释及隐藏资料。使用可信网络：**协议为明文 TCP，IP 白名单不提供加密或密码学身份认证**。不要转发到公网。节点无需站点、管理员或作者凭据。
 
-1. 在做种机上用 `client/story --json workshop profiles` 或本机管理接口 `GET /api/v1/workshop/profiles` 查看远程组合。核对 `profile_id`、当前 `lock_id` 和拟共享包的 `packages[].release_digest`。不要用原文 `sha256` 或清单 `digest` 代替发行摘要。
+1. 在做种机上用[工坊数据库](README.md#接入自己的资源站)的 `manager.profiles()` 查看远程组合。核对 `profile_id`、当前 `lock_id` 和拟共享包的 `packages[].release_digest`。不要用原文 `sha256` 或清单 `digest` 代替发行摘要。
 2. 从项目根目录使用安装了项目依赖的 Python，指定与做种机工坊一致的 `STORY_WORKSHOP_HOME`（默认 `~/.local/share/meanwhile/workshop`）。将示例变量换成上一步得到的完整 64 位小写十六进制摘要：
 
 ```sh
-admin/.venv/bin/python -m workshop.seed --profile '雾松谷' \
+.venv/bin/python -m workshop.seed --profile '雾松谷' \
   --lock-id "$LOCK_ID" --release-digest "$RELEASE_DIGEST" --port 9041
 ```
 
@@ -54,7 +54,7 @@ if swarm.configured():  # 只查本机白名单，不探测在线状态
 ## 验证
 
 ```sh
-admin/.venv/bin/python -B -W error -m unittest -v workshop.test_swarm
+.venv/bin/python -B -W error -m unittest -v workshop.test_swarm
 ```
 
 测试在临时安装库和独立下载目录中启动两个真实回环 CLI 节点，终止一个后以空缓存重试。另用相同 TCP 处理器注入缺块、坏块、伪造摘要表和断线，检查续传、缓存损坏、白名单、精确选包与默认不联网。测试结束关闭节点并清理临时目录。

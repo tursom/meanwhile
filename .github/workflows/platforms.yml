@@ -1,4 +1,4 @@
-name: Native game platforms
+name: Meanwhile v2 platforms
 
 on: [push, pull_request, workflow_dispatch]
 
@@ -8,6 +8,9 @@ permissions:
 jobs:
   contracts:
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/native/v2/target
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,45 +25,31 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: python -m pip install '.[test]' -r registry/requirements-test.txt -r meanwhile/server/requirements.txt ./native/v2/crates/py
+      - run: sudo apt-get update && sudo apt-get install -y libclang-dev zstd
+      - run: python -m pip install '.[test,host]' -r registry/requirements-test.txt playwright==1.66.0
       - run: npm --prefix web ci
       - run: python3 tools/codegen.py --check
-      - run: npm --prefix web test
-      - run: npm --prefix web exec -- playwright install --with-deps chromium --only-shell
-      - run: npm --prefix web run e2e
       - run: lint-imports
-      - run: python -m unittest tools.test_generate_story_operations
-      - run: python -m unittest discover -s workshop -t .
-      - run: python -m pytest -q registry/tests
       - run: cargo test --locked --workspace --manifest-path native/v2/Cargo.toml
-      - run: python -m pytest -q tests/apps meanwhile/server/tests native/v2/crates/py/tests tools/test_evaluation_v2.py tools/test_registry_v2.py
+      - run: cargo test --locked --manifest-path tests/packs/rpg/Cargo.toml
+      - run: cargo test --locked --manifest-path tests/packs/rpg/Cargo.toml --no-default-features
+      - run: cargo test --locked --manifest-path tests/packs/km/Cargo.toml
+      - run: go -C client test ./...
+      - run: go -C client build -trimpath -o story .
+      - run: npm --prefix web exec -- playwright install --with-deps chromium --only-shell
+      - run: REGISTRY_TEST_BROWSER=1 python -m pytest -q
+      - run: python -m tools.workshop_smoke
+      - run: npm --prefix web test
+      - run: npm --prefix web run e2e
 
-  frontend:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: admin/frontend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: admin/frontend/package-lock.json
-      - run: npm ci
-      - run: npx --no-install tsc --noEmit
-      - run: node --test test/*.test.mjs
-
-  game:
+  platforms:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
     env:
       PYTHONUTF8: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -70,32 +59,17 @@ jobs:
         with:
           go-version: stable
           cache: false
-      # SQLite's NOFOLLOW rejects the /var -> /private/var symlink in macOS TMPDIR.
-      - name: Resolve macOS temporary directory for SQLite
-        if: runner.os == 'macOS'
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install zstandard -y
+          'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> $env:GITHUB_ENV
+      - if: runner.os == 'macOS'
         run: |
           cd "$TMPDIR"
           echo "TMPDIR=$(pwd -P)" >> "$GITHUB_ENV"
-      - run: cargo test --locked --workspace --manifest-path native/Cargo.toml
-      - run: python -m pip install ./native -r admin/requirements-test.txt
-      - name: User isolation, revocation, resource ownership and quotas
-        run: python -m unittest story_server.test_accounts story_server.test_multi_user story_server.test_capacity story_server.test_personal_workshop story_server.test_model_budget admin.test_scoped_resources
-      - name: Native story host and transfer
-        env:
-          PYTHONPATH: engine
-        run: python -m unittest discover -s native/tests -p 'test_*.py'
       - run: go -C client test ./...
-      - run: go -C client build .
-      - name: Local CLI, file locks, storage and migration
-        working-directory: engine
-        run: python -m unittest test_local_files test_archive test_timeline test_blocks test_resource_catalog test_casting_cli test_story.StoryTest.test_origins_and_world
-      - name: Package editor and TCP clients
-        run: python -m unittest admin.test_resource_library story_server.test_casting story_server.test_maintenance story_server.test_workshop story_server.test_local_workshop story_server.test_workshop_trust story_server.test_workshop_imports story_server.test_save_export story_server.test_http workshop.test_swarm tools.test_workshop_keys
-      - name: Check Windows launcher syntax
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          $file = Resolve-Path 'admin/start.ps1'
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile($file.Path, [ref]$null, [ref]$errors)
-          if ($errors) { throw ($errors | Out-String) }
+      - run: go -C client build -trimpath .
+      - run: cargo test --locked --workspace --manifest-path native/v2/Cargo.toml
+      - run: python -m pip install '.[test,host]' ./native/v2/crates/py
+      - run: python -m pytest -q tests/apps tests/guidance native/v2/crates/py/tests meanwhile/server/tests tools/test_generate_story_operations.py workshop

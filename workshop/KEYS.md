@@ -1,6 +1,6 @@
 # 工坊离线密钥与签名
 
-[命令行工具](../tools/workshop_keys.py) 只读指定的本地文件，不连站点，不需要发布令牌，也不维护信任库。使用 Python 3.11+、支持 Ed25519 和 `public_bytes_raw()` 的 `cryptography` 及本仓库的 [attest.py](attest.py)。以下在可信的 POSIX 终端操作。`generate` 仅支持 POSIX；请用支持 Unix 权限的本地文件系统。
+[命令行工具](../tools/workshop_keys.py) 只读指定的本地文件，不连站点，不需要发布令牌，也不维护信任库。使用 Python 3.13+ 和[工坊依赖](README.md#安装与验证)。以下在可信的 POSIX 终端操作。`generate` 仅支持 POSIX，请用支持 Unix 权限的本地文件系统。
 
 ## 建立身份
 
@@ -22,7 +22,7 @@ wk key-id primary.pem
 
 ## 发行、署名与核验
 
-准备 `/api/v1/workshop/publish/preview` 的 UTF-8 JSON 响应 `preview.json`（或单独的 `release` 对象），以及预览使用的原始 `package.yaml`。确认预览来源、包 UUID、版本、许可、资源与依赖绑定都符合预期。不要用下载接口的版本描述代替预览。
+将 `manager.preview_publish()` 或 `manager.preview_bundle()` 的结果（或单独的 `release` 对象）保存为 UTF-8 JSON 文件 `preview.json`，准备预览使用的原始 `package.yaml`。确认预览来源、包 UUID、版本、许可、资源与依赖绑定都符合预期。不要用下载接口的版本描述代替预览。
 
 ```sh
 wk release --key primary.pem --release preview.json --original package.yaml -o release.json

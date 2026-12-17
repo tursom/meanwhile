@@ -10,7 +10,7 @@ import sys
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'engine/guidance/story/operations'
+SOURCE = ROOT / 'meanwhile/contracts/guidance/story/operations'
 TARGET = ROOT / 'client/internal/story/operations_gen.go'
 
 # Only the domain adapter may supply the controlled actor, IDs and references.

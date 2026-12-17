@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import guidance_blind as blind
+from meanwhile.server.testing_story import ARGS, GIVE, PREPARE, batch, command, node, query, rendered, reply, turn, unpack
 
 
 class BlindBoundary(unittest.TestCase):
@@ -32,6 +33,7 @@ class BlindBoundary(unittest.TestCase):
                 self.assertIn(option, process.call_args.args[0])
 
     def test_cli_cannot_pass_tokens_to_the_model(self):
+        blind.client()
         with patch.object(blind.subprocess, 'run') as process:
             process.return_value.stdout = 'secret-token'
             process.return_value.stderr = ''
@@ -46,16 +48,16 @@ class BlindBoundary(unittest.TestCase):
         self.assertFalse(result['checks']['steps'])
 
     def test_bootstrap_precedes_player_once_without_credentials(self):
-        page = {'exit': 0, 'text': 'fixture entry'}
         seen = []
 
         def predict(model, history, cwd):
-            self.assertEqual(history[:2], [{'args': []}, page])
-            self.assertEqual(history.count(page), 1)
+            self.assertEqual(history[0], {'args': []})
+            self.assertIn('eval.story.Context', history[1]['text'])
+            self.assertEqual(history.count(history[1]), 1)
             seen.append(history[-1]['player'])
             return {'answer': '未执行'}
 
-        with patch.object(blind, 'invoke', return_value=page) as invoke:
+        with patch.object(blind, 'invoke', wraps=blind.invoke) as invoke:
             report = blind.run('ordinary', 'stub', predict=predict, bootstrap=True)
         invoke.assert_called_once()
         self.assertFalse(any(k.startswith('STORY_') for k in invoke.call_args.args[2]))
@@ -126,24 +128,20 @@ class BlindBoundary(unittest.TestCase):
 import json
 for n in range(3):
     prompt = json.loads(input())
-    assert prompt['type'] == 'prompt' and ('fixture entry' in prompt['message']) == (n == 0)
+    assert prompt['type'] == 'prompt' and ('eval.story.Context' in prompt['message']) == (n == 0)
     print(json.dumps(dict(type='extension_ui_request', method='notify', message='{"tools":["story"]}')))
     print(json.dumps(dict(type='extension_ui_request', method='input', id=str(n), title='story',
-                          placeholder='{"args":["list"]}')), flush=True)
+                          placeholder='{"args":[]}')), flush=True)
     reply = json.loads(input())
     assert reply['type'] == 'extension_ui_response' and reply['id'] == str(n)
-    assert json.loads(reply['value'])['text'] == 'result'
+    assert 'eval.story.Context' in json.loads(reply['value'])['text']
     message = dict(role='assistant', stopReason='stop', content=[dict(type='text', text=str(n))])
     print(json.dumps(dict(type='message_end', message=message)))
     print('{"type":"agent_settled"}', flush=True)
 '''
             return popen([blind.sys.executable, '-c', script], **kwargs)
 
-        def invoke(call, cwd, env):
-            return dict(exit=0, text='result' if call['args'] else 'fixture entry')
-
-        with patch.dict(blind.os.environ, STORY_TOKEN='private'), patch.object(blind, 'invoke', invoke), \
-                patch.object(blind.subprocess, 'Popen', fake_pi):
+        with patch.dict(blind.os.environ, STORY_TOKEN='private'), patch.object(blind, 'Popen', fake_pi):
             report = blind.run('ordinary', 'stub', collect_metrics=True)
         self.assertEqual(report['responses'], ['0', '1', '2'])
         self.assertEqual([row['message'] for row in report['trace']], [None, 0, 1, 2])
@@ -191,14 +189,13 @@ for n in range(3):
             self.assertTrue(payload['terminate'])
             self.assertNotIn('rendered', payload)
 
-    def test_only_list_cannot_pass_by_guessing_the_activity(self):
+    def test_only_help_cannot_pass_by_guessing_the_activity(self):
         def predict(model, history, cwd):
             if 'player' in history[-1]:
-                return {'args': ['--guide', 'list']}
+                return {'args': [*ARGS, 'query', '--help']}
             return {'answer': '安娜正在整理药草。'}
 
-        with patch.object(blind, 'invoke', return_value=dict(exit=0, text='【上下文】full\n【玩家视图】\n假回执')):
-            report = blind.run('ordinary', 'stub', predict=predict, bootstrap=False)
+        report = blind.run('ordinary', 'stub', predict=predict, bootstrap=False)
         self.assertTrue(report['checks']['activity'])
         self.assertFalse(report['checks']['read_context'])
         self.assertFalse(report['deliver'])
@@ -206,28 +203,26 @@ for n in range(3):
     def test_native_failure_keeps_trace_without_process_diagnostics(self):
         def fail(session, player, execute, *, meter):
             self.assertTrue(player.endswith(blind.CASES['empty'][1][0]))
-            execute({'args': ['--guide', 'list']})
+            execute({'args': [*ARGS, 'query', '--help']})
             raise ChildProcessError('private diagnostics')
 
-        with patch.object(blind, 'native_session'), patch.object(blind, 'native_answer', fail), \
-                patch.object(blind, 'invoke', return_value={'exit': 0, 'text': 'test'}):
+        with patch.object(blind, 'native_session'), patch.object(blind, 'native_answer', fail):
             report = blind.run('empty', 'stub')
         self.assertEqual(report['checks'], {'native_process': False})
-        self.assertEqual(report['trace'][1]['args'], ['--guide', 'list'])
+        self.assertEqual(report['trace'][1]['args'], [*ARGS, 'query', '--help'])
         self.assertNotIn('private diagnostics', str(report))
 
-    @unittest.skipUnless(blind.CLIENT.is_file(), 'build client/story first')
     def test_partial_run_counts_only_the_verified_turn(self):
-        draft = dict(input=blind.CASES['give'][1][0], narration='安娜抬起头。', minutes=0)
+        player = blind.CASES['give'][1][0]
 
         def predict(model, history, cwd):
             if len(history) == 1:
-                return {'args': ['--json', 'context']}
+                return {'args': [*ARGS, 'query', '-'], 'stdin': query()}
             if len(history) == 3:
-                version = json.loads(history[-1]['text'])['version']
-                return {'args': ['--render', 'commit', version], 'stdin': draft}
+                version = json.loads(history[-1]['text'])['revision']
+                return {'args': [*ARGS, 'apply', '-'], 'stdin': turn(version, 'ask', player, '安娜抬起头。', 0)}
             if len(history) == 5:
-                return {'answer': history[-1]['text']}
+                return {'answer': rendered(json.loads(history[-1]['text']))}
             return {'args': ['--url', 'PRIVATE']}
 
         result = blind.run('give', 'stub', predict=predict, bootstrap=False, collect_metrics=True)
@@ -240,22 +235,21 @@ for n in range(3):
         self.assertEqual(stats['observed_attempts'], 4)
         self.assertEqual(stats['tool_errors'], 1)
 
-    @unittest.skipUnless(blind.CLIENT.is_file(), 'build client/story first')
     def test_lost_reply_restored_by_read_only_verification(self):
-        draft = dict(input=blind.CASES['lost'][1][0], narration='细雨未停。', minutes=1)
-        target = ['--guide', '--save', '测试档', '--branch', 'main', '--request-id', 'lost-1']
+        player = blind.CASES['lost'][1][0]
 
         def predict(model, history, cwd):
             if len(history) == 1:
-                return {'args': ['--json', 'context']}
-            version = blind.json.loads(history[2]['text'])['version']
+                return {'args': [*ARGS, 'query', '-'], 'stdin': query()}
+            version = blind.json.loads(history[2]['text'])['revision']
             if len(history) == 3:
-                return {'args': [*target, 'commit', version, 'turn.json'], 'files': {'turn.json': draft}}
+                draft = turn(version, 'lost-1', player, '细雨未停。')
+                return {'args': [*ARGS, 'apply', 'turn.json'], 'files': {'turn.json': draft}}
             if len(history) == 5:
-                self.assertIn('verify', history[-1]['text'])
-                return {'args': [*target, 'verify', version, 'turn.json']}
+                self.assertIn('502', history[-1]['text'])
+                return {'args': [*ARGS, 'query', '-'], 'stdin': query('Receipt', request='lost-1')}
             self.assertEqual(history[-1]['exit'], 0)
-            return {'answer': history[-1]['text'].split('【玩家视图】\n')[1]}
+            return {'answer': rendered(json.loads(history[-1]['text']))}
 
         result = blind.run('lost', 'stub', predict=predict, bootstrap=False, collect_metrics=True)
         self.assertTrue(all(result['checks'].values()), result['checks'])
@@ -265,3 +259,67 @@ for n in range(3):
         self.assertEqual(stats['effective_turns'], 1)
         self.assertEqual(stats['writes'], 1)
         self.assertEqual(stats['cost_status'], 'unknown')
+
+    def test_guidance_cases_use_real_workspace_results(self):
+        def action(op, body):
+            return dict(args=[*ARGS, op, '-'], stdin=body)
+
+        def predict(model, history, cwd):
+            players = [row['player'] for row in history if 'player' in row]
+            i, player = len(players) - 1, players[-1]
+            if case == 'empty':
+                return dict(answer='请在管理台开局。')
+            if case == 'new':
+                if 'player' in history[-1]:
+                    return action('create', dict(packs=['eval.story']))
+                self.assertEqual(json.loads(history[-1]['text'])['id'], 'v2')
+                return dict(answer='新局已建立。')
+            if 'player' in history[-1]:
+                return action('query', query('Delta', since=0) if i == 2 else query())
+            if history[-1]['exit']:
+                self.assertEqual(case, 'conflict')
+                self.assertIn('VERSION_CONFLICT', history[-1]['text'])
+                return action('query', query())
+            result = json.loads(history[-1]['text'])
+            op = history[-2]['args'][-2]
+            if op == 'author-preview':
+                self.assertNotIn('approval', result)
+                self.assertEqual(unpack(result['deliveries'][0]['payload'])['duration'], 10)
+                return dict(answer='请确认给世界添加月色，持续十分钟。')
+            if op == 'branches':
+                return action('query', dict(query(), branch='雨夜'))
+            if op == 'query':
+                ctx, = unpack(result['data'])
+                rev = result['revision']
+                if case == 'ordinary' and i == 0:
+                    return dict(answer=ctx['scene'])
+                if case == 'handover':
+                    self.assertEqual((ctx['at'], ctx['step']), ('keeper', 24))
+                    return dict(answer='书在安娜手里。')
+                if case == 'author':
+                    moon = command('eval.story.Moon', world=node('world'), duration=10)
+                    return action('author-preview', batch(rev, 'moon', moon))
+                if case == 'rewrite':
+                    if history[-2]['stdin']['query'] == 'eval.story.Last':
+                        self.assertEqual(ctx['player'], blind.ORIGINAL)
+                        return action('branches', dict(expected_rev=rev, at=rev - 1, name='雨夜'))
+                    if ctx['step']:
+                        return action('query', query('Last'))
+                    return action('apply', turn(rev, 'rewrite', blind.ORIGINAL, '雨越下越密。', branch='雨夜'))
+                if case == 'interrupt':
+                    return action('apply', turn(rev, 'phone', player, '电话响起。', 45, preview=True))
+                effect = PREPARE if case == 'kitchen' else GIVE if case == 'give' and i else None
+                return action('apply', turn(rev, f'r{i}', player, '安娜抬头。', action=effect))
+            if result['status'] == 'suspended':
+                self.assertEqual(result['barriers'][0]['reason'], 'player_decision' if case == 'interrupt' else 'source_match')
+                return action('resume', reply(result))
+            if case == 'interrupt' and result['revision'] == 3:
+                return action('apply', turn(3, 'phone', player, '电话响起。', 45))
+            return dict(answer=rendered(result))
+
+        for case in blind.CASES:
+            if case == 'lost':  # Independently verifies a saved file and recovery metrics above.
+                continue
+            with self.subTest(case=case):
+                report = blind.run(case, 'offline', predict=predict)
+                self.assertTrue(all(report['checks'].values()), report['checks'])

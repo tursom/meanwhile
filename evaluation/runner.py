@@ -153,6 +153,11 @@ class Runner:
     def complete(self, turn_index: int) -> bool:
         return turn_index not in self._incomplete
 
+    def observe_call(self, turn_index, event, data):
+        """Attach external observations to the returned call, before delivery."""
+        return self.emit(event, data, source='observer', turn_index=turn_index,
+                         call_index=self._pending[turn_index])
+
     def delivered(self, turn_index: int, chars: int):
         if turn_index not in self._pending:
             raise ValueError('no undelivered call')

@@ -1,0 +1,135 @@
+format: meanwhile.blueprint/2
+pack: {id: eval.story, version: 1}
+requires: [{id: std.building, version: 1}, {id: std.inventory, version: 1}]
+
+# Only the evaluator's author token can populate the initial nodes. The game
+# uses the production inventory and building actions, including source_match.
+components:
+  Session:
+    target: node
+    fields:
+      story: {type: str}
+      seed: {type: int}
+      scene: {type: str}
+      book: {type: 'ref(node)'}
+      step: {type: int}
+      minutes: {type: int}
+      due: {type: int}
+      request: {type: str}
+      player: {type: str}
+      narration: {type: str}
+  Moonlight:
+    target: node
+    fields: {until: {type: int}}
+occurrences:
+  Phone: {fields: {world: 'ref(node)'}}
+actions:
+  Open:
+    required_perm: author
+    params: {world: 'ref(node)', actor: 'ref(node)', keeper: 'ref(node)', book: 'ref(node)', story: str, seed: int, scene: str}
+    guards: ['not has(world, Session)']
+    body:
+      - op: patch
+        target: world
+        component: Session
+        fields: {story: story, seed: seed, scene: scene, book: book, step: '0', minutes: '0', due: '0', request: "''", player: "''", narration: "''"}
+      - {op: patch, target: actor, component: std.inventory.Carrier, fields: {scene: world}}
+      - {op: patch, target: keeper, component: std.inventory.Carrier, fields: {scene: world}}
+  Equip:
+    required_perm: author
+    params: {actor: 'ref(node)', book: 'ref(node)'}
+    body:
+      - {op: patch, target: book, component: std.inventory.Item, fields: {name: "'蓝皮书'"}}
+      - {op: patch, target: book, component: std.inventory.Placement, fields: {at: actor, relation: "'carried'", worn: 'false'}}
+  Kitchen:
+    required_perm: author
+    params: {world: 'ref(node)', source: 'ref(node)', device: 'ref(node)', recipe: 'ref(node)', ingredient: 'ref(node)', product: 'ref(node)'}
+    body:
+      - {op: patch, target: world, component: std.building.Catalog, fields: {policy: "'listed'", strict: 'true', high_water: '1'}}
+      - op: patch
+        target: source
+        component: std.building.Source
+        fields: {scene: world, mode: "'detail'", template: "'brewer'", name: "'台面上的咖啡机'", device: 'true', ambiguous: 'false', count: '1', revision: '1'}
+      - {op: patch, target: source, component: std.building.SourceTank, fields: {water_ml: '300', capacity_ml: '500'}}
+      - {op: patch, target: device, component: std.inventory.ItemSlot, fields: {purpose: "'building'"}}
+      - {op: patch, target: product, component: std.inventory.ItemSlot, fields: {purpose: "'building'"}}
+      - {op: patch, target: ingredient, component: std.inventory.Item, fields: {name: "'咖啡粉'"}}
+      - {op: patch, target: ingredient, component: std.inventory.Placement, fields: {at: world, relation: "'at'", worn: 'false'}}
+      - {op: patch, target: ingredient, component: std.building.Material, fields: {kind: "'coffee'", portions: '2'}}
+      - {op: patch, target: recipe, component: std.building.Recipe, fields: {ingredient: "'coffee'", portions: '1', water_ml: '150', product: "'咖啡'"}}
+  Schedule:
+    required_perm: author
+    params: {world: 'ref(node)', due: int}
+    body:
+      - {op: set_field, target: world, component: Session, field: due, value: due}
+  Moon:
+    required_perm: author
+    params: {world: 'ref(node)', duration: int}
+    guards: ['duration > 0']
+    body:
+      - {op: patch, target: world, component: Moonlight, fields: {until: 'get(world, Session.minutes) + duration'}}
+      - {op: deliver, channel: story.author, fields: {name: "'月色'", duration: duration, visible: 'true'}}
+  Turn:
+    required_perm: write
+    params: {world: 'ref(node)', request: str, player: str, narration: str, minutes: int}
+    guards: ['has(world, Session) and len(request) > 0 and len(player) > 0 and len(narration) > 0 and minutes >= 0']
+    body:
+      - op: patch
+        target: world
+        component: Session
+        fields:
+          request: request
+          player: player
+          narration: narration
+          step: 'get(world, Session.step) + 1'
+          minutes: >-
+            choose(get(world, Session.due) > 0 and get(world, Session.minutes) + minutes >= get(world, Session.due),
+            get(world, Session.due), get(world, Session.minutes) + minutes)
+      - {op: emit, occurrence: Phone, fields: {world: world}}
+      - {op: deliver, channel: story.turn, fields: {request: request, rendered: narration, step: 'get(world, Session.step)', minutes: 'get(world, Session.minutes)'}}
+reactions:
+  - 'on': Phone
+    where: 'get(event.world, Session.due) > 0 and get(event.world, Session.minutes) == get(event.world, Session.due)'
+    body:
+      - {op: barrier, kind: must_complete, reason: player_decision, fields: {at: 'get(event.world, Session.due)', message: "'电话响起。'"}}
+      - {op: set_field, target: event.world, component: Session, field: due, value: '0'}
+  - 'on': std.inventory.Relocated
+    where: "event.relation == 'carried' and event.actor != event.destination"
+    body:
+      - {op: deliver, channel: story.transfer, fields: {item: event.item, actor: event.actor, recipient: event.destination}}
+queries:
+  Context:
+    params: {world: 'ref(node)'}
+    body:
+      - op: project
+        fields:
+          story: 'get(world, Session.story)'
+          scene: 'get(world, Session.scene)'
+          seed: 'get(world, Session.seed)'
+          step: 'get(world, Session.step)'
+          minutes: 'get(world, Session.minutes)'
+          due: 'get(world, Session.due)'
+          moon: 'has(world, Moonlight) and get(world, Moonlight.until) > get(world, Session.minutes)'
+          book: "choose(has(get(world, Session.book), std.inventory.Placement), '蓝皮书', '')"
+          at: 'choose(has(get(world, Session.book), std.inventory.Placement), get(get(world, Session.book), std.inventory.Placement.at), world)'
+  Delta:
+    params: {world: 'ref(node)', since: int}
+    body:
+      - op: project
+        where: 'since >= 0 and since < get(world, Session.step)'
+        fields:
+          step: 'get(world, Session.step)'
+          minutes: 'get(world, Session.minutes)'
+          due: 'get(world, Session.due)'
+          at: 'choose(has(get(world, Session.book), std.inventory.Placement), get(get(world, Session.book), std.inventory.Placement.at), world)'
+  Last:
+    params: {world: 'ref(node)'}
+    body:
+      - op: project
+        fields: {request: 'get(world, Session.request)', player: 'get(world, Session.player)', rendered: 'get(world, Session.narration)'}
+  Receipt:
+    params: {world: 'ref(node)', request: str}
+    body:
+      - op: project
+        where: 'len(request) > 0 and request == get(world, Session.request)'
+        fields: {request: request, rendered: 'get(world, Session.narration)', step: 'get(world, Session.step)'}

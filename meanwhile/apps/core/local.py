@@ -200,17 +200,6 @@ class LocalWorkspaces:
                     cmd = {'cmd': op, 'archive_path': str(archive)}
                 else:
                     del cmd['name']
-                    # A whole-store round trip also preserves the bootstrap receipt
-                    # that older native copy implementations cannot deserialize.
-                    # Never use this for a partial lineage or sibling branches.
-                    heads = self.workspaces.branches(key)
-                    if (req.branch == 'main' and req.at in (None, req.expected_rev)
-                            and set(heads['branches']) == {'main'}):
-                        with TemporaryDirectory(dir=self.root) as temp:
-                            path = str(Path(temp) / 'snapshot.zst')
-                            self.workspaces.manage(key, management.validate_python(
-                                {'cmd': 'archive', 'archive_path': path}))
-                            return self.mutate_from_archive(req.name, key, info, path)
 
                 def initialize(uri):
                     self.workspaces.manage(key, management.validate_python({**cmd, 'target_uri': uri}))
@@ -219,10 +208,3 @@ class LocalWorkspaces:
         else:
             raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'missing name')
         return self.workspaces.manage(key, management.validate_python(cmd))
-
-    def mutate_from_archive(self, name, key, info, path):
-        def initialize(uri):
-            self.workspaces.manage(key, management.validate_python(
-                {'cmd': 'restore', 'archive_path': path, 'target_uri': uri}))
-
-        return self.install(name, info, initialize)

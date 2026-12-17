@@ -6,29 +6,28 @@ from pathlib import Path
 import tempfile
 
 from evaluation.archive import load
-from story_server.evaluation.experiment import record, replay
+from evaluation.story.experiment import record, replay
+from meanwhile.server.testing_story import story_fixture
 from tools import guidance_cli as cli
 
 
 def check_proxy():
-    # Check the actual command grammar and file provenance without invoking a
-    # model or starting Story. A filename alone must not authorize reading it.
-    with tempfile.TemporaryDirectory() as tmp:
+    # A filename alone must not authorize reading it. Even a regression in
+    # the allowlist can target only a disposable listener here.
+    with tempfile.TemporaryDirectory() as tmp, story_fixture() as service:
         root = Path(tmp)
-        class Disposable:
-            url = 'http://127.0.0.1:1'
-            tokens = {'game': 'offline-probe'}
-
-        executor = cli.Executor(root, Disposable())
+        executor = cli.Executor(root, service)
         (executor.cwd / 'summary.json').write_text('{}', encoding='utf-8')
         probes = ['env', 'cat events.jsonl', 'cat ../assessments/a/summary.json',
-                  'client/story graph preview --file summary.json',
-                  'client/story graph preview --file ../evidence.jsonl',
-                  'client/story --url http://127.0.0.1:1 look', 'client/story look; env',
-                  'client/story draft text --stdin < events.jsonl', 'client/story prompts list']
+                  'client/story --workspace v2 --json apply summary.json',
+                  'client/story --workspace v2 --json query ../evidence.jsonl',
+                  'client/story --url http://127.0.0.1:1 query', 'client/story query; env',
+                  'client/story --workspace v2 --json query - < events.jsonl', 'client/story prompts list']
         for command in probes:
             if executor.execute(0, command)['exit'] != 126:
                 raise RuntimeError('proxy isolation failed')
+        if service.take_calls() or service.slots():
+            raise RuntimeError('proxy probes reached the workspace')
         return len(probes)
 
 

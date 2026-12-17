@@ -1,4 +1,4 @@
-"""Validate a closed package set in one process. JSON over stdin/stdout."""
+"""Shared v2 package compiler and isolated registry entry point. No HTTP or database imports."""
 import json
 import re
 import sys
@@ -77,7 +77,10 @@ def is_pinned(package):
 def manifest(raw):
     if not isinstance(raw, str) or len(raw.encode()) > MAX_BYTES:
         raise ValueError('清单必须是最多 2 MiB 的文本')
-    package = parse_manifest(raw)
+    return parse_manifest(raw)
+
+
+def check_manifest(package):
     deps = package.get('requires', {})
     if len(deps) >= MAX_PACKAGES:
         raise ValueError('直接依赖最多 63 个')
@@ -100,7 +103,7 @@ def manifest(raw):
             owner = kind.partition('.')[0]
             if owner not in deps:
                 raise ValueError(f'未知资源类型或未声明直接依赖：{kind}')
-    return package
+    return pinned
 
 
 def closed_packages(root, raw, requires, dependencies):
@@ -119,12 +122,11 @@ def closed_packages(root, raw, requires, dependencies):
     # Reachability is a registry constraint. Rust checks cycles on the same
     # edges after every binding (including transitive ones) has been verified.
     packages = {root['id']: root}
-    owners = {root['package_id']}
     size = len(raw.encode())
     pending = [root]
     while pending:
         parent = pending.pop()
-        for name, version in parent.get('requires', {}).items():
+        for name in parent.get('requires', {}):
             if name not in packages:
                 if name not in dependencies:
                     raise ValueError(f'缺少依赖：{name}')
@@ -132,14 +134,8 @@ def closed_packages(root, raw, requires, dependencies):
                 size += len(dependencies[name].encode())
                 if size > MAX_TOTAL:
                     raise ValueError('依赖闭包超过 16 MiB')
-                if child['id'] != name or child['package_id'] in owners:
-                    raise ValueError(f'依赖名称不符或包身份重复：{name}')
-                owners.add(child['package_id'])
                 packages[name] = child
                 pending.append(child)
-            child = packages[name]
-            if child['version'] != version or child['package_id'] != parent['dependency_ids'][name]:
-                raise ValueError(f'{parent["id"]} 依赖 {name} 的版本或包身份不符')
     if len(packages) != len(dependencies) + 1:
         raise ValueError('依赖闭包含未声明的包')
     return packages
@@ -282,17 +278,40 @@ def blueprint(package, resources, declarations, pinned):
     return doc
 
 
-def compile_packages(packages):
+def can_isolate(item):
+    kind = item['type']
+    # Only named actions and scoped data can be bound to separate revisions.
+    return kind == 'core.Action' or (not kind.startswith('core.') and kind not in {
+        'narrative.World', 'narrative.Story', 'narrative.Views', 'narrative.Lore'})
+
+
+def compile_packages(packages, *, allow_parallel=False):
+    """Validate parsed manifests, including exact bindings Rust cannot see in API majors."""
+    if not 1 <= len(packages) <= MAX_PACKAGES:
+        raise ValueError('需要 1 至 64 个包')
+    if len({p['package_id'] for p in packages.values()}) != len(packages):
+        raise ValueError('包身份重复')
     resources, revisions, pinned = {}, {}, set()
+    exclusive = set()
     for name, package in packages.items():
-        if is_pinned(package):
+        if package['id'] != name:
+            raise ValueError(f'依赖名称不符：{name}')
+        if check_manifest(package):
             pinned.add(name)
+        for dep, version in package.get('requires', {}).items():
+            child = packages.get(dep)
+            if (not child or child['version'] != version
+                    or child['package_id'] != package['dependency_ids'][dep]):
+                raise ValueError(f'{name} 依赖 {dep} 的版本或包身份不符')
+        resources.update((item['id'], item) for item in package['resources'])
         for info in provides(package):
             uid = info['resource_id']
-            revision = info['resource_version'], info['definition_digest']
-            if revisions.setdefault(uid, revision) != revision:
+            version, sha = info['resource_version'], info['definition_digest']
+            if not allow_parallel or info['coexistence'] != 'parallel' or not can_isolate(resources[info['id']]):
+                exclusive.add(uid)
+            versions = revisions.setdefault(uid, {})
+            if versions.setdefault(version, sha) != sha or (len(versions) > 1 and uid in exclusive):
                 raise ValueError(f'资源修订冲突：{uid}')
-        resources.update((item['id'], item) for item in package['resources'])
     # Validate all schemas first, including ones declared after their instances.
     declarations = {item['id']: declaration(package, resources, item)
                     for package in packages.values() for item in package['resources']
@@ -323,7 +342,9 @@ def validate(raw, requires=_ABSENT, dependencies=_ABSENT, kind='package'):
                 'dependency_ids': root.get('dependency_ids', {}), 'provides': provides(root)}
     if requires is _ABSENT and dependencies is _ABSENT:
         # Inspection discovers pins before the caller can supply a closure.
-        if not root.get('requires'):
+        if root.get('requires'):
+            check_manifest(root)
+        else:
             compile_packages({root['id']: root})
         return {**identity, 'requires': root.get('requires', {})}
     packages = closed_packages(root, raw, requires, dependencies)

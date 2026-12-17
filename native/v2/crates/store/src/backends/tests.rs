@@ -2,6 +2,20 @@ use super::*;
 use crate::PatchOp;
 
 #[test]
+fn compact_values_round_trip() {
+    use meanwhile_model::{EntityId, EntityRef, NodeId};
+    let reference = Value::Ref(EntityRef::Persistent {
+        scope: ScopeId("s".into()),
+        id: EntityId::Node(NodeId("a".into())),
+    });
+    for value in [reference, Value::List(vec![Value::Null])] {
+        let raw = encode(&value).unwrap();
+        assert_eq!(decode::<Value>(&raw).unwrap(), value);
+    }
+    assert!(decode::<Value>(&encode(&["int"]).unwrap()).is_err());
+}
+
+#[test]
 fn packed_records_and_shared_receipt_ranges_round_trip() {
     for n in [4095, 4096, 4097, 65536] {
         let bytes: Vec<_> = (0..n).map(|i| (i % 16) as u8).collect();

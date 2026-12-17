@@ -71,9 +71,13 @@ def _hashes(digests: dict[str, bytes]) -> dict:
             "sources_sha256": combined.hexdigest()}
 
 
+def run_path(root: Path, run_id: str) -> Path:
+    return root / _identifier(run_id)
+
+
 def seal(root: Path, manifest: dict, events: list[dict], observations: list[dict],
          evidence: list[dict]) -> Path:
-    run = root / _identifier(manifest.get("run_id"))
+    run = run_path(root, manifest.get("run_id"))
     with _stage(run) as stage:
         digests = {name: _write(stage / name, rows)
                    for name, rows in zip(_SOURCES, (events, observations, evidence))}
@@ -110,10 +114,14 @@ def _decode(raw: bytes) -> dict:
     return obj
 
 
+def read_object(path: Path) -> dict:
+    return _decode(_read(path))
+
+
 def _verified(run: Path) -> tuple[dict, dict[str, bytes]]:
     _identifier(run.name)
     _directory(run)
-    manifest = _decode(_read(run / "manifest.json"))
+    manifest = read_object(run / "manifest.json")
     if manifest.get("run_id") != run.name:
         raise ValueError("run_id mismatch")
     sources = {name: _read(run / name) for name in _SOURCES}
@@ -128,6 +136,10 @@ def _records(raw: bytes) -> list[dict]:
     if b"\r" in raw or (raw and not raw.endswith(b"\n")):
         raise ValueError("expected LF-terminated JSONL")
     return [_decode(line) for line in raw.splitlines()]
+
+
+def read_records(path: Path) -> list[dict]:
+    return _records(_read(path))
 
 
 def load(run: Path) -> tuple[dict, list[dict], list[dict], list[dict]]:

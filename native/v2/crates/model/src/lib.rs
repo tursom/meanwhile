@@ -140,19 +140,8 @@ pub struct Decimal40 {
 mod canonical;
 mod decimal;
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(tag = "t", content = "v", rename_all = "snake_case")]
-pub enum Value {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Decimal(Decimal40),
-    Rational(#[serde(with = "canonical::rational")] BigRational),
-    Str(String),
-    Ref(EntityRef),
-    List(Vec<Value>),
-    Map(BTreeMap<String, Value>),
-}
+mod value_serde;
+pub use value_serde::Value;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SourceSpan {

@@ -1,6 +1,9 @@
-"""Run each storage workload in a fresh process and a new, private disk directory."""
+"""Benchmark v2 apply/query on private disk stores, one process per workload.
+
+The release Rust example also loads the deterministic corpus below via runpy,
+without a Python extension or any project packages installed.
+"""
 import argparse
-from contextlib import closing
 import hashlib
 import json
 import os
@@ -13,7 +16,7 @@ import tempfile
 from time import perf_counter_ns
 
 
-BACKENDS = ('sqlite', 'rocksdb', 'blobdb', 'fjall', 'fjall-blob')
+BACKENDS = ('sqlite', 'blobdb')
 CASES = {'story': 100, 'turn': 2000, 'large': 1000, 'bulk': 1024}
 
 
@@ -59,63 +62,60 @@ def write_bytes():
     raise RuntimeError('Linux process I/O counters unavailable')
 
 
-def worker(path, backend, case, count, reads):
-    from native_story import Story
+def page(case, i):
+    if case == 'story':
+        turn = draft(i)
+        return turn['narration'], turn['changes']['characters']['anna']['pose']
+    return payload(case, i), str(i)
 
-    with closing(Story(path, backend=backend, create=True)) as db:
-        if case == 'story':
-            db.start(story_id='old-town', seed=19)
-        else:
-            db._call('start', save_id='test', state={'step': 0, 'page': None, 'pose': 0})
+
+def worker(path, backend, case, count, reads):
+    from tools import store_workload as workload
+
+    nodes = [f'{n // 64}/{n % 64}' for n in range(1024)] if case == 'bulk' else ['page']
+    with workload.opened(path, backend, create=True, nodes=nodes) as db:
         writes = []
         logical = 0
         io_start = write_bytes()
         for i in range(1, count + 1):
-            if case == 'story':
-                turn = draft(i)
-                pos = dict(head=i - 1, revision=i - 1)
-                t = perf_counter_ns()
-                result = db.play(turn, branch='main', expected=pos, request_id=str(i))
-                writes.append(perf_counter_ns() - t)
+            if case == 'bulk':
+                commands = [workload.write_page(f'{g}/{j}', value, str(i))
+                            for g, leaves in payload(case, i).items() for j, value in leaves.items()]
+                request = workload.batch(i, str(i), commands)
             else:
-                request = command(case, i)
-                logical += len(request.encode())
-                t = perf_counter_ns()
-                response = db._world.execute(request)
-                writes.append(perf_counter_ns() - t)
-                result = json.loads(response)
-            if not result['published'] or result['result']['node'] != i:
-                raise RuntimeError(result)
+                request = workload.request(i, str(i), *page(case, i), echo=case != 'large')
+            logical += len(workload.msgpack.packb(request, use_bin_type=True))
+            t = perf_counter_ns()
+            result = db.apply('bench', request)
+            writes.append(perf_counter_ns() - t)
+            workload.check_commit(result, i + 1)
         t = perf_counter_ns()
-        if backend != 'sqlite':
-            db._world.flush_lsm()
     close_ms = (perf_counter_ns() - t) / 1e6
     io = write_bytes() - io_start
     files = [p for p in path.parent.rglob('*') if p.is_file()]
     allocated = sum(p.stat().st_blocks * 512 for p in files)
     t = perf_counter_ns()
-    with closing(Story(path, backend=backend)) as db:
-        info = db.info()
+    with workload.opened(path, backend) as db:
+        info = db.manage('bench', {'cmd': 'list_branches'})
         reopen_ms = (perf_counter_ns() - t) / 1e6
-        if info['branches']['main'] != dict(head=count, revision=count):
+        if info['branches'] != {'main': count + 1}:
             raise RuntimeError(info)
         rng = random.Random(923)
         timings = []
         for _ in range(reads):
             i = rng.randint(1, count)
-            if case == 'story':
-                keys, expected = ['characters', 'anna', 'pose'], f'坐在窗边，翻到第{i}页。'
-            elif case == 'bulk':
+            if case == 'bulk':
                 n = rng.randrange(1024)
-                keys, expected = ['page', str(n // 64), str(n % 64)], digest(i * 1024 + n)
+                query = workload.query(i + 1, nodes[n])
+                expected = digest(i * 1024 + n), str(i)
             else:
-                keys, expected = ['page'], payload(case, i)
+                query = workload.query(i + 1)
+                expected = page(case, i)
             t = perf_counter_ns()
-            value = db.read(i, *keys)
+            value = db.query('bench', query)
             timings.append(perf_counter_ns() - t)
-            if value != expected:
-                raise RuntimeError((i, keys))
-        if db._call('receipt', request_id=str(count))['node'] != count:
+            workload.check_page(value, i + 1, *expected)
+        if db.apply('bench', request) != {**result, 'replayed': True}:
             raise RuntimeError('receipt mismatch')
     return dict(backend=backend, case=case, commits=count, reads=reads, write_us=sample(writes),
                 read_us=sample(timings), commits_per_s=round(count * 1e9 / sum(writes), 2),
@@ -126,7 +126,7 @@ def worker(path, backend, case, count, reads):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=Path('native/target'))
+    parser.add_argument('--root', type=Path, default=Path('/var/tmp'))
     parser.add_argument('--backends', nargs='+', choices=BACKENDS, default=BACKENDS)
     parser.add_argument('--cases', nargs='+', choices=CASES, default=list(CASES))
     parser.add_argument('--count', type=int)
@@ -154,4 +154,7 @@ def main():
 
 
 if __name__ == '__main__':
+    if not __package__:
+        from launch import as_module
+        as_module(__file__)
     main()

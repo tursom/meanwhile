@@ -87,7 +87,7 @@ class PackageManifest(TypedDict):
 _MANIFEST = TypeAdapter(PackageManifest)
 
 
-class _Loader(yaml.SafeLoader):
+class ManifestLoader(yaml.SafeLoader):
     """Only JSON trees. In particular, reject aliases before expansion."""
 
     def compose_node(self, parent, index):
@@ -121,7 +121,7 @@ def _check_resources(package, resources):
 
 def parse_manifest(raw: str) -> PackageManifest:
     try:
-        data = yaml.load(raw, Loader=_Loader)
+        data = yaml.load(raw, Loader=ManifestLoader)
         if not isinstance(data, dict) or data.get('format') != PACKAGE_FORMAT:
             raise ValueError(f'需要 {PACKAGE_FORMAT} 清单，请先升级旧格式')
         manifest = _MANIFEST.validate_python(data, strict=True, extra='forbid')

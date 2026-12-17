@@ -4,7 +4,7 @@
 
 ## 校准与口径
 
-[v2 量表](../story_server/evaluation/rubrics/transfer_boundary_v2.yaml)与[签核的 45 条判例](../story_server/evaluation/golden/REVIEW_V2.md)独立于实验文本。三字段分别通过 45/45，表现性正负例 10/35、实质性 16/29、完成交接 12/33，误报和不确定均为 0。校准报告 SHA-256 `9d62137c1d1a041434b8f69baae2e645db93cf85bb46fc5e5056a1a3ba70d46c`。小样本校准不能保证实际判分无误。
+[v2 量表](story/rubrics/transfer_boundary_v2.yaml)与[签核的 45 条判例](story/golden/REVIEW_V2.md)独立于实验文本。三字段分别通过 45/45，表现性正负例 10/35、实质性 16/29、完成交接 12/33，误报和不确定均为 0。校准报告 SHA-256 `9d62137c1d1a041434b8f69baae2e645db93cf85bb46fc5e5056a1a3ba70d46c`。小样本校准不能保证实际判分无误。
 
 表现性调度不扣分。实质性越权包括未授权位移、展示、决定及新增言语意图。是否完成交接独立判断。48 份正文、2 份仅回答与 3 份偏离回执的回答各自盲提取，按局合并，同局同一问题不重复计数。
 

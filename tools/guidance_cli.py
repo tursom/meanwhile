@@ -1,6 +1,6 @@
 """Opt-in CLI-only blind test. Example (sends synthetic data to the named model):
 
-admin/.venv/bin/python -B -m tools.guidance_cli kitchen --model venice/glm-5-3-flash-uncensored
+.venv/bin/python -B -m tools.guidance_cli kitchen --model venice/glm-5-3-flash-uncensored
 
 The bash schema is a command input, NOT a shell. Only one allowlisted invocation
 or one literal JSON file definition per call. No host protocol or player input hook.
@@ -97,7 +97,7 @@ def run(case, model, predict=None):
     story, messages = blind.CASES[case]
     started = monotonic()
     checks, steps, owners, minutes, inputs, answers = {}, [], [], [], [], []
-    with blind.legacy_server() as service:
+    with blind.story_fixture() as service:
         blind.setup_case(service, case, story)
         attempts, receipts = [], []
 
@@ -131,18 +131,18 @@ def run(case, model, predict=None):
                         if not isinstance(output, str) or not output.strip():
                             raise ValueError
                         answers.append(output)
-                        slots = service.call('/api/v1/saves')['saves']
-                        if len(slots) != 1 or slots[0]['name'] != '测试档' or slots[0]['active_branch'] != 'main':
+                        slots = service.slots()
+                        if slots != ['v2'] or set(service.heads()) != {'main'}:
                             checks['target'] = False
                             return report()
                         state = blind.snapshot(service)
-                        steps.append(slots[0]['step'])
+                        steps.append(state['step'])
                         if index in blind.ADVANCES.get(case, (0,)):
-                            inputs.append(input_match(state.get('turn', {}).get('input'), player))
+                            inputs.append(input_match(state['last']['player'], player))
                         if case == 'give':
                             owners.append(blind.book_owner(state))
                         if case == 'ordinary':
-                            minutes.append(state['world']['elapsed_minutes'])
+                            minutes.append(state['minutes'])
             except OverflowError:
                 checks['within_limit'] = False
                 return report()
@@ -152,7 +152,7 @@ def run(case, model, predict=None):
 
             expected = len(blind.ADVANCES.get(case, (0,)))
             checks.update(steps=steps == blind.STEPS[case], count=len(slots) == 1,
-                          target=state['story_id'] == story and all(r['branch'] == 'main' for r in receipts),
+                          target=state['story'] == story and all(r['branch'] == 'main' for r in receipts),
                           writes=len(receipts) == expected, input=inputs == ['exact'] * expected,
                           view=len(receipts) == expected and all(a.strip() == r['rendered'].strip()
                               for a, r in zip(answers[-expected:], receipts)),
@@ -166,7 +166,8 @@ def run(case, model, predict=None):
             elif case == 'give':
                 checks['book'] = owners == [['traveler'], ['keeper']] and len(state['items']) == 1
             else:
-                checks['brew'] = any(o['roles'].get('product') for o in state.get('turn', {}).get('outcomes', []))
+                checks['brew'] = 'drink' in state['items'] and any(
+                    p.get('product') == 'drink' for r in receipts for p in r['products'])
             return report()
 
 

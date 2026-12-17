@@ -1,5 +1,0 @@
-api_version: package.manifest/1
-package: {id: cognition, version: 1.0.0}
-contracts:
-  - {id: EncodingResult, level: isolated}
-  - {id: ReconstructionResult, level: isolated}

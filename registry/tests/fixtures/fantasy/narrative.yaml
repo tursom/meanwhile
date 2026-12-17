@@ -1,0 +1,209 @@
+format: meanwhile.package/2
+package_id: ed34749b-10b2-5235-a3de-e3ac8c7cd700
+id: narrative
+version: 1.0.0
+resources:
+- id: narrative.Character
+  resource_id: 7950af7f-134a-5229-b890-3a7df4ade1e9
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      identity:
+        type: object
+        required: true
+      tags:
+        type: texts
+      appearance:
+        type: object
+      background:
+        type: object
+      personality:
+        type: object
+      languages:
+        type: object
+      portrayal:
+        type: object
+      speech:
+        type: objects
+      intimacy:
+        type: object
+      by_origin:
+        type: object
+      supplement:
+        type: text
+      archetype:
+        type: text
+  metadata:
+    name: 人物
+- id: narrative.Map
+  resource_id: 109abb62-3721-562c-ab24-01401ce2a84f
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      scenes:
+        type: object
+      passages:
+        type: object
+  metadata:
+    name: 场景与通道
+- id: narrative.Lore
+  resource_id: 120df80f-2e48-5719-b49a-39566cda0982
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      content:
+        type: text
+        required: true
+      comment:
+        type: text
+        required: true
+      key:
+        type: texts
+        required: true
+      constant:
+        type: boolean
+        required: true
+      order:
+        type: integer
+        required: true
+      disable:
+        type: boolean
+        required: true
+      uid:
+        type: integer
+      selective:
+        type: boolean
+      keysecondary:
+        type: texts
+      position:
+        type: integer
+      stages:
+        type: texts
+  metadata:
+    name: 世界书条目
+- id: narrative.World
+  resource_id: 8193e40b-11ad-5387-a018-1f9093cd0e00
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      modeling:
+        type: object
+      domains:
+        type: object
+      bindings:
+        type: object
+      slug:
+        type: text
+        required: true
+      name:
+        type: text
+        required: true
+      layout:
+        type: ref
+        required: true
+        target: narrative.Map
+      lore:
+        type: refs
+        required: true
+        target: narrative.Lore
+      overrides:
+        type: object
+      currency:
+        type: text
+      views:
+        type: object
+      stdlib:
+        type: texts
+      archetypes:
+        type: object
+      default_archetype:
+        type: text
+      definitions:
+        type: object
+      rewrites:
+        type: object
+      view_packages:
+        type: texts
+  metadata:
+    name: 世界
+- id: narrative.Story
+  resource_id: 5e410ab1-afa4-532c-8975-283a3a825a5f
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      recognition:
+        type: object
+      modeling:
+        type: object
+      domains:
+        type: object
+      bindings:
+        type: object
+      slug:
+        type: text
+        required: true
+      world:
+        type: ref
+        required: true
+        target: narrative.World
+      name:
+        type: text
+        required: true
+      cast:
+        type: refs
+        required: true
+      initial_control:
+        type: text
+        required: true
+      default_start:
+        type: text
+        required: true
+      cast_archetypes:
+        type: object
+      cast_rules:
+        type: object
+      creation:
+        type: object
+      starts:
+        type: object
+        required: true
+      views:
+        type: object
+      stdlib:
+        type: texts
+      archetypes:
+        type: object
+      default_archetype:
+        type: text
+      definitions:
+        type: object
+      rewrites:
+        type: object
+      view_packages:
+        type: texts
+  metadata:
+    name: 故事
+- id: narrative.Views
+  resource_id: 96d5eb56-81c5-514d-94a6-20d8ec35fb4a
+  resource_version: 1.0.0
+  type: core.ResourceType
+  data:
+    fields:
+      ir:
+        type: text
+      id:
+        type: text
+      version:
+        type: text
+      requires_types:
+        type: object
+      definitions:
+        type: object
+  metadata:
+    name: 展示包
+requires: {}

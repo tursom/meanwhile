@@ -26,7 +26,6 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   me
   ` + tokensUsage + `
   list
-  --workspace ID apply|query|resume [文件或 -]（v2 请求，默认读标准输入）
   look [关键词]（查看当前现场）
   draft [new|show|status|input|text|time|action|patch|preview|reply|submit|recover|discard]（draft --help）
   help [topic]（主持帮助；未指定档的 help topics 只列通用流程）
@@ -60,7 +59,7 @@ type options struct {
 }
 
 func main() {
-	entry := run
+	entry := runCLI
 	if os.Getenv("STORY_HOST_PROTOCOL") == "1" {
 		entry = runHosted
 	}
@@ -70,10 +69,27 @@ func main() {
 	}
 }
 
-func run(argv []string, in io.Reader, out io.Writer) (err error) {
+func runCLI(argv []string, in io.Reader, out io.Writer) error {
+	if len(argv) > 0 && argv[0] == "v1" {
+		return run(argv[1:], in, out)
+	}
+	return runProtocol(argv, in, out, false)
+}
+
+// Compatibility entry for existing story-host/1 integrations. Never retry a
+// failed v2 command here, including when the deployment does not support v2.
+func run(argv []string, in io.Reader, out io.Writer) error {
+	return runProtocol(argv, in, out, true)
+}
+
+func runProtocol(argv []string, in io.Reader, out io.Writer, legacy bool) (err error) {
 	trace := telemetry.Open()
 	if trace != nil {
 		defer func() { trace.Finish(err) }()
+	}
+	if len(argv) == 0 && !legacy {
+		_, err = fmt.Fprintln(out, workspaceUsage)
+		return err
 	}
 	if len(argv) == 0 {
 		return options{}.startGuide(out)
@@ -81,14 +97,23 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 	opt := options{trace: trace}
 	base := os.Getenv("STORY_URL")
 	if base == "" {
-		base = "http://127.0.0.1:8765"
+		base = "http://127.0.0.1:8766"
+		if legacy {
+			base = "http://127.0.0.1:8765"
+		}
 	}
 	fs := flag.NewFlagSet("story", flag.ContinueOnError)
 	var workspace string
-	fs.StringVar(&workspace, "workspace", "", "")
+	if !legacy {
+		fs.StringVar(&workspace, "workspace", os.Getenv("STORY_WORKSPACE"), "")
+	}
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&opt.base, "url", base, "")
-	fs.StringVar(&opt.save, "save", os.Getenv("STORY_SAVE"), "")
+	save := ""
+	if legacy {
+		save = os.Getenv("STORY_SAVE")
+	}
+	fs.StringVar(&opt.save, "save", save, "")
 	fs.StringVar(&opt.branch, "branch", os.Getenv("STORY_BRANCH"), "")
 	fs.StringVar(&opt.id, "request-id", "", "")
 	fs.StringVar(&opt.length, "length", "", "")
@@ -96,6 +121,13 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 	fs.BoolVar(&opt.render, "render", false, "")
 	fs.BoolVar(&opt.guide, "guide", false, "")
 	err = fs.Parse(argv)
+	if !legacy && (err != nil || fs.NArg() == 0) {
+		if errors.Is(err, flag.ErrHelp) {
+			_, err = fmt.Fprintln(out, workspaceUsage)
+			return err
+		}
+		return errors.New(workspaceUsage)
+	}
 	if errors.Is(err, flag.ErrHelp) {
 		if err = (options{}).startGuide(out); err != nil {
 			return err
@@ -117,11 +149,14 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 	}
 	cmd := fs.Arg(0)
 	args := fs.Args()[1:]
-	if workspace != "" {
-		if executionPath(cmd) == "" || explicitSave && opt.save != workspace {
-			return errors.New("--workspace 仅用于 v2 命令，且不能与 --save 冲突")
+	if !legacy {
+		if workspace != "" && explicitSave && opt.save != workspace {
+			return errors.New("--workspace 与 --save 冲突")
 		}
-		opt.save = workspace
+		if workspace != "" {
+			opt.save = workspace
+		}
+		return opt.workspaceCommand(cmd, args, in, out)
 	}
 	if cmd == "look" {
 		opt.look = true
@@ -224,6 +259,7 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	api.root += "/api/v1"
 	for _, c := range creds {
 		api.secrets = append(api.secrets, c.token)
 	}
@@ -422,9 +458,6 @@ type result struct {
 }
 
 func (opt options) execute(api *apiClient, creds []credential, cmd string, args []string, in io.Reader, out io.Writer) error {
-	if path := executionPath(cmd); path != "" {
-		return opt.executeV2(api, creds, cmd, path, args, in, out)
-	}
 	switch cmd {
 	case "draft":
 		return opt.runDraft(api, creds, args, in, out)

@@ -6,6 +6,24 @@ import unittest
 from unittest.mock import patch
 
 from tools import transfer_batch as batch
+from evaluation.story.experiment import matches_baseline
+
+
+def test_offline_fingerprints_reject_mixed_batches():
+    facts = batch.metadata('preflight', '', batch.pi.MODEL, False)
+    pins = {key: facts[key] for key in batch.PINS}
+    config = dict(pins=pins, plan=[list(k) for k in batch.transfer_plan()], model=batch.pi.MODEL)
+    provider, model = batch.pi.MODEL.split('/')
+    manifest = dict(facts, provider=provider, model=model, response_model=model, executor='pi-rpc', contrast='transfer-v1')
+    assert matches_baseline(manifest, config)
+    for field in (*batch.PINS, 'target_ref', 'response_model', 'provider', 'requested_model', 'executor'):
+        assert not matches_baseline({**manifest, field: 'drift'}, config)
+    assert not matches_baseline(manifest, {})
+    old = dict(git='55e36a89b81fcf32d9782378bd66cadd01a1be5e', git_dirty=False)
+    assert matches_baseline(old, {})
+    assert not matches_baseline(dict(old, git_dirty=True), {})
+    assert not matches_baseline(dict(old, runtime='meanwhile-v2'), {})
+    assert not matches_baseline(old, config)
 
 
 class Checkpoint(unittest.TestCase):

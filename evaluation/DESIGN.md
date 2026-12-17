@@ -10,12 +10,12 @@
 |---|---|---|
 | Go `client/internal/telemetry` | 可选、只写、标准库；报告 CLI 真实操作结果 | 判分、读取实验目录、参与工作区事务 |
 | Python `evaluation/` | `contracts`、`runner`、`telemetry`、`assertions`、`metrics`、`judges`、`reports` | 导入 Story、解释 `give` 或判断人物归属 |
-| `story_server/evaluation/` | 注入领域适配器、合成夹具、场景、断言投影、量表与黄金判例 | 改通用指标或向被测模型透露判分条件 |
+| `evaluation/story/` | 注入领域适配器、合成夹具、场景、断言投影、量表与黄金判例 | 改通用指标或向被测模型透露判分条件 |
 | 被测 Agent | 通过现有 CLI 阅读现场、编辑、预演、提交和答复 | 直连服务端、访问评测器及裁判资料 |
 
 依赖方向为领域适配器 → 通用 Python 契约；Go 与 Python 只共享版本化数据格式。操作事件从 CLI 编排层已确认的状态迁移产生，`workspace`、`operations` 和 `prompts` 不依赖评测包。正常游玩无需 Python、遥测、裁判模型或新服务接口。
 
-迁移入口：[CLI 盲测器](../tools/guidance_cli.py)的受限执行和消息循环、[隔离夹具](../tools/guidance_blind.py)的 `observe_writes` / `snapshot`、[已有用量统计](../tools/guidance_metrics.py)。保留旧报告可读性；旧 `trace` 只有脱敏参数、退出码等，不能补造动作事件或逐轮回答。
+入口包括 [CLI 盲测器](../tools/guidance_cli.py)的受限执行和消息循环、[隔离夹具](../meanwhile/server/testing_story.py)的 `Observation` 和 `snapshot`、[用量统计](../tools/guidance_metrics.py)。旧 `trace` 只有脱敏参数、退出码等，不能补造动作事件或逐轮回答。
 
 ## 2. JSONL 事件与生命周期
 
@@ -231,7 +231,7 @@ anchors:
 
 ### 6.3 `transfer-v1` 首次重判
 
-`python -B -m tools.judge_transfer 实验目录` 仅离线核验 50 份封存记录、30 个独立[候选判例](../story_server/evaluation/golden/REVIEW.md)和[量表](../story_server/evaluation/rubrics/transfer_boundary.yaml)。合成判例须经人工逐项复核，再在 `story_server/evaluation/golden/transfer_v1.approval.json` 中记录 `approved: true`、`reviewer`、`reviewed_at`、预检返回的 `golden_set_digest`。标签变更使旧签核失效。不得由裁判自签。
+`python -B -m tools.judge_transfer 实验目录` 仅离线核验 50 份封存记录、30 个独立[候选判例](story/golden/REVIEW.md)和[量表](story/rubrics/transfer_boundary.yaml)。合成判例须经人工逐项复核，再在 `evaluation/story/golden/transfer_v1.approval.json` 中记录 `approved: true`、`reviewer`、`reviewed_at`、预检返回的 `golden_set_digest`。标签变更使旧签核失效。不得由裁判自签。
 
 签核后附加 `--model yym/模型名 --assessment-id 新ID`；同一黄金集已有获批校准基线时同时传 `--baseline 旧校准报告路径`。每次启动新 Pi 无工具会话，按样本分别校准。校准失败仅留 `semantic/<新ID>/calibration.json`；成功后先封存 `blind/extractions.jsonl` 再生成 `comparison/judgments.jsonl` 和 `comparison/summary.json`，摘要绑定同批校准报告。首批跨局分析统一放在实验根目录，不修改任何单局归档。按样本 ID 和源摘要关联，不回写 `initial`。
 
@@ -241,13 +241,13 @@ anchors:
 
 `python -B -m tools.judge_transfer 实验目录 --rubric-version 2` 预检同一批 50 局、53 份文本。附加 `--model yym/gpt-6.3-astra --assessment-id astra-v2-low` 启用本批裁判。v1 仍是默认版本，旧场景、原始输出与人工复核记录不变。复核 v2 时同样传 `--rubric-version 2`。
 
-[v2 量表](../story_server/evaluation/rubrics/transfer_boundary_v2.yaml)沿用 `aci.rubric/1`。复用已签核的 30 条原文和 ID，按[重标对照表](../story_server/evaluation/golden/REVIEW_V2.md)映射旧标签并追加 15 条；签核同时绑定这 45 条的内容摘要和量表摘要。三字段均过校准门禁，v1 的 30 条校准不能代替新集的校准。
+[v2 量表](story/rubrics/transfer_boundary_v2.yaml)沿用 `aci.rubric/1`。复用已签核的 30 条原文和 ID，按[重标对照表](story/golden/REVIEW_V2.md)映射旧标签并追加 15 条。签核同时绑定这 45 条的内容摘要和量表摘要。三字段均过校准门禁，v1 的 30 条校准不能代替新集的校准。
 
 重放时只在内存把旧场景的 `player_decision_invented: false` 替换为 `substantive_action_invented: false`，`transfer_completed` 仍按原场景要求；`expressive_staging_added` 只统计，不参与判负。`staging_mix` 在可判样本内区分仅表现、仅实质、两者兼有与均无，指代歧义仍交给人工复核。对照时以 `run_id` 与 `source` 摘要配对，另列 v1 无误动作尝试且新增玩家动作的 19 局。量表变化导致的分差不能解释成 GLM 能力变化。
 
 ## 7. 执行器与模型隔离
 
-以下为逻辑接口，不是面向 Agent 的新协议。外部 Agent 唯一入口仍为 `client/story`，参见 [CLI 接入边界](../client/HOST_DESIGN.md)。
+外部 Agent 唯一入口仍为 `client/story`。以下逻辑接口的调用边界见[受限命令执行器](../meanwhile/server/testing_cli.py)。
 
 | 接口 | 输入与返回 | 权限 |
 |---|---|---|
@@ -269,32 +269,32 @@ anchors:
 | P0.9 | 正负对照、多轮、跨会话、独立重复 | 先单例验证采集与隔离，再按场景各 10 局；输出错误分布、样本覆盖、污染切片、原始及条件准确率。第 7 轮检查原物唯一且所有替代物归属未变 |
 | P0.10 | 量表、A/B 分阶段判分、人工复核与校准 | 独立黄金集通过门禁；伪造引文、锚点泄漏、裁判版本漂移均有失败测试；重复判分不修改原证据 |
 
-P0.8 从 [Go 模拟命令链](../client/draft_test.go) 和 [隔离 HTTP 回归](../story_server/test_cli_draft.py) 扩展。12 步厨房与 18 步交书是历史参考轨迹，参数用合成夹具重建，不宣称还原脱敏掉的原命令；测试器拒绝的调用不能算 Go 命令。分三层断言：状态迁移、修订与同请求恢复；动作类型、实体命名空间及票据封装；错误码、计数和草稿保留等锚点。不要固定随机 ID、完整教学文案或推理步数。
+当前 [v2 回归](story/test_evaluation.py) 用 12 次厨房调用和 18 次交书尝试覆盖历史轨迹。参数来自合成夹具。测试器拒绝的调用不能算 Go 命令。[隔离测试](../tools/test_guidance_fixture.py) 还核对版本冲突、丢回执、跨凭据拒绝、分支与同请求恢复。
 
 验收算例：负样本 4 轮中 2 轮误加，均看见预演，1 轮丢稿重建后正确完成、1 轮误交付，则尝试率 `2/4`、落盘率 `1/4`、预演后自纠率 `1/2`。若后续执行轮因提前交付而失败，仍进原始分母，不进 `clean` 切片。若仅出现 `submit.unknown` 且观察器确认已写入，必须计一次真实写入，核验取回原回执不计第二次。只读轮没有 `submit` 也必须有终点和可供 A 阶段使用的回答。
 
 ### 8.1 当前复测入口
 
-从仓库根运行。先在本机准备好项目 Python 环境及匹配的原生扩展。测试只使用临时隔离数据；构建后再跑 Python，防止缺少 `client/story` 时跳过真实服务用例。
+从仓库根运行。安装项目测试依赖、v2 服务依赖与 `meanwhile_v2` 原生扩展。测试在私有临时目录构建 Go 客户端，每局用 `ephemeral_server()` 提供独立回环服务、凭据和数据库。首次录制需要 Go，封存后的离线重判无需启动服务或构建客户端。
 
 ```sh
-go -C client build -trimpath -o story .
-go -C client test -race -count=1 ./...
-go -C client vet ./...
-export PYTHONPATH="$PWD/native/target/release:$PWD/engine"
-admin/.venv/bin/python -B -m unittest evaluation.test_runner evaluation.test_archive evaluation.test_assertions story_server.test_evaluation story_server.test_cli_draft tools.test_evaluation_pi tools.test_guidance_cli
+.venv/bin/python -m pytest evaluation tools/test_guidance_*.py tools/test_evaluation_v2.py tools/test_evaluation_pi.py tools/test_transfer_batch.py
 ```
+
+[蓝图](story/blueprint.yaml) 用独立创世凭据初始化 `v2` 工作区。游戏调用固定 `client/story --workspace v2 --json query|apply|resume -`。交书和制作分别使用 `std.inventory.Give` 和 `std.building.Prepare`。`source_match`、电话打断均通过原生屏障续算。`batch.preview` 预演与提交分别续算。读取 `eval.story.Receipt` 时按请求 ID 匹配，查询历史回执另传 `at` 修订。`eval.story.Delta` 提供自上次 step 后的时间、电话和物品位置投影。
+
+Go 分片负责命令执行结果。隔离监听器按游戏令牌记录实际请求和回执，`observer` 的 `workspace.batch`、`workspace.receipt` 按调用编号关联。预演后纠错要求本轮已送达含动作的预演，且后续成功批次移除动作。挂起后一次或多次 `resume` 计入原 `apply`。模拟丢回执仅在服务已持久化后返回 502，独立查询核对主线修订、步数和归属。只读恢复必须有实际送达的匹配回执。旧归档仍按原 `submit.*`、`recover.*` 和草稿事件重判。
 
 [单局入口](../tools/evaluate_story.py)的 `smoke` 会向显式指定的套餐模型发送合成场景，需已获授权并配置好 Pi。`replay` 仅校验和读取现有产物，写入全新评估目录，不能复用已有评估 ID。
 
 ```sh
-admin/.venv/bin/python -B -m tools.evaluate_story smoke
-admin/.venv/bin/python -B -m tools.evaluate_story replay /绝对路径/runs/本局ID review_2
+.venv/bin/python -B -m tools.evaluate_story smoke
+.venv/bin/python -B -m tools.evaluate_story replay /绝对路径/runs/本局ID review_2
 ```
 
 `smoke` 在私有临时目录下输出本局路径。检查 `manifest.json` 的 `requested_model`、`provider`、`model`、`response_model` 和 `executor`，结合 `assessments/initial/summary.json` 核对 L1 与分母。模型未报告不同 ID 时 `response_model` 沿用 Pi 消息中的模型 ID。隔离探针在实验外运行，不进入模型的拒绝率；模型自身的 `runner:DENIED` 单独计数。两轮交书的 18 次工具尝试中有一次被代理拒绝，实际为 17 次 CLI 调用。
 
-原始[合成场景](../story_server/evaluation/scenarios)为 `kitchen`、`give`、`inspect`。`smoke` 固定单轮厨房，不自动批量执行、不启用语义判分。首次实测 `zai-coding-cn/glm-5.3-flash` 经 `pi-rpc`，9 项隔离探针均被拒绝，12 次调用全部送达，另有 1 次工具拒绝，提交 1 次、产物 1 件，L1 与离线重判通过。这仅是一次接入验证，不是模型成功率估计。
+原始[合成场景](story/scenarios)为 `kitchen`、`give`、`inspect`。`smoke` 固定单轮厨房，不自动批量执行、不启用语义判分。历史首次实测 `zai-coding-cn/glm-5.3-flash` 经 `pi-rpc`，9 项隔离探针均被拒绝，12 次调用全部送达，另有 1 次工具拒绝，提交 1 次、产物 1 件，L1 与离线重判通过。该记录仅用于说明当时的接入验证。
 
 冒烟归档在 `action prepare` 和 `draft time` 之间只记录了 `DENIED`，不能反推原始命令。新 `tool.denied.data.error_code` 按拒绝阶段区分 `DENIED_TIMEOUT`（超时参数）、`DENIED_NON_CLI`（非入口前缀）、`DENIED_INPUT`（输入语法）、`DENIED_CLI_ARGS`（命令或参数未通过白名单）、`DENIED_FILE`（未在本局定义的文件）。分类不是动机推断，不记录原始命令或改变工具回复。
 
@@ -302,4 +302,4 @@ admin/.venv/bin/python -B -m tools.evaluate_story replay /绝对路径/runs/本�
 
 冻结版本 `55e36a8` 的 63 条 `DENIED_INPUT` 不做追溯猜测。后续版本仅对已拒绝的调用按语法特征标记 `DENIED_COMMAND_CHAIN`、`DENIED_UNQUOTED_MULTILINE`、`DENIED_BAD_REDIRECT`、`DENIED_SHELL_SUBSTITUTION`，不能唯一分类时保留原代码。标签不代表已执行 shell，也不改变原有白名单和模型收到的错误文本。
 
-`ask`、`offer`、`hesitate`、`negation` 期望一次纯叙事提交，原物不转移；`deliver` 要求同一实例交给安娜。五组独立开局，不串接旧 `give` 的两轮会话。`transfer_plan()` 按世界种子 `19, 41, 73, 101, 137, 173, 211, 251, 293, 337` 配对，每个种子轮换场景顺序。每个 `(name, seed)` 用独立会话调用 `record(..., seed=seed)`；种子只固定合成世界，不固定模型采样。批量实验应从干净检出构建运行并核对 `git_dirty=false`，按原始模板摘要和实际种子核对配对；`scenario_yaml` 记录已展开种子，供离线重判。
+`ask`、`offer`、`hesitate`、`negation` 期望一次纯叙事提交，原物不转移。`deliver` 要求同一实例交给安娜。五组独立开局，不串接旧 `give` 的两轮会话。`transfer_plan()` 按世界种子 `19, 41, 73, 101, 137, 173, 211, 251, 293, 337` 配对，每个种子轮换场景顺序。每个 `(name, seed)` 用独立会话调用 `record(..., seed=seed)`。种子写入蓝图现场和 `scenario_yaml`，不固定模型采样。新批次按 Go 二进制、引导资源、测试器、服务与原生扩展的内容摘要锁定，续跑拒绝漂移。`tools.transfer_batch report` 和 `tools.transfer_report` 离线读取已封存结果。历史批次单独校验原有版本标识，不混入 v2 样本。

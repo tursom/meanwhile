@@ -5,69 +5,82 @@ import shlex
 import subprocess
 from time import monotonic
 
-from .testing_v1 import CLIENT
+import yaml
+
+from .testing_story import ARGS, GIVE, PREPARE, ROOT, TURN, client, query, turn
 
 LIMIT = 24
 FILENAME = r'[A-Za-z0-9_][A-Za-z0-9_-]{0,47}\.json'
-IDENT = r'[\w][\w:-]{0,95}'
-VERSION = r'[a-f0-9]{16}'
-CURSOR = r'[0-9]+\.[\w~,\-]*\.[a-f0-9]{20}(?::[a-f0-9]{16})?'
-TARGET = {'--save': '测试档', '--branch': 'main'}
-FLAGS = {'--guide', '--json', '--render'}
-ACTION_FLAGS = {'--ingredient', '--device', '--recipe', '--item', '--to'}
-ACTION_ARGS = rf'(?: (?:{"|".join(sorted(ACTION_FLAGS))}) {IDENT})*'
-DRAFT_ID = r'(?: d[0-9]{1,10})?'
-COMMANDS = (
-    r'--help|-h|list|cast|scene|map|panel|player',
-    r'help(?: [a-z][a-z0-9_-]{0,47})?',
-    r'draft(?: --help| help| new(?: --stdin| -)?)?',
-    rf'draft (?:show|status|discard){DRAFT_ID}',
-    rf'draft time{DRAFT_ID} [0-9]{{1,4}}',
-    rf'draft (?:input|text){DRAFT_ID}(?: --stdin| -)?',
-    rf'draft patch{DRAFT_ID}(?: --action {IDENT})?(?: --stdin)?',
-    rf'(?:draft )?(?:preview|recover){DRAFT_ID}',
-    rf'(?:draft )?submit{DRAFT_ID} --revision [0-9]{{1,12}}',
-    rf'(?:draft )?reply{DRAFT_ID} source_[0-9]{{1,4}} --match',
-    rf'(?:draft )?action{DRAFT_ID}(?: --help| help(?: give| prepare)?| show)?',
-    rf'(?:draft )?action{DRAFT_ID} (?:add )?(?:give|prepare)(?: --help|{ACTION_ARGS})',
-    rf'draft action{DRAFT_ID} (?:show|remove|patch) {IDENT}(?: --stdin)?',
-    rf'draft action{DRAFT_ID} update {IDENT}{ACTION_ARGS}',
-    rf'(?:context|look)(?: {IDENT})?(?: --mode (?:full|turn|delta)| --since {CURSOR}){{0,2}}',
-    rf'graph preview(?: --brief| --director| --file (?:{FILENAME}|-)){{0,3}}',
-    rf'(?:commit|verify) {VERSION}(?: (?:{FILENAME}|-))?',
-    r'types (?:list|describe [A-Za-z_]+\.[A-Za-z_]+)',
-)
-ALLOWED = re.compile('|'.join(COMMANDS))
-PUBLIC = set('list look preview recover cast scene map panel player help draft new input text show discard time '
-             'status patch add remove update --action '
-             'submit reply action prepare give context graph commit verify types describe --help -h --stdin '
-             '--revision --match --mode --since --brief --director --file --request-id -'.split()) | (
-                 FLAGS | TARGET.keys() | ACTION_FLAGS)
+PUBLIC = {*ARGS, '--help', '-', 'apply', 'query', 'resume', '--branch', 'main'}
+GUIDANCE = ROOT / 'meanwhile/contracts/guidance/story'
+
+
+def guidance_copy(relative):
+    return (GUIDANCE / relative).read_text(encoding='utf8').split('---', 2)[2].strip()
+
+
+def entry():
+    def example(body):
+        return json.dumps(body, ensure_ascii=False, separators=(',', ':'))
+
+    sample = turn(2, 't1', '玩家完整原文', '正文', 1)
+    give, brew = [turn(2, 't1', 'p', 'n', action=a)['batch']['commands'][0] for a in (GIVE, PREPARE)]
+    summaries = [yaml.safe_load((GUIDANCE / f'operations/{op}.yaml').read_text(encoding='utf8'))['summary']
+                 for op in ('give', 'prepare')]
+    control = guidance_copy('templates/narration/control/brief.md').replace('{{actor_id}}', '玩家').replace('input ', 'player ')
+    return f'''【本次工作区】只用 client/story --workspace v2 --json query|apply|resume - ，每次从标准输入传一个 JSON 对象。
+先 query 现场，按返回的 revision 填 expected_rev。只读不提交。后续可用 Delta 和上次 step 查询变化。
+{example(query())}
+{example(query('Delta', since=0))}
+推进时 apply 示例，每轮使用新 request_id，Turn 的 request 与其一致，player 保留整条原文，narration 只写正文。
+{example(sample)}
+{control} 只在玩家明确执行时，把相应动作插在 Turn 前。
+交书 {summaries[0]}\n{example(give)}
+煮咖啡 {summaries[1]}\n{example(brew)}
+先设 batch.preview=true 预演，核对转移或产物，确认后用原稿 preview=false。返回 suspended 时核对 barriers，按实际 continuation 和 task_id 续算 resume。
+{{"continuation":"返回值","payload":{{"kind":"barrier_replies","replies":{{"任务ID":{{"t":"bool","v":true}}}}}}}}
+若有 player_decision，停在该时刻，正文留给玩家决定。冲突后重查现场。回执丢失只读 query，填原 request。
+{example(query('Receipt', request='t1'))}
+提交成功只回复 story.turn 的 payload.v.rendered.v 原文，恢复时取查询行的 rendered.v。勿转述引导。'''
 
 
 def validate(argv):
     """Validate *tokens* before matching the complete command. No free-form flags."""
-    if len(argv) > 32 or any(not a or len(a) > 160 or re.search(r'\s|[/\\\x00-\x1f]|\.\.', a)
-                            or a in ('tokens', 'prompts', 'management', 'apply', 'author', 'workshop') for a in argv):
+    if not argv:
+        return '', []
+    if len(argv) > 7 or any(not isinstance(a, str) or not a or len(a) > 160 for a in argv):
         raise ValueError
     args = argv.copy()
-    while args and args[0] in FLAGS | TARGET.keys() | {'--request-id'}:
+    flags = set()
+    while args and args[0] in ('--workspace', '--branch', '--json'):
         flag = args.pop(0)
-        if flag in FLAGS:
-            continue
-        if not args:
+        if flag in flags:
             raise ValueError
-        value = args.pop(0)
-        if (flag in TARGET and value != TARGET[flag]) or (flag == '--request-id' and not re.fullmatch(IDENT, value)):
+        flags.add(flag)
+        if flag != '--json' and (not args or args.pop(0) != ('v2' if flag == '--workspace' else 'main')):
             raise ValueError
-    if argv and not ALLOWED.fullmatch(' '.join(args)):
+    if '--workspace' not in flags or len(args) not in (1, 2) or args[0] not in ('query', 'apply', 'resume'):
         raise ValueError
-    # Only these two forms can cause the client to open a local file. A filename
-    # must have been defined in this run, never just present on the filesystem.
-    files = [a for a in args if re.fullmatch(FILENAME, a)]
-    if len(files) > 1:
+    files = args[1:] if len(args) == 2 and args[1] not in ('-', '--help') else []
+    if files and not re.fullmatch(FILENAME, files[0]):
         raise ValueError
-    return args[0] if args else '', files
+    return args[0], files
+
+
+def validate_body(verb, data, *, branches=('main',)):
+    """Keep JSON targets fixed too. Never authorize a management operation."""
+    from .routers.execution import Apply, Query, Resume
+    request = {'apply': Apply, 'query': Query, 'resume': Resume}[verb].model_validate_json(data)
+    if verb != 'resume' and request.branch not in branches:
+        raise ValueError
+    if verb == 'apply':
+        commands = request.batch.commands
+        if (request.batch.overlays or commands[-1].action != TURN or any(c.action == TURN for c in commands[:-1])
+                or commands[-1].args.get('request') is None or commands[-1].args['request'].v != request.batch.request_id):
+            raise ValueError
+    if verb == 'query' and request.overlays:
+        raise ValueError
+    return request
 
 
 def parse(command):
@@ -139,7 +152,7 @@ def denied_syntax(command, fallback):
 
 
 class Executor:
-    def __init__(self, root, service, *, runner=None, observe=None):
+    def __init__(self, root, service, *, runner=None, observe=None, record_calls=None):
         if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', service.url) or not service.tokens['game']:
             raise ValueError('expected disposable service')
         self.cwd = root / 'cli'
@@ -148,6 +161,7 @@ class Executor:
                         STORY_URL=service.url, STORY_TOKEN=service.tokens['game'])
         self.secrets = tuple(service.tokens.values())
         self.files = {}
+        self.record_calls = record_calls
         self.trace = []
         self.observe = observe
         self.runner = runner
@@ -187,13 +201,15 @@ class Executor:
                 if files and files[0] not in self.files:
                     denial = 'DENIED_FILE'
                     raise ValueError
+                if verb and args[-1] != '--help':
+                    validate_body(verb, self.files[files[0]] if files else data)
                 if files:
                     path = self.cwd / files[0]
                     with path.open('x', encoding='utf-8') as fp:
                         fp.write(self.files[files[0]])
                 try:
                     if self.runner is None:
-                        p = subprocess.run([CLIENT, *args], cwd=self.cwd, env=self.env, shell=False,
+                        p = subprocess.run([client(), *args], cwd=self.cwd, env=self.env, shell=False,
                                            input=data, capture_output=True, encoding='utf-8', timeout=min(timeout, 20))
                     else:
                         p = self.runner.invoke(index, args, stdin=data, timeout=min(timeout, 20), public_argv=argv)
@@ -201,14 +217,17 @@ class Executor:
                     if files:
                         path.unlink()
                 status, text = p.returncode, p.stdout + p.stderr
+                if not args and not status:
+                    text += '\n' + entry()
                 code = None
                 if len(text) > 96000 or any(secret in text for secret in self.secrets):
                     status, code, text = 125, 'FILTERED', 'Output withheld.'
                 else:
                     if self.runner is not None:
-                        self.pending_delivery = index, len(text), not status and verb in ('look', 'context')
+                        read = self.record_calls(index, p) if self.record_calls else False
+                        self.pending_delivery = index, len(text), read
                     if status:
-                        match = re.match(r'(?:story: )?\[?([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)\b', p.stderr)
+                        match = re.match(r'(?:story: )?(?:HTTP \d{3} [A-Za-z ]+ )?\[?([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)\b', p.stderr)
                         code = match[1] if match and len(match[1]) <= 48 else 'CLI_ERROR'
         except (ValueError, RecursionError):
             status, code, text = 126, 'DENIED', 'Unsupported command or input. One permitted command per call.'
@@ -222,7 +241,7 @@ class Executor:
                    elapsed_ms=round((monotonic() - started) * 1000), chars=len(text))
         if self.observe is not None:
             modes = self.observe()
-            if not status and verb in ('look', 'context') and modes:
+            if not status and verb == 'query' and modes:
                 row['contexts'] = modes
         self.trace.append(row)
         return dict(exit=status, text=text)

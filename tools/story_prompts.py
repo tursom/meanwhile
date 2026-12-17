@@ -2,15 +2,10 @@
 
 import argparse
 import json
-from pathlib import Path
-import sys
-
-
-ENGINE = Path(__file__).resolve().parents[1] / 'engine'
-sys.path.insert(0, str(ENGINE))
-from guidance.story.adapter import catalog, request
-from guidance.story.plan import context_plan, help_plan
-from prompts import Catalog, PromptError, render
+from meanwhile.apps.story.teaching.adapter import catalog, request
+from meanwhile.apps.story.teaching.plan import context_plan, help_plan
+from meanwhile.contracts.guidance.story import ROOT
+from meanwhile.contracts.prompts import Catalog, PromptError, render
 
 
 FIXTURES = ('ordinary_full', 'ordinary_delta', 'give_same_room', 'give_remote')
@@ -30,7 +25,7 @@ def fixture(name):
 def inspect(args):
     source = catalog()
     if args.command in ('list', 'show'):
-        local = Catalog.load(ENGINE / 'guidance' / 'story' / 'local', {})
+        local = Catalog.load(ROOT / 'local', {})
         rows = []
         for templates in (source.templates, local.templates):
             for (topic, audience, variant), template in sorted(templates.items()):

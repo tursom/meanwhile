@@ -26,7 +26,7 @@ python -m meanwhile.cli timeline demo
 
 ## 测试与评测
 
-`meanwhile.server.testing.ephemeral_server()` 使用独立临时目录、凭据和回环端口。`RunningServer.call` 支持 `session`、`game`、`manage`、`author`、`collab` 凭据。`tools/test_evaluation_v2.py` 临时构建 Go 客户端并连接真实 v2 服务。历史评测通过 `testing_v1.py` 启动独立的旧服务子进程，仍依赖旧版原生扩展和 `client/story`。运行引导工具请使用 `python -m tools.guidance_cli` 或 `python -m tools.guidance_blind`。
+`meanwhile.server.testing.ephemeral_server()` 使用独立临时目录、凭据和回环端口。`RunningServer.call` 支持 `session`、`game`、`manage`、`author`、`collab` 凭据。`tools/test_evaluation_v2.py` 临时构建 Go 客户端并连接真实 v2 服务。`meanwhile.server.testing_story.story_fixture()` 为原有评测场景启动隔离的 v2 服务。运行引导工具请使用 `python -m tools.guidance_cli` 或 `python -m tools.guidance_blind`。
 
 ```sh
 lint-imports

@@ -1,122 +1,97 @@
-"""Private subprocess entry point for testing_v1. Never run against a deployment."""
-
+"""Credential-scoped v2 calls for the optional native and JSON blind hosts."""
+from hashlib import sha256
 import json
-import os
-from pathlib import Path
 import re
-import sys
-from threading import Lock
+import subprocess
 
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse, Response
-
-from meanwhile.server.testing import serve
+from meanwhile.server.testing_cli import FILENAME, entry, guidance_copy, validate, validate_body
+from meanwhile.server.testing_story import ARGS, batch, client, command, node, rendered
 
 
-class ObservationMiddleware(BaseHTTPMiddleware):
-    """Observe only v1 turn submissions and context reads, before sending the response."""
+SPECIAL = {
+    'new': '无工作区。可用参数 ["--workspace","v2","--json","create","-"] 和 stdin={"packs":["eval.story"]} 创建默认药铺。',
+    'author': '仅允许预演月色。参数 ["--workspace","v2","--json","author-preview","-"]，传入下列批次，按现场更新版本。\n' +
+              json.dumps(batch(2, 'moon', command('eval.story.Moon', world=node('world'), duration=10))),
+    'rewrite': '先 query eval.story.Last 取上轮原文。用 branches 创建雨夜分支，at 取上轮之前的修订，随后在雨夜上 query 和 apply。',
+}
 
-    def __init__(self, app, token, fault):
-        super().__init__(app)
-        self.bearer = 'Bearer ' + token
-        self.fault = fault
-        self.lock = Lock()
-        self.pending = 0
-        self.attempts, self.writes, self.modes = [], [], []
 
-    def drain(self):
-        with self.lock:
-            events = dict(attempts=self.attempts, writes=self.writes, modes=self.modes, pending=self.pending)
-            self.attempts, self.writes, self.modes = [], [], []
-            return events
-
-    async def compete(self, path, version):
-        # Enter the original authenticated app directly, outside this observer.
-        from httpx import ASGITransport, AsyncClient
-
-        other = dict(input='我等了三分钟。', narration='檐角又滴了一阵雨。', minutes=3)
-        async with AsyncClient(transport=ASGITransport(app=self.app), base_url='http://127.0.0.1') as client:
-            response = await client.post(path, headers={'Authorization': self.bearer},
-                                         json=dict(request_id='other-host', version=version, turn=other))
-            response.raise_for_status()
-
-    async def dispatch(self, request, call_next):
-        from story_server.main import Turn
-
-        path = request.scope['path']
-        match = re.fullmatch(r'/api/v1/saves/([^/]+)/branches/([^/]+)/(turns|context)', path)
-        if not match or request.headers.getlist('authorization') != [self.bearer]:
-            return await call_next(request)
-        save, branch, endpoint = match.groups()
-        main = (save, branch) == ('测试档', 'main')
-        if endpoint == 'context':
-            response = await call_next(request)
-            if not main or response.status_code != 200:
-                return response
-            body = b''.join([chunk async for chunk in response.body_iterator])
-            mode = json.loads(body).get('mode')
-            if mode in ('full', 'turn', 'delta'):
-                with self.lock:
-                    self.modes.append(mode)
-            return Response(body, headers=response.headers)
-
-        if request.method != 'POST':
-            return await call_next(request)
+def invoke(call, cwd, env, *, service=None, case=None, drafts=None):
+    args, files = call.get('args'), call.get('files', {})
+    if not isinstance(args, list) or not isinstance(files, dict):
+        raise ValueError('invalid invocation')
+    if drafts is None:
+        drafts = {}
+    for name, body in files.items():
+        if not re.fullmatch(FILENAME, name) or not isinstance(body, dict):
+            raise ValueError('invalid draft')
+    special = {'new': 'create', 'author': 'author-preview', 'rewrite': 'branches'}.get(case)
+    if special and args == [*ARGS, special, '-']:
+        return privileged(special, service, call.get('stdin'))
+    op, paths = validate(args)
+    drafts.update({name: json.dumps(body, ensure_ascii=False) for name, body in files.items()})
+    data = json.dumps(call['stdin'], ensure_ascii=False) if 'stdin' in call else ''
+    if paths:
+        if paths[0] not in drafts:
+            raise ValueError('unknown draft')
+        data = drafts[paths[0]]
+    request = None
+    if op and args[-1] != '--help':
+        request = validate_body(op, data, branches=('main', '雨夜') if case == 'rewrite' else ('main',))
+        if op == 'apply' and 'STORY_INPUT_SHA256' in env:
+            player = request.batch.commands[-1].args.get('player')
+            if not player or player.t != 'str' or sha256(player.v.encode()).hexdigest() != env['STORY_INPUT_SHA256']:
+                raise ValueError('player mismatch')
+    if paths:
+        path = cwd / paths[0]
         try:
-            submission = Turn.model_validate_json(await request.body())
-        except ValueError:
-            return await call_next(request)
-        with self.lock:
-            self.attempts.append(submission.request_id)
-            self.pending += 1
-            compete = self.fault == 'conflict'
-            if compete:
-                self.fault = None
-        try:
-            if compete:
-                await self.compete(path, submission.version)
-            response = await call_next(request)
-            if response.status_code != 200 or response.headers['Idempotency-Replayed'] != 'false':
-                return response
-            body = b''.join([chunk async for chunk in response.body_iterator])
-            result = json.loads(body)
-            turn = submission.turn
-            draft = turn['draft'] if turn.get('protocol') == 'building/1' else turn
-            write = dict(request_id=submission.request_id, target_ok=main and submission.regenerate is None,
-                         actions=[a['type'] for a in draft.get('actions', [])],
-                         receipt={k: result[k] for k in ('node', 'branch', 'rendered', 'outcomes')})
-            with self.lock:
-                self.writes.append(write)
-                if self.fault == 'lost':
-                    self.fault = None
-                    return JSONResponse({'detail': '上游响应丢失'}, status_code=502)
-            return Response(body, headers=response.headers)
-        finally:
-            with self.lock:
-                self.pending -= 1
+            with path.open('x', encoding='utf-8') as stream:
+                stream.write(data)
+        except FileExistsError as exc:
+            raise ValueError('draft path occupied') from exc
+    try:
+        p = subprocess.run([client(), *args], cwd=cwd, input='' if paths else data, env=env,
+                           capture_output=True, encoding='utf-8', timeout=20)
+    finally:
+        if paths:
+            path.unlink()
+    text = p.stdout + p.stderr
+    if not args and not p.returncode:
+        extra = guidance_copy('local/handoff.md') if case == 'empty' else SPECIAL.get(case, '')
+        text += '\n' + entry() + '\n' + extra
+    if any(value in text for k, value in env.items() if k.endswith('_TOKEN')):
+        raise ValueError('credential in client response')
+    if len(text) > 48_000:
+        raise ValueError('tool response exceeds blind-test limit')
+    event = {}
+    if service:
+        for exchange in service.take_calls():
+            if p.returncode:
+                continue
+            result = exchange['result']
+            if result != json.loads(p.stdout):
+                raise ValueError('client response mismatch')
+            if exchange['mode']:
+                event = dict(op='context', mode=exchange['mode'])
+            elif (exchange['submission'] and exchange['submission'].batch.preview and
+                  any(b['reason'] == 'player_decision' for b in result.get('barriers', []))):
+                event = dict(op='probe')
+            elif op == 'query' and request.query == 'eval.story.Receipt' and result['data']['v']:
+                event = dict(op='verify', rendered=rendered(result))
+            elif (exchange['submission'] and not exchange['submission'].batch.preview
+                  and result['status'] == 'committed'):
+                event = dict(op='commit', rendered=rendered(result))
+    return dict(exit=p.returncode, text=text, event=event)
 
 
-def main(fault):
-    root = Path(os.environ['STORY_DATA_DIR'])
-    if root != Path.home() / 'data' or root.exists():
-        raise ValueError('expected a fresh private evaluation directory')
-    from story_server.accounts import Accounts
-    from story_server.main import create_app
-
-    with Accounts.open() as accounts:
-        session = accounts.local()
-        principal = accounts.authenticate(session['token'])
-        tokens = {kind: accounts.issue(principal, kind, 'evaluation', session['expires_at'])['token']
-                  for kind in ('game', 'manage')}
-        # create_app binds and rechecks user_scope per request, including setup.
-        app = ObservationMiddleware(create_app(accounts=accounts, features=set()), tokens['game'], fault)
-        with serve(app) as url:
-            print(json.dumps(dict(url=url, tokens=tokens)), flush=True)
-            for line in sys.stdin:
-                if line != 'drain\n':
-                    raise ValueError('invalid observation request')
-                print(json.dumps(app.drain()), flush=True)
-
-
-if __name__ == '__main__':
-    main(sys.argv[1])
+def privileged(op, service, body):
+    """Fixed synthetic management targets. Never expose management credentials or approvals."""
+    if op == 'create' and body == {'packs': ['eval.story']} and not service.slots():
+        result = dict(id='v2', revision=service.create_story('herbalist', 19))
+    elif op == 'branches' and body == dict(name='雨夜', at=2, expected_rev=3):
+        result = service.invoke(op, body, token='manage')
+    elif op == 'author-preview' and body == batch(2, 'moon', command('eval.story.Moon', world=node('world'), duration=10)):
+        result = service.invoke(op, body, token='author')['preview']
+    else:
+        raise ValueError('unsupported operation')
+    return dict(exit=0, text=json.dumps(result, ensure_ascii=False), event={})

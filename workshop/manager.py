@@ -7,7 +7,7 @@ import time
 from uuid import uuid4
 
 from meanwhile.contracts.packaging import PACKAGE_FORMAT, RELEASE_FORMAT, parse_manifest, provides
-import setting
+from registry.backend.worker import compile_packages
 
 from .locks import (Conflict, SharedLock, check_format, digest, entries, reconnect, registries, registry,
                     release_digest, resolve, serialize, share, split_root)
@@ -36,6 +36,20 @@ def decode(package, raw):
             or digest(serialize(manifest).encode()) != package.digest):
         raise Conflict(f'{package.coordinate} 清单与锁定信息不符')
     return manifest
+
+
+def assemble(lock, manifests):
+    packages = {p['id']: p for p in entries(lock)}
+    for entry in packages.values():
+        for name, pin in entry['requires'].items():
+            dep = packages.get(name)
+            if not dep or pin['sha256'] != dep['sha256'] or pin['version'] != dep['version']:
+                raise Conflict('组合锁依赖不一致')
+    offline = lock['source'] == '@local'
+    if offline:
+        manifests = local.restore(lock, manifests)
+    compile_packages(manifests, allow_parallel=offline)
+    return manifests
 
 
 SCHEMA = '''
@@ -168,8 +182,7 @@ class Manager:
                 raw = swarm.fetch(entry)
                 staged[package.sha256] = raw
             manifests[package.id] = decode(package, raw)
-        with setting.use_manifests(manifests):
-            pass
+        assemble(lock, manifests)
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             self.current_lock(profile_id, lock_id)
@@ -238,14 +251,7 @@ class Manager:
             manifests[package.id] = decode(package, raw)
         if scope() is not None:
             trust.enforce(self.db, lock, remember=False)
-            packages = {p['id']: p for p in entries(lock)}
-            for entry in packages.values():
-                for name, pin in entry['requires'].items():
-                    dep = packages[name]
-                    if (pin['sha256'] != dep['sha256'] or pin['version'] != dep['version']
-                            or manifests[entry['id']]['dependency_ids'][name] != dep['package_id']):
-                        raise Conflict('组合锁依赖不一致')
-        return local.restore(lock, manifests) if lock['source'] == '@local' else manifests
+        return assemble(lock, manifests)
 
     def remember(self, kind, data):
         now, key = int(time.time()), str(uuid4())
@@ -344,10 +350,7 @@ class Manager:
                 manifests[package.id] = decode(package, raw)
                 # Another profile can drop its last reference before our transaction starts.
                 staged[package.sha256] = raw
-            if lock['source'] == '@local':
-                manifests = local.restore(lock, manifests)
-            with setting.use_manifests(manifests):
-                pass  # Activation validates all stories and their opening dependencies.
+            assemble(lock, manifests)
             encoded = serialize(lock)
             new_id = digest(encoded.encode())
         with writing(self.db, len(original.encode()) + sum(map(len, staged.values()))):

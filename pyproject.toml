@@ -13,18 +13,23 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+host = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1", "argon2-cffi>=25.1,<26", "portalocker>=3.2,<4", "msgpack>=1,<2"]
 test = ["import-linter>=2.3,<3", "pytest>=8,<10"]
+
+[project.scripts]
+meanwhile = "meanwhile.cli.main:main"
 
 [tool.setuptools.packages.find]
 include = ["meanwhile", "meanwhile.*"]
 namespaces = false
 
-# python -m unittest discover -s workshop -t .
-# python -m pytest registry/tests
+[tool.setuptools.package-data]
+"meanwhile.contracts.guidance.story" = ["local/*.md", "templates/*/*/*.md", "operations/*.yaml"]
+
 [tool.pytest.ini_options]
-testpaths = ["workshop", "registry/tests", "tools/test_generate_story_operations.py"]
-# Legacy catalog parity tests import user_scope as a top-level module.
-pythonpath = ["engine"]
+testpaths = ["workshop", "registry/tests", "tests", "meanwhile/server/tests", "native/v2/crates/py/tests", "evaluation", "tools"]
+pythonpath = ["."]
+python_files = ["test_*.py", "*_test.py", "frozen_export_tests.py"]
 
 [tool.importlinter]
 root_package = "meanwhile"

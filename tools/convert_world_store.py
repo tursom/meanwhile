@@ -1,33 +1,49 @@
-"""Offline migration, backup and restore of one closed native world store."""
+"""Offline whole-store migration for closed Meanwhile v2 stores on Linux.
+
+Use trusted directories and stop all writers. NAME.sqlite and NAME.blobdb are
+hot. Either suffix plus .zst denotes a native meanwhile.store/2 archive. A
+LocalWorkspaces `store` file is also accepted as input. Supply the original
+StoreOptions (docs and bridges) or workspace manifest via --options on both
+export and restore. Keep it separately. The archive includes private data,
+not blueprint documents, host accounts, approval keys or live continuations.
+No v1 input or JSONL import is supported. Requires the zstd executable.
+"""
 import argparse
 from contextlib import ExitStack, contextmanager
+import ctypes
+import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-import portalocker
+import meanwhile_v2
+import msgpack
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
-import archive
-import local_files
-import meanwhile_native as native
+if __name__ == '__main__' and not __package__:
+    from launch import as_module
+    as_module(__file__)
+from meanwhile.apps.core.native import NativeEngine
+from meanwhile.contracts import StoreOptions
 
 
 HOT = {'.sqlite': 'sqlite', '.blobdb': 'blobdb'}
+SUFFIXES = ('.sqlite', '.blobdb', '.sqlite.zst', '.blobdb.zst')
 
 
 def _hot(path):
     return path.with_suffix('') if path.suffix == '.zst' else path
 
 
-def _path(value):
-    path = Path(value).absolute()  # Do not resolve away links before checking them.
+def _path(value, *, source=False):
+    path = Path(value).absolute()  # Keep links and .. visible for validation.
     hot = _hot(path)
-    if (hot.suffix not in HOT or not hot.stem.strip() or hot.stem in ('.', '..')
-            or '..' in path.parts or (os.name == 'nt' and os.path.isreserved(path))):
+    if '..' in path.parts or not hot.stem.strip() or hot.stem in ('.', '..') or (
+            hot.suffix not in HOT and not (source and path.name == 'store')):
         raise ValueError(f'请指定 NAME.sqlite[.zst] 或 NAME.blobdb[.zst] 路径，不能含 .. 路径段：{path}')
     return path
 
@@ -40,65 +56,77 @@ def _present(path):
         return False
 
 
-@contextmanager
-def _deployment_lock(lease):
-    info = lease.lstat()
-    if local_files.linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError(f'数据目录锁文件无效：{lease}')
-    with local_files.directory(lease.parent) as directory:
-        fd = local_files.open_file(directory, lease.name, os.O_RDWR)
-    with os.fdopen(fd, 'r+b') as stream:
-        if not os.path.samestat(info, os.fstat(fd)):
-            raise ValueError(f'数据目录锁已变化：{lease}')
-        try:
-            portalocker.lock(stream, portalocker.LOCK_EX | portalocker.LOCK_NB)
-        except portalocker.exceptions.LockException as exc:
-            raise ValueError(f'无法独占数据目录，请先停服并关闭其他命令：{lease.parent}') from exc
-        if _present(lease.parent / '.switching'):
-            raise ValueError(f'部署切换未完成：{lease.parent}')
-        yield
+def _slot(path, *, new=False):
+    hot = _hot(path)
+    candidates = [hot.with_suffix(s) for s in SUFFIXES]
+    sqlite_paths = [hot.with_suffix('.sqlite')]
+    if hot.stem == 'store':
+        candidates.append(path.with_name('store'))
+        sqlite_paths.append(path.with_name('store'))
+    for sqlite in sqlite_paths:
+        for suffix in ('-wal', '-shm', '-journal'):
+            sidecar = sqlite.with_name(sqlite.name + suffix)
+            if _present(sidecar):
+                raise ValueError(f'检测到 SQLite 旁文件，请确认已安全停服：{sidecar}')
+    found = [p for p in candidates if _present(p)]
+    if len(found) > 1:
+        raise ValueError(f'同名存档冲突：{found}')
+    if new and found:
+        raise FileExistsError(found[0])
+    if not new and found != [path]:
+        raise FileNotFoundError(path)
+
+
+def _folders(paths):
+    folders, leases = {}, {}
+    for path in paths:
+        for folder in reversed(path.parents):
+            info = folder.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or folder.name.lower().endswith('.blobdb')
+                    or _present(folder / 'WORLDSTORE')):
+                raise ValueError(f'路径含链接、非目录或嵌套存档：{folder}')
+            if folder == path.parent:
+                folders[info.st_dev, info.st_ino] = folder
+            for name in ('.writer', '.accounts.lock'):
+                lease = folder / name
+                if _present(lease) or (name == '.accounts.lock' and _present(folder / '.story-deployment')):
+                    lock = lease.lstat()
+                    leases[lease] = lock.st_dev, lock.st_ino
+            if _present(folder / '.switching'):
+                raise ValueError(f'部署切换未完成：{folder}')
+    return folders, leases
+
+
+def _lock(stack, path, *, directory=False, shared=False):
+    info = path.lstat()
+    if not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+        raise ValueError(f'锁文件无效：{path}')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
+    stack.callback(os.close, fd)
+    if not os.path.samestat(info, os.fstat(fd)):
+        raise ValueError(f'锁文件已变化：{path}')
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise ValueError(f'无法锁定，请先停服并关闭其他命令：{path}') from exc
 
 
 @contextmanager
 def _locked(source, target):
-    # The server holds a shared deployment lease even between slot operations.
-    # Only inspect ancestors of the two explicit paths. Never open an account DB.
-    leases = set()
-    folders = {}
-    for path in (source, target):
-        for folder in reversed(path.parents):
-            info = folder.lstat()
-            if local_files.linked(info) or not stat.S_ISDIR(info.st_mode):
-                raise ValueError(f'路径含链接或非目录：{folder}')
-            if folder.name.lower().endswith('.blobdb'):
-                raise ValueError(f'不能在 BlobDB 存档内操作：{folder}')
-            lease = folder / '.accounts.lock'
-            if _present(lease) or _present(folder / '.story-deployment'):
-                leases.add(lease)
-            if folder == path.parent:
-                # Deduplicate aliases and lock in the same order in both directions.
-                folders[info.st_dev, info.st_ino] = folder
-
-    with ExitStack() as stack:
+    paths = (source, target)
+    folders, leases = _folders(paths)
+    with ExitStack() as locks:
         for lease in sorted(leases):
-            stack.enter_context(_deployment_lock(lease))
-        for key, folder in sorted(folders.items()):
-            stack.enter_context(archive.locked(folder))
-            info = folder.lstat()
-            if local_files.linked(info) or (info.st_dev, info.st_ino) != key:
-                raise ValueError(f'存档目录已变化：{folder}')
-        yield
-
-
-def _slot(path, *, new=False):
-    # Use the logical hot name for the engine's four-way collision, link and
-    # SQLite sidecar checks. Never silently fall back to a different physical path.
-    stored = archive.stored(_hot(path))
-    if new:
-        if stored is not None:
-            raise FileExistsError(f'已有同名存档：{stored}')
-    elif stored != path:
-        raise FileNotFoundError(f'未找到指定格式的存档：{path}')
+            _lock(locks, lease)
+        for _, folder in sorted(folders.items()):
+            _lock(locks, folder, directory=True)
+        if _folders(paths) != (folders, leases):
+            raise ValueError('存档目录已变化')
+        entries = _manifest(source)
+        if source.suffix == '.blobdb':
+            _lock(locks, source / 'WORLDSTORE', shared=True)
+        _slot(target, new=True)
+        yield entries, (folders, leases)
 
 
 def _manifest(path):
@@ -109,9 +137,9 @@ def _manifest(path):
     def visit(entry):
         info = entry.lstat()
         directory = stat.S_ISDIR(info.st_mode)
-        if (local_files.linked(info) or (entry == path and directory != (path.suffix == '.blobdb'))
+        if ((entry == path and (directory != (path.suffix == '.blobdb') or (not directory and not info.st_size)))
                 or (not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))):
-            raise ValueError(f'存档类型错误，或含链接、特殊文件：{entry}')
+            raise ValueError(f'存档类型错误、空文件或含链接、特殊文件：{entry}')
         entries[entry.relative_to(path)] = (directory, info.st_dev, info.st_ino, info.st_size,
                                             info.st_mtime_ns, info.st_ctime_ns)
         if directory:
@@ -123,16 +151,15 @@ def _manifest(path):
 
 
 def _snapshot(source, dest, entries):
-    # Opening an LSM can write logs or compact files. Give native code a private,
-    # byte-verified copy, including the marker and all data files, never the original.
+    # Both SQLite WAL and RocksDB can write during open. Only open a verified
+    # private copy, including the marker and all data files, in the native API.
     for relative, (directory, device, inode, *_) in entries.items():
         src, dst = source / relative, dest / relative
         if directory:
             dst.mkdir(mode=0o700)
             continue
         digest = hashlib.sha256()
-        with local_files.directory(src.parent) as parent:
-            fd = local_files.open_file(parent, src.name, os.O_RDONLY)
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as reader, dst.open('xb') as writer:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != (device, inode):
@@ -145,92 +172,128 @@ def _snapshot(source, dest, entries):
                 raise ValueError(f'源档副本回读校验失败：{src}')
 
 
+def _archive_digest(path):
+    # Hash the stable, ordered v2 KV stream, independent of zstd version/level.
+    # Native restore checks its framing, embedded checksum and configuration.
+    with path.open('rb') as source, subprocess.Popen(
+            ['zstd', '-qdc'], stdin=source, stdout=subprocess.PIPE) as process:
+        digest = hashlib.file_digest(process.stdout, 'sha256').hexdigest()
+        if process.wait():
+            raise ValueError('归档解压失败')
+        return digest
+
+
 @contextmanager
-def _image(path):
-    # Both cold suffixes carry a SQLite image. Decode only the private copy.
-    if path.suffix == '.zst':
-        with archive.materialize(_hot(path), 'ro') as image:
-            yield image
-    else:
-        if path.suffix == '.sqlite':
-            archive._inspect(path, full=True)
-        yield path
-
-
-def _digest(path):
+def _opened(path, options):
+    engine = NativeEngine(meanwhile_v2, msgpack)
+    engine.open('store', f'{HOT[path.suffix]}:{path}', options)
+    try:
+        yield engine
+    finally:
+        engine.close('store')
     _slot(path)
-    with _image(path) as image:
-        result = native.store_digest(str(image), HOT[image.suffix])
-    _slot(path)  # Reopening must leave a closed, self-contained store.
-    return result
+
+
+def _transfer(snapshot, target, options, expect_digest):
+    work = snapshot.parent
+    cold = snapshot.suffix == '.zst'
+    archive = snapshot if cold else work / 'archive.sqlite.zst'
+    # Restore requires a persistent store with the matching pack and bridge lock.
+    driver = work / 'driver.sqlite' if cold else snapshot
+    restored = work / ('target' + _hot(target).suffix)
+    with _opened(driver, options) as db:
+        if not cold:
+            db.manage('store', dict(cmd='archive', archive_path=str(archive)))
+        digest = _archive_digest(archive)
+        if expect_digest is not None and digest != expect_digest:
+            raise ValueError('源档摘要与预期不一致')
+        db.manage('store', dict(cmd='restore', archive_path=str(archive),
+                                target_uri=f'{HOT[restored.suffix]}:{restored}'))
+    # Even for cold -> cold, restore, close, reopen and read back every KV.
+    check = work / 'check.zst'
+    _manifest(restored)
+    with _opened(restored, options) as db:
+        db.manage('store', {'cmd': 'list_branches'})
+        db.manage('store', dict(cmd='archive', archive_path=str(check)))
+    if _archive_digest(check) != digest:
+        raise ValueError('目标回读摘要与源档不一致')
+    return (archive if target.suffix == '.zst' else restored), digest
+
+
+def _sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _publish_blob(staging, target):
+    # POSIX rename can silently replace a racing empty directory. Fail closed
+    # on filesystems without Linux renameat2(RENAME_NOREPLACE).
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    at_fdcwd, no_replace = -100, 1
+    if rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(target), no_replace):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), target)
+
+
+def _prepare(staging):
+    for relative, (directory, *_) in reversed(_manifest(staging).items()):
+        entry = staging / relative
+        entry.chmod(0o700 if directory else 0o600)
+        _sync(entry)
 
 
 def _publish(staging, target):
+    _slot(target, new=True)
     if target.suffix == '.blobdb':
-        _slot(target, new=True)
-        archive.publish_blob(staging, target)
+        _publish_blob(staging, target)
     else:
-        staging.chmod(0o600)
-        local_files.sync_file(staging)
-        _slot(target, new=True)
-        with local_files.directory(target.parent) as folder:
-            os.link(staging, target)
-            staging.unlink()  # Only remove our private name, never a published path.
-            local_files.sync_directory(folder)
+        os.link(staging, target)
+        staging.unlink()
+    _sync(target.parent)
 
 
-def convert(source, target, *, expect_digest=None):
-    """Return the logical digest after publishing a verified new store."""
-    source, target = _path(source), _path(target)
-    with _locked(source, target), ExitStack() as locks:
-        entries = _manifest(source)
-        if source.suffix == '.blobdb':
-            # A shared marker lock excludes the native owner's exclusive lock.
-            marker = locks.enter_context((source / 'WORLDSTORE').open('rb'))
-            try:
-                portalocker.lock(marker, portalocker.LOCK_SH | portalocker.LOCK_NB)
-            except portalocker.exceptions.LockException as exc:
-                raise ValueError(f'无法锁定 BlobDB，请先关闭所有连接：{source}') from exc
-        _slot(target, new=True)
-        if not all(callable(getattr(native, name, None)) for name in ('copy_store', 'store_digest')):
-            raise RuntimeError('请安装提供 copy_store 和 store_digest 的配套 meanwhile_native 扩展')
-        if target.suffix == '.blobdb' and not callable(getattr(archive, 'publish_blob', None)):
-            raise RuntimeError('请使用提供 archive.publish_blob 的配套引擎')
-
-        with TemporaryDirectory(dir=target.parent, prefix='.convert-') as work:
-            snapshot = Path(work) / ('source.sqlite.zst' if source.suffix == '.zst' else 'source' + source.suffix)
-            staging = Path(work) / ('target.sqlite' if target.suffix == '.zst' else 'target' + target.suffix)
-            _snapshot(source, snapshot, entries)
-            with _image(snapshot) as image:
-                backend = HOT[image.suffix]
-                digest = native.store_digest(str(image), backend)
-                if not isinstance(digest, str) or not digest.strip():
-                    raise ValueError('原生扩展返回的源档摘要无效')
-                if expect_digest is not None and digest != expect_digest:
-                    raise ValueError('源档摘要与预期不一致')
-                copied = native.copy_store(str(image), str(staging), backend, HOT[staging.suffix])
-                if copied != digest:
-                    raise ValueError('复制摘要与源档不一致')
-            if target.suffix == '.zst':
-                _slot(staging)
-                archive.pack(staging)  # Only retire our own temporary SQLite image.
-                staging = staging.with_suffix('.sqlite.zst')
-            if _digest(staging) != digest:
-                raise ValueError('目标回读摘要与源档不一致')
-            if _manifest(source) != entries:
-                raise ValueError('源档在转换期间发生变化')
-            _publish(staging, target)
+def convert(source, target, *, expect_digest=None, options=None):
+    """Return the SHA-256 of the native archive stream after no-replace publication."""
+    source, target = _path(source, source=True), _path(target)
+    options = StoreOptions() if options is None else StoreOptions.model_validate(options)
+    if options.initial_nodes:
+        raise ValueError('迁移时禁止初始化节点')
+    with _locked(source, target) as (entries, locked), TemporaryDirectory(dir=target.parent, prefix='.convert-') as work:
+        suffix = '.sqlite.zst' if source.suffix == '.zst' else source.suffix or '.sqlite'
+        snapshot = Path(work) / ('source' + suffix)
+        _snapshot(source, snapshot, entries)
+        staging, digest = _transfer(snapshot, target, options, expect_digest)
+        _prepare(staging)
+        if _folders((source, target)) != locked:
+            raise ValueError('存档目录或锁文件已变化')
+        if _manifest(source) != entries:
+            raise ValueError('源档在转换期间发生变化')
+        _publish(staging, target)
     return digest
 
 
+def read_options(path):
+    if path is None:
+        return StoreOptions()
+    data = json.loads(path.read_bytes())
+    if isinstance(data, dict) and {'docs', 'id', 'scopes'} <= data.keys():
+        data = {k: v for k, v in data.items() if k not in ('id', 'scopes')}
+    return StoreOptions.model_validate(data)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='停服后在可信本机复制或转换存档，保留源档，禁止覆盖')
-    parser.add_argument('source', help='已有 NAME.sqlite[.zst] 或 NAME.blobdb[.zst] 存档')
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('source', help='已关闭的 v2 存储或归档')
     parser.add_argument('target', help='新 NAME.sqlite[.zst] 或 NAME.blobdb[.zst] 路径，父目录须存在')
-    parser.add_argument('--expect-digest', help='恢复前核对备份时记录的逻辑摘要')
+    parser.add_argument('--options', type=Path, help='原始蓝图和桥接配置 JSON 或工作区 manifest.json')
+    parser.add_argument('--expect-digest', help='恢复前核对备份时记录的 SHA-256')
     args = parser.parse_args(argv)
     try:
-        print(convert(args.source, args.target, expect_digest=args.expect_digest))
+        print(convert(args.source, args.target, expect_digest=args.expect_digest, options=read_options(args.options)))
     except Exception as exc:
         print(f'转换失败：{exc}。请先核对源和目标现状，勿盲目重试。', file=sys.stderr)
         return 1

@@ -1,6 +1,9 @@
 """Standalone index or a request's private, offline Workshop index."""
 
-from contextlib import closing, contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager, closing, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -9,20 +12,33 @@ import stat
 from uuid import uuid4
 
 
-def scope():
-    # Standalone tools (including the seed CLI) need not import the engine.
+@dataclass(frozen=True)
+class PersonalScope:
+    """Authenticated identity and storage guards supplied by the embedding host."""
+    root: Path
+    deployment_id: str
+    user_id: str
+    kind: str
+    epoch: int
+    reserve: Callable[[int], AbstractContextManager]
+    publication: Callable[[], AbstractContextManager]
+    features: frozenset[str] = frozenset()
+
+
+_personal = ContextVar[PersonalScope | None]('workshop_personal', default=None)
+scope = _personal.get
+
+
+@contextmanager
+def personal(user: PersonalScope):
+    if ('workshop' not in user.features or user.kind not in ('session', 'manage')
+            or not user.deployment_id or not user.user_id):
+        raise PermissionError('个人工坊未开放')
+    token = _personal.set(user)
     try:
-        import user_scope
-    except ModuleNotFoundError as exc:
-        if exc.name != 'user_scope':
-            raise
-        return None
-    user = user_scope.current()
-    if user is not None:
-        principal = getattr(user, 'principal', None)
-        if 'workshop' not in user.features or getattr(principal, 'kind', 'session') not in ('session', 'manage'):
-            raise PermissionError('个人工坊未开放')
-    return user
+        yield user
+    finally:
+        _personal.reset(token)
 
 
 def standalone():
@@ -31,9 +47,7 @@ def standalone():
 
 
 def plan_scope(user):
-    principal = getattr(user, 'principal', user)
-    return json.dumps([user.deployment_id, user.user_id, getattr(principal, 'auth_epoch', None),
-                       getattr(principal, 'user_epoch', None)])
+    return json.dumps([user.deployment_id, user.user_id, user.epoch])
 
 
 def _path(user):

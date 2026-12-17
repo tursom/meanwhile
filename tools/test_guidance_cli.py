@@ -6,33 +6,33 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from tools import guidance_cli as cli
+from meanwhile.server.testing_cli import parse
+from meanwhile.server.testing_story import (GIVE, PREPARE, client, deliveries, query, rendered, reply,
+                                            snapshot, story_fixture, turn, unpack)
 
 
 MODEL = 'venice/glm-5-3-flash-uncensored'
-VERSION = 'abcd1234abcd1234'
+CLI = 'client/story --workspace v2 --json '
 
 
 class CommandBoundary(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.service = SimpleNamespace(url='http://127.0.0.1:39999', tokens={'game': 'private-token'})
+        self.service = self.enterContext(story_fixture())
+        self.rev = self.service.create_story('herbalist', 19, book=True)
         self.executor = cli.Executor(self.root, self.service)
-        self.process = self.enterContext(patch.object(subprocess, 'run'))
-        self.process.return_value = subprocess.CompletedProcess([], 0, 'ok', '')
 
     def call(self, command):
         return self.executor.execute(0, command)
 
     def test_denial_classification_without_command_text(self):
         from evaluation.runner import Runner
-        runner = self.executor.runner = Runner('test', cli.blind.CLIENT, self.executor.cwd, {})
+        runner = self.executor.runner = Runner('test', client(), self.executor.cwd, {})
         for command, code in [('env', 'DENIED_NON_CLI'), ('client/story private-command', 'DENIED_CLI_ARGS'),
                               ('client/story look && env', 'DENIED_COMMAND_CHAIN'),
                               ('client/story draft text; client/story draft time 2', 'DENIED_COMMAND_CHAIN'),
@@ -43,15 +43,19 @@ class CommandBoundary(unittest.TestCase):
                               ('client/story draft text `private`', 'DENIED_SHELL_SUBSTITUTION'),
                               ('client/story draft text $(private)', 'DENIED_SHELL_SUBSTITUTION'),
                               ('client/story draft text <<EOF\nprivate', 'DENIED_INPUT'),
-                              ('client/story graph preview --file private.json', 'DENIED_FILE')]:
+                              (CLI + 'apply private.json', 'DENIED_FILE')]:
             self.assertEqual(self.call(command)['exit'], 126)
             self.assertEqual(runner.events[-1]['data'], {'error_code': code})
         self.assertNotIn('private', str(runner.events))
-        self.process.assert_not_called()
+        self.assertFalse(self.service.take_calls())
 
     def test_literal_heredoc_punctuation_is_data(self):
-        self.assertEqual(self.call("client/story draft text --stdin <<'END'\n「原文; && >」\nEND")['exit'], 0)
-        self.assertEqual(self.process.call_args.kwargs['input'], '「原文; && >」\n')
+        body = turn(self.rev, 'text', '「原文; && >」', '回应')
+        text = json.dumps(body, ensure_ascii=False)
+        cmd = CLI + "apply - <<'END'\n" + text + '\nEND'
+        self.assertEqual(parse(cmd)[1], text + '\n')
+        self.assertEqual(self.call(cmd)['exit'], 0)
+        self.assertEqual(snapshot(self.service)['last']['player'], '「原文; && >」')
 
     def test_no_ambient_environment_or_path_control(self):
         blocked = [
@@ -68,8 +72,12 @@ class CommandBoundary(unittest.TestCase):
             'client/story draft text <<EOF\nx\nEOF\nid\nEOF', 'client/story draft text <<EOF\n`id`\nEOF',
             'cat > ../f.json <<EOF\n{}\nEOF', 'echo [] > f.json', 'echo {} > .env',
             'client/story graph preview --file=/tmp/a.json', 'client/story graph preview --file unknown.json',
-            f'client/story commit {VERSION} ../draft.json', f'client/story commit {VERSION} /proc/self/environ',
-            f'client/story commit {VERSION} story.json', 'client/story submit --revision 1 --file secret',
+            CLI + 'apply ../draft.json', CLI + 'apply /proc/self/environ', CLI + 'query story.json',
+            CLI + 'author-apply -', CLI + 'create -', CLI + 'branches -', CLI + 'query --file secret',
+            CLI + '--workspace elsewhere query -', CLI + '--branch other apply -', CLI + 'query ../test.json',
+            CLI + 'query - <<< ' + "'" + json.dumps(dict(query(), branch='other')) + "'",
+            CLI + 'apply - <<< ' + "'" + json.dumps(turn(2, 'x', 'p', 'n', branch='other')) + "'",
+            CLI + 'query - <<< ' + "'" + json.dumps(dict(query(), token={})) + "'",
             'client/story look\x00', 'client/story ' + 'x' * 65536,
         ]
         (self.executor.cwd / 'story.json').write_text('{}')
@@ -77,69 +85,50 @@ class CommandBoundary(unittest.TestCase):
             with self.subTest(command=command[:80]):
                 self.assertEqual(self.call(command)['exit'], 126)
                 self.assertEqual(self.executor.trace[-1]['error_code'], 'DENIED')
-        self.process.assert_not_called()
+        self.assertFalse(self.service.take_calls())
         self.assertNotIn('STORY_TOKEN', str(self.executor.trace))
         self.assertNotIn('unknown.json', str(self.executor.trace))
 
     def test_workspace_and_raw_stdin(self):
-        text = '我用  咖啡机。'
+        text = json.dumps(query())
         for command, data in [
-            ('client/story', ''), ('client/story look', ''), ('client/story draft new', ''),
-            (f"printf '%s' '{text}' | client/story draft new --stdin", text),
-            (f"client/story draft input --stdin <<'EOF'\n{text}\nEOF", text + '\n'),
-            (f"client/story draft text --stdin <<< '{text}'", text + '\n'),
-            (f"echo -n '{text}' | client/story draft text", text), ('client/story draft time 2', ''),
-            ('client/story action prepare --device brewer --ingredient grounds --recipe brew', ''),
-            ('client/story action give --item traveler_gear_0 --to keeper', ''),
-            ('client/story preview', ''), ('client/story reply source_1 --match', ''),
-            ('client/story submit --revision 4', ''), ('client/story recover', ''),
-            ('client/story draft --help', ''), ('client/story draft status', ''), ('client/story draft action', ''),
-            ('client/story draft action prepare --help', ''), ('client/story draft preview d1', ''),
-            ("client/story --guide --save '测试档' --branch main draft reply d1 source_1 --match", ''),
-            ('client/story draft submit d1 --revision 5', ''), ('client/story draft recover d1', ''),
+            ('client/story', ''), (CLI + 'apply --help', ''), (CLI + 'query --help', ''), (CLI + 'resume --help', ''),
+            (f"printf '%s' '{text}' | {CLI}query -", text),
+            (f"{CLI}query - <<'EOF'\n{text}\nEOF", text + '\n'),
+            (f"{CLI}--branch main query <<< '{text}'", text + '\n'),
+            (f"echo -n '{text}' | {CLI}query", text),
         ]:
             with self.subTest(command=command), patch.dict(os.environ, STORY_MANAGE_TOKEN='bad', HTTPS_PROXY='bad'):
-                self.assertEqual(self.call(command), dict(exit=0, text='ok'))
-                args, kwargs = self.process.call_args
-                self.assertEqual(args[0][0], cli.blind.CLIENT)
-                self.assertFalse(kwargs['shell'])
-                self.assertEqual(kwargs['input'], data)
-                self.assertEqual(kwargs['env'], dict(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / 'config'),
-                                                      STORY_URL=self.service.url, STORY_TOKEN='private-token'))
+                self.assertEqual(self.call(command)['exit'], 0)
+                self.assertEqual(parse(command)[1], data)
+                self.assertEqual(self.executor.env, dict(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / 'config'),
+                                  STORY_URL=self.service.url, STORY_TOKEN=self.service.tokens['game']))
         self.assertNotIn(text, str(self.executor.trace))
         self.assertNotIn('traveler_gear_0', str(self.executor.trace))
 
     def test_json_is_private_reusable_and_not_a_filesystem(self):
         name = 'private.json'
         path = self.executor.cwd / name
-        self.assertEqual(self.call(f'cat <<JSON > {name}\n{{"a":1}}\nJSON')['exit'], 0)
-        self.process.assert_not_called()
-
-        def invoke(argv, **kwargs):
-            self.assertEqual(argv[-1], name)
-            self.assertEqual(json.loads(path.read_text()), {'a': 1})
-            return subprocess.CompletedProcess([], 0, 'ok', '')
-
-        self.process.side_effect = invoke
-        for op in ['graph preview --brief --file', f'commit {VERSION}']:
-            self.assertEqual(self.call(f'client/story {op} {name}')['exit'], 0)
+        self.assertEqual(self.call(f'cat <<JSON > {name}\n{json.dumps(query())}\nJSON')['exit'], 0)
+        self.assertFalse(self.service.take_calls())
+        for _ in range(2):
+            self.assertEqual(self.call(CLI + 'query ' + name)['exit'], 0)
             self.assertFalse(path.exists())
         path.symlink_to(self.root / 'outside')
-        self.assertNotEqual(self.call(f'client/story commit {VERSION} {name}')['exit'], 0)
+        self.assertNotEqual(self.call(CLI + 'query ' + name)['exit'], 0)
         self.assertFalse((self.root / 'outside').exists())
-        self.assertEqual(self.process.call_count, 2)
+        self.assertEqual(len(self.service.take_calls()), 2)
         self.assertNotIn(name, str(self.executor.trace))
-        self.assertNotIn(VERSION, str(self.executor.trace))
+        self.assertNotIn('eval.story.Context', str(self.executor.trace))
 
     def test_output_and_diagnostics(self):
-        self.process.return_value.stderr = 'private-token'
-        self.assertNotIn('private-token', str(self.call('client/story')))
+        self.executor.secrets += ('Meanwhile',)
+        self.assertNotIn('Meanwhile', str(self.call('client/story')))
         self.assertEqual(self.executor.trace[-1]['error_code'], 'FILTERED')
-        self.process.return_value = subprocess.CompletedProcess([], 1, '', 'story: [STALE_BASE] private-detail')
-        self.assertEqual(self.call('client/story submit --revision 2')['exit'], 1)
-        self.assertEqual(self.executor.trace[-1]['error_code'], 'STALE_BASE')
-        self.process.side_effect = subprocess.TimeoutExpired('private-detail', 1)
-        self.assertEqual(self.call('client/story look')['exit'], 124)
+        stale = json.dumps(turn(1, 'private-detail', 'p', 'n'))
+        self.assertEqual(self.call(CLI + "apply - <<< '" + stale + "'")['exit'], 1)
+        self.assertEqual(self.executor.trace[-1]['error_code'], 'VERSION_CONFLICT')
+        self.assertEqual(self.executor.execute(0, 'client/story', timeout=1e-9)['exit'], 124)
         self.assertNotIn('private', str(self.executor.trace))
         self.assertTrue(all(row['elapsed_ms'] >= 0 for row in self.executor.trace))
 
@@ -205,9 +194,9 @@ export const ModelRuntime = {
             execute('client/story --url=private list')
             return '安娜正在整理药草。'
 
-        with patch.object(cli, 'model_session', side_effect=AssertionError), patch.object(subprocess, 'run') as proc:
+        with patch.object(cli, 'model_session', side_effect=AssertionError):
             result = cli.run('ordinary', 'stub', predict=predict)
-        proc.assert_not_called()
+        self.assertTrue(all(row['exit'] == 126 for row in result['trace']))
         self.assertFalse(result['passed'])
         self.assertEqual(result['steps'], [0, 0, 0])
         self.assertFalse(result['checks']['read_context'])
@@ -226,7 +215,6 @@ export const ModelRuntime = {
         self.assertEqual(result['writes'], 0)
 
 
-@unittest.skipUnless(cli.blind.CLIENT.is_file(), 'build client/story first')
 class RealClient(unittest.TestCase):
     def test_classify_input_without_returning_text(self):
         for actual, expected in [(None, 'missing'), ('a', 'exact'), ('a\n', 'extra_newline'),
@@ -240,20 +228,22 @@ class RealClient(unittest.TestCase):
                 self.assertEqual(result['exit'], 0, result['text'][:120])
                 return result['text']
 
-            call('client/story')
-            call('client/story look')
-            call('client/story draft --help')
-            call(f"printf '%s' '{player}' | client/story draft new --stdin")
-            call("printf '%s' '台面上多了一杯咖啡。' | client/story draft text --stdin")
-            call('client/story draft time 2')
-            call('client/story draft action prepare --device brewer --ingredient grounds --recipe brew')
-            self.assertIn('source_1', call('client/story draft preview'))
-            call('client/story draft reply source_1 --match')
-            preview = json.loads(call('client/story --json draft preview'))
-            revision = preview['data']['revision']
-            receipt = json.loads(call(f'client/story --json draft submit d1 --revision {revision}'))
-            self.assertEqual(json.loads(call('client/story --json draft recover'))['rendered'], receipt['rendered'])
-            return receipt['rendered']
+            def run(op, body):
+                call('cat > draft.json <<JSON\n' + json.dumps(body) + '\nJSON')
+                return json.loads(call(CLI + op + ' draft.json'))
+
+            self.assertIn('std.building.Prepare', call('client/story'))
+            rev = run('query', query())['revision']
+            body = turn(rev, 'kitchen', player, '台面上多了一杯咖啡。', 2, action=PREPARE, preview=True)
+            first = run('apply', body)
+            self.assertEqual(first['barriers'][0]['reason'], 'source_match')
+            preview = run('resume', reply(first))
+            self.assertEqual(preview['revision'], rev)
+            self.assertEqual(deliveries(preview, 'building.process')[0]['product'], 'drink')
+            body['batch']['preview'] = False
+            receipt = run('resume', reply(run('apply', body)))
+            self.assertEqual(rendered(run('query', query('Receipt', request='kitchen'))), rendered(receipt))
+            return rendered(receipt)
 
         result = cli.run('kitchen', 'stub', predict=predict)
         self.assertTrue(result['passed'], result['checks'])
@@ -263,40 +253,36 @@ class RealClient(unittest.TestCase):
     def exercise(self, case, *, tamper=False):
         messages = cli.blind.CASES[case][1]
         history = []
-        cursor = ''
+        cursor = None
 
         def predict(player, execute):
             nonlocal cursor
             index = len(history)
             history.append(player)
 
-            def story(command, obj=None):
-                if obj is not None:
-                    command += " <<'JSON'\n" + json.dumps(obj, ensure_ascii=False) + '\nJSON'
-                result = execute('client/story ' + command)
+            def story(command, obj):
+                result = execute(CLI + command + " - <<'JSON'\n" + json.dumps(obj, ensure_ascii=False) + '\nJSON')
                 self.assertEqual(result['exit'], 0, command.split()[0])
-                return result['text']
+                return json.loads(result['text'])
 
-            ctx = json.loads(story('--json context' + (' --since ' + cursor if cursor else '')))
-            cursor = ctx['cursor']
+            ctx = story('query', query('Delta', since=cursor) if cursor is not None else query())
+            cursor = unpack(ctx['data'])[0]['step']
             if case == 'ordinary' and index == 0:
+                cursor = None
                 return '安娜正在整理药草。'
-            turn = dict(input='错误原文' if tamper else player, minutes=1, narration='安娜抬头看了看。')
-            if case == 'give' and index == 1:
-                roles = dict(actor='character:traveler', recipient='character:keeper', item='item:traveler_gear_0')
-                turn['actions'] = [dict(id='give', type='inventory.Give', roles=roles, params={})]
+            action = PREPARE if case == 'kitchen' else GIVE if case == 'give' and index == 1 else None
+            body = turn(ctx['revision'], f'turn-{index}', '错误原文' if tamper else player,
+                        '台面上多了一杯咖啡。' if case == 'kitchen' else '安娜抬头看了看。',
+                        2 if case == 'kitchen' else 1, action=action)
             if case == 'kitchen':
-                turn.update(minutes=2, narration='台面上多了一杯咖啡。', actions=[dict(
-                    id='prepare', type='building.Prepare', roles=dict(actor='character:player', ingredient='item:grounds'),
-                    params=dict(item='machine', detail='brewer', product='drink', recipe='brew'))])
-                preview = 'graph preview --brief'
-                first = json.loads(story(preview, turn))
-                task, = first['building']['requests']
-                turn = dict(protocol='building/1', draft=turn, replies={task['task_id']: task['reply']})
-                checked = json.loads(story(preview, turn))
-                turn['ticket'] = checked['building']['ticket']
-            view = story('--render commit ' + ctx['version'], turn)
-            return '改写了' if tamper else view
+                body['batch']['preview'] = True
+                waiting = story('apply', body)
+                self.assertEqual(story('resume', reply(waiting))['revision'], ctx['revision'])
+                body['batch']['preview'] = False
+            result = story('apply', body)
+            if result['status'] == 'suspended':
+                result = story('resume', reply(result))
+            return '改写了' if tamper else rendered(result)
 
         with patch.object(cli, 'model_session', side_effect=AssertionError):
             report = cli.run(case, 'stub', predict=predict)
