@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"story/internal/gen"
 	"story/internal/story"
 )
 
@@ -34,7 +35,7 @@ func (d *draftSession) changeSummary(raw json.RawMessage) string {
 	for _, outcome := range outcomes {
 		r := outcome.Roles
 		item, ok := strings.CutPrefix(r.Item, "item:")
-		if outcome.Type != "inventory.Give" || !ok || item == "" || r.Actor == r.Recipient {
+		if gen.OperationAliases[outcome.Type] != "give" || !ok || item == "" || r.Actor == r.Recipient {
 			continue
 		}
 		var removed, received bool

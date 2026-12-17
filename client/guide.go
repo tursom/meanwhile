@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"story/internal/gen"
 )
 
 type guideTemplate struct {
@@ -271,12 +273,7 @@ func (g guidePlan) nextCommand(opt options, req guideRequest) string {
 		}
 		// A newer server may introduce a blocking constraint we cannot interpret.
 		for _, c := range g.Constraints {
-			switch c.Code {
-			case "narration.control", "narration.material", "narration.view", "authoring.status", "cognition.memory",
-				"cognition.layered", "cognition.matters", "cognition.relevant", "cognition.speech", "cognition.recognition",
-				"simulation.resources", "simulation.regenerate", "simulation.switch", "simulation.results", "building.ticket",
-				"interaction.transfer", "interaction.transfer_review", "simulation.no_actions":
-			default:
+			if !gen.CommitConstraint(c.Code) {
 				return ""
 			}
 		}

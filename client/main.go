@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"story/internal/gen"
 	"story/internal/telemetry"
 )
 
@@ -25,6 +26,7 @@ const usage = `用法: story [--url URL] [--save 档名] [--branch 分支] [--re
   me
   ` + tokensUsage + `
   list
+  --workspace ID apply|query|resume [文件或 -]（v2 请求，默认读标准输入）
   look [关键词]（查看当前现场）
   draft [new|show|status|input|text|time|action|patch|preview|reply|submit|recover|discard]（draft --help）
   help [topic]（主持帮助；未指定档的 help topics 只列通用流程）
@@ -82,6 +84,8 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 		base = "http://127.0.0.1:8765"
 	}
 	fs := flag.NewFlagSet("story", flag.ContinueOnError)
+	var workspace string
+	fs.StringVar(&workspace, "workspace", "", "")
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&opt.base, "url", base, "")
 	fs.StringVar(&opt.save, "save", os.Getenv("STORY_SAVE"), "")
@@ -113,6 +117,12 @@ func run(argv []string, in io.Reader, out io.Writer) (err error) {
 	}
 	cmd := fs.Arg(0)
 	args := fs.Args()[1:]
+	if workspace != "" {
+		if executionPath(cmd) == "" || explicitSave && opt.save != workspace {
+			return errors.New("--workspace 仅用于 v2 命令，且不能与 --save 冲突")
+		}
+		opt.save = workspace
+	}
 	if cmd == "look" {
 		opt.look = true
 		cmd = "context"
@@ -335,7 +345,10 @@ func (opt options) request(cmd string, args []string, in io.Reader) (string, any
 			return "/turns/verify", body, err
 		}
 		return "/turns", body, err
-	case "scene", "map", "cast", "show", "panel", "player", "graph", "types", "views", "history", "branches", "tree", "diff":
+	default:
+		if !gen.StoryQuery(cmd) {
+			return "", nil, errors.New(usage)
+		}
 		body := map[string]any{"command": cmd, "args": args}
 		if opt.guide {
 			body["structured"] = true
@@ -352,8 +365,6 @@ func (opt options) request(cmd string, args []string, in io.Reader) (string, any
 			}
 		}
 		return "/query", body, nil
-	default:
-		return "", nil, errors.New(usage)
 	}
 }
 
@@ -411,6 +422,9 @@ type result struct {
 }
 
 func (opt options) execute(api *apiClient, creds []credential, cmd string, args []string, in io.Reader, out io.Writer) error {
+	if path := executionPath(cmd); path != "" {
+		return opt.executeV2(api, creds, cmd, path, args, in, out)
+	}
 	switch cmd {
 	case "draft":
 		return opt.runDraft(api, creds, args, in, out)

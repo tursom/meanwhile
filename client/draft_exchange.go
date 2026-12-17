@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"story/internal/gen"
 	"story/internal/story"
 	"story/internal/workspace"
 )
@@ -105,9 +106,7 @@ func compactEffects(effects map[string]json.RawMessage) any {
 		if json.Unmarshal(op["type"], &kind) != nil {
 			continue
 		}
-		switch kind {
-		case "building.Materialize", "building.Process", "inventory.Give":
-		default:
+		if kind != "building.Materialize" && kind != "building.Process" && gen.OperationAliases[kind] != "give" {
 			continue
 		}
 		var changes []map[string]json.RawMessage

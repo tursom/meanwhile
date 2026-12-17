@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-//go:generate python3 -B ../tools/generate_client_guidance.py
+//go:generate python3 -B ../tools/codegen.py --write
 
 var guideKey = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
 var plainArg = regexp.MustCompile(`^[a-zA-Z0-9_./:@=+\p{Han}-]+$`)

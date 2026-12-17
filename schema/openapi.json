@@ -1,0 +1,3529 @@
+{
+  "components": {
+    "schemas": {
+      "ActionInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "required_perm": {
+            "enum": [
+              "read",
+              "write",
+              "approve",
+              "author",
+              "export",
+              "system_sync"
+            ],
+            "title": "Required Perm",
+            "type": "string"
+          }
+        },
+        "required": [
+          "params",
+          "required_perm"
+        ],
+        "title": "ActionInfo",
+        "type": "object"
+      },
+      "AnchorEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "dst_ref": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Dst Ref"
+          },
+          "edge": {
+            "$ref": "#/components/schemas/Edge"
+          },
+          "src_ref": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Src Ref"
+          }
+        },
+        "required": [
+          "edge",
+          "src_ref",
+          "dst_ref"
+        ],
+        "title": "AnchorEdge",
+        "type": "object"
+      },
+      "Apply": {
+        "additionalProperties": false,
+        "properties": {
+          "batch": {
+            "$ref": "#/components/schemas/CommandBatch"
+          },
+          "branch": {
+            "default": "main",
+            "title": "Branch",
+            "type": "string"
+          },
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_rev",
+          "batch"
+        ],
+        "title": "Apply",
+        "type": "object"
+      },
+      "AuthorApply": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "title": "Approval",
+            "type": "string"
+          },
+          "batch": {
+            "$ref": "#/components/schemas/CommandBatch"
+          },
+          "branch": {
+            "default": "main",
+            "title": "Branch",
+            "type": "string"
+          },
+          "confirm": {
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_rev",
+          "batch",
+          "approval",
+          "confirm"
+        ],
+        "title": "AuthorApply",
+        "type": "object"
+      },
+      "BarrierReplies": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "barrier_replies",
+            "default": "barrier_replies",
+            "title": "Kind",
+            "type": "string"
+          },
+          "replies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "title": "Replies",
+            "type": "object"
+          }
+        },
+        "required": [
+          "replies"
+        ],
+        "title": "BarrierReplies",
+        "type": "object"
+      },
+      "BarrierRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "input_slice": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "target_scope": {
+            "title": "Target Scope",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "target_scope",
+          "reason",
+          "input_slice"
+        ],
+        "title": "BarrierRequest",
+        "type": "object"
+      },
+      "BudgetLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "max_bytes": {
+            "default": 67108864,
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Max Bytes",
+            "type": "integer"
+          },
+          "max_frontier": {
+            "default": 100000,
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Max Frontier",
+            "type": "integer"
+          },
+          "max_hops": {
+            "default": 128,
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Max Hops",
+            "type": "integer"
+          },
+          "max_nodes": {
+            "default": 1000000,
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Max Nodes",
+            "type": "integer"
+          },
+          "max_scans": {
+            "default": 1000000,
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Max Scans",
+            "type": "integer"
+          },
+          "max_steps": {
+            "default": 10000,
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "max_vm_ops": {
+            "default": 10000000,
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Max Vm Ops",
+            "type": "integer"
+          }
+        },
+        "title": "BudgetLimit",
+        "type": "object"
+      },
+      "Casting": {
+        "additionalProperties": false,
+        "properties": {
+          "batch": {
+            "$ref": "#/components/schemas/CommandBatch"
+          },
+          "initial_nodes": {
+            "additionalProperties": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Initial Nodes",
+            "type": "object"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "batch"
+        ],
+        "title": "Casting",
+        "type": "object"
+      },
+      "CommandBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/BudgetLimit"
+          },
+          "commands": {
+            "items": {
+              "$ref": "#/components/schemas/CommandCall"
+            },
+            "minItems": 1,
+            "title": "Commands",
+            "type": "array"
+          },
+          "overlays": {
+            "items": {
+              "$ref": "#/components/schemas/EphemeralBatch"
+            },
+            "title": "Overlays",
+            "type": "array"
+          },
+          "preview": {
+            "default": false,
+            "title": "Preview",
+            "type": "boolean"
+          },
+          "request_id": {
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "commands"
+        ],
+        "title": "CommandBatch",
+        "type": "object"
+      },
+      "CommandCall": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "args": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "title": "Args",
+            "type": "object"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "scope"
+        ],
+        "title": "CommandCall",
+        "type": "object"
+      },
+      "Committed": {
+        "additionalProperties": false,
+        "properties": {
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryRecord"
+            },
+            "title": "Deliveries",
+            "type": "array"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "const": "committed",
+            "title": "Status",
+            "type": "string"
+          },
+          "view_data": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "view_version": {
+            "items": {
+              "maximum": 255.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 32,
+            "title": "View Version",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "revision",
+          "view_version",
+          "replayed",
+          "deliveries",
+          "view_data"
+        ],
+        "title": "Committed",
+        "type": "object"
+      },
+      "CompiledSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "ops": {
+            "$ref": "#/components/schemas/Operations"
+          },
+          "pack_digest": {
+            "items": {
+              "maximum": 255.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 32,
+            "title": "Pack Digest",
+            "type": "array"
+          },
+          "schemas": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ComponentInfo"
+            },
+            "title": "Schemas",
+            "type": "object"
+          },
+          "views": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Views",
+            "type": "object"
+          }
+        },
+        "required": [
+          "pack_digest",
+          "schemas",
+          "ops",
+          "views"
+        ],
+        "title": "CompiledSummary",
+        "type": "object"
+      },
+      "ComponentInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Id",
+            "type": "integer"
+          },
+          "schema": {
+            "additionalProperties": true,
+            "title": "Schema",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "schema"
+        ],
+        "title": "ComponentInfo",
+        "type": "object"
+      },
+      "Create": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "initial_nodes": {
+            "additionalProperties": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Initial Nodes",
+            "type": "object"
+          },
+          "packs": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "required": [
+          "id",
+          "packs"
+        ],
+        "title": "Create",
+        "type": "object"
+      },
+      "Delete": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Branch",
+            "type": "string"
+          },
+          "confirm": {
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_rev",
+          "confirm"
+        ],
+        "title": "Delete",
+        "type": "object"
+      },
+      "DeliveryRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "at_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "At Rev",
+            "type": "integer"
+          },
+          "at_seq": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "At Seq",
+            "type": "integer"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "delivery_id": {
+            "title": "Delivery Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "provenance_occ_id": {
+            "title": "Provenance Occ Id",
+            "type": "string"
+          },
+          "target_scope": {
+            "title": "Target Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "delivery_id",
+          "target_scope",
+          "channel",
+          "at_rev",
+          "at_seq",
+          "payload",
+          "provenance_occ_id"
+        ],
+        "title": "DeliveryRecord",
+        "type": "object"
+      },
+      "Done": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "data": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "degraded": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degraded"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "const": "done",
+            "title": "Status",
+            "type": "string"
+          },
+          "view_version": {
+            "items": {
+              "maximum": 255.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 32,
+            "title": "View Version",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "revision",
+          "view_version",
+          "data",
+          "complete",
+          "degraded"
+        ],
+        "title": "Done",
+        "type": "object"
+      },
+      "Edge": {
+        "additionalProperties": false,
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "minProperties": 1,
+            "title": "Components",
+            "type": "object"
+          },
+          "dst": {
+            "title": "Dst",
+            "type": "string"
+          },
+          "generation": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "src": {
+            "title": "Src",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "components",
+          "src",
+          "dst"
+        ],
+        "title": "Edge",
+        "type": "object"
+      },
+      "EditPack": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "additionalProperties": true,
+            "title": "Document",
+            "type": "object"
+          },
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "document"
+        ],
+        "title": "EditPack",
+        "type": "object"
+      },
+      "EntityId": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "node",
+              "edge"
+            ],
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "EntityId",
+        "type": "object"
+      },
+      "Ephemeral": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/EntityId"
+          },
+          "origin": {
+            "const": "ephemeral",
+            "default": "ephemeral",
+            "title": "Origin",
+            "type": "string"
+          },
+          "overlay": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Overlay",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "overlay",
+          "id"
+        ],
+        "title": "Ephemeral",
+        "type": "object"
+      },
+      "EphemeralBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor_edges": {
+            "items": {
+              "$ref": "#/components/schemas/AnchorEdge"
+            },
+            "title": "Anchor Edges",
+            "type": "array"
+          },
+          "authority_scope": {
+            "title": "Authority Scope",
+            "type": "string"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/Edge"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/Node"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "overlay_id": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Overlay Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "overlay_id",
+          "authority_scope"
+        ],
+        "title": "EphemeralBatch",
+        "type": "object"
+      },
+      "ErrorCode": {
+        "enum": [
+          "NOT_FOUND",
+          "UNAUTHORIZED",
+          "AUTH_EPOCH_EXPIRED",
+          "VERSION_CONFLICT",
+          "IDEMPOTENCY_CONFLICT",
+          "SCHEMA_INVALID",
+          "COMPILE_ERROR",
+          "CYCLE_DETECTED",
+          "BUDGET_EXCEEDED",
+          "CLAIM_CONFLICT",
+          "EPHEMERAL_WRITE_FORBIDDEN",
+          "INVALID_CONTINUATION",
+          "GUARD_REJECTED",
+          "STORAGE_CORRUPT",
+          "INTERNAL_ERROR"
+        ],
+        "title": "ErrorCode",
+        "type": "string"
+      },
+      "ErrorDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "context": {
+            "additionalProperties": true,
+            "title": "Context",
+            "type": "object"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "span": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceSpan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "written": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Written"
+          }
+        },
+        "required": [
+          "code",
+          "detail",
+          "written",
+          "span"
+        ],
+        "title": "ErrorDetail",
+        "type": "object"
+      },
+      "ErrorEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "ErrorEnvelope",
+        "type": "object"
+      },
+      "Issue": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "game",
+              "manage",
+              "author",
+              "collab"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_rev",
+          "kind"
+        ],
+        "title": "Issue",
+        "type": "object"
+      },
+      "LoadedOverlay": {
+        "additionalProperties": false,
+        "properties": {
+          "batch": {
+            "$ref": "#/components/schemas/EphemeralBatch"
+          },
+          "evidence_ref": {
+            "title": "Evidence Ref",
+            "type": "string"
+          },
+          "kind": {
+            "const": "loaded",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "evidence_ref",
+          "batch"
+        ],
+        "title": "LoadedOverlay",
+        "type": "object"
+      },
+      "LoadedSearch": {
+        "additionalProperties": false,
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "indexed_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Indexed Rev",
+            "type": "integer"
+          },
+          "kind": {
+            "const": "loaded",
+            "title": "Kind",
+            "type": "string"
+          },
+          "search_index": {
+            "title": "Search Index",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "search_index",
+          "indexed_rev",
+          "hits"
+        ],
+        "title": "LoadedSearch",
+        "type": "object"
+      },
+      "Login": {
+        "additionalProperties": false,
+        "properties": {
+          "login": {
+            "default": "local",
+            "title": "Login",
+            "type": "string"
+          },
+          "password": {
+            "default": "",
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "title": "Login",
+        "type": "object"
+      },
+      "MissingOverlay": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_ref": {
+            "title": "Evidence Ref",
+            "type": "string"
+          },
+          "kind": {
+            "const": "unavailable",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "evidence_ref",
+          "reason"
+        ],
+        "title": "MissingOverlay",
+        "type": "object"
+      },
+      "MissingSearch": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "unavailable",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "search_index": {
+            "title": "Search Index",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "search_index",
+          "reason"
+        ],
+        "title": "MissingSearch",
+        "type": "object"
+      },
+      "NamedPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "branch": {
+            "default": "main",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Branch",
+            "type": "string"
+          },
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_rev",
+          "name"
+        ],
+        "title": "NamedPosition",
+        "type": "object"
+      },
+      "NeedsOverlay": {
+        "additionalProperties": false,
+        "properties": {
+          "continuation": {
+            "title": "Continuation",
+            "type": "string"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/OverlayRequest"
+            },
+            "title": "Requests",
+            "type": "array"
+          },
+          "status": {
+            "const": "needs_overlay",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "continuation",
+          "requests"
+        ],
+        "title": "NeedsOverlay",
+        "type": "object"
+      },
+      "NeedsSearch": {
+        "additionalProperties": false,
+        "properties": {
+          "continuation": {
+            "title": "Continuation",
+            "type": "string"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRequest"
+            },
+            "title": "Requests",
+            "type": "array"
+          },
+          "status": {
+            "const": "needs_search",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "continuation",
+          "requests"
+        ],
+        "title": "NeedsSearch",
+        "type": "object"
+      },
+      "Node": {
+        "additionalProperties": false,
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "title": "Components",
+            "type": "object"
+          },
+          "generation": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "components"
+        ],
+        "title": "Node",
+        "type": "object"
+      },
+      "Operations": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ActionInfo"
+            },
+            "title": "Actions",
+            "type": "object"
+          },
+          "queries": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Queries",
+            "type": "object"
+          }
+        },
+        "required": [
+          "actions",
+          "queries"
+        ],
+        "title": "Operations",
+        "type": "object"
+      },
+      "OverlayRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_scope": {
+            "title": "Authority Scope",
+            "type": "string"
+          },
+          "evidence_ref": {
+            "title": "Evidence Ref",
+            "type": "string"
+          },
+          "required_comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Comps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "evidence_ref",
+          "required_comps",
+          "authority_scope"
+        ],
+        "title": "OverlayRequest",
+        "type": "object"
+      },
+      "Overlays": {
+        "additionalProperties": false,
+        "properties": {
+          "chunks": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "loaded": "#/components/schemas/LoadedOverlay",
+                  "unavailable": "#/components/schemas/MissingOverlay"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/LoadedOverlay"
+                },
+                {
+                  "$ref": "#/components/schemas/MissingOverlay"
+                }
+              ]
+            },
+            "title": "Chunks",
+            "type": "array"
+          },
+          "kind": {
+            "const": "overlays",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "chunks"
+        ],
+        "title": "Overlays",
+        "type": "object"
+      },
+      "Persistent": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/EntityId"
+          },
+          "origin": {
+            "const": "persistent",
+            "default": "persistent",
+            "title": "Origin",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "id"
+        ],
+        "title": "Persistent",
+        "type": "object"
+      },
+      "Position": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Branch",
+            "type": "string"
+          },
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_rev"
+        ],
+        "title": "Position",
+        "type": "object"
+      },
+      "Query": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "branch": {
+            "default": "main",
+            "title": "Branch",
+            "type": "string"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/BudgetLimit"
+          },
+          "overlays": {
+            "items": {
+              "$ref": "#/components/schemas/EphemeralBatch"
+            },
+            "title": "Overlays",
+            "type": "array"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "Query",
+        "type": "object"
+      },
+      "RemovePack": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "RemovePack",
+        "type": "object"
+      },
+      "RestorePosition": {
+        "additionalProperties": false,
+        "properties": {
+          "archive": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Archive",
+            "type": "string"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "branch": {
+            "default": "main",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Branch",
+            "type": "string"
+          },
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_rev",
+          "name",
+          "archive"
+        ],
+        "title": "RestorePosition",
+        "type": "object"
+      },
+      "Resume": {
+        "additionalProperties": false,
+        "properties": {
+          "continuation": {
+            "title": "Continuation",
+            "type": "string"
+          },
+          "payload": {
+            "discriminator": {
+              "mapping": {
+                "barrier_replies": "#/components/schemas/BarrierReplies",
+                "overlays": "#/components/schemas/Overlays",
+                "search": "#/components/schemas/Search"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BarrierReplies"
+              },
+              {
+                "$ref": "#/components/schemas/Overlays"
+              },
+              {
+                "$ref": "#/components/schemas/Search"
+              }
+            ],
+            "title": "Payload"
+          }
+        },
+        "required": [
+          "continuation",
+          "payload"
+        ],
+        "title": "Resume",
+        "type": "object"
+      },
+      "Revoke": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_rev",
+          "id"
+        ],
+        "title": "Revoke",
+        "type": "object"
+      },
+      "Search": {
+        "additionalProperties": false,
+        "properties": {
+          "chunks": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "loaded": "#/components/schemas/LoadedSearch",
+                  "unavailable": "#/components/schemas/MissingSearch"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/LoadedSearch"
+                },
+                {
+                  "$ref": "#/components/schemas/MissingSearch"
+                }
+              ]
+            },
+            "title": "Chunks",
+            "type": "array"
+          },
+          "kind": {
+            "const": "search",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "chunks"
+        ],
+        "title": "Search",
+        "type": "object"
+      },
+      "SearchHit": {
+        "additionalProperties": false,
+        "properties": {
+          "entity": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Entity"
+          },
+          "score_micros": {
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
+            "title": "Score Micros",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entity",
+          "score_micros"
+        ],
+        "title": "SearchHit",
+        "type": "object"
+      },
+      "SearchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "authorized_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Authorized Scopes",
+            "type": "array"
+          },
+          "limit": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "query_text": {
+            "title": "Query Text",
+            "type": "string"
+          },
+          "search_index": {
+            "title": "Search Index",
+            "type": "string"
+          },
+          "snapshot_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Snapshot Rev",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "search_index",
+          "query_text",
+          "authorized_scopes",
+          "snapshot_rev",
+          "limit"
+        ],
+        "title": "SearchRequest",
+        "type": "object"
+      },
+      "SourceSpan": {
+        "additionalProperties": false,
+        "properties": {
+          "col": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Col",
+            "type": "integer"
+          },
+          "line": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Line",
+            "type": "integer"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id",
+          "rule",
+          "line",
+          "col"
+        ],
+        "title": "SourceSpan",
+        "type": "object"
+      },
+      "Suspended": {
+        "additionalProperties": false,
+        "properties": {
+          "barriers": {
+            "items": {
+              "$ref": "#/components/schemas/BarrierRequest"
+            },
+            "title": "Barriers",
+            "type": "array"
+          },
+          "continuation": {
+            "title": "Continuation",
+            "type": "string"
+          },
+          "overlay_requests": {
+            "items": {
+              "$ref": "#/components/schemas/OverlayRequest"
+            },
+            "title": "Overlay Requests",
+            "type": "array"
+          },
+          "search_requests": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRequest"
+            },
+            "title": "Search Requests",
+            "type": "array"
+          },
+          "status": {
+            "const": "suspended",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "continuation",
+          "barriers",
+          "overlay_requests",
+          "search_requests"
+        ],
+        "title": "Suspended",
+        "type": "object"
+      },
+      "Value": {
+        "additionalProperties": false,
+        "description": "Externally tagged model values, including num-bigint's sign and u32 limbs.",
+        "properties": {
+          "t": {
+            "enum": [
+              "null",
+              "bool",
+              "int",
+              "str",
+              "decimal",
+              "rational",
+              "ref",
+              "list",
+              "map"
+            ],
+            "title": "T",
+            "type": "string"
+          },
+          "v": {
+            "title": "V"
+          }
+        },
+        "required": [
+          "t"
+        ],
+        "title": "Value",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Meanwhile",
+    "version": "2"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v2/auth/login": {
+      "post": {
+        "operationId": "login_api_v2_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Login"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Login"
+      }
+    },
+    "/api/v2/auth/logout": {
+      "post": {
+        "operationId": "logout_api_v2_auth_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Logout"
+      }
+    },
+    "/api/v2/events": {
+      "get": {
+        "operationId": "events_api_v2_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Events"
+      }
+    },
+    "/api/v2/library/packs": {
+      "get": {
+        "operationId": "packs_api_v2_library_packs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Packs"
+      }
+    },
+    "/api/v2/library/packs/{pkg}": {
+      "delete": {
+        "operationId": "remove_pack_api_v2_library_packs__pkg__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pkg",
+            "required": true,
+            "schema": {
+              "title": "Pkg",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemovePack"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Remove Pack"
+      },
+      "put": {
+        "operationId": "put_pack_api_v2_library_packs__pkg__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pkg",
+            "required": true,
+            "schema": {
+              "title": "Pkg",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditPack"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Put Pack"
+      }
+    },
+    "/api/v2/me": {
+      "get": {
+        "operationId": "me_api_v2_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Me"
+      }
+    },
+    "/api/v2/me/tokens": {
+      "delete": {
+        "operationId": "revoke_api_v2_me_tokens_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Revoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Revoke"
+      },
+      "get": {
+        "operationId": "tokens_api_v2_me_tokens_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Tokens"
+      },
+      "post": {
+        "operationId": "issue_api_v2_me_tokens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Issue"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Issue"
+      }
+    },
+    "/api/v2/stories": {
+      "get": {
+        "operationId": "stories_api_v2_stories_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Stories"
+      }
+    },
+    "/api/v2/stories/{short}/casting/preview": {
+      "post": {
+        "operationId": "casting_api_v2_stories__short__casting_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "short",
+            "required": true,
+            "schema": {
+              "title": "Short",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Casting"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "committed": "#/components/schemas/Committed",
+                      "suspended": "#/components/schemas/Suspended"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Committed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Suspended"
+                    }
+                  ],
+                  "title": "Response Casting Api V2 Stories  Short  Casting Preview Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Casting"
+      }
+    },
+    "/api/v2/stories/{short}/form": {
+      "get": {
+        "operationId": "form_api_v2_stories__short__form_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "short",
+            "required": true,
+            "schema": {
+              "title": "Short",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Form"
+      }
+    },
+    "/api/v2/workspaces": {
+      "get": {
+        "operationId": "workspaces_api_v2_workspaces_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Workspaces"
+      },
+      "post": {
+        "operationId": "create_api_v2_workspaces_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Create"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Create"
+      }
+    },
+    "/api/v2/workspaces/{id}": {
+      "delete": {
+        "operationId": "delete_api_v2_workspaces__id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Delete"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Delete"
+      },
+      "get": {
+        "operationId": "show_api_v2_workspaces__id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Show"
+      }
+    },
+    "/api/v2/workspaces/{id}/apply": {
+      "post": {
+        "operationId": "apply_api_v2_workspaces__id__apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Apply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "committed": "#/components/schemas/Committed",
+                      "suspended": "#/components/schemas/Suspended"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Committed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Suspended"
+                    }
+                  ],
+                  "title": "Response Apply Api V2 Workspaces  Id  Apply Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Apply"
+      }
+    },
+    "/api/v2/workspaces/{id}/archive": {
+      "post": {
+        "operationId": "archive_api_v2_workspaces__id__archive_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamedPosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Archive"
+      }
+    },
+    "/api/v2/workspaces/{id}/branches": {
+      "post": {
+        "operationId": "branches_api_v2_workspaces__id__branches_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamedPosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Branches"
+      }
+    },
+    "/api/v2/workspaces/{id}/collab/changes": {
+      "post": {
+        "operationId": "changes_api_v2_workspaces__id__collab_changes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Apply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "committed": "#/components/schemas/Committed",
+                      "suspended": "#/components/schemas/Suspended"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Committed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Suspended"
+                    }
+                  ],
+                  "title": "Response Changes Api V2 Workspaces  Id  Collab Changes Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Changes"
+      }
+    },
+    "/api/v2/workspaces/{id}/collab/impact": {
+      "post": {
+        "operationId": "impact_api_v2_workspaces__id__collab_impact_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Query"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "done": "#/components/schemas/Done",
+                      "needs_overlay": "#/components/schemas/NeedsOverlay",
+                      "needs_search": "#/components/schemas/NeedsSearch"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Done"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NeedsOverlay"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NeedsSearch"
+                    }
+                  ],
+                  "title": "Response Impact Api V2 Workspaces  Id  Collab Impact Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Impact"
+      }
+    },
+    "/api/v2/workspaces/{id}/collab/reviews": {
+      "post": {
+        "operationId": "reviews_api_v2_workspaces__id__collab_reviews_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Apply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "committed": "#/components/schemas/Committed",
+                      "suspended": "#/components/schemas/Suspended"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Committed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Suspended"
+                    }
+                  ],
+                  "title": "Response Reviews Api V2 Workspaces  Id  Collab Reviews Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Reviews"
+      }
+    },
+    "/api/v2/workspaces/{id}/collab/search": {
+      "post": {
+        "operationId": "search_api_v2_workspaces__id__collab_search_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Query"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "done": "#/components/schemas/Done",
+                      "needs_overlay": "#/components/schemas/NeedsOverlay",
+                      "needs_search": "#/components/schemas/NeedsSearch"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Done"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NeedsOverlay"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NeedsSearch"
+                    }
+                  ],
+                  "title": "Response Search Api V2 Workspaces  Id  Collab Search Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Search"
+      }
+    },
+    "/api/v2/workspaces/{id}/copy": {
+      "post": {
+        "operationId": "copy_api_v2_workspaces__id__copy_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamedPosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Copy"
+      }
+    },
+    "/api/v2/workspaces/{id}/fork": {
+      "post": {
+        "operationId": "fork_api_v2_workspaces__id__fork_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamedPosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Fork"
+      }
+    },
+    "/api/v2/workspaces/{id}/query": {
+      "post": {
+        "operationId": "query_api_v2_workspaces__id__query_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Query"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "done": "#/components/schemas/Done",
+                      "needs_overlay": "#/components/schemas/NeedsOverlay",
+                      "needs_search": "#/components/schemas/NeedsSearch"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Done"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NeedsOverlay"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NeedsSearch"
+                    }
+                  ],
+                  "title": "Response Query Api V2 Workspaces  Id  Query Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Query"
+      }
+    },
+    "/api/v2/workspaces/{id}/restore": {
+      "post": {
+        "operationId": "restore_api_v2_workspaces__id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestorePosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Restore"
+      }
+    },
+    "/api/v2/workspaces/{id}/resume": {
+      "post": {
+        "operationId": "resume_api_v2_workspaces__id__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Resume"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "discriminator": {
+                        "mapping": {
+                          "committed": "#/components/schemas/Committed",
+                          "suspended": "#/components/schemas/Suspended"
+                        },
+                        "propertyName": "status"
+                      },
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/Committed"
+                        },
+                        {
+                          "$ref": "#/components/schemas/Suspended"
+                        }
+                      ]
+                    },
+                    {
+                      "discriminator": {
+                        "mapping": {
+                          "done": "#/components/schemas/Done",
+                          "needs_overlay": "#/components/schemas/NeedsOverlay",
+                          "needs_search": "#/components/schemas/NeedsSearch"
+                        },
+                        "propertyName": "status"
+                      },
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/Done"
+                        },
+                        {
+                          "$ref": "#/components/schemas/NeedsOverlay"
+                        },
+                        {
+                          "$ref": "#/components/schemas/NeedsSearch"
+                        }
+                      ]
+                    }
+                  ],
+                  "title": "Response Resume Api V2 Workspaces  Id  Resume Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Resume"
+      }
+    },
+    "/api/v2/workspaces/{id}/story/author/apply": {
+      "post": {
+        "operationId": "apply_author_api_v2_workspaces__id__story_author_apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorApply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "committed": "#/components/schemas/Committed",
+                      "suspended": "#/components/schemas/Suspended"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Committed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Suspended"
+                    }
+                  ],
+                  "title": "Response Apply Author Api V2 Workspaces  Id  Story Author Apply Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Apply Author"
+      }
+    },
+    "/api/v2/workspaces/{id}/story/author/preview": {
+      "post": {
+        "operationId": "preview_author_api_v2_workspaces__id__story_author_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Apply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Preview Author"
+      }
+    },
+    "/api/v2/workspaces/{id}/story/context": {
+      "post": {
+        "operationId": "context_api_v2_workspaces__id__story_context_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Query"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "done": "#/components/schemas/Done",
+                      "needs_overlay": "#/components/schemas/NeedsOverlay",
+                      "needs_search": "#/components/schemas/NeedsSearch"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Done"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NeedsOverlay"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NeedsSearch"
+                    }
+                  ],
+                  "title": "Response Context Api V2 Workspaces  Id  Story Context Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Context"
+      }
+    },
+    "/api/v2/workspaces/{id}/story/turns": {
+      "post": {
+        "operationId": "turn_api_v2_workspaces__id__story_turns_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Apply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "committed": "#/components/schemas/Committed",
+                      "suspended": "#/components/schemas/Suspended"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Committed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Suspended"
+                    }
+                  ],
+                  "title": "Response Turn Api V2 Workspaces  Id  Story Turns Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Turn"
+      }
+    },
+    "/api/v2/workspaces/{id}/story/turns/verify": {
+      "post": {
+        "operationId": "verify_api_v2_workspaces__id__story_turns_verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Apply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "committed": "#/components/schemas/Committed",
+                      "suspended": "#/components/schemas/Suspended"
+                    },
+                    "propertyName": "status"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Committed"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Suspended"
+                    }
+                  ],
+                  "title": "Response Verify Api V2 Workspaces  Id  Story Turns Verify Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Verify"
+      }
+    },
+    "/api/v2/workspaces/{id}/studio": {
+      "get": {
+        "operationId": "studio_api_v2_workspaces__id__studio_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompiledSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Studio"
+      }
+    },
+    "/api/v2/workspaces/{id}/tag": {
+      "post": {
+        "operationId": "tag_api_v2_workspaces__id__tag_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamedPosition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Tag"
+      }
+    },
+    "/api/v2/workspaces/{id}/timeline": {
+      "get": {
+        "operationId": "timeline_api_v2_workspaces__id__timeline_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "default": "main",
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Timeline"
+      }
+    },
+    "/api/v2/workspaces/{id}/undo": {
+      "post": {
+        "operationId": "undo_api_v2_workspaces__id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Position"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Undo"
+      }
+    }
+  }
+}

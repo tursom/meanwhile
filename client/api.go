@@ -15,13 +15,15 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"story/internal/gen"
 )
 
 type apiClient struct {
-	root, token     string
-	http            http.Client
-	loopback, local bool
-	secrets         []string
+	base, root, token string
+	http              http.Client
+	loopback, local   bool
+	secrets           []string
 }
 
 func newAPI(base string) (*apiClient, error) {
@@ -53,6 +55,7 @@ func newAPI(base string) (*apiClient, error) {
 		return nil, errors.New("远程服务必须使用 HTTPS；HTTP 仅限回环地址或 localhost")
 	}
 	return &apiClient{
+		base: strings.TrimRight(u.String(), "/"),
 		root: strings.TrimRight(u.String(), "/") + "/api/v1", loopback: loopback,
 		http: http.Client{
 			Transport: transport, Timeout: 60 * time.Second,
@@ -134,6 +137,22 @@ func (api *apiClient) exchange(method, path string, body, result any, info *exch
 		data, err := readLimited(resp.Body, 64<<10)
 		var fields map[string]json.RawMessage
 		if err == nil && json.Unmarshal(data, &fields) == nil {
+			var envelope gen.ErrorEnvelope
+			if json.Unmarshal(data, &envelope) == nil && envelope.Error.Code != "" {
+				e := envelope.Error
+				code := e.Code
+				if !gen.KnownError(code) {
+					code = "UNKNOWN"
+				}
+				msg += " " + code + ": " + strconv.Quote(api.redact(e.Detail))
+				if e.Written != nil {
+					msg += fmt.Sprintf(" (written=%t)", *e.Written)
+				}
+				if s := e.Span; s != nil {
+					msg += fmt.Sprintf(" [%q %q %d:%d]", api.redact(s.PackID), api.redact(s.Rule), s.Line, s.Col)
+				}
+				return nil, errors.New(msg)
+			}
 			if info != nil && utf8.Valid(data) {
 				var failure exchangeInfo
 				if json.Unmarshal(data, &failure) == nil {

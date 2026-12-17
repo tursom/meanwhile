@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"story/internal/gen"
 	"story/internal/telemetry"
 )
 
@@ -22,7 +23,7 @@ func rawOperations(payload json.RawMessage) []string {
 	if json.Unmarshal(payload, &turn) != nil {
 		return []string{"unsupported_path"}
 	}
-	if turn.Protocol == "building/1" {
+	if turn.Protocol == gen.BuildingProtocol {
 		inner := turn.Draft
 		turn.Actions = nil
 		if json.Unmarshal(inner, &turn) != nil {
@@ -31,12 +32,8 @@ func rawOperations(payload json.RawMessage) []string {
 	}
 	ops := make([]string, len(turn.Actions))
 	for i, a := range turn.Actions {
-		switch a.Type {
-		case "inventory.Give":
-			ops[i] = "give"
-		case "building.Prepare":
-			ops[i] = "prepare"
-		default:
+		ops[i] = gen.OperationAliases[a.Type]
+		if ops[i] == "" {
 			ops[i] = "unsupported_path"
 		}
 	}
@@ -76,7 +73,7 @@ func (opt options) traceRawPreview(q map[string]any, args []string, r guideRespo
 	status := "reviewed"
 	if p.Valid != nil && !*p.Valid || opt.guide && g.Next.Op != "commit" {
 		status = "blocked"
-		if p.Building != nil && p.Building.Protocol == "building/1" && len(p.Building.Requests) > 0 {
+		if p.Building != nil && p.Building.Protocol == gen.BuildingProtocol && len(p.Building.Requests) > 0 {
 			status = "awaiting_reply"
 		}
 	}
