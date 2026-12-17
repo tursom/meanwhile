@@ -3,3 +3,11 @@ name = "meanwhile-vm"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+meanwhile-model = { path = "../model" }
+meanwhile-blueprint = { path = "../blueprint" }
+num-bigint.workspace = true
+num-rational.workspace = true
+num-traits.workspace = true
+sha2.workspace = true
