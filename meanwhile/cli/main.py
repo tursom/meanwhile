@@ -9,6 +9,7 @@ import msgpack
 import portalocker
 from pydantic import ValidationError
 
+from meanwhile.apps.collab import ChangeService, ImpactQueryService, ReviewService
 from meanwhile.apps.core import MeanwhileError, Scheduler, WorkspaceUnitOfWork
 from meanwhile.apps.core.local import (
     Create, DiskQuota, LocalWorkspaces, NamedPosition, Position, RestorePosition,
@@ -16,7 +17,7 @@ from meanwhile.apps.core.local import (
 )
 from meanwhile.apps.core.native import NativeEngine
 from meanwhile.apps.core.workspace import canonical
-from meanwhile.apps.story import PlayService
+from meanwhile.apps.story import AuthorService, CastingService, PlayService
 from meanwhile.contracts import ApplyRequest, ErrorCode, QueryRequest, ResumeRequest
 from meanwhile.contracts.protocol import Timeline
 
@@ -47,34 +48,66 @@ def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, 
         host.open(key)
         return service.manage(key, Timeline(cmd='timeline', **{'branch': 'main', 'limit': 20, **body}))
 
+    perms = ['read']
+    if op not in ('query', 'context', 'impact', 'search', 'form'):
+        perms.append('write')
+    if op in ('author-preview', 'author-apply'):
+        perms.append('author')
+    if op == 'review':
+        perms.append('approve')
+
     def dispatch():
         if op == 'create':
             return host.create(Create(id=key, **body))
         if op in ('branches', 'fork', 'tag', 'undo', 'delete', 'copy', 'archive', 'restore'):
             schema = {'delete': Position, 'undo': Position, 'restore': RestorePosition}.get(op, NamedPosition)
             return host.mutate(key, op, schema.model_validate(body))
-        write = op not in ('query', 'context')
-        if op == 'resume':
-            write = body['payload']['kind'] == 'barrier_replies'
-        token = host.authority(key, owner, 1, ['read', 'write', 'approve'], write=write)
+        write = 'write' in perms
+        token = host.authority(key, owner, 1, perms, write=write)
         if op == 'resume':
             return service.resume(key, ResumeRequest(token=token, **body))
         if not write:
-            return play.context(key, QueryRequest(token=token, **body))
+            req = QueryRequest(token=token, **body)
+            if op in ('impact', 'search'):
+                return ImpactQueryService(service).execute(key, req)
+            if op == 'form':
+                return CastingService(service).form(key, req)
+            return play.context(key, req)
+        if op in ('author-preview', 'author-apply'):
+            author = AuthorService(service, host.approval_key(key))
+            draft = body.copy()
+            if op == 'author-preview':
+                return author.preview(key, ApplyRequest(token=token, **draft))
+            if draft.pop('confirm', False) is not True:
+                raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'confirmation required')
+            approval = draft.pop('approval')
+            return author.apply(key, ApplyRequest(token=token, **draft), approval)
         req = ApplyRequest(token=token, **body)
+        if op == 'casting-preview':
+            return CastingService(service).preview(key, req)
+        if op == 'change':
+            return ChangeService(service).submit(key, req)
+        if op == 'review':
+            return ReviewService(service).submit(key, req)
         return play.verify(key, req) if op == 'verify' else play.turn(key, req)
 
     branch = body.get('branch', 'main')
-    preview = op == 'verify' or (op in ('apply', 'turn') and body.get('batch', {}).get('preview'))
+    preview = op in ('verify', 'author-preview', 'casting-preview') or (
+        op in ('apply', 'turn', 'change', 'review') and isinstance(body.get('batch'), dict)
+        and body['batch'].get('preview'))
+    topic = {'create': 'workspace.created', 'copy': 'workspace.created', 'restore': 'workspace.created',
+             'review': 'collab.reviews', 'change': 'collab.changes'}.get(op, 'workspace.commit')
     while True:
-        if op in ('query', 'context', 'verify'):
+        if 'write' not in perms or preview:
             result = dispatch()
         else:
             estimate = 65536 + len(canonical(body))
+            if op == 'create':
+                estimate += len(canonical(host.library().resolve(Create(id=key, **body).packs)))
             if op in ('archive', 'copy', 'restore'):
-                estimate += usage(host.path(key))
+                estimate += usage(host.path(key)) * (1 if op == 'archive' else 2)
             result = unit.run(principal=owner, epoch=1, workspace_id=key, branch=branch,
-                              topic=None if preview else 'workspace.commit', bytes_needed=estimate,
+                              topic=topic, bytes_needed=estimate,
                               archive=op == 'archive', commit=dispatch)
         if not follow or 'continuation' not in result:
             return result
@@ -92,7 +125,8 @@ def main(argv=None) -> int:
     parser.add_argument('--quota', type=int, default=1 << 30)
     parser.add_argument('--follow', action='store_true', help='resume from one JSON payload per stdin line')
     parser.add_argument('op', choices='list packs show studio timeline create branches fork tag undo delete '
-                        'copy archive restore apply turn query context verify resume'.split())
+                        'copy archive restore apply turn query context verify resume form casting-preview '
+                        'author-preview author-apply change review impact search'.split())
     parser.add_argument('workspace', nargs='?', default='')
     parser.add_argument('json', nargs='?', default='{}', help='request object or - for stdin')
     args = parser.parse_args(argv)

@@ -94,6 +94,27 @@ def test_inference_only_sees_slice_and_is_metered():
     assert service.answer('other', [task]).replies['x'].v is True
 
 
+def test_offline_approval_cannot_be_reused_after_recreation(tmp_path, capsys):
+    def run(op, body, code=0):
+        assert main(['--root', str(tmp_path), op, 'demo', json.dumps(body)]) == code
+        io = capsys.readouterr()
+        return json.loads(io.err if code else io.out)
+
+    create = {'packs': ['std.time_stepped'], 'initial_nodes': {'s': ['clock']}}
+    clock = {'t': 'ref', 'v': {'origin': 'persistent', 'scope': 's', 'id': {'kind': 'node', 'id': 'clock'}}}
+    command = {'action': 'std.time_stepped.Initialize', 'scope': 's', 'args': {
+        'clock': clock, 'now': {'t': 'int', 'v': 0}, 'unit': {'t': 'str', 'v': 'minute'}}}
+    req = {'expected_rev': 1, 'batch': {'request_id': 'init', 'commands': [command]}}
+    run('create', create)
+    assert run('apply', req, 1)['error']['code'] == 'UNAUTHORIZED'
+    approved = dict(req, confirm=True, approval=run('author-preview', req)['approval'])
+    run('delete', {'expected_rev': 1})
+    run('create', create)
+    assert run('author-apply', approved, 1)['error']['code'] == 'UNAUTHORIZED'
+    approved['approval'] = run('author-preview', req)['approval']
+    assert run('author-apply', approved)['revision'] == 2
+
+
 def test_auth_rechecked_inside_reservation_and_no_false_events():
     from contextlib import contextmanager
 

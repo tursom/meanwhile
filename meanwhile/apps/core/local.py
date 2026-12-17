@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+from secrets import token_bytes
 import shutil
 from tempfile import TemporaryDirectory
 from threading import RLock
@@ -123,8 +124,14 @@ class LocalWorkspaces:
                 info = json.loads((path / 'manifest.json').read_bytes())
             except FileNotFoundError:
                 raise MeanwhileError(ErrorCode.NOT_FOUND, 'unknown workspace') from None
+            if not (path / 'store').is_file():
+                raise MeanwhileError(ErrorCode.STORAGE_CORRUPT, 'workspace store missing')
             self.engine.open(key, f'sqlite:{path / "store"}', StoreOptions(docs=info['docs']))
             return info
+
+    def approval_key(self, key: str) -> bytes:
+        self.open(key)
+        return (self.path(key) / 'approval.key').read_bytes()
 
     def authority(self, key: str, principal: str, epoch: int, perms: list[Permission],
                   *, write: bool) -> AuthorityToken:
@@ -146,6 +153,8 @@ class LocalWorkspaces:
             stage = Path(temp)
             initialize(f'sqlite:{stage / "store"}')
             (stage / 'manifest.json').write_bytes(canonical({**info, 'id': key}))
+            # Even a copy or a recreated name at the same revision is a new target.
+            (stage / 'approval.key').write_bytes(token_bytes(32))
             stage.rename(dest)
         result = self.describe(key)
         return {**result, 'revision': result['branches']['main']}
