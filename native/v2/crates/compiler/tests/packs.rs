@@ -131,6 +131,64 @@ fn closure_is_deterministic_and_content_addressed() {
 }
 
 #[test]
+fn filter_priority_uses_resolved_names_across_nested_bodies_and_views() {
+    let base = parse(
+        r#"format: meanwhile.blueprint/2
+pack: {id: a.base, version: 1}
+components:
+  A: {target: any}
+  B: {target: edge, edge_index: true}
+  C: {target: edge}
+  D: {target: any}
+  E: {target: edge}
+  F: {target: node, requires: [A]}"#,
+    );
+    let user = parse(
+        r#"format: meanwhile.blueprint/2
+pack: {id: app, version: 1}
+requires: [{id: a.base, version: 1}]
+components:
+  D: {target: edge}
+occurrences:
+  Start: {fields: {src: 'ref(node)'}}
+reactions:
+  - on: Start
+    body:
+      - op: for_each
+        seed: event.src
+        limit: 1
+        graph: {op: neighbors, direction: outgoing, limit: 2, edge_filter: {primary_comp: B}}
+        body:
+          - op: for_each
+            seed: node
+            limit: 1
+            graph: {op: neighbors, direction: incoming, limit: 2, edge_filter: {required_any: [a.base.D, E]}}
+            body: []
+views:
+  V:
+    body:
+      - op: graph_op
+        graph: {op: neighbors, direction: incoming, limit: 2, edge_filter: {required_all: [E, C]}}"#,
+    );
+    let mut docs = [user, base];
+    let a = compile_pack_set(&docs).unwrap();
+    docs.reverse();
+    let b = compile_pack_set(&docs).unwrap();
+    assert_eq!(a.comp_by_name, b.comp_by_name);
+    for (id, name) in [
+        "a.base.D", "a.base.E", "a.base.C", "a.base.B", "app.D", "a.base.A",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(a.comp_by_name[*name].0, id as u32);
+    }
+    let node = a.comp_by_name["a.base.F"];
+    assert_eq!(node.0, 128);
+    assert_eq!(a.comp_schemas[&node].requires, [a.comp_by_name["a.base.A"]]);
+}
+
+#[test]
 fn lru_hits_refresh_order_and_capacity_zero_disables_reuse() {
     let docs = A.map(parse);
     let cache = PlanCache::new(2);

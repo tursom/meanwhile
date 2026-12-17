@@ -162,7 +162,7 @@ pub struct Edge {
     pub components: BTreeMap<CompTypeId, Value>, // 不变量：!components.is_empty()
 }
 
-/// 128-bit 组件位图（支持单边快速 O(1) 位运算过滤；超 128 类型时退化至 sorted Vec 溢出检查）
+/// 低 128 个全局 ID 留给可挂载到边的组件。溢出的过滤条件由编译器生成 edge_guard 检查。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct CompBitset {
     pub lo: u64,
@@ -385,7 +385,7 @@ views: { ... }                 # ViewSpec：只读结构化投影
 
   #[derive(Clone, Debug, Serialize, Deserialize)]
   pub struct CompiledPackSet {
-      pub pack_digest: Hash32,
+      pub pack_digest: Hash32, // 摘要包含组件 ID 分配规则版本，见 component_ids.md
       pub pack_order: Vec<(String, u32)>,                         // 拓扑排序后的 (pack_id, version)
       pub comp_by_name: BTreeMap<String, CompTypeId>,             // "<pack>.<Comp>" -> CompTypeId
       pub comp_schemas: BTreeMap<CompTypeId, CompiledCompSchema>, // 含 target/ephemeral/edge_index/fields/requires

@@ -37,7 +37,13 @@ fn bound(n: u32, max: u32) -> Check<()> {
     Ok(())
 }
 
-fn graph(doc: &BlueprintDoc, path: &str, g: &GraphAst) -> Check<()> {
+#[derive(Default)]
+pub(super) struct FilterUsage {
+    pub any: BTreeSet<String>,
+    pub all: BTreeSet<String>,
+}
+
+fn check_graph_budget(doc: &BlueprintDoc, path: &str, g: &GraphAst) -> Check<()> {
     use GraphAst::*;
     let hard = BudgetLimit::default();
     let budget = match g {
@@ -94,11 +100,36 @@ pub(super) fn graph_slots(expr: &ExprPlan) -> Check<()> {
 struct Validator<'a> {
     doc: &'a BlueprintDoc,
     packs: &'a Packages<'a>,
-    plan: &'a CompiledPackSet,
+    filters: &'a mut FilterUsage,
 }
 
 impl Validator<'_> {
-    fn body(&self, base: &str, body: &[ActionStmt]) -> Check<()> {
+    fn graph(&mut self, path: &str, g: &GraphAst) -> Check<()> {
+        use GraphAst::*;
+        check_graph_budget(self.doc, path, g)?;
+        let filter = match g {
+            Neighbors { edge_filter, .. }
+            | Aggregate { edge_filter, .. }
+            | ShortestPath { edge_filter, .. }
+            | Propagate { edge_filter, .. }
+            | Traverse { edge_filter, .. } => edge_filter,
+        };
+        for (refs, used) in [
+            (&filter.required_any, &mut self.filters.any),
+            (&filter.required_all, &mut self.filters.all),
+        ] {
+            for name in refs {
+                let full = self
+                    .packs
+                    .component(self.doc, name)
+                    .map_err(|e| at(e, self.doc, &format!("{path}.edge_filter")))?;
+                used.insert(full);
+            }
+        }
+        Ok(())
+    }
+
+    fn body(&mut self, base: &str, body: &[ActionStmt]) -> Check<()> {
         use ActionStmt::*;
         let doc = self.doc;
         let hard = BudgetLimit::default();
@@ -116,7 +147,7 @@ impl Validator<'_> {
                 } => {
                     bound(*limit, hard.max_nodes)
                         .map_err(|e| at(e, doc, &format!("{path}.limit")))?;
-                    graph(doc, &format!("{path}.graph"), g)?;
+                    self.graph(&format!("{path}.graph"), g)?;
                 }
                 _ => {}
             }
@@ -126,7 +157,8 @@ impl Validator<'_> {
             | StepLoop { component, .. } = stmt
             {
                 let full = self.packs.component(doc, component).map_err(locate)?;
-                if self.plan.comp_schemas[&self.plan.comp_by_name[&full]].ephemeral {
+                let (owner, local) = full.rsplit_once('.').unwrap();
+                if self.packs.docs[owner].components[local].ephemeral {
                     return Err(locate(error(
                         ErrorCode::EphemeralWriteForbidden,
                         format!("write to ephemeral component {full}"),
@@ -141,9 +173,14 @@ impl Validator<'_> {
     }
 }
 
-pub(super) fn validate(packs: &Packages, plan: &CompiledPackSet) -> Check<()> {
+pub(super) fn validate(packs: &Packages) -> Check<FilterUsage> {
+    let mut filters = FilterUsage::default();
     for &doc in &packs.order {
-        let validator = Validator { doc, packs, plan };
+        let mut validator = Validator {
+            doc,
+            packs,
+            filters: &mut filters,
+        };
         for (name, spec) in &doc.actions {
             let path = format!("actions.{name}");
             validator.body(&path, &spec.body)?;
@@ -175,12 +212,12 @@ pub(super) fn validate(packs: &Packages, plan: &CompiledPackSet) -> Check<()> {
                             bound(*limit, BudgetLimit::default().max_nodes)
                                 .map_err(|e| at(e, doc, &format!("{path}.limit")))?
                         }
-                        GraphOp { graph: g, .. } => graph(doc, &format!("{path}.graph"), g)?,
+                        GraphOp { graph: g, .. } => validator.graph(&format!("{path}.graph"), g)?,
                         _ => {}
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(filters)
 }

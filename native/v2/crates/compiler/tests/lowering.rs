@@ -117,12 +117,60 @@ fn graph_slots_types_and_permissions_are_fail_closed() {
 }
 
 #[test]
-fn overflow_component_ids_do_not_disappear_from_edge_masks() {
+fn node_count_does_not_consume_edge_bits() {
     let fillers = (0..128)
         .map(|n| format!("  B{n}: {{target: node}}\n"))
         .collect::<String>();
     let src = GRAPHS.replace("  E: {", &format!("{fillers}  E: {{"));
     let plan = compile_pack_set(&[parse(&src)]).unwrap();
+    assert_eq!(plan.comp_by_name["p.A"].0, 0);
+    assert_eq!(plan.comp_by_name["p.E"].0, 1);
+    assert_eq!(plan.comp_by_name["p.B0"].0, 128);
+    assert_eq!(plan.comp_by_name["p.N"].0, 256);
+    let GraphOpSpec::Neighbors { edge_filter, .. } = &plan.graph_specs[0] else {
+        panic!()
+    };
+    assert!(edge_filter.required_all.contains(plan.comp_by_name["p.E"]));
+    for name in ["p.A", "p.E"] {
+        assert!(edge_filter
+            .required_any
+            .unwrap()
+            .contains(plan.comp_by_name[name]));
+    }
+}
+
+#[test]
+fn overflow_component_ids_do_not_disappear_from_edge_masks() {
+    // A and the 127 B components all participate in ORs and sort before E.
+    let names = (0..127).map(|n| format!("B{n:03}")).collect::<Vec<_>>();
+    let fillers = names
+        .iter()
+        .map(|n| format!("  {n}: {{target: edge}}\n"))
+        .collect::<String>();
+    let src = GRAPHS
+        .replace("  E: {", &format!("{fillers}  E: {{"))
+        .replace("required_all: [E]", "required_all: [B126, E]")
+        .replace(
+            "op: aggregate,",
+            &format!(
+                "op: aggregate, edge_filter: {{required_any: [{}]}},",
+                names.join(", ")
+            ),
+        );
+    let plan = compile_pack_set(&[parse(&src)]).unwrap();
+    assert_eq!(plan.comp_by_name["p.B126"].0, 127);
+    assert_eq!(plan.comp_by_name["p.E"].0, 128);
+    assert_eq!(plan.comp_by_name["p.N"].0, 129);
+    let GraphOpSpec::Aggregate {
+        edge_filter: other, ..
+    } = &plan.graph_specs[1]
+    else {
+        panic!()
+    };
+    assert!(other
+        .required_any
+        .unwrap()
+        .contains(plan.comp_by_name["p.B126"]));
     let GraphOpSpec::Neighbors {
         edge_guard: Some(id),
         edge_filter,
@@ -132,7 +180,10 @@ fn overflow_component_ids_do_not_disappear_from_edge_masks() {
         panic!()
     };
     assert!(edge_filter.required_any.is_none());
-    assert!(edge_filter.primary_comp.unwrap().0 >= 128);
+    assert!(edge_filter
+        .required_all
+        .contains(plan.comp_by_name["p.B126"]));
+    assert_eq!(edge_filter.primary_comp, Some(plan.comp_by_name["p.E"]));
     let ops = &plan.expr_plans[*id as usize].ops;
     assert_eq!(
         ops.iter()

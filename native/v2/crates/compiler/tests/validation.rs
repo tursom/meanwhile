@@ -54,6 +54,13 @@ fn component_cycles_targets_and_defaults() {
         "components:\n  C: {target: any, requires: [D]}\n  D: {target: any, requires: [C]}",
     );
     assert_eq!(reject(&[cycle]).code, CycleDetected);
+    let sparse_cycle = doc(
+        "p",
+        "components:\n  C: {target: node, requires: [D]}\n  D: {target: node, requires: [C]}",
+    );
+    let err = reject(&[sparse_cycle]);
+    assert_eq!(err.code, CycleDetected);
+    assert_eq!(err.span.unwrap().rule, "components.D.requires.0");
     for invalid in [
         "C: {target: node, edge_index: true}",
         "C: {target: edge, requires: [N]}\n  N: {target: node}",

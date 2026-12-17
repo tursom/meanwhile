@@ -77,8 +77,8 @@ fn build(packs: &Packages, digest: Hash32) -> Check<CompiledPackSet> {
             .collect(),
         ..Default::default()
     };
-    schema::validate(packs, &mut plan)?;
-    access::validate(packs, &plan)?;
+    let filters = access::validate(packs)?;
+    schema::validate(packs, &filters, &mut plan)?;
     lower::lower(packs, &mut plan)?;
     Ok(plan)
 }

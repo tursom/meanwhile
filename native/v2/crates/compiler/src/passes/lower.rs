@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 
 pub(super) fn digest(packs: &Packages) -> Check<Hash32> {
     let mut hash = Sha256::new();
+    // Stored component keys and adjacency masks depend on the ID layout, even
+    // when the canonical blueprint bytes and structural schemas are identical.
+    hash.update(b"meanwhile.blueprint/2\0edge-first-128/v1\0");
     let mut meter = BudgetMeter::new(BudgetLimit::default());
     for &doc in &packs.order {
         access::check_depth(doc)?;

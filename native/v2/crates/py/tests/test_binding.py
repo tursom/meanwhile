@@ -86,10 +86,11 @@ def test_sdk_compiles_exact_fixture_and_surface():
     assert 'py.' + 'import' not in source and 'py.detach(' in source
     doc = stepped()
     summary = doc.compile()
-    assert bytes(summary.pack_digest).hex() == '71f3a3a341ca9c4cda971e4e66b712c67b61993b1aef5fca98e97df5906f4f33'
+    assert bytes(summary.pack_digest).hex() == '051904c07a0d01f308e0004affcb81b96ca277546014b64d79405cc526aa6235'
     assert 'std.time_stepped.Advance' in summary.ops.actions
     assert 'std.time_stepped.Clock' in summary.views
-    assert summary.schemas['std.time_stepped.SteppedClock'].id == 1
+    assert summary.schemas['std.time_stepped.DueAt'].id == 128
+    assert summary.schemas['std.time_stepped.SteppedClock'].id == 129
     snapshot = doc.document()
     snapshot['actions'].clear()
     assert doc.compile() == summary

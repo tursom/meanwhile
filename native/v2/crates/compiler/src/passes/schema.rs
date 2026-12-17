@@ -121,8 +121,23 @@ fn fields(doc: &BlueprintDoc, path: &str, fields: &BTreeMap<String, FieldSchema>
     Ok(())
 }
 
-pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()> {
-    let mut components = Vec::new();
+// A single overflowing OR operand moves the whole group into the guard. AND
+// operands can still be tested individually. Primary buckets use full IDs.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Priority {
+    RequiredAny,
+    RequiredAll,
+    Edge,
+    Any,
+    Node,
+}
+
+pub(super) fn validate(
+    packs: &Packages,
+    filters: &access::FilterUsage,
+    plan: &mut CompiledPackSet,
+) -> Check<()> {
+    let mut declarations = BTreeMap::new();
     for &doc in &packs.order {
         for (path, names) in [
             ("components", doc.components.keys().collect::<Vec<_>>()),
@@ -160,24 +175,38 @@ pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()
                     &format!("{path}.edge_index"),
                 ));
             }
-            let id = CompTypeId(
-                u32::try_from(components.len())
-                    .map_err(|_| at(invalid("too many components"), doc, &path))?,
-            );
-            plan.comp_by_name
-                .insert(format!("{}.{name}", doc.pack.id), id);
-            components.push((doc, path, spec));
+            let full = format!("{}.{name}", doc.pack.id);
+            let priority = match spec.target {
+                TargetKind::Node => Priority::Node,
+                _ if filters.any.contains(&full) => Priority::RequiredAny,
+                _ if filters.all.contains(&full) => Priority::RequiredAll,
+                TargetKind::Edge => Priority::Edge,
+                TargetKind::Any => Priority::Any,
+            };
+            declarations.insert((priority, full), (doc, path, spec));
         }
     }
+    let mut components = BTreeMap::new();
+    let mut next = 0u64;
+    for ((priority, full), (doc, path, spec)) in declarations {
+        if priority == Priority::Node {
+            next = next.max(u64::from(CompBitset::BITS));
+        }
+        let id = CompTypeId(
+            u32::try_from(next).map_err(|_| at(invalid("too many components"), doc, &path))?,
+        );
+        next += 1;
+        plan.comp_by_name.insert(full, id);
+        components.insert(id, (doc, path, spec));
+    }
     let mut edges = BTreeMap::new();
-    for (i, (doc, path, spec)) in components.iter().enumerate() {
-        let id = CompTypeId(i as u32);
+    for (&id, (doc, path, spec)) in &components {
         let mut requires = vec![];
         let mut seen = BTreeSet::new();
         for (j, name) in spec.requires.iter().enumerate() {
             let locate = |e| at(e, doc, &format!("{path}.requires.{j}"));
             let dep = plan.comp_by_name[&packs.component(doc, name).map_err(locate)?];
-            let other = components[dep.0 as usize].2;
+            let other = components[&dep].2;
             if !seen.insert(dep)
                 || !Ty::Ref(other.target).accepts(&Ty::Ref(spec.target))
                 || (!spec.ephemeral && other.ephemeral)
@@ -202,7 +231,7 @@ pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()
         );
     }
     dag::topo(&edges).map_err(|(from, to)| {
-        let (doc, path, _) = &components[from.0 as usize];
+        let (doc, path, _) = &components[&from];
         let j = plan.comp_schemas[&from]
             .requires
             .iter()

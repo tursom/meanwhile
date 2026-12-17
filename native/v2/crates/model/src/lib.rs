@@ -102,7 +102,9 @@ pub struct CompBitset {
 }
 
 impl CompBitset {
-    /// Returns false for overflow IDs. Callers check those in their sorted overflow list.
+    pub const BITS: u32 = 2 * u64::BITS;
+
+    /// Returns false for overflow IDs. The compiler checks those in the edge guard.
     pub fn insert(&mut self, id: CompTypeId) -> bool {
         match id.0 {
             0..=63 => self.lo |= 1 << id.0,

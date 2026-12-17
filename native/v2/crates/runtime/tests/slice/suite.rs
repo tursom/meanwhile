@@ -199,6 +199,9 @@ impl Case {
         )
     }
 }
+mod component_ids {
+    include!("component_ids.rs");
+}
 mod dependencies {
     include!("dependencies.rs");
 }
