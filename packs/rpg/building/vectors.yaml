@@ -1,0 +1,91 @@
+nodes: [a, b, c, room, hall, machine, faulty, batch, listed, ordinary, maker, powder, brew, wrong, cup, spare, spoon1, spoon2, umbrella]
+components:
+  a: {std.inventory.Carrier: {scene: '@room'}}
+  b: {std.inventory.Carrier: {scene: '@room'}}
+  c: {std.inventory.Carrier: {scene: '@hall'}}
+  room: {std.building.Catalog: {policy: listed, strict: false, high_water: 10}}
+  hall: {std.building.Catalog: {policy: commonsense, strict: false, high_water: 0}}
+  machine:
+    std.building.Source: {scene: '@room', mode: detail, template: kettle, name: kettle, device: true, ambiguous: true, count: 1, revision: 0}
+    std.building.SourceTank: {water_ml: 400, capacity_ml: 600}
+  faulty:
+    std.building.Source: {scene: '@room', mode: detail, template: kettle, name: kettle, device: true, ambiguous: false, count: 1, revision: 0}
+    std.building.SourceTank: {water_ml: 601, capacity_ml: 600}
+  batch:
+    std.building.Source: {scene: '@room', mode: group, template: spoon, name: spoon, device: false, ambiguous: false, count: 2, revision: 7}
+  listed:
+    std.building.Source: {scene: '@room', mode: listed, template: umbrella, name: umbrella, device: false, ambiguous: false, count: 1, revision: 0}
+  ordinary:
+    std.building.Source: {scene: '@hall', mode: commonsense, template: ordinary, name: object, device: false, ambiguous: false, count: 1, revision: 0}
+  powder:
+    std.inventory.Item: {name: powder}
+    std.inventory.Placement: {at: '@room', relation: at, worn: false}
+    std.building.Material: {kind: powder, portions: 2}
+  brew: {std.building.Recipe: {ingredient: powder, portions: 2, water_ml: 200, product: drink}}
+  wrong: {std.building.Recipe: {ingredient: salt, portions: 1, water_ml: 50, product: soup}}
+  maker: &slot {std.inventory.ItemSlot: {purpose: building}}
+  cup: *slot
+  spare: *slot
+  spoon1: *slot
+  spoon2: *slot
+  umbrella: *slot
+steps:
+  - {action: std.building.Materialize, args: {actor: '@c', source: '@machine', item: '@maker', revision: 0, name: ''}, error: GUARD_REJECTED}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@faulty', item: '@maker', revision: 0, name: ''}, error: GUARD_REJECTED}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@machine', item: '@powder', revision: 0, name: ''}, error: GUARD_REJECTED}
+  - action: std.building.Prepare
+    args: {actor: '@a', source: '@machine', revision: 0, device: '@maker', recipe: '@brew', ingredient: '@powder', product: '@cup'}
+    barrier: source_match
+    input: {actor: '@a', source: '@machine', scene: '@room', name: kettle, revision: 0, item: '@maker'}
+    deliveries: [{channel: building.process, fields: {actor: '@a', status: success, product: '@cup', water_ml: 200, portions: 2}}]
+  - {query: std.building.InspectSource, args: {actor: '@a', source: '@machine'}, expect: []}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@machine', item: '@spare', revision: 0, name: ''}, error: GUARD_REJECTED}
+  - {query: std.building.InspectDevice, args: {actor: '@a', device: '@maker'}, expect: [{kind: kettle, water_ml: 200, capacity_ml: 600}]}
+  - {query: std.building.Stock, args: {actor: '@a', item: '@powder'}, expect: [{kind: powder, portions: 0}]}
+  - {query: std.building.Stock, args: {actor: '@b', item: '@cup'}, expect: [{kind: drink, portions: 1}]}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@cup'}}
+  - {query: std.building.Stock, args: {actor: '@b', item: '@cup'}, expect: []}
+  - {action: std.building.Process, args: {actor: '@a', device: '@maker', ingredient: '@powder', recipe: '@wrong', product: '@spare'}, error: GUARD_REJECTED}
+  - action: std.building.Process
+    args: &retry {actor: '@a', device: '@maker', ingredient: '@powder', recipe: '@brew', product: '@spare'}
+    deliveries: [{channel: building.process, fields: {actor: '@a', status: blocked, reason: insufficient_ingredient, water_ml: 0, portions: 0}}]
+  - {query: std.inventory.Locate, args: {item: '@spare'}, expect: []}
+  - {query: std.building.InspectDevice, args: {actor: '@a', device: '@maker'}, expect: [{kind: kettle, water_ml: 200, capacity_ml: 600}]}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@maker'}}
+  - {action: std.building.Drain, args: {actor: '@b', device: '@maker'}, error: GUARD_REJECTED}
+  - action: std.building.Drain
+    args: {actor: '@a', device: '@maker'}
+    deliveries: [{channel: building.drained, fields: {actor: '@a', device: '@maker', discarded_ml: 200}}]
+  - action: std.building.Process
+    args: *retry
+    deliveries: [{channel: building.process, fields: {actor: '@a', status: blocked, reason: insufficient_water, water_ml: 0, portions: 0}}]
+  - batch:
+      - {action: std.building.Process, args: *retry}
+      - {action: std.building.Process, args: *retry}
+    error: CLAIM_CONFLICT
+  - {query: std.building.InspectDevice, args: {actor: '@a', device: '@maker'}, expect: [{kind: kettle, water_ml: 0, capacity_ml: 600}]}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@batch', item: '@spoon1', revision: 7, name: ''}}
+  - {query: std.building.InspectSource, args: {actor: '@a', source: '@batch'}, expect: [{name: spoon, count: 1, revision: 11}]}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@batch', item: '@spoon2', revision: 7, name: ''}, error: GUARD_REJECTED}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@batch', item: '@spoon2', revision: 11, name: ''}}
+  - {query: std.building.InspectSource, args: {actor: '@a', source: '@batch'}, expect: []}
+  # Return only the untouched spoon. A pickup invalidates its deadline even
+  # after the item comes back to exactly the same location.
+  - {action: std.building.ScheduleDemotion, args: {item: '@maker', source: '@machine', due: 10}, error: GUARD_REJECTED}
+  - {action: std.building.ScheduleDemotion, args: {item: '@spoon1', source: '@batch', due: 10}}
+  - {action: std.building.ScheduleDemotion, args: {item: '@spoon2', source: '@batch', due: 10}}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@spoon2'}}
+  - {action: std.inventory.Drop, args: {actor: '@a', item: '@spoon2'}}
+  - {action: std.building.Demote, args: {item: '@spoon2', source: '@batch', now: 10}, error: GUARD_REJECTED}
+  - {action: std.building.Demote, args: {item: '@spoon1', source: '@batch', now: 9}, error: GUARD_REJECTED}
+  - {action: std.building.Demote, args: {item: '@spoon1', source: '@batch', now: 10}}
+  - {action: std.building.Demote, args: {item: '@spoon1', source: '@batch', now: 10}, error: GUARD_REJECTED}
+  - {query: std.inventory.Locate, args: {item: '@spoon1'}, expect: []}
+  - {action: std.inventory.PickUp, args: {actor: '@a', item: '@spoon1'}, error: GUARD_REJECTED}
+  - {query: std.building.InspectSource, args: {actor: '@a', source: '@batch'}, expect: [{name: spoon, count: 1, revision: 13}]}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@listed', item: '@umbrella', revision: 0, name: renamed}, error: GUARD_REJECTED}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@listed', item: '@umbrella', revision: 0, name: ''}}
+  - {action: std.building.Materialize, args: {actor: '@a', source: '@listed', item: '@spare', revision: 0, name: ''}, error: GUARD_REJECTED}
+  - {action: std.building.Materialize, args: {actor: '@c', source: '@ordinary', item: '@spare', revision: 0, name: coaster}}
+  - {action: std.inventory.PickUp, args: {actor: '@c', item: '@spare'}}
+  - {query: std.inventory.Inventory, args: {actor: '@c'}, expect: [{item: '@spare', name: coaster, held: false, worn: false}]}

@@ -1,0 +1,45 @@
+nodes: [listener, stranger, note, next, last]
+steps:
+  - action: std.cognition.Record
+    args: { actor: '@listener', episode: '@note', detail: 三点整来, summary: 约了下午 }
+  - action: std.cognition.SetMode
+    args: { actor: '@listener', mode: omniscient }
+    error: GUARD_REJECTED
+  - action: std.cognition.Decay
+    args: { actor: '@listener', episode: '@note', loss: 30 }
+  - query: std.cognition.Recall
+    args: { actor: '@listener', after: 0 }
+    expect: [{ stage: vivid, text: 三点整来, ordinal: 1 }]
+  - action: std.cognition.Decay
+    args: { actor: '@listener', episode: '@note', loss: 1 }
+  - query: std.cognition.Recall
+    args: { actor: '@listener', after: 0 }
+    expect: [{ stage: gist, text: 约了下午, ordinal: 1 }]
+  - query: std.cognition.Recall
+    args: { actor: '@stranger', after: 0 }
+    expect: []
+  - action: std.cognition.Decay
+    args: { actor: '@stranger', episode: '@note', loss: 40 }
+    error: GUARD_REJECTED
+  - action: std.cognition.Decay
+    args: { actor: '@listener', episode: '@note', loss: 40 }
+  - query: std.cognition.Retention
+    args: { episode: '@note' }
+    expect: [{ stage: faded }]
+  - query: std.cognition.Recall
+    args: { actor: '@listener', after: 0 }
+    expect: []
+  - action: std.cognition.SetMode
+    args: { actor: '@listener', mode: reactive }
+  - action: std.cognition.Record
+    args: { actor: '@listener', episode: '@next', detail: 四点再来, summary: 改期 }
+    deliveries: [{ channel: acknowledged, fields: { recipient: '@listener' } }]
+  - action: std.cognition.SetMode
+    args: { actor: '@listener', mode: agentic }
+  - action: std.cognition.Record
+    args: { actor: '@listener', episode: '@last', detail: 到了吗, summary: 询问 }
+    barrier: respond_to_perception
+    input: { recipient: '@listener', text: 到了吗 }
+  - query: std.cognition.State
+    args: { actor: '@listener' }
+    expect: [{ mode: agentic, perceptions: 3, reactions: 1 }]

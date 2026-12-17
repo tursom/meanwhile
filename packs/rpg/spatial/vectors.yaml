@@ -1,0 +1,37 @@
+nodes: [street, cafe, attic, anna, key]
+components:
+  street: { std.spatial.Scene: { name: 街道, privacy: public } }
+  cafe: { std.spatial.Scene: { name: 咖啡店, privacy: public } }
+  attic: { std.spatial.Scene: { name: 阁楼, privacy: private } }
+edges:
+  - id: door
+    src: street
+    dst: cafe
+    components:
+      std.spatial.Passage: { open: false }
+      std.spatial.Lock: { locked: true, key: '@key' }
+      std.spatial.Route: { a: '@street', b: '@cafe', bidirectional: true }
+steps:
+  - action: std.spatial.Place
+    args: { actor: '@anna', scene: '@street' }
+  - action: std.spatial.Pose
+    args: { actor: '@anna', anchor: bench, facing: south, covered_by: awning }
+  - action: std.spatial.Open
+    args: { door: '#door' }
+    error: GUARD_REJECTED
+  - batch:
+      - { action: std.spatial.SetLock, args: { door: '#door', key: '@key', locked: false } }
+      - { action: std.spatial.Open, args: { door: '#door' } }
+  - action: std.spatial.Move
+    args: { actor: '@anna', via: '#door', destination: '@attic' }
+    error: GUARD_REJECTED
+  - action: std.spatial.Move
+    args: { actor: '@anna', via: '#door', destination: '@cafe' }
+  - query: std.spatial.Position
+    args: { actor: '@anna' }
+    expect: [{ scene: '@cafe', anchor: '', facing: '', covered_by: '' }]
+  - action: std.spatial.Close
+    args: { door: '#door' }
+  - action: std.spatial.Move
+    args: { actor: '@anna', via: '#door', destination: '@street' }
+    error: GUARD_REJECTED

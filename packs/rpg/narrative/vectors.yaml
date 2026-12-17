@@ -1,0 +1,123 @@
+nodes: [keeper, guest, shop, stranger, turn, next, note, r0, r1, r2, r3, z, y, x, w, v, u, t, s, h1, h2, h3, a, b, c, d, e, live, quiet, clear, line]
+edges:
+  - { id: closed, src: shop, dst: keeper, components: { std.spatial.Passage: { open: false } } }
+  - { id: open, src: guest, dst: keeper, components: { std.spatial.Passage: { open: true } } }
+components:
+  keeper:
+    std.narrative.Speaker: { name: 店主 }
+    std.narrative.Wallet: { cash: 950 }
+  guest:
+    std.narrative.Speaker: { name: 小林 }
+    std.narrative.Wallet: { cash: 4321 }
+  shop:
+    std.narrative.Wallet: { cash: 1000 }
+steps:
+  - { action: std.narrative.Begin, args: { turn: '@turn', controlled: '@keeper', style: unknown }, error: GUARD_REJECTED }
+  - { action: std.narrative.Begin, args: { turn: '@turn', controlled: '@keeper', style: novel } }
+  - { action: std.narrative.Seal, args: { turn: '@turn' }, error: GUARD_REJECTED }
+  - { action: std.narrative.Text, args: { turn: '@turn', block: '@z', kind: narrative.Event, text: 伪造 }, error: GUARD_REJECTED }
+  - { action: std.narrative.Text, args: { turn: '@turn', block: '@z', kind: narrative.Paragraph, text: '   ' }, error: GUARD_REJECTED }
+  - { action: std.narrative.Event, args: { turn: '@turn', block: '@z', receipt: '@r0' }, error: GUARD_REJECTED }
+  - { action: std.narrative.Dialogue, args: { turn: '@turn', block: '@z', speaker: '@stranger', text: 你好, language: '', translation: '' }, error: GUARD_REJECTED }
+  - { action: std.narrative.Declare, args: { declaration: '@note', kind: narrative.Fake, mode: plain }, error: GUARD_REJECTED }
+  - { action: std.narrative.Declare, args: { declaration: '@note', kind: story.Note, mode: html }, error: GUARD_REJECTED }
+  - { action: std.narrative.Custom, args: { turn: '@turn', block: '@z', declaration: '@note', text: 来信 }, error: GUARD_REJECTED }
+  - { action: std.narrative.Declare, args: { declaration: '@note', kind: story.Note, mode: bold } }
+  - { action: std.narrative.Pay, args: { turn: '@turn', receipt: '@r0', payer: '@keeper', payee: '@keeper', amount: 10, reason: 退回 }, error: GUARD_REJECTED }
+  - { action: std.narrative.Pay, args: { turn: '@turn', receipt: '@r0', payer: '@keeper', payee: '@shop', amount: 951, reason: 进货 }, error: GUARD_REJECTED }
+  # The second command must roll back the first transfer and receipt.
+  - batch:
+      - { action: std.narrative.Pay, args: { turn: '@turn', receipt: '@r0', payer: '@keeper', payee: '@shop', amount: 100, reason: 进货 } }
+      - { action: std.narrative.Pay, args: { turn: '@turn', receipt: '@r0', payer: '@keeper', payee: '@shop', amount: 100, reason: 重复 } }
+    error: GUARD_REJECTED
+  - batch:
+      - { action: std.narrative.Pay, args: { turn: '@turn', receipt: '@r0', payer: '@keeper', payee: '@shop', amount: 100, reason: 进货 } }
+      - { action: std.narrative.Pay, args: { turn: '@turn', receipt: '@r1', payer: '@shop', payee: '@guest', amount: 85, reason: 私人交易 } }
+      - { action: std.narrative.Pay, args: { turn: '@turn', receipt: '@r2', payer: '@guest', payee: '@keeper', amount: 60, reason: 茶钱 } }
+      - { action: std.narrative.Pay, args: { turn: '@turn', receipt: '@r3', payer: '@keeper', payee: '@guest', amount: 10, reason: 找零 } }
+  - { action: std.narrative.Event, args: { turn: '@turn', block: '@z', receipt: '@r1' }, error: GUARD_REJECTED }
+  - { action: std.narrative.Text, args: { turn: '@turn', block: '@z', kind: narrative.Heading, text: 清晨 } }
+  - { action: std.narrative.SceneBreak, args: { turn: '@turn', block: '@z' }, error: GUARD_REJECTED }
+  - { action: std.narrative.Event, args: { turn: '@turn', block: '@y', receipt: '@r2' } }
+  - { action: std.narrative.Dialogue, args: { turn: '@turn', block: '@x', speaker: '@guest', text: Привет., language: ru, translation: 你好。 } }
+  - { action: std.narrative.Attributed, args: { turn: '@turn', block: '@w', speaker: '@keeper', kind: narrative.Thought, text: 收好。 } }
+  - { action: std.narrative.Event, args: { turn: '@turn', block: '@v', receipt: '@r0' } }
+  - { action: std.narrative.SceneBreak, args: { turn: '@turn', block: '@u' } }
+  - { action: std.narrative.Custom, args: { turn: '@turn', block: '@t', declaration: '@note', text: 来信 } }
+  - { query: std.narrative.TurnView, args: { reader: '@keeper', turn: '@turn' }, expect: [] }
+  - { action: std.narrative.Seal, args: { turn: '@turn' } }
+  - { action: std.narrative.Declare, args: { declaration: '@note', kind: story.Note, mode: quote } }
+  - { action: std.narrative.Begin, args: { turn: '@turn', controlled: '@guest', style: script }, error: GUARD_REJECTED }
+  - { action: std.narrative.Text, args: { turn: '@turn', block: '@s', kind: narrative.Sound, text: 叮 }, error: GUARD_REJECTED }
+  - { query: std.narrative.TurnView, args: { reader: '@guest', turn: '@turn' }, expect: [] }
+  - { query: std.narrative.Events, args: { reader: '@guest', turn: '@turn' }, expect: [] }
+  - query: std.narrative.TurnView
+    args: { reader: '@keeper', turn: '@turn' }
+    expect:
+      - { ordinal: 0, style: novel, kind: narrative.Heading, text: 清晨, speaker: '', language: '', translation: '', mode: '', payment: -1 }
+      - { ordinal: 1, style: novel, kind: narrative.Event, text: '', speaker: '', language: '', translation: '', mode: '', payment: 2 }
+      - { ordinal: 2, style: novel, kind: narrative.Dialogue, text: Привет., speaker: 小林, language: ru, translation: 你好。, mode: '', payment: -1 }
+      - { ordinal: 3, style: novel, kind: narrative.Thought, text: 收好。, speaker: 店主, language: '', translation: '', mode: '', payment: -1 }
+      - { ordinal: 4, style: novel, kind: narrative.Event, text: '', speaker: '', language: '', translation: '', mode: '', payment: 0 }
+      - { ordinal: 5, style: novel, kind: narrative.SceneBreak, text: '', speaker: '', language: '', translation: '', mode: '', payment: -1 }
+      - { ordinal: 6, style: novel, kind: story.Note, text: 来信, speaker: '', language: '', translation: '', mode: bold, payment: -1 }
+  - query: std.narrative.Plain
+    args: { reader: '@keeper', turn: '@turn' }
+    expect: [{ text: 清晨, translation: '' }, { text: Привет., translation: 你好。 }, { text: 收好。, translation: '' }, { text: 来信, translation: '' }]
+  - query: std.narrative.Events
+    args: { reader: '@keeper', turn: '@turn' }
+    expect:
+      - { ordinal: 1, payment: 2, amount: 60, direction: income, reason: 茶钱, balance: 910 }
+      - { ordinal: 4, payment: 0, amount: 100, direction: expense, reason: 进货, balance: 850 }
+  - { action: std.narrative.Begin, args: { turn: '@next', controlled: '@keeper', style: script } }
+  - { action: std.narrative.Event, args: { turn: '@next', block: '@a', receipt: '@r2' }, error: GUARD_REJECTED }
+  - { action: std.narrative.Utterance, args: { turn: '@next', block: '@a', hearing: '@h1', anonymous: false, subjective: false }, error: GUARD_REJECTED }
+  - action: std.narrative.RecordHearing
+    args: { turn: '@next', hearing: '@h1', listener: '@guest', precision: clear, display: 店主, address: '', words: 收好。 }
+    error: GUARD_REJECTED
+  - action: std.narrative.RecordHearing
+    args: { turn: '@next', hearing: '@h1', listener: '@keeper', precision: missed, display: '', address: '', words: '' }
+  - { action: std.narrative.Utterance, args: { turn: '@next', block: '@a', hearing: '@h1', anonymous: false, subjective: false } }
+  - { action: std.narrative.Seal, args: { turn: '@next' }, error: GUARD_REJECTED }
+  - action: std.narrative.RecordHearing
+    args: { turn: '@next', hearing: '@h2', listener: '@keeper', precision: clear, display: 小林, address: 熟客, words: 早。 }
+  - action: std.narrative.RecordHearing
+    args: { turn: '@next', hearing: '@h2', listener: '@keeper', precision: clear, display: 小林, address: '', words: 改写。 }
+    error: GUARD_REJECTED
+  - action: std.narrative.RecordHearing
+    args: { turn: '@next', hearing: '@h3', listener: '@keeper', precision: muffled, display: 小林, address: '', words: 早。 }
+    error: GUARD_REJECTED
+  - action: std.narrative.RecordHearing
+    args: { turn: '@next', hearing: '@h3', listener: '@keeper', precision: muffled, display: '', address: '', words: '' }
+  - batch:
+      - { action: std.narrative.Utterance, args: { turn: '@next', block: '@a', hearing: '@h2', anonymous: false, subjective: false } }
+      - { action: std.narrative.Utterance, args: { turn: '@next', block: '@b', hearing: '@h2', anonymous: true, subjective: false } }
+      - { action: std.narrative.Utterance, args: { turn: '@next', block: '@c', hearing: '@h2', anonymous: false, subjective: true } }
+      - { action: std.narrative.Utterance, args: { turn: '@next', block: '@d', hearing: '@h3', anonymous: false, subjective: false } }
+      - { action: std.narrative.Custom, args: { turn: '@next', block: '@e', declaration: '@note', text: 回信 } }
+      - { action: std.narrative.Seal, args: { turn: '@next' } }
+  - query: std.narrative.TurnView
+    args: { reader: '@keeper', turn: '@next' }
+    expect:
+      - { ordinal: 0, style: script, kind: narrative.Dialogue, text: 早。, speaker: 小林, language: '', translation: '', mode: clear, payment: -1 }
+      - { ordinal: 1, style: script, kind: narrative.Paragraph, text: 早。, speaker: anonymous, language: '', translation: '', mode: clear, payment: -1 }
+      - { ordinal: 2, style: script, kind: narrative.Paragraph, text: 早。, speaker: 熟客, language: '', translation: '', mode: clear, payment: -1 }
+      - { ordinal: 3, style: script, kind: narrative.Paragraph, text: '', speaker: anonymous, language: '', translation: '', mode: muffled, payment: -1 }
+      - { ordinal: 4, style: script, kind: story.Note, text: 回信, speaker: '', language: '', translation: '', mode: quote, payment: -1 }
+  # Only the open passage produces a perception. Reusing the missed record
+  # after that speech must not retroactively add a second line.
+  - batch:
+      - { action: std.narrative.Begin, args: { turn: '@live', controlled: '@keeper', style: dialogue } }
+      - { action: std.narrative.ReserveHearing, args: { turn: '@live', hearing: '@quiet' } }
+      - { action: std.speech.Say, args: { source: '@shop', text: 门外的话。 } }
+      - { action: std.narrative.Utterance, args: { turn: '@live', block: '@line', hearing: '@quiet', anonymous: false, subjective: false } }
+      - { action: std.narrative.ReserveHearing, args: { turn: '@live', hearing: '@clear' } }
+      - { action: std.speech.Say, args: { source: '@guest', text: 再见。 } }
+      - { action: std.narrative.Utterance, args: { turn: '@live', block: '@s', hearing: '@quiet', anonymous: false, subjective: false } }
+      - { action: std.narrative.Utterance, args: { turn: '@live', block: '@line', hearing: '@clear', anonymous: false, subjective: false } }
+      - { action: std.narrative.Seal, args: { turn: '@live' } }
+    deliveries: [{ channel: heard, fields: { recipient: '@keeper', text: 再见。 } }]
+  - query: std.narrative.TurnView
+    args: { reader: '@keeper', turn: '@live' }
+    expect: [{ ordinal: 0, style: dialogue, kind: narrative.Paragraph, text: 再见。, speaker: anonymous, language: '', translation: '', mode: clear, payment: -1 }]
+  - { query: std.cognition.State, args: { actor: '@keeper' }, expect: [{ mode: passive, perceptions: 1, reactions: 0 }] }

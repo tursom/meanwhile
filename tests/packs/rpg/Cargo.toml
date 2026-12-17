@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "meanwhile-rpg-tests"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["optional-packs"]
+optional-packs = []
+
+[[test]]
+name = "vectors"
+path = "vectors.rs"
+
+[dev-dependencies]
+meanwhile-model = { path = "../../../native/v2/crates/model" }
+meanwhile-blueprint = { path = "../../../native/v2/crates/blueprint" }
+meanwhile-compiler = { path = "../../../native/v2/crates/compiler" }
+meanwhile-compute = { path = "../../../native/v2/crates/compute" }
+meanwhile-runtime = { path = "../../../native/v2/crates/runtime" }
+meanwhile-store = { path = "../../../native/v2/crates/store" }
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"

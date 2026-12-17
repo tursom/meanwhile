@@ -1,0 +1,265 @@
+format: meanwhile.blueprint/2
+pack: {id: std.inventory, version: 1}
+
+# One authoritative parent per item. at -> scene, carried -> actor, in/on -> container.
+# A container may move with its contents but cannot itself be nested.
+components:
+  Carrier:
+    target: node
+    fields: {scene: {type: 'ref(node)'}}
+  Hands:
+    target: node
+    requires: [Carrier]
+    # Self references denote empty hands. A two-handed hold uses both fields.
+    fields: {left: {type: 'ref(node)'}, right: {type: 'ref(node)'}}
+  # Reserved by the world author. Attaching Item consumes the slot permanently.
+  ItemSlot:
+    target: node
+    fields: {purpose: {type: str}}
+  Item:
+    target: node
+    fields: {name: {type: str}}
+  Placement:
+    target: node
+    requires: [Item]
+    fields:
+      at: {type: 'ref(node)'}
+      relation: {type: str}
+      worn: {type: bool, default: false}
+  # Other packages can reserve a mounted device without an inverse dependency.
+  UseLock:
+    target: node
+    requires: [Item]
+    fields: {active: {type: bool}}
+  Package:
+    target: node
+    fields: {mass_g: {type: int, min: 0}, volume_ml: {type: int, min: 0}}
+  Container:
+    target: node
+    fields: {load_limit_g: {type: int, min: 0}, capacity_ml: {type: int, min: 0}}
+  Lot:
+    target: node
+    fields: {kind: {type: str}, quantity: {type: int, min: 1}}
+  Seal:
+    target: node
+    fields: {seal: {type: str}}
+indexes:
+  by_parent: {target: Placement, order_by: [at, relation, entity_id]}
+  worn_by: {target: Placement, where: "worn and relation == 'carried'", order_by: [at, entity_id]}
+capabilities:
+  CanCarry: {expr: 'has(self, Carrier)'}
+predicates:
+  vacant:
+    params: {item: 'ref(node)', purpose: str}
+    expr: >-
+      has(item, ItemSlot) and get(item, ItemSlot.purpose) == purpose and not has(item, Item)
+      and not has(item, Placement) and not has(item, Carrier)
+  owns:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    expr: >-
+      has(actor, Carrier) and has(item, Placement) and get(item, Placement.relation) == 'carried'
+      and get(item, Placement.at) == actor
+  nearby:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    expr: >-
+      has(actor, Carrier) and has(item, Placement) and get(item, Placement.relation) == 'at'
+      and get(item, Placement.at) == get(actor, Carrier.scene)
+  accessible_container:
+    params: {actor: 'ref(node)', box: 'ref(node)'}
+    expr: >-
+      has(box, Container) and (owns(actor, box) or nearby(actor, box))
+      and (not has(box, Seal) or get(box, Seal.seal) == 'broken')
+  reachable:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    expr: >-
+      owns(actor, item) or nearby(actor, item) or (has(item, Placement)
+      and (get(item, Placement.relation) == 'in' or get(item, Placement.relation) == 'on')
+      and accessible_container(actor, get(item, Placement.at)))
+  movable:
+    params: {item: 'ref(node)'}
+    expr: >-
+      has(item, Item) and has(item, Placement) and not get(item, Placement.worn)
+      and (not has(item, UseLock) or not get(item, UseLock.active))
+  held:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    expr: 'has(actor, Hands) and (get(actor, Hands.left) == item or get(actor, Hands.right) == item)'
+occurrences:
+  Arrived: {fields: {actor: 'ref(node)', scene: 'ref(node)'}}
+  FreeHands: {fields: {actor: 'ref(node)', item: 'ref(node)'}}
+  Relocated: {fields: {actor: 'ref(node)', item: 'ref(node)', destination: 'ref(node)', relation: str}}
+actions:
+  # The host can batch this with an authorized movement, or a composing
+  # package can emit std.inventory.Arrived from its movement reaction.
+  SyncScene:
+    params: {actor: 'ref(node)', scene: 'ref(node)'}
+    required_perm: system_sync
+    guards: ['has(actor, Carrier) and actor != scene']
+    body:
+      - {op: emit, occurrence: Arrived, fields: {actor: actor, scene: scene}}
+  # Raw PutNode imports do not publish index entries. Register each imported
+  # placement once. Subsequent moves and changes of dress maintain both indexes.
+  RegisterPlacement:
+    params: {item: 'ref(node)'}
+    required_perm: system_sync
+    guards:
+      - 'has(item, Item) and has(item, Placement) and get(item, Placement.at) != item'
+      - >-
+        (get(item, Placement.relation) == 'carried' and has(get(item, Placement.at), Carrier))
+        or (not get(item, Placement.worn) and (get(item, Placement.relation) == 'at'
+        or ((get(item, Placement.relation) == 'in' or get(item, Placement.relation) == 'on')
+        and not has(item, Container) and has(get(item, Placement.at), Container))))
+    body:
+      - {op: set_field, target: item, component: Placement, field: at, value: 'get(item, Placement.at)'}
+  PickUp:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    required_perm: write
+    guards: ['movable(item)', 'reachable(actor, item) and not owns(actor, item)']
+    body:
+      - op: emit
+        occurrence: Relocated
+        fields: {actor: actor, item: item, destination: actor, relation: "'carried'"}
+  Drop:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    required_perm: write
+    guards: ['owns(actor, item) and movable(item)']
+    body:
+      - op: emit
+        occurrence: Relocated
+        fields: {actor: actor, item: item, destination: 'get(actor, Carrier.scene)', relation: "'at'"}
+  Place:
+    params: {actor: 'ref(node)', item: 'ref(node)', box: 'ref(node)', relation: str}
+    required_perm: write
+    guards:
+      - 'owns(actor, item) and movable(item) and not has(item, Container)'
+      - "item != box and accessible_container(actor, box) and (relation == 'in' or relation == 'on')"
+    body:
+      - op: emit
+        occurrence: Relocated
+        fields: {actor: actor, item: item, destination: box, relation: relation}
+  Give:
+    params: {actor: 'ref(node)', item: 'ref(node)', recipient: 'ref(node)'}
+    required_perm: write
+    guards:
+      - 'owns(actor, item) and movable(item)'
+      - 'actor != recipient and has(recipient, Carrier) and get(actor, Carrier.scene) == get(recipient, Carrier.scene)'
+    body:
+      - op: emit
+        occurrence: Relocated
+        fields: {actor: actor, item: item, destination: recipient, relation: "'carried'"}
+  Hold:
+    params: {actor: 'ref(node)', item: 'ref(node)', hand: str}
+    required_perm: write
+    guards:
+      - 'owns(actor, item) and movable(item) and has(actor, Hands)'
+      - >-
+        (hand == 'left' and get(actor, Hands.left) == actor)
+        or (hand == 'right' and get(actor, Hands.right) == actor)
+    body:
+      - op: patch
+        target: actor
+        component: Hands
+        fields:
+          left: "choose(hand == 'left', item, get(actor, Hands.left))"
+          right: "choose(hand == 'right', item, get(actor, Hands.right))"
+  Release:
+    params: {actor: 'ref(node)', item: 'ref(node)', hand: str}
+    required_perm: write
+    guards:
+      - 'owns(actor, item) and has(actor, Hands)'
+      - >-
+        (hand == 'left' and get(actor, Hands.left) == item)
+        or (hand == 'right' and get(actor, Hands.right) == item)
+    body:
+      - op: patch
+        target: actor
+        component: Hands
+        fields:
+          left: "choose(hand == 'left', actor, get(actor, Hands.left))"
+          right: "choose(hand == 'right', actor, get(actor, Hands.right))"
+  BreakSeal:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    required_perm: write
+    guards:
+      - 'reachable(actor, item) and has(item, Seal)'
+      - "get(item, Seal.seal) == 'intact' or get(item, Seal.seal) == 'resealed'"
+    body:
+      - {op: set_field, target: item, component: Seal, field: seal, value: "'broken'"}
+  Reseal:
+    params: {actor: 'ref(node)', item: 'ref(node)'}
+    required_perm: write
+    guards: ["reachable(actor, item) and has(item, Seal) and get(item, Seal.seal) == 'broken'"]
+    body:
+      - {op: set_field, target: item, component: Seal, field: seal, value: "'resealed'"}
+  # Whole lots move via Give/Drop. A partial transfer never leaves an empty Lot.
+  TransferLot:
+    params: {actor: 'ref(node)', source: 'ref(node)', destination: 'ref(node)', amount: int}
+    required_perm: write
+    guards:
+      - 'source != destination and owns(actor, source) and owns(actor, destination)'
+      - 'movable(source) and movable(destination) and has(source, Lot) and has(destination, Lot)'
+      - 'get(source, Lot.kind) == get(destination, Lot.kind)'
+      - "not has(source, Seal) or get(source, Seal.seal) == 'broken'"
+      - "not has(destination, Seal) or get(destination, Seal.seal) == 'broken'"
+      - 'amount > 0 and amount < get(source, Lot.quantity) and amount <= 9223372036854775807 - get(destination, Lot.quantity)'
+    body:
+      - {op: transfer, from: source, to: destination, component: Lot, field: quantity, amount: amount}
+reactions:
+  - 'on': Arrived
+    where: 'has(event.actor, Carrier)'
+    body:
+      - {op: set_field, target: event.actor, component: Carrier, field: scene, value: event.scene}
+  - 'on': Relocated
+    body:
+      - {op: emit, occurrence: FreeHands, fields: {actor: event.actor, item: event.item}}
+      - op: patch
+        target: event.item
+        component: Placement
+        fields: {at: event.destination, relation: event.relation}
+  - 'on': FreeHands
+    where: 'held(event.actor, event.item)'
+    body:
+      - op: patch
+        target: event.actor
+        component: Hands
+        fields:
+          left: 'choose(get(event.actor, Hands.left) == event.item, event.actor, get(event.actor, Hands.left))'
+          right: 'choose(get(event.actor, Hands.right) == event.item, event.actor, get(event.actor, Hands.right))'
+queries:
+  Locate:
+    params: {item: 'ref(node)'}
+    body:
+      - op: project
+        where: "has(item, Placement) and get(item, Placement.relation) != 'retired'"
+        fields: {at: 'get(item, Placement.at)', relation: 'get(item, Placement.relation)', worn: 'get(item, Placement.worn)'}
+  Inventory:
+    params: {actor: 'ref(node)'}
+    body:
+      - {op: index_range, index: by_parent, prefix: [actor, "'carried'"], limit: 256}
+      - op: project
+        where: 'owns(actor, node)'
+        fields: {item: node, name: 'get(node, Item.name)', held: 'held(actor, node)', worn: 'get(node, Placement.worn)'}
+  Contents:
+    params: {actor: 'ref(node)', box: 'ref(node)'}
+    body:
+      - {op: index_range, index: by_parent, prefix: [box], limit: 256}
+      - op: project
+        where: 'accessible_container(actor, box) and reachable(actor, node)'
+        fields: {item: node, relation: 'get(node, Placement.relation)'}
+  Grip:
+    params: {actor: 'ref(node)'}
+    body:
+      - op: project
+        where: 'has(actor, Hands)'
+        fields: {left: 'get(actor, Hands.left)', right: 'get(actor, Hands.right)'}
+  Count:
+    params: {item: 'ref(node)'}
+    body:
+      - op: project
+        where: 'has(item, Lot)'
+        fields: {kind: 'get(item, Lot.kind)', quantity: 'get(item, Lot.quantity)'}
+  InspectSeal:
+    params: {item: 'ref(node)'}
+    body:
+      - op: project
+        where: 'has(item, Seal)'
+        fields: {seal: 'get(item, Seal.seal)'}

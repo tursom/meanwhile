@@ -1,0 +1,45 @@
+format: meanwhile.blueprint/2
+pack: { id: chime, version: 1 }
+requires: [{ id: std.time_stepped, version: 1 }]
+components:
+  Dream:
+    target: node
+    requires: [std.time_stepped.SteppedClock]
+    fields:
+      fuel: { type: int, min: 0 }
+      bells: { type: int, min: 0 }
+      message: { type: str }
+      delay: { type: int, min: 1 }
+occurrences:
+  BellRung: { fields: { dream: 'ref(node)' } }
+actions:
+  Ring:
+    params: { dream: 'ref(node)' }
+    required_perm: write
+    guards: ['has(dream, Dream)']
+    body:
+      - { op: emit, occurrence: BellRung, fields: { dream: dream } }
+reactions:
+  - 'on': std.time_stepped.IntervalElapsed
+    where: 'has(event.clock, Dream)'
+    body:
+      - op: set_field
+        target: event.clock
+        component: Dream
+        field: fuel
+        value: 'max_non_null(0, get(event.clock, Dream.fuel) - (event.end - event.start))'
+  - 'on': BellRung
+    body:
+      - { op: set_field, target: event.dream, component: Dream, field: bells, value: 'get(event.dream, Dream.bells) + 1' }
+      - op: bridge
+        bridge: chime.Radio
+        fields:
+          message: 'get(event.dream, Dream.message)'
+          delay: 'get(event.dream, Dream.delay)'
+          private_count: 'get(event.dream, Dream.bells)'
+views:
+  Status:
+    params: { clock: 'ref(node)' }
+    body:
+      - op: project
+        fields: { now: 'get(clock, std.time_stepped.SteppedClock.now)', fuel: 'get(clock, Dream.fuel)', bells: 'get(clock, Dream.bells)' }

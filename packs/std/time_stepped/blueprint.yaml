@@ -12,6 +12,11 @@ components:
       clock: { type: 'ref(node)' }
       at: { type: int }
       active: { type: bool }
+  TimedAlarm:
+    target: node
+    requires: [DueAt]
+    fields: { message: { type: str } }
+  Wakes: { target: edge, edge_index: true }
 capabilities:
   AdvancableClock: { expr: 'has(self, SteppedClock)' }
 indexes:
@@ -26,15 +31,47 @@ extension_points:
     reducer: min_non_null
 occurrences:
   IntervalElapsed: { fields: { clock: 'ref(node)', start: int, end: int, checkpoint: bool } }
+  PointReached: { fields: { clock: 'ref(node)', at: int } }
+  AlarmDue: { fields: { item: 'ref(node)', at: int, clock: 'ref(node)' } }
 actions:
+  Initialize:
+    params: { clock: 'ref(node)', now: int, unit: str }
+    required_perm: author
+    guards: ['not has(clock, SteppedClock)', 'now >= 0 and len(unit) > 0']
+    body:
+      - { op: patch, target: clock, component: SteppedClock, fields: { now: now, unit: unit } }
   Schedule:
     params: { item: 'ref(node)', clock: 'ref(node)', at: int }
     required_perm: write
+    guards: ['has(clock, SteppedClock) and at > get(clock, SteppedClock.now)']
     body:
       - op: patch
         target: item
         component: DueAt
         fields: { clock: clock, at: at, active: 'true' }
+  Arm:
+    params: { item: 'ref(node)', clock: 'ref(node)', delay: int, message: str }
+    required_perm: system_sync
+    guards: ['delay > 0 and len(message) > 0', 'not has(item, DueAt)']
+    body:
+      - op: for_each
+        seed: item
+        limit: 1
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Wakes }, limit: 2 }
+        body:
+          - { op: guard, expr: 'node == clock' }
+          - op: patch
+            target: item
+            component: DueAt
+            fields: { clock: clock, at: 'get(clock, SteppedClock.now) + delay', active: 'true' }
+      - { op: guard, expr: 'has(item, DueAt)' }
+      - { op: set_field, target: item, component: TimedAlarm, field: message, value: message }
+  Cancel:
+    params: { item: 'ref(node)' }
+    required_perm: write
+    guards: ['has(item, DueAt) and get(item, DueAt.active)']
+    body:
+      - { op: set_field, target: item, component: DueAt, field: active, value: 'false' }
   Advance:
     params: { clock: 'ref(node)', delta: int }
     required_perm: write
@@ -54,13 +91,38 @@ actions:
             fields: { clock: clock, start: start, end: end, checkpoint: checkpoint }
           - op: yield_boundary
 reactions:
-  - on: IntervalElapsed
+  - 'on': IntervalElapsed
     where: event.checkpoint
     body:
+      - { op: emit, occurrence: PointReached, fields: { clock: event.clock, at: event.end } }
       - op: barrier
         kind: must_complete
         reason: checkpoint
         fields: { at: event.end }
+  - 'on': PointReached
+    body:
+      - op: for_each
+        seed: event.clock
+        limit: 128
+        graph:
+          op: neighbors
+          direction: outgoing
+          edge_filter: { primary_comp: Wakes }
+          node_filter: 'has(node, TimedAlarm) and get(node, DueAt.active)'
+          limit: 129
+        body:
+          - { op: emit, occurrence: AlarmDue, fields: { item: node, at: event.at, clock: event.clock } }
+  - 'on': AlarmDue
+    where: 'get(event.item, DueAt.at) == event.at and get(event.item, DueAt.clock) == event.clock'
+    body:
+      - { op: set_field, target: event.item, component: DueAt, field: active, value: 'false' }
+      - { op: deliver, channel: alarm, fields: { at: event.at, message: 'get(event.item, TimedAlarm.message)' } }
+queries:
+  NextDue:
+    params: { clock: 'ref(node)', through: int }
+    body:
+      - { op: index_min, index: stepped_due, prefix: [clock], gt: 'get(clock, SteppedClock.now)', lte: through }
+      - { op: project, fields: { item: node, at: 'get(node, DueAt.at)' } }
 views:
   Clock:
     params: { clock: 'ref(node)' }

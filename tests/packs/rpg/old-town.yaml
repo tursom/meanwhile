@@ -1,0 +1,67 @@
+# Actors, their initial scene and the front passage come from the story package.
+nodes: [stranger, greeting, audible, inaudible]
+edges:
+  - { id: listener, src: street, dst: anna, components: { std.speech.Listener: {} } }
+  - { id: self, src: street, dst: tursom, components: { std.speech.Listener: {} } }
+  - { id: moved, src: entrance, dst: anna, components: { std.speech.Listener: {} } }
+steps:
+  # S1. No separate cognition call or reply, one receipt.
+  - batch:
+      - { action: std.spatial.Place, args: { actor: '@tursom', scene: '@street' } }
+      - { action: std.spatial.Place, args: { actor: '@anna', scene: '@street' } }
+      - { action: std.inventory.RegisterPlacement, args: { item: '@suitcase' } }
+      - { action: std.inventory.RegisterPlacement, args: { item: '@polar_bear_doll' } }
+      - { action: std.inventory.RegisterPlacement, args: { item: '@cigarette' } }
+      - { action: std.cognition.Reserve, args: { actor: '@anna', episode: '@greeting' } }
+      - { action: std.speech.Speak, args: { actor: '@tursom', text: 你好 } }
+    deliveries: [{ channel: heard, fields: { recipient: '@anna', text: 你好 } }]
+  - query: std.cognition.State
+    args: { actor: '@anna' }
+    expect: [{ mode: passive, perceptions: 1, reactions: 0 }]
+  # S2. Same save and instance. The second listener link is stale after movement.
+  - batch:
+      - { action: std.cognition.SetMode, args: { actor: '@anna', mode: reactive } }
+      - { action: std.spatial.Open, args: { door: '#front' } }
+      - { action: std.spatial.Move, args: { actor: '@tursom', via: '#front', destination: '@entrance' } }
+      - { action: std.inventory.Drop, args: { actor: '@tursom', item: '@suitcase' } }
+      - { action: std.speech.Speak, args: { actor: '@tursom', text: 听得到吗 } }
+    deliveries:
+      - { channel: heard, fields: { recipient: '@anna', text: 听得到吗 } }
+      - { channel: acknowledged, fields: { recipient: '@anna' } }
+  - query: std.inventory.Locate
+    args: { item: '@suitcase' }
+    expect: [{ at: '@entrance', relation: at, worn: false }]
+  - action: std.cognition.SetMode
+    args: { actor: '@anna', mode: agentic }
+  - batch:
+      - { action: std.cognition.Reserve, args: { actor: '@anna', episode: '@audible' } }
+      - { action: std.speech.Speak, args: { actor: '@tursom', text: 等一下 } }
+      - { action: std.spatial.Close, args: { door: '#front' } }
+    barrier: respond_to_perception
+    input: { recipient: '@anna', text: 等一下 }
+    deliveries: [{ channel: heard, fields: { recipient: '@anna', text: 等一下 } }]
+  - action: std.spatial.Open
+    args: { door: '#front' }
+  - batch:
+      - { action: std.cognition.Reserve, args: { actor: '@anna', episode: '@inaudible' } }
+      - { action: std.spatial.Close, args: { door: '#front' } }
+      - { action: std.speech.Speak, args: { actor: '@tursom', text: 等一下 } }
+    deliveries: []
+  - query: std.cognition.State
+    args: { actor: '@anna' }
+    expect: [{ mode: agentic, perceptions: 3, reactions: 1 }]
+  - query: std.cognition.Recall
+    args: { actor: '@anna', after: 0 }
+    expect:
+      - { stage: vivid, text: 你好, ordinal: 1 }
+      - { stage: vivid, text: 等一下, ordinal: 3 }
+  - batch:
+      - { action: std.cognition.Summarize, args: { actor: '@anna', episode: '@audible', summary: 请人稍等 } }
+      - { action: std.cognition.Decay, args: { actor: '@anna', episode: '@audible', loss: 70 } }
+      - { action: std.cognition.Decay, args: { actor: '@anna', episode: '@greeting', loss: 31 } }
+  - query: std.cognition.Recall
+    args: { actor: '@anna', after: 0 }
+    expect: [{ stage: gist, text: 请人稍等, ordinal: 3 }]
+  - action: std.cognition.Summarize
+    args: { actor: '@anna', episode: '@greeting', summary: 补写问候 }
+    error: GUARD_REJECTED

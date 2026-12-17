@@ -1,0 +1,295 @@
+format: meanwhile.blueprint/2
+pack: { id: std.activities, version: 1 }
+requires: [{ id: std.time_stepped, version: 1 }]
+
+# One fresh activity node per run. Seed clock --Drives--> activity before Start.
+# DueAt belongs to this run. The next wake is the earlier of stage and deadline.
+components:
+  Drives: { target: edge, edge_index: true }
+  State:
+    target: node
+    requires: [std.time_stepped.DueAt]
+    fields:
+      actor: { type: 'ref(node)' }
+      resource: { type: 'ref(node)' }
+      shared: { type: bool }
+      clock: { type: 'ref(node)' }
+      kind: { type: str }
+      status: { type: str }
+      started_at: { type: int, min: 0 }
+      committed_until: { type: int, min: 0 }
+      deadline: { type: int, min: 1 }
+      finish_at: { type: int, min: 1 }
+      next_at: { type: int, min: 1 }
+      interval: { type: int, min: 1 }
+      checkpoints: { type: int, min: 0, default: 0 }
+      review: { type: bool }
+  Assignment:
+    target: node
+    fields:
+      activity: { type: 'ref(node)' }
+      busy: { type: bool }
+  Lease:
+    target: node
+    fields:
+      holders: { type: int, min: 0 }
+      shared: { type: bool }
+
+predicates:
+  running:
+    params: { activity: 'ref(node)' }
+    expr: "has(activity, State) and (get(activity, State.status) == 'active' or get(activity, State.status) == 'paused')"
+  owns:
+    params: { activity: 'ref(node)', actor: 'ref(node)' }
+    expr: >-
+      running(activity) and get(activity, State.actor) == actor and has(actor, Assignment)
+      and get(actor, Assignment.busy) and get(actor, Assignment.activity) == activity
+  now:
+    params: { activity: 'ref(node)' }
+    expr: 'get(get(activity, State.clock), std.time_stepped.SteppedClock.now)'
+  wake:
+    params: { activity: 'ref(node)' }
+    expr: >-
+      choose(get(activity, State.status) == 'paused', get(activity, State.deadline),
+             min_non_null(get(activity, State.next_at), get(activity, State.deadline)))
+  scheduled:
+    params: { activity: 'ref(node)', clock: 'ref(node)' }
+    expr: >-
+      get(activity, State.clock) == clock and get(activity, std.time_stepped.DueAt.active)
+      and get(activity, std.time_stepped.DueAt.clock) == clock
+      and get(activity, std.time_stepped.DueAt.at) == wake(activity)
+  holders:
+    params: { resource: 'ref(node)' }
+    expr: 'choose(has(resource, Lease), get(resource, Lease.holders), 0)'
+  available:
+    params: { resource: 'ref(node)', shared: bool }
+    expr: 'holders(resource) == 0 or (shared and get(resource, Lease.shared))'
+  # A completion exactly on budget wins. A deadline between stages is not a stage.
+  outcome:
+    params: { activity: 'ref(node)', at: int }
+    expr: >-
+      choose(get(activity, State.status) == 'active' and at == get(activity, State.finish_at), 'completed',
+        choose(at == get(activity, State.deadline), 'interrupted',
+          choose(get(activity, State.review), 'paused', 'active')))
+
+occurrences:
+  Resolve: { fields: { activity: 'ref(node)', at: int, status: str } }
+  Checkpoint: { fields: { activity: 'ref(node)', actor: 'ref(node)', at: int, stage: int } }
+  Decision: { fields: { activity: 'ref(node)', choice: str } }
+  Finish: { fields: { activity: 'ref(node)', status: str } }
+  Finished: { fields: { activity: 'ref(node)', actor: 'ref(node)', status: str, at: int } }
+
+actions:
+  Start:
+    required_perm: write
+    params:
+      activity: 'ref(node)'
+      actor: 'ref(node)'
+      clock: 'ref(node)'
+      resource: 'ref(node)'
+      shared: bool
+      kind: str
+      duration: int
+      time_budget: int
+      interval: int
+      review: bool
+    guards:
+      - 'has(clock, std.time_stepped.SteppedClock) and not has(activity, State) and not has(activity, std.time_stepped.DueAt)'
+      - 'duration > 0 and interval > 0 and time_budget > 0 and len(kind) > 0'
+      - 'not has(actor, Assignment) or not get(actor, Assignment.busy)'
+      - 'available(resource, shared)'
+    body:
+      # The extra neighbor makes an ambiguous binding fail instead of truncating it.
+      - op: for_each
+        seed: activity
+        limit: 1
+        graph: { op: neighbors, direction: incoming, edge_filter: { primary_comp: Drives }, limit: 2 }
+        body:
+          - { op: guard, expr: 'node == clock' }
+          - op: patch
+            target: activity
+            component: std.time_stepped.DueAt
+            fields:
+              clock: clock
+              active: 'true'
+              at: 'get(clock, std.time_stepped.SteppedClock.now) + min_non_null(duration, interval, time_budget)'
+      - { op: guard, expr: 'has(activity, std.time_stepped.DueAt)' }
+      - op: patch
+        target: activity
+        component: State
+        fields:
+          clock: clock
+          actor: actor
+          resource: resource
+          shared: shared
+          kind: kind
+          status: "'active'"
+          started_at: 'get(clock, std.time_stepped.SteppedClock.now)'
+          committed_until: 'get(clock, std.time_stepped.SteppedClock.now)'
+          deadline: 'get(clock, std.time_stepped.SteppedClock.now) + time_budget'
+          finish_at: 'get(clock, std.time_stepped.SteppedClock.now) + duration'
+          next_at: 'get(clock, std.time_stepped.SteppedClock.now) + min_non_null(interval, duration)'
+          interval: interval
+          review: review
+      - { op: patch, target: actor, component: Assignment, fields: { activity: activity, busy: 'true' } }
+      - { op: patch, target: resource, component: Lease, fields: { holders: 'holders(resource) + 1', shared: shared } }
+  Adjust:
+    required_perm: write
+    params: { activity: 'ref(node)', actor: 'ref(node)', at: int }
+    guards:
+      - "owns(activity, actor) and get(activity, State.status) == 'active'"
+      - 'at > now(activity) and at <= get(activity, State.finish_at) and at != get(activity, State.next_at)'
+    body:
+      - { op: set_field, target: activity, component: State, field: next_at, value: at }
+      - { op: set_field, target: activity, component: std.time_stepped.DueAt, field: at, value: 'wake(activity)' }
+  Decide:
+    required_perm: write
+    params: { activity: 'ref(node)', actor: 'ref(node)', choice: str }
+    guards:
+      - "owns(activity, actor) and get(activity, State.status) == 'paused'"
+      - "choice == 'continue' or choice == 'stop'"
+    body:
+      - { op: emit, occurrence: Decision, fields: { activity: activity, choice: choice } }
+  End:
+    required_perm: write
+    params: { activity: 'ref(node)', actor: 'ref(node)', status: str }
+    guards: ['owns(activity, actor)', "status == 'interrupted' or status == 'failed'"]
+    body:
+      - { op: emit, occurrence: Finish, fields: { activity: activity, status: status } }
+
+reactions:
+  # Event arguments are not graph filter slots. Check clock and due time in the
+  # loop body. Corrupt or cancelled schedules must not strand an actor silently.
+  - 'on': std.time_stepped.IntervalElapsed
+    body:
+      - op: for_each
+        seed: event.clock
+        limit: 256
+        graph:
+          op: neighbors
+          direction: outgoing
+          edge_filter: { primary_comp: Drives }
+          node_filter: 'running(node)'
+          limit: 257
+        body:
+          - { op: guard, expr: 'scheduled(node, event.clock) and wake(node) >= event.end' }
+  - 'on': std.time_stepped.PointReached
+    body:
+      - op: for_each
+        seed: event.clock
+        limit: 256
+        graph:
+          op: neighbors
+          direction: outgoing
+          edge_filter: { primary_comp: Drives }
+          node_filter: 'running(node) and wake(node) == now(node)'
+          limit: 257
+        body:
+          - { op: guard, expr: 'scheduled(node, event.clock) and wake(node) == event.at' }
+          - op: emit
+            occurrence: Resolve
+            fields: { activity: node, at: event.at, status: 'outcome(node, event.at)' }
+  - 'on': Resolve
+    where: "get(event.activity, State.status) == 'active' and event.at == get(event.activity, State.next_at)"
+    body:
+      - op: patch
+        target: event.activity
+        component: State
+        fields:
+          checkpoints: 'get(event.activity, State.checkpoints) + 1'
+          committed_until: event.at
+      - op: emit
+        occurrence: Checkpoint
+        fields:
+          activity: event.activity
+          actor: 'get(event.activity, State.actor)'
+          at: event.at
+          stage: 'get(event.activity, State.checkpoints)'
+  - 'on': Resolve
+    where: "event.status == 'active' or event.status == 'paused'"
+    body:
+      - op: patch
+        target: event.activity
+        component: State
+        fields:
+          status: event.status
+          next_at: 'event.at + min_non_null(get(event.activity, State.interval), get(event.activity, State.finish_at) - event.at)'
+      - { op: set_field, target: event.activity, component: std.time_stepped.DueAt, field: at, value: 'wake(event.activity)' }
+  - 'on': Resolve
+    where: "event.status == 'completed' or event.status == 'interrupted'"
+    body:
+      - { op: emit, occurrence: Finish, fields: { activity: event.activity, status: event.status } }
+  - 'on': Decision
+    where: "event.choice == 'continue'"
+    body:
+      # Waiting consumes budget but does not do work or replay the last stage.
+      - op: patch
+        target: event.activity
+        component: State
+        fields:
+          status: "'active'"
+          next_at: 'get(event.activity, State.next_at) + (now(event.activity) - get(event.activity, State.committed_until))'
+          finish_at: 'get(event.activity, State.finish_at) + (now(event.activity) - get(event.activity, State.committed_until))'
+      - { op: set_field, target: event.activity, component: std.time_stepped.DueAt, field: at, value: 'wake(event.activity)' }
+  - 'on': Decision
+    where: "event.choice == 'stop'"
+    body:
+      - { op: emit, occurrence: Finish, fields: { activity: event.activity, status: "'interrupted'" } }
+  - 'on': Finish
+    body:
+      - { op: guard, expr: 'owns(event.activity, get(event.activity, State.actor))' }
+      - op: guard
+        expr: >-
+          holders(get(event.activity, State.resource)) > 0 and
+          get(get(event.activity, State.resource), Lease.shared) == get(event.activity, State.shared)
+      - { op: set_field, target: event.activity, component: std.time_stepped.DueAt, field: active, value: 'false' }
+      - { op: set_field, target: 'get(event.activity, State.actor)', component: Assignment, field: busy, value: 'false' }
+      - op: patch
+        target: 'get(event.activity, State.resource)'
+        component: Lease
+        fields:
+          holders: 'holders(get(event.activity, State.resource)) - 1'
+          shared: 'holders(get(event.activity, State.resource)) > 1'
+      - op: patch
+        target: event.activity
+        component: State
+        fields: { status: event.status, committed_until: 'now(event.activity)' }
+      - op: emit
+        occurrence: Finished
+        fields: { activity: event.activity, actor: 'get(event.activity, State.actor)', status: event.status, at: 'now(event.activity)' }
+  - 'on': Finished
+    body:
+      - op: deliver
+        channel: activity
+        fields: { recipient: event.actor, activity: event.activity, status: event.status, at: event.at }
+
+queries:
+  Show:
+    params: { activity: 'ref(node)' }
+    body:
+      - op: project
+        where: 'has(activity, State)'
+        fields:
+          actor: 'get(activity, State.actor)'
+          kind: 'get(activity, State.kind)'
+          status: 'get(activity, State.status)'
+          started_at: 'get(activity, State.started_at)'
+          committed_until: "choose(get(activity, State.status) == 'active', now(activity), get(activity, State.committed_until))"
+          checkpoints: 'get(activity, State.checkpoints)'
+          deadline: 'get(activity, State.deadline)'
+          due: 'choose(running(activity), wake(activity), 0)'
+  Active:
+    params: { actor: 'ref(node)' }
+    body:
+      - op: project
+        where: 'has(actor, Assignment) and get(actor, Assignment.busy)'
+        fields:
+          activity: 'get(actor, Assignment.activity)'
+          status: 'get(get(actor, Assignment.activity), State.status)'
+  Occupancy:
+    params: { resource: 'ref(node)' }
+    body:
+      - op: project
+        fields:
+          holders: 'holders(resource)'
+          shared: 'has(resource, Lease) and get(resource, Lease.shared)'

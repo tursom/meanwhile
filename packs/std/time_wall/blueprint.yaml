@@ -18,3 +18,34 @@ predicates:
   is_effective:
     params: { subject: 'ref(node)', query_at: int }
     expr: 'get(subject, EffectiveInterval.start) <= query_at and query_at < get(subject, EffectiveInterval.end)'
+actions:
+  Observe:
+    params: { subject: 'ref(node)', since: int, until: int, observed: int }
+    required_perm: system_sync
+    guards: ['since < until', 'not has(subject, ObservedAt) and not has(subject, EffectiveInterval)']
+    body:
+      - { op: patch, target: subject, component: EffectiveInterval, fields: { start: since, end: until } }
+      - { op: patch, target: subject, component: ObservedAt, fields: { at: observed } }
+  Schedule:
+    params: { item: 'ref(node)', at: int }
+    required_perm: write
+    body:
+      - { op: patch, target: item, component: WallDueAt, fields: { at: at, active: 'true' } }
+  Complete:
+    params: { item: 'ref(node)', now: int }
+    required_perm: write
+    guards: ['get(item, WallDueAt.active) and get(item, WallDueAt.at) <= now']
+    body:
+      - { op: set_field, target: item, component: WallDueAt, field: active, value: 'false' }
+views:
+  AsOf:
+    params: { subject: 'ref(node)', effective: int, observed: int }
+    body:
+      - op: project
+        where: 'get(subject, ObservedAt.at) <= observed and is_effective(effective, subject)'
+        fields: { start: 'get(subject, EffectiveInterval.start)', end: 'get(subject, EffectiveInterval.end)' }
+  Due:
+    params: { now: int }
+    body:
+      - { op: index_range, index: wall_due, lte: now, limit: 128 }
+      - { op: project, fields: { item: node, at: 'get(node, WallDueAt.at)' } }

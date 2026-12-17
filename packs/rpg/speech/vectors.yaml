@@ -1,0 +1,24 @@
+nodes: [street, anna, other, distant, muted]
+components:
+  other: { std.speech.Hearing: { enabled: false } }
+  muted: { std.speech.Voice: { enabled: false } }
+edges:
+  - { id: door, src: street, dst: anna, components: { std.spatial.Passage: { open: true } } }
+  - { id: arch, src: street, dst: other, components: { std.spatial.Passage: { open: true } } }
+  - id: corridor
+    src: street
+    dst: distant
+    components:
+      std.spatial.Passage: { open: true }
+      std.spatial.Transmission: { sound: 49, smell: 100 }
+steps:
+  - action: std.speech.Say
+    args: { source: '@muted', text: hello }
+    error: GUARD_REJECTED
+  - action: std.speech.Say
+    args: { source: '@street', text: hello }
+    deliveries: [{ channel: heard, fields: { recipient: '@anna', text: hello } }]
+  - batch:
+      - { action: std.spatial.Close, args: { door: '#door' } }
+      - { action: std.speech.Say, args: { source: '@street', text: goodbye } }
+    deliveries: []
