@@ -99,7 +99,7 @@ pub(super) fn seed(i: u32) -> EntityRef {
 fn node(i: u32) -> NodeId {
     NodeId(format!("n{i:010}"))
 }
-fn edge(i: u64, src: u32, dst: u32, comp: CompTypeId) -> Edge {
+pub(super) fn edge(i: u64, src: u32, dst: u32, comp: CompTypeId) -> Edge {
     let fields = Value::Map(
         [
             ("tag".into(), Value::Str("ok".into())),

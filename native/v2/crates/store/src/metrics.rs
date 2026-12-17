@@ -1,14 +1,52 @@
 //! Opt-in counters for single-threaded graph workloads. Exclude KV loads from
 //! the HAMT timer. Per-thread counters keep parallel contract tests isolated.
 use std::cell::Cell;
+#[cfg(feature = "graph-metrics")]
+use std::cell::RefCell;
 use std::time::Instant;
 
 thread_local! {
+    #[cfg(feature = "graph-metrics")]
+    static DETAIL: RefCell<Option<GraphProfile>> = const { RefCell::new(None) };
     static READS: Cell<u64> = const { Cell::new(0) };
     static BYTES: Cell<u64> = const { Cell::new(0) };
     static ROUTING: Cell<u64> = const { Cell::new(0) };
     static WRITES: Cell<u64> = const { Cell::new(0) };
     pub(crate) static TRANSACTIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "graph-metrics")]
+#[derive(Default)]
+pub struct GraphProfile {
+    pub cache_hits: u64,
+    pub evictions: u64,
+    pub transactions: u64,
+}
+
+/// Capture one operation, restoring any enclosing profile even on unwind.
+#[cfg(feature = "graph-metrics")]
+pub fn graph_profile<T>(f: impl FnOnce() -> T) -> (T, GraphProfile) {
+    struct Reset(Option<GraphProfile>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DETAIL.set(self.0.take());
+        }
+    }
+    let _reset = Reset(DETAIL.replace(Some(GraphProfile::default())));
+    let tx = TRANSACTIONS.get();
+    let output = f();
+    let mut p = DETAIL.take().unwrap();
+    p.transactions = TRANSACTIONS.get() - tx;
+    (output, p)
+}
+
+#[cfg(feature = "graph-metrics")]
+pub(crate) fn detail(f: impl FnOnce(&mut GraphProfile)) {
+    DETAIL.with_borrow_mut(|p| {
+        if let Some(p) = p {
+            f(p)
+        }
+    });
 }
 
 /// Cumulative CAS reads, encoded bytes read, HAMT lookup ns and encoded CAS

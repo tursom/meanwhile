@@ -29,6 +29,10 @@ struct Leaf {
     entries: Block<Vec<AdjEntry>>,
 }
 impl Content for NodeAdj {
+    #[cfg(feature = "graph-metrics")]
+    fn metric_class(&self) -> &'static str {
+        "node_adj"
+    }
     fn encode(&self, h: &mut Sha256) {
         self.all.encode(h);
         self.by_comp.encode(h);
@@ -36,6 +40,10 @@ impl Content for NodeAdj {
     links!(all, by_comp);
 }
 impl Content for Directory {
+    #[cfg(feature = "graph-metrics")]
+    fn metric_class(&self) -> &'static str {
+        "directory"
+    }
     fn encode(&self, h: &mut Sha256) {
         self.inline.encode(h);
         self.groups.encode(h);
@@ -50,6 +58,10 @@ impl Content for Group {
     links!(leaves);
 }
 impl Content for Leaves {
+    #[cfg(feature = "graph-metrics")]
+    fn metric_class(&self) -> &'static str {
+        "directory_group"
+    }
     fn encode(&self, h: &mut Sha256) {
         self.0.encode(h);
     }

@@ -15,7 +15,7 @@ pub(super) struct ColdSnapshot {
 
 struct PagesReader<'a> {
     kv: Option<&'a dyn Kv>,
-    cache: &'a mut BlockCache,
+    cache: &'a mut ReadCache,
     missed: bool,
 }
 impl Loader for PagesReader<'_> {
@@ -24,20 +24,21 @@ impl Loader for PagesReader<'_> {
             return Ok(body.clone());
         }
         if let Some(body) = self.cache.get(b.hash()) {
+            #[cfg(feature = "graph-metrics")]
+            crate::metrics::detail(|p| p.cache_hits += 1);
+            #[cfg(feature = "graph-metrics")]
+            crate::cache_trace::access(b.hash(), &*body, None);
             return Ok(body);
         }
         let Some(kv) = self.kv else {
             self.missed = true;
             return Err(error(ErrorCode::InternalError, "page not resident"));
         };
-        let body = Arc::new(
-            Reader {
-                kv,
-                cache: self.cache,
-                depth: 0,
-            }
-            .read::<T>(b.hash())?,
-        );
+        #[cfg(feature = "graph-metrics")]
+        let start = crate::cache_trace::begin_load();
+        let body = Arc::new(Reader::read::<T>(kv, b.hash())?);
+        #[cfg(feature = "graph-metrics")]
+        crate::cache_trace::access(b.hash(), &*body, start);
         self.cache.cache(b.hash(), body.clone());
         Ok(body)
     }
@@ -45,6 +46,8 @@ impl Loader for PagesReader<'_> {
 impl ColdSnapshot {
     fn read<T>(&self, f: impl Fn(&mut PagesReader) -> Result<T>) -> Result<T> {
         self.store.check_process()?;
+        #[cfg(feature = "graph-metrics")]
+        let mark = crate::cache_trace::begin_path();
         {
             let mut cache = self.store.0.pages.lock().map_err(poisoned)?;
             let mut reader = PagesReader {
@@ -57,6 +60,8 @@ impl ColdSnapshot {
                 return result;
             }
         }
+        #[cfg(feature = "graph-metrics")]
+        crate::cache_trace::retry(mark);
         self.store.0.db.transaction(false, |kv| {
             let mut cache = self.store.0.pages.lock().map_err(poisoned)?;
             f(&mut PagesReader {

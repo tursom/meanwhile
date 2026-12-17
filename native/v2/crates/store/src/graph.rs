@@ -294,6 +294,10 @@ fn component_mask(edge: &Edge) -> CompBitset {
 }
 
 impl Content for Scope {
+    #[cfg(feature = "graph-metrics")]
+    fn metric_class(&self) -> &'static str {
+        "scope"
+    }
     fn encode(&self, h: &mut Sha256) {
         self.nodes.encode(h);
         self.edges.encode(h);

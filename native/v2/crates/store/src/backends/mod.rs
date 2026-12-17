@@ -14,6 +14,9 @@ mod archive;
 mod lsm;
 pub mod migration;
 mod packing;
+mod read_cache;
+use read_cache::ReadCache;
+pub use read_cache::ReadCacheStats;
 mod snapshot;
 #[cfg(feature = "sqlite")]
 mod sqlite;
@@ -100,8 +103,8 @@ struct Reader<'a> {
     depth: usize,
 }
 impl Reader<'_> {
-    fn read<T: Content>(&self, hash: Hash32) -> Result<T> {
-        let bytes = self.kv.get(&key(b'b', &hash.0))?.ok_or_else(corrupt)?;
+    fn read<T: Content>(kv: &dyn Kv, hash: Hash32) -> Result<T> {
+        let bytes = kv.get(&key(b'b', &hash.0))?.ok_or_else(corrupt)?;
         #[cfg(any(test, feature = "graph-metrics"))]
         crate::metrics::read(bytes.len());
         let body: T = decode(&bytes)?;
@@ -119,7 +122,7 @@ impl crate::blocks::Loader for Reader<'_> {
         if let Some(body) = self.cache.get(b.hash()) {
             return Ok(body);
         }
-        let body = Arc::new(self.read::<T>(b.hash())?);
+        let body = Arc::new(Self::read::<T>(self.kv, b.hash())?);
         self.cache.cache(b.hash(), body.clone());
         Ok(body)
     }
@@ -138,7 +141,7 @@ impl Visitor for Reader<'_> {
         if self.depth >= 80 {
             return Err(corrupt());
         }
-        let mut body: T = self.read(hash)?;
+        let mut body: T = Self::read(self.kv, hash)?;
         self.depth += 1;
         body.walk(self)?;
         self.depth -= 1;
@@ -408,13 +411,43 @@ struct Shared {
     pid: u32,
     initial: Root,
     cache: Mutex<Option<Working>>,
-    pages: Mutex<BlockCache>,
+    pages: Mutex<ReadCache>,
 }
 /// Open a SQLite file (`sqlite:/path`) or a BlobDB directory (`blobdb:/path`).
 /// The compiled pack lock and bridge configuration must match on every open.
 #[derive(Clone)]
 pub struct PersistentBackend(Arc<Shared>, Option<u64>);
 impl PersistentBackend {
+    /// Install a replacement experiment on a fresh benchmark handle only.
+    #[cfg(feature = "graph-metrics")]
+    pub fn benchmark_policy(
+        &mut self,
+        policy: Box<dyn crate::cache_trace::Replacement>,
+    ) -> Result<()> {
+        let shared = Arc::get_mut(&mut self.0).ok_or_else(|| {
+            error(
+                ErrorCode::VersionConflict,
+                "benchmark handle already shared",
+            )
+        })?;
+        shared.pages = Mutex::new(ReadCache::benchmark(BlockCache::measured(policy)));
+        Ok(())
+    }
+    /// Benchmark only. Set the page count per read-cache generation before
+    /// sharing the fresh handle. Never change the writer's interning table.
+    #[cfg(feature = "graph-metrics")]
+    pub fn benchmark_read_cache(&mut self, size: std::num::NonZeroUsize) -> Result<()> {
+        let shared = Arc::get_mut(&mut self.0).ok_or_else(|| {
+            error(
+                ErrorCode::VersionConflict,
+                "benchmark handle already shared",
+            )
+        })?;
+        shared.pages = Mutex::new(ReadCache::benchmark(BlockCache::with_generation_size(
+            size.get(),
+        )));
+        Ok(())
+    }
     /// A per-call view. Concurrent readers and later writes keep their own limits.
     #[cfg(feature = "sqlite")]
     pub fn with_sqlite_limit(&self, bytes: u64) -> Result<Self> {
@@ -425,7 +458,22 @@ impl PersistentBackend {
             Db::Blob(_) => Err(error(ErrorCode::SchemaInvalid, "expected SQLite store")),
         }
     }
+    /// Read-cache accounting shared by clones and their pinned snapshots.
+    pub fn read_cache_stats(&self) -> Result<ReadCacheStats> {
+        self.check_process()?;
+        self.0.pages.lock().map_err(poisoned)?.stats()
+    }
+    /// MEANWHILE_READ_CACHE_MIB is sampled once per open. Defaults to 64.
     pub fn open(uri: &str, packs: &CompiledPackSet, bridges: Vec<BridgeSpec>) -> Result<Self> {
+        Self::open_with_read_cache(uri, packs, bridges, read_cache::configured_bytes()?)
+    }
+    /// Override the estimated decoded-byte budget. Zero disables retention.
+    pub fn open_with_read_cache(
+        uri: &str,
+        packs: &CompiledPackSet,
+        bridges: Vec<BridgeSpec>,
+        bytes: usize,
+    ) -> Result<Self> {
         let db = Db::open(uri)?;
         let initial = Root::initial(packs, bridges);
         let config = encode(&initial.metadata())?;
@@ -463,7 +511,7 @@ impl PersistentBackend {
                 pid: std::process::id(),
                 initial,
                 cache: Mutex::new(Some(cache)),
-                pages: Mutex::new(BlockCache::bounded()),
+                pages: Mutex::new(ReadCache::new(bytes)),
             }),
             None,
         ))

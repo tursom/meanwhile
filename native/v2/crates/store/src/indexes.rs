@@ -197,6 +197,12 @@ fn persistent(scope: &ScopeId, id: &EntityId) -> EntityRef {
 }
 
 impl Content for Row {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Ordered(key) => key.heap_bytes(),
+            Self::Search(terms) => terms.heap_bytes(),
+        }
+    }
     fn encode(&self, h: &mut Sha256) {
         match self {
             Self::Ordered(key) => {

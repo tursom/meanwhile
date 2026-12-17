@@ -2,6 +2,8 @@
 //! Versioned storage. Snapshots pin immutable blocks and take no read locks.
 
 mod blocks;
+#[cfg(feature = "graph-metrics")]
+pub mod cache_trace;
 mod graph;
 mod indexes;
 mod memory;
@@ -9,11 +11,11 @@ mod memory;
 mod metrics;
 mod pages;
 #[cfg(feature = "graph-metrics")]
-pub use metrics::graph_metrics;
+pub use metrics::{graph_metrics, graph_profile, GraphProfile};
 
 pub use meanwhile_model::{Direction, IndexHit};
 pub use memory::backends::migration;
-pub use memory::backends::PersistentBackend;
+pub use memory::backends::{PersistentBackend, ReadCacheStats};
 pub use memory::MemoryBackend;
 
 use meanwhile_model::{

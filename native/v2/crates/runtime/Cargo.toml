@@ -11,6 +11,10 @@ graph-bench = ["meanwhile-store/graph-metrics", "meanwhile-store/sqlite", "meanw
 name = "bench_graph"
 required-features = ["graph-bench"]
 
+[[example]]
+name = "bench_cache"
+required-features = ["graph-bench"]
+
 [dependencies]
 meanwhile-model = { path = "../model" }
 meanwhile-blueprint = { path = "../blueprint" }

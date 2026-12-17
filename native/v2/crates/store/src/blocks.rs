@@ -18,28 +18,50 @@ pub(crate) struct BlockCache {
     hot: GenerationMap,
     warm: GenerationMap,
     limit: Option<usize>,
+    #[cfg(feature = "graph-metrics")]
+    policy: Option<Box<dyn crate::cache_trace::Replacement>>,
 }
 
 impl BlockCache {
+    #[cfg(feature = "graph-metrics")]
+    pub fn measured(policy: Box<dyn crate::cache_trace::Replacement>) -> Self {
+        Self {
+            policy: Some(policy),
+            ..Self::default()
+        }
+    }
     pub fn len(&self) -> usize {
         self.hot.len() + self.warm.len()
     }
     // MemoryBackend owns an unbounded interning table for all revisions.
     // Persistent stores may evict immutable pages at any time.
     pub fn bounded() -> Self {
+        Self::with_generation_size(2048)
+    }
+    pub fn with_generation_size(limit: usize) -> Self {
         Self {
-            limit: Some(2048),
+            limit: Some(limit),
             ..Default::default()
         }
     }
     fn rotate(&mut self) {
         if self.limit.is_some_and(|n| self.hot.len() >= n) {
+            #[cfg(feature = "graph-metrics")]
+            crate::metrics::detail(|p| p.evictions += self.warm.len() as u64);
             self.warm.clear();
             std::mem::swap(&mut self.hot, &mut self.warm);
         }
     }
     pub fn get<T: Content>(&mut self, hash: Hash32) -> Option<Arc<T>> {
         let key = (TypeId::of::<T>(), hash);
+        #[cfg(feature = "graph-metrics")]
+        if let Some(policy) = &mut self.policy {
+            let body = self.hot.get(&key)?.clone();
+            policy.hit(key, &mut |victim| {
+                self.hot.remove(&victim);
+            });
+            return body.downcast().ok();
+        }
         if let Some(body) = self.hot.get(&key) {
             return body.clone().downcast().ok();
         }
@@ -48,6 +70,19 @@ impl BlockCache {
         Some(body)
     }
     pub fn cache<T: Content>(&mut self, hash: Hash32, body: Arc<T>) {
+        #[cfg(feature = "graph-metrics")]
+        if let Some(policy) = &mut self.policy {
+            if !policy.admit(
+                (TypeId::of::<T>(), hash),
+                body.metric_class(),
+                body.metric_items(),
+                &mut |victim| {
+                    self.hot.remove(&victim);
+                },
+            ) {
+                return;
+            }
+        }
         self.rotate();
         self.hot.insert((TypeId::of::<T>(), hash), body);
     }
@@ -80,6 +115,9 @@ pub(crate) trait Visitor {
 // Keep mutable traversal and read-only copying on the same set of child links.
 macro_rules! links {
     ($($field:tt),+) => {
+        fn heap_bytes(&self) -> usize {
+            0 $(+ self.$field.heap_bytes())+
+        }
         fn walk<W: $crate::blocks::Visitor>(&mut self, visitor: &mut W) -> Result<(), W::Error> {
             $(self.$field.walk(visitor)?;)+
             Ok(())
@@ -96,6 +134,19 @@ pub(crate) use links;
 pub(crate) trait Content:
     Clone + Send + Sync + Serialize + DeserializeOwned + 'static
 {
+    /// Estimated heap storage owned by a decoded value, excluding its inline
+    /// size. A decoded Block contains only an address, never its child page.
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+    #[cfg(feature = "graph-metrics")]
+    fn metric_class(&self) -> &'static str {
+        "other"
+    }
+    #[cfg(feature = "graph-metrics")]
+    fn metric_items(&self) -> usize {
+        0
+    }
     fn encode(&self, h: &mut Sha256);
     fn walk<W: Visitor>(&mut self, _visitor: &mut W) -> Result<(), W::Error> {
         Ok(())
@@ -241,6 +292,9 @@ integers!(u8, u32, u64);
 macro_rules! fields {
     ($t:ty, $($field:tt),+) => {
         impl Content for $t {
+            fn heap_bytes(&self) -> usize {
+                0 $(+ self.$field.heap_bytes())+
+            }
             fn encode(&self, h: &mut Sha256) {
                 h.update(concat!(stringify!($t), "\0"));
                 $(self.$field.encode(h);)+
@@ -259,16 +313,20 @@ fields!(CompBitset, lo, hi);
 fields!(Node, id, generation, components);
 fields!(Edge, id, src, dst, generation, components);
 // Entity leaves contain no CAS links. Arc is transparent to serde and hashing.
-impl Content for Arc<Node> {
-    fn encode(&self, h: &mut Sha256) {
-        (**self).encode(h);
-    }
+macro_rules! entity_arc {
+    ($t:ty) => {
+        impl Content for Arc<$t> {
+            fn heap_bytes(&self) -> usize {
+                size_of::<$t>() + 2 * size_of::<usize>() + (**self).heap_bytes()
+            }
+            fn encode(&self, h: &mut Sha256) {
+                (**self).encode(h);
+            }
+        }
+    };
 }
-impl Content for Arc<Edge> {
-    fn encode(&self, h: &mut Sha256) {
-        (**self).encode(h);
-    }
-}
+entity_arc!(Node);
+entity_arc!(Edge);
 fields!(AdjEntry, edge_id, peer, generation, comp_bitset);
 fields!(
     DeliveryRecord,
@@ -295,6 +353,12 @@ impl Content for Hash32 {
     }
 }
 impl Content for EntityId {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Node(id) => id.heap_bytes(),
+            Self::Edge(id) => id.heap_bytes(),
+        }
+    }
     fn encode(&self, h: &mut Sha256) {
         match self {
             Self::Node(id) => id.encode(h),
@@ -303,12 +367,30 @@ impl Content for EntityId {
     }
 }
 impl Content for String {
+    fn heap_bytes(&self) -> usize {
+        self.capacity()
+    }
     fn encode(&self, h: &mut Sha256) {
         (self.len() as u64).encode(h);
         h.update(self.as_bytes());
     }
 }
 impl Content for Value {
+    fn heap_bytes(&self) -> usize {
+        use meanwhile_model::EntityRef;
+        match self {
+            Self::Null | Self::Bool(_) | Self::Int(_) => 0,
+            Self::Decimal(d) => d.coeff.bits().div_ceil(8) as usize,
+            Self::Rational(r) => {
+                (r.numer().bits().div_ceil(8) + r.denom().bits().div_ceil(8)) as usize
+            }
+            Self::Str(s) => s.heap_bytes(),
+            Self::Ref(EntityRef::Persistent { scope, id }) => scope.heap_bytes() + id.heap_bytes(),
+            Self::Ref(EntityRef::Ephemeral { id, .. }) => id.heap_bytes(),
+            Self::List(v) => v.heap_bytes(),
+            Self::Map(m) => m.heap_bytes(),
+        }
+    }
     fn encode(&self, h: &mut Sha256) {
         let bytes = self.canonical_bytes();
         (bytes.len() as u64).encode(h);
@@ -316,12 +398,18 @@ impl Content for Value {
     }
 }
 impl<A: Content, B: Content> Content for (A, B) {
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes() + self.1.heap_bytes()
+    }
     fn encode(&self, h: &mut Sha256) {
         self.0.encode(h);
         self.1.encode(h);
     }
 }
 impl Content for (String, u32, Hash32) {
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes()
+    }
     fn encode(&self, h: &mut Sha256) {
         self.0.encode(h);
         self.1.encode(h);
@@ -329,6 +417,21 @@ impl Content for (String, u32, Hash32) {
     }
 }
 impl<T: Content> Content for Vec<T> {
+    fn heap_bytes(&self) -> usize {
+        self.capacity() * size_of::<T>() + self.iter().map(Content::heap_bytes).sum::<usize>()
+    }
+    #[cfg(feature = "graph-metrics")]
+    fn metric_items(&self) -> usize {
+        self.len()
+    }
+    #[cfg(feature = "graph-metrics")]
+    fn metric_class(&self) -> &'static str {
+        if TypeId::of::<T>() == TypeId::of::<AdjEntry>() {
+            "adj_page"
+        } else {
+            "other"
+        }
+    }
     fn encode(&self, h: &mut Sha256) {
         (self.len() as u64).encode(h);
         for v in self {
@@ -336,7 +439,26 @@ impl<T: Content> Content for Vec<T> {
         }
     }
 }
+// Estimate std's B-tree allocation for sorted MessagePack input. Each node
+// reserves 11 slots even for a one-element component map. A rightmost split
+// promotes one separator per seven new keys. Internal nodes also own links.
+fn tree_bytes<K, V>(mut len: usize) -> usize {
+    let mut bytes = 0;
+    let leaf = 2 * size_of::<usize>() + 11 * (size_of::<K>() + size_of::<V>());
+    let mut node = leaf;
+    while len > 0 {
+        let splits = len.saturating_sub(11).div_ceil(7);
+        bytes += (1 + splits) * node;
+        node = leaf + 12 * size_of::<usize>();
+        len = splits;
+    }
+    bytes
+}
+
 impl Content for BTreeSet<String> {
+    fn heap_bytes(&self) -> usize {
+        tree_bytes::<String, ()>(self.len()) + self.iter().map(Content::heap_bytes).sum::<usize>()
+    }
     fn encode(&self, h: &mut Sha256) {
         (self.len() as u64).encode(h);
         for v in self {
@@ -345,6 +467,13 @@ impl Content for BTreeSet<String> {
     }
 }
 impl<K: Content + Ord, V: Content> Content for BTreeMap<K, V> {
+    fn heap_bytes(&self) -> usize {
+        tree_bytes::<K, V>(self.len())
+            + self
+                .iter()
+                .map(|(k, v)| k.heap_bytes() + v.heap_bytes())
+                .sum::<usize>()
+    }
     fn encode(&self, h: &mut Sha256) {
         (self.len() as u64).encode(h);
         for (k, v) in self {
@@ -554,6 +683,44 @@ impl<K: Content + Ord, V: Content> Content for Hamt<K, V> {
     links!(slots);
 }
 impl<K: Content + Ord, V: Content> Content for Shard<K, V> {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Leaf(rows) => rows.heap_bytes(),
+            Self::Branch(child) => child.heap_bytes(),
+        }
+    }
+    #[cfg(feature = "graph-metrics")]
+    fn metric_items(&self) -> usize {
+        match self {
+            Self::Leaf(rows) => rows.len(),
+            Self::Branch(h) => h.slots.len(),
+        }
+    }
+    #[cfg(feature = "graph-metrics")]
+    fn metric_class(&self) -> &'static str {
+        let leaf = matches!(self, Self::Leaf(_));
+        if TypeId::of::<V>() == TypeId::of::<Arc<Node>>() {
+            if leaf {
+                "node_leaf"
+            } else {
+                "node_branch"
+            }
+        } else if TypeId::of::<V>() == TypeId::of::<Arc<Edge>>() {
+            if leaf {
+                "edge_leaf"
+            } else {
+                "edge_branch"
+            }
+        } else if TypeId::of::<K>() == TypeId::of::<NodeId>() {
+            if leaf {
+                "adj_leaf"
+            } else {
+                "adj_branch"
+            }
+        } else {
+            "other"
+        }
+    }
     fn encode(&self, h: &mut Sha256) {
         match self {
             Self::Leaf(entries) => {

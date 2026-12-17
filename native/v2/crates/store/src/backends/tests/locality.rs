@@ -2,6 +2,65 @@ use super::*;
 use crate::metrics::{graph_metrics, TRANSACTIONS};
 use crate::{Direction, Edge, EdgeId, EntityId, EntityRef};
 
+#[test]
+fn cold_read_budget_is_shared_by_clones_and_isolated_between_opens() {
+    for scheme in [
+        #[cfg(feature = "sqlite")]
+        "sqlite",
+        #[cfg(feature = "blobdb")]
+        "blobdb",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let uri = format!("{scheme}:{}/db", tmp.path().display());
+        let reopen = |bytes| {
+            PersistentBackend::open_with_read_cache(
+                &uri,
+                &CompiledPackSet::default(),
+                vec![],
+                bytes,
+            )
+            .unwrap()
+        };
+        let scope = ScopeId("s".into());
+        let id = NodeId("x".into());
+        let db = reopen(0);
+        for n in 1..=2 {
+            let (changes, receipt) = update(n);
+            db.commit("main", Revision(u64::from(n - 1)), changes, receipt)
+                .unwrap();
+        }
+        drop(db);
+        for budget in [0, 1 << 20] {
+            let db = reopen(budget);
+            let shared = db.clone();
+            assert_eq!(db.read_cache_stats().unwrap().entries, 0);
+            let past = db.open_snapshot("main", Some(Revision(1))).unwrap();
+            let head = shared.open_snapshot("main", None).unwrap();
+            let read = |s: &dyn Snapshot| s.read_node_arc(&scope, &id).unwrap().unwrap();
+            let old = read(&*past);
+            let new = read(&*head);
+            assert_eq!(old.components[&CompTypeId(1)], Value::Int(1));
+            assert_eq!(new.components[&CompTypeId(1)], Value::Int(2));
+            let before = shared.read_cache_stats().unwrap();
+            assert!(before.loads > 0);
+            assert_eq!(before.budget_bytes, budget);
+            assert_eq!(read(&*past), old);
+            assert_eq!(read(&*head), new);
+            let after = db.read_cache_stats().unwrap();
+            assert_eq!(after, shared.read_cache_stats().unwrap());
+            assert!(after.estimated_bytes <= budget);
+            if budget == 0 {
+                assert_eq!((after.entries, after.hits), (0, 0));
+                assert_eq!(after.bypasses, after.loads);
+                assert!(after.loads > before.loads);
+            } else {
+                assert!(after.entries > 0 && after.hits > before.hits);
+                assert_eq!(after.loads, before.loads);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[test]
 fn unknown_or_mixed_storage_versions_are_never_initialized() {

@@ -413,6 +413,7 @@ dependencies = [
 name = "meanwhile-store"
 version = "0.2.0"
 dependencies = [
+ "hashlink",
  "meanwhile-blueprint",
  "meanwhile-model",
  "rmp-serde",
