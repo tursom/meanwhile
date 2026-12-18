@@ -16,8 +16,8 @@ export function NewWorkspace({ created, cancel }: { created: (id: string) => voi
     const scope = String(form.get('scope')).trim()
     const nodes = String(form.get('nodes')).split(/[\n,，]/).map(s => s.trim()).filter(Boolean)
     const packs = form.getAll('pack').map(String)
-    if (!id || /[/\\]/.test(id) || ['.', '..'].includes(id) || !scope || !packs.length || new Set(nodes).size !== nodes.length) {
-      setFailure('请填写有效的工作区、作用域和不重复的节点，并选择至少一个蓝图包。'); return
+    if (!id || /[/\\]/.test(id) || ['.', '..'].includes(id) || !scope || new Set(nodes).size !== nodes.length) {
+      setFailure('请填写有效的工作区、作用域和不重复的节点。'); return
     }
     setBusy(true); setFailure('')
     try {
@@ -32,7 +32,7 @@ export function NewWorkspace({ created, cancel }: { created: (id: string) => voi
       <label>作用域<input required name="scope" defaultValue="main" maxLength={128}/></label>
       <label>初始节点<input name="nodes" placeholder="clock, task（用逗号分隔）"/></label>
     </div>
-    <div><h3>蓝图包</h3><p className="muted">选择根包，服务端会解析依赖并锁定本次版本。</p></div>
+    <div><h3>蓝图包</h3><p className="muted">选择根包，服务端会解析依赖并锁定本次版本。也可以留空，稍后在蓝图管理中添加。</p></div>
     <div className="choices">{data?.packs.map(p => <label key={p.id} className="choice">
       <input type="checkbox" name="pack" value={p.id}/>{p.id} <small>v{p.version}</small>
     </label>)}</div>

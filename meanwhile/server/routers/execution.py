@@ -21,6 +21,7 @@ from .workspaces import item
 class Apply(DTO):
     branch: str = 'main'
     expected_rev: U64
+    expected_lock_id: str | None = None
     batch: CommandBatch
 
 
@@ -32,6 +33,7 @@ class AuthorApply(Apply):
 class Query(DTO):
     branch: str = 'main'
     at: U64 | None = None
+    expected_lock_id: str | None = None
     query: str
     params: dict[str, Value] = Field(default_factory=dict)
     overlays: list[EphemeralBatch] = Field(default_factory=list)
@@ -74,6 +76,8 @@ def execute(request, key, body: Apply, op):
 
     def commit():
         service = owner.host.workspaces
+        if body.batch.overlays or body.expected_lock_id is not None:
+            owner.host.check_layout(key, body.branch, body.expected_rev, body.expected_lock_id)
         token = authority(request, key, writing=True, author=op.startswith('author'),
                           collab=op in ('change', 'review'))
         req = ApplyRequest(branch=body.branch, expected_rev=body.expected_rev, batch=body.batch, token=token)
@@ -172,7 +176,9 @@ def read(request, key, body: Query, op):
     with workspace(request, key) as owner:
         service = owner.host.workspaces
         token = authority(request, key)
-        req = QueryRequest(token=token, **body.model_dump())
+        req = QueryRequest(token=token, **body.model_dump(exclude={'expected_lock_id'}))
+        if body.overlays or body.expected_lock_id is not None:
+            req.at = owner.host.check_layout(key, body.branch, body.at, body.expected_lock_id)
         if op == 'collab':
             state = request.app.state
             return ImpactQueryService(service, state.search, state.overlay).execute(key, req)

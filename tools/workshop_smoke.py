@@ -16,6 +16,7 @@ from meanwhile.contracts.packaging import fingerprint, issue, key_id, provides, 
 from meanwhile.sdk import Blueprint, statement
 from meanwhile.server.testing import ephemeral_server, serve
 from workshop import trust
+from workshop.blueprints import inspect_profile, stage_profile
 from workshop.manager import database
 from workshop.locks import registry
 
@@ -71,23 +72,35 @@ def install(manager):
     assert manager.publish(bundle['plan_id'], None)['release']['kind'] == 'bundle'
     plan = manager.plan('install', 'bundle', source='demo', roots=['demo/pine@1.0.0'])
     receipt = manager.apply(plan['plan_id'])
-    return manager.manifests('bundle', receipt['lock_id'])
+    return receipt['lock_id']
 
 
 def smoke(keep):
     from registry.backend.main import app
     with serve(app) as url, ephemeral_server() as host:
         os.environ.update(STORY_REGISTRIES=json.dumps({'demo': url}), STORY_REGISTRY_TOKEN_DEMO=os.environ['REGISTRY_ADMIN_TOKEN'])
-        with database() as manager:
-            manifests = install(manager)
-            assert registry('demo').release('demo/village@1.0.0').id == 'village'
         path = '/api/v2/library/packs'
         revision = host.call(path, token='manage')['revision']
-        for name in ('base', 'places', 'objects', 'residents', 'village'):
-            doc = manifests[name]['resources'][0]['data']
-            revision = host.call(path + '/' + name, dict(document=doc, expected_revision=revision),
-                                 'manage', method='PUT')['revision']
-        host.call('/api/v2/workspaces', dict(id='demo', packs=['village'], revision=revision), 'manage')
+        host.call('/api/v2/workspaces', dict(id='demo', packs=[], revision=revision), 'manage')
+        base = '/api/v2/workspaces/demo/blueprints'
+        initial = host.call(base, token='manage')
+        uid = host.call('/api/v2/me', token='session')['principal']
+        with database() as manager:
+            lock = install(manager)
+            assert registry('demo').release('demo/village@1.0.0').id == 'village'
+            plan = inspect_profile(manager, 'bundle', lock, revision)
+            assert len(plan['releases']) == 5 and all(r['trust'] == 'trusted' for r in plan['releases'])
+            stage_profile(manager, host.app.state.jobs, uid, 'bundle', lock, revision, plan['confirmation'])
+        assert host.call(base, token='manage') == initial
+        village = next(r for r in plan['releases'] if r['id'] == 'village')
+        draft = dict(branch='main', expected_rev=initial['revision'], request_id=str(uuid4()),
+                     source_lock_id=initial['lock_id'], changes=[dict(op='add', id='village', version=1,
+                                                                     candidate_digest=village['document_digest'])])
+        choice = host.call(base + '/resolve', dict(draft=draft), 'manage')
+        review = dict(draft=draft, selection=choice['selection'])
+        report = host.call(base + '/preview', review, 'author')
+        assert len(report['packages']['added']) == 5
+        host.call(base + '/apply', dict(**review, approval=report['approval'], confirm=True), 'author')
         result = host.call('/api/v2/workspaces/demo/query', dict(query='village.Read', params={'n': {'t': 'int', 'v': 41}}))
         assert result['complete'] and result['data']['v'][0]['v']['answer']['v'] == 42
         print(f'5 个蓝图包和 1 个整合包已发布并验证。资源站 {url}，工作区服务 {host.url}', flush=True)

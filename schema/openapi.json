@@ -93,6 +93,17 @@
             "title": "Branch",
             "type": "string"
           },
+          "expected_lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Lock Id"
+          },
           "expected_rev": {
             "exclusiveMaximum": 1.8446744073709552e+19,
             "minimum": 0.0,
@@ -125,6 +136,17 @@
           "confirm": {
             "title": "Confirm",
             "type": "boolean"
+          },
+          "expected_lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Lock Id"
           },
           "expected_rev": {
             "exclusiveMaximum": 1.8446744073709552e+19,
@@ -191,6 +213,942 @@
           "input_slice"
         ],
         "title": "BarrierRequest",
+        "type": "object"
+      },
+      "BlueprintApply": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Approval",
+            "type": "string"
+          },
+          "confirm": {
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/BlueprintDraft"
+          },
+          "selection": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Selection",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft",
+          "selection",
+          "approval",
+          "confirm"
+        ],
+        "title": "BlueprintApply",
+        "type": "object"
+      },
+      "BlueprintCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "add",
+              "upgrade",
+              "replace_same_version"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "requires": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintDependency"
+            },
+            "title": "Requires",
+            "type": "array"
+          },
+          "version": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "digest",
+          "requires",
+          "op"
+        ],
+        "title": "BlueprintCandidate",
+        "type": "object"
+      },
+      "BlueprintChange": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Candidate Digest",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "add",
+              "upgrade",
+              "replace_same_version"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "version": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "op",
+          "candidate_digest"
+        ],
+        "title": "BlueprintChange",
+        "type": "object"
+      },
+      "BlueprintCommit": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "report_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Report Digest",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source_lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Lock Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "committed",
+            "title": "Status",
+            "type": "string"
+          },
+          "target_lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Target Lock Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "branch",
+          "revision",
+          "request_id",
+          "source_lock_id",
+          "target_lock_id",
+          "report_digest",
+          "replayed"
+        ],
+        "title": "BlueprintCommit",
+        "type": "object"
+      },
+      "BlueprintDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "version": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "BlueprintDependency",
+        "type": "object"
+      },
+      "BlueprintDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted_losses": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "maxItems": 0,
+            "title": "Accepted Losses",
+            "type": "array"
+          },
+          "branch": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Branch",
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "add": "#/components/schemas/BlueprintChange",
+                  "replace_same_version": "#/components/schemas/BlueprintChange",
+                  "undo_blueprint": "#/components/schemas/BlueprintUndo",
+                  "upgrade": "#/components/schemas/BlueprintChange"
+                },
+                "propertyName": "op"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/BlueprintChange"
+                },
+                {
+                  "$ref": "#/components/schemas/BlueprintUndo"
+                }
+              ]
+            },
+            "minItems": 1,
+            "title": "Changes",
+            "type": "array"
+          },
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          },
+          "installation": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintInstallation"
+            },
+            "title": "Installation",
+            "type": "array"
+          },
+          "migration_params": {
+            "patternProperties": {
+              "\\S": {
+                "patternProperties": {
+                  "\\S": {
+                    "patternProperties": {
+                      "\\S": {
+                        "anyOf": [
+                          {
+                            "exclusiveMaximum": 9.223372036854776e+18,
+                            "minimum": -9.223372036854776e+18,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      }
+                    },
+                    "propertyNames": {
+                      "maxLength": 128,
+                      "minLength": 1
+                    },
+                    "type": "object"
+                  }
+                },
+                "propertyNames": {
+                  "maxLength": 128,
+                  "minLength": 1
+                },
+                "type": "object"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Migration Params",
+            "type": "object"
+          },
+          "paths": {
+            "patternProperties": {
+              "\\S": {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Paths",
+            "type": "object"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "source_lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Lock Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch",
+          "expected_rev",
+          "source_lock_id",
+          "request_id",
+          "changes"
+        ],
+        "title": "BlueprintDraft",
+        "type": "object"
+      },
+      "BlueprintEffects": {
+        "additionalProperties": true,
+        "properties": {
+          "edges_scanned": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Edges Scanned",
+            "type": "integer"
+          },
+          "indexes_rebuilt": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Indexes Rebuilt",
+            "type": "array"
+          },
+          "instances_changed": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Instances Changed",
+            "type": "integer"
+          },
+          "instances_removed": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Instances Removed",
+            "type": "integer"
+          },
+          "nodes_scanned": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Nodes Scanned",
+            "type": "integer"
+          },
+          "scan_required": {
+            "title": "Scan Required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scan_required",
+          "nodes_scanned",
+          "edges_scanned",
+          "instances_changed",
+          "instances_removed",
+          "indexes_rebuilt"
+        ],
+        "title": "BlueprintEffects",
+        "type": "object"
+      },
+      "BlueprintHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintHistoryEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "entries",
+          "next_cursor"
+        ],
+        "title": "BlueprintHistory",
+        "type": "object"
+      },
+      "BlueprintHistoryChange": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "version": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "op"
+        ],
+        "title": "BlueprintHistoryChange",
+        "type": "object"
+      },
+      "BlueprintHistoryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintHistoryChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "parent_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Parent Rev",
+            "type": "integer"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source_lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Lock Id",
+            "type": "string"
+          },
+          "target_lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Target Lock Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "parent_rev",
+          "source_lock_id",
+          "target_lock_id",
+          "op",
+          "changes"
+        ],
+        "title": "BlueprintHistoryEntry",
+        "type": "object"
+      },
+      "BlueprintInstallation": {
+        "additionalProperties": false,
+        "properties": {
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/InstallationEntity"
+            },
+            "title": "Entities",
+            "type": "array"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "rules_only",
+              "matching",
+              "selected"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "params": {
+            "patternProperties": {
+              "\\S": {
+                "anyOf": [
+                  {
+                    "exclusiveMaximum": 9.223372036854776e+18,
+                    "minimum": -9.223372036854776e+18,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Params",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "mode"
+        ],
+        "title": "BlueprintInstallation",
+        "type": "object"
+      },
+      "BlueprintPackage": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "requires": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintDependency"
+            },
+            "title": "Requires",
+            "type": "array"
+          },
+          "version": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "digest",
+          "requires"
+        ],
+        "title": "BlueprintPackage",
+        "type": "object"
+      },
+      "BlueprintPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/BlueprintDraft"
+          },
+          "selection": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Selection",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft",
+          "selection"
+        ],
+        "title": "BlueprintPreview",
+        "type": "object"
+      },
+      "BlueprintReport": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "diff": {
+            "additionalProperties": true,
+            "title": "Diff",
+            "type": "object"
+          },
+          "effects": {
+            "$ref": "#/components/schemas/BlueprintEffects"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "packages": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Packages",
+            "type": "object"
+          },
+          "plan_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest",
+            "type": "string"
+          },
+          "report_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Report Digest",
+            "type": "string"
+          },
+          "result_digest": {
+            "title": "Result Digest",
+            "type": "string"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source_lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Lock Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Target Lock Id",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "revision",
+          "target_lock_id",
+          "source_lock_id",
+          "plan_digest",
+          "result_digest",
+          "report_digest",
+          "effects",
+          "packages",
+          "diff",
+          "blockers",
+          "warnings"
+        ],
+        "title": "BlueprintReport",
+        "type": "object"
+      },
+      "BlueprintResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "diff": {
+            "additionalProperties": true,
+            "title": "Diff",
+            "type": "object"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "packages": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Packages",
+            "type": "object"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection"
+          },
+          "status": {
+            "enum": [
+              "resolved",
+              "blocked",
+              "no_change"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_lock_id": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Lock Id"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "diff",
+          "blockers",
+          "warnings"
+        ],
+        "title": "BlueprintResolution",
+        "type": "object"
+      },
+      "BlueprintResolve": {
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/BlueprintDraft"
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "title": "BlueprintResolve",
+        "type": "object"
+      },
+      "BlueprintUndo": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "undo_blueprint",
+            "title": "Op",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "BlueprintUndo",
+        "type": "object"
+      },
+      "BlueprintUpdates": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "library_revision": {
+            "title": "Library Revision",
+            "type": "string"
+          },
+          "lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Lock Id",
+            "type": "string"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "lock_id",
+          "library_revision",
+          "candidates"
+        ],
+        "title": "BlueprintUpdates",
+        "type": "object"
+      },
+      "Blueprints": {
+        "additionalProperties": false,
+        "properties": {
+          "lock_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Lock Id",
+            "type": "string"
+          },
+          "packages": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintPackage"
+            },
+            "title": "Packages",
+            "type": "array"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roots",
+            "type": "array"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          },
+          "undo_available": {
+            "title": "Undo Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "lock_id",
+          "roots",
+          "packages",
+          "supported",
+          "undo_available"
+        ],
+        "title": "Blueprints",
         "type": "object"
       },
       "BudgetLimit": {
@@ -886,6 +1844,47 @@
         "title": "ErrorEnvelope",
         "type": "object"
       },
+      "InstallationEntity": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "node",
+              "edge"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "scope": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "kind",
+          "id",
+          "generation"
+        ],
+        "title": "InstallationEntity",
+        "type": "object"
+      },
       "Issue": {
         "additionalProperties": false,
         "properties": {
@@ -1334,6 +2333,17 @@
           },
           "budget": {
             "$ref": "#/components/schemas/BudgetLimit"
+          },
+          "expected_lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Lock Id"
           },
           "overlays": {
             "items": {
@@ -2410,6 +3420,345 @@
         "summary": "Archive"
       }
     },
+    "/api/v2/workspaces/{id}/blueprints": {
+      "get": {
+        "operationId": "blueprints_api_v2_workspaces__id__blueprints_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "default": "main",
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "At"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blueprints"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Blueprints"
+      }
+    },
+    "/api/v2/workspaces/{id}/blueprints/apply": {
+      "post": {
+        "operationId": "blueprint_apply_api_v2_workspaces__id__blueprints_apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlueprintApply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlueprintCommit"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Blueprint Apply"
+      }
+    },
+    "/api/v2/workspaces/{id}/blueprints/history": {
+      "get": {
+        "operationId": "blueprint_history_api_v2_workspaces__id__blueprints_history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "default": "main",
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlueprintHistory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Blueprint History"
+      }
+    },
+    "/api/v2/workspaces/{id}/blueprints/preview": {
+      "post": {
+        "operationId": "blueprint_preview_api_v2_workspaces__id__blueprints_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlueprintPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlueprintReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Blueprint Preview"
+      }
+    },
+    "/api/v2/workspaces/{id}/blueprints/resolve": {
+      "post": {
+        "operationId": "blueprint_resolve_api_v2_workspaces__id__blueprints_resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlueprintResolve"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlueprintResolution"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Blueprint Resolve"
+      }
+    },
+    "/api/v2/workspaces/{id}/blueprints/updates": {
+      "get": {
+        "operationId": "blueprint_updates_api_v2_workspaces__id__blueprints_updates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "default": "main",
+              "title": "Branch",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlueprintUpdates"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Blueprint Updates"
+      }
+    },
     "/api/v2/workspaces/{id}/branches": {
       "post": {
         "operationId": "branches_api_v2_workspaces__id__branches_post",
@@ -3337,6 +4686,34 @@
             "schema": {
               "title": "Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "default": "main",
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 18446744073709551616,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "At"
             }
           }
         ],

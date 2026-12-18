@@ -14,10 +14,11 @@ from uuid import uuid4
 import yaml
 from pydantic import Field
 
-from meanwhile.contracts import AuthorityToken, ErrorCode, ScopeGrant, StoreOptions
+from meanwhile.contracts import AuthorityToken, CompiledSummary, ErrorCode, ScopeGrant, StoreOptions
 from meanwhile.contracts.protocol import DTO, Permission, U64
 
-from .library import LibraryService, StudioService
+from .library import StudioService
+from .library_versions import VersionedLibrary
 from .native import NativeEngine
 from .workspace import MeanwhileError, WorkspaceService, canonical, digest, management
 
@@ -167,14 +168,21 @@ class LocalWorkspaces:
         self.studio = StudioService(engine)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    def library(self) -> LibraryService:
+    def library(self) -> VersionedLibrary:
         path = self.root / 'library.json'
         docs = json.loads(path.read_bytes()) if path.exists() else self.defaults
-        return LibraryService(self.engine, docs)
+        return VersionedLibrary(self.engine, docs)
 
     def edit(self, pkg: str, document: dict | None, expected_revision: str) -> dict:
         revised = self.library().edit(pkg, document, expected_revision)
-        publish(self.root / 'library.json', canonical(list(revised.packs.values())))
+        return self.publish_library(revised)
+
+    def publish_library(self, revised: VersionedLibrary) -> dict:
+        """Publish once, after all changes have validated under the owner's writer lock."""
+        data = revised.encode()
+        if self.quota is not None and usage(self.root, reserve=True) + len(data) > self.quota():
+            raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'insufficient disk quota')
+        publish(self.root / 'library.json', data)
         return revised.catalog()
 
     def path(self, key: str) -> Path:
@@ -212,8 +220,22 @@ class LocalWorkspaces:
 
     @staticmethod
     def store_options(info: dict) -> StoreOptions:
-        return StoreOptions.model_validate({'docs': info['docs'], 'bridges': info.get('bridges', []),
+        return StoreOptions.model_validate({'docs': info['docs'], 'roots': info.get('roots'),
+                                            'bridges': info.get('bridges', []),
                                             'binding_keys': info.get('binding_keys', [])})
+
+    def studio_at(self, key: str, branch: str = 'main', at: int | None = None) -> CompiledSummary:
+        self.open(key)
+        result = self.engine.blueprint(key, {'cmd': 'blueprint_studio', 'branch': branch, 'at': at})
+        return CompiledSummary.model_validate(result)
+
+    def check_layout(self, key: str, branch: str, at: int | None, expected: str | None) -> int:
+        """Pin the snapshot before interpreting caller-supplied numeric component IDs."""
+        self.open(key)
+        state = self.engine.blueprint(key, {'cmd': 'blueprint_state', 'branch': branch, 'at': at})
+        if (expected is not None or state['inherited']) and expected != state['lock_id']:
+            raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'overlay blueprint lock mismatch')
+        return state['revision']
 
     @contextmanager
     def isolated(self, key: str):
@@ -245,7 +267,11 @@ class LocalWorkspaces:
             state = self.workspaces.branches(key)
             message = b'meanwhile.v2.workspace.delete\0' + canonical({'id': key, 'branches': state['branches']})
             token = 'hmac-sha256:' + hmac.digest(secret, message, 'sha256').hex()
-            return {'id': key, 'packs': [d['pack'] for d in info['docs']], 'scopes': info['scopes'],
+            # Use the exact heads used to sign deletion, even if another reader changes branch.
+            heads = {branch: self.engine.blueprint(key, {'cmd': 'blueprint_state', 'branch': branch, 'at': rev})
+                     for branch, rev in state['branches'].items()}
+            return {'id': key, 'packs': [d['pack'] for d in heads['main']['docs']], 'scopes': info['scopes'],
+                    'branch_locks': {branch: head['lock_id'] for branch, head in heads.items()},
                     **state, 'delete_token': token}
 
     def install(self, key: str, info: dict, initialize) -> dict:
@@ -278,11 +304,13 @@ class LocalWorkspaces:
         if req.revision is not None and req.revision != library.catalog()['revision']:
             raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'library changed')
         docs = library.resolve(req.packs)
-        options = StoreOptions(docs=docs, initial_nodes=req.initial_nodes)
+        options = StoreOptions(docs=docs, roots=sorted(set(req.packs)), initial_nodes=req.initial_nodes)
         return self.initialize(req.id, options)
 
     def initialize(self, key: str, options: StoreOptions, *, source: dict | None = None) -> dict:
-        info = {'docs': options.docs, 'scopes': sorted(options.initial_nodes) or ['main'],
+        roots = options.roots if options.roots is not None else [d['pack']['id'] for d in options.docs]
+        options = options.model_copy(update={'roots': sorted(set(roots))})
+        info = {'docs': options.docs, 'roots': options.roots, 'scopes': sorted(options.initial_nodes) or ['main'],
                 'bridges': [b.model_dump() for b in options.bridges], 'binding_keys': options.binding_keys}
         if source is not None:
             info['source'] = source
@@ -336,4 +364,9 @@ class LocalWorkspaces:
                 return self.install(req.name, info, initialize)
         else:
             raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'missing name')
-        return self.workspaces.manage(key, management.validate_python(cmd))
+        try:
+            return self.workspaces.manage(key, management.validate_python(cmd))
+        except MeanwhileError as exc:
+            if op == 'undo' and exc.code == ErrorCode.GUARD_REJECTED and 'blueprint_approval_required' in str(exc):
+                exc.context['reason'] = 'blueprint_approval_required'
+            raise

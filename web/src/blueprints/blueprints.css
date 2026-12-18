@@ -1,0 +1,33 @@
+fieldset.bp, .bp fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.row.bp-context { padding: 10px 14px; gap: 8px 24px; color: #365e60; background: #e5efed; border-radius: 9px; font-size: .9rem; }
+.bp summary, .bp-banner summary { cursor: pointer; color: var(--accent); font-size: .9rem; padding-block: 5px; }
+.bp .pack details, .bp .pack small { margin-top: 6px; }
+.bp-list { max-height: 52vh; overflow-y: auto; gap: 8px; padding: 3px; scrollbar-gutter: stable; }
+.bp-list .choice { gap: 11px; align-items: baseline; }
+.bp-list input { flex: none; }
+.bp-lines { display: grid; min-width: 0; gap: 3px; }
+.bp-list label:has(:focus-visible) { outline: 2px solid var(--accent); }
+.bp-choice { border-top: 1px solid var(--border); padding-top: 14px; gap: 11px; }
+.bp-choice summary { margin-bottom: 6px; }
+.bp-entity { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); background: #f4f7f7; padding: 12px; border-radius: 10px; }
+.bp-entity button { grid-column: 1 / -1; }
+.bp-warning { background: #fff6dd; border-radius: 9px; padding: 10px 14px; color: #825213; }
+.panel.bp-report { border-top: 4px solid var(--accent); }
+.bp-report h2, .bp-banner strong { color: var(--accent); }
+.bp-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: 10px; }
+.bp-stats span { background: #f1f6f5; color: var(--muted); padding: 12px 16px; border-radius: 9px; font-size: .9rem; }
+.bp-stats strong { display: block; font-size: 1.15rem; color: #173d3d; }
+.bp-diff { padding: 7px 0; border-top: 1px solid var(--border); }
+.bp-diff > summary { font-weight: 650; }
+.bp-diff details { padding: 4px 0 4px 16px; }
+.bp-diff details summary { color: #234348; }
+.bp-confirm.stack { padding: 18px; border-radius: 10px; background: #eaf7f3; gap: 10px; }
+.bp-confirm .chip { background: white; }
+.bp-confirm label { cursor: pointer; }
+.bp-banner { margin-bottom: 18px; border-left: 4px solid var(--accent); }
+.bp-banner > div, .bp-diff .fields > div { min-width: 0; }
+@media (max-width: 760px) {
+  .bp-list { max-height: 35vh; }
+  .row.bp-context { gap: 6px 12px; }
+  .bp-confirm button { width: 100%; }
+}

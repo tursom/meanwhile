@@ -7,8 +7,8 @@
 | 用途 | 令牌变量 | 常用命令 |
 |---|---|---|
 | 读取与执行 | `STORY_TOKEN` | `context`、`query`、`verify`、`apply`、`turn`、`resume` |
-| 管理 | `STORY_MANAGE_TOKEN` | `list`、`packs`、`stories`、`create`、`show`、`studio`、`timeline`、`branches`、`fork`、`tag`、`undo`、`copy`、`archive`、`restore`、`delete` |
-| 创世 | `STORY_AUTHOR_TOKEN` | `author-preview`、`author-apply` |
+| 管理 | `STORY_MANAGE_TOKEN` | `list`、`packs`、`stories`、`create`、`show`、`studio`、`timeline`、`branches`、`fork`、`tag`、`undo`、`copy`、`archive`、`restore`、`delete`、`blueprints`、`blueprint-updates`、`blueprint-history`、`blueprint-resolve` |
+| 创世 | `STORY_AUTHOR_TOKEN` | `author-preview`、`author-apply`、`blueprint-preview`、`blueprint-apply` |
 | 协作 | `STORY_COLLAB_TOKEN` | `change`、`review`、`impact`、`search`、`collab-resume` |
 
 从 Studio 的「个人令牌」页签发所需用途的凭据。使用 `me` 核对当前身份。请勿把凭据写进命令行参数、请求文件或版本库。会话管理、签发和撤销由 Studio 提供。
@@ -54,6 +54,85 @@ client/story --branch main timeline
 `verify` 是只读预演。`apply` 也可通过 `batch.preview=true` 预演。预演返回的结果不能当作已提交的回执。正式提交若发生网络错误，先核对时间线，重放时保留同一个请求 ID 和内容。`--request-id` 可填写缺失的批次 ID，与文件中已有 ID 冲突时客户端拒绝发送。
 
 普通执行返回 `suspended`、`needs_search` 或 `needs_overlay` 时，使用同一服务、工作区和令牌，把返回的 `continuation` 与对应 `payload` 交给 `resume`。协作用 `collab-resume`。回复不匹配时可更正后用原句柄重试。再次挂起须使用新句柄。分支已推进导致写入冲突或凭据版本过期时，原句柄失效。
+
+## 查看和变更存档蓝图
+
+在线操作固定 `STORY_URL`、工作区、分支和同一账号的两枚独立令牌。读取默认选 `main`。`studio` 与 `blueprints` 接受 `--at`，包括修订 0。先读取锁，再用它的 `revision` 读取图谱，就能看到该修订实际使用的组件编号。历史修订要先分叉才能试装。
+
+```sh
+export STORY_WORKSPACE=demo STORY_BRANCH=main
+client/story blueprints
+client/story studio --at 0
+client/story blueprint-updates
+client/story blueprint-history --limit 10
+```
+
+这四个命令也可用文件或 `-` 输入一个 JSON 对象。`studio` 和 `blueprints` 接受 `{"branch":"main","at":0}`，`blueprint-updates` 接受 `{"branch":"main"}`，`blueprint-history` 接受 `{"branch":"main","limit":10}`。`limit` 为 1–100，默认 20。即使本页没有蓝图变化，也要按 `next_cursor` 翻页，直到其值为 `null`。下页将游标填入 `cursor` 或用 `blueprint-history --cursor CURSOR --limit 10`。指定 `--branch` 或 `STORY_BRANCH` 时，生效的分支必须与输入一致。
+
+### 选择与预演
+
+以下示例向已经锁定 `std.inventory` 的工作区添加 `std.clothing`。用 `blueprints` 的 `revision` 和 `lock_id`，以及 `blueprint-updates` 中目标候选的 `op`、`id`、`version` 和 `digest` 构造 `blueprint-resolve` 请求。每份新草稿使用唯一 `request_id`。示例用 `jq` 和 `python3`，请在私有终端逐段执行，关闭命令跟踪。`selection`、`approval` 和预演样例仅保存在私有目录或管道中。
+
+```sh
+umask 077
+work=$(mktemp -d) || exit 1
+client/story --json blueprints >"$work/lock.json"
+client/story --json blueprint-updates >"$work/updates.json"
+jq -en --slurpfile lock "$work/lock.json" --slurpfile updates "$work/updates.json" \
+  --arg request_id "$(python3 -c 'import uuid; print(uuid.uuid4())')" '
+  $lock[0] as $l | $updates[0] as $u |
+  select($l.revision == $u.revision and $l.lock_id == $u.lock_id) |
+  $u.candidates[] | select(.id == "std.clothing" and .version == 1 and .op == "add") |
+  {draft: {branch: env.STORY_BRANCH, expected_rev: $l.revision, source_lock_id: $l.lock_id,
+           request_id: $request_id, changes: [{op, id, version, candidate_digest: .digest}],
+           migration_params: {}, installation: [{id, mode: "rules_only"}], accepted_losses: []}}' \
+  >"$work/resolve.json"
+client/story --json blueprint-resolve "$work/resolve.json" >"$work/resolved.json"
+jq 'del(.selection)' "$work/resolved.json"
+```
+
+`blocked` 或 `no_change` 时停止。`resolved` 后核对目标锁、依赖和差异，再把原 `draft` 与 `selection` 一起预演。`--branch` 和 `--request-id` 在这三个阶段只核对草稿中的值，不能补填或改写。
+
+```sh
+jq -e --slurpfile r "$work/resolved.json" '
+  select($r[0].status == "resolved" and $r[0].selection) | . + {selection: $r[0].selection}' \
+  "$work/resolve.json" >"$work/preview.json"
+client/story --json blueprint-preview "$work/preview.json" >"$work/report.json"
+jq . "$work/resolve.json"
+jq 'del(.approval)' "$work/report.json"
+```
+
+### 明确确认后提交
+
+核对工作区、分支、原稿、权限变化、迁移、初始化、警告和影响统计。`rules_only` 不会给既有人物自动添加穿着。只有 `ready` 且玩家明确同意这份报告时，才执行下面的命令。取消时直接停止，选择和预演不会产生修订。
+
+```sh
+jq -e --slurpfile r "$work/report.json" '
+  select($r[0].status == "ready" and $r[0].approval and ($r[0].blockers | length) == 0) |
+  . + {approval: $r[0].approval, confirm: true}' "$work/preview.json" >"$work/apply.json"
+client/story --json blueprint-apply "$work/apply.json"
+client/story blueprints
+```
+
+以回执中的 `revision` 为准。超时或写入结果不明时先查 `blueprint-history`，保留并重发同一份 `apply.json`，核对 `replayed`，不要换请求 ID。发生 `VERSION_CONFLICT`、候选或参数改变时重新读取、选择、预演并确认。确认结果后清理私有目录。
+
+升级使用 `op: "upgrade"`，同版替换显式选 `replace_same_version`。联动包放入同一 `changes` 数组。按蓝图声明填写 `paths`、`migration_params` 与 `installation`。普通 `undo` 返回 `blueprint_approval_required` 时，使用当前头和新的请求 ID，把 `changes` 单独设为 `[{"op":"undo_blueprint"}]`，省略迁移和初始化，走完整三步。恢复目标由服务端计算。
+
+### 离线目录
+
+`python -m meanwhile.cli` 使用本地身份、实例密钥和独立目录。六个命令与 `studio` 使用相同 JSON 对象，工作区放在命令后，分支放在读取对象或 `draft` 中。`blueprint-preview` 和 `blueprint-apply` 必须用 `-` 从标准输入接收，避免凭据进入进程参数和历史。离线操作从自己的 `blueprints` 和 `blueprint-updates` 开始生成文件，不能复用在线审批或在网络失败后切到离线重试。
+
+```sh
+python -m meanwhile.cli --root ~/.meanwhile blueprints demo '{"branch":"main"}'
+python -m meanwhile.cli --root ~/.meanwhile blueprint-updates demo '{"branch":"main"}'
+python -m meanwhile.cli --root ~/.meanwhile studio demo '{"branch":"main","at":0}'
+python -m meanwhile.cli --root ~/.meanwhile blueprint-history demo '{"branch":"main","limit":10}'
+# 依照上面的步骤分别准备离线请求，每一步都要先核对上一份结果
+python -m meanwhile.cli --root ~/.meanwhile blueprint-resolve demo - <"$work/resolve.json" >"$work/resolved.json"
+python -m meanwhile.cli --root ~/.meanwhile blueprint-preview demo - <"$work/preview.json" >"$work/report.json"
+# 玩家明确确认后才执行
+python -m meanwhile.cli --root ~/.meanwhile blueprint-apply demo - <"$work/apply.json"
+```
 
 ## 创世预演与确认
 

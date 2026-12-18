@@ -11,6 +11,8 @@ export interface Key {
   topics: readonly string[]
   workspace?: string
   branch?: string
+  revision?: number
+  lock?: string
   cursor?: string
 }
 export interface Snapshot<T> { data?: T; error?: string; loading: boolean }
@@ -18,6 +20,8 @@ export interface Snapshot<T> { data?: T; error?: string; loading: boolean }
 export function matches(key: Key, change: Scope) {
   // A name can be reused for a new workspace with unrelated branch histories.
   if (change.topic === 'workspace.deleted' && key.workspace === change.workspace_id) return true
+  // A library edit can change update candidates for every branch in this session.
+  if (change.topic === 'library.packs') return key.topics.includes(change.topic)
   return key.topics.includes(change.topic)
     && (key.workspace === undefined || key.workspace === change.workspace_id)
     && (key.branch === undefined || key.branch === change.branch)

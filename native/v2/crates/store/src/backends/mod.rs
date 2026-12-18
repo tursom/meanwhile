@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 mod archive;
+mod blueprints;
 #[cfg(feature = "blobdb")]
 mod lsm;
 pub mod migration;
@@ -178,7 +179,7 @@ impl Writer<'_> {
         data.walk(self)?;
         self.kv.put(
             &key(b'r', &data.revision.0.to_be_bytes()),
-            &encode(&(&data, root.hash(), undo_to))?,
+            &blueprints::encode_row(&data, root.hash(), undo_to)?,
         )
     }
 }
@@ -230,20 +231,19 @@ struct Working {
 impl Record {
     // Revision rows are not CAS blocks. Verify all indexed fields again when
     // loading a cold row, including the undo link outside the root digest.
-    fn header(&self, kv: &dyn Kv, rev: Revision, initial: &Root) -> Result<Block<Root>> {
+    fn header(&self, kv: &dyn Kv, rev: Revision) -> Result<Block<Root>> {
         if self.root.body.is_some() {
             return Ok(self.root.clone());
         }
         let bytes = kv
             .get(&key(b'r', &rev.0.to_be_bytes()))?
             .ok_or_else(corrupt)?;
-        let (mut root, hash, undo_to): (Root, Hash32, Option<Revision>) = decode(&bytes)?;
-        root.bind(initial);
+        let (root, hash, undo_to) =
+            blueprints::decode_row(&bytes, &self.meta, |_| Ok(self.meta.clone()))?;
         if root.revision != rev
             || root.parent != self.parent
             || undo_to != self.undo_to
             || hash != self.root.hash()
-            || root.digest() != hash
         {
             return Err(corrupt());
         }
@@ -260,12 +260,17 @@ impl Working {
             tags: head.tags,
             ..Default::default()
         };
+        let mut locks = BTreeMap::new();
         kv.scan(b"r", &mut |k, v| {
-            let (mut root, hash, undo_to): (Root, Hash32, Option<Revision>) = decode(v)?;
-            root.bind(initial);
+            let (root, hash, undo_to) = blueprints::decode_row(v, &initial.meta, |id| {
+                if let std::collections::btree_map::Entry::Vacant(entry) = locks.entry(id) {
+                    entry.insert(blueprints::load_lock(kv, id, initial)?);
+                }
+                Ok(locks[&id].clone())
+            })?;
             let rev = root.revision;
             if k != key(b'r', &rev.0.to_be_bytes())
-                || root.digest() != hash
+                || (rev.0 == 0 && initial.meta.blueprint.is_some() && hash != initial.digest())
                 || (rev.0 == 0) != root.parent.is_none()
                 || root
                     .parent
@@ -282,6 +287,7 @@ impl Working {
             state.history.insert(
                 rev,
                 Record {
+                    meta: root.meta.clone(),
                     root: if keep {
                         Block::addressed(root, hash)
                     } else {
@@ -320,11 +326,11 @@ impl Working {
         })
     }
     fn header(&self, kv: &dyn Kv, rev: Revision) -> Result<Block<Root>> {
-        self.state.history.get(&rev).ok_or_else(corrupt)?.header(
-            kv,
-            rev,
-            &self.state.history[&Revision(0)].root,
-        )
+        self.state
+            .history
+            .get(&rev)
+            .ok_or_else(corrupt)?
+            .header(kv, rev)
     }
     fn resolve(
         &mut self,
@@ -406,14 +412,7 @@ impl Working {
     ) -> Result<Revision> {
         let id = receipt.request_id.clone();
         if let Some(saved) = read_receipt(kv, &id)? {
-            return if saved.request_digest == receipt.request_digest {
-                Ok(saved.revision)
-            } else {
-                Err(error(
-                    ErrorCode::IdempotencyConflict,
-                    "request ID reused with a different digest",
-                ))
-            };
+            return self.state.replay(&saved, &receipt, false);
         }
         self.state.check_head(branch, expected)?;
         let start = self.state.outbox.len();
@@ -558,6 +557,20 @@ impl PersistentBackend {
     pub fn open(uri: &str, packs: &CompiledPackSet, bridges: Vec<BridgeSpec>) -> Result<Self> {
         Self::open_with_read_cache(uri, packs, bridges, read_cache::configured_bytes()?)
     }
+    /// The caller supplies the original genesis lock even after a branch has
+    /// evolved. A different genesis or an older store format fails closed.
+    pub fn open_locked(
+        uri: &str,
+        packs: &CompiledPackSet,
+        bridges: Vec<BridgeSpec>,
+        lock: BlueprintLock,
+    ) -> Result<Self> {
+        Self::open_initial(
+            uri,
+            Root::locked(packs, bridges, lock)?,
+            read_cache::configured_bytes()?,
+        )
+    }
     /// Override the estimated decoded-byte budget. Zero disables retention.
     pub fn open_with_read_cache(
         uri: &str,
@@ -565,19 +578,21 @@ impl PersistentBackend {
         bridges: Vec<BridgeSpec>,
         bytes: usize,
     ) -> Result<Self> {
+        Self::open_initial(uri, Root::initial(packs, bridges), bytes)
+    }
+    fn open_initial(uri: &str, initial: Root, bytes: usize) -> Result<Self> {
         let db = Db::open(uri)?;
-        let initial = Root::initial(packs, bridges);
-        let config = encode(&initial.metadata())?;
+        let (format, config) = blueprints::config(&initial)?;
         let cache = db.transaction(true, |kv| {
             kv.scan(b"config/", &mut |key, _| match key {
-                CONFIG => Ok(()),
+                _ if key == format => Ok(()),
                 migration::CONFIG_V2 => Err(error(
                     ErrorCode::VersionConflict,
                     "config/2 requires offline adjacency migration",
                 )),
                 _ => Err(error(ErrorCode::VersionConflict, "unknown store format")),
             })?;
-            if let Some(saved) = kv.get(CONFIG)? {
+            if let Some(saved) = kv.get(format)? {
                 if saved != config {
                     return Err(error(
                         ErrorCode::VersionConflict,
@@ -592,7 +607,8 @@ impl PersistentBackend {
             w.state.cache = BlockCache::persistent();
             w.state.active = "main".into();
             w.state.publish("main", initial.clone(), None);
-            kv.put(CONFIG, &config)?;
+            kv.put(format, &config)?;
+            blueprints::write_lock(kv, &initial.meta)?;
             w.publish(kv, None, None, 0)?;
             Ok(w)
         })?;
@@ -668,6 +684,12 @@ impl PersistentBackend {
     }
 }
 impl WorldStore for PersistentBackend {
+    fn undo_target(&self, branch: &str, expected: Revision) -> Result<Revision> {
+        self.transaction(false, |w, _| w.state.undo_target(branch, expected))
+    }
+    fn evolve(&self, change: BlueprintChange<'_>) -> Result<Revision> {
+        self.transaction(!change.preview, |w, kv| w.evolve(kv, change))
+    }
     fn open_snapshot(&self, branch: &str, at: Option<Revision>) -> Result<Box<dyn Snapshot>> {
         self.check_process()?;
         let pin = |root: Block<Root>| -> Box<dyn Snapshot> {
@@ -729,9 +751,7 @@ impl WorldStore for PersistentBackend {
                 let write = !matches!(cmd, ListBranches | Timeline { .. } | Diff { .. });
                 self.transaction(write, |w, kv| {
                     let prev = w.state.history.keys().next_back().copied();
-                    let value = w
-                        .state
-                        .manage(cmd, |rev, record| record.header(kv, rev, &self.0.initial))?;
+                    let value = w.state.manage(cmd, |rev, record| record.header(kv, rev))?;
                     if write {
                         w.publish(kv, prev, None, w.state.outbox.len())?
                     }

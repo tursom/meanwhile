@@ -16,7 +16,10 @@ import (
 )
 
 const workspaceUsage = `Meanwhile v2 · story [--url URL] [--workspace ID] [--branch BRANCH] [--request-id ID] [--json] COMMAND [FILE|-]
-  me / list / packs / stories / show / studio / timeline
+  me / list / packs / stories / show / timeline
+  studio / blueprints [--at REV] / blueprint-updates
+  blueprint-history [--cursor CURSOR] [--limit N]
+  blueprint-resolve / blueprint-preview / blueprint-apply
   create / branches / fork / tag / undo / copy / archive / restore / delete
   apply / query / resume / context / turn / verify
   author-preview / author-apply  创世遇到屏障即终止，调整草稿后重新预演
@@ -24,6 +27,7 @@ const workspaceUsage = `Meanwhile v2 · story [--url URL] [--workspace ID] [--br
   apply --help / query --help   查看构建时蓝图操作和参数
   prompts / length              本地工具
 请求体从单个 JSON 文件或标准输入读取。版本、命令与审批以当前工作区为准。
+蓝图与 studio 读取也可用 FILE|- 提供查询参数。管理令牌选择 draft，创世令牌预演并在明确确认后提交原稿、selection、approval 与 confirm=true。
 删除整个工作区前用 show 核对所有分支，提交同次读取的 expected_rev、delete_token 与 confirm=true。
 服务地址 STORY_URL，默认 http://127.0.0.1:8766。凭据按用途使用 STORY_TOKEN、STORY_MANAGE_TOKEN、STORY_AUTHOR_TOKEN、STORY_COLLAB_TOKEN。`
 
@@ -37,35 +41,41 @@ const (
 )
 
 var endpoints = map[string]endpoint{
-	"me":             {http.MethodGet, gen.MePath, gameToken},
-	"list":           {http.MethodGet, gen.WorkspacesPath, manageToken},
-	"packs":          {http.MethodGet, gen.LibraryPacksPath, manageToken},
-	"stories":        {http.MethodGet, gen.StoriesPath, manageToken},
-	"show":           {http.MethodGet, gen.WorkspacesIdPath, manageToken},
-	"studio":         {http.MethodGet, gen.WorkspacesIdStudioPath, manageToken},
-	"timeline":       {http.MethodGet, gen.WorkspacesIdTimelinePath, manageToken},
-	"create":         {http.MethodPost, gen.WorkspacesPath, manageToken},
-	"branches":       {http.MethodPost, gen.WorkspacesIdBranchesPath, manageToken},
-	"fork":           {http.MethodPost, gen.WorkspacesIdForkPath, manageToken},
-	"tag":            {http.MethodPost, gen.WorkspacesIdTagPath, manageToken},
-	"undo":           {http.MethodPost, gen.WorkspacesIdUndoPath, manageToken},
-	"copy":           {http.MethodPost, gen.WorkspacesIdCopyPath, manageToken},
-	"archive":        {http.MethodPost, gen.WorkspacesIdArchivePath, manageToken},
-	"restore":        {http.MethodPost, gen.WorkspacesIdRestorePath, manageToken},
-	"delete":         {http.MethodDelete, gen.WorkspacesIdPath, manageToken},
-	"apply":          {http.MethodPost, gen.WorkspacesIdApplyPath, gameToken},
-	"query":          {http.MethodPost, gen.WorkspacesIdQueryPath, gameToken},
-	"resume":         {http.MethodPost, gen.WorkspacesIdResumePath, gameToken},
-	"context":        {http.MethodPost, gen.WorkspacesIdStoryContextPath, gameToken},
-	"turn":           {http.MethodPost, gen.WorkspacesIdStoryTurnsPath, gameToken},
-	"verify":         {http.MethodPost, gen.WorkspacesIdStoryTurnsVerifyPath, gameToken},
-	"author-preview": {http.MethodPost, gen.WorkspacesIdStoryAuthorPreviewPath, authorToken},
-	"author-apply":   {http.MethodPost, gen.WorkspacesIdStoryAuthorApplyPath, authorToken},
-	"change":         {http.MethodPost, gen.WorkspacesIdCollabChangesPath, collabToken},
-	"review":         {http.MethodPost, gen.WorkspacesIdCollabReviewsPath, collabToken},
-	"impact":         {http.MethodPost, gen.WorkspacesIdCollabImpactPath, collabToken},
-	"search":         {http.MethodPost, gen.WorkspacesIdCollabSearchPath, collabToken},
-	"collab-resume":  {http.MethodPost, gen.WorkspacesIdResumePath, collabToken},
+	"me":                {http.MethodGet, gen.MePath, gameToken},
+	"list":              {http.MethodGet, gen.WorkspacesPath, manageToken},
+	"packs":             {http.MethodGet, gen.LibraryPacksPath, manageToken},
+	"stories":           {http.MethodGet, gen.StoriesPath, manageToken},
+	"show":              {http.MethodGet, gen.WorkspacesIdPath, manageToken},
+	"studio":            {http.MethodGet, gen.WorkspacesIdStudioPath, manageToken},
+	"blueprints":        {http.MethodGet, gen.WorkspacesIdBlueprintsPath, manageToken},
+	"blueprint-updates": {http.MethodGet, gen.WorkspacesIdBlueprintsUpdatesPath, manageToken},
+	"blueprint-history": {http.MethodGet, gen.WorkspacesIdBlueprintsHistoryPath, manageToken},
+	"blueprint-resolve": {http.MethodPost, gen.WorkspacesIdBlueprintsResolvePath, manageToken},
+	"blueprint-preview": {http.MethodPost, gen.WorkspacesIdBlueprintsPreviewPath, authorToken},
+	"blueprint-apply":   {http.MethodPost, gen.WorkspacesIdBlueprintsApplyPath, authorToken},
+	"timeline":          {http.MethodGet, gen.WorkspacesIdTimelinePath, manageToken},
+	"create":            {http.MethodPost, gen.WorkspacesPath, manageToken},
+	"branches":          {http.MethodPost, gen.WorkspacesIdBranchesPath, manageToken},
+	"fork":              {http.MethodPost, gen.WorkspacesIdForkPath, manageToken},
+	"tag":               {http.MethodPost, gen.WorkspacesIdTagPath, manageToken},
+	"undo":              {http.MethodPost, gen.WorkspacesIdUndoPath, manageToken},
+	"copy":              {http.MethodPost, gen.WorkspacesIdCopyPath, manageToken},
+	"archive":           {http.MethodPost, gen.WorkspacesIdArchivePath, manageToken},
+	"restore":           {http.MethodPost, gen.WorkspacesIdRestorePath, manageToken},
+	"delete":            {http.MethodDelete, gen.WorkspacesIdPath, manageToken},
+	"apply":             {http.MethodPost, gen.WorkspacesIdApplyPath, gameToken},
+	"query":             {http.MethodPost, gen.WorkspacesIdQueryPath, gameToken},
+	"resume":            {http.MethodPost, gen.WorkspacesIdResumePath, gameToken},
+	"context":           {http.MethodPost, gen.WorkspacesIdStoryContextPath, gameToken},
+	"turn":              {http.MethodPost, gen.WorkspacesIdStoryTurnsPath, gameToken},
+	"verify":            {http.MethodPost, gen.WorkspacesIdStoryTurnsVerifyPath, gameToken},
+	"author-preview":    {http.MethodPost, gen.WorkspacesIdStoryAuthorPreviewPath, authorToken},
+	"author-apply":      {http.MethodPost, gen.WorkspacesIdStoryAuthorApplyPath, authorToken},
+	"change":            {http.MethodPost, gen.WorkspacesIdCollabChangesPath, collabToken},
+	"review":            {http.MethodPost, gen.WorkspacesIdCollabReviewsPath, collabToken},
+	"impact":            {http.MethodPost, gen.WorkspacesIdCollabImpactPath, collabToken},
+	"search":            {http.MethodPost, gen.WorkspacesIdCollabSearchPath, collabToken},
+	"collab-resume":     {http.MethodPost, gen.WorkspacesIdResumePath, collabToken},
 }
 
 // Decoding through float64 could change a revision, a VM integer or an approval digest.
@@ -87,6 +97,10 @@ func (opt options) executionBody(cmd string, args []string, in io.Reader) (objec
 	if len(args) == 1 {
 		file = args[0]
 	}
+	if strings.HasPrefix(strings.TrimSpace(file), "{") {
+		// An os.PathError would echo the entire request, including proofs.
+		return nil, errors.New("请用文件或 - 读取 JSON，不要把请求写入命令行")
+	}
 	data, err := readObject(file, in)
 	if err != nil {
 		return nil, err
@@ -94,6 +108,10 @@ func (opt options) executionBody(cmd string, args []string, in io.Reader) (objec
 	var body object
 	if json.Unmarshal(data, &body) != nil || body["token"] != nil {
 		return nil, errors.New("请求不能包含 token，请使用对应的环境变量")
+	}
+	switch cmd {
+	case "blueprint-resolve", "blueprint-preview", "blueprint-apply":
+		return body, opt.checkBlueprintBody(cmd, body)
 	}
 	if cmd == "create" {
 		if err := setString(body, "id", opt.save); err != nil {
@@ -155,8 +173,8 @@ func (opt options) workspaceCommand(cmd string, args []string, in io.Reader, out
 		}
 	}
 	op, ok := endpoints[cmd]
-	if !ok || len(args) > 1 || opt.guide || opt.render || opt.length != "" ||
-		(op.method == http.MethodGet && (len(args) > 0 || opt.id != "")) {
+	if !ok || opt.guide || opt.render || opt.length != "" ||
+		(op.method == http.MethodGet && opt.id != "") || (op.method != http.MethodGet && len(args) > 1) {
 		return errors.New(workspaceUsage)
 	}
 	if (strings.Contains(op.path, "{id}") || cmd == "create") && !validName(opt.save) || opt.branch != "" && !validName(opt.branch) {
@@ -194,12 +212,34 @@ func (opt options) workspaceCommand(cmd string, args []string, in io.Reader, out
 	path := strings.Replace(op.path, "{id}", url.PathEscape(opt.save), 1)
 	var body any
 	if op.method != http.MethodGet {
-		body, err = opt.executionBody(cmd, args, in)
+		request, err := opt.executionBody(cmd, args, in)
 		if err != nil {
 			return err
 		}
-	} else if cmd == "timeline" && opt.branch != "" {
-		path += "?branch=" + url.QueryEscape(opt.branch)
+		body = request
+		if cmd == "blueprint-preview" || cmd == "blueprint-apply" {
+			for _, key := range []string{"selection", "approval"} {
+				if proof := blueprintString(request[key]); proof != "" {
+					api.secrets = append(api.secrets, proof)
+				}
+			}
+		}
+	} else {
+		switch cmd {
+		case "studio", "blueprints", "blueprint-updates", "blueprint-history":
+			query, err := opt.blueprintQuery(cmd, args, in)
+			if err != nil {
+				return err
+			}
+			path += "?" + query.Encode()
+		default:
+			if len(args) != 0 {
+				return errors.New(workspaceUsage)
+			}
+			if cmd == "timeline" && opt.branch != "" {
+				path += "?branch=" + url.QueryEscape(opt.branch)
+			}
+		}
 	}
 	var result struct {
 		Status string `json:"status"`
@@ -210,6 +250,8 @@ func (opt options) workspaceCommand(cmd string, args []string, in io.Reader, out
 	}
 	var valid = true
 	switch cmd {
+	case "blueprint-resolve", "blueprint-preview", "blueprint-apply":
+		valid = validBlueprintResult(cmd, result.Status, body.(object), data)
 	case "apply", "turn", "verify", "change", "review":
 		valid = gen.ApplyStatus(result.Status)
 	case "author-apply":

@@ -3,9 +3,10 @@
 Use trusted directories and stop all writers. NAME.sqlite and NAME.blobdb are
 hot. Either suffix plus .zst denotes a native meanwhile.store/2 archive. A
 LocalWorkspaces `store` file or directory is also accepted as input. Supply the original
-StoreOptions (docs and bridges) or workspace manifest via --options on both
-export and restore. Keep it separately. The archive includes private data,
-not blueprint documents, host accounts, approval keys or live continuations.
+StoreOptions (genesis docs, roots, bridges and binding_keys) or workspace
+manifest via --options on both export and restore. Keep it separately. The
+archive includes private data and, for config/4, historical blueprint locks.
+It excludes host accounts, approval keys and live continuations.
 No v1 input or JSONL import is supported. Requires the zstd executable.
 """
 import argparse
@@ -21,14 +22,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-import meanwhile_v2
-import msgpack
-
 if __name__ == '__main__' and not __package__:
     from launch import as_module
     as_module(__file__)
-from meanwhile.apps.core.native import NativeEngine
 from meanwhile.contracts import StoreOptions
+from tools.v2_workspace_check import inspect_history, opened, require_existing_copy
 
 
 HOT = {'.sqlite': 'sqlite', '.blobdb': 'blobdb'}
@@ -186,12 +184,8 @@ def _archive_digest(path):
 
 @contextmanager
 def _opened(path, options):
-    engine = NativeEngine(meanwhile_v2, msgpack)
-    engine.open('store', f'{HOT[path.suffix]}:{path}', options)
-    try:
+    with opened(f'{HOT[path.suffix]}:{path}', options) as engine:
         yield engine
-    finally:
-        engine.close('store')
     _slot(path)
 
 
@@ -202,7 +196,12 @@ def _transfer(snapshot, target, options, expect_digest):
     # Restore requires a persistent store with the matching pack and bridge lock.
     driver = work / 'driver.sqlite' if cold else snapshot
     restored = work / ('target' + _hot(target).suffix)
-    with _opened(driver, options) as db:
+    if not cold:
+        require_existing_copy(f'{HOT[snapshot.suffix]}:{snapshot}', options)
+    # A blank restore driver has no imported graph. Check the binding keys
+    # against the actual restored store below, never against the driver.
+    driver_options = options.model_copy(update={'binding_keys': []}) if cold else options
+    with _opened(driver, driver_options) as db:
         if not cold:
             db.manage('store', dict(cmd='archive', archive_path=str(archive)))
         digest = _archive_digest(archive)
@@ -214,7 +213,10 @@ def _transfer(snapshot, target, options, expect_digest):
     check = work / 'check.zst'
     _manifest(restored)
     with _opened(restored, options) as db:
-        db.manage('store', {'cmd': 'list_branches'})
+        if options.roots is not None:
+            inspect_history(db, options)
+        else:
+            db.manage('store', {'cmd': 'list_branches'})
         db.manage('store', dict(cmd='archive', archive_path=str(check)))
     if _archive_digest(check) != digest:
         raise ValueError('目标回读摘要与源档不一致')
@@ -261,8 +263,8 @@ def convert(source, target, *, expect_digest=None, options=None):
     """Return the SHA-256 of the native archive stream after no-replace publication."""
     source, target = _path(source, source=True), _path(target)
     options = StoreOptions() if options is None else StoreOptions.model_validate(options)
-    if options.initial_nodes:
-        raise ValueError('迁移时禁止初始化节点')
+    if options.initial_nodes or options.initial_components or options.initial_edges or options.initial_bindings:
+        raise ValueError('迁移时禁止初始化节点、组件、边或绑定')
     with _locked(source, target) as (entries, locked), TemporaryDirectory(dir=target.parent, prefix='.convert-') as work:
         suffix = '.sqlite.zst' if source.suffix == '.zst' else '.blobdb' if entries[Path('.')][0] else '.sqlite'
         snapshot = Path(work) / ('source' + suffix)
@@ -282,7 +284,7 @@ def read_options(path):
         return StoreOptions()
     data = json.loads(path.read_bytes())
     if isinstance(data, dict) and {'docs', 'id', 'scopes'} <= data.keys():
-        data = {k: v for k, v in data.items() if k not in ('id', 'scopes', 'storage', 'source')}
+        data = {k: v for k, v in data.items() if k not in ('id', 'scopes', 'storage', 'source', 'roots_origin')}
     return StoreOptions.model_validate(data)
 
 

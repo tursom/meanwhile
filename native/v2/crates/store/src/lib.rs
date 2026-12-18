@@ -2,6 +2,7 @@
 //! Versioned storage. Snapshots pin immutable blocks and take no read locks.
 
 mod blocks;
+mod blueprint;
 #[cfg(feature = "graph-metrics")]
 pub mod cache_trace;
 mod graph;
@@ -15,6 +16,7 @@ mod read_cache;
 #[cfg(feature = "graph-metrics")]
 pub use metrics::{graph_metrics, graph_profile, patch_bytes, BlockStats, GraphProfile};
 
+pub use blueprint::{BlueprintChange, BlueprintLock};
 pub use meanwhile_model::{Direction, IndexHit};
 pub use memory::backends::migration;
 #[cfg(feature = "graph-metrics")]
@@ -28,7 +30,7 @@ use meanwhile_model::{
     Node, NodeId, Revision, ScopeId, Seq, Value,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -69,7 +71,25 @@ pub struct BridgeSpec {
     pub allowed_fields: BTreeSet<String>,
 }
 
+pub type EntityVisitor<'a> =
+    dyn FnMut(&EntityRef, &BTreeMap<CompTypeId, Value>, u64) -> Result<(), KernelError> + 'a;
+
+fn unsupported() -> KernelError {
+    KernelError::new(
+        meanwhile_model::ErrorCode::GuardRejected,
+        "blueprint evolution unavailable",
+    )
+}
+
 pub trait Snapshot: Send + Sync {
+    fn blueprint_lock(&self) -> Option<&BlueprintLock> {
+        None
+    }
+    /// Trusted migration traversal. Scope, then nodes before edges, then ID.
+    /// Propagate a visitor failure immediately, never return a partial success.
+    fn visit_entities(&self, _visit: &mut EntityVisitor<'_>) -> Result<(), KernelError> {
+        Err(unsupported())
+    }
     fn revision(&self) -> Revision;
     fn locked_packs(&self) -> &[(String, u32, Hash32)];
     fn bridges(&self) -> &[BridgeSpec];
@@ -223,6 +243,12 @@ pub enum ManageCommand {
 }
 
 pub trait WorldStore: Send + Sync {
+    fn undo_target(&self, _branch: &str, _expected: Revision) -> Result<Revision, KernelError> {
+        Err(unsupported())
+    }
+    fn evolve(&self, _change: BlueprintChange<'_>) -> Result<Revision, KernelError> {
+        Err(unsupported())
+    }
     fn open_snapshot(
         &self,
         branch: &str,

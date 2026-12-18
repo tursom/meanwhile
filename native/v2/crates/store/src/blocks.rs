@@ -547,6 +547,41 @@ impl<K, V> Default for Hamt<K, V> {
     }
 }
 impl<K: Content + Ord, V: Content> Hamt<K, V> {
+    /// Gather just the entity Arcs, so a migration callback can read the same
+    /// snapshot without holding a transaction or a cache lock. HAMT order is
+    /// hash order, so sorting is done by the entity reader after loading.
+    pub fn values_at(&self, loader: &mut impl Loader) -> Result<Vec<V>, crate::KernelError> {
+        fn gather<K: Content + Ord, V: Content>(
+            map: &Hamt<K, V>,
+            loader: &mut impl Loader,
+            depth: usize,
+            values: &mut Vec<V>,
+        ) -> Result<(), crate::KernelError> {
+            let invalid = || {
+                crate::KernelError::new(
+                    meanwhile_model::ErrorCode::StorageCorrupt,
+                    "invalid entity shards",
+                )
+            };
+            if depth >= 32 {
+                return Err(invalid());
+            }
+            let start = values.len();
+            for block in map.slots.values() {
+                match &*loader.load(block)? {
+                    Shard::Leaf(entries) => values.extend(entries.values().cloned()),
+                    Shard::Branch(next) => gather(next, loader, depth + 1, values)?,
+                }
+            }
+            if values.len() - start != map.len {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        let mut values = Vec::new();
+        gather(self, loader, 0, &mut values)?;
+        Ok(values)
+    }
     /// Removal can collapse a 65-entry branch. Its sibling *shards* (not their
     /// referenced subgraphs) are then needed to reconstitute the parent leaf.
     pub fn resolve_key<L: Loader>(

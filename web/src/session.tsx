@@ -7,15 +7,22 @@ import { consumeEvents, QueryCache, type Key } from './cache'
 type SDK = ReturnType<typeof createSDK>
 type Failure = components['schemas']['ErrorEnvelope']
 type Result<T> = { response: Response } & ({ data: T; error?: never } | { data?: never; error: Failure })
+export class ApiError extends Error {
+  readonly detail: Failure['error']
+  constructor(error: Failure['error']) {
+    const span = error.span
+    const where = span ? ` · ${span.pack_id} ${span.rule} (${span.line}, ${span.col})` : ''
+    const warning = error.written === false ? '' : ' 请核对工作区状态，勿重复提交。'
+    super(`${error.code} · ${error.detail}${where}${warning}`)
+    this.detail = error
+  }
+}
 export async function unwrap<T>(response: Promise<Result<T>>): Promise<T> {
   const result = await response
   if ('data' in result && result.response.ok) return result.data as T
   const error = result.error?.error
   if (!error) throw new Error(`HTTP ${result.response.status}`)
-  const span = error.span
-  const where = span ? ` · ${span.pack_id} ${span.rule} (${span.line}, ${span.col})` : ''
-  const warning = error.written === false ? '' : ' 请核对工作区状态，勿重复提交。'
-  throw new Error(`${error.code} · ${error.detail}${where}${warning}`)
+  throw new ApiError(error)
 }
 
 interface Session { sdk: SDK; cache: QueryCache; login: string }

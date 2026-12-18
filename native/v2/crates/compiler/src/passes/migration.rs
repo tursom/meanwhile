@@ -13,8 +13,12 @@ pub struct Inspection {
 pub fn inspect(docs: &[BlueprintDoc]) -> Result<Inspection, KernelError> {
     let packs = Packages::new(docs)?;
     lower::digest(&packs)?; // same depth and byte limits as strict compilation
-    let mut plan = CompiledPackSet::default();
-    schema::validate(&packs, &access::validate(&packs)?, &mut plan)?;
+    let mut plan = CompiledPackSet {
+        comp_by_name: schema::layout(&packs, &BTreeMap::new())?,
+        ..Default::default()
+    };
+    schema::validate(&packs, &mut plan)?;
+    evolution::validate(&packs, &plan)?;
     let mut issues = vec![];
     lower::lower_with_diagnostics(&packs, &mut plan, Some(&mut issues))?;
     let mut searches = BTreeMap::new();

@@ -93,3 +93,50 @@ fn cbor_rejects_bad_lengths_and_trailing_bytes() {
     assert!(BlueprintDoc::from_cbor(&[bytes.as_slice(), b"x"].concat()).is_err());
     assert!(BlueprintDoc::from_cbor(b"\xa2aid\x00\x00\x00\x00ai\x01").is_err());
 }
+
+#[test]
+fn evolution_sections_are_strict_and_absent_from_legacy_bytes() {
+    let header = "format: meanwhile.blueprint/2\npack: {id: demo, version: 2}\n";
+    let legacy = BlueprintDoc::from_yaml(header).unwrap().canonical_bytes();
+    let empty =
+        BlueprintDoc::from_yaml(&format!("{header}migrations: []\ninstallation: null")).unwrap();
+    assert_eq!(empty.canonical_bytes(), legacy);
+    let body = r#"migrations:
+  - id: convert
+    from: 1
+    to: 2
+    params: {x: {type: int}}
+    steps: [{op: transform_component, component: C, fields: {a: old.a}}]
+    assertions: [{component: C, expr: 'new.a >= 0'}]
+installation:
+  steps: [{op: attach_component, component: C, target: node, select: 'true', fields: {a: '1'}}]
+"#;
+    let source = format!("{header}{body}");
+    let doc = BlueprintDoc::from_yaml(&source).unwrap();
+    let bytes = doc.canonical_bytes();
+    let json = std::str::from_utf8(&bytes).unwrap();
+    assert_eq!(
+        BlueprintDoc::from_json(json).unwrap().canonical_bytes(),
+        bytes
+    );
+    assert!(
+        BlueprintDoc::from_json(&json.replace(r#""a":"old.a""#, r#""a":"old.a","a":"1""#)).is_err()
+    );
+    for (old, bad) in [
+        ("to: 2", "to: 2\n    typo: 0"),
+        ("x: {type: int}", "x: {type: int}, x: {type: str}"),
+        ("a: old.a", "a: old.a, a: params.x"),
+        (
+            "op: transform_component",
+            "op: transform_component, drop_fields: [a]",
+        ),
+        ("op: attach_component", "op: transform_component"),
+        ("target: node", "target: node, overwrite: true"),
+        ("expr: 'new.a >= 0'", "expr: 'new.a >= 0', skip: true"),
+    ] {
+        assert!(
+            BlueprintDoc::from_yaml(&source.replace(old, bad)).is_err(),
+            "{bad}"
+        );
+    }
+}

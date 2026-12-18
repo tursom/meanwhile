@@ -30,6 +30,28 @@ pub(super) struct Env {
 }
 
 impl Env {
+    pub(super) fn evolution(
+        fields: &BTreeMap<String, FieldSchema>,
+        prefix: &str,
+        meter: &mut BudgetMeter,
+    ) -> Check<Self> {
+        let mut env = Self::default();
+        for (i, (name, field)) in fields.iter().enumerate() {
+            // Repeated source/target bindings also consume compilation space,
+            // even for short expressions referring to very wide schemas.
+            meter.charge(BudgetKind::Bytes, (name.len() + field.ty.len() + 64) as u64)?;
+            let i = u16::try_from(i).map_err(|_| exhausted())?;
+            let slot = if prefix == "params" {
+                SlotRef::Param(i)
+            } else {
+                SlotRef::EventField(i)
+            };
+            env.slots
+                .insert(format!("{prefix}.{name}"), (Ty::parse(&field.ty)?, slot));
+        }
+        Ok(env)
+    }
+
     pub fn new(params: &Params, event: bool) -> Check<Self> {
         let mut env = Self::default();
         if !event {
@@ -108,8 +130,17 @@ impl Env {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Rules(&'a Packages<'a>),
+    UnboundTransform,
+    Row(&'a Env),
+    Installation,
+    Selector(TargetKind),
+}
+
 pub(super) fn compile(
-    packs: &Packages,
+    scope: Scope<'_>,
     plan: &CompiledPackSet,
     doc: &BlueprintDoc,
     env: &Env,
@@ -117,7 +148,7 @@ pub(super) fn compile(
     meter: &mut BudgetMeter,
 ) -> Check<(ExprPlan, Ty)> {
     let mut out = Emitter {
-        packs,
+        scope,
         plan,
         ops: vec![],
         fields: vec![],
@@ -150,7 +181,7 @@ pub(super) fn compile(
 }
 
 struct Emitter<'a> {
-    packs: &'a Packages<'a>,
+    scope: Scope<'a>,
     plan: &'a CompiledPackSet,
     ops: Vec<ExprOp>,
     fields: Vec<String>,
@@ -292,7 +323,7 @@ impl<'a> Parser<'a, '_> {
             "-" if self.eat("9223372036854775808") => (Value::Int(i64::MIN), Ty::Int),
             "-" => {
                 let ty = self.expression(dst, 7, depth)?;
-                if !ty.numeric() {
+                if !ty.numeric() && ty != Ty::UnboundOld {
                     return Err(bad("expected numeric operand"));
                 }
                 self.out.emit(Neg(dst, dst, dst))?;
@@ -314,6 +345,24 @@ impl<'a> Parser<'a, '_> {
 
     fn variable(&mut self, name: &str, dst: Reg) -> Check<Ty> {
         use SlotRef::*;
+        if !matches!(self.out.scope, Scope::Rules(_)) {
+            let binding = self.env.slots.get(name).or_else(|| match self.out.scope {
+                Scope::Row(row) => row.slots.get(name),
+                _ => None,
+            });
+            if let Some((ty, slot)) = binding {
+                self.out.emit(LoadSlot(dst, *slot))?;
+                return Ok(ty.clone());
+            }
+            if matches!(self.out.scope, Scope::UnboundTransform)
+                && name.strip_prefix("old.").is_some_and(ident)
+            {
+                // This pass only validates syntax. Its plan is discarded.
+                self.out.emit(LoadSlot(dst, EventField(0)))?;
+                return Ok(Ty::UnboundOld);
+            }
+            return Err(bad(format!("unknown evolution slot {name}")));
+        }
         if let Some((ty, src)) = self.env.bindings.get(name) {
             // Unary coalesce is identity even for null. No Move opcode exists.
             self.out
@@ -360,6 +409,24 @@ impl<'a> Parser<'a, '_> {
     fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Check<Ty> {
         match name {
             "has" | "get" => {
+                let Scope::Rules(packs) = self.out.scope else {
+                    if let ("has", Scope::Selector(target)) = (name, self.out.scope) {
+                        self.expect("self")?;
+                        self.expect(",")?;
+                        let component = self.take()?;
+                        self.expect(")")?;
+                        let id = evolution::selector_component(
+                            self.doc,
+                            self.out.plan,
+                            component,
+                            target,
+                        )?;
+                        self.out.emit(LoadSlot(dst, SlotRef::SelfEntity))?;
+                        self.out.emit(HasComp(dst, dst, id))?;
+                        return Ok(Ty::Bool);
+                    }
+                    return Err(bad("entity reads are forbidden here"));
+                };
                 let target = self.expression(dst, 1, depth)?;
                 self.expect(",")?;
                 let path = self.take()?;
@@ -372,7 +439,7 @@ impl<'a> Parser<'a, '_> {
                 } else {
                     (path, None)
                 };
-                let full = self.out.packs.component(self.doc, component)?;
+                let full = packs.component(self.doc, component)?;
                 let id = self.out.plan.comp_by_name[&full];
                 let kind = self.out.plan.comp_schemas[&id].target;
                 if target != Ty::Ref(TargetKind::Any) {
@@ -426,6 +493,11 @@ impl<'a> Parser<'a, '_> {
             }
         }
         if let Some((builtin, ty)) = builtin(name, &types)? {
+            if !matches!(self.out.scope, Scope::Rules(_))
+                && matches!(builtin, PureBuiltin::MergeRankRrf)
+            {
+                return Err(bad("ranking is unavailable in evolution expressions"));
+            }
             self.out.emit(CallBuiltin(dst, builtin, regs))?;
             return Ok(ty);
         }
@@ -440,7 +512,10 @@ impl<'a> Parser<'a, '_> {
         types: Vec<Ty>,
         regs: Vec<Reg>,
     ) -> Check<Ty> {
-        let full = self.out.packs.resolve(self.doc, name, |d, n| {
+        let Scope::Rules(packs) = self.out.scope else {
+            return Err(bad(format!("forbidden evolution function {name}")));
+        };
+        let full = packs.resolve(self.doc, name, |d, n| {
             d.predicates.contains_key(n) || d.capabilities.contains_key(n)
         })?;
         if !self.out.calls.insert(full.clone()) {
@@ -450,7 +525,7 @@ impl<'a> Parser<'a, '_> {
             ));
         }
         let (owner, key) = full.rsplit_once('.').unwrap();
-        let doc = self.out.packs.docs[owner];
+        let doc = packs.docs[owner];
         let capability = doc.capabilities.contains_key(key);
         let pred = doc
             .predicates

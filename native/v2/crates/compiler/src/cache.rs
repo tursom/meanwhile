@@ -1,7 +1,7 @@
 use crate::passes;
 use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
-use meanwhile_model::{Hash32, KernelError};
-use std::collections::VecDeque;
+use meanwhile_model::{CompTypeId, Hash32, KernelError};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 /// Most recently used first. Compilation never holds the cache lock.
@@ -22,7 +22,15 @@ impl PlanCache {
         &self,
         docs: &[BlueprintDoc],
     ) -> Result<Arc<CompiledPackSet>, Vec<KernelError>> {
-        passes::compile(docs, Some(self)).map_err(|error| vec![error])
+        passes::compile(docs, None, Some(self)).map_err(|error| vec![error])
+    }
+
+    pub fn get_or_compile_inherited(
+        &self,
+        docs: &[BlueprintDoc],
+        layout: &BTreeMap<String, CompTypeId>,
+    ) -> Result<Arc<CompiledPackSet>, Vec<KernelError>> {
+        passes::compile(docs, Some(layout), Some(self)).map_err(|error| vec![error])
     }
 
     // Double-check on insertion: concurrent misses converge on one shared Arc.

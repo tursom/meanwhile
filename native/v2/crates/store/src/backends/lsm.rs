@@ -229,6 +229,28 @@ impl Shared {
 
 pub(super) struct Database(Arc<Shared>);
 
+/// Conversion inputs are stopped copies. Avoid log rotation, flushing and
+/// creation of missing databases by using the read-only RocksDB entry point.
+pub(super) fn offline<T>(path: &Path, run: impl FnOnce(&dyn Kv) -> Result<T>) -> Result<T> {
+    check_process()?;
+    if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(invalid());
+    }
+    let mut marker = File::open(path.join("WORLDSTORE")).map_err(|_| invalid())?;
+    marker
+        .try_lock_shared()
+        .map_err(|_| KernelError::new(ErrorCode::VersionConflict, "BlobDB directory in use"))?;
+    validate(path, &mut marker)?;
+    let mut opts = Options::default();
+    opts.set_enable_blob_files(true);
+    let db = DB::open_for_read_only(&opts, path.join("data"), false).map_err(rocks)?;
+    let rows = Rows {
+        snapshot: db.snapshot(),
+        batch: None,
+    };
+    run(&rows)
+}
+
 impl Drop for Database {
     fn drop(&mut self) {
         if HOST_PID.load(Ordering::Relaxed) != std::process::id() {

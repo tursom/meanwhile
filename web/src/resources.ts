@@ -51,7 +51,7 @@ export function useWorkspace(id: string) {
     const data = record(await unwrap(sdk.GET(routes.WorkspacesId, { params: { path: { id } }, signal })))
     if (data.id !== id) throw new Error('工作区不匹配')
     return { id, branches: revisions(data.branches), delete_token: text(data.delete_token), scopes: list(data.scopes).map(text),
-      tags: revisions(data.tags), packs: list(data.packs).map(pack) }
+      tags: revisions(data.tags), locks: record(data.branch_locks) }
   })
 }
 export type Workspace = NonNullable<ReturnType<typeof useWorkspace>['data']>

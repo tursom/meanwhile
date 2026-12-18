@@ -28,6 +28,19 @@ pub(super) fn digest(packs: &Packages) -> Check<Hash32> {
     Ok(Hash32(hash.finalize().into()))
 }
 
+pub(super) fn inherited_digest(docs: Hash32, layout: &BTreeMap<String, CompTypeId>) -> Hash32 {
+    let mut hash = Sha256::new();
+    hash.update(b"meanwhile.blueprint/2\0inherited-edge-first-128/v1\0compiler/v1\0vm/v1\0");
+    hash.update(docs.0);
+    hash.update((layout.len() as u64).to_be_bytes());
+    for (name, id) in layout {
+        hash.update((name.len() as u64).to_be_bytes());
+        hash.update(name.as_bytes());
+        hash.update(id.0.to_be_bytes());
+    }
+    Hash32(hash.finalize().into())
+}
+
 pub(super) fn lower(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()> {
     lower_with_diagnostics(packs, plan, None)
 }
@@ -87,8 +100,15 @@ impl<'a> Lower<'a, '_> {
 
     fn infer(&mut self, env: &Env, path: &str, source: &str) -> Check<(ExprPlanId, Ty)> {
         let locate = |e| at(e, self.doc, path);
-        let (expr, ty) = expr::compile(self.packs, self.plan, self.doc, env, source, self.meter)
-            .map_err(locate)?;
+        let (expr, ty) = expr::compile(
+            expr::Scope::Rules(self.packs),
+            self.plan,
+            self.doc,
+            env,
+            source,
+            self.meter,
+        )
+        .map_err(locate)?;
         let id = self.plan.expr_plans.len() as ExprPlanId;
         let offset = self.meter.vm_ops as u32;
         self.meter

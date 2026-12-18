@@ -124,8 +124,24 @@ pub(super) fn destination<T>(uri: &str, run: impl FnOnce(&mut dyn Kv) -> Result<
     })
 }
 pub(super) fn restore(store: &PersistentBackend, path: &str, uri: &str) -> Result<Value> {
-    let config = encode(&store.0.initial.metadata())?;
-    restore_locked(path, uri, &config, &[CONFIG])?;
+    let (format, config) = blueprints::config(&store.0.initial)?;
+    restore_locked(path, uri, &config, &[format])?;
+    if format == blueprints::CONFIG_V4 {
+        // Import uses a write batch on BlobDB. Verify the staged destination
+        // with a fresh reader before reporting a successful restore.
+        Db::open(uri)?.transaction(false, |kv| {
+            let mut working = Working::load(
+                kv,
+                &store.0.initial,
+                decode(&kv.get(HEAD)?.ok_or_else(corrupt)?)?,
+            )?;
+            migration::logs(kv, &working, None)?;
+            for rev in working.state.history.keys().copied().collect::<Vec<_>>() {
+                working.resolve(kv, rev, None)?;
+            }
+            Ok(())
+        })?;
+    }
     Ok(result("target_uri", uri))
 }
 pub(super) fn restore_locked(
@@ -220,7 +236,8 @@ pub(super) fn copy(
         let rev = w.state.resolve(branch, at)?;
         let state = w.state.copy_at(rev);
         destination(uri, |dest| {
-            dest.put(CONFIG, &encode(&store.0.initial.metadata())?)?;
+            let (format, config) = blueprints::config(&store.0.initial)?;
+            dest.put(format, &config)?;
             // Resolve one revision at a time, without pinning its graph in
             // the source history. Deduplicate CAS writes across revisions.
             let mut writer = Writer {
@@ -228,7 +245,12 @@ pub(super) fn copy(
                 added: BTreeSet::new(),
                 strings: Vec::new(),
             };
+            let mut locks = BTreeSet::new();
+            let mut docs = BTreeSet::new();
             for (&r, record) in &state.history {
+                if record.meta.lock_id().is_some_and(|id| locks.insert(id)) {
+                    blueprints::write_objects(writer.kv, &record.meta, &mut docs)?;
+                }
                 writer.revision(&w.resolve(kv, r, None)?, record.undo_to)?;
             }
             let mut last_seq = 0;

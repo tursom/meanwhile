@@ -1,8 +1,8 @@
 use crate::blocks::{Block, BlockCache, Content};
-use crate::graph::Root;
+use crate::graph::{Metadata, Root};
 use crate::{
-    BridgeSpec, KernelError, ManageCommand, OutboxEntry, Receipt, Revision, ScopedChangeSet,
-    Snapshot, Value, WorldStore,
+    BlueprintChange, BlueprintLock, BridgeSpec, KernelError, ManageCommand, OutboxEntry, Receipt,
+    Revision, ScopedChangeSet, Snapshot, Value, WorldStore,
 };
 use meanwhile_blueprint::CompiledPackSet;
 use meanwhile_model::ErrorCode;
@@ -29,6 +29,7 @@ pub struct MemoryBackend(Arc<RwLock<State>>);
 #[derive(Clone)]
 struct Record {
     root: Block<Root>,
+    meta: Arc<Metadata>,
     // Persistent history keeps ancestry even when the root body is evicted.
     parent: Option<Revision>,
     // History follows parent, but a second undo must continue backwards
@@ -57,11 +58,21 @@ fn poisoned<T>(_: std::sync::PoisonError<T>) -> KernelError {
 
 impl MemoryBackend {
     pub fn new(packs: &CompiledPackSet, bridges: Vec<BridgeSpec>) -> Self {
+        Self::from_root(Root::initial(packs, bridges))
+    }
+    pub fn new_locked(
+        packs: &CompiledPackSet,
+        bridges: Vec<BridgeSpec>,
+        lock: BlueprintLock,
+    ) -> Result<Self, KernelError> {
+        Ok(Self::from_root(Root::locked(packs, bridges, lock)?))
+    }
+    fn from_root(initial: Root) -> Self {
         let mut state = State {
             active: "main".into(),
             ..State::default()
         };
-        state.publish("main", Root::initial(packs, bridges), None);
+        state.publish("main", initial, None);
         Self(Arc::new(RwLock::new(state)))
     }
 
@@ -121,6 +132,7 @@ impl State {
         self.history.insert(
             rev,
             Record {
+                meta: root.meta.clone(),
                 root,
                 parent,
                 undo_to,
@@ -139,6 +151,54 @@ impl State {
             return Err(error(ErrorCode::VersionConflict, "stale branch head"));
         }
         Ok(())
+    }
+    fn undo_target(&self, branch: &str, expected: Revision) -> Result<Revision, KernelError> {
+        self.check_head(branch, expected)?;
+        self.history[&expected]
+            .undo_to
+            .ok_or_else(|| error(ErrorCode::NotFound, "nothing to undo"))
+    }
+
+    fn replay(
+        &self,
+        saved: &Receipt,
+        request: &Receipt,
+        evolution: bool,
+    ) -> Result<Revision, KernelError> {
+        let record = self
+            .history
+            .get(&saved.revision)
+            .ok_or_else(|| error(ErrorCode::StorageCorrupt, "invalid receipt revision"))?;
+        let changed = record
+            .parent
+            .is_some_and(|parent| self.history[&parent].meta.lock_id() != record.meta.lock_id());
+        if saved.request_digest != request.request_digest || changed != evolution {
+            return Err(error(
+                ErrorCode::IdempotencyConflict,
+                "request ID reused with a different operation or digest",
+            ));
+        }
+        Ok(saved.revision)
+    }
+    fn replay_evolution(
+        &self,
+        saved: &Receipt,
+        change: &BlueprintChange<'_>,
+    ) -> Result<Revision, KernelError> {
+        let rev = self.replay(saved, &change.receipt, true)?;
+        let record = &self.history[&rev];
+        if change.preview
+            || record.parent != Some(change.expected)
+            || self.history[&change.expected].meta.lock_id() != Some(change.source)
+            || record.meta.lock_id() != Some(change.lock.id())
+            || (record.undo_to != record.parent) != change.undo
+        {
+            return Err(error(
+                ErrorCode::IdempotencyConflict,
+                "blueprint request ID already used",
+            ));
+        }
+        Ok(rev)
     }
     fn lineage(&self, start: Revision) -> impl Iterator<Item = Revision> + '_ {
         std::iter::successors(Some(start), |r| self.history[r].parent)
@@ -161,6 +221,23 @@ impl State {
 }
 
 impl WorldStore for MemoryBackend {
+    fn undo_target(&self, branch: &str, expected: Revision) -> Result<Revision, KernelError> {
+        self.0
+            .read()
+            .map_err(poisoned)?
+            .undo_target(branch, expected)
+    }
+    fn evolve(&self, change: BlueprintChange<'_>) -> Result<Revision, KernelError> {
+        let mut state = self.0.write().map_err(poisoned)?;
+        if let Some(saved) = state.receipts.get(&change.receipt.request_id) {
+            return state.replay_evolution(saved, &change);
+        }
+        state.evolve(
+            change,
+            |_, record| Ok(record.root.clone()),
+            &mut crate::blocks::Resident,
+        )
+    }
     fn open_snapshot(
         &self,
         branch: &str,
@@ -203,6 +280,81 @@ impl WorldStore for MemoryBackend {
 }
 
 impl State {
+    fn evolve(
+        &mut self,
+        change: BlueprintChange<'_>,
+        read: impl Fn(Revision, &Record) -> Result<Block<Root>, KernelError>,
+        loader: &mut impl crate::blocks::Loader,
+    ) -> Result<Revision, KernelError> {
+        let BlueprintChange {
+            branch,
+            expected,
+            source,
+            packs,
+            lock,
+            patches,
+            rows,
+            rebuild,
+            undo,
+            mut receipt,
+            preview,
+        } = change;
+        self.check_head(branch, expected)?;
+        let before = &self.history[&expected];
+        if before.meta.lock_id().ok_or_else(crate::unsupported)? != source {
+            return Err(error(
+                ErrorCode::VersionConflict,
+                "source blueprint mismatch",
+            ));
+        }
+        if receipt.request_id.trim().is_empty() {
+            return Err(error(
+                ErrorCode::SchemaInvalid,
+                "empty blueprint request ID",
+            ));
+        }
+        crate::graph::persistent(&receipt.payload)?;
+        let target = Metadata::locked(packs, before.meta.bridges.clone(), lock)?;
+        if target.lock_id() == Some(source) {
+            return Err(error(ErrorCode::GuardRejected, "unchanged blueprint lock"));
+        }
+        let rev = self.next_revision()?;
+        let (root, undo_to) = if undo {
+            let restore = self.undo_target(branch, expected)?;
+            let base = &self.history[&restore];
+            if target.lock_id() != base.meta.lock_id()
+                || target.blueprint.as_ref().map(|b| b.metadata_hash)
+                    != base.meta.blueprint.as_ref().map(|b| b.metadata_hash)
+            {
+                return Err(error(ErrorCode::VersionConflict, "undo blueprint mismatch"));
+            }
+            (read(restore, base)?.successor(rev, expected), base.undo_to)
+        } else {
+            before.meta.check_successor(&target)?;
+            let base = read(expected, before)?;
+            let mut root = base.successor(rev, expected);
+            root.meta = target;
+            root.migrate(
+                base,
+                ScopedChangeSet {
+                    patches,
+                    outbox: rows,
+                },
+                rebuild,
+                packs,
+                loader,
+            )?;
+            (root, Some(expected))
+        };
+        if preview {
+            Block::new(root).seal(&mut BlockCache::persistent());
+            return Ok(expected);
+        }
+        receipt.revision = rev;
+        self.publish(branch, root, undo_to);
+        self.receipts.insert(receipt.request_id.clone(), receipt);
+        Ok(rev)
+    }
     fn commit(
         &mut self,
         branch: &str,
@@ -215,13 +367,7 @@ impl State {
         // Replay precedes the CAS check. Retrying after a lost response normally
         // presents the old expected revision, even when another writer won later.
         if let Some(saved) = state.receipts.get(&receipt.request_id) {
-            if saved.request_digest != receipt.request_digest {
-                return Err(error(
-                    ErrorCode::IdempotencyConflict,
-                    "request ID reused with a different digest",
-                ));
-            }
-            return Ok(saved.revision);
+            return state.replay(saved, &receipt, false);
         }
         state.check_head(branch, expected_rev)?;
         crate::graph::persistent(&receipt.payload)?;

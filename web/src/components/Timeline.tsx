@@ -3,7 +3,9 @@ import { commits, count, list, record, text } from '../resources'
 import { routes } from '../gen/client'
 import { unwrap, useResource, useSession } from '../session'
 
-export function Timeline({ id, branch, head }: { id: string; branch: string; head: number }) {
+export function Timeline({ id, branch, head, inspect }: {
+  id: string; branch: string; head: number; inspect: (revision: number) => void
+}) {
   const [cursors, setCursors] = useState<string[]>([])
   const cursor = cursors.at(-1)
   const { sdk } = useSession()
@@ -23,7 +25,7 @@ export function Timeline({ id, branch, head }: { id: string; branch: string; hea
     <h2>提交历史</h2>
     {error && <p role="alert" className="error">{error}</p>}
     <ol className="history">{data?.rows.map(r => <li key={r.revision}>
-      <strong>修订 {r.revision}</strong>
+      <button aria-label={`查看修订 ${r.revision} 的蓝图`} onClick={() => inspect(r.revision)}>修订 {r.revision}</button>
       <small>{r.parent === null ? '起点' : `基于 #${r.parent}`}</small>
     </li>)}</ol>
     <div className="row"><button disabled={loading || !cursor} onClick={() => setCursors(cursors.slice(0, -1))}>上一页</button>

@@ -10,10 +10,22 @@ mod passes;
 
 pub use cache::PlanCache;
 use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
-use meanwhile_model::KernelError;
-pub use passes::migration;
+use meanwhile_model::{CompTypeId, KernelError};
+pub use passes::{evolution, migration};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub fn compile_pack_set(docs: &[BlueprintDoc]) -> Result<Arc<CompiledPackSet>, Vec<KernelError>> {
-    passes::compile(docs, None).map_err(|error| vec![error])
+    passes::compile(docs, None, None).map_err(|error| vec![error])
+}
+
+/// Preserve every locked ID, then allocate missing components. An already
+/// complete layout produces the same digest as the upgrade that created it.
+/// A layout carries no prior schemas. Callers evolving a live graph must also
+/// compare the source and destination component targets before publishing.
+pub fn compile_inherited(
+    docs: &[BlueprintDoc],
+    layout: &BTreeMap<String, CompTypeId>,
+) -> Result<Arc<CompiledPackSet>, Vec<KernelError>> {
+    passes::compile(docs, Some(layout), None).map_err(|error| vec![error])
 }

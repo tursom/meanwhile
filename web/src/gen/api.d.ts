@@ -243,6 +243,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/workspaces/{id}/blueprints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Blueprints */
+        get: operations["blueprints_api_v2_workspaces__id__blueprints_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/workspaces/{id}/blueprints/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Blueprint Apply */
+        post: operations["blueprint_apply_api_v2_workspaces__id__blueprints_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/workspaces/{id}/blueprints/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Blueprint History */
+        get: operations["blueprint_history_api_v2_workspaces__id__blueprints_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/workspaces/{id}/blueprints/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Blueprint Preview */
+        post: operations["blueprint_preview_api_v2_workspaces__id__blueprints_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/workspaces/{id}/blueprints/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Blueprint Resolve */
+        post: operations["blueprint_resolve_api_v2_workspaces__id__blueprints_resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/workspaces/{id}/blueprints/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Blueprint Updates */
+        get: operations["blueprint_updates_api_v2_workspaces__id__blueprints_updates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/workspaces/{id}/branches": {
         parameters: {
             query?: never;
@@ -598,6 +700,8 @@ export interface components {
              * @default main
              */
             branch?: string;
+            /** Expected Lock Id */
+            expected_lock_id?: string | null;
             /** Expected Rev */
             expected_rev: number;
         };
@@ -613,6 +717,8 @@ export interface components {
             branch?: string;
             /** Confirm */
             confirm: boolean;
+            /** Expected Lock Id */
+            expected_lock_id?: string | null;
             /** Expected Rev */
             expected_rev: number;
         };
@@ -637,6 +743,288 @@ export interface components {
             target_scope: string;
             /** Task Id */
             task_id: string;
+        };
+        /** BlueprintApply */
+        BlueprintApply: {
+            /** Approval */
+            approval: string;
+            /** Confirm */
+            confirm: boolean;
+            draft: components["schemas"]["BlueprintDraft"];
+            /** Selection */
+            selection: string;
+        };
+        /** BlueprintCandidate */
+        BlueprintCandidate: {
+            /** Blockers */
+            blockers?: string[];
+            /** Digest */
+            digest: string;
+            /** Id */
+            id: string;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "add" | "upgrade" | "replace_same_version";
+            /** Requires */
+            requires: components["schemas"]["BlueprintDependency"][];
+            /** Version */
+            version: number;
+        };
+        /** BlueprintChange */
+        BlueprintChange: {
+            /** Candidate Digest */
+            candidate_digest: string;
+            /** Id */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "add" | "replace_same_version" | "upgrade";
+            /** Version */
+            version: number;
+        };
+        /** BlueprintCommit */
+        BlueprintCommit: {
+            /** Branch */
+            branch: string;
+            /** Replayed */
+            replayed: boolean;
+            /** Report Digest */
+            report_digest: string;
+            /** Request Id */
+            request_id: string;
+            /** Revision */
+            revision: number;
+            /** Source Lock Id */
+            source_lock_id: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "committed";
+            /** Target Lock Id */
+            target_lock_id: string;
+        };
+        /** BlueprintDependency */
+        BlueprintDependency: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+        };
+        /** BlueprintDraft */
+        BlueprintDraft: {
+            /** Accepted Losses */
+            accepted_losses?: string[];
+            /** Branch */
+            branch: string;
+            /** Changes */
+            changes: (components["schemas"]["BlueprintChange"] | components["schemas"]["BlueprintUndo"])[];
+            /** Expected Rev */
+            expected_rev: number;
+            /** Installation */
+            installation?: components["schemas"]["BlueprintInstallation"][];
+            /** Migration Params */
+            migration_params?: {
+                [key: string]: {
+                    [key: string]: {
+                        [key: string]: number | boolean | string;
+                    };
+                };
+            };
+            /** Paths */
+            paths?: {
+                [key: string]: string[];
+            };
+            /** Request Id */
+            request_id: string;
+            /** Source Lock Id */
+            source_lock_id: string;
+        };
+        /** BlueprintEffects */
+        BlueprintEffects: {
+            /** Edges Scanned */
+            edges_scanned: number;
+            /** Indexes Rebuilt */
+            indexes_rebuilt: string[];
+            /** Instances Changed */
+            instances_changed: number;
+            /** Instances Removed */
+            instances_removed: number;
+            /** Nodes Scanned */
+            nodes_scanned: number;
+            /** Scan Required */
+            scan_required: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BlueprintHistory */
+        BlueprintHistory: {
+            /** Entries */
+            entries: components["schemas"]["BlueprintHistoryEntry"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** BlueprintHistoryChange */
+        BlueprintHistoryChange: {
+            /** Id */
+            id: string;
+            /** Op */
+            op: string;
+            /** Version */
+            version: number;
+        };
+        /** BlueprintHistoryEntry */
+        BlueprintHistoryEntry: {
+            /** Changes */
+            changes: components["schemas"]["BlueprintHistoryChange"][];
+            /** Op */
+            op: string;
+            /** Parent Rev */
+            parent_rev: number;
+            /** Revision */
+            revision: number;
+            /** Source Lock Id */
+            source_lock_id: string;
+            /** Target Lock Id */
+            target_lock_id: string;
+        };
+        /** BlueprintInstallation */
+        BlueprintInstallation: {
+            /** Entities */
+            entities?: components["schemas"]["InstallationEntity"][];
+            /** Id */
+            id: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "rules_only" | "matching" | "selected";
+            /** Params */
+            params?: {
+                [key: string]: number | boolean | string;
+            };
+        };
+        /** BlueprintPackage */
+        BlueprintPackage: {
+            /** Digest */
+            digest: string;
+            /** Id */
+            id: string;
+            /** Requires */
+            requires: components["schemas"]["BlueprintDependency"][];
+            /** Version */
+            version: number;
+        };
+        /** BlueprintPreview */
+        BlueprintPreview: {
+            draft: components["schemas"]["BlueprintDraft"];
+            /** Selection */
+            selection: string;
+        };
+        /** BlueprintReport */
+        BlueprintReport: {
+            /** Approval */
+            approval?: string | null;
+            /** Blockers */
+            blockers: string[];
+            /** Diff */
+            diff: {
+                [key: string]: unknown;
+            };
+            effects: components["schemas"]["BlueprintEffects"];
+            /** Expires At */
+            expires_at?: number | null;
+            /** Packages */
+            packages: {
+                [key: string]: string[];
+            };
+            /** Plan Digest */
+            plan_digest: string;
+            /** Report Digest */
+            report_digest: string;
+            /** Result Digest */
+            result_digest: string;
+            /** Revision */
+            revision: number;
+            /** Source Lock Id */
+            source_lock_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "blocked";
+            /** Target Lock Id */
+            target_lock_id: string;
+            /** Warnings */
+            warnings: string[];
+        };
+        /** BlueprintResolution */
+        BlueprintResolution: {
+            /** Blockers */
+            blockers: string[];
+            /** Diff */
+            diff: {
+                [key: string]: unknown;
+            };
+            /** Expires At */
+            expires_at?: number | null;
+            /** Packages */
+            packages?: {
+                [key: string]: string[];
+            };
+            /** Selection */
+            selection?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "resolved" | "blocked" | "no_change";
+            /** Target Lock Id */
+            target_lock_id?: string | null;
+            /** Warnings */
+            warnings: string[];
+        };
+        /** BlueprintResolve */
+        BlueprintResolve: {
+            draft: components["schemas"]["BlueprintDraft"];
+        };
+        /** BlueprintUndo */
+        BlueprintUndo: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "undo_blueprint";
+        };
+        /** BlueprintUpdates */
+        BlueprintUpdates: {
+            /** Candidates */
+            candidates: components["schemas"]["BlueprintCandidate"][];
+            /** Library Revision */
+            library_revision: string;
+            /** Lock Id */
+            lock_id: string;
+            /** Revision */
+            revision: number;
+        };
+        /** Blueprints */
+        Blueprints: {
+            /** Lock Id */
+            lock_id: string;
+            /** Packages */
+            packages: components["schemas"]["BlueprintPackage"][];
+            /** Revision */
+            revision: number;
+            /** Roots */
+            roots: string[];
+            /** Supported */
+            supported: boolean;
+            /** Undo Available */
+            undo_available: boolean;
         };
         /** BudgetLimit */
         BudgetLimit: {
@@ -894,6 +1282,20 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
         };
+        /** InstallationEntity */
+        InstallationEntity: {
+            /** Generation */
+            generation: number;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "node" | "edge";
+            /** Scope */
+            scope: string;
+        };
         /** Issue */
         Issue: {
             /** Expected Rev */
@@ -1083,6 +1485,8 @@ export interface components {
              */
             branch?: string;
             budget?: components["schemas"]["BudgetLimit"];
+            /** Expected Lock Id */
+            expected_lock_id?: string | null;
             /** Overlays */
             overlays?: components["schemas"]["EphemeralBatch"][];
             /** Params */
@@ -1811,6 +2215,213 @@ export interface operations {
             };
         };
     };
+    blueprints_api_v2_workspaces__id__blueprints_get: {
+        parameters: {
+            query?: {
+                branch?: string;
+                at?: number | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Blueprints"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    blueprint_apply_api_v2_workspaces__id__blueprints_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlueprintApply"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlueprintCommit"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    blueprint_history_api_v2_workspaces__id__blueprints_history_get: {
+        parameters: {
+            query?: {
+                branch?: string;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlueprintHistory"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    blueprint_preview_api_v2_workspaces__id__blueprints_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlueprintPreview"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlueprintReport"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    blueprint_resolve_api_v2_workspaces__id__blueprints_resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlueprintResolve"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlueprintResolution"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    blueprint_updates_api_v2_workspaces__id__blueprints_updates_get: {
+        parameters: {
+            query?: {
+                branch?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlueprintUpdates"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     branches_api_v2_workspaces__id__branches_post: {
         parameters: {
             query?: never;
@@ -2338,7 +2949,10 @@ export interface operations {
     };
     studio_api_v2_workspaces__id__studio_get: {
         parameters: {
-            query?: never;
+            query?: {
+                branch?: string;
+                at?: number | null;
+            };
             header?: never;
             path: {
                 id: string;

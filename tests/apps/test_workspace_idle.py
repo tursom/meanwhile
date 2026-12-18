@@ -219,14 +219,14 @@ def test_trusted_job_keeps_handle_during_sync(tmp_path, monkeypatch):
         command = dict(scope='s', action='std.speech.Say', args=dict(source=node('clock'), text=dict(t='str', v='hi')))
         batch = SyncBatch(id='clock', source_lock=imported['source_lock'], expected_rev=1, event_id='1', commands=[command])
         entered, proceed = Event(), Event()
-        schema = host.studio.schema
+        schema = host.studio_at
 
-        def pause(docs):
+        def pause(key, branch, at):
             entered.set()
             assert proceed.wait(5)
-            return schema(docs)
+            return schema(key, branch, at)
 
-        monkeypatch.setattr(host.studio, 'schema', pause)
+        monkeypatch.setattr(host, 'studio_at', pause)
         with ThreadPoolExecutor(1) as pool:
             sync = pool.submit(jobs.sync, uid, batch)
             try:

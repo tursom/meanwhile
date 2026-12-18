@@ -27,6 +27,36 @@ macro_rules! named_map {
 named_map!(indexes, IndexSpec);
 named_map!(search_indexes, SearchIndexSpec);
 
+// A duplicate assignment must fail before canonicalization can hide it.
+pub fn unique_map<'de, D, T>(d: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Unique<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Unique<T> {
+        type Value = BTreeMap<String, T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map with unique field names")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut fields = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if fields.insert(key, value).is_some() {
+                    return Err(A::Error::custom("duplicate field assignment"));
+                }
+            }
+            Ok(fields)
+        }
+    }
+    d.deserialize_map(Unique(std::marker::PhantomData))
+}
+
 // Internally tagged enums buffer the map before decoding its fields. This loses
 // serde_json's usual conversion of decimal object keys back to CompTypeId.
 pub fn action_components<'de, D, C, E>(d: D) -> Result<BTreeMap<C, BTreeMap<String, E>>, D::Error>

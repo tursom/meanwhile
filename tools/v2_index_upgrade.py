@@ -13,18 +13,19 @@ import yaml
 from meanwhile.apps.core.local import LocalWorkspaces, folder, read_packs
 from meanwhile.apps.core.native import NativeEngine
 from meanwhile.apps.core.workspace import MeanwhileError, canonical, digest
+from tools.v2_workspace_check import inspect_workspace
 
 HASH = re.compile('[0-9a-f]{64}')
 
 
-def helper():
+def helper(name='v2-index-upgrade'):
     # Ask cargo for the artifact path, including custom target directories.
     built = subprocess.run(['cargo', 'build', '--locked', '--offline', '--manifest-path', 'native/v2/Cargo.toml',
-                            '-p', 'meanwhile-py', '--bin', 'v2-index-upgrade', '--message-format=json-render-diagnostics'],
+                            '-p', 'meanwhile-py', '--bin', name, '--message-format=json-render-diagnostics'],
                            stdout=subprocess.PIPE, check=True)
     for line in built.stdout.splitlines():
         result = json.loads(line)
-        if result.get('executable') and result['target']['name'] == 'v2-index-upgrade':
+        if result.get('executable') and result['target']['name'] == name:
             return Path(result['executable'])
     raise ValueError('missing migration executable')
 
@@ -98,6 +99,23 @@ def replacements(history):
                 yield name
 
 
+def workspace_files(home, info):
+    if (not isinstance(info['id'], str) or not info['id'] or folder(home.parent, info['id']) != home
+            or not (home / 'approval.key').is_file() or (home / 'approval.key').stat().st_size != 32):
+        raise ValueError('workspace path or instance key mismatch')
+    if not isinstance(info['scopes'], list) or not info['scopes'] or not all(
+            isinstance(scope, str) and scope for scope in info['scopes']):
+        raise ValueError('invalid manifest scopes')
+    if info.get('roots') is None and 'roots_origin' in info:
+        raise ValueError('inconsistent genesis metadata')
+    options = LocalWorkspaces.store_options(info)
+    backend = LocalWorkspaces.store_uri(home, info).split(':', 1)[0]
+    archives = sorted(p.name for p in home.iterdir() if HASH.fullmatch(p.name) and p.is_file())
+    if {p.name for p in home.iterdir()} != {'store', 'approval.key', 'manifest.json', *archives}:
+        raise ValueError('unexpected workspace files or missing store')
+    return backend, options, archives
+
+
 def inspect_target(binary, path, plan, target, publish, scratch):
     info = load(path)
     manifest = path.name == 'manifest.json'
@@ -112,12 +130,17 @@ def inspect_target(binary, path, plan, target, publish, scratch):
     if manifest:
         target['workspace'] = info['id']
         home = path.parent
-        if folder(home.parent, info['id']) != home or (home / 'approval.key').stat().st_size != 32:
-            raise ValueError('workspace path or instance key mismatch')
-        options = LocalWorkspaces.store_options(info)
-        archives = sorted(p.name for p in home.iterdir() if HASH.fullmatch(p.name))
-        if {p.name for p in home.iterdir()} != {'store', 'approval.key', 'manifest.json', *archives}:
-            raise ValueError('unexpected workspace files or missing store')
+        backend, options, archives = workspace_files(home, info)
+        # The legacy repair binary assumes SQLite and one shared pack layout.
+        # Current stores must be checked against their own revision locks.
+        if options.roots is not None or backend == 'blobdb':
+            if key in plan:
+                raise ValueError('index repairs do not apply to current stores')
+            copy = scratch / 'workspace'
+            shutil.copytree(home, copy)
+            history, compiled = inspect_workspace(copy, backend, options, archives, scratch)
+            target.update(history=history, target_digest=compiled, issues=[], ready=True)
+            return
         for name in ['store', *archives]:
             shutil.copyfile(home / name, scratch / name)
         job.update(workspace=str(scratch), bridges=options.model_dump()['bridges'], archives=archives)

@@ -14,17 +14,26 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod adjacency;
+mod evolution;
 mod migration;
 mod patches;
 mod reads;
 use adjacency::Buckets;
 
-#[derive(Serialize)]
-struct Metadata {
-    locks: Vec<(String, u32, Hash32)>,
-    bridges: Vec<BridgeSpec>,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Metadata {
+    pub locks: Vec<(String, u32, Hash32)>,
+    pub bridges: Vec<BridgeSpec>,
     bridges_hash: Hash32,
     schemas: BTreeMap<CompTypeId, CompiledCompSchema>,
+    #[serde(skip)]
+    pub blueprint: Option<Binding>,
+}
+
+pub(crate) struct Binding {
+    pub lock: crate::BlueprintLock,
+    pub id: Hash32,
+    pub metadata_hash: Hash32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -32,7 +41,7 @@ pub(crate) struct Root {
     pub revision: Revision,
     pub parent: Option<Revision>,
     #[serde(skip, default = "empty_metadata")]
-    meta: Arc<Metadata>,
+    pub meta: Arc<Metadata>,
     scopes: BTreeMap<ScopeId, Block<Scope>>,
     audit: BTreeMap<String, Block<Value>>,
 }
@@ -128,29 +137,33 @@ impl Root {
     pub fn metadata(&self) -> impl Serialize + '_ {
         &*self.meta
     }
-    pub fn bind(&mut self, initial: &Self) {
-        self.meta = initial.meta.clone();
-    }
     pub fn initial(packs: &CompiledPackSet, bridges: Vec<BridgeSpec>) -> Self {
+        Self {
+            revision: Revision(0),
+            parent: None,
+            meta: Arc::new(Metadata::new(packs, bridges)),
+            scopes: BTreeMap::new(),
+            audit: BTreeMap::new(),
+        }
+    }
+}
+impl Metadata {
+    fn new(packs: &CompiledPackSet, bridges: Vec<BridgeSpec>) -> Self {
         let locks = packs
             .pack_order
             .iter()
             .map(|(name, version)| (name.clone(), *version, packs.pack_digest))
             .collect();
-        let meta = Metadata {
+        Self {
             locks,
             bridges_hash: bridges.digest(),
             bridges,
             schemas: packs.comp_schemas.clone(),
-        };
-        Self {
-            revision: Revision(0),
-            parent: None,
-            meta: Arc::new(meta),
-            scopes: BTreeMap::new(),
-            audit: BTreeMap::new(),
+            blueprint: None,
         }
     }
+}
+impl Root {
     pub fn successor(&self, revision: Revision, parent: Revision) -> Self {
         Self {
             revision,
@@ -176,6 +189,15 @@ impl Root {
         base: &dyn Snapshot,
         changes: &mut ScopedChangeSet,
         loader: &mut impl Loader,
+    ) -> Result<(), KernelError> {
+        self.apply_inner(base, changes, loader, None)
+    }
+    fn apply_inner(
+        &mut self,
+        base: &dyn Snapshot,
+        changes: &mut ScopedChangeSet,
+        loader: &mut impl Loader,
+        target: Option<&CompiledPackSet>,
     ) -> Result<(), KernelError> {
         let meta = self.meta.clone();
         let staged = patches::prepare(base, &meta.schemas, std::mem::take(&mut changes.patches))?;
@@ -218,6 +240,9 @@ impl Root {
         }
         for entry in &changes.outbox {
             if let Some(update) = patches::checked_update(entry)? {
+                if let Some(packs) = target {
+                    self.validate_row(&entry.scope, &update, packs, loader)?;
+                }
                 if update.row.is_none()
                     && !self
                         .scopes
@@ -234,6 +259,8 @@ impl Root {
                 if idx.is_empty() {
                     indexes.remove(update.index);
                 }
+            } else if target.is_some() {
+                return Err(invalid("blueprint changes only accept index rows"));
             }
         }
         Ok(())
@@ -311,6 +338,12 @@ impl Content for Scope {
 }
 impl Content for Root {
     fn encode(&self, h: &mut Sha256) {
+        if let Some(binding) = &self.meta.blueprint {
+            use sha2::Digest;
+            h.update(b"meanwhile/root/config/4\0");
+            binding.id.encode(h);
+            binding.metadata_hash.encode(h);
+        }
         self.revision.encode(h);
         self.parent.unwrap_or(Revision(0)).encode(h);
         self.meta.locks.encode(h);

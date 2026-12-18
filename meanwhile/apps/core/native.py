@@ -81,3 +81,7 @@ class NativeEngine:
     def manage(self, workspace_id: str, cmd: dict) -> dict:
         write = cmd['cmd'] in ('create_branch', 'switch_branch', 'tag', 'undo', 'archive')
         return unpack_value(self.execute(self.binding.manage, workspace_id, cmd, write=write))
+
+    def blueprint(self, workspace_id: str, cmd: dict) -> dict:
+        # The internal blueprint commands return structured DTOs, not model Values.
+        return self.execute(self.binding.manage, workspace_id, cmd, write=cmd['cmd'] == 'blueprint_apply')

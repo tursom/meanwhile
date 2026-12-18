@@ -76,11 +76,18 @@ pub(super) fn precedence(op: &str) -> u8 {
 
 pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Check<(ExprOp, Ty)> {
     use ExprOp::*;
+    // A known operand fixes the domain of an as-yet unbound source field.
+    let (left, right) = match (left, right) {
+        (Ty::UnboundOld, t) | (t, Ty::UnboundOld) => (t.clone(), t),
+        pair => pair,
+    };
     if matches!(op, "==" | "!=") {
         if left != Ty::Null && right != Ty::Null && !left.accepts(&right) && !right.accepts(&left) {
             return Err(bad("incompatible equality operands"));
         }
-    } else if left != right || !(left.numeric() || precedence(op) == 4 && left == Ty::Str) {
+    } else if left != right
+        || !(left.numeric() || left == Ty::UnboundOld || precedence(op) == 4 && left == Ty::Str)
+    {
         return Err(bad(format!("invalid operands {left:?} {op} {right:?}")));
     }
     let inst = match op {
@@ -104,7 +111,9 @@ pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Check<(Ex
 }
 
 pub(super) fn join(a: &Ty, b: &Ty) -> Check<Ty> {
-    if a.accepts(b) {
+    if a == &Ty::UnboundOld || b == &Ty::UnboundOld {
+        Ok(Ty::UnboundOld)
+    } else if a.accepts(b) {
         Ok(a.clone())
     } else if b.accepts(a) {
         Ok(b.clone())
@@ -120,6 +129,19 @@ pub(super) fn join(a: &Ty, b: &Ty) -> Check<Ty> {
 pub(super) fn builtin(name: &str, args: &[Ty]) -> Check<Option<(PureBuiltin, Ty)>> {
     use PureBuiltin::*;
     use Ty::*;
+    if args.contains(&UnboundOld) {
+        let deferred = match (name, args.len()) {
+            ("clamp", 3) => Some((Clamp, UnboundOld)),
+            ("abs", 1) => Some((Abs, UnboundOld)),
+            ("len", 1) => Some((Len, Int)),
+            ("contains", 2) => Some((Contains, Bool)),
+            ("starts_with", 2) => Some((StartsWith, Bool)),
+            _ => None,
+        };
+        if deferred.is_some() {
+            return Ok(deferred);
+        }
+    }
     Ok(Some(match (name, args) {
         ("clamp", [a, b, c]) if a.numeric() && a == b && b == c => (Clamp, a.clone()),
         ("abs", [x]) if x.numeric() => (Abs, x.clone()),

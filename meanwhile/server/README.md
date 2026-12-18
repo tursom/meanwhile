@@ -28,6 +28,29 @@ python -m meanwhile.cli studio demo
 python -m meanwhile.cli timeline demo
 ```
 
+## 存档蓝图管理
+
+新建工作区和受信导入使用 `config/4`。清单记录创世版本，当前规则取自所选修订。`GET /api/v2/workspaces/{id}/blueprints?branch=main` 返回修订、`lock_id`、已安装包和根包。旧 `config/3` 及受信导入的工作区在普通管理页显示 `supported=false`。旧库要先[离线转换副本](../../docs/v2/blueprint_conversion.md)。原始 `StoreOptions` 不提供 `roots` 时仍使用单锁格式，空列表表示启用修订锁的空世界。
+
+1. 从 `/blueprints/updates` 选择版本和摘要。资源库按整数版本保留候选，同版本内容变更需要 `replace_same_version`。删除资源库条目会撤下该包所有库内候选，已提交的存档锁仍可离线运行。新依赖优先使用存档内满足精确版本要求的文档。需要更新已锁依赖时，将它们一起列入 `changes`。
+2. 用 `manage` 向 `/blueprints/resolve` 提交 `draft`。只对 `resolved` 结果继续，保留 `selection`。用 `author` 向 `/blueprints/preview` 传同稿和选择凭据。两种令牌必须属于同一账号，浏览器可用同一登录会话。`ready` 结果给出实际扫描、实例和索引变化以及 `approval`。选择凭据最长有效 15 分钟，审批不超过选择的到期时间。
+3. 明确确认后向 `/blueprints/apply` 传原稿、两项凭据及 `confirm=true`。使用真实回执中的修订号。出现超时或 `written=true/null` 时用相同请求重试，不换请求 ID。版本、候选、授权或参数改变后重新核对。详见 [CLI 示例](../../client/README.md#查看和变更存档蓝图)。
+4. 时间线和 `/blueprints/history` 均沿祖先链分页。历史查询及 `/studio` 显式传 `branch` 和 `at`。直接撤销遇到 `blueprint_approval_required` 时，使用 `changes=[{"op":"undo_blueprint"}]` 重新走选择、预演与确认。恢复时沿用旧数据和旧程序，外部已收消息不会被撤回。
+
+添加或升级后，带临时组件的查询和执行须在顶层附上 `expected_lock_id`，并从相同修订的 `/studio` 获取数字组件 ID。普通查询和动作无需新增参数。挂起写入遇到分支前进会失效，挂起查询按原修订续算。资源库更新不影响既有存档。管理端读取 `GET /workspaces/{id}` 的 `packs` 对应 `main`，其他分支请看 `branch_locks` 和目标分支的 `/blueprints`。
+
+### 编写升级和安装规则
+
+蓝图可声明[无损字段迁移](../../docs/v2/blueprint_evolution.md#声明式迁移)和[安装初始化](../../docs/v2/blueprint_evolution.md#安装初始化)。转换表达式用 `old` 读取源字段、`params` 读取已核实参数，断言用 `new`。同版本迁移必须声明精确的 `from_doc_id`，取当前已安装包的 `digest`。多阶段迁移需要资源库保留中间版本，`paths` 可按包指定迁移 ID 列表。每次最多 16 个阶段。旧实例缺少新必填字段时必须有合法默认值或迁移规则。类型、范围、引用或断言失败会使整批失败。
+
+安装默认 `rules_only`。只有包提供 `installation` 时才可选 `matching` 或 `selected`，手选传入 `scope`、`kind`、`id` 和 `generation`。已有组件不会被覆盖。当前不支持有损删除、改变挂载目标或边索引标记、迁移中创建实体、访问网络、交互屏障和任意脚本。新增包可以声明受保护动作，安装本身不会授予执行权或建立私有绑定。更改已有受保护动作会被阻断。
+
+### 工坊与受信导入
+
+部署方在进程内核对工坊组合归属后，通过 [workshop.blueprints](../../workshop/blueprints.py) 的 `inspect_profile` 预览已安装的组合锁、发行摘要和信任状态。核对后用 `stage_profile` 把完整 `core.Blueprint` 集合原子导入个人资源库。此步骤不改变存档。安装与升级仍走上述确认流程。完整验证示例见 [workshop_smoke](../../tools/workshop_smoke.py)。
+
+已导入的工作区只允许受信适配器在核实上游版本后调用 `app.state.jobs.preview_blueprints(session, key, source_lock, draft)`。`session` 由宿主认证，必须是目标账号的有效会话。核对报告并确认后调用 `apply_blueprints(session, ImportedBlueprintChange(id=..., source_lock=..., body=...))`。`body` 使用相同的 `BlueprintApply` 类型。受信审批与普通接口隔离。桥、特权绑定、同步权限不能通过该入口重写。变更后同步器须按新锁重新读取组件编号，在 `SyncBatch` 中传 `expected_lock_id` 和原 `source_lock`。见[真实服务测试](tests/test_blueprint_history.py)。
+
 ## 存档后端
 
 新建、受信导入、复制和恢复工作区默认使用 **BlobDB**。服务器可用 `create_app(store_backend='sqlite')`，离线命令可用 `python -m meanwhile.cli --backend sqlite create demo '{"packs":[]}'`，只影响新目标。HTTP 请求不能选择存储后端或路径。

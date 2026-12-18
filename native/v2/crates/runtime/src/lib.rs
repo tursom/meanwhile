@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 #[cfg(test)]
 mod continuation_tests;
 mod eval;
+pub mod evolution;
+pub mod transitions;
 pub use eval::validate_value;
 mod pipeline;
 mod protocol;
@@ -62,14 +64,17 @@ fn missing() -> KernelError {
 }
 fn check_lock(snapshot: &dyn Snapshot, packs: &CompiledPackSet) -> Result<(), KernelError> {
     let locks = snapshot.locked_packs();
-    if !locks.is_empty()
-        && (locks.len() != packs.pack_order.len()
-            || locks
-                .iter()
-                .zip(&packs.pack_order)
-                .any(|((id, v, d), (name, version))| {
-                    id != name || v != version || *d != packs.pack_digest
-                }))
+    if snapshot
+        .blueprint_lock()
+        .is_some_and(|lock| lock.digest != packs.pack_digest)
+        || !locks.is_empty()
+            && (locks.len() != packs.pack_order.len()
+                || locks
+                    .iter()
+                    .zip(&packs.pack_order)
+                    .any(|((id, v, d), (name, version))| {
+                        id != name || v != version || *d != packs.pack_digest
+                    }))
     {
         return Err(KernelError::new(
             ErrorCode::VersionConflict,
@@ -79,6 +84,21 @@ fn check_lock(snapshot: &dyn Snapshot, packs: &CompiledPackSet) -> Result<(), Ke
     Ok(())
 }
 impl RuntimeEngine {
+    /// Resolve the exact program for a suspended query or write. The atomic
+    /// claim, authorization and current-head check still happen in `take`.
+    pub fn continuation_position(
+        &self,
+        key: &ContinuationToken,
+    ) -> Result<(String, Revision), KernelError> {
+        let table = self.continuations.lock().map_err(|_| invalid())?;
+        let active = table
+            .entries
+            .get(&key.0)
+            .and_then(Option::as_ref)
+            .ok_or_else(invalid)?;
+        Ok((active.branch.clone(), active.revision))
+    }
+
     pub fn new(plan_cache: Arc<PlanCache>, operators: OperatorRegistry) -> Self {
         Self {
             _plan_cache: plan_cache,

@@ -2,6 +2,51 @@ use super::*;
 use crate::blocks::Resident;
 
 impl Root {
+    pub fn scope_ids(&self) -> impl Iterator<Item = &ScopeId> {
+        self.scopes.keys()
+    }
+    pub fn nodes_at(
+        &self,
+        scope: &ScopeId,
+        loader: &mut impl Loader,
+    ) -> Result<Vec<Arc<Node>>, KernelError> {
+        loader.load(&self.scopes[scope])?.nodes.values_at(loader)
+    }
+    pub fn edges_at(
+        &self,
+        scope: &ScopeId,
+        loader: &mut impl Loader,
+    ) -> Result<Vec<Arc<Edge>>, KernelError> {
+        loader.load(&self.scopes[scope])?.edges.values_at(loader)
+    }
+    pub fn visit_with(
+        &self,
+        nodes: impl Fn(&ScopeId) -> Result<Vec<Arc<Node>>, KernelError>,
+        edges: impl Fn(&ScopeId) -> Result<Vec<Arc<Edge>>, KernelError>,
+        visit: &mut crate::EntityVisitor<'_>,
+    ) -> Result<(), KernelError> {
+        for scope in self.scope_ids() {
+            let mut nodes = nodes(scope)?;
+            nodes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+            for node in nodes {
+                let entity = EntityRef::Persistent {
+                    scope: scope.clone(),
+                    id: EntityId::Node(node.id.clone()),
+                };
+                visit(&entity, &node.components, node.generation.0)?;
+            }
+            let mut edges = edges(scope)?;
+            edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+            for edge in edges {
+                let entity = EntityRef::Persistent {
+                    scope: scope.clone(),
+                    id: EntityId::Edge(edge.id.clone()),
+                };
+                visit(&entity, &edge.components, edge.generation.0)?;
+            }
+        }
+        Ok(())
+    }
     pub fn node_at(
         &self,
         scope: &ScopeId,
@@ -97,6 +142,16 @@ impl Root {
 }
 
 impl Snapshot for Block<Root> {
+    fn blueprint_lock(&self) -> Option<&crate::BlueprintLock> {
+        self.meta.blueprint.as_ref().map(|b| &b.lock)
+    }
+    fn visit_entities(&self, visit: &mut crate::EntityVisitor<'_>) -> Result<(), KernelError> {
+        self.visit_with(
+            |scope| self.nodes_at(scope, &mut Resident),
+            |scope| self.edges_at(scope, &mut Resident),
+            visit,
+        )
+    }
     fn revision(&self) -> Revision {
         self.revision
     }

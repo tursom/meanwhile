@@ -113,8 +113,8 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(error.exception.code, ErrorCode.VERSION_CONFLICT)
             self.assertFalse(destination.exists())
         migration.convert(self.target, destination, options=options)
-        with workload.opened(destination, 'sqlite') as db:
-            workload.check_commit(db.apply('bench', workload.request(1, 'new', 'after restore')), 2)
+        with migration._opened(destination, options) as db:
+            workload.check_commit(db.apply('store', workload.request(1, 'new', 'after restore')), 2)
 
     def test_every_view_and_receipt_across_page_boundaries(self):
         for count, diverse in ((0, False), (65, False), (130, True)):

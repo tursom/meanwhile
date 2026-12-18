@@ -2,6 +2,45 @@ use super::*;
 use crate::blocks::Visitor;
 use crate::migration::{Rows, RECEIPT_LOCK};
 
+// Earlier programs stored posting lists and a reverse row for each entity.
+// Decode every old child under its original CAS type before discarding it.
+// These structures are never used to answer a query or write a new index.
+#[derive(Clone, Serialize, Deserialize)]
+struct LegacyIndex {
+    ordered: Pages<(Vec<Value>, EntityId), u8>,
+    search: Hamt<String, Pages<EntityId, u32>>,
+    rows: Hamt<EntityId, LegacyRow>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+enum LegacyRow {
+    Ordered(Vec<Value>),
+    Search(BTreeMap<String, u32>),
+}
+
+impl Content for LegacyRow {
+    fn encode(&self, h: &mut Sha256) {
+        match self {
+            Self::Ordered(key) => {
+                0u8.encode(h);
+                key.encode(h);
+            }
+            Self::Search(terms) => {
+                1u8.encode(h);
+                terms.encode(h);
+            }
+        }
+    }
+}
+impl Content for LegacyIndex {
+    fn encode(&self, h: &mut Sha256) {
+        self.ordered.encode(h);
+        self.search.encode(h);
+        self.rows.encode(h);
+    }
+    links!(ordered, search, rows);
+}
+
 // config/2 only. Preserve both the MessagePack field order and the old CAS
 // digest, including derived pages we will discard. Arc is wire-transparent.
 type LegacyBuckets = Hamt<NodeId, BTreeMap<CompTypeId, Pages<EdgeId, AdjEntry>>>;
@@ -12,7 +51,7 @@ struct LegacyScope {
     unindexed_edges: u64,
     adj_out: LegacyBuckets,
     adj_in: LegacyBuckets,
-    indexes: BTreeMap<String, Block<Index>>,
+    indexes: BTreeMap<String, Block<LegacyIndex>>,
     inbox: Block<Pages<u64, DeliveryRecord>>,
     delivered: u64,
 }
@@ -38,6 +77,23 @@ fn entries<K: Content + Ord, V: Content>(map: &Hamt<K, V>) -> impl Iterator<Item
 }
 
 impl Root {
+    /// Config/3 predates the document index. Scope headers and adjacency
+    /// stayed identical, but the indexed children have a different CAS type.
+    pub(crate) fn read_posting_graph(
+        &mut self,
+        reader: &mut (impl Visitor<Error = KernelError> + Loader),
+    ) -> Result<(), KernelError> {
+        self.audit.walk(reader)?;
+        for block in self.scopes.values_mut() {
+            let scope = block.hydrate(reader)?;
+            for (_, index) in std::mem::take(&mut scope.indexes) {
+                Block::<LegacyIndex>::unresolved(index.hash()).walk(reader)?;
+            }
+            scope.walk(reader)?;
+        }
+        Ok(())
+    }
+
     /// Working::load has authenticated the unchanged root header. Resolve each
     /// scope under its original type, then derive both directions from edges.
     pub(crate) fn upgrade_v2(
@@ -51,7 +107,6 @@ impl Root {
             let mut scope = Scope {
                 nodes: old.nodes.clone(),
                 edges: old.edges.clone(),
-                indexes: old.indexes.clone(),
                 inbox: old.inbox.clone(),
                 delivered: old.delivered,
                 ..Default::default()
@@ -148,7 +203,7 @@ impl Root {
             audit: self.audit.clone(),
             ..initial.clone()
         };
-        if root.audit.contains_key(RECEIPT_LOCK) {
+        if receipt_lock.is_some() && root.audit.contains_key(RECEIPT_LOCK) {
             return Err(invalid("reserved migration audit key already present"));
         }
         if let Some(lock) = receipt_lock {

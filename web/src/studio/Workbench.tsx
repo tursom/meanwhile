@@ -188,7 +188,8 @@ function WorkspacePanel({ id, branch, revision, schema, scopes, onCommit }: Prop
           </div>
           <Editor key={JSON.stringify([operation.name, scope])} operation={operation} scope={scope}
             id={id} branch={branch} revision={revision} run={run} clear={clear}/>
-          {result && <Receipt name={operation.name} result={result}/>}
+          {result && (result.status === 'done' && result.revision !== revision ?
+            <p className="muted">分支已更新，请重新执行查询。</p> : <Receipt name={operation.name} result={result}/>)}
         </> : <p className="muted">当前蓝图没有可用的行动、查询或视图。</p>}
     </fieldset>
     {busy && <span role="status">正在等待服务端回执…</span>}

@@ -5,6 +5,15 @@
 
 ---
 
+## 存档蓝图管理增补
+
+本节将[存档蓝图管理](blueprint_evolution.md)对下列原始契约的变更集中列出。六个 PyO3 函数、现有错误码、事件信封及分层边界保持不变。
+
+- §3 的 `BlueprintDoc` 增加可选 `migrations` 和 `installation`，类型见 [AST](../../native/v2/crates/blueprint/src/ast.rs)。缺省值不进入旧文档的规范字节。`compile_inherited` 和 `PlanCache::get_or_compile_inherited` 接受已有组件布局，编译摘要包含有效布局和算法标识。
+- §5 的 `config/4` 引入 [BlueprintLock 和 BlueprintChange](../../native/v2/crates/store/src/blueprint.rs)。[Snapshot 与 WorldStore](../../native/v2/crates/store/src/lib.rs) 增加 `blueprint_lock`、`visit_entities`、`undo_target` 和 `evolve`，用于锁定版本、遍历旧图和发布一次受控变更。`config/3` 禁止蓝图写入。跨锁 `Diff` 同时返回两侧锁，跨锁撤销在时间线上带 `op=undo_blueprint`。
+- §6–7 的 `RuntimeEngine::continuation_position` 在续算前定位原程序。运行时负责目标图和索引计划。`StoreOptions.roots` 区分旧单锁存储与新格式，`manage` 私有命令见 [blueprints.rs](../../native/v2/crates/py/src/blueprints.rs)，经 `EnginePort.blueprint` 传递结构化结果。客户端不得提交原生指令、布局或补丁。
+- §8 的 `GET .../studio` 支持 `branch` 和 `at`，执行请求可声明 `expected_lock_id`。新增 `GET .../blueprints`、`GET .../blueprints/updates`、`GET .../blueprints/history` 和 `POST .../blueprints/resolve` 使用 `manage`。`POST .../blueprints/preview`、`POST .../blueprints/apply` 使用 `author` 并绑定管理选择，应用要求显式确认。请求与返回类型见 [DTO](../../meanwhile/contracts/blueprints.py) 和 [OpenAPI](../../schema/openapi.json)。
+
 ## 全文检索增补
 
 - `index_upsert` 的全文行使用 `document: Value::Str`，按声明顺序以空格连接字段和列表中的字符串。`Snapshot` 读取指定快照和 Scope 的文档；`IndexPageReader` 在向检索引擎提供文档前裁剪不可见组件、字段和实体。旧的 `terms` 倒排数据不兼容，不得按新文档读取。

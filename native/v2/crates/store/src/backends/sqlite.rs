@@ -74,6 +74,92 @@ pub(super) struct Database {
     pid: u32,
 }
 
+/// Never initialize or checkpoint a conversion input.
+pub(super) fn offline<T>(path: &Path, run: impl FnOnce(&dyn Kv) -> Result<T>) -> Result<T> {
+    if check_path(path)? {
+        return Err(invalid());
+    }
+    // READ_ONLY alone still creates -shm and -wal sidecars. An immutable
+    // reader ignores journals, so first require a checkpointed snapshot.
+    for suffix in ["-wal", "-journal"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match fs::symlink_metadata(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Ok(m) if m.is_file() && m.len() == 0 => (),
+            _ => {
+                return Err(KernelError::new(
+                    ErrorCode::VersionConflict,
+                    "conversion requires a checkpointed SQLite snapshot",
+                ))
+            }
+        }
+    }
+    // Encode the entire path, including any '?' or '#' in a filename. Only
+    // the fixed suffix below is ever interpreted as URI options.
+    let mut uri = String::from("file:");
+    for byte in path.as_os_str().as_encoded_bytes() {
+        use std::fmt::Write;
+        write!(uri, "%{byte:02X}").unwrap();
+    }
+    uri.push_str("?immutable=1");
+    let mut conn = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(sql)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF")
+        .map_err(sql)?;
+    let tx = conn.transaction().map_err(sql)?;
+    check_schema(&tx, false)?;
+    run(&Rows {
+        conn: &tx,
+        write: false,
+    })
+}
+
+fn check_schema(tx: &Connection, fresh: bool) -> Result<()> {
+    let app: i64 = tx
+        .query_row("PRAGMA application_id", [], |r| r.get(0))
+        .map_err(sql)?;
+    let version: i64 = tx
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(sql)?;
+    if fresh && app == 0 && version == 0 {
+        let empty: bool = tx
+            .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+                r.get(0)
+            })
+            .map_err(sql)?;
+        if !empty {
+            return Err(invalid());
+        }
+        tx.execute_batch(SCHEMA).map_err(sql)?;
+        tx.pragma_update(None, "application_id", APPLICATION)
+            .map_err(sql)?;
+        tx.pragma_update(None, "user_version", VERSION)
+            .map_err(sql)?;
+        return Ok(());
+    }
+    if app != APPLICATION || version != VERSION {
+        return Err(invalid());
+    }
+    let matches: bool = tx
+        .query_row(
+            "SELECT count(*)=1 AND min(sql)=? FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
+            [SCHEMA],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    if !matches {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl Database {
     pub(super) fn open(path: &Path) -> Result<Self> {
         let fresh = check_path(path)?;
@@ -93,41 +179,7 @@ impl Database {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let app: i64 = tx
-            .query_row("PRAGMA application_id", [], |r| r.get(0))
-            .map_err(sql)?;
-        let version: i64 = tx
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(sql)?;
-        if fresh && app == 0 && version == 0 {
-            let empty: bool = tx
-                .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
-                    r.get(0)
-                })
-                .map_err(sql)?;
-            if !empty {
-                return Err(invalid());
-            }
-            tx.execute_batch(SCHEMA).map_err(sql)?;
-            tx.pragma_update(None, "application_id", APPLICATION)
-                .map_err(sql)?;
-            tx.pragma_update(None, "user_version", VERSION)
-                .map_err(sql)?;
-        } else {
-            if app != APPLICATION || version != VERSION {
-                return Err(invalid());
-            }
-            let matches: bool = tx
-                .query_row(
-                    "SELECT count(*)=1 AND min(sql)=? FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
-                    [SCHEMA],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?;
-            if !matches {
-                return Err(invalid());
-            }
-        }
+        check_schema(&tx, fresh)?;
         tx.commit().map_err(sql)?;
         let mode: String = conn
             .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))

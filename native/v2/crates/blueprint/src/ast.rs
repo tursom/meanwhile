@@ -23,7 +23,7 @@ pub enum ComponentRole {
     Primary,
     Auxiliary,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldSchema {
     #[serde(rename = "type")]
@@ -112,6 +112,59 @@ pub struct ExtensionPoint {
 pub struct Occurrence {
     pub fields: Params,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Migration {
+    pub id: String,
+    pub from: u32,
+    pub to: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_doc_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::wire::unique_map")]
+    pub params: BTreeMap<String, FieldSchema>,
+    pub steps: Vec<MigrationStep>,
+    #[serde(default)]
+    pub assertions: Vec<MigrationAssertion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MigrationStep {
+    TransformComponent {
+        component: CompRef,
+        #[serde(deserialize_with = "crate::wire::unique_map")]
+        fields: BTreeMap<String, ExprAst>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigrationAssertion {
+    pub component: CompRef,
+    pub expr: ExprAst,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Installation {
+    #[serde(default, deserialize_with = "crate::wire::unique_map")]
+    pub params: BTreeMap<String, FieldSchema>,
+    pub steps: Vec<InstallationStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InstallationStep {
+    AttachComponent {
+        target: TargetKind,
+        select: ExprAst,
+        component: CompRef,
+        #[serde(default, deserialize_with = "crate::wire::unique_map")]
+        fields: BTreeMap<String, ExprAst>,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlueprintDoc {
@@ -144,6 +197,10 @@ pub struct BlueprintDoc {
     pub queries: BTreeMap<String, QuerySpec>,
     #[serde(default)]
     pub views: BTreeMap<String, ViewSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrations: Vec<Migration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<Installation>,
     #[serde(skip)]
     pub(crate) spans: BTreeMap<String, (u32, u32)>,
 }

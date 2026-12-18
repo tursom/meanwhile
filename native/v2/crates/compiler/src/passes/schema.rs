@@ -2,6 +2,9 @@ use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Ty {
+    // Only during target-only validation of a migration. Executable plans
+    // are compiled again with the actual source fields bound.
+    UnboundOld,
     Null,
     Bool,
     Int,
@@ -73,7 +76,7 @@ impl Ty {
     }
 
     pub fn expect(&self, actual: &Self) -> Check<()> {
-        if self.accepts(actual) {
+        if self.accepts(actual) || *actual == Self::UnboundOld {
             Ok(())
         } else {
             Err(error(
@@ -94,7 +97,7 @@ pub(super) fn field_type(comp: &CompiledCompSchema, field: &str) -> Check<Ty> {
     )
 }
 
-fn validate_field(field: &FieldSchema) -> Check<()> {
+pub(super) fn validate_field(field: &FieldSchema) -> Check<()> {
     let ty = Ty::parse(&field.ty)?;
     if (field.min.is_some() || field.max.is_some()) && !ty.required().numeric()
         || matches!((field.min, field.max), (Some(a), Some(b)) if a > b)
@@ -132,12 +135,67 @@ enum Priority {
     Node,
 }
 
-pub(super) fn validate(
+pub(super) fn layout(
     packs: &Packages,
-    filters: &access::FilterUsage,
-    plan: &mut CompiledPackSet,
-) -> Check<()> {
-    let mut declarations = BTreeMap::new();
+    inherited: &BTreeMap<String, CompTypeId>,
+) -> Check<BTreeMap<String, CompTypeId>> {
+    let filters = access::validate(packs)?;
+    let mut occupied = BTreeSet::new();
+    let mut layout = BTreeMap::new();
+    let mut pending = BTreeSet::new();
+    for &doc in &packs.order {
+        for (name, spec) in &doc.components {
+            let full = format!("{}.{name}", doc.pack.id);
+            if let Some(&id) = inherited.get(&full) {
+                if !occupied.insert(id.0)
+                    || (id.0 < CompBitset::BITS && spec.target == TargetKind::Node)
+                {
+                    return Err(at(
+                        invalid(format!(
+                            "invalid or duplicate inherited ID {} for {full}",
+                            id.0
+                        )),
+                        doc,
+                        &format!("components.{name}"),
+                    ));
+                }
+                layout.insert(full, id);
+                continue;
+            }
+            let priority = match spec.target {
+                TargetKind::Node => Priority::Node,
+                _ if filters.any.contains(&full) => Priority::RequiredAny,
+                _ if filters.all.contains(&full) => Priority::RequiredAll,
+                TargetKind::Edge => Priority::Edge,
+                TargetKind::Any => Priority::Any,
+            };
+            pending.insert((priority, full));
+        }
+    }
+    if let Some(name) = inherited.keys().find(|name| !layout.contains_key(*name)) {
+        return Err(invalid(format!("missing inherited component {name}")));
+    }
+    // Walk holes in ascending order. Even a locked u32::MAX must leave lower
+    // vacancies usable. Only nodes force the cursor past the mask range.
+    let mut next = 0u64;
+    for (priority, full) in pending {
+        if priority == Priority::Node {
+            next = next.max(u64::from(CompBitset::BITS));
+        }
+        loop {
+            let id = u32::try_from(next).map_err(|_| invalid("too many components"))?;
+            next += 1;
+            if !occupied.contains(&id) {
+                layout.insert(full, CompTypeId(id));
+                break;
+            }
+        }
+    }
+    Ok(layout)
+}
+
+pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()> {
+    let mut components = BTreeMap::new();
     for &doc in &packs.order {
         for (path, names) in [
             ("components", doc.components.keys().collect::<Vec<_>>()),
@@ -176,28 +234,8 @@ pub(super) fn validate(
                 ));
             }
             let full = format!("{}.{name}", doc.pack.id);
-            let priority = match spec.target {
-                TargetKind::Node => Priority::Node,
-                _ if filters.any.contains(&full) => Priority::RequiredAny,
-                _ if filters.all.contains(&full) => Priority::RequiredAll,
-                TargetKind::Edge => Priority::Edge,
-                TargetKind::Any => Priority::Any,
-            };
-            declarations.insert((priority, full), (doc, path, spec));
+            components.insert(plan.comp_by_name[&full], (doc, path, spec));
         }
-    }
-    let mut components = BTreeMap::new();
-    let mut next = 0u64;
-    for ((priority, full), (doc, path, spec)) in declarations {
-        if priority == Priority::Node {
-            next = next.max(u64::from(CompBitset::BITS));
-        }
-        let id = CompTypeId(
-            u32::try_from(next).map_err(|_| at(invalid("too many components"), doc, &path))?,
-        );
-        next += 1;
-        plan.comp_by_name.insert(full, id);
-        components.insert(id, (doc, path, spec));
     }
     let mut edges = BTreeMap::new();
     for (&id, (doc, path, spec)) in &components {

@@ -11,15 +11,25 @@ from pydantic import ValidationError
 
 from meanwhile.apps.collab import ChangeService, ImpactQueryService, ReviewService
 from meanwhile.apps.core import MeanwhileError, Scheduler, WorkspaceUnitOfWork
+from meanwhile.apps.core.blueprints import offline_blueprint
 from meanwhile.apps.core.local import (
-    DEFAULT_BACKEND, Create, Delete, DiskQuota, LocalWorkspaces, NamedPosition, Position, RestorePosition,
+    DEFAULT_BACKEND, Create, Delete, DiskQuota, LocalWorkspaces, Name, NamedPosition, Position, RestorePosition,
     folder, read_packs, usage,
 )
 from meanwhile.apps.core.native import NativeEngine
 from meanwhile.apps.core.workspace import canonical
 from meanwhile.apps.story import AuthorService, CastingService, PlayService
 from meanwhile.contracts import ApplyRequest, ErrorCode, QueryRequest, ResumeRequest
-from meanwhile.contracts.protocol import Timeline
+from meanwhile.contracts.protocol import DTO, U64, Timeline
+
+
+BLUEPRINT_OPS = ('blueprints', 'blueprint-updates', 'blueprint-history',
+                 'blueprint-resolve', 'blueprint-preview', 'blueprint-apply')
+
+
+class StudioRequest(DTO):
+    branch: Name = 'main'
+    at: U64 | None = None
 
 
 class LocalEvents:
@@ -45,7 +55,10 @@ def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, 
     if op == 'show':
         return host.describe(key)
     if op == 'studio':
-        return host.studio.schema(host.open(key)['docs']).model_dump(by_alias=True)
+        snapshot = StudioRequest.model_validate(body)
+        return host.studio_at(key, snapshot.branch, snapshot.at).model_dump(by_alias=True)
+    if op in BLUEPRINT_OPS:
+        return offline_blueprint(host, unit, op, key, body)
     if op == 'timeline':
         host.open(key)
         return service.manage(key, Timeline(cmd='timeline', **{'branch': 'main', 'limit': 20, **body}))
@@ -68,8 +81,12 @@ def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, 
         token = host.authority(key, owner, 1, perms, write=write)
         if op == 'resume':
             return service.resume(key, ResumeRequest(token=token, **body))
+        expected_lock = body.get('expected_lock_id')
+        payload = {name: value for name, value in body.items() if name != 'expected_lock_id'}
         if not write:
-            req = QueryRequest(token=token, **body)
+            req = QueryRequest(token=token, **payload)
+            if req.overlays or expected_lock is not None:
+                req.at = host.check_layout(key, req.branch, req.at, expected_lock)
             if op in ('impact', 'search'):
                 return ImpactQueryService(service).execute(key, req)
             if op == 'form':
@@ -78,14 +95,19 @@ def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, 
         if op in ('author-preview', 'author-apply'):
             with host.isolated(key) as isolated:
                 author = AuthorService(isolated, host.approval_key(key))
-                draft = body.copy()
+                if op == 'author-apply':
+                    if payload.pop('confirm', False) is not True:
+                        raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'confirmation required')
+                    approval = payload.pop('approval')
+                req = ApplyRequest(token=token, **payload)
+                if req.batch.overlays or expected_lock is not None:
+                    host.check_layout(key, req.branch, req.expected_rev, expected_lock)
                 if op == 'author-preview':
-                    return author.preview(key, ApplyRequest(token=token, **draft))
-                if draft.pop('confirm', False) is not True:
-                    raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'confirmation required')
-                approval = draft.pop('approval')
-                return author.apply(key, ApplyRequest(token=token, **draft), approval)
-        req = ApplyRequest(token=token, **body)
+                    return author.preview(key, req)
+                return author.apply(key, req, approval)
+        req = ApplyRequest(token=token, **payload)
+        if req.batch.overlays or expected_lock is not None:
+            host.check_layout(key, req.branch, req.expected_rev, expected_lock)
         if op == 'casting-preview':
             return CastingService(service).preview(key, req)
         if op == 'change':
@@ -131,12 +153,15 @@ def main(argv=None) -> int:
     parser.add_argument('--follow', action='store_true', help='resume from one JSON payload per stdin line')
     parser.add_argument('op', choices='list packs show studio timeline create branches fork tag undo delete '
                         'copy archive restore apply turn query context verify resume form casting-preview '
-                        'author-preview author-apply change review impact search'.split())
+                        'author-preview author-apply change review impact search'.split() + list(BLUEPRINT_OPS))
     parser.add_argument('workspace', nargs='?', default='')
-    parser.add_argument('json', nargs='?', default='{}', help='request object or - for stdin')
+    parser.add_argument('json', nargs='?', default='{}', help='request object or - for stdin '
+                        '(required for blueprint-preview and blueprint-apply)')
     args = parser.parse_args(argv)
     try:
-        body = json.loads((sys.stdin.readline() if args.follow else sys.stdin.read())
+        if args.op in ('blueprint-preview', 'blueprint-apply') and args.json != '-':
+            raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'use - to read blueprint credentials from stdin')
+        body = json.loads((sys.stdin.readline() if args.follow and args.op not in BLUEPRINT_OPS else sys.stdin.read())
                           if args.json == '-' else args.json)
         if not isinstance(body, dict) or 'token' in body:
             raise ValueError('expected a request without credentials')
@@ -147,6 +172,8 @@ def main(argv=None) -> int:
     except MeanwhileError as exc:
         error = exc
     except (ValidationError, ValueError, KeyError, TypeError) as exc:
-        error = MeanwhileError(ErrorCode.SCHEMA_INVALID, str(exc))
+        # Pydantic's default messages can include the complete signed request.
+        detail = 'invalid blueprint request' if args.op in BLUEPRINT_OPS else str(exc)
+        error = MeanwhileError(ErrorCode.SCHEMA_INVALID, detail)
     print(json.dumps(error.envelope(), ensure_ascii=False), file=sys.stderr)
     return 1

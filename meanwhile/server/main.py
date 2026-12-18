@@ -20,7 +20,7 @@ from .accounts import Accounts
 from .host import Deployment
 from .jobs import TrustedJobs
 from .policy import audit_route_policies, authorize
-from .routers import execution, identity, stories, workspaces
+from .routers import blueprints, execution, identity, stories, workspaces
 
 
 STATUS = {
@@ -85,7 +85,7 @@ def create_app(*, root: Path | None = None, mode: Literal['single', 'multi'] = '
     for error in (MeanwhileError, HTTPException, AccountError, RequestValidationError,
                   ValidationError, LockException, Exception):
         app.add_exception_handler(error, error_response)
-    for router in (identity, workspaces, stories, execution):
+    for router in (identity, workspaces, stories, execution, blueprints):
         router.register(app)
     audit_route_policies(app)
     return app

@@ -42,8 +42,8 @@ def server():
 def test_audit_covers_excluded_and_nested_routes(tmp_path):
     app = create_app(root=tmp_path)
     spec = app.openapi()
-    assert len(spec['paths']) == 33
-    assert sum(len(p) for p in spec['paths'].values()) == 38
+    assert len(spec['paths']) == 39
+    assert sum(len(p) for p in spec['paths'].values()) == 44
     for group in spec['paths'].values():
         for endpoint in group.values():
             assert endpoint['responses']['default']['content']['application/json']['schema'] == {

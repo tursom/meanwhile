@@ -1,4 +1,5 @@
 """In-process deployment jobs. Only trusted adapters supply documents and facts."""
+from graphlib import TopologicalSorter
 from hmac import compare_digest, digest as mac
 from itertools import chain
 from urllib.parse import quote
@@ -7,12 +8,14 @@ import portalocker
 from pydantic import Field
 
 from meanwhile.apps.core import MeanwhileError, WorkspaceUnitOfWork
+from meanwhile.apps.core.blueprints import BlueprintService, Credential
 from meanwhile.apps.core.local import DiskQuota, Name
 from meanwhile.apps.core.workspace import canonical, digest
 from meanwhile.contracts import ApplyRequest, AuthorityToken, BudgetLimit, ErrorCode, ScopeGrant, StoreOptions, Value
+from meanwhile.contracts.blueprints import BlueprintApply, BlueprintDraft, BlueprintPreview
 from meanwhile.contracts.protocol import CommandCall, DTO, EphemeralBatch, Persistent, U64
 
-from .accounts import Accounts
+from .accounts import Accounts, Principal
 from .host import Deployment
 
 
@@ -22,11 +25,24 @@ class ImportWorkspace(DTO):
     options: StoreOptions
 
 
+class LibraryImport(DTO):
+    """Verified local workshop documents. No URL, credentials or raw database paths."""
+    expected_revision: Name
+    documents: list[dict] = Field(min_length=1, max_length=64)
+
+
+class ImportedBlueprintChange(DTO):
+    id: Name
+    source_lock: Name
+    body: BlueprintApply
+
+
 class SyncBatch(DTO):
     id: Name
     source_lock: Name
     branch: Name = 'main'
     expected_rev: U64
+    expected_lock_id: str | None = None
     event_id: Name
     commands: list[CommandCall] = Field(min_length=1)
     overlays: list[EphemeralBatch] = Field(default_factory=list)
@@ -84,12 +100,63 @@ class TrustedJobs:
         epoch = self.accounts.read(uid)['epoch']
         quota = DiskQuota(self.deployment.root, self.deployment.quota,
                           lambda user, rev: self.accounts.read(user)['epoch'] == rev, portalocker.Lock)
-        with self.deployment.use(uid, job.id) as owner:
+        keys = () if isinstance(job, LibraryImport) else (job.id,)
+        with self.deployment.use(uid, *keys) as owner:
             unit = WorkspaceUnitOfWork(self.deployment.scheduler, quota, owner.events)
-            return unit.run(principal=uid, epoch=epoch, workspace_id=job.id,
-                            branch=job.branch if isinstance(job, SyncBatch) else 'main', topic=topic,
+            branch = job.branch if isinstance(job, SyncBatch) else 'main'
+            if isinstance(job, ImportedBlueprintChange):
+                branch = job.body.draft.branch
+            return unit.run(principal=uid, epoch=epoch, workspace_id=keys[0] if keys else '',
+                            branch=branch, topic=topic,
                             bytes_needed=65536 + len(canonical(job.model_dump())),
                             commit=lambda: commit(owner.host, epoch))
+
+    def import_library(self, uid: str, request: LibraryImport) -> dict:
+        """Stage the verified closure for selection. This does not touch a world."""
+        job = request.model_copy(deep=True)
+
+        def install(host, _epoch):
+            library = host.library()
+            if library.catalog()['revision'] != job.expected_revision:
+                raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'library changed')
+            # Compile the isolated closure first. An unrelated local package must
+            # never satisfy an omitted dependency of a signed release.
+            host.engine.compile_blueprint(job.documents)
+            docs = {d['pack']['id']: d for d in job.documents}
+            graph = {key: [dep['id'] for dep in d.get('requires', [])] for key, d in docs.items()}
+            for key in TopologicalSorter(graph).static_order():
+                library = library.edit(key, docs[key], library.catalog()['revision'])
+            return host.publish_library(library)
+
+        return self._run(uid, job, 'library.packs', install)
+
+    def _imported(self, host, key, origin, session):
+        source = host.open(key).get('source')
+        if not source or not origin.isascii() or not compare_digest(source_lock(host, key, source), origin):
+            raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'import source or workspace changed')
+        if session.kind != 'session':
+            raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'active owner session required')
+        owner = Credential(**vars(session))
+
+        def current(credential):
+            return credential == owner and self.accounts.current(session, session.user_id, session.epoch)
+
+        return BlueprintService(host, key, owner, current, verified_source=origin)
+
+    def preview_blueprints(self, session: Principal, key: str, origin: str, draft: BlueprintDraft) -> dict:
+        """An authenticated adapter verifies its upstream version before requesting review."""
+        with self.deployment.use(session.user_id, key) as owner:
+            service = self._imported(owner.host, key, origin, session)
+            resolution = service.resolve(draft)
+            if resolution['status'] != 'resolved':
+                return resolution
+            preview = BlueprintPreview(draft=draft, selection=resolution['selection'])
+            return {**service.preview(preview), 'selection': preview.selection}
+
+    def apply_blueprints(self, session: Principal, request: ImportedBlueprintChange) -> dict:
+        job = request.model_copy(deep=True)
+        return self._run(session.user_id, job, 'workspace.commit',
+                         lambda host, _epoch: self._imported(host, job.id, job.source_lock, session).apply(job.body))
 
     def import_workspace(self, uid: str, request: ImportWorkspace) -> dict:
         job = request.model_copy(deep=True)
@@ -125,7 +192,8 @@ class TrustedJobs:
             if (not source or not job.source_lock.isascii()
                     or not compare_digest(source_lock(host, job.id, source), job.source_lock)):
                 raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'import source or workspace changed')
-            actions = host.studio.schema(info['docs']).ops.actions
+            host.check_layout(job.id, job.branch, job.expected_rev, job.expected_lock_id)
+            actions = host.studio_at(job.id, job.branch, job.expected_rev).ops.actions
             if any(c.scope not in info['scopes'] or c.action not in actions
                    or actions[c.action].required_perm != 'system_sync' for c in job.commands):
                 raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'expected a system synchronization action')

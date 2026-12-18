@@ -350,6 +350,8 @@ class InitialBinding(DTO):
 
 class StoreOptions(DTO):
     docs: list[dict[str, Any]] = Field(default_factory=list)
+    # None opens the legacy single-lock format. An empty list is a real empty genesis lock.
+    roots: list[str] | None = None
     bridges: list[BridgeSpec] = Field(default_factory=list)
     initial_nodes: dict[str, list[str]] = Field(default_factory=dict)
     initial_components: dict[str, dict[str, InitialComponents]] = Field(default_factory=dict)

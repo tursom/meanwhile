@@ -2,7 +2,7 @@ from fastapi import FastAPI, Request
 
 from meanwhile.apps.core.local import Create, Delete, NamedPosition, Position, RestorePosition
 from meanwhile.contracts import CompiledSummary
-from meanwhile.contracts.protocol import DTO, Timeline
+from meanwhile.contracts.protocol import DTO, Timeline, U64
 from meanwhile.server.host import tenant, workspace, write
 from meanwhile.server.policy import policy
 
@@ -101,9 +101,9 @@ def register(app: FastAPI):
 
     @app.get(item + '/studio')
     @policy(scope='manage')
-    def studio(request: Request, id: str) -> CompiledSummary:
+    def studio(request: Request, id: str, branch: str = 'main', at: U64 | None = None) -> CompiledSummary:
         with workspace(request, id) as owner:
-            return owner.host.studio.schema(owner.host.open(id)['docs'])
+            return owner.host.studio_at(id, branch, at)
 
     @app.get('/api/v2/library/packs')
     @policy(scope='manage')

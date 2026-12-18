@@ -1,5 +1,6 @@
 mod access;
 mod dag;
+pub mod evolution;
 mod expr;
 mod lower;
 pub mod migration;
@@ -35,15 +36,36 @@ fn ident(name: &str) -> bool {
 
 pub(super) fn compile(
     docs: &[BlueprintDoc],
+    inherited: Option<&BTreeMap<String, CompTypeId>>,
     cache: Option<&PlanCache>,
 ) -> Check<Arc<CompiledPackSet>> {
     let packs = Packages::new(docs)?;
     let digest = lower::digest(&packs)?;
+    // Cold reopen supplies the complete table. Hash it directly so hits only
+    // need the canonical documents and IDs. A miss must still validate every
+    // slot. Partial inputs need allocation first to share the same cache key.
+    let mut allocated = None;
+    let digest = match inherited {
+        Some(source) if source.len() == docs.iter().map(|d| d.components.len()).sum::<usize>() => {
+            lower::inherited_digest(digest, source)
+        }
+        Some(source) => {
+            let layout = schema::layout(&packs, source)?;
+            let digest = lower::inherited_digest(digest, &layout);
+            allocated = Some(layout);
+            digest
+        }
+        None => digest,
+    };
     let cached = cache.and_then(|c| c.lookup(digest, None));
     let plan = match cached {
         Some(plan) => plan,
         None => {
-            let plan = Arc::new(build(&packs, digest)?);
+            let layout = match allocated {
+                Some(layout) => layout,
+                None => schema::layout(&packs, inherited.unwrap_or(&BTreeMap::new()))?,
+            };
+            let plan = Arc::new(build(&packs, digest, layout)?);
             cache
                 .and_then(|c| c.lookup(digest, Some(plan.clone())))
                 .unwrap_or(plan)
@@ -68,8 +90,13 @@ pub(super) fn compile(
     Ok(plan)
 }
 
-fn build(packs: &Packages, digest: Hash32) -> Check<CompiledPackSet> {
+fn build(
+    packs: &Packages,
+    digest: Hash32,
+    layout: BTreeMap<String, CompTypeId>,
+) -> Check<CompiledPackSet> {
     let mut plan = CompiledPackSet {
+        comp_by_name: layout,
         pack_digest: digest,
         pack_order: packs
             .order
@@ -78,8 +105,8 @@ fn build(packs: &Packages, digest: Hash32) -> Check<CompiledPackSet> {
             .collect(),
         ..Default::default()
     };
-    let filters = access::validate(packs)?;
-    schema::validate(packs, &filters, &mut plan)?;
+    schema::validate(packs, &mut plan)?;
+    evolution::validate(packs, &plan)?;
     lower::lower(packs, &mut plan)?;
     Ok(plan)
 }

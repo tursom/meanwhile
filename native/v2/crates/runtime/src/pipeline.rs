@@ -12,6 +12,7 @@ mod delivery;
 pub(crate) mod migration;
 mod steps;
 mod structure;
+pub(crate) use changes::search_document;
 use steps::Step;
 
 type Stmt = ActionStmt<ExprPlanId, CompTypeId, GraphSpecId>;

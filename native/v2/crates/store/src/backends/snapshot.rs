@@ -73,6 +73,16 @@ impl ColdSnapshot {
     }
 }
 impl Snapshot for ColdSnapshot {
+    fn blueprint_lock(&self) -> Option<&crate::BlueprintLock> {
+        self.root.blueprint_lock()
+    }
+    fn visit_entities(&self, visit: &mut crate::EntityVisitor<'_>) -> Result<()> {
+        self.root.visit_with(
+            |scope| self.read(|l| self.root.nodes_at(scope, l)),
+            |scope| self.read(|l| self.root.edges_at(scope, l)),
+            visit,
+        )
+    }
     fn revision(&self) -> Revision {
         self.root.revision
     }

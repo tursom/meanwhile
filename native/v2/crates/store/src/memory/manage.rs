@@ -82,10 +82,15 @@ impl State {
                 branch,
                 expected_rev,
             } => {
-                self.check_head(&branch, expected_rev)?;
-                let target = self.history[&expected_rev]
-                    .undo_to
-                    .ok_or_else(|| error(ErrorCode::NotFound, "nothing to undo"))?;
+                let target = self.undo_target(&branch, expected_rev)?;
+                if self.history[&expected_rev].meta.lock_id()
+                    != self.history[&target].meta.lock_id()
+                {
+                    return Err(error(
+                        ErrorCode::GuardRejected,
+                        "blueprint_approval_required",
+                    ));
+                }
                 let rev = self.next_revision()?;
                 let base = &self.history[&target];
                 self.publish(
@@ -121,7 +126,19 @@ impl State {
                         scopes.insert(scope.0, map([("from", hash(a)), ("to", hash(b))]));
                     }
                 }
-                Ok(map([("scopes", Value::Map(scopes))]))
+                let locks = (
+                    self.history[&from].meta.lock_id(),
+                    self.history[&to].meta.lock_id(),
+                );
+                if locks.0 != locks.1 {
+                    Ok(map([
+                        ("scopes", Value::Map(scopes)),
+                        ("from_lock", hash(locks.0)),
+                        ("to_lock", hash(locks.1)),
+                    ]))
+                } else {
+                    Ok(map([("scopes", Value::Map(scopes))]))
+                }
             }
             Copy {
                 target_uri,
@@ -172,11 +189,23 @@ impl State {
             .by_ref()
             .take(limit as usize)
             .map(|r| {
-                let parent = self.history[&r].parent;
-                map([
+                let record = &self.history[&r];
+                let parent = record.parent;
+                let mut entry = map([
                     ("revision", revision(r)),
                     ("parent_rev", parent.map(revision).unwrap_or(Value::Null)),
-                ])
+                ]);
+                // The restored data and program may also be reachable through
+                // a normal upgrade. Identify undo by its logical history link.
+                if record.undo_to != parent
+                    && parent
+                        .is_some_and(|p| self.history[&p].meta.lock_id() != record.meta.lock_id())
+                {
+                    if let Value::Map(fields) = &mut entry {
+                        fields.insert("op".into(), Value::Str("undo_blueprint".into()));
+                    }
+                }
+                entry
             })
             .collect();
         let next = lineage

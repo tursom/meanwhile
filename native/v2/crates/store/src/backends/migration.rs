@@ -22,7 +22,7 @@ pub struct Report {
 
 impl Report {
     pub fn needs_upgrade(&self) -> bool {
-        self.legacy || self.format.as_bytes() != CONFIG
+        self.legacy || !matches!(self.format.as_bytes(), CONFIG | blueprints::CONFIG_V4)
     }
 }
 
@@ -38,9 +38,152 @@ pub fn unpack_copy(
     archive::restore_locked(path, uri, &config, &[CONFIG, CONFIG_V2])
 }
 
+/// Offline format-only conversion. Use the stopped config/3 input and its
+/// exact manifest. The destination must be a fresh staging URI. Publish it
+/// only after this function has verified every revision on a cold reopen.
+pub fn convert_copy(
+    uri: &str,
+    destination: &str,
+    packs: &CompiledPackSet,
+    bridges: &[BridgeSpec],
+    lock: BlueprintLock,
+) -> Result<Report> {
+    convert_locked(uri, destination, packs, bridges, lock, None)
+}
+
+/// Allow conversion of pre-document config/3 storage. The caller supplies
+/// the same verified index builder used by the offline config/2 migration.
+pub fn convert_indexed_copy(
+    uri: &str,
+    destination: &str,
+    packs: &CompiledPackSet,
+    bridges: &[BridgeSpec],
+    lock: BlueprintLock,
+    rows: &Rows<'_>,
+) -> Result<Report> {
+    convert_locked(uri, destination, packs, bridges, lock, Some(rows))
+}
+
+fn convert_locked(
+    uri: &str,
+    destination: &str,
+    packs: &CompiledPackSet,
+    bridges: &[BridgeSpec],
+    lock: BlueprintLock,
+    rows: Option<&Rows<'_>>,
+) -> Result<Report> {
+    if lock.inherited || lock.roots.len() != packs.pack_order.len() {
+        return Err(error(
+            ErrorCode::SchemaInvalid,
+            "conversion requires all original packages as roots",
+        ));
+    }
+    let before = Root::initial(packs, bridges.to_vec());
+    let initial = Root::locked(packs, bridges.to_vec(), lock)?;
+    let identity = packs.comp_by_name.values().map(|&id| (id, id)).collect();
+    let (version, config) = blueprints::config(&initial)?;
+    let mut expected = BTreeMap::new();
+    let (head, log) = offline(uri, |kv| {
+        if format(kv)? != CONFIG {
+            return Err(error(
+                ErrorCode::VersionConflict,
+                "conversion requires config/3",
+            ));
+        }
+        let mut old = load(kv, &before, CONFIG)?;
+        let head = kv.get(HEAD)?.ok_or_else(corrupt)?;
+        archive::destination(destination, |dest| {
+            let (log, _, _) = logs(kv, &old, Some(dest))?;
+            dest.put(version, &config)?;
+            blueprints::write_lock(dest, &initial.meta)?;
+            let mut writer = Writer {
+                kv: dest,
+                added: BTreeSet::new(),
+                strings: vec![],
+            };
+            for rev in old.state.history.keys().copied().collect::<Vec<_>>() {
+                let base = match old.resolve(kv, rev, None) {
+                    Ok(root) => root,
+                    Err(e) if e.code == ErrorCode::StorageCorrupt && rows.is_some() => {
+                        // No unverified data is reused from the failed read. Resolve
+                        // every child afresh, authenticating its legacy digest.
+                        let mut graph = (*old.header(kv, rev)?).clone();
+                        graph.read_posting_graph(&mut Reader {
+                            kv,
+                            cache: &mut BlockCache::default(),
+                            depth: 0,
+                        })?;
+                        let mut rebuilt =
+                            graph.rebuild(&before, &identity, None, rows.ok_or(e)?)?;
+                        rebuilt.seal(&mut BlockCache::default());
+                        graph.verify_rebuild(&rebuilt, &identity)?;
+                        let hash = rebuilt.digest();
+                        Block::addressed(rebuilt, hash)
+                    }
+                    Err(e) => return Err(e),
+                };
+                let undo = old.state.history[&rev].undo_to;
+                let mut root = (*base).clone();
+                root.meta = initial.meta.clone();
+                let new_hash = root.digest();
+                expected.insert(rev, (base.hash(), new_hash, undo));
+                writer.revision(&Block::addressed(root, new_hash), undo)?;
+            }
+            dest.put(HEAD, &head)?;
+            Ok((head, log))
+        })
+    })?;
+
+    Db::open(destination)?.transaction(false, |kv| {
+        if kv.get(version)? != Some(config) || kv.get(HEAD)?.as_ref() != Some(&head) {
+            return Err(corrupt());
+        }
+        let mut new = Working::load(kv, &initial, decode(&head)?)?;
+        let (verified_log, commits, outbox) = logs(kv, &new, None)?;
+        if verified_log != log || expected.len() != new.state.history.len() {
+            return Err(corrupt());
+        }
+        for (rev, (old_hash, new_hash, undo)) in expected {
+            let block = new.resolve(kv, rev, None)?;
+            if block.hash() != new_hash || new.state.history[&rev].undo_to != undo {
+                return Err(corrupt());
+            }
+            // Resolve and verify every child CAS page first. Recomputing the
+            // legacy digest now compares graph, indexes, inbox, audit and
+            // ancestry verbatim, without retaining a second graph in memory.
+            let mut unbound = (*block).clone();
+            unbound.meta = before.meta.clone();
+            if unbound.digest() != old_hash {
+                return Err(corrupt());
+            }
+        }
+        Ok(Report {
+            legacy: false,
+            format: "config/4",
+            revisions: new.state.history.len(),
+            branches: new.state.branches,
+            receipts: commits.len(),
+            outbox,
+        })
+    })
+}
+
+fn offline<T>(uri: &str, run: impl FnOnce(&dyn Kv) -> Result<T>) -> Result<T> {
+    match uri.split_once(':') {
+        #[cfg(feature = "sqlite")]
+        Some(("sqlite", path)) => sqlite::offline(Path::new(path), run),
+        #[cfg(feature = "blobdb")]
+        Some(("blobdb", path)) => lsm::offline(Path::new(path), run),
+        _ => {
+            let _ = run;
+            Err(error(ErrorCode::SchemaInvalid, "unsupported store URI"))
+        }
+    }
+}
+
 // Receipt encoding can point into an old CAS page. Materialize the complete
 // receipt before copying, and compare the decoded bytes on cold verification.
-fn logs(
+pub(super) fn logs(
     kv: &dyn Kv,
     w: &Working,
     mut dest: Option<&mut dyn Kv>,
@@ -67,6 +210,29 @@ fn logs(
             return Err(corrupt());
         }
         crate::graph::persistent(&r.payload)?;
+        let record = &w.state.history[&r.revision];
+        let parent = record.parent.ok_or_else(corrupt)?;
+        if record.undo_to != Some(parent) {
+            let prior = &w.state.history[&parent];
+            let pinned =
+                r.request_id.is_empty() && parent == Revision(0) && record.undo_to.is_none();
+            if !pinned {
+                // Only an approved cross-lock undo may carry both a receipt
+                // and an inherited undo target. Verify the restored root too.
+                let target = prior.undo_to.ok_or_else(corrupt)?;
+                let restored = &w.state.history[&target];
+                if prior.meta.lock_id() == record.meta.lock_id()
+                    || record.undo_to != restored.undo_to
+                    || restored
+                        .header(kv, target)?
+                        .successor(r.revision, parent)
+                        .digest()
+                        != record.root.hash()
+                {
+                    return Err(corrupt());
+                }
+            }
+        }
         emit(k, &encode(&r)?)
     })?;
     let mut count = 0;
@@ -81,7 +247,7 @@ fn logs(
         {
             return Err(corrupt());
         }
-        crate::indexes::Update::parse(&row)?;
+        validate_historical_row(&row)?;
         last = row.outbox_seq;
         last_revision = row.revision;
         count += 1;
@@ -96,7 +262,13 @@ fn logs(
         if rev.0 == 0 || commits.contains(&rev) {
             continue;
         }
-        if record.undo_to == record.parent {
+        let parent = &w.state.history[&record.parent.ok_or_else(corrupt)?];
+        if parent.meta.lock_id() != record.meta.lock_id()
+            || (record.undo_to != parent.undo_to
+                && !parent
+                    .undo_to
+                    .is_some_and(|r| record.undo_to == w.state.history[&r].undo_to))
+        {
             return Err(corrupt());
         }
         // A pinned bootstrap has no undo target. Without its receipt it could
@@ -109,6 +281,28 @@ fn logs(
         }
     }
     Ok((Hash32(hash.finalize().into()), commits, count))
+}
+
+// Logs are immutable, including old postings after an index-format upgrade.
+// Authenticate the old payload shape without enabling it for current writes.
+fn validate_historical_row(row: &OutboxEntry) -> Result<()> {
+    if let Value::Map(fields) = &row.payload {
+        if let Some(Value::Map(terms)) = fields.get("terms") {
+            if row.kind != "index_upsert"
+                || fields.len() != 2
+                || !matches!(fields.get("index"), Some(Value::Str(name)) if !name.is_empty())
+                || !matches!(&row.entity, Some(EntityRef::Persistent{scope,..}) if scope == &row.scope)
+                || !terms.values().all(
+                    |value| matches!(value, Value::Int(n) if *n > 0 && u32::try_from(*n).is_ok()),
+                )
+            {
+                return Err(corrupt());
+            }
+            return Ok(());
+        }
+    }
+    crate::indexes::Update::parse(row)?;
+    Ok(())
 }
 
 fn format(kv: &dyn Kv) -> Result<&'static [u8]> {
@@ -279,9 +473,9 @@ pub fn rebuild_copy(
                         ids.clone(),
                     ])
                 });
-                // A format-only upgrade preserves indexes and audit verbatim,
-                // including retry markers left by an earlier index migration.
-                let mut root = if same_pack {
+                // The old postings do not contain original text. Build the new
+                // documents from the authoritative graph, not from tokens.
+                let mut root = if same_pack && config != CONFIG_V2 {
                     (*record.root).clone()
                 } else {
                     record.root.rebuild(&initial, &layout, marker, rows)?
@@ -322,7 +516,7 @@ pub fn rebuild_copy(
                     return Err(corrupt());
                 }
                 let original = resolve(&mut old, source, rev, config)?;
-                if same_pack && original.root.hash() != record.root.hash() {
+                if same_pack && config != CONFIG_V2 && original.root.hash() != record.root.hash() {
                     return Err(corrupt());
                 }
                 original.root.verify_rebuild(&record.root, &layout)?;

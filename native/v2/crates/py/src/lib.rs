@@ -3,7 +3,9 @@
 use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
 use meanwhile_compiler::PlanCache;
 use meanwhile_model::{ErrorCode, KernelError, NodeId, ScopeId};
-use meanwhile_runtime::{OperatorRegistry, ResumePayload, ResumeRequest, RuntimeEngine};
+use meanwhile_runtime::{
+    ApplyRequest, OperatorRegistry, QueryRequest, ResumePayload, ResumeRequest, RuntimeEngine,
+};
 use meanwhile_store::{BridgeSpec, MemoryBackend, PersistentBackend, WorldStore};
 use pyo3::{
     create_exception,
@@ -18,6 +20,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+mod blueprints;
 mod bootstrap;
 
 create_exception!(meanwhile_v2, MeanwhileNativeError, PyException);
@@ -91,47 +94,51 @@ fn compile(docs: &[BlueprintDoc]) -> ResultOf<Arc<CompiledPackSet>> {
 fn compile_blueprint<'py>(py: Python<'py>, docs_msgpack: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
     call(py, false, || {
         let docs: Vec<BlueprintDoc> = decode(docs_msgpack)?;
-        let packs = compile(&docs)?;
-        let schemas: BTreeMap<_, _> = packs
-            .comp_by_name
-            .iter()
-            .map(|(name, id)| {
-                (
-                    name,
-                    serde_json::json!({"id":id,"schema":packs.comp_schemas[id]}),
-                )
-            })
-            .collect();
-        let actions: BTreeMap<_, _> = packs
-            .actions
-            .iter()
-            .map(|(name, a)| {
-                (
-                    name,
-                    serde_json::json!({"params":a.params,"required_perm":a.required_perm}),
-                )
-            })
-            .collect();
-        let queries: BTreeMap<_, _> = packs
-            .queries
-            .iter()
-            .map(|(name, q)| (name, &q.params))
-            .collect();
-        let views: BTreeMap<_, _> = packs
-            .views
-            .iter()
-            .map(|(name, v)| (name, &v.params))
-            .collect();
-        encode(
-            &serde_json::json!({"pack_digest":packs.pack_digest,"schemas":schemas,"ops":{"actions":actions,"queries":queries},"views":views}),
-        )
+        summary(&*compile(&docs)?)
     })
+}
+
+fn summary(packs: &CompiledPackSet) -> ResultOf<Vec<u8>> {
+    let schemas: BTreeMap<_, _> = packs
+        .comp_by_name
+        .iter()
+        .map(|(name, id)| {
+            (
+                name,
+                serde_json::json!({"id":id,"schema":packs.comp_schemas[id]}),
+            )
+        })
+        .collect();
+    let actions: BTreeMap<_, _> = packs
+        .actions
+        .iter()
+        .map(|(name, a)| {
+            (
+                name,
+                serde_json::json!({"params":a.params,"required_perm":a.required_perm}),
+            )
+        })
+        .collect();
+    let queries: BTreeMap<_, _> = packs
+        .queries
+        .iter()
+        .map(|(name, q)| (name, &q.params))
+        .collect();
+    let views: BTreeMap<_, _> = packs
+        .views
+        .iter()
+        .map(|(name, v)| (name, &v.params))
+        .collect();
+    encode(
+        &serde_json::json!({"pack_digest":packs.pack_digest,"schemas":schemas,"ops":{"actions":actions,"queries":queries},"views":views}),
+    )
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Options {
     docs: Vec<BlueprintDoc>,
+    roots: Option<Vec<String>>,
     bridges: Vec<BridgeSpec>,
     initial_nodes: BTreeMap<ScopeId, BTreeSet<NodeId>>,
     initial_components: BTreeMap<ScopeId, BTreeMap<NodeId, bootstrap::Components>>,
@@ -172,25 +179,38 @@ impl Backend {
 struct StoreHandle {
     store: Backend,
     packs: Arc<CompiledPackSet>,
+    programs: blueprints::Programs,
     runtime: RuntimeEngine,
 }
 impl StoreHandle {
-    fn open(uri: &str, mut options: Options) -> ResultOf<Self> {
+    fn open(uri: &str, bytes: &[u8]) -> ResultOf<Self> {
+        let mut options: Options = decode(bytes)?;
         let packs = compile(&options.docs)?;
+        let programs = blueprints::Programs::new(bytes, &options, &packs)?;
         if options.initial_nodes.values().any(BTreeSet::is_empty) {
             return Err(invalid("empty initial node set"));
         }
         let bridges = std::mem::take(&mut options.bridges);
-        let store = match uri {
-            "memory" | "memory:" | "memory://" => {
+        let store = match (uri, options.roots.is_some()) {
+            ("memory" | "memory:" | "memory://", false) => {
                 Backend::Memory(Box::new(MemoryBackend::new(&packs, bridges)))
             }
-            _ => Backend::Persistent(PersistentBackend::open(uri, &packs, bridges)?),
+            (_, false) => Backend::Persistent(PersistentBackend::open(uri, &packs, bridges)?),
+            ("memory" | "memory:" | "memory://", true) => Backend::Memory(Box::new(
+                MemoryBackend::new_locked(&packs, bridges, programs.genesis.clone())?,
+            )),
+            (_, true) => Backend::Persistent(PersistentBackend::open_locked(
+                uri,
+                &packs,
+                bridges,
+                programs.genesis.clone(),
+            )?),
         };
         let protected = options.bootstrap(store.as_ref(), &packs)?;
         Ok(Self {
             store,
             packs,
+            programs,
             runtime: RuntimeEngine::new(PLANS.clone(), OperatorRegistry::with_builtins())
                 .with_protected_entities(protected),
         })
@@ -198,7 +218,7 @@ impl StoreHandle {
 }
 #[pyfunction]
 fn open_store(py: Python<'_>, uri: &str, options_msgpack: &[u8]) -> PyResult<StoreHandle> {
-    py.detach(|| StoreHandle::open(uri, decode(options_msgpack)?))
+    py.detach(|| StoreHandle::open(uri, options_msgpack))
         .map_err(|e| native_error(py, e, true))
 }
 #[pyfunction]
@@ -208,8 +228,19 @@ fn apply<'py>(
     req_msgpack: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     call(py, true, || {
-        store.store.write(req_msgpack, |db, req| {
-            encode(&store.runtime.apply(db, &store.packs, req)?)
+        store.store.write(req_msgpack, |db, req: ApplyRequest| {
+            // Replays use the source program, even after subsequent upgrades.
+            let snapshot = db
+                .open_snapshot(&req.branch, Some(req.expected_rev))
+                .or_else(|e| {
+                    if e.code == ErrorCode::NotFound {
+                        db.open_snapshot(&req.branch, None)
+                    } else {
+                        Err(e)
+                    }
+                })?;
+            let packs = store.program(snapshot.as_ref())?;
+            encode(&store.runtime.apply(db, &packs, req)?)
         })
     })
 }
@@ -220,11 +251,12 @@ fn query<'py>(
     req_msgpack: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     call(py, false, || {
-        encode(
-            &store
-                .runtime
-                .query(store.store.as_ref(), &store.packs, decode(req_msgpack)?)?,
-        )
+        let mut req: QueryRequest = decode(req_msgpack)?;
+        let db = store.store.as_ref();
+        let snapshot = db.open_snapshot(&req.branch, req.at)?;
+        req.at = Some(snapshot.revision());
+        let packs = store.program(snapshot.as_ref())?;
+        encode(&store.runtime.query(db, &packs, req)?)
     })
 }
 #[pyfunction]
@@ -234,16 +266,19 @@ fn resume<'py>(
     req_msgpack: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     call(py, true, || {
-        store
-            .store
-            .write(req_msgpack, |db, req: ResumeRequest| match req.payload {
+        store.store.write(req_msgpack, |db, req: ResumeRequest| {
+            let (branch, at) = store.runtime.continuation_position(&req.continuation)?;
+            let snapshot = db.open_snapshot(&branch, Some(at))?;
+            let packs = store.program(snapshot.as_ref())?;
+            match req.payload {
                 ResumePayload::BarrierReplies { .. } => {
-                    encode(&store.runtime.resume_apply(db, &store.packs, req)?)
+                    encode(&store.runtime.resume_apply(db, &packs, req)?)
                 }
                 ResumePayload::Overlays { .. } | ResumePayload::Search { .. } => {
-                    encode(&store.runtime.resume_query(db, &store.packs, req)?)
+                    encode(&store.runtime.resume_query(db, &packs, req)?)
                 }
-            })
+            }
+        })
     })
 }
 #[pyfunction]
@@ -255,7 +290,9 @@ fn manage<'py>(
     call(py, true, || {
         store
             .store
-            .write(req_msgpack, |db, cmd| encode(&db.manage(cmd)?))
+            .write(req_msgpack, |db, cmd: blueprints::Command| {
+                store.manage(db, cmd)
+            })
     })
 }
 #[pymodule]
