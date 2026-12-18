@@ -86,21 +86,29 @@ test('删除工作区时新增分支使确认失效，重新核对所有分支�
   await create(page, 'delete-demo')
   await page.getByRole('combobox', { name: '操作', exact: true }).selectOption('delete')
   const path = routes.WorkspacesId.replace('{id}', 'delete-demo')
-  // Add a branch after confirmation but before the DELETE reaches the real host.
-  await page.route(`**${path}`, async route => {
-    if (route.request().method() === 'DELETE') {
-      const result = await route.fetch({ url: `${route.request().url()}/branches`, method: 'POST',
-        postData: { name: 'side', expected_rev: 1 } })
-      expect(result.ok()).toBeTruthy()
-    }
+  // A refresh GET shares this URL. Only the first DELETE should inject a branch.
+  const pattern = `**${path}`
+  await page.route(pattern, async route => {
+    if (route.request().method() !== 'DELETE') return route.continue()
+    const result = await route.fetch({ url: `${route.request().url()}/branches`, method: 'POST',
+      postData: { name: 'side', expected_rev: 1 } })
+    await expect(result).toBeOK()
     await route.continue()
-  }, { times: 1 })
+  })
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === path
+    && response.request().method() === 'GET' && response.ok())
+  await button(page, '刷新数据').click()
+  await refreshed
   const confirmations: string[] = []
   page.on('dialog', async dialog => {
     confirmations.push(dialog.message())
     await dialog.accept()
   })
+  const deletion = page.waitForResponse(response => new URL(response.url()).pathname === path
+    && response.request().method() === 'DELETE')
   await button(page, '删除工作区').click()
+  expect((await deletion).status()).toBe(409)
+  await page.unroute(pattern)
   await expect(page.getByRole('alert')).toContainText('VERSION_CONFLICT')
   await expect(page.getByRole('option', { name: 'side' })).toBeAttached()
   await button(page, '删除工作区').click()

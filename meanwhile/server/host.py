@@ -61,12 +61,15 @@ class Deployment:
             return self.tenants[uid]
 
     @contextmanager
-    def use(self, uid: str, *keys: str, deleting=False):
+    def use(self, uid: str, *keys: str, deleting=False, wait_for_delete=False):
         # Pin before open and through continuation registration, including time
         # outside the writer lock (e.g. external search and inference).
         targets = [(uid, key) for key in dict.fromkeys(keys)]
         with self.lock:
-            self.lock.wait_for(lambda: self.stopping or self.closing.isdisjoint(targets))
+            # SSE may refresh details while DELETE validates an old token. Let
+            # GET see the final state; never queue mutations across a deletion.
+            self.lock.wait_for(lambda: self.stopping or (
+                self.closing.isdisjoint(targets) and (not wait_for_delete or self.deleting.isdisjoint(targets))))
             if self.stopping or any(t in self.deleting or (deleting and self.active[t]) for t in targets):
                 raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'workspace busy')
             owner = self.tenant(uid)
@@ -152,7 +155,8 @@ class Deployment:
 
 
 def workspace(request: Request, *keys: str, deleting=False):
-    return request.app.state.deployment.use(request.state.principal.user_id, *keys, deleting=deleting)
+    return request.app.state.deployment.use(request.state.principal.user_id, *keys, deleting=deleting,
+                                            wait_for_delete=request.method == 'GET')
 
 
 def tenant(request: Request) -> Tenant:

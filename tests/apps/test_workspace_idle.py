@@ -167,6 +167,47 @@ def test_request_keeps_handle_between_open_and_execute(tmp_path, monkeypatch):
         assert not s.app.state.deployment.idle
 
 
+@pytest.mark.parametrize('stale', [True, False])
+def test_refresh_waits_for_delete_outcome(tmp_path, monkeypatch, stale):
+    with online(tmp_path, max_idle_workspaces=0) as (s, _, host):
+        created = s.call(ROOT, dict(id='clock', packs=[], initial_nodes={'s': ['clock']}))
+        delete = dict(expected_rev=1, confirm=True, delete_token=created['delete_token'])
+        if stale:
+            s.call(W + '/branches', dict(name='side', expected_rev=1))
+        entered, waiting, proceed = Event(), Event(), Event()
+        mutate = host.mutate
+        lock = s.app.state.deployment.lock
+        wait_for = lock.wait_for
+
+        def pause(key, op, req):
+            entered.set()
+            assert proceed.wait(5)
+            return mutate(key, op, req)
+
+        def observe(predicate, timeout=None):
+            if not predicate():
+                waiting.set()
+            return wait_for(predicate, timeout)
+
+        monkeypatch.setattr(host, 'mutate', pause)
+        with ThreadPoolExecutor(2) as pool:
+            deletion = pool.submit(s.call, W, delete, expected=409 if stale else 200, method='DELETE')
+            try:
+                assert entered.wait(5)
+                s.call(W + '/tag', dict(name='blocked', expected_rev=1), expected=409)
+                monkeypatch.setattr(lock, 'wait_for', observe)
+                refresh = pool.submit(s.call, W, expected=200 if stale else 404)
+                assert waiting.wait(5)
+            finally:
+                proceed.set()
+            deletion.result()
+            result = refresh.result()
+            if stale:
+                assert result['branches'] == {'main': 1, 'side': 2}
+            else:
+                assert result['error']['code'] == 'NOT_FOUND'
+
+
 def test_trusted_job_keeps_handle_during_sync(tmp_path, monkeypatch):
     with online(tmp_path, max_idle_workspaces=0) as (s, uid, host):
         jobs = s.app.state.jobs
