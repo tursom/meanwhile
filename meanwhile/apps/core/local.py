@@ -8,6 +8,7 @@ from secrets import token_bytes
 import shutil
 from tempfile import TemporaryDirectory
 from threading import RLock
+from time import sleep
 from typing import Annotated
 from uuid import uuid4
 
@@ -91,9 +92,11 @@ def usage(root: Path, *, reserve=False, exclude: Path | None = None) -> int:
     def failed(error):
         raise error
 
-    # A background flush may retire a file between enumeration and stat.
-    # Restart the entire measurement instead of omitting its replacement.
-    for attempt in range(3):
+    # Compaction may retire several tables between enumeration and stat.
+    # Give the batch time to finish, then rescan to include its replacement.
+    for delay in (0, 0.001, 0.002, 0.004, 0.008, 0.016):
+        if delay:
+            sleep(delay)
         total = 0
         try:
             for directory, _, names in root.walk(on_error=failed):
@@ -114,8 +117,7 @@ def usage(root: Path, *, reserve=False, exclude: Path | None = None) -> int:
         except FileNotFoundError:
             if not root.exists():
                 return 0
-            if attempt == 2:
-                raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'disk usage changed during measurement')
+    raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'disk usage changed during measurement')
 
 
 @contextmanager

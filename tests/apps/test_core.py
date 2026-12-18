@@ -112,6 +112,29 @@ def test_archive_quota_checked_before_publication(tmp_path):
     engine.close_all()
 
 
+def test_quota_remeasures_rotating_tables_and_fails_closed(tmp_path, monkeypatch):
+    (tmp_path / '0.sst').write_bytes(b'old')
+    stat = Path.stat
+    rotations = 0
+    stable_after = 3
+
+    def rotate(path, *args, **kwargs):
+        nonlocal rotations
+        if path.parent == tmp_path and path.suffix == '.sst' and rotations < stable_after:
+            rotations += 1
+            (tmp_path / f'{rotations}.sst').write_bytes(b'replacement')
+            path.unlink()
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', rotate)
+    assert usage(tmp_path, reserve=True) == 2 * len(b'replacement')
+    assert rotations == 3
+    stable_after = 100
+    with pytest.raises(MeanwhileError, match='disk usage changed') as exc:
+        usage(tmp_path, reserve=True)
+    assert exc.value.code == ErrorCode.BUDGET_EXCEEDED
+
+
 def test_shared_blob_quota_reclaims_wal_and_survives_reopen(tmp_path):
     from tools.store_workload import DOC, check_commit, request
 
@@ -129,6 +152,7 @@ def test_shared_blob_quota_reclaims_wal_and_survives_reopen(tmp_path):
             result = engine.apply(key, req)
         except MeanwhileError as exc:
             assert exc.code == ErrorCode.BUDGET_EXCEEDED
+            assert exc.detail == 'insufficient disk quota'
             break
         heads[key] += 1
         check_commit(result, heads[key])
