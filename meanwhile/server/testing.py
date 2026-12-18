@@ -13,6 +13,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import uvicorn
 
+from meanwhile.apps.core.local import DEFAULT_BACKEND
+
 
 @contextmanager
 def serve(app) -> Iterator[str]:
@@ -63,12 +65,13 @@ class RunningServer:
 
 @contextmanager
 def ephemeral_server(*, mode: Literal['single', 'multi'] = 'single',
+                     store_backend: Literal['blobdb', 'sqlite'] = DEFAULT_BACKEND,
                      features: set[str] = set()) -> Iterator[RunningServer]:
     from .main import create_app
 
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        app = create_app(root=root, mode=mode, features=set(features),
+        app = create_app(root=root, mode=mode, features=set(features), store_backend=store_backend,
                          users={'tester': 'test-only-password', 'other': 'other-test-password'})
         with serve(app) as url:
             service = RunningServer(url, {}, app, root)

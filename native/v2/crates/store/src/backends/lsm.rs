@@ -14,6 +14,7 @@ use std::{
 };
 
 const FORMAT: &[u8] = b"meanwhile.lsm/2 blobdb\n";
+const WRITE_BUFFER: usize = 16 << 20;
 static HOST_PID: AtomicU32 = AtomicU32::new(0);
 static SLOTS: LazyLock<Mutex<HashMap<PathBuf, Weak<Shared>>>> = LazyLock::new(Mutex::default);
 static CHANGED: Condvar = Condvar::new();
@@ -187,7 +188,7 @@ impl Shared {
         opts.create_if_missing(create);
         opts.set_error_if_exists(create);
         opts.set_compression_type(rocksdb::DBCompressionType::None);
-        opts.set_write_buffer_size(16 << 20);
+        opts.set_write_buffer_size(WRITE_BUFFER);
         opts.set_enable_blob_files(true);
         opts.set_min_blob_size(4096);
         opts.set_enable_blob_gc(false); // Historical CAS keys stay live.
@@ -260,6 +261,7 @@ impl Database {
     pub(super) fn transaction<T>(
         &self,
         write: bool,
+        limit: Option<u64>,
         run: impl FnOnce(&mut dyn Kv) -> Result<T>,
     ) -> Result<T> {
         check_process()?;
@@ -276,12 +278,40 @@ impl Database {
         };
         let result = run(&mut rows)?;
         if let Some(batch) = rows.batch.filter(|batch| !batch.is_empty()) {
+            let remaining = match limit {
+                Some(bytes) => bytes.checked_sub(wal_budget(&batch)).ok_or_else(|| {
+                    KernelError::new(ErrorCode::BudgetExceeded, "insufficient disk quota")
+                })?,
+                None => u64::MAX,
+            };
             let mut opts = WriteOptions::default();
             opts.set_sync(true);
             self.0.db.write_opt(batch, &opts).map_err(rocks)?;
+            // Retire WAL reservations before they crowd out the next write.
+            // Only consult the memtable size under pressure. The synced batch
+            // is already durable, so maintenance cannot turn success into a
+            // reported rejection. The next measurement charges any retained WAL.
+            if remaining < 2 * WRITE_BUFFER as u64 {
+                let pending = self
+                    .0
+                    .db
+                    .property_int_value(rocksdb::properties::CUR_SIZE_ACTIVE_MEM_TABLE);
+                if matches!(pending, Ok(Some(size)) if size >= (remaining / 2).max(256 << 10)) {
+                    let _ = self.0.db.flush();
+                }
+            }
         }
         Ok(result)
     }
+}
+
+// Bound the encoded batch before write_opt publishes any keys. A WAL record
+// may start at the end of a 32 KiB block. Allow for that trailer, fragment
+// headers (including recyclable headers) and internal keys on table flush.
+fn wal_budget(batch: &WriteBatch) -> u64 {
+    let bytes = batch.size_in_bytes() as u64;
+    let fragments = bytes.div_ceil(32768 - 16) + 1;
+    bytes + 16 * (fragments + 1) + 32 * batch.len() as u64
 }
 
 struct Rows<'a> {
@@ -321,6 +351,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn limit_checks_the_complete_write_batch_before_publication() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        let db = Database::open(&path)?;
+        let value = vec![42; 128 * 1024];
+        let write = |tx: &mut dyn Kv| {
+            tx.put(b"head", b"new")?;
+            tx.put(b"receipt", &value)
+        };
+        let mut batch = WriteBatch::default();
+        batch.put(b"head", b"new");
+        batch.put(b"receipt", &value);
+        let budget = wal_budget(&batch);
+        assert!(budget > batch.size_in_bytes() as u64);
+        let err = db.transaction(true, Some(budget - 1), write).unwrap_err();
+        assert_eq!(err.code, ErrorCode::BudgetExceeded);
+        drop(db);
+        let db = Database::open(&path)?;
+        db.transaction(false, None, |view| {
+            assert_eq!(view.get(b"head")?, None);
+            assert_eq!(view.get(b"receipt")?, None);
+            Ok(())
+        })?;
+        db.transaction(true, Some(budget), write)?;
+        drop(db);
+        Database::open(&path)?.transaction(false, None, |view| {
+            assert_eq!(view.get(b"head")?.unwrap(), b"new");
+            assert_eq!(view.get(b"receipt")?.unwrap(), value);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn slots_share_a_writer_and_pin_independent_read_snapshots() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store");
@@ -328,8 +391,8 @@ mod tests {
         let other = Database::open(&path.join("."))?;
         assert!(Arc::ptr_eq(&db.0, &other.0));
         let value = vec![42; 8192];
-        db.transaction(false, |view| {
-            other.transaction(true, |tx| {
+        db.transaction(false, None, |view| {
+            other.transaction(true, None, |tx| {
                 tx.put(b"\xff\0", b"a")?;
                 tx.put(b"\xff", &value)?;
                 tx.put(b"\xfe", b"b")
@@ -347,7 +410,7 @@ mod tests {
                 .is_some_and(|ext| ext == "blob")
         }));
         drop((db, other));
-        Database::open(&path)?.transaction(false, |view| {
+        Database::open(&path)?.transaction(false, None, |view| {
             let mut keys = Vec::new();
             view.scan(b"\xff", &mut |key, _| {
                 keys.push(key.to_vec());

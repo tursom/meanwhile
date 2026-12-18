@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
 from meanwhile.apps.core import MeanwhileError, MeteredInferenceAdapter, OrchestrationService
+from meanwhile.apps.core.local import DEFAULT_BACKEND
 from meanwhile.apps.ports import InferencePort, OverlayAdapterPort, SearchPort
 from meanwhile.contracts import ErrorCode, ErrorEnvelope
 
@@ -53,6 +54,7 @@ async def error_response(request: Request, exc: Exception):
 def create_app(*, root: Path | None = None, mode: Literal['single', 'multi'] = 'single',
                features: set[str] | None = None, users: dict[str, str] | None = None,
                packs: Path | None = None, disk_quota: int = 1 << 30,
+               store_backend: Literal['blobdb', 'sqlite'] = DEFAULT_BACKEND,
                search: SearchPort | None = None, overlay: OverlayAdapterPort | None = None,
                inference: InferencePort | None = None, max_calls: int = 100,
                inference_reasons: frozenset[str] = frozenset()) -> FastAPI:
@@ -68,7 +70,7 @@ def create_app(*, root: Path | None = None, mode: Literal['single', 'multi'] = '
                   dependencies=[Depends(authorize)], responses={'default': {'model': ErrorEnvelope}})
     root = (root or Path.home() / '.meanwhile-server').resolve()
     app.state.accounts = Accounts(root, mode, users or {})
-    app.state.deployment = Deployment(root, packs or Path('packs'), disk_quota)
+    app.state.deployment = Deployment(root, packs or Path('packs'), disk_quota, store_backend)
     app.state.jobs = TrustedJobs(app.state.deployment, app.state.accounts)
     app.state.features = frozenset(features or ())
     app.state.search, app.state.overlay = search, overlay

@@ -101,10 +101,10 @@ class ExportTest(unittest.TestCase):
         host.create(Create(id='demo', packs=['bench'], initial_nodes={'s': ['page']}))
         engine.close('demo')
         folder = host.path('demo')
-        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        before = {p: p.read_bytes() for p in folder.rglob('*') if p.is_file()}
         options = migration.read_options(folder / 'manifest.json')
         tool.export(folder / 'store', self.target, options=options)
-        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+        self.assertEqual({p: p.read_bytes() for p in folder.rglob('*') if p.is_file()}, before)
         destination = self.folder / 'restored.sqlite'
         bridges = [dict(id='link', from_scope='s', to_scope='other', channel='events', allowed_fields=['body'])]
         for wrong in (StoreOptions(), StoreOptions(docs=options.docs, bridges=bridges)):

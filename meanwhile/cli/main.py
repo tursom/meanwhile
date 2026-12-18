@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from meanwhile.apps.collab import ChangeService, ImpactQueryService, ReviewService
 from meanwhile.apps.core import MeanwhileError, Scheduler, WorkspaceUnitOfWork
 from meanwhile.apps.core.local import (
-    Create, Delete, DiskQuota, LocalWorkspaces, NamedPosition, Position, RestorePosition,
+    DEFAULT_BACKEND, Create, Delete, DiskQuota, LocalWorkspaces, NamedPosition, Position, RestorePosition,
     folder, read_packs, usage,
 )
 from meanwhile.apps.core.native import NativeEngine
@@ -27,10 +27,11 @@ class LocalEvents:
         print(json.dumps(event), file=sys.stderr)
 
 
-def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, *, follow=False) -> dict:
+def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, *, follow=False,
+            backend=DEFAULT_BACKEND) -> dict:
     owner = 'local'
     host = LocalWorkspaces(folder(root, owner), NativeEngine(meanwhile_v2, msgpack), read_packs(packs),
-                           quota=lambda: quota)
+                           quota=lambda: quota, backend=backend)
     service = host.workspaces
     play = PlayService(service)
     unit = WorkspaceUnitOfWork(Scheduler(), DiskQuota(root, quota, lambda p, e: (p, e) == (owner, 1),
@@ -125,6 +126,8 @@ def main(argv=None) -> int:
     parser.add_argument('--root', type=Path, default=Path.home() / '.meanwhile')
     parser.add_argument('--packs', type=Path, default=Path('packs'))
     parser.add_argument('--quota', type=int, default=1 << 30)
+    parser.add_argument('--backend', choices=('blobdb', 'sqlite'), default=DEFAULT_BACKEND,
+                        help='store for new, copied and restored workspaces (default: %(default)s)')
     parser.add_argument('--follow', action='store_true', help='resume from one JSON payload per stdin line')
     parser.add_argument('op', choices='list packs show studio timeline create branches fork tag undo delete '
                         'copy archive restore apply turn query context verify resume form casting-preview '
@@ -138,7 +141,7 @@ def main(argv=None) -> int:
         if not isinstance(body, dict) or 'token' in body:
             raise ValueError('expected a request without credentials')
         print(json.dumps(execute(args.root, args.packs, args.op, args.workspace, body, args.quota,
-                                 follow=args.follow),
+                                 follow=args.follow, backend=args.backend),
                          ensure_ascii=False))
         return 0
     except MeanwhileError as exc:

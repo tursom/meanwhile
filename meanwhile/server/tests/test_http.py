@@ -4,6 +4,7 @@ import json
 from urllib.request import Request, build_opener, ProxyHandler
 
 from fastapi import APIRouter
+import portalocker
 import pytest
 
 from meanwhile.apps.core import MeanwhileError
@@ -54,19 +55,29 @@ def test_audit_covers_excluded_and_nested_routes(tmp_path):
         audit_route_policies(app)
 
 
-def test_shutdown_releases_stores_even_with_retained_host_and_error(tmp_path):
-    app = create_app(root=tmp_path)
+@pytest.mark.parametrize('backend', ['blobdb', 'sqlite'])
+def test_shutdown_releases_stores_even_with_retained_host_and_error(tmp_path, backend):
+    app = create_app(root=tmp_path, store_backend=backend)
     with serve(app):
         host = app.state.deployment.tenant('owner').host
         host.create(Create.model_validate(CREATE))
         host.describe('demo')
         wal = host.path('demo') / 'store-wal'
-        assert wal.exists()
+        marker = host.path('demo') / 'store' / 'WORLDSTORE'
+        if backend == 'sqlite':
+            assert wal.exists()
+        else:
+            with pytest.raises(portalocker.exceptions.LockException):
+                with portalocker.Lock(marker, mode='r+b', timeout=0):
+                    pytest.fail('expected an exclusive BlobDB lock')
         with pytest.raises(MeanwhileError) as failure:
             host.engine.manage('demo', {'cmd': 'invalid'})
     assert failure.value.__traceback__ is not None
     assert not host.engine.handles
     assert not wal.exists()
+    if backend == 'blobdb':
+        with portalocker.Lock(marker, mode='r+b', timeout=0):
+            pass
 
 
 def test_parallel_servers_and_accounts_are_isolated():

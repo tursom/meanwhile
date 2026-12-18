@@ -6,6 +6,8 @@ Meanwhile 用同一套图运行时主持文字角色扮演，也能记录团队�
 
 **当前版本为 v2**。新工作区使用独立数据目录。已有 v1 存档、账号、工坊锁和工作区修订不能直接传给 v2。升级前保留原服务的备份和配套版本。本文的安装、启动和测试均不需要旧引擎。历史协议资料保存在 [docs/history](docs/history/README.md)。
 
+在线服务、本机工作台和离线 CLI 默认用 **BlobDB** 新建工作区。已有 v2 SQLite 工作区保持原格式，不自动迁移。升级时请同时更新 Python 宿主并重新构建 `meanwhile_v2` 扩展。后端选择、备份和磁盘配额见[宿主说明](meanwhile/server/README.md#存档后端)。
+
 **从早期 v2 升级**时，请先停服备份，再按[索引兼容性检查与副本迁移](docs/v2/index_migration.md)检查资源库、锁定蓝图及全部分支。存储格式已升级到 `config/3`，即使蓝图未变，`config/2` 库和归档也需要[离线重建邻接](docs/v2/graph_adjacency_migration.md)。请先在新目录完成验证，再切换服务。
 
 ## 本机启动

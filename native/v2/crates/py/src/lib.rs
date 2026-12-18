@@ -156,13 +156,13 @@ impl Backend {
         run: impl FnOnce(&dyn WorldStore, T) -> ResultOf<Vec<u8>>,
     ) -> ResultOf<Vec<u8>> {
         // The local host may wrap the normal request in a MsgPack fixarray
-        // [file_limit, request]. No write DTO itself has arity two.
+        // [write_limit, request]. No write DTO itself has arity two.
         if bytes.first() == Some(&0x92) {
             let (limit, req): (u64, T) = decode(bytes)?;
             let Self::Persistent(db) = self else {
                 return Err(invalid("disk quota requires a persistent store"));
             };
-            run(&db.with_sqlite_limit(limit)?, req)
+            run(&db.with_write_limit(limit), req)
         } else {
             run(self.as_ref(), decode(bytes)?)
         }

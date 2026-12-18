@@ -22,6 +22,7 @@ from .native import NativeEngine
 from .workspace import MeanwhileError, WorkspaceService, canonical, digest, management
 
 Name = Annotated[str, Field(min_length=1, max_length=128)]
+DEFAULT_BACKEND = 'blobdb'
 
 
 class BlueprintLoader(yaml.SafeLoader):
@@ -78,19 +79,59 @@ def publish(path: Path, data: bytes):
         temp.unlink(missing_ok=True)
 
 
-def usage(root: Path) -> int:
-    return sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
+# Reserve room for a WAL, its flushed table and a compaction output. Blob
+# files are immutable and blob GC is disabled. Reopening also rotates the
+# manifest and options, including when a workspace is only being read.
+WAL_COPIES = 3
+BLOB_METADATA = 16 << 10
+
+
+def usage(root: Path, *, reserve=False, exclude: Path | None = None) -> int:
+    def failed(error):
+        raise error
+
+    # A background flush may retire a file between enumeration and stat.
+    # Restart the entire measurement instead of omitting its replacement.
+    for attempt in range(3):
+        total = 0
+        try:
+            for directory, _, names in root.walk(on_error=failed):
+                for name in names:
+                    if directory == exclude and name in ('store', 'store-wal', 'store-shm'):
+                        continue
+                    path = directory / name
+                    size = path.stat().st_size
+                    total += size
+                    if reserve:
+                        if name == 'WORLDSTORE':
+                            total += BLOB_METADATA
+                        elif path.suffix == '.log' and size:
+                            total += (WAL_COPIES - 1) * size + BLOB_METADATA
+                        elif path.suffix == '.sst':
+                            total += size
+            return total
+        except FileNotFoundError:
+            if not root.exists():
+                return 0
+            if attempt == 2:
+                raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'disk usage changed during measurement')
 
 
 @contextmanager
-def sqlite_limit(root: Path, lock, quota, key: str):
-    # The owner writer lock excludes other commits. Also exclude opening a
-    # cold workspace (which creates WAL/SHM files) during this measurement.
+def write_limit(root: Path, lock, quota, key: str, *, archive=False):
+    # Hold through native publication. A cold open can also create files.
     with lock:
         path = folder(root / 'workspaces', key)
-        database = {path / name for name in ('store', 'store-wal', 'store-shm')}
-        other = sum(p.stat().st_size for p in root.rglob('*') if p not in database and p.is_file())
-        yield max(0, quota() - other)
+        if archive:
+            yield max(0, quota() - usage(root, reserve=True))
+        elif (path / 'store').is_dir(follow_symlinks=False):
+            remaining = quota() - usage(root, reserve=True) - BLOB_METADATA
+            yield max(0, remaining // WAL_COPIES)
+        elif (path / 'store').is_file(follow_symlinks=False):
+            # SQLite checks the entire database, WAL and SHM in its transaction.
+            yield max(0, quota() - usage(root, reserve=True, exclude=path))
+        else:
+            raise MeanwhileError(ErrorCode.STORAGE_CORRUPT, 'workspace store missing')
 
 
 class DiskQuota:
@@ -105,7 +146,7 @@ class DiskQuota:
         with self.file_lock(path / '.writer'):
             # A zero reservation is for reclamation. Keep the writer lock and
             # epoch check even when the owner is already above the limit.
-            if bytes_needed and (bytes_needed < 0 or usage(path) + bytes_needed > self.limit
+            if bytes_needed and (bytes_needed < 0 or usage(path, reserve=True) + bytes_needed > self.limit
                                  or shutil.disk_usage(path).free < bytes_needed):
                 raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'insufficient disk quota')
             yield
@@ -113,12 +154,15 @@ class DiskQuota:
 
 class LocalWorkspaces:
     """Lives as long as the host so native continuation handles survive requests."""
-    def __init__(self, root: Path, engine: NativeEngine, defaults: list[dict], *, quota=None):
+    def __init__(self, root: Path, engine: NativeEngine, defaults: list[dict], *, quota=None, backend=DEFAULT_BACKEND):
+        if backend not in ('sqlite', 'blobdb'):
+            raise ValueError('unknown workspace backend')
+        self.backend = backend
         self.root, self.engine, self.defaults = root, engine, defaults
         self.quota = quota
         self.lock = RLock()
         if quota is not None:
-            self.engine.write_limit = partial(sqlite_limit, root, self.lock, quota)
+            self.engine.write_limit = partial(write_limit, root, self.lock, quota)
         self.workspaces = WorkspaceService(engine)
         self.studio = StudioService(engine)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -147,10 +191,24 @@ class LocalWorkspaces:
                 info = json.loads((path / 'manifest.json').read_bytes())
             except FileNotFoundError:
                 raise MeanwhileError(ErrorCode.NOT_FOUND, 'unknown workspace') from None
-            if not (path / 'store').is_file():
-                raise MeanwhileError(ErrorCode.STORAGE_CORRUPT, 'workspace store missing')
-            self.engine.open(key, f'sqlite:{path / "store"}', self.store_options(info))
+            self.engine.open(key, self.store_uri(path, info), self.store_options(info))
             return info
+
+    @staticmethod
+    def store_uri(path: Path, info: dict) -> str:
+        # Only pre-backend manifests default to SQLite. Never let a missing
+        # store fall through to native create-if-missing on an existing world.
+        storage = info.get('storage', {'backend': 'sqlite'})
+        store = path / 'store'
+        if storage == {'backend': 'sqlite'}:
+            valid = store.is_file(follow_symlinks=False) and store.stat().st_size > 0
+        elif storage == {'backend': 'blobdb'}:
+            valid = store.is_dir(follow_symlinks=False) and (store / 'WORLDSTORE').is_file(follow_symlinks=False)
+        else:
+            valid = False
+        if not valid:
+            raise MeanwhileError(ErrorCode.STORAGE_CORRUPT, 'missing or mismatched workspace store')
+        return f'{storage["backend"]}:{store}'
 
     @staticmethod
     def store_options(info: dict) -> StoreOptions:
@@ -163,8 +221,8 @@ class LocalWorkspaces:
         engine = NativeEngine(self.engine.binding, self.engine.codec)
         engine.write_limit = self.engine.write_limit
         with self.lock:
-            options = self.store_options(self.open(key))
-            engine.open(key, f'sqlite:{self.path(key) / "store"}', options)
+            info = self.open(key)
+            engine.open(key, self.store_uri(self.path(key), info), self.store_options(info))
             try:
                 yield WorkspaceService(engine)
             finally:
@@ -197,17 +255,17 @@ class LocalWorkspaces:
             raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'workspace already exists')
         with TemporaryDirectory(dir=self.root) as temp:
             stage = Path(temp)
-            initialize(f'sqlite:{stage / "store"}')
-            (stage / 'manifest.json').write_bytes(canonical({**info, 'id': key}))
+            info = {**info, 'id': key, 'storage': {'backend': self.backend}}
+            initialize(f'{self.backend}:{stage / "store"}')
+            (stage / 'manifest.json').write_bytes(canonical(info))
             # Even a copy or a recreated name at the same revision is a new target.
             (stage / 'approval.key').write_bytes(token_bytes(32))
             if self.quota is not None:
-                # Measure the entire owner directory under the writer lock. Reopen
-                # the checkpointed database as describe() will, including WAL/SHM.
+                # Reopen as describe() will, including engine metadata and sidecars.
                 probe = NativeEngine(self.engine.binding, self.engine.codec)
                 try:
-                    probe.open(key, f'sqlite:{stage / "store"}', self.store_options(info))
-                    if usage(self.root) > self.quota():
+                    probe.open(key, self.store_uri(stage, info), self.store_options(info))
+                    if usage(self.root, reserve=True) > self.quota():
                         raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'insufficient disk quota')
                 finally:
                     probe.close(key)
@@ -230,7 +288,7 @@ class LocalWorkspaces:
             info['source'] = source
 
         def initialize(uri):
-            # Close SQLite before publishing the directory (also required on Windows).
+            # Release native locks before publishing the directory, including on Windows.
             staging = NativeEngine(self.engine.binding, self.engine.codec)
             staging.open(key, uri, options)
             staging.close(key)

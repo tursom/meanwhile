@@ -2,7 +2,7 @@
 
 Use trusted directories and stop all writers. NAME.sqlite and NAME.blobdb are
 hot. Either suffix plus .zst denotes a native meanwhile.store/2 archive. A
-LocalWorkspaces `store` file is also accepted as input. Supply the original
+LocalWorkspaces `store` file or directory is also accepted as input. Supply the original
 StoreOptions (docs and bridges) or workspace manifest via --options on both
 export and restore. Keep it separately. The archive includes private data,
 not blueprint documents, host accounts, approval keys or live continuations.
@@ -123,7 +123,7 @@ def _locked(source, target):
         if _folders(paths) != (folders, leases):
             raise ValueError('存档目录已变化')
         entries = _manifest(source)
-        if source.suffix == '.blobdb':
+        if entries[Path('.')][0]:
             _lock(locks, source / 'WORLDSTORE', shared=True)
         _slot(target, new=True)
         yield entries, (folders, leases)
@@ -137,7 +137,8 @@ def _manifest(path):
     def visit(entry):
         info = entry.lstat()
         directory = stat.S_ISDIR(info.st_mode)
-        if ((entry == path and (directory != (path.suffix == '.blobdb') or (not directory and not info.st_size)))
+        if ((entry == path and ((path.name != 'store' and directory != (path.suffix == '.blobdb'))
+                                or (not directory and not info.st_size)))
                 or (not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))):
             raise ValueError(f'存档类型错误、空文件或含链接、特殊文件：{entry}')
         entries[entry.relative_to(path)] = (directory, info.st_dev, info.st_ino, info.st_size,
@@ -263,7 +264,7 @@ def convert(source, target, *, expect_digest=None, options=None):
     if options.initial_nodes:
         raise ValueError('迁移时禁止初始化节点')
     with _locked(source, target) as (entries, locked), TemporaryDirectory(dir=target.parent, prefix='.convert-') as work:
-        suffix = '.sqlite.zst' if source.suffix == '.zst' else source.suffix or '.sqlite'
+        suffix = '.sqlite.zst' if source.suffix == '.zst' else '.blobdb' if entries[Path('.')][0] else '.sqlite'
         snapshot = Path(work) / ('source' + suffix)
         _snapshot(source, snapshot, entries)
         staging, digest = _transfer(snapshot, target, options, expect_digest)
@@ -281,7 +282,7 @@ def read_options(path):
         return StoreOptions()
     data = json.loads(path.read_bytes())
     if isinstance(data, dict) and {'docs', 'id', 'scopes'} <= data.keys():
-        data = {k: v for k, v in data.items() if k not in ('id', 'scopes')}
+        data = {k: v for k, v in data.items() if k not in ('id', 'scopes', 'storage', 'source')}
     return StoreOptions.model_validate(data)
 
 

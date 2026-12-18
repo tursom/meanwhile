@@ -8,7 +8,7 @@ import msgpack
 import portalocker
 
 from meanwhile.apps.core import MeanwhileError, Scheduler, WorkspaceUnitOfWork
-from meanwhile.apps.core.local import Create, DiskQuota, LocalWorkspaces, folder, read_packs, usage
+from meanwhile.apps.core.local import DEFAULT_BACKEND, Create, DiskQuota, LocalWorkspaces, folder, read_packs, usage
 from meanwhile.apps.core.native import NativeEngine
 from meanwhile.apps.core.workspace import canonical
 from meanwhile.contracts import ErrorCode
@@ -25,8 +25,11 @@ class Tenant:
 
 
 class Deployment:
-    def __init__(self, root: Path, packs: Path, quota: int):
+    def __init__(self, root: Path, packs: Path, quota: int, backend: str = DEFAULT_BACKEND):
+        if backend not in ('sqlite', 'blobdb'):
+            raise ValueError('unknown workspace backend')
         self.root, self.packs, self.quota = root, packs, quota
+        self.backend = backend
         self.scheduler = Scheduler()
         self.tenants = {}
         self.lock = Lock()
@@ -35,7 +38,7 @@ class Deployment:
         with self.lock:
             if uid not in self.tenants:
                 host = LocalWorkspaces(folder(self.root, uid), NativeEngine(meanwhile_v2, msgpack),
-                                       read_packs(self.packs), quota=lambda: self.quota)
+                                       read_packs(self.packs), quota=lambda: self.quota, backend=self.backend)
                 self.tenants[uid] = Tenant(host, EventBus())
             return self.tenants[uid]
 

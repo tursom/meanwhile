@@ -64,16 +64,14 @@ impl Db {
     ) -> Result<T> {
         #[cfg(any(test, feature = "graph-metrics"))]
         crate::metrics::TRANSACTIONS.set(crate::metrics::TRANSACTIONS.get() + 1);
-        #[cfg(not(feature = "sqlite"))]
-        let _ = limit;
         match self {
             #[cfg(feature = "sqlite")]
             Self::Sqlite(db) => db.transaction(write, limit, run),
             #[cfg(feature = "blobdb")]
-            Self::Blob(db) => db.transaction(write, run),
+            Self::Blob(db) => db.transaction(write, limit, run),
             #[cfg(not(any(feature = "sqlite", feature = "blobdb")))]
             _ => {
-                let _ = (write, run);
+                let _ = (write, limit, run);
                 unreachable!()
             }
         }
@@ -474,12 +472,19 @@ impl PersistentBackend {
         )));
         Ok(())
     }
-    /// A per-call view. Concurrent readers and later writes keep their own limits.
+    /// Per-call quota. SQLite gets the absolute allowance for its file set.
+    /// BlobDB gets the remaining WAL growth allowance after the host charges
+    /// existing files and reserves space for flush and compaction. Archive
+    /// commands receive the remaining allowance for the compressed file.
+    pub fn with_write_limit(&self, bytes: u64) -> Self {
+        Self(self.0.clone(), Some(bytes))
+    }
+
     #[cfg(feature = "sqlite")]
     pub fn with_sqlite_limit(&self, bytes: u64) -> Result<Self> {
         match &self.0.db {
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(_) => Ok(Self(self.0.clone(), Some(bytes))),
+            Db::Sqlite(_) => Ok(self.with_write_limit(bytes)),
             #[cfg(feature = "blobdb")]
             Db::Blob(_) => Err(error(ErrorCode::SchemaInvalid, "expected SQLite store")),
         }

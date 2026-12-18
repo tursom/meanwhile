@@ -14,11 +14,12 @@ from meanwhile.server.testing import ephemeral_server
 from meanwhile.server.tests.test_http import CREATE, ROOT, W, command, node
 
 
-def test_actual_size_before_publish_and_reclaim_over_quota(monkeypatch):
-    with ephemeral_server() as s:
+@pytest.mark.parametrize('backend', ['blobdb', 'sqlite'])
+def test_actual_size_before_publish_and_reclaim_over_quota(monkeypatch, backend):
+    with ephemeral_server(store_backend=backend) as s:
         deployment = s.app.state.deployment
         host = deployment.tenant(s.call('/api/v2/me')['principal']).host
-        body = Create.model_validate(dict(CREATE, initial_nodes={'s': [f'n{i}' for i in range(2000)]}))
+        body = Create.model_validate(dict(CREATE, initial_nodes={'s': [f'n{i}' for i in range(5000)]}))
         estimate = 65536 + len(canonical(body.model_dump())) + len(canonical(host.library().resolve(body.packs)))
         before = usage(host.root)
         deployment.quota = before + estimate
@@ -34,7 +35,7 @@ def test_actual_size_before_publish_and_reclaim_over_quota(monkeypatch):
         # Simulate a small estimate for both a clone and a compressed archive.
         # Real quota accounting still sees every staged file.
         monkeypatch.setattr('meanwhile.server.host.usage', lambda path: 0)
-        deployment.quota = before + 66000
+        deployment.quota = usage(host.root, reserve=True) + 66000
         for op, extra in [('copy', {}), ('restore', {'archive': 'backup'})]:
             s.call(W + '/' + op, dict(name='new', expected_rev=1, **extra), 'manage', 429)
             assert s.call(ROOT, token='manage')['workspaces'] == ['demo']
@@ -52,8 +53,9 @@ def test_actual_size_before_publish_and_reclaim_over_quota(monkeypatch):
 
 
 @pytest.mark.parametrize('route', ['apply', 'resume', 'sync'])
-def test_bulk_quota_rolls_back_store_receipt_and_event(route):
-    with ephemeral_server() as s:
+@pytest.mark.parametrize('backend', ['blobdb', 'sqlite'])
+def test_bulk_quota_rolls_back_store_receipt_and_event(route, backend):
+    with ephemeral_server(store_backend=backend) as s:
         uid = s.call('/api/v2/me')['principal']
         deployment = s.app.state.deployment
         host = deployment.tenant(uid).host
@@ -90,7 +92,7 @@ def test_bulk_quota_rolls_back_store_receipt_and_event(route):
             request = Apply.model_validate(body)
 
         # Exactly enough to pass the host's original preflight.
-        deployment.quota = usage(host.root) + 65536 + len(canonical(request.model_dump()))
+        deployment.quota = usage(host.root, reserve=True) + 65536 + len(canonical(request.model_dump()))
         events = Request(s.url + '/api/v2/events', headers={'Authorization': 'Bearer ' + s.tokens['game']})
         with build_opener(ProxyHandler({})).open(events, timeout=10) as stream:
             assert stream.readline().startswith(b': ready')

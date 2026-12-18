@@ -87,6 +87,11 @@ pub(super) fn archive(store: &PersistentBackend, path: &str) -> Result<Value> {
             "archive compression failed",
         ));
     }
+    if let Some(limit) = store.1 {
+        if file.metadata().map_err(io)?.len() > limit {
+            return Err(error(ErrorCode::BudgetExceeded, "insufficient disk quota"));
+        }
+    }
     file.sync_all().map_err(io)?;
     fs::hard_link(&tmp.0, target).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {

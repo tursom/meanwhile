@@ -60,7 +60,7 @@ class NativeEngine:
             if write and self.write_limit is not None:
                 # Private binding envelope, outside the runtime command and its
                 # idempotency digest. Resumes get the current owner's limit anew.
-                with self.write_limit(workspace_id) as limit:
+                with self.write_limit(workspace_id, archive=req.get('cmd') == 'archive') as limit:
                     output = self.invoke(func, (limit, req), handle)
             else:
                 output = self.invoke(func, req, handle)
@@ -79,5 +79,5 @@ class NativeEngine:
                             write=req['payload']['kind'] == 'barrier_replies')
 
     def manage(self, workspace_id: str, cmd: dict) -> dict:
-        write = cmd['cmd'] in ('create_branch', 'switch_branch', 'tag', 'undo')
+        write = cmd['cmd'] in ('create_branch', 'switch_branch', 'tag', 'undo', 'archive')
         return unpack_value(self.execute(self.binding.manage, workspace_id, cmd, write=write))
