@@ -59,7 +59,25 @@ JSON
 
 ### 离线与蓝图开发
 
-`python -m meanwhile.cli --help` 或安装后的 `meanwhile --help` 列出离线操作。离线目录默认为 `~/.meanwhile`。交互续算用 `--follow` 保持同一进程。蓝图用 `meanwhile.blueprint/2` YAML 或 [Python SDK](native/v2/crates/py/README.md) 编写。`packs/std` 提供基础能力，`packs/rpg`、`packs/km` 提供各领域蓝图。可运行场景见 [RPG 向量](tests/packs/rpg/README.md) 和 [KM 场景](tests/packs/km/tests/s5.rs)。
+`python -m meanwhile.cli --help` 或安装后的 `meanwhile --help` 列出离线操作。离线目录默认为 `~/.meanwhile`。交互续算用 `--follow` 保持同一进程。蓝图可以用 `.mw`、`meanwhile.blueprint/2` YAML 或 [Python SDK](native/v2/crates/py/README.md) 编写。`packs/std` 提供基础能力，`packs/rpg`、`packs/km` 提供各领域蓝图。可运行场景见 [RPG 向量](tests/packs/rpg/README.md) 和 [KM 场景](tests/packs/km/tests/s5.rs)。
+
+#### 用 `.mw` 编写蓝图
+
+每个 UTF-8 源文件声明一个包。参阅[语言说明](docs/v2/meanwhile_language.md)和[组件成员示例](tests/sdk/fixtures/battle.mw)。例如将以下内容保存为 `label.mw`：
+
+```mw
+pack demo.label @1
+component Label on node { name: str }
+```
+
+```sh
+python -m meanwhile.sdk.mw label.mw > label.json
+python -m meanwhile.sdk.mw label.mw --check
+```
+
+默认只解析源码，向标准输出写入可导入的 `meanwhile.blueprint/2` JSON。`--check` 调用原生编译器，成功时不输出文档，失败时向标准错误报告诊断并以非零状态退出。若 `item.mw` 声明了 `use demo.label @1`，可运行 `python -m meanwhile.sdk.mw item.mw --check --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。
+
+服务端和离线 CLI 按路径排序读取 `packs/<分组>/<包名>/blueprint.mw` 或同级 `blueprint.yaml`。不同包可以混用两种格式，同一包目录同时存在这两个文件会报错。
 
 ## 开发与验证
 

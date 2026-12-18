@@ -7,6 +7,9 @@ from typing import Any, Self
 
 from meanwhile.contracts import CompiledSummary
 
+from .mw import MwError, compile_mw, parse_mw
+from .mw.syntax import check_calls
+
 Document = dict[str, Any]
 _UNSET = object()
 
@@ -118,8 +121,9 @@ def compile_blueprint(docs: Sequence[Blueprint | Document]) -> CompiledSummary:
     import msgpack
 
     documents = [doc.document() if isinstance(doc, Blueprint) else doc for doc in docs]
+    check_calls(documents)
     summary = meanwhile_v2.compile_blueprint(msgpack.packb(documents, use_bin_type=True))
     return CompiledSummary.model_validate(msgpack.unpackb(summary, raw=False))
 
 
-__all__ = ['Blueprint', 'compile_blueprint', 'field', 'statement']
+__all__ = ['Blueprint', 'compile_blueprint', 'field', 'statement', 'MwError', 'parse_mw', 'compile_mw']

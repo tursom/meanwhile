@@ -1,0 +1,189 @@
+"""Syntax, source diagnostics and safe expansion boundaries of .mw 0.1."""
+import json
+
+import pytest
+
+from meanwhile.sdk import Blueprint, MwError, compile_mw, parse_mw
+
+
+def test_precedence_escaping_named_predicates_and_forward_references():
+    source = r'''pack test @1
+    // The comment marker in a string is not a comment.
+    view Values(n: int) {
+        project {
+            math: (n + 2) * 3 - (n - 1),
+            test: not n == 1 or n > 0 and n < 10,
+            label: "剑//鞘\n\"", match: between(z: n, a: 3),
+        }
+    }
+    predicate between(z: int, a: int) = a < z
+    '''
+    doc = parse_mw(source)
+    assert doc['views']['Values']['body'][0]['fields'] == {
+        'math': '(n + 2) * 3 - (n - 1)', 'test': 'not n == 1 or n > 0 and n < 10',
+        'label': r'"剑//鞘\n\""', 'match': 'between(3, n)',
+    }
+    assert compile_mw(source) == compile_mw(source.replace(' * 3', '\n// note\n*3'))
+    assert 'locations' not in json.loads(json.dumps(doc))
+
+
+def test_component_chain_defaults_enums_and_transfer():
+    source = '''pack example @1
+    open enum Kind { "grain", "water", }
+    component Item on node {
+        parent: node, quantity: int min 0 max 100 = 0, kind: Kind = "grain",
+        note: str? = null, tags: [Kind?] = ["water", null],
+    }
+    action Move(src: node, dst: node, n: int) requires write {
+        guard src has Item and dst has Item
+        transfer n from src to dst field Item.quantity
+        set src:Item.parent:Item.note = "changed"
+    }
+    query Check(item: node) {
+        project { n: item:Item.parent:Item.quantity }
+    }'''
+    doc = parse_mw(source)
+    fields = doc['components']['Item']['fields']
+    assert fields['note']['default'] is None and 'default' not in fields['parent']
+    assert fields['tags'] == {'type': 'list(optional(Kind))', 'default': ['water', None]}
+    move, update = doc['actions']['Move']['body']
+    assert move == {'op': 'transfer', 'amount': 'n', 'from': 'src', 'to': 'dst',
+                    'component': 'Item', 'field': 'quantity'}
+    assert update['target'] == 'get(src, Item.parent)'
+    assert doc['queries']['Check']['body'][0]['fields']['n'] == 'get(get(item, Item.parent), Item.quantity)'
+    compile_mw(source)
+    compile_mw('pack more @1 use example @1 extend enum example::Kind { "fruit" }', dependencies=[doc])
+
+
+def test_dependency_predicate_keys_checked_before_serialization():
+    base = Blueprint('test.base').predicate('smaller', params={'right': 'int', 'left': 'int'}, expr='left < right')
+    source = '''pack other @1 use test.base @1
+    view IsSmall(x: int) { project { ok: test.base::smaller(right: 3, left: x) } }'''
+    assert parse_mw(source)['views']['IsSmall']['body'][0]['fields']['ok'] == 'test.base.smaller(x, 3)'
+    compile_mw(source, dependencies=[base])
+    with pytest.raises(MwError, match='named arguments'):
+        compile_mw(source.replace('left:', 'wrong:'), dependencies=[base])
+
+
+def test_native_error_mapped_to_source_expression():
+    source = '''pack bad @1
+component C on node { count: int }
+action Write(item: node) requires write {
+    patch item:C {
+        count: true
+    }
+}'''
+    with pytest.raises(MwError, match=r'bad.mw:5:16: .*actions.Write.body.0.fields.count') as exc:
+        compile_mw(source, filename='bad.mw')
+    assert exc.value.line == 5 and exc.value.col == 16
+
+
+@pytest.mark.parametrize(('bad', 'error'), [
+    ('component A on node { a: int, a: int }', 'duplicate.*first at'),
+    ('view Q() {project {x: 1, x: 2}}', 'duplicate field'),
+    ('component A on node { x: str = "oops }', 'unterminated'),
+    ('component A on node { x: int = 1.2 }', 'expected'),
+    ('component A on node { x: int = 9223372036854775808 }', 'integer'),
+    ('component A on node { a: int?? }', 'expected'),
+    ('action A() {}', 'requires'),
+    ('action A() requires write { check true guard true }', 'guard must precede'),
+    ('action A(x: node) requires write { for node in x -> Link scan 2 {} }', 'limit'),
+    ('view A() { set actor:Health.hp = 2 }', 'project'),
+    ('view A() { project { v: 1 < 2 == true } }', 'chained comparison'),
+    ('predicate f(x: int) = true view Q(){project { ok: f(x: 1, x: 2) }}', 'duplicate argument'),
+    ('predicate f(x: int) = true view Q(){project { ok: f(1) }}', 'named arguments'),
+    ('action A(self: node) requires write {}', 'reserved parameter'),
+    ('component A on node {} property x on A -> int { set self:A.z = 1 }', 'return'),
+    ('component A on node {x: int} property x on A -> int { return 1 }', 'conflicts with field'),
+    ('action Act() on Missing requires write {}', 'unknown local component'),
+    ('view A() { project { bad: __mw_0() } }', 'not a source function'),
+])
+def test_syntax_errors(bad, error):
+    with pytest.raises(MwError, match=error):
+        parse_mw('pack bad @1\n' + bad)
+
+
+MEMBERS = '''pack p @1
+component A on node { n: int, owner: node }
+property double on A -> int { return self:A.n * 2 }
+fn positive(i: int) on A -> bool { return i > 0 }
+action Change(i: int) on A requires write {
+    guard self:A.positive(i)
+    set self:A.n = i
+}
+'''
+
+
+@pytest.mark.parametrize(('body', 'error'), [
+    ('call x.Change(1)', 'component access'),
+    ('x:A.Change(1)', 'actions require call'),
+    ('check x:A.Change(1)', 'got action'),
+    ('call x:A.positive(1)', 'got fn'),
+    ('call x:A.Change()', 'expects 1'),
+    ('set x:A.double = 2', 'not a writable field'),
+    ('patch x:A { double: 1 }', 'not a writable field'),
+    ('call x:A.Change(x:A.n)', 'stable arguments'),
+    ('call x:A.owner:A.Change(1)', 'stable arguments'),
+    ('check x:A.positive(1)', 'guard the receiver'),
+])
+def test_invalid_member_use(body, error):
+    with pytest.raises(MwError, match=error):
+        parse_mw(MEMBERS + 'action Test(x: node) requires write { ' + body + ' }')
+
+
+def test_member_presence_and_call_site_guards():
+    source = MEMBERS + '''
+    action Outer(x: node) requires write {
+        guard x has A and x:A.positive(1)
+        set x:A.n = 2
+        call x:A.Change(3)
+    }
+    view Positive(x: node) { project where x has A { ok: x:A.positive(7) } }
+    '''
+    compile_mw(source)
+    outer = parse_mw(source)['actions']['Outer']
+    assert len(outer['guards']) == 1
+    assert [s['op'] for s in outer['body']] == ['set_field', 'guard', 'guard', 'set_field']
+    assert outer['body'][-1]['target'] == 'x' and outer['body'][-1]['value'] == '3'
+
+
+def test_cross_permission_recursion_and_capture_are_rejected():
+    with pytest.raises(MwError, match='same permission'):
+        parse_mw(MEMBERS + 'action Start(x: node) requires author { call x:A.Change(1) }')
+    with pytest.raises(MwError, match='recursive'):
+        parse_mw(MEMBERS + '''action One() on A requires write { call self:A.Two() }
+                           action Two() on A requires write { call self:A.One() }''')
+    with pytest.raises(MwError, match='unbound member variable'):
+        parse_mw(MEMBERS + '''action Capture() on A requires write { set self:A.n = secret }
+                           action Run(x: node, secret: int) requires write { call x:A.Capture() }''')
+
+
+def test_native_checks_member_argument_and_return_types():
+    with pytest.raises(MwError, match='expected Int'):
+        compile_mw(MEMBERS + 'action Run(x: node) requires write { call x:A.Change(false) }')
+    with pytest.raises(MwError, match='expected Bool'):
+        compile_mw(MEMBERS.replace('double on A -> int', 'double on A -> bool'))
+
+
+def test_unreferenced_actions_checked_but_not_published():
+    assert 'actions' not in parse_mw(MEMBERS)
+    assert not compile_mw(MEMBERS).ops.actions
+    with pytest.raises(MwError, match='expected Int'):
+        compile_mw(MEMBERS.replace('set self:A.n = i', 'set self:A.n = false'))
+
+
+def test_colon_in_capability_argument_is_component_selection():
+    source = MEMBERS + '''capability Present = self has A
+    predicate valid(owner: node) = owner has A
+    view Check(x: node) {
+        project { a: Present(x:A.owner), b: valid(owner: x:A.owner) }
+    }'''
+    assert parse_mw(source)['views']['Check']['body'][0]['fields'] == {
+        'a': 'Present(get(x, A.owner))', 'b': 'valid(get(x, A.owner))'}
+    compile_mw(source)
+
+
+def test_excessive_nesting_is_a_diagnostic():
+    source = 'pack p @1 view Q() { project { x: ' + '(' * 1500 + '1' + ')' * 1500 + ' } }'
+    with pytest.raises(MwError, match='nesting limit'):
+        parse_mw(source)

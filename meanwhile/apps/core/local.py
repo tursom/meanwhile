@@ -12,11 +12,12 @@ from time import sleep
 from typing import Annotated
 from uuid import uuid4
 
-import yaml
 from pydantic import Field
 
 from meanwhile.contracts import AuthorityToken, CompiledSummary, ErrorCode, ScopeGrant, StoreOptions
 from meanwhile.contracts.protocol import DTO, Permission, U64
+from meanwhile.sdk.mw.syntax import check_calls
+from meanwhile.sdk.sources import BlueprintLoader as BlueprintLoader, read_document
 
 from .library import StudioService
 from .library_versions import VersionedLibrary
@@ -27,18 +28,18 @@ Name = Annotated[str, Field(min_length=1, max_length=128)]
 DEFAULT_BACKEND = 'blobdb'
 
 
-class BlueprintLoader(yaml.SafeLoader):
-    # YAML 1.2 keeps the blueprint reaction key `on` a string.
-    def resolve(self, kind, value, implicit):
-        tag = super().resolve(kind, value, implicit)
-        if tag == 'tag:yaml.org,2002:bool' and value.lower() not in ('true', 'false'):
-            return 'tag:yaml.org,2002:str'
-        return tag
-
-
 def read_packs(root: Path) -> list[dict]:
-    return [yaml.load(path.read_text(encoding='utf8'), Loader=BlueprintLoader)
-            for path in sorted(root.glob('*/*/blueprint.yaml'))]
+    sources = {}
+    for path in root.glob('*/*/blueprint.*'):
+        if path.name not in ('blueprint.yaml', 'blueprint.mw'):
+            continue
+        if path.parent in sources:
+            raise ValueError(f'{path.parent}: cannot contain both blueprint.yaml and blueprint.mw')
+        sources[path.parent] = path
+
+    documents = [read_document(path) for path in sorted(sources.values())]
+    check_calls(documents)
+    return [dict(doc) for doc in documents]
 
 
 class Create(DTO):

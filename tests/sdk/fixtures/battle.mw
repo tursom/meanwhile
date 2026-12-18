@@ -1,0 +1,46 @@
+pack demo.battle @1
+
+component Health on node { hp: int min 0 }
+component Warrior on node requires Health { strength: int min 1 }
+component Mage on node requires Health {}
+event Damaged(source: node, target: node, amount: int)
+
+property alive on Health -> bool {
+    return self:Health.hp > 0
+}
+
+fn canAttack(target: node) on Warrior -> bool {
+    return self:Health.alive and target has Health and target:Health.alive
+}
+
+action Attack(target: node) on Warrior requires write {
+    guard self:Warrior.canAttack(target)
+    emit Damaged { source: self, target, amount: self:Warrior.strength }
+}
+
+action Attack(target: node) on Mage requires write {
+    guard self:Health.alive and target:Health.alive
+    emit Damaged { source: self, target, amount: 5 }
+}
+
+action Battle(attacker: node, target: node) requires write {
+    guard attacker has Warrior
+    call attacker:Warrior.Attack(target)
+}
+
+action Cast(caster: node, victim: node) requires write {
+    call caster:Mage.Attack(victim)
+}
+
+action LastStand(attacker: node, target: node) requires write {
+    set attacker:Health.hp = 0
+    call attacker:Warrior.Attack(target)
+}
+
+on Damaged {
+    set event.target:Health.hp = event.target:Health.hp - event.amount
+}
+
+view Status(actor: node) {
+    project { hp: actor:Health.hp, alive: actor:Health.alive }
+}
