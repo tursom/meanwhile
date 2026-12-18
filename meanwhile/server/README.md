@@ -72,6 +72,16 @@ python -m meanwhile.cli timeline demo
 2. 保存导入回执中的 `source.digest` 和 `source_lock`。前者覆盖完整导入配置，后者绑定来源、工作区名和实例密钥。复制、恢复、同名重建后，原同步任务不能操作新实例。
 3. 调用 `sync(uid, SyncBatch(id=..., source_lock=..., branch='main', expected_rev=..., event_id=..., commands=...))`。只接受锁定蓝图中要求 `system_sync` 的动作，授予范围限于命令作用域。适配器负责核验上游事实，例如仓库、完整 OID 和父提交位置，或桥接投递的来源和允许字段。遇到交互屏障会终止任务并释放句柄。
 
+### 同步新增的调用点与检查记录
+
+锁定的蓝图包含下列动作时，适配器可以在导入后按需创建实体。先核实来源，为每个节点和边分配稳定 ID，按顺序放入同一个 `SyncBatch`。
+
+1. `km.api.RegisterReader` 接收 `callId`、`linkId`、`application`、`revision`、`site` 和已有字段修订 `definition`，创建一个调用点及其首条 `Reads` 边。
+2. `km.check.CreateRecord(recordId)` 创建空记录节点。后续 `Require`、`Compare`、`Verify` 或 `Recover` 用该 ID 的节点引用填入对应参数。不要为已经存在的记录重复创建节点。
+3. 任一命令失败会回滚整个批次。原事件重放沿用原 ID 和原稿。两个新增动作均要求 `system_sync`，客户端无法直接提交存储补丁。
+
+参见[金额案例的真实服务测试](tests/test_import.py)和[蓝图结构操作](../../native/v2/crates/py/README.md#在动作中创建和删除实体)。
+
 ### 同步临时证据
 
 需要复验时，适配器先核实证据来自本次导入对应的上游，检查读取权限并脱敏，再将 `overlays=[EphemeralBatch(...)]` 与 `commands` 放入同一个 `SyncBatch`。`source_lock` 用于核验工作区实例和导入来源，上游事实的真实性仍由适配器负责。每个批次的 `authority_scope`、锚边的持久端点和组件字段中的持久引用均限于本任务命令已获授权的作用域。越界时整批返回 `UNAUTHORIZED`。

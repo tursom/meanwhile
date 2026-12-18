@@ -133,7 +133,8 @@ impl Options {
         &self,
         store: &dyn WorldStore,
         packs: &CompiledPackSet,
-    ) -> ResultOf<()> {
+    ) -> ResultOf<BTreeSet<EntityRef>> {
+        let mut protected = BTreeSet::new();
         if !self.initial_nodes.is_empty()
             || !self.initial_components.is_empty()
             || !self.initial_edges.is_empty()
@@ -221,10 +222,14 @@ impl Options {
                         {
                             return Err(stale());
                         }
+                        protected.insert(EntityRef::Persistent {
+                            scope: scope.clone(),
+                            id: EntityId::Node(id.clone()),
+                        });
                     }
                 }
             }
         }
-        Ok(())
+        Ok(protected)
     }
 }

@@ -139,6 +139,18 @@ predicates:
     params: { at: int, plan: 'ref(node)' }
     expr: 'get(plan, Coexistence.effectiveFrom) <= at and (not has(plan, Superseded) or at < get(plan, Superseded.at))'
 actions:
+  # One verified call site and its first read, published atomically.
+  RegisterReader:
+    required_perm: system_sync
+    params: { callId: str, linkId: str, application: str, revision: str, site: str, definition: 'ref(node)' }
+    guards:
+      - 'has(definition, FieldRevision) and len(application) > 0 and len(revision) > 0 and len(site) > 0'
+    body:
+      - op: create_node
+        id: callId
+        bind: reader
+        components: { Call: { application: application, revision: revision, site: site } }
+      - { op: create_edge, id: linkId, from: reader, to: definition, components: { Reads: {} } }
   Confirm:
     required_perm: approve
     params: { mapping: 'ref(node)', at: int, decision: str }

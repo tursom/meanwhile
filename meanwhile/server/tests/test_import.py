@@ -51,6 +51,9 @@ def test_old_town_import_and_privileged_binding(deployment):
     s, uid, host, jobs = deployment
     scope = 'old-town'
     docs = host.library().resolve(['std.narrative'])
+    docs.append({'format': 'meanwhile.blueprint/2', 'pack': {'id': 'fixture', 'version': 1}, 'actions': {
+        'Remove': {'required_perm': 'write', 'params': {'item': 'ref(node)'},
+                   'body': [{'op': 'delete_node', 'target': 'item'}]}}})
     nodes = {scope: ['street', 'entrance', 'anna', 'tursom', 'stranger']}
     edges = {scope: {
         'front': dict(src='street', dst='entrance', components={'std.spatial.Passage': {'open': value(True)}}),
@@ -84,6 +87,8 @@ def test_old_town_import_and_privileged_binding(deployment):
     assert jobs.import_workspace(uid, req)['revision'] == 1
     s.call(W + '/undo', dict(expected_rev=1), 'manage', 404)
     host.engine.close('demo')  # Reopen from the locked manifest and recheck both generations.
+    remove = call(scope, 'fixture.Remove', item=ref(scope, 'stranger'))
+    assert s.call(W + '/apply', batch(1, remove), 'game', 401)['error']['code'] == 'UNAUTHORIZED'
     assert 'tursom' not in str(s.call(W, token='manage'))
     speak = call(scope, 'std.speech.Speak', actor=ref(scope, 'tursom'), text=value('hello'))
     close = call(scope, 'std.spatial.Close', door=ref(scope, 'front', 'edge'))
@@ -240,6 +245,59 @@ def rejected(jobs, uid, job, code):
     with pytest.raises(MeanwhileError) as exc:
         jobs.sync(uid, job)
     assert exc.value.code == code and exc.value.written is False
+
+
+def test_km_new_readers_and_comparisons_need_no_reserved_nodes(deployment):
+    s, uid, host, jobs = deployment
+    components = {
+        key: {'km.release.Build': dict(buildId=value(key), digest=value(key))}
+        for key in ('K1', 'K3')}
+    components['amount'] = {'km.api.FieldRevision': dict(
+        source=value('api-A'), revision=value('A'), declaration=value('amount'), direction=value('response'))}
+    components['example'] = {'km.check.Example': dict(
+        fixtureRevision=value('v1'), field=node('amount'), businessValue=value(123), unit=value('yuan'),
+        expected=value(123), source=value('case-123'))}
+    installed = jobs.import_workspace(uid, ImportWorkspace(id='demo', source='ci/v1', options=dict(
+        docs=host.library().resolve(['km.check']), initial_nodes={'km': list(components)},
+        initial_components={'km': components})))
+
+    def event(rev, key, *commands):
+        return SyncBatch(id='demo', source_lock=installed['source_lock'], expected_rev=rev,
+                         event_id=key, commands=list(commands))
+
+    def reader(key, application):
+        return call('km', 'km.api.RegisterReader', callId=value(key), linkId=value(key + '-reads'),
+                    definition=node('amount'), application=value(application), revision=value(key), site=value('detail'))
+
+    def create(key):
+        return call('km', 'km.check.CreateRecord', recordId=value(key))
+
+    require = call('km', 'km.check.Require', item=node('item'), trigger=value('PR42'), due=value(16),
+                   candidate=node('K3'), baseline=node('K1'), field=node('amount'), fixture=value('v1'),
+                   conditions=value('test'), scope=value('orders'))
+    compare = call('km', 'km.check.Compare', record=node('result'), item=node('item'), example=node('example'),
+                   before=value(123), after=value(12300), baselineConditions=value('test'), conditions=value('test'),
+                   at=value(10), proof=value('ci-1'))
+    s.call(W + '/collab/changes', batch(1, create('item')), 'collab', 401)
+    first = event(1, 'candidate', reader('F1', 'mini'), create('item'), require)
+    assert jobs.sync(uid, first)['revision'] == 2
+    assert rows(s, 'km.check.Obligations', candidate=node('K3'), scope=value('orders'))[0]['status'] == 'missing'
+    # A failed batch must roll back the new call, the edge and the record together.
+    second = event(2, 'measurement', reader('M1', 'merchant'), create('result'), compare)
+    invalid = second.model_copy(deep=True)
+    invalid.commands[-1].args['proof'].v = ''
+    rejected(jobs, uid, invalid, ErrorCode.GUARD_REJECTED)
+    assert len(rows(s, 'km.api.Readers', definition=node('amount'))) == 1
+    assert jobs.sync(uid, second)['revision'] == 3
+    host.engine.close('demo')
+    assert jobs.sync(uid, second)['replayed']
+    result, = rows(s, 'km.check.Comparisons', item=node('item'))
+    assert result['changed'] and result['verdict'] == 'fail'
+    readers = rows(s, 'km.check.DeltaReaders', record=node('result'))
+    assert sorted(row['application'] for row in readers) == ['merchant', 'mini']
+    historical = s.call(W + '/collab/impact', dict(query='km.api.Readers', at=2,
+                        params=dict(definition=node('amount'))), 'collab')
+    assert [r['application'] for r in unpack_value(historical['data'])] == ['mini']
 
 
 def test_km_verification_replay_and_recovery(deployment, km_import):

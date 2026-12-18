@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     eval::{args, eval},
-    view::{view, view_version, View, WorkingSetOverlay},
+    view::{view, view_version, Created, View, WorkingSetOverlay},
 };
 use meanwhile_blueprint::{ActionStmt, BarrierKind, ExprPlanId, GraphSpecId};
 use meanwhile_compute::{GraphView, ReadTracker};
@@ -11,6 +11,7 @@ mod changes;
 mod delivery;
 pub(crate) mod migration;
 mod steps;
+mod structure;
 use steps::Step;
 
 type Stmt = ActionStmt<ExprPlanId, CompTypeId, GraphSpecId>;
@@ -77,7 +78,7 @@ struct Bindings {
 }
 enum Work {
     Command(usize),
-    Run(Bindings, Stmt),
+    Run(Bindings, Vec<Stmt>),
     Step(Bindings, Step),
 }
 struct Execution<'a> {
@@ -147,7 +148,7 @@ impl TransactionPipeline {
                 .collect(),
             req,
             digest,
-            working: BTreeMap::new(),
+            working: WorkingSetOverlay::new(),
             claims: vec![],
             seq: Seq(0),
             replies: Fields::new(),
@@ -229,8 +230,15 @@ impl TransactionPipeline {
                     }
                     self.push(&b, &action.body);
                 }
-                Work::Run(b, stmt) => {
-                    if let Some(request) = self.statement(&cx, b, stmt)? {
+                Work::Run(mut b, mut body) => {
+                    // Locals live for this body only. Schedule its tail below any
+                    // reactions/loop iterations, including across suspension.
+                    let depth = self.stack.len();
+                    let request = self.statement(&cx, &mut b, body.pop().ok_or_else(bad)?)?;
+                    if !body.is_empty() {
+                        self.stack.insert(depth, Work::Run(b, body));
+                    }
+                    if let Some(request) = request {
                         self.waiting = Some(request.task_id.clone());
                         let branch = self.req.branch.clone();
                         let token = self.req.token.clone();
@@ -303,19 +311,47 @@ impl TransactionPipeline {
         Ok(())
     }
     fn push(&mut self, b: &Bindings, body: &[Stmt]) {
-        self.stack
-            .extend(body.iter().rev().map(|s| Work::Run(b.clone(), s.clone())));
+        if !body.is_empty() {
+            self.stack
+                .push(Work::Run(b.clone(), body.iter().rev().cloned().collect()));
+        }
     }
     fn statement(
         &mut self,
         cx: &Execution<'_>,
-        b: Bindings,
+        b: &mut Bindings,
         stmt: Stmt,
     ) -> ResultOf<Option<BarrierRequest>> {
         match stmt {
-            Stmt::Guard { expr } => self.guard(cx, &b, expr)?,
+            Stmt::Guard { expr } => self.guard(cx, b, expr)?,
+            Stmt::CreateNode {
+                id,
+                bind,
+                components,
+            } => {
+                let created = self.create(cx, b, id, Created::Node, components)?;
+                if bind.is_some() {
+                    b.params.push(Value::Ref(created));
+                }
+            }
+            Stmt::CreateEdge {
+                id,
+                bind,
+                from,
+                to,
+                components,
+            } => {
+                let src = self.endpoint(cx, b, from)?;
+                let dst = self.endpoint(cx, b, to)?;
+                let created = self.create(cx, b, id, Created::Edge { src, dst }, components)?;
+                if bind.is_some() {
+                    b.params.push(Value::Ref(created));
+                }
+            }
+            Stmt::DeleteNode { target } => self.delete(cx, b, target, false)?,
+            Stmt::DeleteEdge { target } => self.delete(cx, b, target, true)?,
             Stmt::Claim { target, path } => {
-                let owner = entity(self.value(cx, &b, target)?)?;
+                let owner = entity(self.value(cx, b, target)?)?;
                 if persistent(&owner)?.0 != &b.scope {
                     return Err(denied());
                 }
@@ -335,18 +371,18 @@ impl TransactionPipeline {
                 field,
                 value,
             } => {
-                let e = entity(self.value(cx, &b, target)?)?;
-                let v = self.value(cx, &b, value)?;
-                self.patch(cx, &b, &e, component, Fields::from([(field, v)]))?;
+                let e = entity(self.value(cx, b, target)?)?;
+                let v = self.value(cx, b, value)?;
+                self.patch(cx, b, &e, component, Fields::from([(field, v)]))?;
             }
             Stmt::Patch {
                 target,
                 component,
                 fields,
             } => {
-                let e = entity(self.value(cx, &b, target)?)?;
-                let values = self.fields(cx, &b, fields)?;
-                self.patch(cx, &b, &e, component, values)?;
+                let e = entity(self.value(cx, b, target)?)?;
+                let values = self.fields(cx, b, fields)?;
+                self.patch(cx, b, &e, component, values)?;
             }
             Stmt::Transfer {
                 from,
@@ -355,17 +391,17 @@ impl TransactionPipeline {
                 field,
                 amount,
             } => {
-                let a = entity(self.value(cx, &b, from)?)?;
-                let z = entity(self.value(cx, &b, to)?)?;
-                let amount = self.value(cx, &b, amount)?;
-                self.transfer(cx, &b, [a, z], component, field, amount)?;
+                let a = entity(self.value(cx, b, from)?)?;
+                let z = entity(self.value(cx, b, to)?)?;
+                let amount = self.value(cx, b, amount)?;
+                self.transfer(cx, b, [a, z], component, field, amount)?;
             }
             Stmt::Emit { occurrence, fields } => {
                 // Execute the projection before any later statement mutates the working graph.
                 self.seq.0 = self.seq.0.checked_add(1).ok_or_else(exhausted)?;
-                let event = self.fields(cx, &b, fields)?.into_values().collect();
+                let event = self.fields(cx, b, fields)?.into_values().collect();
                 let next = Bindings {
-                    scope: b.scope,
+                    scope: b.scope.clone(),
                     params: vec![],
                     event,
                     node: None,
@@ -388,7 +424,7 @@ impl TransactionPipeline {
                 limit,
                 body,
             } => {
-                let root = entity(self.value(cx, &b, seed)?)?;
+                let root = entity(self.value(cx, b, seed)?)?;
                 let v = view(
                     cx.snapshot,
                     cx.packs,
@@ -428,10 +464,10 @@ impl TransactionPipeline {
                 hook,
                 body,
             } => {
-                let clock = entity(self.value(cx, &b, clock)?)?;
-                let target = integer(self.value(cx, &b, target)?)?;
+                let clock = entity(self.value(cx, b, clock)?)?;
+                let target = integer(self.value(cx, b, target)?)?;
                 self.stack.push(Work::Step(
-                    b,
+                    b.clone(),
                     Step {
                         clock,
                         target,
@@ -449,26 +485,26 @@ impl TransactionPipeline {
                 args,
                 reducer,
             } => {
-                let inputs = self.fields(cx, &b, args)?.into_values().collect();
+                let inputs = self.fields(cx, b, args)?.into_values().collect();
                 let out = self.reduce(cx, &hook, inputs, &reducer)?;
                 self.replies.insert(hook, out);
             }
             // Every emission already drains its reaction stack before the next step.
             Stmt::YieldBoundary => {}
             Stmt::Deliver { channel, fields } => {
-                let values = self.fields(cx, &b, fields)?;
-                self.deliver(cx, &b, channel, None, values)?;
+                let values = self.fields(cx, b, fields)?;
+                self.deliver(cx, b, channel, None, values)?;
             }
             Stmt::Bridge { bridge, fields } => {
-                let values = self.fields(cx, &b, fields)?;
-                self.deliver(cx, &b, String::new(), Some(bridge), values)?;
+                let values = self.fields(cx, b, fields)?;
+                self.deliver(cx, b, String::new(), Some(bridge), values)?;
             }
             Stmt::Barrier {
                 kind,
                 reason,
                 fields,
             } => {
-                let input_slice = Value::Map(self.fields(cx, &b, fields)?);
+                let input_slice = Value::Map(self.fields(cx, b, fields)?);
                 no_overlay(&input_slice)?;
                 let task_id = format!(
                     "{}-{}-{}",
@@ -483,7 +519,7 @@ impl TransactionPipeline {
                 if kind == BarrierKind::MustComplete {
                     return Ok(Some(BarrierRequest {
                         task_id,
-                        target_scope: b.scope,
+                        target_scope: b.scope.clone(),
                         reason,
                         input_slice,
                     }));

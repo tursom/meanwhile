@@ -50,6 +50,40 @@ impl Env {
         Ok(env)
     }
 
+    pub fn bind_created(&mut self, name: &str, kind: TargetKind) -> Check<()> {
+        // Keep expression keywords, implicit slots and step locals unambiguous
+        // even when a later nested body introduces its own current node.
+        if !ident(name)
+            || matches!(
+                name,
+                "true"
+                    | "false"
+                    | "null"
+                    | "and"
+                    | "or"
+                    | "not"
+                    | "node"
+                    | "edge"
+                    | "self"
+                    | "acc"
+                    | "event"
+                    | "start"
+                    | "end"
+                    | "checkpoint"
+            )
+        {
+            return Err(invalid(format!("invalid binding name {name}")));
+        }
+        if self.slots.contains_key(name) {
+            return Err(invalid(format!("duplicate binding {name}")));
+        }
+        let slot = u16::try_from(self.params).map_err(|_| exhausted())?;
+        self.slots
+            .insert(name.into(), (Ty::Ref(kind), SlotRef::Param(slot)));
+        self.params += 1;
+        Ok(())
+    }
+
     pub fn with_node(&self) -> Self {
         let mut inner = self.clone();
         inner.slots.remove("node");

@@ -104,6 +104,18 @@ struct Validator<'a> {
 }
 
 impl Validator<'_> {
+    fn writable(&self, component: &str) -> Check<()> {
+        let full = self.packs.component(self.doc, component)?;
+        let (owner, local) = full.rsplit_once('.').unwrap();
+        if self.packs.docs[owner].components[local].ephemeral {
+            return Err(error(
+                ErrorCode::EphemeralWriteForbidden,
+                format!("write to ephemeral component {full}"),
+            ));
+        }
+        Ok(())
+    }
+
     fn graph(&mut self, path: &str, g: &GraphAst) -> Check<()> {
         use GraphAst::*;
         check_graph_budget(self.doc, path, g)?;
@@ -151,19 +163,18 @@ impl Validator<'_> {
                 }
                 _ => {}
             }
-            if let Patch { component, .. }
-            | SetField { component, .. }
-            | Transfer { component, .. }
-            | StepLoop { component, .. } = stmt
-            {
-                let full = self.packs.component(doc, component).map_err(locate)?;
-                let (owner, local) = full.rsplit_once('.').unwrap();
-                if self.packs.docs[owner].components[local].ephemeral {
-                    return Err(locate(error(
-                        ErrorCode::EphemeralWriteForbidden,
-                        format!("write to ephemeral component {full}"),
-                    )));
+            match stmt {
+                Patch { component, .. }
+                | SetField { component, .. }
+                | Transfer { component, .. }
+                | StepLoop { component, .. } => self.writable(component).map_err(locate)?,
+                CreateNode { components, .. } | CreateEdge { components, .. } => {
+                    for name in components.keys() {
+                        self.writable(name)
+                            .map_err(|e| at(e, doc, &format!("{path}.components.{name}")))?;
+                    }
                 }
+                _ => {}
             }
             if let StepLoop { body, .. } | ForEach { body, .. } = stmt {
                 self.body(&path, body)?;

@@ -187,11 +187,12 @@ impl StoreHandle {
             }
             _ => Backend::Persistent(PersistentBackend::open(uri, &packs, bridges)?),
         };
-        options.bootstrap(store.as_ref(), &packs)?;
+        let protected = options.bootstrap(store.as_ref(), &packs)?;
         Ok(Self {
             store,
             packs,
-            runtime: RuntimeEngine::new(PLANS.clone(), OperatorRegistry::with_builtins()),
+            runtime: RuntimeEngine::new(PLANS.clone(), OperatorRegistry::with_builtins())
+                .with_protected_entities(protected),
         })
     }
 }

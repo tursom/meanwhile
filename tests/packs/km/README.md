@@ -21,7 +21,7 @@ cargo clippy --locked --manifest-path tests/packs/km/Cargo.toml --tests --no-dep
 
 ## 事实接入与调用约定
 
-* 冻结动作 `patch` 向已有实体挂载或更新组件。用 `WorldStore::commit` 导入结构事实、预留节点和边，按来源、事件 ID、修订分配唯一记录。索引字段通过对应动作发布。重复提交沿用原批次（包括 `expected_rev`）和 `request_id`。同 ID 改内容会冲突。宿主核验来源、角色及操作人的真实身份。
+* `patch` 向已有实体挂载或更新组件。Rust 夹具通过 `WorldStore::commit` 预置事实。正式接入用[受信同步](../../../meanwhile/server/README.md#同步新增的调用点与检查记录)，可在同批用 `km.api.RegisterReader` 创建调用点和读取边，用 `km.check.CreateRecord` 为后续检查创建节点。按来源、事件 ID、修订分配唯一记录。重复提交沿用原批次（包括 `expected_rev`）和 `request_id`。同 ID 改内容会冲突。宿主核验来源、角色及操作人的真实身份。
 * `km.git` 可单独装配。宿主按仓库、算法、完整 OID 去重并核实 Git 对象，按子提交和位置唯一分配 `ParentSlot`。`Commit.parents` 保留原有序 OID，已解析父边由 `ResolveParent` 入索引。`History` 含起点，`Boundary` 对照已解析数。测试使用构造的 Git 对象和部署事实，未接入真实仓库或 CI。
 * 同一授权域中，`FieldRevision → Input → Evolution → Output → FieldRevision` 保存每次对应，`BelongsTo` 指向经核实的逻辑身份。`BindingCheck` 只检查直接绑定，`MappedBindingCheck` 要求查询时点有已确认的单位变更或改名路径。一次查询展开一代，多代以同一快照继续并去重。替代、拆分只扩展影响。空结果不能证明兼容。
 * `Terms` 读取给定范围内已批准的条款。时间区间左闭右开，观察时间含端点。`Countdown` 和 `Remind` 使用排期时区内的整数日序号，由宿主转换。提醒 ID 按计划修订、范围、责任方和节点去重。`AssessRemoval` 按指定时点和支持清单生成建议，支持范围改变后使用新评估。审批、实际退出、旧流量终止由独立来源取证。

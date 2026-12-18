@@ -117,8 +117,10 @@ impl TransactionPipeline {
         }
         // SetComponent replaces the entire value. Only after checking access to
         // the target, merge edits into its full transaction-local or stored value.
-        let current = match self.working.get(e).and_then(|m| m.get(&comp)) {
+        let mut new_membership = None;
+        let current = match self.working.components.get(e).and_then(|m| m.get(&comp)) {
             Some(value) => Some(value.clone()),
+            None if self.working.created.contains_key(e) => None,
             None => match id {
                 EntityId::Node(id) => cx
                     .snapshot
@@ -126,14 +128,41 @@ impl TransactionPipeline {
                     .ok_or_else(missing)?
                     .components
                     .remove(&comp),
-                EntityId::Edge(id) => cx
-                    .snapshot
-                    .read_edge(scope, id)?
-                    .ok_or_else(missing)?
-                    .components
-                    .remove(&comp),
+                EntityId::Edge(id) => {
+                    let mut edge = cx.snapshot.read_edge(scope, id)?.ok_or_else(missing)?;
+                    let value = edge.components.remove(&comp);
+                    if value.is_none() && schema.edge_index {
+                        new_membership = Some((edge.src, edge.dst));
+                    }
+                    value
+                }
             },
         };
+        let value = Self::merge_fields(schema, &graph, current, edits)?;
+        if let Some((src, dst)) = new_membership {
+            self.working.track_edge(scope, e, &src, &dst);
+        }
+        self.working
+            .components
+            .entry(e.clone())
+            .or_default()
+            .insert(comp, value);
+        // Recheck visibility after tag edits and bill only the visible fields.
+        let visible = self
+            .view(cx)?
+            .component(e.clone(), comp)?
+            .ok_or_else(denied)?;
+        self.budget
+            .charge(BudgetKind::Bytes, visible.canonical_bytes().len() as u64)?;
+        Ok(())
+    }
+
+    pub(super) fn merge_fields(
+        schema: &meanwhile_blueprint::CompiledCompSchema,
+        graph: &View<'_>,
+        current: Option<Value>,
+        edits: Fields,
+    ) -> ResultOf<Value> {
         let mut fields = match current {
             Some(Value::Map(m)) => m,
             None => {
@@ -150,7 +179,7 @@ impl TransactionPipeline {
         for (key, val) in edits {
             no_overlay(&val)?;
             let spec = schema.fields.get(&key).ok_or_else(bad)?;
-            crate::eval::validate(&val, &spec.ty, &graph)?;
+            crate::eval::validate(&val, &spec.ty, graph)?;
             if !spec.in_bounds(&val) {
                 return Err(bad());
             }
@@ -159,18 +188,7 @@ impl TransactionPipeline {
         if fields.keys().ne(schema.fields.keys()) {
             return Err(bad());
         }
-        self.working
-            .entry(e.clone())
-            .or_default()
-            .insert(comp, Value::Map(fields));
-        // Recheck visibility after tag edits and bill only the visible fields.
-        let visible = self
-            .view(cx)?
-            .component(e.clone(), comp)?
-            .ok_or_else(denied)?;
-        self.budget
-            .charge(BudgetKind::Bytes, visible.canonical_bytes().len() as u64)?;
-        Ok(())
+        Ok(Value::Map(fields))
     }
     pub(super) fn transfer(
         &mut self,
@@ -218,15 +236,19 @@ impl TransactionPipeline {
             &self.working,
             &self.req.batch.overlays,
         )?;
-        for (entity, changes) in &self.working {
+        for (entity, changes) in &self.working.components {
             let (scope, id) = persistent(entity)?;
-            for (&comp, value) in changes {
-                self.changes.patches.push(PatchOp::SetComponent {
-                    scope: scope.clone(),
-                    entity: id.clone(),
-                    comp,
-                    value: value.clone(),
-                });
+            if let Some(created) = self.working.created.get(entity) {
+                self.changes.patches.push(created.put(entity, changes)?);
+            } else {
+                for (&comp, value) in changes {
+                    self.changes.patches.push(PatchOp::SetComponent {
+                        scope: scope.clone(),
+                        entity: id.clone(),
+                        comp,
+                        value: value.clone(),
+                    });
+                }
             }
             Self::index_rows(
                 cx.packs,

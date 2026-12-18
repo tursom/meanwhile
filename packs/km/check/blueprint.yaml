@@ -173,6 +173,12 @@ predicates:
       get(assessment, Migration.readMode) == "new_only" and get(assessment, Migration.withoutLegacyVerdict) == "pass"
       and get(assessment, Migration.rollbackSafe) and get(assessment, Migration.observedDays) >= get(get(assessment, Migration.plan), km.api.Sunset.observationDays)
 actions:
+  # Allocate in the same sync batch as Require, Compare, Verify or Recover.
+  CreateRecord:
+    required_perm: system_sync
+    params: { recordId: str }
+    body:
+      - { op: create_node, id: recordId }
   # P-12. Recompute from all supported combinations at a fixed checkpoint.
   # With shared routing the support set must cover all reachable channels.
   AssessRemoval:

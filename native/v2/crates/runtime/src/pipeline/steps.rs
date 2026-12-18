@@ -118,7 +118,7 @@ impl TransactionPipeline {
             base: &graph,
             changed: BTreeMap::new(),
         };
-        for (entity, components) in &self.working {
+        for (entity, components) in &self.working.components {
             let Some(Value::Map(fields)) = components.get(&spec.target_component) else {
                 continue;
             };

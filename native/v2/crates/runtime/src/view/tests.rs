@@ -422,7 +422,10 @@ fn working_components_replace_whole_values_and_refs_do_not_recurse() {
             ]),
         ),
     ]);
-    let working = [(node_ref("x"), [(META, value)].into())].into();
+    let working = WorkingSetOverlay {
+        components: [(node_ref("x"), [(META, value)].into())].into(),
+        ..Default::default()
+    };
     let v = view(&data, &packs, &auth, &working, &[]).unwrap();
     let n = v.node(node_ref("x")).unwrap().unwrap();
     assert_eq!(n.components.len(), 2);
@@ -470,11 +473,20 @@ fn working_edge_membership_and_authorization_change_together() {
     data.add(node("y", META, label("ok")));
     data.link(edge("new", "x", "y", PRIVATE, fields([])));
     data.link(edge("old", "x", "y", LINK, label("ok")));
-    let working = [
-        (edge_ref("new"), [(LINK, label("ok"))].into()),
-        (edge_ref("old"), [(LINK, label("no"))].into()),
-    ]
-    .into();
+    let mut working = WorkingSetOverlay {
+        components: [
+            (edge_ref("new"), [(LINK, label("ok"))].into()),
+            (edge_ref("old"), [(LINK, label("no"))].into()),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    working.track_edge(
+        &scope("a"),
+        &edge_ref("new"),
+        &NodeId("x".into()),
+        &NodeId("y".into()),
+    );
     let v = view(&data, &packs, &auth, &working, &[]).unwrap();
     let filter = EdgeFilter {
         primary_comp: Some(LINK),
@@ -731,7 +743,10 @@ fn malformed_overlays_are_rejected_before_traversal() {
         .requires
         .push(PRIVATE);
     invalid(&packs, &[batch()]);
-    let writes = [(local("x"), Components::new())].into();
+    let writes = WorkingSetOverlay {
+        components: [(local("x"), Components::new())].into(),
+        ..Default::default()
+    };
     assert_eq!(
         view(&data, &packs, &auth, &writes, &[]).err().unwrap().code,
         ErrorCode::EphemeralWriteForbidden

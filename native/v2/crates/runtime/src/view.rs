@@ -9,7 +9,7 @@ use meanwhile_model::{
 use meanwhile_store::Snapshot;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 mod adjacency;
@@ -19,7 +19,36 @@ mod overlay;
 mod tests;
 
 type Components = BTreeMap<CompTypeId, Value>;
-pub(crate) type WorkingSetOverlay = BTreeMap<EntityRef, Components>;
+pub(crate) enum Created {
+    Node,
+    Edge { src: NodeId, dst: NodeId },
+}
+
+#[derive(Default)]
+pub(crate) struct WorkingSetOverlay {
+    // Full components for new entities, edited components for snapshot entities.
+    pub components: BTreeMap<EntityRef, Components>,
+    pub created: BTreeMap<EntityRef, Created>,
+    pub deleted: BTreeSet<EntityRef>,
+    pub incident: BTreeMap<EntityRef, BTreeSet<EntityRef>>,
+}
+
+impl WorkingSetOverlay {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    // A new edge or a newly attached component can introduce membership in
+    // a bucket that the snapshot's adjacency scan cannot yet return.
+    pub fn track_edge(&mut self, scope: &ScopeId, edge: &EntityRef, src: &NodeId, dst: &NodeId) {
+        for node in [src, dst] {
+            self.incident
+                .entry(persistent_node(scope, node))
+                .or_default()
+                .insert(edge.clone());
+        }
+    }
+}
 pub(crate) type View<'a> = RedactingView<CompositeGraphView<'a>>;
 
 pub(crate) struct CompositeGraphView<'a> {
@@ -51,10 +80,12 @@ pub(crate) fn view<'a>(
     working: &'a WorkingSetOverlay,
     overlays: &'a [EphemeralBatch],
 ) -> Result<View<'a>, KernelError> {
-    if working
-        .keys()
-        .any(|id| matches!(id, EntityRef::Ephemeral { .. }))
-    {
+    // Persistent keys sort before ephemeral ones. Avoid walking the entire
+    // transaction for each expression evaluation.
+    if matches!(
+        working.components.keys().next_back(),
+        Some(EntityRef::Ephemeral { .. })
+    ) {
         return Err(KernelError::new(
             ErrorCode::EphemeralWriteForbidden,
             "read-only overlay",
@@ -149,8 +180,19 @@ impl<'a> CompositeGraphView<'a> {
         };
         match entity {
             EntityRef::Persistent { scope, .. } => {
-                let mut node = self.snapshot.read_node_arc(scope, id)?;
-                if let (Some(n), Some(changes)) = (&mut node, self.working.get(entity)) {
+                if self.working.deleted.contains(entity) {
+                    return Ok(None);
+                }
+                let mut node = if self.working.created.contains_key(entity) {
+                    Some(Arc::new(Node {
+                        id: id.clone(),
+                        generation: meanwhile_model::Generation(1),
+                        components: Components::new(),
+                    }))
+                } else {
+                    self.snapshot.read_node_arc(scope, id)?
+                };
+                if let (Some(n), Some(changes)) = (&mut node, self.working.components.get(entity)) {
                     Arc::make_mut(n).components.extend(changes.clone());
                 }
                 Ok(node.map(Shared::Persistent))
@@ -170,10 +212,24 @@ impl<'a> CompositeGraphView<'a> {
         };
         match entity {
             EntityRef::Persistent { scope, .. } => {
-                let Some(mut edge) = self.snapshot.read_edge_arc(scope, id)? else {
+                if self.working.deleted.contains(entity) {
                     return Ok(None);
-                };
-                if let Some(changes) = self.working.get(entity) {
+                }
+                let mut edge =
+                    if let Some(Created::Edge { src, dst }) = self.working.created.get(entity) {
+                        Arc::new(Edge {
+                            id: id.clone(),
+                            generation: meanwhile_model::Generation(1),
+                            components: Components::new(),
+                            src: src.clone(),
+                            dst: dst.clone(),
+                        })
+                    } else if let Some(edge) = self.snapshot.read_edge_arc(scope, id)? {
+                        edge
+                    } else {
+                        return Ok(None);
+                    };
+                if let Some(changes) = self.working.components.get(entity) {
                     Arc::make_mut(&mut edge).components.extend(changes.clone());
                 }
                 Ok(Some(Arc::new(LinkedEdge {

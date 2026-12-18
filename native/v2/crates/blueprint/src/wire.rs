@@ -27,6 +27,51 @@ macro_rules! named_map {
 named_map!(indexes, IndexSpec);
 named_map!(search_indexes, SearchIndexSpec);
 
+// Internally tagged enums buffer the map before decoding its fields. This loses
+// serde_json's usual conversion of decimal object keys back to CompTypeId.
+pub fn action_components<'de, D, C, E>(d: D) -> Result<BTreeMap<C, BTreeMap<String, E>>, D::Error>
+where
+    D: Deserializer<'de>,
+    C: Ord + Deserialize<'de>,
+    E: Deserialize<'de>,
+{
+    use serde::de::{MapAccess, Visitor};
+    use std::marker::PhantomData;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Key<C> {
+        Native(C),
+        Decimal(String),
+    }
+    struct Components<C, E>(PhantomData<(C, E)>);
+    impl<'de, C: Ord + Deserialize<'de>, E: Deserialize<'de>> Visitor<'de> for Components<C, E> {
+        type Value = BTreeMap<C, BTreeMap<String, E>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a component map")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some(key) = map.next_key::<Key<C>>()? {
+                let key = match key {
+                    Key::Native(key) => key,
+                    Key::Decimal(text) => {
+                        let id = text.parse::<u32>().map_err(A::Error::custom)?;
+                        C::deserialize(Json::from(id)).map_err(A::Error::custom)?
+                    }
+                };
+                if out.insert(key, map.next_value()?).is_some() {
+                    return Err(A::Error::custom("duplicate component key"));
+                }
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_map(Components(PhantomData))
+}
+
 fn invalid(message: impl Into<String>) -> KernelError {
     KernelError::new(ErrorCode::SchemaInvalid, message)
 }

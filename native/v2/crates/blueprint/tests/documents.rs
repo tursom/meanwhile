@@ -1,4 +1,5 @@
-use meanwhile_blueprint::BlueprintDoc;
+use meanwhile_blueprint::{ActionPlan, ActionStmt, BlueprintDoc};
+use meanwhile_model::{ActionPerm, CompTypeId};
 const FIXTURES: [&str; 6] = [
     include_str!("../../../../../packs/std/time_stepped/blueprint.yaml"),
     include_str!("../../../../../packs/std/time_wall/blueprint.yaml"),
@@ -46,6 +47,42 @@ fn strict_nested_decoding() {
     }
     assert!(BlueprintDoc::from_yaml(&format!("{}\nextra: a", FIXTURES[0])).is_err());
 }
+
+#[test]
+fn creation_fields_and_compiled_component_keys_roundtrip() {
+    let bare: ActionStmt = serde_json::from_str(r#"{"op":"create_node","id":"key"}"#).unwrap();
+    assert!(
+        matches!(bare, ActionStmt::CreateNode { bind: None, components, .. } if components.is_empty())
+    );
+    for bad in [
+        r#"{"op":"create_edge","id":"key","from":"a","to":"b"}"#,
+        r#"{"op":"create_node","id":"key","from":"a"}"#,
+        r#"{"op":"create_node","id":"key","components":{"N":{},"N":{}}}"#,
+        r#"{"op":"delete_edge","target":"e","bind":"x"}"#,
+    ] {
+        assert!(serde_json::from_str::<ActionStmt>(bad).is_err());
+    }
+
+    let plan = ActionPlan {
+        params: Default::default(),
+        required_perm: ActionPerm::Write,
+        guards: vec![],
+        body: vec![ActionStmt::CreateEdge {
+            id: 1,
+            bind: Some("link".into()),
+            from: 2,
+            to: 3,
+            components: [(CompTypeId(128), [("weight".into(), 4)].into())].into(),
+        }],
+    };
+    let json = serde_json::to_string(&plan).unwrap();
+    let restored: ActionPlan = serde_json::from_str(&json).unwrap();
+    assert_eq!(serde_json::to_string(&restored).unwrap(), json);
+    let yaml = serde_yaml::to_string(&plan).unwrap();
+    let restored: ActionPlan = serde_yaml::from_str(&yaml).unwrap();
+    assert_eq!(serde_json::to_string(&restored).unwrap(), json);
+}
+
 #[test]
 fn cbor_rejects_bad_lengths_and_trailing_bytes() {
     let bytes = b"\xa2fformatumeanwhile.blueprint/2dpack\xa2bidaxgversion\x01";

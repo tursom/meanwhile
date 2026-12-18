@@ -2,7 +2,7 @@
 
 package gen
 
-const PackDigest = "sha256:073ed14e41738f8e985b161b092992f45d4ca5822babbaed873e295d22846200"
+const PackDigest = "sha256:27caf42badb23acd5860867602733f6737070b9b53592043efeb8490ad6e99f6"
 
 var OperationAliases = map[string]string{
 	"building.Prepare": "prepare",
@@ -19,10 +19,12 @@ var Actions = map[string]Operation{
 	"km.api.Describe":                      {Kind: "action", RequiredPerm: "write", Params: map[string]string{"item": "ref(node)", "title": "str"}},
 	"km.api.Extend":                        {Kind: "action", RequiredPerm: "approve", Params: map[string]string{"at": "int", "plan": "ref(node)", "reason": "str", "replacement": "ref(node)"}},
 	"km.api.Publish":                       {Kind: "action", RequiredPerm: "write", Params: map[string]string{"days": "int", "item": "ref(node)"}},
+	"km.api.RegisterReader":                {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"application": "str", "callId": "str", "definition": "ref(node)", "linkId": "str", "revision": "str", "site": "str"}},
 	"km.api.Remind":                        {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"at": "int", "days": "int", "milestone": "ref(node)", "owner": "str", "plan": "ref(node)"}},
 	"km.api.Retract":                       {Kind: "action", RequiredPerm: "approve", Params: map[string]string{"at": "int", "mapping": "ref(node)", "reason": "str"}},
 	"km.check.AssessRemoval":               {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"allChannels": "bool", "assessment": "ref(node)", "at": "int", "expected": "int", "independent": "bool", "plan": "ref(node)"}},
 	"km.check.Compare":                     {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"after": "int", "at": "int", "baselineConditions": "str", "before": "int", "conditions": "str", "example": "ref(node)", "item": "ref(node)", "proof": "str", "record": "ref(node)"}},
+	"km.check.CreateRecord":                {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"recordId": "str"}},
 	"km.check.Recover":                     {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"episode": "int", "impact": "ref(node)", "oldTrafficEnded": "bool", "received": "int", "record": "ref(node)", "result": "ref(node)"}},
 	"km.check.Require":                     {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"baseline": "ref(node)", "candidate": "ref(node)", "conditions": "str", "due": "int", "field": "ref(node)", "fixture": "str", "item": "ref(node)", "scope": "str", "trigger": "str"}},
 	"km.check.Summarize":                   {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"at": "int", "candidate": "ref(node)", "expected": "int", "revision": "str", "scope": "str", "summary": "ref(node)"}},

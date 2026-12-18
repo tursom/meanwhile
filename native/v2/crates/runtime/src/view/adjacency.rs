@@ -30,6 +30,9 @@ impl View<'_> {
         } = node
         {
             self.scan(scope, id, dir, filter, grant, &mut candidates)?;
+            if let Some(edges) = self.inner.working.incident.get(node) {
+                candidates.extend(edges.iter().cloned().map(|edge| (edge, None)));
+            }
         }
         // An anchor's authority can differ from that of its persistent endpoint.
         let overlays = &self.inner.overlays;
@@ -144,7 +147,10 @@ impl View<'_> {
                     id: EntityId::Edge(entry.edge_id),
                 };
                 let bits = visible_bits(entry.comp_bitset);
-                if self.inner.working.contains_key(&id) {
+                if self.inner.working.deleted.contains(&id) {
+                    continue;
+                }
+                if self.inner.working.components.contains_key(&id) {
                     candidates.insert(id, None);
                 } else if matches_mask(bits, filter) {
                     if !fast || bits == CompBitset::default() {
@@ -181,23 +187,6 @@ impl View<'_> {
             page = page.checked_add(1).ok_or_else(|| {
                 KernelError::new(ErrorCode::StorageCorrupt, "adjacency page overflow")
             })?;
-        }
-        // A newly installed component may introduce a bucket membership not
-        // yet present in the snapshot. Direction and endpoints are rechecked.
-        for (id, changes) in self.inner.working {
-            if matches!(id, EntityRef::Persistent { scope: s, id: EntityId::Edge(_) } if s == scope)
-                && changes.keys().any(|c| {
-                    bucket.is_none_or(|b| b == *c)
-                        && self
-                            .inner
-                            .packs
-                            .comp_schemas
-                            .get(c)
-                            .is_some_and(|s| s.edge_index)
-                })
-            {
-                candidates.insert(id.clone(), None);
-            }
         }
         Ok(())
     }

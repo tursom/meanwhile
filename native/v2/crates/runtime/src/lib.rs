@@ -6,7 +6,7 @@ pub use meanwhile_compute::OperatorRegistry;
 use meanwhile_model::*;
 use meanwhile_store::{Snapshot, WorldStore};
 use sha2::{Digest, Sha256};
-use std::collections::{hash_map::RandomState, BTreeMap};
+use std::collections::{hash_map::RandomState, BTreeMap, BTreeSet};
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
@@ -44,6 +44,7 @@ struct ContinuationTable {
 
 pub struct RuntimeEngine {
     _plan_cache: Arc<PlanCache>,
+    protected: BTreeSet<EntityRef>,
     operators: OperatorRegistry,
     continuations: Mutex<ContinuationTable>,
 }
@@ -81,9 +82,15 @@ impl RuntimeEngine {
     pub fn new(plan_cache: Arc<PlanCache>, operators: OperatorRegistry) -> Self {
         Self {
             _plan_cache: plan_cache,
+            protected: BTreeSet::new(),
             operators,
             continuations: Mutex::default(),
         }
+    }
+    /// References pinned by the workspace host must survive structural edits.
+    pub fn with_protected_entities(mut self, entities: BTreeSet<EntityRef>) -> Self {
+        self.protected = entities;
+        self
     }
     pub fn apply(
         &self,

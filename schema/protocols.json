@@ -100,6 +100,18 @@
       "required_perm": "write"
     },
     {
+      "name": "km.api.RegisterReader",
+      "params": {
+        "application": "str",
+        "callId": "str",
+        "definition": "ref(node)",
+        "linkId": "str",
+        "revision": "str",
+        "site": "str"
+      },
+      "required_perm": "system_sync"
+    },
+    {
       "name": "km.api.Remind",
       "params": {
         "at": "int",
@@ -143,6 +155,13 @@
         "item": "ref(node)",
         "proof": "str",
         "record": "ref(node)"
+      },
+      "required_perm": "system_sync"
+    },
+    {
+      "name": "km.check.CreateRecord",
+      "params": {
+        "recordId": "str"
       },
       "required_perm": "system_sync"
     },

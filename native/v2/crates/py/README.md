@@ -47,4 +47,33 @@ assert result.data.v[0].v['answer'].v == 42
 - `apply`、`query`、`resume` 分别接收 `ApplyRequest`、`QueryRequest`、`ResumeRequest`。每个句柄持有独立的续算表。挂起后应保留原句柄，重新核验授权，再提交屏障答复、覆盖层或搜索结果。`manage` 接收 `ManageCommand`，返回带类型标签的 `Value`。
 - 宿主的 SQLite 适配器可在 `apply`、`resume` 和库内管理写入时用 MsgPack fixarray `[limit, request]` 包装原请求。`limit` 为本次调用分配给数据库、WAL 和共享内存文件的总字节上限，由宿主在账号写锁内计算。该值不进入运行时请求摘要或续算状态，HTTP 客户端不能指定。
 - `MeanwhileNativeError` 携带 `code`、`detail`、`span`、`written`。写入结果不明时 `written` 为 `None`，应先核对当前状态。重放已提交的动作需保留原请求 ID 和内容。
+
+## 在动作中创建和删除实体
+
+蓝图可在 `body` 内用 `create_node`、`create_edge`、`delete_edge` 和 `delete_node` 修改当前作用域。Python SDK 的 `statement` 接受同名操作。下面的蓝图片段在同一次提交中加入一个子节点和一条关系，删除时先断开关系。生产蓝图还应通过守卫核对目标身份和业务条件。
+
+```yaml
+components:
+  Note: { target: node, fields: { title: { type: str } } }
+  Links: { target: edge, edge_index: true }
+actions:
+  Attach:
+    required_perm: write
+    params: { parent: 'ref(node)', noteId: str, linkId: str, title: str }
+    body:
+      - { op: create_node, id: noteId, bind: child, components: { Note: { title: title } } }
+      - { op: create_edge, id: linkId, from: parent, to: child, components: { Links: {} } }
+  Remove:
+    required_perm: write
+    params: { child: 'ref(node)', link: 'ref(edge)' }
+    body:
+      - { op: delete_edge, target: link }
+      - { op: delete_node, target: child }
+```
+
+- `id` 是求值为非空字符串的表达式。常量须带表达式引号，例如 `id: '"note-42"'`。节点可省略 `components`，边至少带一个组件，两个端点必须是同作用域的持久节点。初始字段沿用类型、默认值、范围和依赖校验。
+- 可选的 `bind` 把新实体引用绑定到当前语句块的局部名称，后续语句和内层循环可读取。后续命令也可按 ID 传入正常的 `ref(node)` 或 `ref(edge)`。同批可以遍历新边、修改新组件，挂起期间外部读者仍看提交前的图。
+- 结构编辑要求动作授权和当前作用域的完整读写视野。带标签限制、隐藏组件或字段裁剪的授权不能修改结构，以免探测隐藏 ID 或删除不可见数据。临时图只读。每次增删实体计入 `max_nodes` 和 `max_bytes`，删除节点核对入边与出边时也消耗扫描预算。
+- 节点仍有关联边或受宿主特权绑定保护时拒绝删除。删除不级联清理其他组件中的引用，读取时按不可见引用处理。ID 按作用域和实体种类区分，删除后在沿用该删除记录的分支历史中保留，不能复用。同批创建又删除也会保留 ID。全批失败或预演不会占用 ID。
+- 重试保留原请求 ID 和原稿。已有工作区继续使用锁定的蓝图，新动作只对声明它们的蓝图生效。示例测试见 [SDK 挂起与重开](tests/test_binding.py)和[事务与索引](../runtime/tests/graph_mutations.rs)。
 - 归档保存数据库的一致快照，保留热库。复制与恢复要求目标路径不存在。归档可以在两种磁盘后端之间恢复，蓝图与桥接配置必须匹配。

@@ -6,6 +6,8 @@
 
 组件编号规则、图查询过滤和旧存档兼容性见[全局组件 ID 与 128 位边过滤](component_ids.md)。
 
+[团队知识管理设计稿](team_knowledge_design.md)接续团队沟通与 API 协作场景，记录金额变更回放、现有蓝图边界和多人试点方案。
+
 图存储的实施范围见[邻接设计](graph_adjacency_design.md)，实测结果与后续阶段的启用条件见[多跳基准报告](graph_adjacency_results.md)。升级 `config/2` 时请使用[离线副本迁移](graph_adjacency_migration.md)。
 
 ## 阅读与使用顺序

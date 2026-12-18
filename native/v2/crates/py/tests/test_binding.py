@@ -139,6 +139,48 @@ def test_stepped_end_to_end(scheme, tmp_path):
         assert all(item == after for item in reads)
 
 
+@pytest.mark.parametrize('scheme', ['memory', 'sqlite', 'blobdb'])
+def test_created_entities_survive_resume_and_ids_stay_retired(scheme, tmp_path):
+    doc = stepped().component('Link', target='edge', fields={})
+    doc.action('Build', required_perm='write', params={'clock': 'ref(node)'}, body=[
+        op('create_node', id='"new"', bind='created', components={'SteppedClock': {'now': '3'}}),
+        op('barrier', kind='must_complete', reason='checkpoint', fields={'item': 'created'}),
+        op('create_edge', id='"link"', to='clock', components={'Link': {}}, **{'from': 'created'}),
+        op('set_field', target='created', component='SteppedClock', field='now', value='4')])
+    doc.action('Drop', required_perm='write', params={'item': 'ref(node)', 'link': 'ref(edge)'}, body=[
+        op('delete_edge', target='link'), op('delete_node', target='item')])
+    uri = 'memory:' if scheme == 'memory' else f'{scheme}:{tmp_path / "db"}'
+    docs = [doc.document()]
+    store = native.open_store(uri, wire(StoreOptions(docs=docs, initial_nodes={'s': ['root']})))
+    build = command('Build', clock=node('root'))
+    pending = result(native.apply(store, request(1, 'build', build)), ApplyOutcome)
+    barrier, = pending.barriers
+    assert barrier.input_slice.v['item'] == node('new')
+    query = QueryRequest(token=token(), query='std.time_stepped.Clock', params={'clock': node('new')})
+    with pytest.raises(native.MeanwhileNativeError) as before:
+        native.query(store, wire(query))
+    assert before.value.code == 'NOT_FOUND'
+    reply = wire(ResumeRequest(token=token(), continuation=pending.continuation,
+                payload={'kind': 'barrier_replies', 'replies': {barrier.task_id: {'t': 'bool', 'v': True}}}))
+    assert result(native.resume(store, reply), ApplyOutcome).revision == 2
+    assert result(native.query(store, wire(query)), QueryOutcome).data.v[0].v['now'].v == 4
+    link = Value(t='ref', v={'origin': 'persistent', 'scope': 's', 'id': {'kind': 'edge', 'id': 'link'}})
+    drop = request(2, 'drop', command('Drop', item=node('new'), link=link))
+    assert result(native.apply(store, drop), ApplyOutcome).revision == 3
+    if scheme != 'memory':
+        del store
+        store = native.open_store(uri, wire(StoreOptions(docs=docs)))
+    assert result(native.apply(store, drop), ApplyOutcome).replayed
+    with pytest.raises(native.MeanwhileNativeError) as removed:
+        native.query(store, wire(query))
+    assert removed.value.code == 'NOT_FOUND'
+    query.at = 2
+    assert result(native.query(store, wire(query)), QueryOutcome).data.v[0].v['now'].v == 4
+    with pytest.raises(native.MeanwhileNativeError) as reused:
+        native.apply(store, request(3, 'recreate', build))
+    assert reused.value.code == 'GUARD_REJECTED'
+
+
 def test_error_codes_spans_and_wire_validation():
     with pytest.raises(native.MeanwhileNativeError) as error:
         stepped().view('Bad', body=[op('project', fields={'bad': 'missing'})]).compile()

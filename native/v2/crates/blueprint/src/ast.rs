@@ -222,7 +222,7 @@ pub enum BarrierKind {
     tag = "op",
     rename_all = "snake_case",
     deny_unknown_fields,
-    bound(deserialize = "E: Deserialize<'de>, C: Deserialize<'de>, G: Deserialize<'de>")
+    bound(deserialize = "E: Deserialize<'de>, C: Ord + Deserialize<'de>, G: Deserialize<'de>")
 )]
 pub enum ActionStmt<E = ExprAst, C = CompRef, G = GraphAst> {
     Guard {
@@ -231,6 +231,26 @@ pub enum ActionStmt<E = ExprAst, C = CompRef, G = GraphAst> {
     Claim {
         target: E,
         path: Vec<String>,
+    },
+    CreateNode {
+        id: E,
+        bind: Option<String>,
+        #[serde(default, deserialize_with = "crate::wire::action_components")]
+        components: BTreeMap<C, BTreeMap<String, E>>,
+    },
+    CreateEdge {
+        id: E,
+        bind: Option<String>,
+        from: E,
+        to: E,
+        #[serde(deserialize_with = "crate::wire::action_components")]
+        components: BTreeMap<C, BTreeMap<String, E>>,
+    },
+    DeleteNode {
+        target: E,
+    },
+    DeleteEdge {
+        target: E,
     },
     Transfer {
         from: E,
@@ -293,7 +313,7 @@ pub enum ActionStmt<E = ExprAst, C = CompRef, G = GraphAst> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
     deny_unknown_fields,
-    bound(deserialize = "E: Deserialize<'de>, C: Deserialize<'de>, G: Deserialize<'de>")
+    bound(deserialize = "E: Deserialize<'de>, C: Ord + Deserialize<'de>, G: Deserialize<'de>")
 )]
 pub struct ActionSpec<E = ExprAst, C = CompRef, G = GraphAst> {
     #[serde(default)]
@@ -306,7 +326,7 @@ pub struct ActionSpec<E = ExprAst, C = CompRef, G = GraphAst> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
     deny_unknown_fields,
-    bound(deserialize = "E: Deserialize<'de>, C: Deserialize<'de>, G: Deserialize<'de>")
+    bound(deserialize = "E: Deserialize<'de>, C: Ord + Deserialize<'de>, G: Deserialize<'de>")
 )]
 pub struct ReactionRule<E = ExprAst, C = CompRef, G = GraphAst> {
     pub on: String,

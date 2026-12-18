@@ -33,7 +33,7 @@ impl<'a> Lower<'a, '_> {
                 .enumerate()
                 .map(|(i, src)| self.typed(&env, &format!("{path}.guards.{i}"), src, Ty::Bool))
                 .collect::<Check<_>>()?;
-            let body = self.body(&env, &path, &spec.body)?;
+            let body = self.body(env, &path, &spec.body)?;
             self.plan.actions.insert(
                 format!("{}.{name}", doc.pack.id),
                 ActionPlan {
@@ -53,7 +53,7 @@ impl<'a> Lower<'a, '_> {
             let filter_expr =
                 self.optional(&env, &format!("{path}.where"), &spec.filter_expr, Ty::Bool)?;
             self.on = Some(on.clone());
-            let body = self.body(&env, &path, &spec.body)?;
+            let body = self.body(env, &path, &spec.body)?;
             self.plan
                 .reactions_by_occ
                 .entry(on.clone())
@@ -67,14 +67,81 @@ impl<'a> Lower<'a, '_> {
         Ok(())
     }
 
-    fn body(&mut self, env: &Env, base: &str, body: &[ActionStmt]) -> Check<Vec<Statement>> {
-        body.iter()
-            .enumerate()
-            .map(|(i, stmt)| {
-                let path = format!("{base}.body.{i}");
-                self.mark(&path);
-                self.statement(env, &path, stmt)
-                    .map_err(|e| at(e, self.doc, &path))
+    fn body(&mut self, mut env: Env, base: &str, body: &[ActionStmt]) -> Check<Vec<Statement>> {
+        let mut out = Vec::with_capacity(body.len());
+        for (i, stmt) in body.iter().enumerate() {
+            let path = format!("{base}.body.{i}");
+            self.mark(&path);
+            let lowered = self
+                .statement(&env, &path, stmt)
+                .map_err(|e| at(e, self.doc, &path))?;
+            // Initializers see only earlier statements. Nested bodies own their
+            // environment, so their appended slots cannot escape the loop.
+            let binding = match stmt {
+                ActionStmt::CreateNode { bind, .. } => bind.as_ref().map(|n| (n, TargetKind::Node)),
+                ActionStmt::CreateEdge { bind, .. } => bind.as_ref().map(|n| (n, TargetKind::Edge)),
+                _ => None,
+            };
+            if let Some((name, kind)) = binding {
+                env.bind_created(name, kind)
+                    .map_err(|e| at(e, self.doc, &format!("{path}.bind")))?;
+            }
+            out.push(lowered);
+        }
+        Ok(out)
+    }
+
+    fn initial_components(
+        &mut self,
+        env: &Env,
+        path: &str,
+        kind: TargetKind,
+        components: &BTreeMap<CompRef, BTreeMap<String, ExprAst>>,
+    ) -> Check<BTreeMap<CompTypeId, BTreeMap<String, ExprPlanId>>> {
+        if kind == TargetKind::Edge && components.is_empty() {
+            return Err(at(
+                invalid("edge requires at least one component"),
+                self.doc,
+                path,
+            ));
+        }
+        let mut out = BTreeMap::new();
+        for (name, fields) in components {
+            let base = format!("{path}.{name}");
+            let locate = |e| at(e, self.doc, &base);
+            let id = self.component(name).map_err(locate)?;
+            if out.contains_key(&id) {
+                return Err(locate(invalid(format!("duplicate component {name}"))));
+            }
+            let comp = &self.plan.comp_schemas[&id];
+            Ty::Ref(comp.target)
+                .expect(&Ty::Ref(kind))
+                .map_err(locate)?;
+            // Runtime materializes defaults on first attachment, including explicit nulls.
+            for (key, spec) in &comp.fields {
+                if spec.default.is_none() && !fields.contains_key(key) {
+                    return Err(locate(invalid(format!("missing required field {key}"))));
+                }
+            }
+            out.insert(id, self.component_fields(env, &base, id, fields)?);
+        }
+        Ok(out)
+    }
+
+    fn component_fields(
+        &mut self,
+        env: &Env,
+        path: &str,
+        id: CompTypeId,
+        fields: &BTreeMap<String, ExprAst>,
+    ) -> Check<BTreeMap<String, ExprPlanId>> {
+        fields
+            .iter()
+            .map(|(key, source)| {
+                let field_path = format!("{path}.{key}");
+                let ty = field_type(&self.plan.comp_schemas[&id], key)
+                    .map_err(|e| at(e, self.doc, &field_path))?;
+                Ok((key.clone(), self.typed(env, &field_path, source, ty)?))
             })
             .collect()
     }
@@ -99,6 +166,44 @@ impl<'a> Lower<'a, '_> {
                     path: claim.clone(),
                 }
             }
+            CreateNode {
+                id,
+                bind,
+                components,
+            } => CreateNode {
+                id: self.typed(env, &p("id"), id, Ty::Str)?,
+                bind: bind.clone(),
+                components: self.initial_components(
+                    env,
+                    &p("components"),
+                    TargetKind::Node,
+                    components,
+                )?,
+            },
+            CreateEdge {
+                id,
+                bind,
+                from,
+                to,
+                components,
+            } => CreateEdge {
+                id: self.typed(env, &p("id"), id, Ty::Str)?,
+                bind: bind.clone(),
+                from: self.typed(env, &p("from"), from, node.clone())?,
+                to: self.typed(env, &p("to"), to, node)?,
+                components: self.initial_components(
+                    env,
+                    &p("components"),
+                    TargetKind::Edge,
+                    components,
+                )?,
+            },
+            DeleteNode { target } => DeleteNode {
+                target: self.typed(env, &p("target"), target, node)?,
+            },
+            DeleteEdge { target } => DeleteEdge {
+                target: self.typed(env, &p("target"), target, Ty::Ref(TargetKind::Edge))?,
+            },
             Patch {
                 target,
                 component,
@@ -109,23 +214,10 @@ impl<'a> Lower<'a, '_> {
                 let kind = Ty::Ref(comp.target);
                 // A patch can update an existing component. Only the runtime
                 // knows whether this is a first attachment requiring all keys.
-                let expected = fields
-                    .keys()
-                    .map(|key| {
-                        let spec = comp.fields.get(key).ok_or_else(|| {
-                            at(
-                                invalid(format!("undeclared field {key}")),
-                                self.doc,
-                                &format!("{path}.fields.{key}"),
-                            )
-                        })?;
-                        Ok((key.clone(), spec.ty.clone()))
-                    })
-                    .collect::<Check<Params>>()?;
                 Patch {
                     component: id,
                     target: self.typed(env, &p("target"), target, kind)?,
-                    fields: self.fields(env, &p("fields"), fields, Some(&expected))?,
+                    fields: self.component_fields(env, &p("fields"), id, fields)?,
                 }
             }
             SetField {
@@ -225,7 +317,7 @@ impl<'a> Lower<'a, '_> {
                     max_steps: *max_steps,
                     clock: self.typed(env, &p("clock"), clock, node)?,
                     target: self.typed(env, &p("target"), target, Ty::Int)?,
-                    body: self.body(&env.step()?, path, body)?,
+                    body: self.body(env.step()?, path, body)?,
                 }
             }
             YieldBoundary => YieldBoundary,
@@ -238,7 +330,7 @@ impl<'a> Lower<'a, '_> {
                 seed: self.typed(env, &p("seed"), seed, node)?,
                 graph: self.graph(&p("graph"), graph)?,
                 limit: *limit,
-                body: self.body(&env.with_node(), path, body)?,
+                body: self.body(env.with_node(), path, body)?,
             },
             ReduceHooks {
                 hook,
