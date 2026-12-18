@@ -216,46 +216,54 @@ pub(super) fn copy(
     at: Option<Revision>,
     uri: &str,
 ) -> Result<Value> {
-    let mut dest = store.transaction(false, |w, kv| {
+    let rev = store.transaction(false, |w, kv| {
         let rev = w.state.resolve(branch, at)?;
-        for r in w.state.lineage(rev).collect::<Vec<_>>() {
-            w.resolve(kv, r, None)?;
-        }
-        let mut state = w.state.copy_at(rev);
-        state.outbox.clear();
-        kv.scan(b"o", &mut |_, v| {
-            let row: OutboxEntry = decode(v)?;
-            if state.history.contains_key(&row.revision) {
-                state.outbox.push(row)
+        let state = w.state.copy_at(rev);
+        destination(uri, |dest| {
+            dest.put(CONFIG, &encode(&store.0.initial.metadata())?)?;
+            // Resolve one revision at a time, without pinning its graph in
+            // the source history. Deduplicate CAS writes across revisions.
+            let mut writer = Writer {
+                kv: dest,
+                added: BTreeSet::new(),
+                strings: Vec::new(),
+            };
+            for (&r, record) in &state.history {
+                writer.revision(&w.resolve(kv, r, None)?, record.undo_to)?;
             }
-            Ok(())
+            let mut last_seq = 0;
+            kv.scan(b"o", &mut |k, v| {
+                let row: OutboxEntry = decode(v)?;
+                if state.history.contains_key(&row.revision) {
+                    dest.put(k, v)?;
+                    last_seq = row.outbox_seq;
+                }
+                Ok(())
+            })?;
+            kv.scan(b"q", &mut |k, v| {
+                let receipt = packing::read_receipt(kv, v)?;
+                if state.history.contains_key(&receipt.revision) {
+                    dest.put(k, &encode(&receipt)?)?;
+                }
+                Ok(())
+            })?;
+            dest.put(
+                HEAD,
+                &encode(&Catalog {
+                    generation: 1,
+                    active: state.active,
+                    branches: state.branches,
+                    tags: state.tags,
+                    last_seq,
+                })?,
+            )
         })?;
-        kv.scan(b"q", &mut |_, v| {
-            let receipt: Receipt = packing::read_receipt(kv, v)?;
-            if state.history.contains_key(&receipt.revision) {
-                state.receipts.insert(receipt.request_id.clone(), receipt);
-            }
-            Ok(())
-        })?;
-        Ok(Working {
-            state,
-            ..Default::default()
-        })
-    })?;
-    destination(uri, |kv| {
-        kv.put(CONFIG, &encode(&store.0.initial.metadata())?)?;
-        for (id, r) in &dest.state.receipts {
-            kv.put(&key(b'q', id.as_bytes()), &encode(r)?)?;
-        }
-        dest.publish(kv, None, None, 0)
+        Ok(rev)
     })?;
     Ok(Value::Map(
         [
             ("target_uri".into(), Value::Str(uri.into())),
-            (
-                "revision".into(),
-                super::super::manage::revision(dest.state.head("main")?),
-            ),
+            ("revision".into(), super::super::manage::revision(rev)),
         ]
         .into(),
     ))

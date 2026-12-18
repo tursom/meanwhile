@@ -1,6 +1,6 @@
 # 持久化图读缓存淘汰策略对照
 
-持久化后端正式使用按估算字节计费的精确 LRU。默认每个独立句柄 64 MiB，可用 `MEANWHILE_READ_CACHE_MIB` 配置。Rust 可通过 `PersistentBackend::open_with_read_cache` 直接指定字节预算，通过 `read_cache_stats()` 读取当前预算、估计占用、条目、命中、加载、淘汰和旁路次数。计数在同一后端的克隆与快照间共享。写入去重表、MemoryBackend 和存储格式不变。
+持久化后端按估算字节计费，句柄内部使用精确 LRU。默认每个独立句柄 64 MiB，可用 `MEANWHILE_READ_CACHE_MIB` 配置。Rust 可通过 `PersistentBackend::open_with_read_cache` 指定字节预算，通过 `read_cache_stats()` 读取实际预算、估计占用、条目、命中、加载、淘汰和旁路次数。计数在同一后端的克隆与快照间共享。BlobDB 现有进程级 128 MiB 解码读池，超过该值的请求会被限制。下文的 256 MiB 实测来自启用共享池之前的版本。当前后端预算见[宿主说明](../../../../../meanwhile/server/README.md#持久化读缓存)。
 
 ## 正式读缓存复测
 

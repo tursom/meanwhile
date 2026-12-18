@@ -1,7 +1,10 @@
 //! One RocksDB owner per canonical directory, shared until the last close.
 use super::{Kv, Result, Visit};
 use meanwhile_model::{ErrorCode, KernelError};
-use rocksdb::{Options, PrefixRange, ReadOptions, Snapshot, WriteBatch, WriteOptions, DB};
+use rocksdb::{
+    BlockBasedOptions, Cache, Options, PrefixRange, ReadOptions, Snapshot, WriteBatch,
+    WriteBufferManager, WriteOptions, DB,
+};
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -18,6 +21,12 @@ const WRITE_BUFFER: usize = 16 << 20;
 static HOST_PID: AtomicU32 = AtomicU32::new(0);
 static SLOTS: LazyLock<Mutex<HashMap<PathBuf, Weak<Shared>>>> = LazyLock::new(Mutex::default);
 static CHANGED: Condvar = Condvar::new();
+
+// Independent process-wide budgets. Never stall all writers on memtables
+// held by other, possibly idle, databases.
+static BLOCK_CACHE: LazyLock<Cache> = LazyLock::new(|| Cache::new_lru_cache(64 << 20));
+static WRITE_BUFFERS: LazyLock<WriteBufferManager> =
+    LazyLock::new(|| WriteBufferManager::new_write_buffer_manager(48 << 20, false));
 
 fn check_process() -> Result<()> {
     // Check before touching any inherited lock, including LazyLock initialization.
@@ -184,7 +193,11 @@ impl Shared {
             validate(path, marker)?;
         }
 
+        let mut table = BlockBasedOptions::default();
+        table.set_block_cache(&BLOCK_CACHE);
         let mut opts = Options::default();
+        opts.set_block_based_table_factory(&table);
+        opts.set_write_buffer_manager(&WRITE_BUFFERS);
         opts.create_if_missing(create);
         opts.set_error_if_exists(create);
         opts.set_compression_type(rocksdb::DBCompressionType::None);
@@ -349,6 +362,70 @@ impl Kv for Rows<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn databases_share_memory_but_not_keys() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Database::open(&dir.path().join("a"))?;
+        let b = Database::open(&dir.path().join("b"))?;
+        assert_eq!(WRITE_BUFFERS.get_buffer_size(), 48 << 20);
+        for (db, byte) in [(&a, 1), (&b, 2)] {
+            assert_eq!(
+                db.0.db
+                    .property_int_value(rocksdb::properties::BLOCK_CACHE_CAPACITY)
+                    .map_err(rocks)?,
+                Some(64 << 20)
+            );
+            db.transaction(true, None, |tx| {
+                tx.put(b"inline", &[byte; 3072])?;
+                tx.put(b"blob", &vec![byte; 128 << 10])
+            })?;
+        }
+        // Other tests can use the same budgets concurrently, so check lower bounds.
+        assert!(WRITE_BUFFERS.get_usage() >= 2 * (128 << 10));
+        a.0.db.flush().map_err(rocks)?;
+        b.0.db.flush().map_err(rocks)?;
+        {
+            let left = a.0.db.get_pinned(b"inline").map_err(rocks)?.unwrap();
+            let right = b.0.db.get_pinned(b"inline").map_err(rocks)?.unwrap();
+            assert_eq!(&*left, &[1; 3072]);
+            assert_eq!(&*right, &[2; 3072]);
+            assert!(BLOCK_CACHE.get_pinned_usage() >= left.len() + right.len());
+        }
+        drop(a);
+        let reopened = Database::open(&dir.path().join("a"))?;
+        for (db, byte) in [(&reopened, 1), (&b, 2)] {
+            db.transaction(false, None, |tx| {
+                assert_eq!(tx.get(b"inline")?, Some(vec![byte; 3072]));
+                assert_eq!(tx.get(b"blob")?, Some(vec![byte; 128 << 10]));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opens_v2_tables_written_before_memory_sharing() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        fs::write(path.join("WORLDSTORE"), b"meanwhile.lsm/2 blobdb\n").map_err(io)?;
+        {
+            let mut opts = Options::default();
+            opts.create_if_missing(true);
+            opts.set_compression_type(rocksdb::DBCompressionType::None);
+            opts.set_enable_blob_files(true);
+            opts.set_min_blob_size(4096);
+            let db = DB::open(&opts, path.join("data")).map_err(rocks)?;
+            db.put(b"inline", b"old").map_err(rocks)?;
+            db.put(b"blob", [42; 8192]).map_err(rocks)?;
+            db.flush().map_err(rocks)?;
+        }
+        Database::open(path)?.transaction(false, None, |tx| {
+            assert_eq!(tx.get(b"inline")?.unwrap(), b"old");
+            assert_eq!(tx.get(b"blob")?, Some(vec![42; 8192]));
+            Ok(())
+        })
+    }
 
     #[test]
     fn limit_checks_the_complete_write_batch_before_publication() -> Result<()> {

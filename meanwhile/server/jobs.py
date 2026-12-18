@@ -81,15 +81,15 @@ class TrustedJobs:
     def _run(self, uid, job, topic, commit):
         if not self.accounts.path(uid).is_file():
             raise MeanwhileError(ErrorCode.NOT_FOUND, 'unknown owner')
-        owner = self.deployment.tenant(uid)
         epoch = self.accounts.read(uid)['epoch']
         quota = DiskQuota(self.deployment.root, self.deployment.quota,
                           lambda user, rev: self.accounts.read(user)['epoch'] == rev, portalocker.Lock)
-        unit = WorkspaceUnitOfWork(self.deployment.scheduler, quota, owner.events)
-        return unit.run(principal=uid, epoch=epoch, workspace_id=job.id,
-                        branch=job.branch if isinstance(job, SyncBatch) else 'main', topic=topic,
-                        bytes_needed=65536 + len(canonical(job.model_dump())),
-                        commit=lambda: commit(owner.host, epoch))
+        with self.deployment.use(uid, job.id) as owner:
+            unit = WorkspaceUnitOfWork(self.deployment.scheduler, quota, owner.events)
+            return unit.run(principal=uid, epoch=epoch, workspace_id=job.id,
+                            branch=job.branch if isinstance(job, SyncBatch) else 'main', topic=topic,
+                            bytes_needed=65536 + len(canonical(job.model_dump())),
+                            commit=lambda: commit(owner.host, epoch))
 
     def import_workspace(self, uid: str, request: ImportWorkspace) -> dict:
         job = request.model_copy(deep=True)

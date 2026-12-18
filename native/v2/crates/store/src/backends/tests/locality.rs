@@ -3,6 +3,77 @@ use crate::metrics::{graph_metrics, TRANSACTIONS};
 use crate::{Direction, Edge, EdgeId, EntityId, EntityRef};
 
 #[test]
+fn persistent_history_keeps_only_genesis_and_one_head() -> Result<()> {
+    for scheme in [
+        #[cfg(feature = "sqlite")]
+        "sqlite",
+        #[cfg(feature = "blobdb")]
+        "blobdb",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let uri = format!("{scheme}:{}/db", tmp.path().display());
+        let db = open(&uri);
+        let count = |db: &PersistentBackend| {
+            let cache = db.0.cache.lock().unwrap();
+            cache
+                .as_ref()
+                .unwrap()
+                .state
+                .history
+                .values()
+                .filter(|r| r.root.body.is_some())
+                .count()
+        };
+        for n in 1..=64 {
+            let (mut changes, receipt) = update(n);
+            changes.patches.push(PatchOp::PutAudit {
+                key: format!("delivery/{n}"),
+                value: Value::Int(n.into()),
+            });
+            db.commit("main", Revision(u64::from(n - 1)), changes, receipt)?;
+        }
+        assert_eq!(count(&db), 2);
+        drop(db);
+        let db = open(&uri);
+        assert_eq!(count(&db), 2);
+        let pinned = db.open_snapshot("main", Some(Revision(23)))?;
+        for n in 1..=64 {
+            let snapshot = db.open_snapshot("main", Some(Revision(n)))?;
+            assert_eq!(
+                snapshot.read_audit(&format!("delivery/{n}"))?,
+                Some(Value::Int(n as i64))
+            );
+        }
+        db.manage(ManageCommand::CreateBranch {
+            name: "side".into(),
+            from_branch: "main".into(),
+            at: Some(Revision(23)),
+        })?;
+        db.manage(ManageCommand::Undo {
+            branch: "side".into(),
+            expected_rev: Revision(65),
+        })?;
+        assert_eq!(
+            db.open_snapshot("side", None)?.read_audit("delivery/23")?,
+            None
+        );
+        assert_eq!(count(&db), 2);
+        assert_eq!(pinned.read_audit("delivery/23")?, Some(Value::Int(23)));
+        assert_eq!(pinned.read_audit("delivery/24")?, None);
+        // A row replaced behind an open handle must not be trusted just
+        // because it passed the original scan. The undo link isn't hashed.
+        db.0.db.transaction(true, |kv| {
+            let k = key(b'r', &23u64.to_be_bytes());
+            let (root, hash, _): (Root, Hash32, Option<Revision>) = decode(&kv.get(&k)?.unwrap())?;
+            kv.put(&k, &encode(&(root, hash, Some(Revision(2))))?)
+        })?;
+        let err = db.open_snapshot("main", Some(Revision(23))).err().unwrap();
+        assert_eq!(err.code, ErrorCode::StorageCorrupt);
+    }
+    Ok(())
+}
+
+#[test]
 fn cold_read_budget_is_shared_by_clones_and_isolated_between_opens() {
     for scheme in [
         #[cfg(feature = "sqlite")]

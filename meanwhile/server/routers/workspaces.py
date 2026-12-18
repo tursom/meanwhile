@@ -3,7 +3,7 @@ from fastapi import FastAPI, Request
 from meanwhile.apps.core.local import Create, Delete, NamedPosition, Position, RestorePosition
 from meanwhile.contracts import CompiledSummary
 from meanwhile.contracts.protocol import DTO, Timeline
-from meanwhile.server.host import tenant, write
+from meanwhile.server.host import tenant, workspace, write
 from meanwhile.server.policy import policy
 
 
@@ -21,8 +21,6 @@ item = base + '/{id}'
 
 
 def mutate(request, id, op, body, **kwargs):
-    owner = tenant(request)
-
     def commit():
         result = owner.host.mutate(id, op, body)
         if op == 'delete':
@@ -31,7 +29,9 @@ def mutate(request, id, op, body, **kwargs):
                     owner.pending.pop(key, None)
         return result
 
-    return write(request, body, commit, key=id, branch=body.branch, **kwargs)
+    keys = (id, body.name) if op in ('copy', 'restore') else (id,)
+    with workspace(request, *keys, deleting=op == 'delete') as owner:
+        return write(request, body, commit, key=id, branch=body.branch, **kwargs)
 
 
 def register(app: FastAPI):
@@ -43,12 +43,14 @@ def register(app: FastAPI):
     @app.post(base)
     @policy(scope='manage', change_topic='workspace.created')
     def create(request: Request, body: Create):
-        return write(request, body, lambda: tenant(request).host.create(body), key=body.id)
+        with workspace(request, body.id) as owner:
+            return write(request, body, lambda: owner.host.create(body), key=body.id)
 
     @app.get(item)
     @policy(scope='manage')
     def show(request: Request, id: str):
-        return tenant(request).host.describe(id)
+        with workspace(request, id) as owner:
+            return owner.host.describe(id)
 
     @app.delete(item)
     @policy(scope='manage', change_topic='workspace.deleted', require_confirmation=True)
@@ -58,9 +60,9 @@ def register(app: FastAPI):
     @app.get(item + '/timeline')
     @policy(scope='manage')
     def timeline(request: Request, id: str, branch: str = 'main', cursor: str | None = None, limit: int = 20):
-        host = tenant(request).host
-        host.open(id)
-        return host.workspaces.manage(id, Timeline(cmd='timeline', branch=branch, cursor=cursor, limit=limit))
+        with workspace(request, id) as owner:
+            owner.host.open(id)
+            return owner.host.workspaces.manage(id, Timeline(cmd='timeline', branch=branch, cursor=cursor, limit=limit))
 
     @app.post(item + '/branches')
     @policy(scope='manage', change_topic='workspace.branches')
@@ -100,8 +102,8 @@ def register(app: FastAPI):
     @app.get(item + '/studio')
     @policy(scope='manage')
     def studio(request: Request, id: str) -> CompiledSummary:
-        host = tenant(request).host
-        return host.studio.schema(host.open(id)['docs'])
+        with workspace(request, id) as owner:
+            return owner.host.studio.schema(owner.host.open(id)['docs'])
 
     @app.get('/api/v2/library/packs')
     @policy(scope='manage')

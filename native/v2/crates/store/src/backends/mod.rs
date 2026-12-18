@@ -16,9 +16,7 @@ pub mod migration;
 mod packing;
 #[cfg(feature = "graph-metrics")]
 pub mod prototype;
-mod read_cache;
-use read_cache::ReadCache;
-pub use read_cache::ReadCacheStats;
+use crate::read_cache::{self, ReadCache, ReadCacheStats};
 mod snapshot;
 #[cfg(feature = "sqlite")]
 mod sqlite;
@@ -174,6 +172,16 @@ struct Writer<'a> {
     added: BTreeSet<Hash32>,
     strings: Vec<(Hash32, Vec<u8>)>,
 }
+impl Writer<'_> {
+    fn revision(&mut self, root: &Block<Root>, undo_to: Option<Revision>) -> Result<()> {
+        let mut data = (**root).clone();
+        data.walk(self)?;
+        self.kv.put(
+            &key(b'r', &data.revision.0.to_be_bytes()),
+            &encode(&(&data, root.hash(), undo_to))?,
+        )
+    }
+}
 impl Visitor for Writer<'_> {
     type Error = KernelError;
     fn block<T: Content>(&mut self, b: &mut Block<T>) -> Result<()> {
@@ -216,11 +224,37 @@ struct Catalog {
 struct Working {
     generation: u64,
     state: State,
+    hot: Option<Revision>,
 }
+
+impl Record {
+    // Revision rows are not CAS blocks. Verify all indexed fields again when
+    // loading a cold row, including the undo link outside the root digest.
+    fn header(&self, kv: &dyn Kv, rev: Revision, initial: &Root) -> Result<Block<Root>> {
+        if self.root.body.is_some() {
+            return Ok(self.root.clone());
+        }
+        let bytes = kv
+            .get(&key(b'r', &rev.0.to_be_bytes()))?
+            .ok_or_else(corrupt)?;
+        let (mut root, hash, undo_to): (Root, Hash32, Option<Revision>) = decode(&bytes)?;
+        root.bind(initial);
+        if root.revision != rev
+            || root.parent != self.parent
+            || undo_to != self.undo_to
+            || hash != self.root.hash()
+            || root.digest() != hash
+        {
+            return Err(corrupt());
+        }
+        Ok(Block::addressed(root, hash))
+    }
+}
+
 impl Working {
     fn load(kv: &dyn Kv, initial: &Root, head: Catalog) -> Result<Self> {
         let mut state = State {
-            cache: BlockCache::bounded(),
+            cache: BlockCache::persistent(),
             active: head.active,
             branches: head.branches,
             tags: head.tags,
@@ -241,16 +275,26 @@ impl Working {
             {
                 return Err(corrupt());
             }
+            // Validate every row as before, but only retain genesis (for the
+            // pack lock) and the active head, not every cumulative audit map.
+            let parent = root.parent;
+            let keep = rev == Revision(0) || state.branches.get(&state.active) == Some(&rev);
             state.history.insert(
                 rev,
                 Record {
-                    root: Block::addressed(root, hash),
+                    root: if keep {
+                        Block::addressed(root, hash)
+                    } else {
+                        Block::unresolved(hash)
+                    },
+                    parent,
                     undo_to,
                 },
             );
             Ok(())
         })?;
-        if !state.branches.contains_key(&state.active)
+        if !state.history.contains_key(&Revision(0))
+            || !state.branches.contains_key(&state.active)
             || state
                 .branches
                 .values()
@@ -270,19 +314,27 @@ impl Working {
             state.outbox.push(last);
         }
         Ok(Self {
+            hot: state.branches.get(&state.active).copied(),
             state,
             generation: head.generation,
         })
+    }
+    fn header(&self, kv: &dyn Kv, rev: Revision) -> Result<Block<Root>> {
+        self.state.history.get(&rev).ok_or_else(corrupt)?.header(
+            kv,
+            rev,
+            &self.state.history[&Revision(0)].root,
+        )
     }
     fn resolve(
         &mut self,
         kv: &dyn Kv,
         rev: Revision,
         changes: Option<&ScopedChangeSet>,
-    ) -> Result<()> {
-        let block = &mut self.state.history.get_mut(&rev).ok_or_else(corrupt)?.root;
+    ) -> Result<Block<Root>> {
+        let mut block = self.header(kv, rev)?;
         if !block.materialized() {
-            let mut data = (**block).clone();
+            let data = Arc::make_mut(block.body.as_mut().ok_or_else(corrupt)?);
             let mut reader = Reader {
                 kv,
                 cache: &mut self.state.cache,
@@ -293,9 +345,8 @@ impl Working {
             } else {
                 data.walk(&mut reader)?;
             }
-            *block = Block::addressed(data, block.hash());
         }
-        Ok(())
+        Ok(block)
     }
     fn publish(
         &mut self,
@@ -309,18 +360,20 @@ impl Working {
             added: BTreeSet::new(),
             strings: Vec::new(),
         };
-        for (&r, record) in self.state.history.range((
+        for (_, record) in self.state.history.range((
             prev.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
             std::ops::Bound::Unbounded,
         )) {
-            let mut root = (*record.root).clone();
-            root.walk(&mut writer)?;
-            writer.kv.put(
-                &key(b'r', &r.0.to_be_bytes()),
-                &encode(&(&root, record.root.hash(), record.undo_to))?,
-            )?;
+            writer.revision(&record.root, record.undo_to)?;
         }
         let strings = writer.strings;
+        let newest = self.state.history.last_key_value().map(|(r, _)| *r);
+        if newest != prev {
+            if let Some(old) = self.hot {
+                self.evict(old)?;
+            }
+            self.hot = newest;
+        }
         for row in &self.state.outbox[outbox_start..] {
             kv.put(&key(b'o', &row.outbox_seq.to_be_bytes()), &encode(row)?)?;
         }
@@ -365,14 +418,22 @@ impl Working {
         self.state.check_head(branch, expected)?;
         let start = self.state.outbox.len();
         let prev = self.state.history.keys().next_back().copied();
-        let partial = !self.state.history[&expected].root.materialized();
+        let partial = !self.state.history[&expected]
+            .root
+            .body
+            .as_ref()
+            .is_some_and(|root| root.materialized());
         let rev = if partial {
-            // The full-graph interner must never return a partially loaded
-            // block to a resident snapshot, archive copy or migration.
-            let full = std::mem::replace(&mut self.state.cache, BlockCache::bounded());
-            self.resolve(kv, expected, Some(&changes))?;
-            let mut paths = std::mem::replace(&mut self.state.cache, BlockCache::bounded());
-            let rev = self.state.commit(
+            let base = self.resolve(kv, expected, Some(&changes))?;
+            self.state
+                .history
+                .get_mut(&expected)
+                .ok_or_else(corrupt)?
+                .root = base;
+            // Path loads and sealing may overlap, so use separate partitions
+            // under the same byte budget. Neither retains partially loaded trees.
+            let mut paths = BlockCache::persistent();
+            self.state.commit(
                 branch,
                 expected,
                 changes,
@@ -382,9 +443,7 @@ impl Working {
                     cache: &mut paths,
                     depth: 0,
                 },
-            )?;
-            self.state.cache = full;
-            rev
+            )?
         } else {
             self.state.commit(
                 branch,
@@ -401,22 +460,23 @@ impl Working {
             header.release_pages();
             *new = Block::addressed(header, new.hash());
         }
-        // Retain the header for ancestry, not every previous working set.
-        // Snapshots already handed out own their original Arc.
-        let old = &mut self
-            .state
-            .history
-            .get_mut(&expected)
-            .ok_or_else(corrupt)?
-            .root;
-        let mut header = (**old).clone();
-        header.release_pages();
-        *old = Block::addressed(header, old.hash());
+        self.evict(expected)?;
         self.state.receipts.clear();
         self.state
             .outbox
             .drain(..self.state.outbox.len().saturating_sub(1));
         Ok(rev)
+    }
+    fn evict(&mut self, rev: Revision) -> Result<()> {
+        if rev != Revision(0) {
+            self.state
+                .history
+                .get_mut(&rev)
+                .ok_or_else(corrupt)?
+                .root
+                .body = None;
+        }
+        Ok(())
     }
 }
 fn read_receipt(kv: &dyn Kv, id: &str) -> Result<Option<Receipt>> {
@@ -529,7 +589,7 @@ impl PersistentBackend {
             }
             kv.scan(b"", &mut |_, _| Err(corrupt()))?;
             let mut w = Working::default();
-            w.state.cache = BlockCache::bounded();
+            w.state.cache = BlockCache::persistent();
             w.state.active = "main".into();
             w.state.publish("main", initial.clone(), None);
             kv.put(CONFIG, &config)?;
@@ -542,7 +602,11 @@ impl PersistentBackend {
                 pid: std::process::id(),
                 initial,
                 cache: Mutex::new(Some(cache)),
-                pages: Mutex::new(ReadCache::new(bytes)),
+                pages: Mutex::new(if uri.starts_with("blobdb:") {
+                    ReadCache::shared_reader(bytes)
+                } else {
+                    ReadCache::new(bytes)
+                }),
             }),
             None,
         ))
@@ -606,8 +670,7 @@ impl PersistentBackend {
 impl WorldStore for PersistentBackend {
     fn open_snapshot(&self, branch: &str, at: Option<Revision>) -> Result<Box<dyn Snapshot>> {
         self.check_process()?;
-        let pin = |w: &Working, rev: Revision| -> Box<dyn Snapshot> {
-            let root = w.state.history[&rev].root.clone();
+        let pin = |root: Block<Root>| -> Box<dyn Snapshot> {
             if root.materialized() {
                 Box::new(root)
             } else {
@@ -623,13 +686,16 @@ impl WorldStore for PersistentBackend {
             let cache = self.0.cache.lock().map_err(poisoned)?;
             if let Some(w) = cache.as_ref() {
                 if let Ok(rev) = w.state.resolve(branch, at) {
-                    return Ok(pin(w, rev));
+                    let root = &w.state.history[&rev].root;
+                    if root.body.is_some() {
+                        return Ok(pin(root.clone()));
+                    }
                 }
             }
         }
-        self.transaction(false, |w, _| {
+        self.transaction(false, |w, kv| {
             let rev = w.state.resolve(branch, at)?;
-            Ok(pin(w, rev))
+            Ok(pin(w.header(kv, rev)?))
         })
     }
     fn get_receipt(&self, id: &str) -> Result<Option<Receipt>> {
@@ -663,7 +729,9 @@ impl WorldStore for PersistentBackend {
                 let write = !matches!(cmd, ListBranches | Timeline { .. } | Diff { .. });
                 self.transaction(write, |w, kv| {
                     let prev = w.state.history.keys().next_back().copied();
-                    let value = w.state.manage(cmd)?;
+                    let value = w
+                        .state
+                        .manage(cmd, |rev, record| record.header(kv, rev, &self.0.initial))?;
                     if write {
                         w.publish(kv, prev, None, w.state.outbox.len())?
                     }

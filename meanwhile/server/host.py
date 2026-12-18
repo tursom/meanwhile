@@ -1,6 +1,10 @@
+from collections import Counter, OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path
-from threading import Lock
+from threading import Condition, Thread, TIMEOUT_MAX
+from time import monotonic
 
 from fastapi import Request
 import meanwhile_v2
@@ -25,14 +29,28 @@ class Tenant:
 
 
 class Deployment:
-    def __init__(self, root: Path, packs: Path, quota: int, backend: str = DEFAULT_BACKEND):
+    def __init__(self, root: Path, packs: Path, quota: int, backend: str = DEFAULT_BACKEND, *,
+                 max_idle_workspaces: int = 16, workspace_idle_seconds: float = 300):
         if backend not in ('sqlite', 'blobdb'):
             raise ValueError('unknown workspace backend')
+        if type(max_idle_workspaces) is not int or max_idle_workspaces < 0:
+            raise ValueError('max_idle_workspaces must be a non-negative integer')
+        if (type(workspace_idle_seconds) not in (int, float) or not isfinite(workspace_idle_seconds)
+                or workspace_idle_seconds < 0):
+            raise ValueError('workspace_idle_seconds must be finite and non-negative')
         self.root, self.packs, self.quota = root, packs, quota
         self.backend = backend
         self.scheduler = Scheduler()
         self.tenants = {}
-        self.lock = Lock()
+        self.max_idle_workspaces = max_idle_workspaces
+        self.workspace_idle_seconds = workspace_idle_seconds
+        self.lock = Condition()
+        self.active = Counter()
+        self.deleting = set()
+        self.closing = set()
+        self.idle = OrderedDict()
+        self.stopping = False
+        self.sweeper = None
 
     def tenant(self, uid: str) -> Tenant:
         with self.lock:
@@ -42,12 +60,99 @@ class Deployment:
                 self.tenants[uid] = Tenant(host, EventBus())
             return self.tenants[uid]
 
+    @contextmanager
+    def use(self, uid: str, *keys: str, deleting=False):
+        # Pin before open and through continuation registration, including time
+        # outside the writer lock (e.g. external search and inference).
+        targets = [(uid, key) for key in dict.fromkeys(keys)]
+        with self.lock:
+            self.lock.wait_for(lambda: self.stopping or self.closing.isdisjoint(targets))
+            if self.stopping or any(t in self.deleting or (deleting and self.active[t]) for t in targets):
+                raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'workspace busy')
+            owner = self.tenant(uid)
+            if deleting:
+                self.deleting.update(targets)
+            for target in targets:
+                self.idle.pop(target, None)
+                self.active[target] += 1
+        try:
+            yield owner
+        finally:
+            engine = owner.host.engine
+            with engine.lock, self.lock:
+                # Other keys may be registering replies concurrently. No one
+                # can change this key's continuations after its last release.
+                pending = {key for key, _ in owner.pending.copy()}
+                for target in targets:
+                    self.deleting.discard(target)
+                    self.active[target] -= 1
+                    if not self.active[target]:
+                        del self.active[target]
+                        key = target[1]
+                        if key not in pending and key in engine.handles:
+                            self.idle[target] = monotonic()
+                expired, _ = self._trim()
+                self.lock.notify_all()
+            self._close_idle(expired)
+
+    def _trim(self):
+        # Reserve victims under the acquisition lock, but never hold it
+        # through native teardown. Only users of the same path need to wait.
+        expired = []
+        while self.idle:
+            age = monotonic() - next(iter(self.idle.values()))
+            if len(self.idle) <= self.max_idle_workspaces and age < self.workspace_idle_seconds:
+                return expired, min(self.workspace_idle_seconds - age, TIMEOUT_MAX)
+            target, _ = self.idle.popitem(last=False)
+            self.closing.add(target)
+            expired.append(target)
+        return expired, None
+
+    def _close_idle(self, expired):
+        for uid, key in expired:
+            try:
+                self.tenants[uid].host.engine.close(key)
+            finally:
+                with self.lock:
+                    self.closing.remove((uid, key))
+                    self.lock.notify_all()
+
+    def _sweep(self):
+        while True:
+            with self.lock:
+                if self.stopping:
+                    return
+                expired, delay = self._trim()
+                if not expired:
+                    self.lock.wait(delay)
+                    continue
+            self._close_idle(expired)
+
+    def start(self):
+        with self.lock:
+            if self.sweeper is not None:
+                raise RuntimeError('workspace sweeper already running')
+            self.stopping = False
+            self.sweeper = Thread(target=self._sweep, name='meanwhile-workspace-sweeper', daemon=True)
+            self.sweeper.start()
+
     def close(self):
         with self.lock:
+            self.stopping = True
+            self.lock.notify_all()
+            self.lock.wait_for(lambda: not self.active and not self.closing)
+            self.idle.clear()
             for owner in self.tenants.values():
                 owner.pending.clear()
                 owner.host.engine.close_all()
             self.tenants.clear()
+        if self.sweeper is not None:
+            self.sweeper.join()
+            self.sweeper = None
+
+
+def workspace(request: Request, *keys: str, deleting=False):
+    return request.app.state.deployment.use(request.state.principal.user_id, *keys, deleting=deleting)
 
 
 def tenant(request: Request) -> Tenant:

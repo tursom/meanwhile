@@ -18,11 +18,18 @@ pub(crate) struct BlockCache {
     hot: GenerationMap,
     warm: GenerationMap,
     limit: Option<usize>,
+    bytes: Option<Box<crate::read_cache::ReadCache>>,
     #[cfg(feature = "graph-metrics")]
     policy: Option<Box<dyn crate::cache_trace::Replacement>>,
 }
 
 impl BlockCache {
+    pub fn persistent() -> Self {
+        Self {
+            bytes: Some(Box::new(crate::read_cache::ReadCache::shared_writer())),
+            ..Self::default()
+        }
+    }
     #[cfg(feature = "graph-metrics")]
     pub fn measured(policy: Box<dyn crate::cache_trace::Replacement>) -> Self {
         Self {
@@ -33,11 +40,12 @@ impl BlockCache {
     pub fn len(&self) -> usize {
         self.hot.len() + self.warm.len()
     }
-    // MemoryBackend owns an unbounded interning table for all revisions.
-    // Persistent stores may evict immutable pages at any time.
+    // The old two-generation policy is retained for benchmark comparisons.
+    #[cfg(feature = "graph-metrics")]
     pub fn bounded() -> Self {
         Self::with_generation_size(2048)
     }
+    #[cfg(feature = "graph-metrics")]
     pub fn with_generation_size(limit: usize) -> Self {
         Self {
             limit: Some(limit),
@@ -53,6 +61,9 @@ impl BlockCache {
         }
     }
     pub fn get<T: Content>(&mut self, hash: Hash32) -> Option<Arc<T>> {
+        if let Some(cache) = &mut self.bytes {
+            return cache.get(hash);
+        }
         let key = (TypeId::of::<T>(), hash);
         #[cfg(feature = "graph-metrics")]
         if let Some(policy) = &mut self.policy {
@@ -70,6 +81,14 @@ impl BlockCache {
         Some(body)
     }
     pub fn cache<T: Content>(&mut self, hash: Hash32, body: Arc<T>) {
+        if let Some(cache) = &mut self.bytes {
+            // A resolved parent can retain an entire graph through child Arcs.
+            // Only intern self-contained leaves in the persistent writer pool.
+            if !body.has_links() {
+                cache.cache(hash, body);
+            }
+            return;
+        }
         #[cfg(feature = "graph-metrics")]
         if let Some(policy) = &mut self.policy {
             if !policy.admit(
@@ -115,6 +134,7 @@ pub(crate) trait Visitor {
 // Keep mutable traversal and read-only copying on the same set of child links.
 macro_rules! links {
     ($($field:tt),+) => {
+        fn has_links(&self) -> bool { true }
         fn heap_bytes(&self) -> usize {
             0 $(+ self.$field.heap_bytes())+
         }
@@ -134,6 +154,9 @@ pub(crate) use links;
 pub(crate) trait Content:
     Clone + Send + Sync + Serialize + DeserializeOwned + 'static
 {
+    fn has_links(&self) -> bool {
+        false
+    }
     /// Estimated heap storage owned by a decoded value, excluding its inline
     /// size. A decoded Block contains only an address, never its child page.
     fn heap_bytes(&self) -> usize {
@@ -245,6 +268,9 @@ impl<T: Content> Block<T> {
 }
 
 impl<T: Content> Content for Block<T> {
+    fn has_links(&self) -> bool {
+        true
+    }
     fn encode(&self, h: &mut Sha256) {
         self.hash().encode(h);
     }
@@ -467,6 +493,9 @@ impl Content for BTreeSet<String> {
     }
 }
 impl<K: Content + Ord, V: Content> Content for BTreeMap<K, V> {
+    fn has_links(&self) -> bool {
+        self.values().any(Content::has_links)
+    }
     fn heap_bytes(&self) -> usize {
         tree_bytes::<K, V>(self.len())
             + self
@@ -695,6 +724,12 @@ fn lookup_digest<K: Content>(key: &K) -> Hash32 {
 }
 
 impl<K: Content + Ord, V: Content> Content for Shard<K, V> {
+    fn has_links(&self) -> bool {
+        match self {
+            Self::Leaf(rows) => rows.has_links(),
+            Self::Branch(_) => true,
+        }
+    }
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Leaf(rows) => rows.heap_bytes(),
@@ -762,6 +797,24 @@ impl<K: Content + Ord, V: Content> Content for Shard<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_does_not_retain_parent_links_or_pin_their_children() {
+        let mut cache = BlockCache::persistent();
+        let body = Arc::new(123u64);
+        let mut parent = Block::new(BTreeMap::from([(
+            1u64,
+            Block {
+                hash: Some(body.digest()),
+                body: Some(body.clone()),
+            },
+        )]));
+        parent.seal(&mut cache);
+        let hash = parent.hash();
+        drop(parent);
+        assert_eq!(Arc::strong_count(&body), 1);
+        assert!(cache.get::<BTreeMap<u64, Block<u64>>>(hash).is_none());
+    }
 
     #[test]
     fn rotating_cache_promotes_warm_pages_without_dropping_the_hot_generation() {

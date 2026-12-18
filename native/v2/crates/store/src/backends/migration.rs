@@ -96,12 +96,12 @@ fn logs(
         if rev.0 == 0 || commits.contains(&rev) {
             continue;
         }
-        if record.undo_to == record.root.parent {
+        if record.undo_to == record.parent {
             return Err(corrupt());
         }
         // A pinned bootstrap has no undo target. Without its receipt it could
         // otherwise look like a fork from the empty genesis snapshot.
-        if record.root.parent == Some(Revision(0)) {
+        if record.parent == Some(Revision(0)) {
             let initial = &w.state.history[&Revision(0)].root;
             if initial.successor(rev, Revision(0)).digest() != record.root.hash() {
                 return Err(corrupt());
@@ -148,10 +148,9 @@ fn load(kv: &dyn Kv, initial: &Root, config: &[u8]) -> Result<Working> {
 }
 
 fn resolve(w: &mut Working, kv: &dyn Kv, rev: Revision, config: &[u8]) -> Result<Record> {
-    if config == CONFIG_V2 {
+    let root = if config == CONFIG_V2 {
         // Keep the original header and its hash intact for sibling revisions.
-        let record = w.state.history.get(&rev).ok_or_else(corrupt)?;
-        let mut root = (*record.root).clone();
+        let mut root = (*w.header(kv, rev)?).clone();
         root.upgrade_v2(&mut Reader {
             kv,
             cache: &mut w.state.cache,
@@ -159,18 +158,14 @@ fn resolve(w: &mut Working, kv: &dyn Kv, rev: Revision, config: &[u8]) -> Result
         })?;
         root.seal(&mut BlockCache::default());
         let hash = root.digest();
-        return Ok(Record {
-            root: Block::addressed(root, hash),
-            undo_to: record.undo_to,
-        });
-    }
-    w.resolve(kv, rev, None)?;
-    let record = w.state.history.get_mut(&rev).ok_or_else(corrupt)?;
-    let full = record.clone();
-    let mut header = (*record.root).clone();
-    header.release_pages();
-    record.root = Block::addressed(header, record.root.hash());
-    Ok(full)
+        Block::addressed(root, hash)
+    } else {
+        w.resolve(kv, rev, None)?
+    };
+    Ok(Record {
+        root,
+        ..w.state.history[&rev].clone()
+    })
 }
 
 /// Authenticate the original lock before opening a store with the regular API

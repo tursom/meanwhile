@@ -1,4 +1,4 @@
-use super::{error, MemoryBackend, State};
+use super::{error, Block, MemoryBackend, Record, Root, State};
 use crate::blocks::Content;
 use crate::{Hash32, KernelError, ManageCommand, Revision, Snapshot, Value};
 use meanwhile_model::ErrorCode;
@@ -40,7 +40,11 @@ fn hash(value: Option<Hash32>) -> Value {
 }
 
 impl State {
-    pub(super) fn manage(&mut self, cmd: ManageCommand) -> Result<Value, KernelError> {
+    pub(super) fn manage(
+        &mut self,
+        cmd: ManageCommand,
+        root: impl Fn(Revision, &Record) -> Result<Block<Root>, KernelError>,
+    ) -> Result<Value, KernelError> {
         use ManageCommand::*;
         match cmd {
             ListBranches => Ok(map([
@@ -57,7 +61,7 @@ impl State {
                 let from = self.resolve(&from_branch, at)?;
                 let rev = self.next_revision()?;
                 let base = &self.history[&from];
-                self.publish(&name, base.root.successor(rev, from), base.undo_to);
+                self.publish(&name, root(from, base)?.successor(rev, from), base.undo_to);
                 Ok(position(name, rev))
             }
             SwitchBranch { name } => {
@@ -86,7 +90,7 @@ impl State {
                 let base = &self.history[&target];
                 self.publish(
                     &branch,
-                    base.root.successor(rev, expected_rev),
+                    root(target, base)?.successor(rev, expected_rev),
                     base.undo_to,
                 );
                 Ok(position(branch, rev))
@@ -102,15 +106,17 @@ impl State {
                 authorized_scopes,
             } => {
                 let get = |rev| {
-                    self.history
+                    let record = self
+                        .history
                         .get(&rev)
-                        .ok_or_else(|| error(ErrorCode::NotFound, "unknown revision"))
+                        .ok_or_else(|| error(ErrorCode::NotFound, "unknown revision"))?;
+                    root(rev, record)
                 };
                 let (left, right) = (get(from)?, get(to)?);
                 let mut scopes = BTreeMap::new();
                 for scope in authorized_scopes {
-                    let a = left.root.scope_root_hash(&scope)?;
-                    let b = right.root.scope_root_hash(&scope)?;
+                    let a = left.scope_root_hash(&scope)?;
+                    let b = right.scope_root_hash(&scope)?;
                     if a != b {
                         scopes.insert(scope.0, map([("from", hash(a)), ("to", hash(b))]));
                     }
@@ -166,7 +172,7 @@ impl State {
             .by_ref()
             .take(limit as usize)
             .map(|r| {
-                let parent = self.history[&r].root.parent;
+                let parent = self.history[&r].parent;
                 map([
                     ("revision", revision(r)),
                     ("parent_rev", parent.map(revision).unwrap_or(Value::Null)),

@@ -1,3 +1,4 @@
+from asyncio import to_thread
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -55,22 +56,26 @@ def create_app(*, root: Path | None = None, mode: Literal['single', 'multi'] = '
                features: set[str] | None = None, users: dict[str, str] | None = None,
                packs: Path | None = None, disk_quota: int = 1 << 30,
                store_backend: Literal['blobdb', 'sqlite'] = DEFAULT_BACKEND,
+               max_idle_workspaces: int = 16, workspace_idle_seconds: float = 300,
                search: SearchPort | None = None, overlay: OverlayAdapterPort | None = None,
                inference: InferencePort | None = None, max_calls: int = 100,
                inference_reasons: frozenset[str] = frozenset()) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         audit_route_policies(app)
+        app.state.deployment.start()
         try:
             yield
         finally:
-            app.state.deployment.close()
+            await to_thread(app.state.deployment.close)
 
     app = FastAPI(title='Meanwhile', version='2', lifespan=lifespan, redirect_slashes=False,
                   dependencies=[Depends(authorize)], responses={'default': {'model': ErrorEnvelope}})
     root = (root or Path.home() / '.meanwhile-server').resolve()
     app.state.accounts = Accounts(root, mode, users or {})
-    app.state.deployment = Deployment(root, packs or Path('packs'), disk_quota, store_backend)
+    app.state.deployment = Deployment(root, packs or Path('packs'), disk_quota, store_backend,
+                                      max_idle_workspaces=max_idle_workspaces,
+                                      workspace_idle_seconds=workspace_idle_seconds)
     app.state.jobs = TrustedJobs(app.state.deployment, app.state.accounts)
     app.state.features = frozenset(features or ())
     app.state.search, app.state.overlay = search, overlay

@@ -29,6 +29,8 @@ pub struct MemoryBackend(Arc<RwLock<State>>);
 #[derive(Clone)]
 struct Record {
     root: Block<Root>,
+    // Persistent history keeps ancestry even when the root body is evicted.
+    parent: Option<Revision>,
     // History follows parent, but a second undo must continue backwards
     // through logical edits rather than undoing the previous undo.
     undo_to: Option<Revision>,
@@ -113,9 +115,17 @@ impl State {
     }
     fn publish(&mut self, branch: &str, root: Root, undo_to: Option<Revision>) {
         let rev = root.revision;
+        let parent = root.parent;
         let mut root = Block::new(root);
         root.seal(&mut self.cache);
-        self.history.insert(rev, Record { root, undo_to });
+        self.history.insert(
+            rev,
+            Record {
+                root,
+                parent,
+                undo_to,
+            },
+        );
         self.branches.insert(branch.to_owned(), rev);
     }
     fn head(&self, branch: &str) -> Result<Revision, KernelError> {
@@ -131,7 +141,7 @@ impl State {
         Ok(())
     }
     fn lineage(&self, start: Revision) -> impl Iterator<Item = Revision> + '_ {
-        std::iter::successors(Some(start), |r| self.history[r].root.parent)
+        std::iter::successors(Some(start), |r| self.history[r].parent)
     }
     fn resolve(&self, branch: &str, at: Option<Revision>) -> Result<Revision, KernelError> {
         let head = self.head(branch)?;
@@ -185,7 +195,10 @@ impl WorldStore for MemoryBackend {
         )
     }
     fn manage(&self, cmd: ManageCommand) -> Result<Value, KernelError> {
-        self.0.write().map_err(poisoned)?.manage(cmd)
+        self.0
+            .write()
+            .map_err(poisoned)?
+            .manage(cmd, |_, record| Ok(record.root.clone()))
     }
 }
 

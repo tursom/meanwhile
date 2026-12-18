@@ -12,7 +12,7 @@ from meanwhile.contracts import (
     QueryRequest, ResumeRequest, Value,
 )
 from meanwhile.contracts.protocol import BarrierReplies, DTO, EphemeralBatch, Overlays, Search, Suspended, U64
-from meanwhile.server.host import tenant, write
+from meanwhile.server.host import tenant, workspace, write
 from meanwhile.server.policy import accept_tokens, policy
 
 from .workspaces import item
@@ -70,11 +70,10 @@ def remember(owner, key, result, pending: Pending):
 
 
 def execute(request, key, body: Apply, op):
-    owner = tenant(request)
-    service = owner.host.workspaces
     preview = op in ('verify', 'author_preview') or body.batch.preview and op != 'author_apply'
 
     def commit():
+        service = owner.host.workspaces
         token = authority(request, key, writing=True, author=op.startswith('author'),
                           collab=op in ('change', 'review'))
         req = ApplyRequest(branch=body.branch, expected_rev=body.expected_rev, batch=body.batch, token=token)
@@ -97,13 +96,14 @@ def execute(request, key, body: Apply, op):
         topic = None if preview else request.state.policy.change_topic
         return remember(owner, key, result, Pending(request.state.principal.token_id, token, body.branch, topic))
 
-    if op in ('verify', 'author_preview'):
-        return commit()
-    result = write(request, body, commit, key=key, branch=body.branch, preview=preview,
-                   confirmed=isinstance(body, AuthorApply) and body.confirm)
-    if op == 'turn' and not preview:
-        return orchestrate(request, key, result)
-    return result
+    with workspace(request, key) as owner:
+        if op in ('verify', 'author_preview'):
+            return commit()
+        result = write(request, body, commit, key=key, branch=body.branch, preview=preview,
+                       confirmed=isinstance(body, AuthorApply) and body.confirm)
+        if op == 'turn' and not preview:
+            return orchestrate(request, key, result)
+        return result
 
 
 def orchestrate(request, key, result):
@@ -169,18 +169,19 @@ def resume_pending(request, id, body):
 
 
 def read(request, key, body: Query, op):
-    service = tenant(request).host.workspaces
-    token = authority(request, key)
-    req = QueryRequest(token=token, **body.model_dump())
-    if op == 'collab':
-        state = request.app.state
-        return ImpactQueryService(service, state.search, state.overlay).execute(key, req)
-    if op == 'context':
-        result = PlayService(service).context(key, req)
-    else:
-        result = service.query(key, req)
-    pending = Pending(request.state.principal.token_id, token, req.branch, None)
-    return remember(tenant(request), key, result, pending)
+    with workspace(request, key) as owner:
+        service = owner.host.workspaces
+        token = authority(request, key)
+        req = QueryRequest(token=token, **body.model_dump())
+        if op == 'collab':
+            state = request.app.state
+            return ImpactQueryService(service, state.search, state.overlay).execute(key, req)
+        if op == 'context':
+            result = PlayService(service).context(key, req)
+        else:
+            result = service.query(key, req)
+        pending = Pending(request.state.principal.token_id, token, req.branch, None)
+        return remember(owner, key, result, pending)
 
 
 def register(app: FastAPI):
@@ -198,7 +199,8 @@ def register(app: FastAPI):
     @policy(scope='game', change_topic='workspace.commit')
     @accept_tokens('collab', 'author')
     def resume(request: Request, id: str, body: Resume) -> ApplyOutcome | QueryOutcome:
-        return resume_pending(request, id, body)
+        with workspace(request, id):
+            return resume_pending(request, id, body)
 
     @app.post(item + '/story/context')
     @policy(scope='game')
