@@ -115,13 +115,12 @@ impl Snapshot for ColdSnapshot {
     ) -> Result<Vec<IndexHit>> {
         self.read(|l| self.root.ordered_entries_at(scope, index, prefix, l))
     }
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         scope: &ScopeId,
-        index: &str,
-        term: &str,
-    ) -> Result<Vec<(EntityRef, u32)>> {
-        self.read(|l| self.root.search_postings_at(scope, index, term, l))
+        search_name: &str,
+    ) -> Result<Vec<(EntityRef, String)>> {
+        self.read(|l| self.root.search_documents_at(scope, search_name, l))
     }
     fn read_inbox(&self, scope: &ScopeId, after: u64, limit: u32) -> Result<Vec<DeliveryRecord>> {
         self.read(|l| self.root.inbox_at(scope, after, limit, l))

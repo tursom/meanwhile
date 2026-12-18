@@ -13,7 +13,6 @@ mod pages;
 pub mod scoring;
 mod search;
 
-pub use analyze::{postings, postings_with_analyzers};
 pub use meanwhile_model::IndexHit;
 pub use pages::{IndexPages, IndexPartition, OrderedIndex, SearchIndex};
 
@@ -45,7 +44,8 @@ pub enum Bound {
 }
 
 /// Readers bind generations and redact rows (including term statistics) before
-/// returning them. Ordered keys include the prefix. Postings use [`postings`].
+/// returning them. Ordered keys include the prefix. Search documents contain
+/// only the fields declared by the index, joined with whitespace.
 pub trait IndexPageReader {
     fn read_ordered_entries(
         &self,
@@ -54,12 +54,11 @@ pub trait IndexPageReader {
         prefix: &[Value],
     ) -> Result<Vec<IndexHit>, KernelError>;
 
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         scope: &ScopeId,
         search_name: &str,
-        term: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError>;
+    ) -> Result<Vec<(EntityRef, String)>, KernelError>;
 }
 
 pub struct IndexEngine;

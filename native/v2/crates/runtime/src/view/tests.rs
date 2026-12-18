@@ -163,7 +163,7 @@ struct Data {
     nodes: BTreeMap<NodeId, Node>,
     edges: BTreeMap<EdgeId, Edge>,
     hits: Vec<IndexHit>,
-    posts: Vec<(EntityRef, u32)>,
+    documents: Vec<(EntityRef, String)>,
     indexes_open: bool,
 }
 impl Data {
@@ -251,14 +251,13 @@ impl Snapshot for Data {
         assert!(self.indexes_open && *s == scope("a"));
         Ok(self.hits.clone())
     }
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         s: &ScopeId,
         _: &str,
-        _: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
+    ) -> Result<Vec<(EntityRef, String)>, KernelError> {
         assert!(self.indexes_open && *s == scope("a"));
-        Ok(self.posts.clone())
+        Ok(self.documents.clone())
     }
     fn read_inbox(&self, _: &ScopeId, _: u64, _: u32) -> Result<Vec<DeliveryRecord>, KernelError> {
         unreachable!()
@@ -387,10 +386,7 @@ fn unauthorized_partitions_never_open_even_through_an_anchor_or_reference() {
             .read_ordered_entries(&denied, "ordered", &[])
             .unwrap()
             .is_empty());
-        assert!(v
-            .read_search_postings(&denied, "text", "term")
-            .unwrap()
-            .is_empty());
+        assert!(v.read_search_documents(&denied, "text").unwrap().is_empty());
     }
 }
 
@@ -539,10 +535,10 @@ fn endpoints_edge_tags_and_masks_are_checked_before_pagination_and_scoring() {
             sort_key: vec![Value::Int(2)],
         },
     ];
-    data.posts = vec![
-        (node_ref("hidden"), 1000),
-        (edge_ref("a"), 100),
-        (node_ref("y"), 1),
+    data.documents = vec![
+        (node_ref("hidden"), "ok ok ok".into()),
+        (edge_ref("a"), "ok ok".into()),
+        (node_ref("y"), "ok".into()),
     ];
     let working = WorkingSetOverlay::new();
     let v = view(&data, &packs, &auth, &working, &[]).unwrap();
@@ -593,9 +589,34 @@ fn endpoints_edge_tags_and_masks_are_checked_before_pagination_and_scoring() {
     assert_eq!(result.items.len(), 2);
     assert_eq!((budget.nodes, budget.scans), (2, 2));
     assert_eq!(
-        v.read_search_postings(&scope("a"), "text", "term").unwrap(),
-        [(node_ref("y"), 1)]
+        v.read_search_documents(&scope("a"), "text").unwrap(),
+        [(node_ref("y"), "ok".to_owned())]
     );
+    for max_scans in [0, 1] {
+        let mut budget = BudgetMeter::new(BudgetLimit {
+            max_scans,
+            ..Default::default()
+        });
+        let result = IndexEngine::text_search_with_analyzers(
+            &v,
+            &v.search_scopes("text"),
+            "text",
+            "ok",
+            &[meanwhile_blueprint::AnalyzerKind::TokenBm25],
+            1,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(budget.scans, max_scans);
+        if max_scans == 0 {
+            assert!(!result.complete && result.hits.is_empty());
+            assert_eq!(result.truncated_by, Some(BudgetKind::Scans));
+        } else {
+            assert!(result.complete && result.truncated_by.is_none());
+            assert_eq!(result.hits.len(), 1);
+            assert_eq!(result.hits[0].entity, node_ref("y"));
+        }
+    }
 }
 
 #[test]
@@ -627,7 +648,7 @@ fn hidden_index_inputs_do_not_open_pages() {
         let v = view(&data, &packs, &auth, &working, &[]).unwrap();
         assert!(v.search_scopes("text").is_empty());
         assert!(v
-            .read_search_postings(&scope("a"), "text", "term")
+            .read_search_documents(&scope("a"), "text")
             .unwrap()
             .is_empty());
         for index in ["ordered", "filtered", "unknown"] {

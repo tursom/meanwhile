@@ -62,17 +62,16 @@ impl Root {
         };
         i.ordered_at(scope, prefix, loader)
     }
-    pub fn search_postings_at(
+    pub fn search_documents_at(
         &self,
         scope: &ScopeId,
-        index: &str,
-        term: &str,
+        search_name: &str,
         loader: &mut impl Loader,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
-        let Some(i) = self.index_at(scope, index, loader)? else {
+    ) -> Result<Vec<(EntityRef, String)>, KernelError> {
+        let Some(i) = self.index_at(scope, search_name, loader)? else {
             return Ok(vec![]);
         };
-        i.postings_at(scope, term, loader)
+        i.documents_at(scope, loader)
     }
     pub fn inbox_at(
         &self,
@@ -161,18 +160,12 @@ impl Snapshot for Block<Root> {
             .map(|i| i.ordered(scope, prefix))
             .unwrap_or_default())
     }
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         scope: &ScopeId,
         search_name: &str,
-        term: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
-        Ok(self
-            .scopes
-            .get(scope)
-            .and_then(|s| s.indexes.get(search_name))
-            .map(|i| i.postings(scope, term))
-            .unwrap_or_default())
+    ) -> Result<Vec<(EntityRef, String)>, KernelError> {
+        self.search_documents_at(scope, search_name, &mut Resident)
     }
     fn read_inbox(
         &self,

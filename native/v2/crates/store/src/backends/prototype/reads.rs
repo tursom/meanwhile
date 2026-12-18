@@ -374,7 +374,7 @@ impl Snapshot for Pinned {
     fn read_ordered_entries(&self, _: &ScopeId, _: &str, _: &[Value]) -> Result<Vec<IndexHit>> {
         Err(unsupported())
     }
-    fn read_search_postings(&self, _: &ScopeId, _: &str, _: &str) -> Result<Vec<(EntityRef, u32)>> {
+    fn read_search_documents(&self, _: &ScopeId, _: &str) -> Result<Vec<(EntityRef, String)>> {
         Err(unsupported())
     }
     fn read_inbox(&self, _: &ScopeId, _: u64, _: u32) -> Result<Vec<DeliveryRecord>> {

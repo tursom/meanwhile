@@ -168,6 +168,24 @@ fn read_paths(scheme: &str, n: usize) -> u64 {
     let uri = format!("{scheme}:{}/db", tmp.path().display());
     let scope = ScopeId("s".into());
     let x = NodeId("x".into());
+    let upsert = |id: &NodeId, name: &str, field: &str, value: Value| OutboxEntry {
+        outbox_seq: 0,
+        revision: Revision(0),
+        scope: scope.clone(),
+        kind: "index_upsert".into(),
+        entity: Some(EntityRef::Persistent {
+            scope: scope.clone(),
+            id: EntityId::Node(id.clone()),
+        }),
+        payload: Value::Map(
+            [
+                ("index".into(), Value::Str(name.into())),
+                (field.into(), value),
+            ]
+            .into(),
+        ),
+    };
+    let mut expected = Vec::new();
     let (mut c, r) = update(1);
     for i in 0..n {
         let id = NodeId(i.to_string());
@@ -181,32 +199,16 @@ fn read_paths(scheme: &str, n: usize) -> u64 {
         });
         c.patches.push(edge(i, if i < 3 { &x } else { &id }, &id));
         if i < 100 {
-            for (name, field, value) in [
-                ("ordered", "key", Value::List(vec![Value::Int(i as i64)])),
-                (
-                    "fulltext",
-                    "terms",
-                    Value::Map([(format!("term{i}"), Value::Int(2))].into()),
-                ),
-            ] {
-                c.outbox.push(OutboxEntry {
-                    outbox_seq: 0,
-                    revision: Revision(0),
-                    scope: scope.clone(),
-                    kind: "index_upsert".into(),
-                    entity: Some(EntityRef::Persistent {
-                        scope: scope.clone(),
-                        id: EntityId::Node(id.clone()),
-                    }),
-                    payload: Value::Map(
-                        [
-                            ("index".into(), Value::Str(name.into())),
-                            (field.into(), value),
-                        ]
-                        .into(),
-                    ),
-                });
-            }
+            c.outbox.push(upsert(
+                &id,
+                "ordered",
+                "key",
+                Value::List(vec![Value::Int(i as i64)]),
+            ));
+            let text = format!("document {i}");
+            let row = upsert(&id, "fulltext", "document", Value::Str(text.clone()));
+            expected.push((row.entity.clone().unwrap(), text));
+            c.outbox.push(row);
             c.patches.push(PatchOp::AppendInbox {
                 scope: scope.clone(),
                 delivery: crate::DeliveryRecord {
@@ -221,6 +223,7 @@ fn read_paths(scheme: &str, n: usize) -> u64 {
             });
         }
     }
+    expected.sort_unstable();
     open(&uri).commit("main", Revision(0), c, r).unwrap();
     let db = open(&uri);
     let s = db.open_snapshot("main", None).unwrap();
@@ -242,10 +245,8 @@ fn read_paths(scheme: &str, n: usize) -> u64 {
             1
         );
         assert_eq!(
-            s.read_search_postings(&scope, "fulltext", "term31")
-                .unwrap()[0]
-                .1,
-            2
+            s.read_search_documents(&scope, "fulltext").unwrap(),
+            expected
         );
         assert_eq!(s.read_inbox(&scope, 97, 1).unwrap()[0].delivery_id, "97");
         (
@@ -304,11 +305,8 @@ fn read_paths(scheme: &str, n: usize) -> u64 {
         "98"
     );
     assert_eq!(
-        current
-            .read_search_postings(&scope, "fulltext", "term31")
-            .unwrap()
-            .len(),
-        1
+        current.read_search_documents(&scope, "fulltext").unwrap(),
+        expected
     );
     // At 5,000 edges the shard containing edge-000000 has exactly 65
     // members. Removing it must also fetch the sibling leaves for collapse.
@@ -329,6 +327,32 @@ fn read_paths(scheme: &str, n: usize) -> u64 {
         rows[2..]
     );
     assert!(after.read_edge(&scope, &rows[0].edge_id).unwrap().is_none());
+
+    // The writer has not loaded this index yet. Replacing a document needs
+    // at most the scope, the index directory and one document page.
+    let (mut changes, r) = update(6);
+    changes.patches.clear();
+    changes.outbox = vec![upsert(
+        &NodeId("0".into()),
+        "fulltext",
+        "document",
+        Value::Str("replaced".into()),
+    )];
+    let start = graph_metrics().0;
+    db.commit("main", Revision(5), changes, r).unwrap();
+    assert!(graph_metrics().0 - start <= 3);
+    assert_eq!(
+        s.read_search_documents(&scope, "fulltext").unwrap(),
+        expected
+    );
+    expected[0].1 = "replaced".into();
+    assert_eq!(
+        db.open_snapshot("main", None)
+            .unwrap()
+            .read_search_documents(&scope, "fulltext")
+            .unwrap(),
+        expected
+    );
     reads
 }
 

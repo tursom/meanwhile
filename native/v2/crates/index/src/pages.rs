@@ -1,7 +1,7 @@
 //! In-memory page maintenance. Store-backed readers can use the query engine
 //! directly without constructing a second copy of these maps.
 
-use crate::{postings, IndexHit, IndexPageReader};
+use crate::{IndexHit, IndexPageReader};
 use meanwhile_model::{EntityRef, ErrorCode, Generation, KernelError, ScopeId, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,48 +79,25 @@ impl OrderedIndex {
     }
 }
 
-/// One inverted index in one partition, with forward keys for replacement.
+/// Snapshot-local source documents, keyed by entity for replacement.
 #[derive(Default)]
 pub struct SearchIndex {
-    terms: BTreeMap<String, BTreeMap<EntityRef, u32>>,
-    keys: BTreeMap<EntityRef, Vec<String>>,
+    documents: BTreeMap<EntityRef, String>,
 }
 
 impl SearchIndex {
     pub fn upsert(&mut self, entity: EntityRef, text: &str) {
-        self.remove(&entity);
-        let mut keys = Vec::new();
-        for (term, freq) in postings(text) {
-            self.terms
-                .entry(term.clone())
-                .or_default()
-                .insert(entity.clone(), freq);
-            keys.push(term);
-        }
-        if !keys.is_empty() {
-            self.keys.insert(entity, keys);
-        }
+        self.documents.insert(entity, text.to_owned());
     }
 
     pub fn remove(&mut self, entity: &EntityRef) {
-        if let Some(keys) = self.keys.remove(entity) {
-            for term in keys {
-                if let Some(bucket) = self.terms.get_mut(&term) {
-                    bucket.remove(entity);
-                    if bucket.is_empty() {
-                        self.terms.remove(&term);
-                    }
-                }
-            }
-        }
+        self.documents.remove(entity);
     }
 
-    pub fn entries(&self, term: &str) -> Vec<(EntityRef, u32)> {
-        self.terms
-            .get(term)
-            .into_iter()
-            .flatten()
-            .map(|(id, &freq)| (id.clone(), freq))
+    pub fn entries(&self) -> Vec<(EntityRef, String)> {
+        self.documents
+            .iter()
+            .map(|(id, text)| (id.clone(), text.clone()))
             .collect()
     }
 }
@@ -180,16 +157,15 @@ impl IndexPageReader for Reader<'_> {
             .unwrap_or_default())
     }
 
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         scope: &ScopeId,
         search_name: &str,
-        term: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
+    ) -> Result<Vec<(EntityRef, String)>, KernelError> {
         Ok(self
             .partition(scope)
             .and_then(|p| p.search.get(search_name))
-            .map(|index| index.entries(term))
+            .map(SearchIndex::entries)
             .unwrap_or_default())
     }
 }

@@ -23,6 +23,29 @@ pub(super) fn ordered_key(
         .map(Some)
 }
 
+// Both normal commits and blueprint rebuilds preserve field and list order.
+// Analysis happens only after the reader has filtered the visible documents.
+pub(crate) fn search_document(
+    spec: &meanwhile_blueprint::CompiledSearchSpec,
+    fields: &Fields,
+) -> (&'static str, Value) {
+    let mut parts = Vec::new();
+    for key in &spec.fields {
+        match fields.get(key) {
+            Some(Value::Str(s)) => parts.push(s.as_str()),
+            Some(Value::List(items)) => {
+                for item in items {
+                    if let Value::Str(s) = item {
+                        parts.push(s.as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ("document", Value::Str(parts.join(" ")))
+}
+
 pub(super) fn request_digest(req: &ApplyRequest, pack_digest: Hash32) -> Hash32 {
     // Bind replay to this authority, branch and locked program. Command maps
     // are ordered, and numeric values use the same normal form as the store.
@@ -304,26 +327,7 @@ impl TransactionPipeline {
                 if spec.target_component != comp {
                     continue;
                 }
-                let mut text = vec![];
-                for key in &spec.fields {
-                    match fields.get(key) {
-                        Some(Value::Str(s)) => text.push(s.as_str()),
-                        Some(Value::List(items)) => {
-                            for item in items {
-                                if let Value::Str(s) = item {
-                                    text.push(s.as_str())
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let terms =
-                    meanwhile_index::postings_with_analyzers(&text.join(" "), &spec.analyzers)
-                        .into_iter()
-                        .map(|(k, v)| (k, Value::Int(v.into())))
-                        .collect();
-                index(name, Some(("terms", Value::Map(terms))));
+                index(name, Some(search_document(spec, fields)));
             }
         }
         Ok(())

@@ -297,15 +297,11 @@ impl Graph {
             assert_eq!(data, List(vec![]));
             assert!(rows.is_empty());
         }
-        for term in ["alpha", "beta"] {
-            let hits = snap
-                .read_search_postings(&scope(), "graph.names", &format!("w:{term}"))
-                .unwrap();
-            if expected.is_some_and(|(name, _)| name == term) {
-                assert_eq!(hits, [(node("child"), 1)]);
-            } else {
-                assert!(hits.is_empty(), "{revision:?} {term}");
-            }
+        let documents = snap.read_search_documents(&scope(), "graph.names").unwrap();
+        if let Some((name, _)) = expected {
+            assert_eq!(documents, [(node("child"), name.to_owned())]);
+        } else {
+            assert!(documents.is_empty(), "{revision:?}");
         }
     }
 }

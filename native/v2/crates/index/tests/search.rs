@@ -2,8 +2,7 @@
 
 use meanwhile_blueprint::AnalyzerKind::{CjkNgram, FuzzyTrigram, TokenBm25};
 use meanwhile_index::{
-    postings, postings_with_analyzers, IndexEngine, IndexHit, IndexPageReader, IndexPages,
-    SearchHit, SearchResult,
+    IndexEngine, IndexHit, IndexPageReader, IndexPages, SearchHit, SearchResult,
 };
 use meanwhile_model::{
     BudgetKind, BudgetLimit, BudgetMeter, EntityId, EntityRef, ErrorCode, Generation, KernelError,
@@ -56,43 +55,46 @@ fn search(
 }
 
 #[test]
-fn posting_protocol_counts_lexical_length_and_preserves_boundaries() {
-    let terms = postings("AbC ABC 老单，老单 日本語 한글 𠀀");
-    assert_eq!(terms["dl"], 12);
-    for term in ["w:abc", "t:^ab", "t:abc", "t:bc$", "b:老单", "c:单"] {
-        assert_eq!(terms[term], 2, "{term}");
+fn analyzer_switches_and_literal_identifier_parts() {
+    let mut pages = IndexPages::default();
+    insert(
+        &mut pages,
+        "a",
+        1,
+        "1",
+        "知识图谱 OrderService /api/v2/orders/refund BUG-1234",
+    );
+    let snapshot = BTreeMap::from([(scope("a"), Generation(1))]);
+    let reader = pages.reader(&snapshot);
+    let count = |k, q| {
+        IndexEngine::text_search_with_analyzers(
+            &reader,
+            &[scope("a")],
+            "body",
+            q,
+            &[k],
+            10,
+            &mut BudgetMeter::new(Default::default()),
+        )
+        .unwrap()
+        .hits
+        .len()
+    };
+    for q in [
+        "service",
+        "ORDERSERVICE",
+        "refund",
+        "/api/v2/orders/refund",
+        "bug-1234",
+        "1234",
+    ] {
+        assert_eq!(count(TokenBm25, q), 1, "{q}");
+        assert_eq!(count(CjkNgram, q), 0);
     }
-    for term in ["b:日本", "b:本語", "b:한글", "c:𠀀"] {
-        assert_eq!(terms[term], 1);
-    }
-    assert!(!terms.contains_key("b:单老"));
-    assert!(!terms.contains_key("b:单日"));
-    assert!(postings(" \t，...!").is_empty());
-    assert_eq!(postings("dl")["w:dl"], 1);
-}
-
-#[test]
-fn enabled_analyzers_control_frequencies_boundaries_and_document_length() {
-    let analyze = |kinds: &[_]| postings_with_analyzers("中Ab文 ab x", kinds);
-    assert_eq!(
-        analyze(&[TokenBm25]),
-        BTreeMap::from([("dl".into(), 3), ("w:ab".into(), 2), ("w:x".into(), 1),])
-    );
-    assert_eq!(
-        analyze(&[FuzzyTrigram]),
-        BTreeMap::from([("dl".into(), 2), ("t:^ab".into(), 2), ("t:ab$".into(), 2),])
-    );
-    assert_eq!(
-        analyze(&[CjkNgram]),
-        BTreeMap::from([("dl".into(), 2), ("c:中".into(), 1), ("c:文".into(), 1),])
-    );
-    assert_eq!(analyze(&[TokenBm25, FuzzyTrigram, TokenBm25])["dl"], 3);
-    assert_eq!(
-        analyze(&[TokenBm25, CjkNgram, FuzzyTrigram]),
-        postings("中Ab文 ab x")
-    );
-    assert!(postings_with_analyzers("x", &[FuzzyTrigram]).is_empty());
-    assert!(postings_with_analyzers("中文", &[TokenBm25]).is_empty());
+    assert_eq!(count(TokenBm25, "知识图谱"), 0);
+    assert_eq!(count(CjkNgram, "知识图谱"), 1);
+    assert_eq!(count(FuzzyTrigram, "serviec"), 1);
+    assert_eq!(count(TokenBm25, "*:*"), 0);
 }
 
 #[test]
@@ -128,7 +130,7 @@ fn bm25_uses_authorized_corpus_including_nonmatching_documents() {
     insert(&mut pages, "a", 1, "other", "y");
     insert(&mut pages, "b", 1, "many", "x x x");
     let (single, scans) = search(&pages, &[scope("a")], "x", 10, 3);
-    assert_eq!(scans, 3);
+    assert_eq!(scans, 2);
     assert_eq!(single.hits[0].score_micros, 693147); // ln(2)
     let both = search(&pages, &[scope("a"), scope("b")], "x", 2, 5);
     // N=3, df=2, average length 5/3. BM25 k1=1.2, b=0.75.
@@ -163,7 +165,7 @@ fn ten_thousand_hidden_high_frequency_rows_cannot_change_hits_scores_or_work() {
     assert!(before.0.complete);
     assert_eq!(before.0.hits[0].entity, node("a", "a"));
     assert_eq!(before.0.hits[1].entity, node("a", "z"));
-    assert_eq!(before.1, 15);
+    assert_eq!(before.1, 3);
     for i in 0..10_000 {
         insert(
             &mut pages,
@@ -183,33 +185,60 @@ fn ten_thousand_hidden_high_frequency_rows_cannot_change_hits_scores_or_work() {
 }
 
 #[test]
-fn generations_replacement_and_tombstones_move_lengths_with_terms() {
+fn generations_replacement_and_tombstones_isolate_documents() {
     let mut pages = IndexPages::default();
     insert(&mut pages, "a", 1, "row", "x");
     insert(&mut pages, "a", 2, "row", "y");
     let run = |pages: &IndexPages, q: &str| search(pages, &[scope("a")], q, 2, 10);
     let first = run(&pages, "x");
     assert_eq!(first.0.hits[0].score_micros, 287682);
-    assert_eq!(run(&pages, "y").1, 0);
+    assert_eq!(run(&pages, "y").1, 1);
     insert(&mut pages, "a", 1, "row", "z z");
     assert!(run(&pages, "x").0.hits.is_empty());
-    assert_eq!(run(&pages, "z").1, 2);
+    assert_eq!(run(&pages, "z").1, 1);
     let index = pages
         .partition_mut(scope("a"), Generation(1))
         .search
         .get_mut("body")
         .unwrap();
     index.remove(&node("a", "row"));
-    assert!(index.entries("dl").is_empty());
+    assert!(index.entries().is_empty());
     assert!(run(&pages, "z").0.hits.is_empty());
     let snapshot = BTreeMap::from([(scope("a"), Generation(2))]);
     let reader = pages.reader(&snapshot);
     assert_eq!(
-        reader
-            .read_search_postings(&scope("a"), "body", "w:y")
-            .unwrap(),
-        [(node("a", "row"), 1)]
+        reader.read_search_documents(&scope("a"), "body").unwrap(),
+        [(node("a", "row"), "y".to_owned())]
     );
+}
+
+#[test]
+fn input_bytes_must_cover_the_query_and_the_whole_visible_corpus() {
+    let mut pages = IndexPages::default();
+    insert(&mut pages, "a", 1, "1", "x");
+    insert(&mut pages, "a", 1, "2", "字");
+    let snapshot = BTreeMap::from([(scope("a"), Generation(1))]);
+    for max_bytes in 0..=5 {
+        let mut budget = BudgetMeter::new(BudgetLimit {
+            max_bytes,
+            ..Default::default()
+        });
+        let page = IndexEngine::text_search(
+            &pages.reader(&snapshot),
+            &[scope("a")],
+            "body",
+            "x",
+            10,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(page.complete, max_bytes == 5);
+        assert_eq!(page.hits.len(), usize::from(page.complete));
+        assert_eq!(
+            page.truncated_by,
+            (max_bytes < 5).then_some(BudgetKind::Bytes)
+        );
+    }
 }
 
 #[test]
@@ -217,22 +246,18 @@ fn limits_budget_and_empty_queries_are_distinct() {
     let mut pages = IndexPages::default();
     insert(&mut pages, "a", 1, "a", "x y");
     insert(&mut pages, "a", 1, "b", "y");
-    for (query, scopes) in [
-        ("...", vec![scope("a")]),
-        ("q", vec![scope("a")]),
-        ("x", vec![]),
-    ] {
+    for (query, scopes) in [("...", vec![scope("a")]), ("x", vec![])] {
         let (empty, scans) = search(&pages, &scopes, query, 3, 0);
         assert!(empty.complete && empty.hits.is_empty());
         assert_eq!(scans, 0);
     }
-    for max in 0..5 {
+    for max in 0..2 {
         let (partial, scans) = search(&pages, &[scope("a")], "x y", 10, max);
         assert_eq!(partial.truncated_by, Some(BudgetKind::Scans));
         assert!(!partial.complete);
         assert_eq!(scans, max);
-        // Never publish scores using partially scanned length or df lists.
-        assert_eq!(partial.hits.len(), usize::from(max >= 3));
+        // Never publish scores from a partial corpus.
+        assert!(partial.hits.is_empty());
     }
     for limit in 0..=2 {
         let (page, _) = search(&pages, &[scope("a")], "x y", limit, 5);
@@ -243,7 +268,7 @@ fn limits_budget_and_empty_queries_are_distinct() {
 }
 
 struct ExternalReader {
-    missing_length: bool,
+    duplicate: bool,
 }
 
 impl IndexPageReader for ExternalReader {
@@ -256,51 +281,52 @@ impl IndexPageReader for ExternalReader {
         unreachable!()
     }
 
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         s: &ScopeId,
         name: &str,
-        term: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
+    ) -> Result<Vec<(EntityRef, String)>, KernelError> {
         assert_eq!(s, &scope("a"));
-        assert_eq!(name, "body");
-        if term == "w:e" {
+        if name == "error" {
             return Err(KernelError::new(ErrorCode::InternalError, "reader"));
         }
-        let mut rows = vec![(node("hidden", "x"), u32::MAX)];
-        if term != "dl" || !self.missing_length {
-            rows.push((node("a", "max"), u32::MAX));
+        let mut rows = vec![
+            (node("hidden", "x"), "x".into()),
+            (node("a", "max"), "x".into()),
+        ];
+        if self.duplicate {
+            rows.push((node("a", "max"), "y".into()));
         }
         Ok(rows)
     }
 }
 
 #[test]
-fn reader_errors_missing_lengths_and_misfiled_rows() {
-    let run = |missing_length, q: &str| {
+fn reader_errors_duplicate_documents_and_misfiled_rows() {
+    let run = |duplicate, index: &str| {
         let mut budget = BudgetMeter::new(BudgetLimit::default());
         let result = IndexEngine::text_search(
-            &ExternalReader { missing_length },
+            &ExternalReader { duplicate },
             &[scope("a")],
-            "body",
-            q,
+            index,
+            "x",
             10,
             &mut budget,
         );
         (result, budget.scans)
     };
-    let (ok, scans) = run(false, "x");
-    assert_eq!(scans, 2);
+    let (ok, scans) = run(false, "body");
+    assert_eq!(scans, 1);
     assert_eq!(
         ok.unwrap().hits,
         [SearchHit {
             entity: node("a", "max"),
-            score_micros: 632901
+            score_micros: 287682
         }]
     );
     assert_eq!(
-        run(true, "x").0.unwrap_err().code,
+        run(true, "body").0.unwrap_err().code,
         ErrorCode::StorageCorrupt
     );
-    assert_eq!(run(false, "e").0.unwrap_err().message, "reader");
+    assert_eq!(run(false, "error").0.unwrap_err().message, "reader");
 }

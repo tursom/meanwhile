@@ -106,12 +106,12 @@ pub trait Snapshot: Send + Sync {
         index_name: &str,
         prefix: &[Value],
     ) -> Result<Vec<IndexHit>, KernelError>;
-    fn read_search_postings(
+    /// Complete, unmodified search documents in entity ID order.
+    fn read_search_documents(
         &self,
         scope: &ScopeId,
         search_name: &str,
-        term: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError>;
+    ) -> Result<Vec<(EntityRef, String)>, KernelError>;
     /// `after_seq` is the number of deliveries already consumed in this scope.
     /// The transaction-local `at_seq` may repeat across revisions.
     fn read_inbox(

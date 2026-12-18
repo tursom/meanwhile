@@ -79,6 +79,7 @@ impl<K: Content + Ord, V: Content> Pages<K, V> {
         first.chain(pages.flat_map(|(_, p)| p.iter()))
     }
 
+    #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.0.values().flat_map(|page| page.iter())
     }

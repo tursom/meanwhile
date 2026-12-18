@@ -5,6 +5,12 @@
 
 ---
 
+## 全文检索增补
+
+- `index_upsert` 的全文行使用 `document: Value::Str`，按声明顺序以空格连接字段和列表中的字符串。`Snapshot` 读取指定快照和 Scope 的文档；`IndexPageReader` 在向检索引擎提供文档前裁剪不可见组件、字段和实体。旧的 `terms` 倒排数据不兼容，不得按新文档读取。
+- `meanwhile-index` 独占 Tantivy 与 Jieba 依赖。`cjk_ngram` 使用 Jieba 搜索模式并补充低权重单字和双字，`token_bm25` 处理非 CJK 词及标识符，`fuzzy_trigram` 处理非 CJK 拼写容错。仅在授权快照文档上建立内存段，禁止使用未授权分区或历史删除行的统计量。扫描预算每个可见文档计一次；查询与文档按 UTF-8 输入字节计费。预算不足不返回部分语料的排名。
+- 仅检索内部允许使用 Tantivy 的浮点得分及换算，输出前乘一百万并四舍五入为 `i64`，同分按 `EntityRef` 升序。世界值、PyO3 和 HTTP 不引入浮点分数。
+
 ## §1 冻结的 Workspace 布局与依赖白名单
 
 ### 1.1 `native/v2/Cargo.toml`（与现有仓库锁版本对齐）
@@ -31,7 +37,9 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-# 复用现有 Cargo.lock 已有版本，禁止引入 tokio / anyhow / eyre / dashmap / rayon
+# 禁止引入 tokio / anyhow / eyre / dashmap；rayon 仅允许作为 Tantivy 的间接依赖。
+tantivy = { version = "0.27", default-features = false }
+jieba-rs = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde_yaml = "0.9"
@@ -62,7 +70,7 @@ proptest = "1"
 | `meanwhile-blueprint` | `model` | `serde`, `serde_json`, `serde_yaml` | **强制** |
 | `meanwhile-compiler` | `model`, `blueprint` | `serde`, `sha2`, `hex` | **强制** |
 | `meanwhile-vm` | `model`, `blueprint` | `num-bigint`, `num-rational`, `num-traits`, `sha2` | **强制** |
-| `meanwhile-index` | `model`, `blueprint` | `serde`, `sha2` | **强制** |
+| `meanwhile-index` | `model`, `blueprint` | `serde`, `sha2`, `tantivy`, `jieba-rs` | **强制** |
 | `meanwhile-compute` | `model`, `blueprint`, `vm` | `petgraph` | **强制** |
 | `meanwhile-store` | `codec`, `model`, `blueprint` | `serde`, `rmp-serde`, `sha2`, `hex`, `rusqlite`(opt), `rocksdb`(opt), `fjall`(opt) | **强制** |
 | `meanwhile-runtime` | `model`, `blueprint`, `compiler`, `vm`, `index`, `compute`, `store` | `serde`, `sha2`, `hex` | **强制** |
@@ -502,7 +510,7 @@ pub struct IndexScanResult {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub entity: EntityRef,
-    pub score_micros: i64, // 确定性定点数得分，严禁 f64！
+    pub score_micros: i64, // Tantivy 内部得分换算为整数微分
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -518,7 +526,7 @@ pub enum Bound { Unbounded, Included(Value), Excluded(Value) }
 
 pub trait IndexPageReader {
     fn read_ordered_entries(&self, scope: &ScopeId, index_name: &str, prefix: &[Value]) -> Result<Vec<IndexHit>, KernelError>;
-    fn read_search_postings(&self, scope: &ScopeId, search_name: &str, term: &str) -> Result<Vec<(EntityRef, u32)>, KernelError>;
+    fn read_search_documents(&self, scope: &ScopeId, search_name: &str) -> Result<Vec<(EntityRef, String)>, KernelError>;
 }
 
 pub struct IndexEngine;
@@ -712,7 +720,7 @@ pub trait Snapshot: Send + Sync {
         page: u32,
     ) -> Result<(Vec<AdjEntry>, bool), KernelError>; // (entries, has_more)
     fn read_ordered_entries(&self, scope: &ScopeId, index_name: &str, prefix: &[Value]) -> Result<Vec<IndexHit>, KernelError>;
-    fn read_search_postings(&self, scope: &ScopeId, search_name: &str, term: &str) -> Result<Vec<(EntityRef, u32)>, KernelError>;
+    fn read_search_documents(&self, scope: &ScopeId, search_name: &str) -> Result<Vec<(EntityRef, String)>, KernelError>;
     fn read_inbox(&self, scope: &ScopeId, after_seq: u64, limit: u32) -> Result<Vec<DeliveryRecord>, KernelError>;
     fn read_audit(&self, key: &str) -> Result<Option<Value>, KernelError>;
 }

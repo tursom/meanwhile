@@ -152,12 +152,11 @@ fn ordered_bounds_and_merge_match_a_sorted_reference_for_every_page_size() {
 struct Reader;
 
 impl IndexPageReader for Reader {
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         _: &ScopeId,
         _: &str,
-        _: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
+    ) -> Result<Vec<(EntityRef, String)>, KernelError> {
         unreachable!()
     }
 

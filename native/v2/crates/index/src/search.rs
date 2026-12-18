@@ -1,116 +1,28 @@
-use crate::analyze::{postings_with_analyzers, ALL, LENGTH};
+use crate::analyze::{tokens, ALL};
 use crate::{in_scope, scan, IndexEngine, IndexPageReader, SearchHit, SearchResult};
 use meanwhile_blueprint::AnalyzerKind;
-use meanwhile_model::{BudgetKind, BudgetMeter, EntityRef, ErrorCode, KernelError, ScopeId};
+use meanwhile_model::{BudgetKind, BudgetMeter, ErrorCode, KernelError, ScopeId};
 use std::collections::{BTreeMap, BTreeSet};
+use tantivy::collector::TopDocs;
+use tantivy::directory::RamDirectory;
+use tantivy::query::{BooleanQuery, BoostQuery, Query, TermQuery};
+use tantivy::schema::{IndexRecordOption, Schema, TextFieldIndexing, TextOptions};
+use tantivy::tokenizer::PreTokenizedString;
+use tantivy::{doc, Index, SegmentReader, TantivyDocument, Term};
 
-const LENGTH_SCALE: u128 = 1_000_000_000;
-const LOG_SCALE: u128 = 1_000_000_000_000_000;
-
-// ln(1 + (N - df + 1/2) / (df + 1/2)). Reduce x to
-// [1, 2), then ln(x) = 2 * atanh((x-1)/(x+1)). Here z <= 1/3, so the
-// omitted tail after z^31 contributes less than one LOG_SCALE unit.
-fn idf(n: u128, df: u128) -> u128 {
-    let num = 2 * (n + 1);
-    let den = 2 * df + 1;
-    let shift = (num / den).ilog2();
-    let den = den << shift;
-    let z = (num - den) * LOG_SCALE / (num + den);
-    let square = z * z / LOG_SCALE;
-    let mut power = z;
-    let mut log = u128::from(shift) * 693_147_180_559_945;
-    for odd in (1..=31).step_by(2) {
-        log += 2 * power / odd;
-        power = power * square / LOG_SCALE;
-    }
-    log
+fn failure(_: tantivy::TantivyError) -> KernelError {
+    KernelError::new(ErrorCode::InternalError, "Tantivy search failed")
 }
 
-#[derive(Default)]
-struct Corpus {
-    lengths: BTreeMap<EntityRef, u32>,
-    total: u128,
-}
-
-impl Corpus {
-    fn score(
-        &self,
-        term: &str,
-        rows: BTreeMap<EntityRef, u32>,
-        scores: &mut BTreeMap<EntityRef, i64>,
-    ) -> Result<(), KernelError> {
-        let n = self.lengths.len() as u128;
-        let df = rows.len() as u128;
-        let corrupt = || KernelError::new(ErrorCode::StorageCorrupt, "missing document length");
-        if df > n {
-            return Err(corrupt());
-        }
-        let weight = idf(n, df);
-        // Exact words and adjacent CJK pairs carry the most evidence.
-        let divisor = if term.starts_with("t:") {
-            8
-        } else if term.starts_with("c:") {
-            4
-        } else {
-            1
-        };
-        for (entity, freq) in rows {
-            let length = self.lengths.get(&entity).ok_or_else(corrupt)?;
-            let relative = u128::from(*length) * n * LENGTH_SCALE / self.total;
-            // BM25 with k1 = 6/5, b = 3/4. Scale out the fractions and round
-            // to micros once per weighted term. All products fit in u128 for
-            // u32 lengths/frequencies and a corpus of up to u64::MAX rows.
-            let tf = u128::from(freq);
-            let numerator = weight * 22 * tf * LENGTH_SCALE;
-            let denominator =
-                ((10 * tf + 3) * LENGTH_SCALE + 9 * relative) * (LOG_SCALE / 1_000_000) * divisor;
-            let micros = ((numerator + denominator / 2) / denominator) as i64;
-            let score = scores.entry(entity).or_default();
-            *score = score.saturating_add(micros);
-        }
-        Ok(())
-    }
-}
-
-struct Query<'a> {
-    reader: &'a dyn IndexPageReader,
-    scopes: BTreeSet<&'a ScopeId>,
-    name: &'a str,
-}
-
-impl Query<'_> {
-    fn read(
-        &self,
-        term: &str,
-        budget: &mut BudgetMeter,
-    ) -> Result<(BTreeMap<EntityRef, u32>, bool), KernelError> {
-        let mut rows = BTreeMap::new();
-        for scope in &self.scopes {
-            for (entity, freq) in self.reader.read_search_postings(scope, self.name, term)? {
-                if !in_scope(&entity, scope) {
-                    continue;
-                }
-                if !scan(budget)? {
-                    return Ok((rows, false));
-                }
-                if freq == 0 || rows.insert(entity, freq).is_some() {
-                    return Err(KernelError::new(
-                        ErrorCode::StorageCorrupt,
-                        "invalid search posting",
-                    ));
-                }
-            }
-        }
-        Ok((rows, true))
+fn empty(truncated_by: Option<BudgetKind>) -> SearchResult {
+    SearchResult {
+        hits: vec![],
+        complete: truncated_by.is_none(),
+        truncated_by,
     }
 }
 
 impl IndexEngine {
-    /// Score distinct query terms against the union of visible partitions.
-    /// Every visible posting (including a length row) costs one scan. Load
-    /// lengths only on the first match and never normalize with partial stats.
-    /// A budget-truncated ranking includes only fully scanned terms. Missing
-    /// length records for matching documents are reported as `StorageCorrupt`.
     pub fn text_search(
         reader: &dyn IndexPageReader,
         authorized_scopes: &[ScopeId],
@@ -130,7 +42,8 @@ impl IndexEngine {
         )
     }
 
-    /// Search an index built with the specified subset of analyzers.
+    /// Build a single immutable segment from this redacted snapshot only.
+    /// Filtering a shared index at query time would leak hidden BM25 statistics.
     pub fn text_search_with_analyzers(
         reader: &dyn IndexPageReader,
         authorized_scopes: &[ScopeId],
@@ -140,95 +53,107 @@ impl IndexEngine {
         limit: u32,
         budget: &mut BudgetMeter,
     ) -> Result<SearchResult, KernelError> {
-        if authorized_scopes.is_empty() {
-            return Ok(SearchResult {
-                hits: Vec::new(),
-                complete: true,
-                truncated_by: None,
-            });
+        if authorized_scopes.is_empty() || query.is_empty() {
+            return Ok(empty(None));
         }
-        let source = Query {
-            reader,
-            scopes: authorized_scopes.iter().collect(),
-            name: search_name,
-        };
-        let mut corpus = Corpus::default();
-        let mut scores = BTreeMap::new();
-        let mut truncated_by = None;
-        let mut terms = postings_with_analyzers(query, analyzers);
-        terms.remove(LENGTH);
-        // Process whole words and pairs ahead of fuzzy evidence on a tight budget.
-        let mut terms: Vec<_> = terms.into_keys().collect();
-        terms.sort_by_key(|term| term.starts_with("t:") || term.starts_with("c:"));
-        for term in terms {
-            let (rows, complete) = source.read(&term, budget)?;
-            if !complete {
-                truncated_by = Some(BudgetKind::Scans);
-                break;
+        if budget
+            .charge(BudgetKind::Bytes, query.len() as u64)
+            .is_err()
+        {
+            return Ok(empty(Some(BudgetKind::Bytes)));
+        }
+        let terms: BTreeSet<_> = tokens(query, analyzers)
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        if terms.is_empty() {
+            return Ok(empty(None));
+        }
+        let mut docs = BTreeMap::new();
+        for scope in authorized_scopes.iter().collect::<BTreeSet<_>>() {
+            for (entity, text) in reader.read_search_documents(scope, search_name)? {
+                if !in_scope(&entity, scope) {
+                    continue;
+                }
+                if !scan(budget)? {
+                    return Ok(empty(Some(BudgetKind::Scans)));
+                }
+                if budget.charge(BudgetKind::Bytes, text.len() as u64).is_err() {
+                    return Ok(empty(Some(BudgetKind::Bytes)));
+                }
+                if docs.insert(entity, text).is_some() {
+                    return Err(KernelError::new(
+                        ErrorCode::StorageCorrupt,
+                        "duplicate search document",
+                    ));
+                }
             }
-            if rows.is_empty() {
+        }
+        if docs.is_empty() {
+            return Ok(empty(None));
+        }
+        let mut schema = Schema::builder();
+        let options = TextFieldIndexing::default().set_index_option(IndexRecordOption::WithFreqs);
+        let field =
+            schema.add_text_field("body", TextOptions::default().set_indexing_options(options));
+        let mut writer = Index::builder()
+            .schema(schema.build())
+            .single_segment_index_writer::<TantivyDocument>(RamDirectory::create(), 16_000_000)
+            .map_err(failure)?;
+        // With one unsorted segment and no deletions, DocId is the insertion
+        // ordinal, so a lower DocId also means a smaller EntityRef.
+        let mut entities = Vec::with_capacity(docs.len());
+        for (entity, text) in docs {
+            let tokens = tokens(&text, analyzers);
+            if tokens.is_empty() {
                 continue;
             }
-            if corpus.lengths.is_empty() {
-                let (lengths, complete) = source.read(LENGTH, budget)?;
-                if !complete {
-                    truncated_by = Some(BudgetKind::Scans);
-                    break;
-                }
-                corpus.total = lengths.values().map(|&n| u128::from(n)).sum();
-                corpus.lengths = lengths;
-            }
-            corpus.score(&term, rows, &mut scores)?;
+            writer
+                .add_document(doc!(field => PreTokenizedString { text, tokens }))
+                .map_err(failure)?;
+            entities.push(entity);
         }
-        let mut hits: Vec<_> = scores
+        if entities.is_empty() {
+            return Ok(empty(None));
+        }
+        let index = writer.finalize().map_err(failure)?;
+        let searcher = index.reader().map_err(failure)?.searcher();
+        let clauses = terms
             .into_iter()
-            .map(|(entity, score_micros)| SearchHit {
-                entity,
+            .map(|text| -> Box<dyn Query> {
+                let weight = match text.as_bytes()[0] {
+                    b't' => 0.125,
+                    b'c' => 0.25,
+                    b'b' => 0.5,
+                    _ => 1.0,
+                };
+                let term = Term::from_field_text(field, &text);
+                Box::new(BoostQuery::new(
+                    Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs)),
+                    weight,
+                ))
+            })
+            .collect();
+        let limit = limit as usize;
+        let top = TopDocs::with_limit(entities.len().min(limit.saturating_add(1))).tweak_score(
+            |_: &SegmentReader| |_: u32, score: f32| (f64::from(score) * 1_000_000.).round() as i64,
+        );
+        let ranked = searcher
+            .search(&BooleanQuery::union(clauses), &top)
+            .map_err(failure)?;
+        let complete = ranked.len() <= limit;
+        let hits = ranked
+            .into_iter()
+            .take(limit)
+            .map(|(score_micros, addr)| SearchHit {
+                entity: entities[addr.doc_id as usize].clone(),
                 score_micros,
             })
             .collect();
-        let order = |a: &SearchHit, b: &SearchHit| {
-            b.score_micros
-                .cmp(&a.score_micros)
-                .then_with(|| a.entity.cmp(&b.entity))
-        };
-        let limited = hits.len() > limit as usize;
-        if limited {
-            hits.select_nth_unstable_by(limit as usize, order);
-            hits.truncate(limit as usize);
-        }
-        hits.sort_unstable_by(order);
         Ok(SearchResult {
             hits,
-            complete: !limited && truncated_by.is_none(),
-            truncated_by,
+            complete,
+            truncated_by: None,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::idf;
-
-    #[test]
-    fn fixed_log_matches_reference_across_range_reductions() {
-        // Reference ln((2N+2)/3) scaled by 10^15. Allow truncation of the
-        // series terms and one rounding error per power of two removed.
-        for (n, expected) in [
-            (1, 287_682_072_451_780),
-            (2, 693_147_180_559_945),
-            (4, 1_203_972_804_325_935),
-            (1_000_000_000, 20_317_800_729_838_246),
-            (u128::from(u64::MAX), 43_955_954_447_728_335),
-        ] {
-            assert!(idf(n, 1).abs_diff(expected) < 100, "N={n}");
-        }
-    }
-
-    #[test]
-    fn rarer_terms_have_higher_weight() {
-        for df in 1..4096 {
-            assert!(idf(4096, df) > idf(4096, df + 1));
-        }
     }
 }

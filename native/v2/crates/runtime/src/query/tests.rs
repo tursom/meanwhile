@@ -7,7 +7,7 @@ use meanwhile_blueprint::{
 };
 use meanwhile_compiler::PlanCache;
 use meanwhile_compute::OperatorRegistry;
-use meanwhile_index::{postings, SearchHit};
+use meanwhile_index::SearchHit;
 use meanwhile_model::*;
 use meanwhile_store::{MemoryBackend, OutboxEntry, PatchOp, Receipt, ScopedChangeSet, WorldStore};
 use std::sync::Arc;
@@ -141,12 +141,8 @@ impl Fixture {
                     DATA,
                     Value::Map(BTreeMap::from([("k".into(), str_value(key))])),
                 );
-                let terms = postings(key)
-                    .into_iter()
-                    .map(|(term, freq)| (term, Value::Int(freq.into())))
-                    .collect();
                 for (index, field, value) in [
-                    ("p.t", "terms", Value::Map(terms)),
+                    ("p.t", "document", str_value(key)),
                     ("p.i", "key", Value::List(vec![str_value(key)])),
                 ] {
                     changes.outbox.push(OutboxEntry {
@@ -496,16 +492,34 @@ fn lexical_and_semantic_seeds_are_grounded_once_per_entity() {
 }
 
 #[test]
-fn lexical_and_fallback_skip_disabled_terms_even_in_legacy_postings() {
-    // Fixture stores all term families, as older snapshots did.
+fn lexical_needs_one_scan_per_visible_document_even_for_non_matches() {
+    let mut f = Fixture::new(vec![text()]);
+    // Both matches precede the non-match. An incomplete corpus cannot be ranked.
+    f.req.budget.max_scans = 2;
+    assert!(done(f.start(), false).is_empty());
+    f.req.budget.max_scans = 3;
+    assert_eq!(done(f.start(), true).len(), 2);
+
+    f.req.budget.max_scans = 0;
+    f.req
+        .token
+        .scope_grants
+        .get_mut(&scope())
+        .unwrap()
+        .redacted_fields
+        .insert(DATA, BTreeSet::from(["k".into()]));
+    assert!(done(f.start(), true).is_empty());
+}
+
+#[test]
+fn lexical_and_fallback_use_only_the_enabled_analyzers() {
     let token_only = |stmt| {
         let mut f = Fixture::new(vec![stmt]);
         f.packs.search_indexes.get_mut("p.t").unwrap().analyzers = vec![TokenBm25];
         f.packs.expr_plans[0].ops[0] = ExprOp::LoadConst(Reg(0), str_value("alphax"));
         f
     };
-    let mut direct = token_only(text());
-    direct.req.budget.max_scans = 0;
+    let direct = token_only(text());
     assert!(done(direct.start(), true).is_empty());
 
     let fallback = token_only(semantic());
@@ -524,7 +538,7 @@ fn lexical_and_fallback_skip_disabled_terms_even_in_legacy_postings() {
 }
 
 #[test]
-fn both_failure_modes_use_snapshot_terms_and_mark_incomplete() {
+fn both_failure_modes_use_snapshot_documents_and_mark_incomplete() {
     let expected = done(Fixture::new(vec![text()]).start(), true);
     assert_eq!(expected.len(), 2);
     for chunk in [

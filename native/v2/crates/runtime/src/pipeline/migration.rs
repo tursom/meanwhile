@@ -1,4 +1,4 @@
-//! Offline rows use the same VM, sort keys and analyzers as a normal commit.
+//! Offline rows use the same VM, sort keys and search documents as a normal commit.
 use super::*;
 
 pub fn rebuild_index_rows(

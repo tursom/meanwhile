@@ -1,0 +1,16 @@
+[package]
+name = "fts-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+jieba-rs = "0.12"
+tantivy = { version = "0.27", default-features = false, features = ["mmap"] }
+tempfile = "3"
+
+[[bin]]
+name = "fts-bench"
+path = "main.rs"

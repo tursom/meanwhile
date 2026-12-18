@@ -19,7 +19,9 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-# 复用现有 Cargo.lock 已有版本，禁止引入 tokio / anyhow / eyre / dashmap / rayon
+# 禁止引入 tokio / anyhow / eyre / dashmap；rayon 仅允许作为 Tantivy 的间接依赖。
+tantivy = { version = "0.27", default-features = false }
+jieba-rs = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde_yaml = "0.9"

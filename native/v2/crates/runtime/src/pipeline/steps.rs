@@ -24,13 +24,12 @@ impl IndexPageReader for StepIndex<'_> {
         }
         Ok(hits)
     }
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         scope: &ScopeId,
-        name: &str,
-        term: &str,
-    ) -> ResultOf<Vec<(EntityRef, u32)>> {
-        self.base.read_search_postings(scope, name, term)
+        search_name: &str,
+    ) -> ResultOf<Vec<(EntityRef, String)>> {
+        self.base.read_search_documents(scope, search_name)
     }
 }
 

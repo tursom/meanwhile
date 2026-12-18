@@ -1,24 +1,25 @@
-//! Runtime supplies complete index rows via the transactional outbox. A reverse
-//! mapping bounds replacement work to the old and new keys for this entity.
+//! Runtime supplies complete index rows via the transactional outbox. Only
+//! ordered rows need a reverse mapping; documents are keyed by entity already.
 use crate::blocks::{links, Content, Hamt, Loader};
 use crate::pages::Pages;
 use crate::{EntityId, EntityRef, IndexHit, KernelError, NodeId, OutboxEntry, ScopeId, Value};
 use meanwhile_model::ErrorCode;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::collections::BTreeMap;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Index {
     ordered: Pages<(Vec<Value>, EntityId), u8>,
-    search: Hamt<String, Pages<EntityId, u32>>,
-    rows: Hamt<EntityId, Row>,
+    documents: Pages<EntityId, String>,
+    ordered_keys: Hamt<EntityId, OrderedKey>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+struct OrderedKey(Vec<Value>);
+
 pub(crate) enum Row {
     Ordered(Vec<Value>),
-    Search(BTreeMap<String, u32>),
+    Search(String),
 }
 
 pub(crate) struct Update<'a> {
@@ -58,21 +59,9 @@ impl<'a> Update<'a> {
         let row = if entry.kind == "index_tombstone" {
             None
         } else {
-            Some(match (fields.get("key"), fields.get("terms")) {
+            Some(match (fields.get("key"), fields.get("document")) {
                 (Some(Value::List(key)), None) => Row::Ordered(key.clone()),
-                (None, Some(Value::Map(terms))) => {
-                    let mut frequencies = BTreeMap::new();
-                    for (term, value) in terms {
-                        let Value::Int(n) = value else {
-                            return Err(invalid());
-                        };
-                        if *n <= 0 {
-                            return Err(invalid());
-                        }
-                        frequencies.insert(term.clone(), u32::try_from(*n).map_err(|_| invalid())?);
-                    }
-                    Row::Search(frequencies)
-                }
+                (None, Some(Value::Str(text))) => Row::Search(text.clone()),
                 _ => return Err(invalid()),
             })
         };
@@ -101,23 +90,20 @@ impl Index {
         })?;
         Ok(hits)
     }
-    pub fn postings_at(
+    pub fn documents_at(
         &self,
         scope: &ScopeId,
-        term: &str,
         loader: &mut impl Loader,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
-        let mut hits = vec![];
-        if let Some(postings) = self.search.read(&term.to_owned(), loader)? {
-            postings.visit(None, loader, |id, n| {
-                hits.push((persistent(scope, id), *n));
-                true
-            })?;
-        }
-        Ok(hits)
+    ) -> Result<Vec<(EntityRef, String)>, KernelError> {
+        let mut documents = vec![];
+        self.documents.visit(None, loader, |id, text| {
+            documents.push((persistent(scope, id), text.clone()));
+            true
+        })?;
+        Ok(documents)
     }
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.ordered_keys.is_empty() && self.documents.is_empty()
     }
     pub fn replace(
         &mut self,
@@ -125,45 +111,27 @@ impl Index {
         row: Option<Row>,
         loader: &mut impl Loader,
     ) -> Result<(), KernelError> {
-        self.rows.resolve_key(id, true, loader)?;
-        match self.rows.remove(id) {
-            Some(Row::Ordered(key)) => {
+        if !self.ordered_keys.is_empty() {
+            self.ordered_keys.resolve_key(id, true, loader)?;
+            if let Some(OrderedKey(key)) = self.ordered_keys.remove(id) {
                 let key = (key, id.clone());
                 self.ordered.resolve_key(&key, loader)?;
                 self.ordered.remove(&key);
             }
-            Some(Row::Search(terms)) => {
-                for term in terms.keys() {
-                    self.search.resolve_key(term, true, loader)?;
-                    let postings = self.search.entry(term);
-                    postings.resolve_key(id, loader)?;
-                    postings.remove(id);
-                    if postings.is_empty() {
-                        self.search.remove(term);
-                    }
-                }
-            }
-            None => {}
         }
-        let Some(row) = row else {
+        self.documents.resolve_key(id, loader)?;
+        if let Some(Row::Search(text)) = row {
+            self.documents.insert(id.clone(), text);
             return Ok(());
-        };
-        match &row {
-            Row::Ordered(key) => {
-                let key = (key.clone(), id.clone());
-                self.ordered.resolve_key(&key, loader)?;
-                self.ordered.insert(key, 0);
-            }
-            Row::Search(terms) => {
-                for (term, freq) in terms {
-                    self.search.resolve_key(term, false, loader)?;
-                    let postings = self.search.entry(term);
-                    postings.resolve_key(id, loader)?;
-                    postings.insert(id.clone(), *freq);
-                }
-            }
         }
-        self.rows.insert(id.clone(), row);
+        self.documents.remove(id);
+        if let Some(Row::Ordered(key)) = row {
+            self.ordered_keys
+                .insert(id.clone(), OrderedKey(key.clone()));
+            let key = (key, id.clone());
+            self.ordered.resolve_key(&key, loader)?;
+            self.ordered.insert(key, 0);
+        }
         Ok(())
     }
 
@@ -178,15 +146,6 @@ impl Index {
             })
             .collect()
     }
-    pub fn postings(&self, scope: &ScopeId, term: &str) -> Vec<(EntityRef, u32)> {
-        let Some(postings) = self.search.get(&term.to_owned()) else {
-            return Vec::new();
-        };
-        postings
-            .iter()
-            .map(|(id, n)| (persistent(scope, id), *n))
-            .collect()
-    }
 }
 
 fn persistent(scope: &ScopeId, id: &EntityId) -> EntityRef {
@@ -196,31 +155,21 @@ fn persistent(scope: &ScopeId, id: &EntityId) -> EntityRef {
     }
 }
 
-impl Content for Row {
+impl Content for OrderedKey {
     fn heap_bytes(&self) -> usize {
-        match self {
-            Self::Ordered(key) => key.heap_bytes(),
-            Self::Search(terms) => terms.heap_bytes(),
-        }
+        self.0.heap_bytes()
     }
     fn encode(&self, h: &mut Sha256) {
-        match self {
-            Self::Ordered(key) => {
-                0u8.encode(h);
-                key.encode(h);
-            }
-            Self::Search(terms) => {
-                1u8.encode(h);
-                terms.encode(h);
-            }
-        }
+        // Keep the ordered row tag in its content hash.
+        0u8.encode(h);
+        self.0.encode(h);
     }
 }
 impl Content for Index {
     fn encode(&self, h: &mut Sha256) {
         self.ordered.encode(h);
-        self.search.encode(h);
-        self.rows.encode(h);
+        self.documents.encode(h);
+        self.ordered_keys.encode(h);
     }
-    links!(ordered, search, rows);
+    links!(ordered, documents, ordered_keys);
 }

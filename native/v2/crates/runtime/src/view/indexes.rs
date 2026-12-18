@@ -1,5 +1,5 @@
 //! Suppress a partition before opening its index if the key, membership
-//! predicate or term frequencies depend on inaccessible fields.
+//! predicate or search document depends on inaccessible fields.
 use super::*;
 use meanwhile_blueprint::{CompiledIndexSpec, CompiledSearchSpec, ExprOp};
 use meanwhile_index::IndexPageReader;
@@ -117,12 +117,11 @@ impl IndexPageReader for View<'_> {
         Ok(result)
     }
 
-    fn read_search_postings(
+    fn read_search_documents(
         &self,
         scope: &ScopeId,
         search_name: &str,
-        term: &str,
-    ) -> Result<Vec<(EntityRef, u32)>, KernelError> {
+    ) -> Result<Vec<(EntityRef, String)>, KernelError> {
         let Some(g) = grant(self.inner.token, scope) else {
             return Ok(vec![]);
         };
@@ -133,13 +132,13 @@ impl IndexPageReader for View<'_> {
             return Ok(vec![]);
         }
         let mut result = Vec::new();
-        for (entity, count) in self
+        for (entity, document) in self
             .inner
             .snapshot
-            .read_search_postings(scope, search_name, term)?
+            .read_search_documents(scope, search_name)?
         {
             if self.live_row(scope, &entity)? {
-                result.push((entity, count));
+                result.push((entity, document));
             }
         }
         Ok(result)
