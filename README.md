@@ -10,6 +10,8 @@ Meanwhile 用同一套图运行时主持文字角色扮演，也能记录团队�
 
 **全文检索**使用内嵌的 Tantivy 和 Jieba，无需独立搜索服务。`text_search` 只对本次授权快照中的可见文档建内存索引。旧版全文倒排记录和有序索引的物理布局与当前版本不同。不要用新服务直接打开含旧索引的工作区。
 
+**蓝图摘要已切换到 [expr-ast/v1](docs/v2/component_ids.md)**。必须重建 `meanwhile_v2` 并使用配套客户端。仅改变表达式排版不会改变新编译摘要。此前按原始表达式文本计算的旧摘要不再接受；即使同为 `config/4` 也不能直接复用旧锁。请使用新工作区，历史存档保留配套版本。
+
 **从早期 v2 升级**时，请先停服备份。`config/2`、旧编号或不兼容的蓝图声明先按[索引兼容性检查与副本迁移](docs/v2/index_migration.md)处理。已有 `config/3` 工作区请用[离线转换工具](docs/v2/blueprint_conversion.md)检查并生成 `config/4` 副本，旧索引将在核验后重建。新工作区默认采用 `config/4`。请在新目录完成验证后再切换服务。
 
 ## 本机启动
@@ -78,6 +80,8 @@ python -m meanwhile.sdk.mw label.mw --check
 默认只解析源码，向标准输出写入可导入的 `meanwhile.blueprint/2` JSON。`--check` 调用原生编译器，成功时不输出文档，失败时向标准错误报告诊断并以非零状态退出。若 `item.mw` 声明了 `use demo.label @1`，可运行 `python -m meanwhile.sdk.mw item.mw --check --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。
 
 服务端和离线 CLI 按路径排序读取 `packs/<分组>/<包名>/blueprint.mw` 或同级 `blueprint.yaml`。不同包可以混用两种格式，同一包目录同时存在这两个文件会报错。
+
+`std.*` 标准库的 12 个包以 `packs/std` 和 `packs/rpg` 中的 `blueprint.mw` 为唯一源码，`km.*` 可继续使用 YAML。可从[步进时钟](packs/std/time_stepped/blueprint.mw)、[背包](packs/rpg/inventory/blueprint.mw)和[声音传播](packs/rpg/speech/blueprint.mw)开始阅读。`vectors.yaml` 仍是行为测试数据。`schema/blueprints/std.*.json` 是 `tools/codegen.py` 导出的 Rust 测试输入，不要手改。
 
 ## 开发与验证
 

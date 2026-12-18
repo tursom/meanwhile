@@ -1,4 +1,4 @@
-"""Synthetic config/2 workspace frozen before ADJ-03, with current pack IDs."""
+"""Synthetic config/2 workspace frozen before ADJ-03 and expr-ast/v1."""
 import base64
 import json
 from pathlib import Path
@@ -7,11 +7,11 @@ import zlib
 
 import pytest
 
-from meanwhile.apps.core.local import RestorePosition, folder
+from meanwhile.apps.core.local import NamedPosition, RestorePosition, folder
 from meanwhile.apps.core.native import unpack_value
 from meanwhile.apps.core.workspace import MeanwhileError, canonical
-from meanwhile.contracts import ErrorCode, QueryRequest
-from tools.test_v2_index_upgrade import KEY, binary, host_at, mark
+from meanwhile.contracts import ErrorCode, QueryRequest, StoreOptions
+from tools.test_v2_index_upgrade import KEY, PLAN, binary, host_at, mark, source
 from tools.v2_index_upgrade import fingerprint, run
 
 
@@ -28,20 +28,28 @@ def old(tmp_path):
     return root
 
 
-def test_same_pack(binary, old, tmp_path):
+def test_text_digest_is_rejected_even_when_component_numbers_match(binary, old):
     before = fingerprint(old)
     with pytest.raises(MeanwhileError) as failure:
         host_at(old).open(KEY)
     assert failure.value.code == ErrorCode.VERSION_CONFLICT
     preview = run(binary, old, {})
-    assert preview['ready'] and preview['migration_needed'], preview
-    store = preview['targets'][0]['history']['store']
-    assert store['format'] == 'config/2' and not store['legacy']
-    out = tmp_path / 'new'
-    assert run(binary, old, {}, out, preview['confirmation'])['published']
+    assert not preview['ready'] and 'confirmation' not in preview
+    assert preview['targets'][0]['error']['code'] == 'VERSION_CONFLICT'
     assert fingerprint(old) == before
-    assert not run(binary, out, {})['migration_needed']
-    host = host_at(out)
+
+
+def test_same_graph_with_ast_digest_replays_and_restores(old, tmp_path):
+    # Build fresh synthetic data rather than patching the lock in a frozen store.
+    doc = json.loads((folder(old / 'workspaces', KEY) / 'manifest.json').read_bytes())['docs'][0]
+    host = host_at(tmp_path / 'new')
+    options = StoreOptions(docs=[doc], initial_nodes={'s': ['a', 'b', 'c']}, initial_edges={'s': {
+        'ab': {'src': 'a', 'dst': 'b', 'components': {'lab.edge.B': {}}},
+        'ac': {'src': 'a', 'dst': 'c', 'components': {'lab.edge.D': {}}},
+    }})
+    host.initialize(KEY, options)
+    assert not mark(host, 128)['replayed']
+    host.mutate(KEY, 'archive', NamedPosition(expected_rev=2, name='old'))
     assert mark(host, 128)['replayed']
     host.mutate(KEY, 'restore', RestorePosition(expected_rev=2, name='restored', archive='old'))
     for key in (KEY, 'restored'):
@@ -55,10 +63,15 @@ def test_same_pack(binary, old, tmp_path):
         host.engine.close(key)
 
 
-def test_missing_legacy_pages(binary, old, tmp_path):
-    with sqlite3.connect(folder(old / 'workspaces', KEY) / 'store') as db:
+def test_missing_legacy_pages(binary, source, tmp_path):
+    # Use the index tool's authenticated legacy fixture so a digest mismatch
+    # cannot mask failure to verify graph pages.
+    assert run(binary, source, PLAN)['ready']
+    with sqlite3.connect(folder(folder(source, 'local') / 'workspaces', KEY) / 'store') as db:
         db.execute('delete from records where substr(k,1,1)=?', (b'b',))
     db.close()
     out = tmp_path / 'invalid'
-    assert not run(binary, old, {}, out, 'unused')['ready']
+    report = run(binary, source, PLAN, out, 'unused')
+    assert not report['ready']
+    assert report['targets'][1]['error']['code'] == 'STORAGE_CORRUPT'
     assert not out.exists()

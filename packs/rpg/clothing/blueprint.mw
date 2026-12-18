@@ -1,0 +1,346 @@
+pack std.clothing @1
+use std.inventory @1
+
+// A self-reference means the position is empty. Accessories use their item IDs
+// as separate keys. Public projections never include those IDs or measurements.
+
+component Attire on node requires std.inventory::Carrier {
+    description: str,
+    slot: str,
+    remaining: str,
+    remaining_slot: str,
+    count: int min 0 max 32,
+    inner: node,
+    top: node,
+    coat: node,
+    bottom: node,
+    socks: node,
+    left: node,
+    right: node,
+}
+
+component Garment on node requires std.inventory::Item {
+    slot: str,
+    sleeves: bool,
+    fastening: str,
+    side: str,
+    left_rolled: bool = false,
+    right_rolled: bool = false,
+}
+
+component Fit on node requires Garment {
+    size: str,
+    cut: str,
+    material: str,
+}
+
+component FootLength on node {
+    left_low: int min 1,
+    left_high: int min 1,
+    right_low: int min 1,
+    right_high: int min 1,
+}
+
+component ShoeLimits on node requires Garment {
+    min_mm: int min 1,
+    max_mm: int min 1,
+}
+
+component Exterior on node { wear: str }
+
+component Condition on node {
+    durability: int min 0,
+    capacity: int min 1,
+}
+
+capability Wearable = self has Attire
+
+predicate valid_slot(slot: str) =
+    slot == 'inner' or slot == 'top' or slot == 'coat' or slot == 'bottom' or slot == 'socks'
+        or slot == 'shoes' or slot == 'accessory'
+
+predicate unlocked(item: node) =
+    item:Garment.fastening == 'none' or item:Garment.fastening == 'open'
+        or item:Garment.fastening == 'closed'
+
+predicate vacant(actor: node, side: str, slot: str) =
+    (slot == 'inner' and actor:Attire.inner == actor)
+        or (slot == 'top' and actor:Attire.top == actor)
+        or (slot == 'coat' and actor:Attire.coat == actor)
+        or (slot == 'bottom' and actor:Attire.bottom == actor)
+        or (slot == 'socks' and actor:Attire.socks == actor)
+        or (slot == 'shoes' and previous(actor: actor, side: side) == actor)
+        or slot == 'accessory'
+
+predicate uncovered(actor: node, slot: str) =
+    ((slot != 'top' and slot != 'inner' and slot != '') or actor:Attire.coat == actor)
+        and (slot != 'inner' or actor:Attire.top == actor)
+        and ((slot != 'socks' and slot != '')
+            or (actor:Attire.left == actor and actor:Attire.right == actor))
+
+predicate wearing(actor: node, item: node) =
+    actor has Attire and item has Garment and std.inventory::owns(actor: actor, item: item)
+        and item:std.inventory::Placement.worn
+
+predicate can_roll(actor: node, side: str) =
+    actor:Attire.coat == actor or not actor:Attire.coat:Garment.sleeves
+        or choose(side == 'left', actor:Attire.coat:Garment.left_rolled,
+            actor:Attire.coat:Garment.right_rolled)
+
+predicate previous(actor: node, side: str) =
+    choose(side == 'left', actor:Attire.left, actor:Attire.right)
+
+predicate fit_range(high: int, item: node, low: int) =
+    choose(low > high or item:ShoeLimits.min_mm > item:ShoeLimits.max_mm, 'invalid',
+        choose(high < item:ShoeLimits.min_mm, 'too_large',
+            choose(low > item:ShoeLimits.max_mm, 'too_small',
+                choose(low < item:ShoeLimits.min_mm or high > item:ShoeLimits.max_mm,
+                    'uncertain', 'within_known_limits'))))
+
+predicate fit(actor: node, item: node, side: str) =
+    choose(item has ShoeLimits and item:ShoeLimits.min_mm > item:ShoeLimits.max_mm, 'invalid',
+        choose(item lacks ShoeLimits or actor lacks FootLength, 'unknown',
+            choose(side == 'left',
+                fit_range(high: actor:FootLength.left_high, item: item, low: actor:FootLength.left_low),
+                fit_range(high: actor:FootLength.right_high, item: item, low: actor:FootLength.right_low))))
+
+predicate fits(result: str) =
+    result == 'unknown' or result == 'within_known_limits' or result == 'uncertain'
+
+event Refined(actor: node, item: node, label: str, slot: str, sleeves: bool, side: str)
+event Equipped(actor: node, item: node, side: str, slot: str)
+event Removed(actor: node, item: node, drop: bool)
+event Change(actor: node, item: node, side: str, drop: bool, empty_confirmed: bool)
+event Replace(actor: node, old: node, item: node, side: str, drop: bool)
+
+// The caller supplies the exact fragment and the remainder separately. The
+// VM has no substring replacement. Refine consumes only the declared fragment.
+action Describe(actor: node, description: str, slot: str, remaining: str,
+    remaining_slot: str) requires write {
+    guard actor has std.inventory::Carrier and (actor lacks Attire or actor:Attire.count == 0)
+    guard (slot == '' or valid_slot(slot: slot))
+        and (remaining_slot == '' or valid_slot(slot: remaining_slot))
+    guard (description != '' or (slot == '' and remaining == ''))
+        and (remaining != '' or remaining_slot == '')
+    guard len(description) + len(remaining) <= 400
+    patch actor:Attire {
+        description,
+        slot,
+        remaining,
+        remaining_slot,
+        count: 0,
+        inner: actor,
+        top: actor,
+        coat: actor,
+        bottom: actor,
+        socks: actor,
+        left: actor,
+        right: actor,
+    }
+}
+
+action Refine(actor: node, item: node, source: str, slot: str, sleeves: bool) requires write {
+    guard actor has Attire and source != '' and len(source) <= 120 and source == actor:Attire.description
+        and not contains(actor:Attire.remaining, source)
+    guard slot != 'shoes' and (actor:Attire.slot == '' or actor:Attire.slot == slot)
+    guard not sleeves or slot == 'top' or slot == 'coat'
+
+    emit Refined { actor, item, label: source, slot, sleeves, side: 'either' }
+    patch actor:Attire {
+        description: actor:Attire.remaining,
+        slot: actor:Attire.remaining_slot,
+        remaining: '',
+        remaining_slot: '',
+    }
+}
+
+action RefineShoes(actor: node, left: node, right: node, source: str) requires write {
+    guard actor has Attire and source != '' and len(source) <= 120 and source == actor:Attire.description
+        and not contains(actor:Attire.remaining, source)
+    guard left != right and (actor:Attire.slot == '' or actor:Attire.slot == 'shoes')
+
+    emit Refined { actor, item: left, label: source, slot: 'shoes', sleeves: false, side: 'left' }
+    emit Refined { actor, item: right, label: source, slot: 'shoes', sleeves: false, side: 'right' }
+    patch actor:Attire {
+        description: actor:Attire.remaining,
+        slot: actor:Attire.remaining_slot,
+        remaining: '',
+        remaining_slot: '',
+    }
+}
+
+action Wear(actor: node, item: node) requires write {
+    guard actor has Attire and item has Garment and std.inventory::owns(actor: actor, item: item)
+    guard item:Garment.slot != 'shoes' and item:Garment.side == 'either'
+    guard not item:Garment.sleeves or item:Garment.slot == 'top' or item:Garment.slot == 'coat'
+    emit Equipped { actor, item, side: 'either', slot: item:Garment.slot }
+}
+
+action Adjust(actor: node, item: node, side: str, rolled: bool) requires write {
+    guard wearing(actor: actor, item: item) and item:Garment.sleeves and (side == 'left' or side == 'right')
+    guard item:Garment.slot != 'top' or can_roll(actor: actor, side: side)
+    patch item:Garment {
+        left_rolled: choose(side == 'left', rolled, item:Garment.left_rolled),
+        right_rolled: choose(side == 'right', rolled, item:Garment.right_rolled),
+    }
+}
+
+action TakeOff(actor: node, item: node) requires write {
+    guard wearing(actor: actor, item: item) and uncovered(actor: actor, slot: item:Garment.slot)
+    emit Removed { actor, item, drop: false }
+}
+
+action ChangeFootwear(actor: node, item: node, side: str, previous: str,
+    empty_confirmed: bool) requires write {
+    guard actor has Attire and (side == 'left' or side == 'right')
+        and (previous == 'keep' or previous == 'at_feet')
+    emit Change { actor, item, side, drop: previous == 'at_feet', empty_confirmed }
+}
+
+action ChangePair(actor: node, left: node, right: node, previous: str,
+    empty_confirmed: bool) requires write {
+    guard actor has Attire and left != right and (previous == 'keep' or previous == 'at_feet')
+
+    emit Change { actor, item: left, side: 'left', drop: previous == 'at_feet', empty_confirmed }
+    emit Change { actor, item: right, side: 'right', drop: previous == 'at_feet', empty_confirmed }
+}
+
+action Damage(actor: node, item: node, amount: int) requires write {
+    guard std.inventory::owns(actor: actor, item: item) and item has Condition
+    guard amount > 0 and amount <= item:Condition.durability
+        and item:Condition.durability <= item:Condition.capacity
+    set item:Condition.durability = item:Condition.durability - amount
+}
+
+on Refined {
+    check std.inventory::vacant(item: event.item, purpose: 'clothing')
+    patch event.item:std.inventory::Item { name: event.label }
+    patch event.item:std.inventory::Placement { at: event.actor, relation: 'carried', worn: false }
+    patch event.item:Garment {
+        slot: event.slot,
+        sleeves: event.sleeves,
+        side: event.side,
+        fastening: 'none',
+    }
+    emit Equipped { actor: event.actor, item: event.item, side: event.side, slot: event.slot }
+}
+
+on Equipped {
+    check vacant(actor: event.actor, side: event.side, slot: event.slot) and event.actor:Attire.count < 32
+    check std.inventory::movable(item: event.item) and unlocked(item: event.item)
+    emit std.inventory::FreeHands { actor: event.actor, item: event.item }
+    patch event.item:std.inventory::Placement { at: event.actor, relation: 'carried', worn: true }
+    patch event.actor:Attire {
+        count: event.actor:Attire.count + 1,
+        inner: choose(event.slot == 'inner', event.item, event.actor:Attire.inner),
+        top: choose(event.slot == 'top', event.item, event.actor:Attire.top),
+        coat: choose(event.slot == 'coat', event.item, event.actor:Attire.coat),
+        bottom: choose(event.slot == 'bottom', event.item, event.actor:Attire.bottom),
+        socks: choose(event.slot == 'socks', event.item, event.actor:Attire.socks),
+        left: choose(event.side == 'left', event.item, event.actor:Attire.left),
+        right: choose(event.side == 'right', event.item, event.actor:Attire.right),
+    }
+}
+
+on Removed {
+    check wearing(actor: event.actor, item: event.item) and unlocked(item: event.item)
+    patch event.actor:Attire {
+        count: event.actor:Attire.count - 1,
+        inner: choose(event.actor:Attire.inner == event.item, event.actor, event.actor:Attire.inner),
+        top: choose(event.actor:Attire.top == event.item, event.actor, event.actor:Attire.top),
+        coat: choose(event.actor:Attire.coat == event.item, event.actor, event.actor:Attire.coat),
+        bottom: choose(event.actor:Attire.bottom == event.item, event.actor, event.actor:Attire.bottom),
+        socks: choose(event.actor:Attire.socks == event.item, event.actor, event.actor:Attire.socks),
+        left: choose(event.actor:Attire.left == event.item, event.actor, event.actor:Attire.left),
+        right: choose(event.actor:Attire.right == event.item, event.actor, event.actor:Attire.right),
+    }
+    patch event.item:Garment {
+        left_rolled: false,
+        right_rolled: false,
+        fastening: choose(event.item:Garment.slot == 'shoes'
+            and event.item:Garment.fastening == 'closed', 'open', event.item:Garment.fastening),
+    }
+    patch event.item:std.inventory::Placement {
+        worn: false,
+        at: choose(event.drop, event.actor:std.inventory::Carrier.scene, event.actor),
+        relation: choose(event.drop, 'at', 'carried'),
+    }
+}
+
+on Change {
+    check event.actor != event.item and event.item has Garment
+    check not event.empty_confirmed
+        or (previous(actor: event.actor, side: event.side) == event.actor
+            and event.actor:Attire.slot != 'shoes' and event.actor:Attire.remaining_slot != 'shoes')
+    check event.empty_confirmed or previous(actor: event.actor, side: event.side) != event.actor
+        or (
+            (event.actor:Attire.description == ''
+                or (event.actor:Attire.slot != '' and event.actor:Attire.slot != 'shoes'))
+            and (event.actor:Attire.remaining == ''
+                or (event.actor:Attire.remaining_slot != '' and event.actor:Attire.remaining_slot != 'shoes'))
+        )
+    emit Replace {
+        actor: event.actor,
+        item: event.item,
+        side: event.side,
+        old: previous(actor: event.actor, side: event.side),
+        drop: event.drop,
+    }
+}
+
+on Replace when event.old != event.actor and event.old != event.item {
+    emit Removed { actor: event.actor, item: event.old, drop: event.drop }
+}
+
+on Replace when event.old != event.item {
+    check std.inventory::reachable(actor: event.actor, item: event.item) and event.item has Garment
+    check event.item:Garment.slot == 'shoes' and not event.item:Garment.sleeves
+        and (event.item:Garment.side == 'either' or event.item:Garment.side == event.side)
+        and fits(result: fit(actor: event.actor, item: event.item, side: event.side))
+    set event.item:Garment.fastening = choose(event.item:Garment.fastening == 'closed', 'open',
+        event.item:Garment.fastening)
+    emit Equipped { actor: event.actor, item: event.item, side: event.side, slot: 'shoes' }
+}
+
+query Outfit(actor: node) {
+    scan std.inventory::worn_by prefix (actor) limit 32
+    project where wearing(actor: actor, item: node) and node:Garment.slot != 'inner'
+        and uncovered(actor: actor, slot: node:Garment.slot)
+        and (actor:Attire.right != node or actor:Attire.left == actor
+            or actor:Attire.left:std.inventory::Item.name != node:std.inventory::Item.name) {
+        label: node:std.inventory::Item.name,
+        slot: node:Garment.slot,
+        left_rolled: node:Garment.left_rolled,
+        right_rolled: node:Garment.right_rolled,
+    }
+}
+
+query Description(actor: node) {
+    project where actor has Attire {
+        description: choose(actor:Attire.slot != 'inner'
+            and uncovered(actor: actor, slot: actor:Attire.slot), actor:Attire.description, ''),
+        remaining: choose(actor:Attire.remaining_slot != 'inner'
+            and uncovered(actor: actor, slot: actor:Attire.remaining_slot), actor:Attire.remaining, ''),
+    }
+}
+
+query Footwear(actor: node) {
+    project where actor has Attire { left: actor:Attire.left, right: actor:Attire.right }
+}
+
+query CheckFit(actor: node, item: node, side: str) {
+    project where std.inventory::reachable(actor: actor, item: item) and item has Garment
+        and item:Garment.slot == 'shoes' and (side == 'left' or side == 'right') {
+        fit: fit(actor: actor, item: item, side: side),
+        fastening: item:Garment.fastening,
+    }
+}
+
+query ConditionReport(actor: node, item: node) {
+    project where std.inventory::owns(actor: actor, item: item) and item has Condition
+        and item has Exterior {
+        durability: item:Condition.durability,
+        capacity: item:Condition.capacity,
+        wear: item:Exterior.wear,
+    }
+}

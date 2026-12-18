@@ -7,39 +7,6 @@ use super::{
     schema::{field_type, Ty},
     *,
 };
-use sha2::{Digest, Sha256};
-
-pub(super) fn digest(packs: &Packages) -> Check<Hash32> {
-    let mut hash = Sha256::new();
-    // Stored component keys and adjacency masks depend on the ID layout, even
-    // when the canonical blueprint bytes and structural schemas are identical.
-    hash.update(b"meanwhile.blueprint/2\0edge-first-128/v1\0");
-    let mut meter = BudgetMeter::new(BudgetLimit::default());
-    for &doc in &packs.order {
-        access::check_depth(doc)?;
-        let bytes = doc.canonical_bytes();
-        let size = bytes.len() as u64;
-        meter
-            .charge(BudgetKind::Bytes, size)
-            .map_err(|e| at(e, doc, "pack"))?;
-        hash.update(size.to_be_bytes());
-        hash.update(bytes);
-    }
-    Ok(Hash32(hash.finalize().into()))
-}
-
-pub(super) fn inherited_digest(docs: Hash32, layout: &BTreeMap<String, CompTypeId>) -> Hash32 {
-    let mut hash = Sha256::new();
-    hash.update(b"meanwhile.blueprint/2\0inherited-edge-first-128/v1\0compiler/v1\0vm/v1\0");
-    hash.update(docs.0);
-    hash.update((layout.len() as u64).to_be_bytes());
-    for (name, id) in layout {
-        hash.update((name.len() as u64).to_be_bytes());
-        hash.update(name.as_bytes());
-        hash.update(id.0.to_be_bytes());
-    }
-    Hash32(hash.finalize().into())
-}
 
 pub(super) fn lower(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()> {
     lower_with_diagnostics(packs, plan, None)

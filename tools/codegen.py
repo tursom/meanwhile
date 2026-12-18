@@ -183,6 +183,12 @@ def outputs():
     if not docs:
         raise ValueError('no blueprints found')
     compiled = compile_blueprint(docs)
+    # Rust tests consume the same lowered documents without a Python build
+    # dependency. Only packs/ contains editable blueprint sources.
+    for doc in docs:
+        name = doc['pack']['id']
+        if name.startswith('std.'):
+            yield ROOT / f'schema/blueprints/{name}.json', json_file(doc)
     pack_digest = 'sha256:' + bytes(compiled.pack_digest).hex()
     p = protocols(compiled)
     yield ROOT / 'schema/openapi.json', json_file(spec)

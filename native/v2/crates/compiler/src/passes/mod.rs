@@ -1,5 +1,6 @@
 mod access;
 mod dag;
+mod digest;
 mod enums;
 pub mod evolution;
 mod expr;
@@ -41,24 +42,24 @@ pub(super) fn compile(
     cache: Option<&PlanCache>,
 ) -> Check<Arc<CompiledPackSet>> {
     let packs = Packages::new(docs)?;
-    let digest = lower::digest(&packs)?;
+    let input = digest::input_key(&packs)?;
     // Cold reopen supplies the complete table. Hash it directly so hits only
     // need the canonical documents and IDs. A miss must still validate every
     // slot. Partial inputs need allocation first to share the same cache key.
     let mut allocated = None;
-    let digest = match inherited {
+    let key = match inherited {
         Some(source) if source.len() == docs.iter().map(|d| d.components.len()).sum::<usize>() => {
-            lower::inherited_digest(digest, source)
+            digest::inherited(input, source)
         }
         Some(source) => {
             let layout = schema::layout(&packs, source)?;
-            let digest = lower::inherited_digest(digest, &layout);
+            let digest = digest::inherited(input, &layout);
             allocated = Some(layout);
             digest
         }
-        None => digest,
+        None => input,
     };
-    let cached = cache.and_then(|c| c.lookup(digest, None));
+    let cached = cache.and_then(|c| c.lookup(key, None));
     let plan = match cached {
         Some(plan) => plan,
         None => {
@@ -66,9 +67,9 @@ pub(super) fn compile(
                 Some(layout) => layout,
                 None => schema::layout(&packs, inherited.unwrap_or(&BTreeMap::new()))?,
             };
-            let plan = Arc::new(build(&packs, digest, layout)?);
+            let plan = Arc::new(build(&packs, inherited.is_some(), layout)?);
             cache
-                .and_then(|c| c.lookup(digest, Some(plan.clone())))
+                .and_then(|c| c.lookup(key, Some(plan.clone())))
                 .unwrap_or(plan)
         }
     };
@@ -93,12 +94,11 @@ pub(super) fn compile(
 
 fn build(
     packs: &Packages,
-    digest: Hash32,
+    inherited: bool,
     layout: BTreeMap<String, CompTypeId>,
 ) -> Check<CompiledPackSet> {
     let mut plan = CompiledPackSet {
         comp_by_name: layout,
-        pack_digest: digest,
         pack_order: packs
             .order
             .iter()
@@ -106,10 +106,16 @@ fn build(
             .collect(),
         ..Default::default()
     };
-    let docs = enums::bind(packs, &mut plan)?;
+    let mut docs = enums::bind(packs, &mut plan)?;
     let bound = Packages::new(&docs)?;
     schema::validate(&bound, &mut plan)?;
     evolution::validate(&bound, &plan)?;
     lower::lower(&bound, &mut plan)?;
+    let program = digest::program(&mut docs)?;
+    plan.pack_digest = if inherited {
+        digest::inherited(program, &plan.comp_by_name)
+    } else {
+        program
+    };
     Ok(plan)
 }

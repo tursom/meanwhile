@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from meanwhile.sdk import Blueprint, MwError, compile_mw, parse_mw
+from meanwhile.sdk import Blueprint, MwError, compile_blueprint, compile_mw, parse_mw
 
 
 def test_precedence_escaping_named_predicates_and_forward_references():
@@ -82,6 +82,7 @@ action Write(item: node) requires write {
     ('component A on node { a: int, a: int }', 'duplicate.*first at'),
     ('view Q() {project {x: 1, x: 2}}', 'duplicate field'),
     ('component A on node { x: str = "oops }', 'unterminated'),
+    ('predicate p() = true \\\n or false', 'unexpected character'),
     ('component A on node { x: int = 1.2 }', 'expected'),
     ('component A on node { x: int = 9223372036854775808 }', 'integer'),
     ('component A on node { a: int?? }', 'expected'),
@@ -187,3 +188,81 @@ def test_excessive_nesting_is_a_diagnostic():
     source = 'pack p @1 view Q() { project { x: ' + '(' * 1500 + '1' + ')' * 1500 + ' } }'
     with pytest.raises(MwError, match='nesting limit'):
         parse_mw(source)
+
+
+def test_scope_facets_claims_and_graph_limits_are_distinct():
+    source = '''pack trail @1
+    facet notes ordinary { text: str? = null }
+    facet keys privileged { generation: int min 1 }
+    component Path on edge indexed { open: bool }
+    component Place on node {}
+    action Walk(origin: node, end: node) requires write {
+        claim end path visits.today
+        for node in origin <-> Path via edge:Path.open where node has Place depth 2 limit 20 {
+            deliver trail.visited { place: node }
+        }
+    }'''
+    doc = parse_mw(source)
+    assert doc['scope_facets']['keys']['privileged'] is True
+    assert doc['scope_facets']['notes']['privileged'] is False
+    claim, loop = doc['actions']['Walk']['body']
+    assert claim == {'op': 'claim', 'target': 'end', 'path': ['visits', 'today']}
+    assert loop['limit'] == 20
+    assert loop['graph'] == dict(op='traverse', direction='both', edge_filter={'primary_comp': 'Path'},
+                                 edge_guard='get(edge, Path.open)', node_filter='has(node, Place)', max_depth=2)
+    assert loop['body'][0]['channel'] == 'trail.visited'
+    compile_mw(source)
+    with pytest.raises(MwError, match='facet requires'):
+        parse_mw(source.replace('keys privileged', 'keys'))
+    with pytest.raises(MwError, match='shadow'):
+        parse_mw(source.replace('claim end path visits.today', 'step origin:Clock.now to 1 using due limit 1 {}'))
+
+
+def test_expression_layout_grouping_and_quotes_are_normalized():
+    source = r'''pack labels @1
+    component Label on node { name: str = 'it\'s "ok"' }
+    predicate tag(x: int) =
+        choose((
+            (x == 1) // first case
+            or (x == 2)),
+            'it\'s "好"',
+            'other\\path\n\r\t')
+    '''
+    expected = r'''choose(x == 1 or x == 2, "it's \"好\"", "other\\path\n\r\t")'''
+    doc = parse_mw(source)
+    assert doc['components']['Label']['fields']['name']['default'] == '''it's "ok"'''
+    assert doc['predicates']['tag']['expr'] == expected
+    assert parse_mw(source.partition('choose')[0] + expected) == doc
+    assert parse_mw(source.replace('\n', '\r\n')) == doc
+    compile_mw(source)
+
+
+def test_native_digest_is_shared_by_mw_and_raw_sdk_expressions():
+    source = '''pack labels @1
+    predicate label(x: int) = choose(x > 0, "a b", "other")
+    '''
+    sdk = Blueprint('labels').predicate('label', params={'x': 'int'},
+                                        expr="choose( (x>0),\n  'a b', ('other'))")
+    assert sdk.document() != parse_mw(source)
+    assert compile_blueprint([sdk]).pack_digest == compile_mw(source).pack_digest
+    assert compile_mw(source.replace('a b', 'ab')).pack_digest != sdk.compile().pack_digest
+
+
+def test_normalized_parentheses_preserve_precedence_and_associativity():
+    source = '''pack grouping @1
+    component C on node {}
+    view Values(x: int, y: int, z: int, item: node) {
+        project {
+            math: ((x * y) + (z / (x * y))),
+            neg: (-(x + y)) - (y - z),
+            compare: ((x < y) == (y < z)),
+            logic: (not (x == y or y == z)) and ((item lacks C) == false),
+        }
+    }'''
+    assert parse_mw(source)['views']['Values']['body'][0]['fields'] == {
+        'math': 'x * y + z / (x * y)',
+        'neg': '-(x + y) - (y - z)',
+        'compare': '(x < y) == (y < z)',
+        'logic': 'not (x == y or y == z) and (not has(item, C)) == false',
+    }
+    compile_mw(source)

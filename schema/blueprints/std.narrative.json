@@ -1,0 +1,884 @@
+{
+  "actions": {
+    "Attributed": {
+      "body": [
+        {
+          "fields": {
+            "block": "block",
+            "kind": "kind",
+            "text": "text",
+            "turn": "turn"
+          },
+          "occurrence": "Append",
+          "op": "emit"
+        },
+        {
+          "component": "Block",
+          "field": "speaker",
+          "op": "set_field",
+          "target": "block",
+          "value": "get(speaker, Speaker.name)"
+        }
+      ],
+      "guards": [
+        "attributed(kind) and has(speaker, Speaker) and text_present(text)"
+      ],
+      "params": {
+        "block": "ref(node)",
+        "kind": "str",
+        "speaker": "ref(node)",
+        "text": "str",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Begin": {
+      "body": [
+        {
+          "component": "Turn",
+          "fields": {
+            "controlled": "controlled",
+            "style": "style"
+          },
+          "op": "patch",
+          "target": "turn"
+        }
+      ],
+      "guards": [
+        "not has(turn, Turn) and has(controlled, Speaker)",
+        "style == \"novel\" or style == \"script\" or style == \"dialogue\""
+      ],
+      "params": {
+        "controlled": "ref(node)",
+        "style": "str",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Custom": {
+      "body": [
+        {
+          "fields": {
+            "block": "block",
+            "kind": "get(declaration, Format.kind)",
+            "text": "text",
+            "turn": "turn"
+          },
+          "occurrence": "Append",
+          "op": "emit"
+        },
+        {
+          "component": "Block",
+          "field": "mode",
+          "op": "set_field",
+          "target": "block",
+          "value": "get(declaration, Format.mode)"
+        }
+      ],
+      "guards": [
+        "has(declaration, Format) and text_present(text)"
+      ],
+      "params": {
+        "block": "ref(node)",
+        "declaration": "ref(node)",
+        "text": "str",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Declare": {
+      "body": [
+        {
+          "component": "Format",
+          "fields": {
+            "kind": "kind",
+            "mode": "mode"
+          },
+          "op": "patch",
+          "target": "declaration"
+        }
+      ],
+      "guards": [
+        "contains(kind, \".\") and not starts_with(kind, \".\") and not starts_with(kind, \"narrative.\") and not starts_with(kind, \"std.narrative.\")",
+        "mode == \"quote\" or mode == \"italic\" or mode == \"bold\" or mode == \"plain\"",
+        "not has(declaration, Format) or kind == get(declaration, Format.kind)"
+      ],
+      "params": {
+        "declaration": "ref(node)",
+        "kind": "str",
+        "mode": "str"
+      },
+      "required_perm": "author"
+    },
+    "Dialogue": {
+      "body": [
+        {
+          "fields": {
+            "block": "block",
+            "kind": "\"narrative.Dialogue\"",
+            "text": "text",
+            "turn": "turn"
+          },
+          "occurrence": "Append",
+          "op": "emit"
+        },
+        {
+          "component": "Block",
+          "fields": {
+            "language": "language",
+            "speaker": "get(speaker, Speaker.name)",
+            "translation": "translation"
+          },
+          "op": "patch",
+          "target": "block"
+        }
+      ],
+      "guards": [
+        "has(speaker, Speaker) and text_present(text)",
+        "language == \"\" or len(language) >= 2 and not contains(language, \" \")",
+        "translation == \"\" or text_present(translation)"
+      ],
+      "params": {
+        "block": "ref(node)",
+        "language": "str",
+        "speaker": "ref(node)",
+        "text": "str",
+        "translation": "str",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Event": {
+      "body": [
+        {
+          "fields": {
+            "block": "block",
+            "kind": "\"narrative.Event\"",
+            "text": "\"\"",
+            "turn": "turn"
+          },
+          "occurrence": "Append",
+          "op": "emit"
+        },
+        {
+          "component": "Block",
+          "field": "payment",
+          "op": "set_field",
+          "target": "block",
+          "value": "get(receipt, Payment.number)"
+        },
+        {
+          "component": "EventRef",
+          "fields": {
+            "receipt": "receipt"
+          },
+          "op": "patch",
+          "target": "block"
+        }
+      ],
+      "guards": [
+        "has(receipt, Payment) and get(receipt, Payment.turn) == turn and get(receipt, Payment.direction) != \"\""
+      ],
+      "params": {
+        "block": "ref(node)",
+        "receipt": "ref(node)",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Pay": {
+      "body": [
+        {
+          "amount": "amount",
+          "component": "Wallet",
+          "field": "cash",
+          "from": "payer",
+          "op": "transfer",
+          "to": "payee"
+        },
+        {
+          "component": "Payment",
+          "fields": {
+            "amount": "amount",
+            "balance": "choose(get(turn, Turn.controlled) == payer or get(turn, Turn.controlled) == payee, get(get(turn, Turn.controlled), Wallet.cash), 0)",
+            "direction": "choose(get(turn, Turn.controlled) == payer, \"expense\", choose(get(turn, Turn.controlled) == payee, \"income\", \"\"))",
+            "number": "get(turn, Turn.payments)",
+            "reason": "reason",
+            "turn": "turn"
+          },
+          "op": "patch",
+          "target": "receipt"
+        },
+        {
+          "component": "Turn",
+          "field": "payments",
+          "op": "set_field",
+          "target": "turn",
+          "value": "get(turn, Turn.payments) + 1"
+        }
+      ],
+      "guards": [
+        "open_turn(turn) and not has(receipt, Payment) and payer != payee",
+        "has(payer, Wallet) and has(payee, Wallet) and amount > 0 and amount <= get(payer, Wallet.cash) and text_present(reason)"
+      ],
+      "params": {
+        "amount": "int",
+        "payee": "ref(node)",
+        "payer": "ref(node)",
+        "reason": "str",
+        "receipt": "ref(node)",
+        "turn": "ref(node)"
+      },
+      "required_perm": "approve"
+    },
+    "RecordHearing": {
+      "body": [
+        {
+          "component": "Hearing",
+          "fields": {
+            "address": "address",
+            "display": "display",
+            "listener": "listener",
+            "precision": "precision",
+            "turn": "turn",
+            "words": "words"
+          },
+          "op": "patch",
+          "target": "hearing"
+        }
+      ],
+      "guards": [
+        "open_turn(turn) and not has(hearing, Hearing) and listener == get(turn, Turn.controlled)",
+        "precision == \"clear\" or precision == \"self\" or precision == \"muffled\" or precision == \"missed\"",
+        "choose(precision == \"missed\" or precision == \"muffled\", words == \"\" and display == \"\" and address == \"\", text_present(words) and len(words) <= 240)"
+      ],
+      "params": {
+        "address": "str",
+        "display": "str",
+        "hearing": "ref(node)",
+        "listener": "ref(node)",
+        "precision": "str",
+        "turn": "ref(node)",
+        "words": "str"
+      },
+      "required_perm": "system_sync"
+    },
+    "ReserveHearing": {
+      "body": [
+        {
+          "component": "Hearing",
+          "fields": {
+            "address": "\"\"",
+            "display": "\"\"",
+            "listener": "get(turn, Turn.controlled)",
+            "precision": "\"missed\"",
+            "turn": "turn",
+            "words": "\"\""
+          },
+          "op": "patch",
+          "target": "hearing"
+        },
+        {
+          "component": "PendingHearing",
+          "fields": {
+            "armed": "true",
+            "hearing": "hearing"
+          },
+          "op": "patch",
+          "target": "get(turn, Turn.controlled)"
+        }
+      ],
+      "guards": [
+        "open_turn(turn) and not has(hearing, Hearing)",
+        "not has(get(turn, Turn.controlled), PendingHearing) or not get(get(turn, Turn.controlled), PendingHearing.armed)"
+      ],
+      "params": {
+        "hearing": "ref(node)",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "SceneBreak": {
+      "body": [
+        {
+          "fields": {
+            "block": "block",
+            "kind": "\"narrative.SceneBreak\"",
+            "text": "\"\"",
+            "turn": "turn"
+          },
+          "occurrence": "Append",
+          "op": "emit"
+        }
+      ],
+      "params": {
+        "block": "ref(node)",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Seal": {
+      "body": [
+        {
+          "component": "Turn",
+          "field": "sealed",
+          "op": "set_field",
+          "target": "turn",
+          "value": "true"
+        },
+        {
+          "fields": {
+            "blocks": "get(turn, Turn.blocks)",
+            "controlled": "get(turn, Turn.controlled)",
+            "turn": "turn"
+          },
+          "occurrence": "Sealed",
+          "op": "emit"
+        }
+      ],
+      "guards": [
+        "open_turn(turn) and get(turn, Turn.blocks) > 0"
+      ],
+      "params": {
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Text": {
+      "body": [
+        {
+          "fields": {
+            "block": "block",
+            "kind": "kind",
+            "text": "text",
+            "turn": "turn"
+          },
+          "occurrence": "Append",
+          "op": "emit"
+        }
+      ],
+      "guards": [
+        "prose(kind) and text_present(text)"
+      ],
+      "params": {
+        "block": "ref(node)",
+        "kind": "str",
+        "text": "str",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Utterance": {
+      "body": [
+        {
+          "fields": {
+            "anonymous": "anonymous",
+            "block": "block",
+            "hearing": "hearing",
+            "subjective": "subjective",
+            "turn": "turn"
+          },
+          "occurrence": "Quoted",
+          "op": "emit"
+        }
+      ],
+      "guards": [
+        "open_turn(turn) and has(hearing, Hearing) and get(hearing, Hearing.turn) == turn",
+        "get(hearing, Hearing.listener) == get(turn, Turn.controlled)"
+      ],
+      "params": {
+        "anonymous": "bool",
+        "block": "ref(node)",
+        "hearing": "ref(node)",
+        "subjective": "bool",
+        "turn": "ref(node)"
+      },
+      "required_perm": "write"
+    }
+  },
+  "components": {
+    "Block": {
+      "fields": {
+        "kind": {
+          "type": "str"
+        },
+        "language": {
+          "default": "",
+          "type": "str"
+        },
+        "mode": {
+          "default": "",
+          "type": "str"
+        },
+        "ordinal": {
+          "min": 0,
+          "type": "int"
+        },
+        "payment": {
+          "default": -1,
+          "min": -1,
+          "type": "int"
+        },
+        "speaker": {
+          "default": "",
+          "type": "str"
+        },
+        "text": {
+          "type": "str"
+        },
+        "translation": {
+          "default": "",
+          "type": "str"
+        },
+        "turn": {
+          "type": "ref(node)"
+        }
+      },
+      "target": "node"
+    },
+    "EventRef": {
+      "fields": {
+        "receipt": {
+          "type": "ref(node)"
+        }
+      },
+      "requires": [
+        "Block"
+      ],
+      "target": "node"
+    },
+    "Format": {
+      "fields": {
+        "kind": {
+          "type": "str"
+        },
+        "mode": {
+          "type": "str"
+        }
+      },
+      "target": "node"
+    },
+    "Hearing": {
+      "fields": {
+        "address": {
+          "type": "str"
+        },
+        "display": {
+          "type": "str"
+        },
+        "listener": {
+          "type": "ref(node)"
+        },
+        "precision": {
+          "type": "str"
+        },
+        "turn": {
+          "type": "ref(node)"
+        },
+        "words": {
+          "type": "str"
+        }
+      },
+      "target": "node"
+    },
+    "Payment": {
+      "fields": {
+        "amount": {
+          "min": 1,
+          "type": "int"
+        },
+        "balance": {
+          "min": 0,
+          "type": "int"
+        },
+        "direction": {
+          "type": "str"
+        },
+        "number": {
+          "min": 0,
+          "type": "int"
+        },
+        "reason": {
+          "type": "str"
+        },
+        "turn": {
+          "type": "ref(node)"
+        }
+      },
+      "target": "node"
+    },
+    "PendingHearing": {
+      "fields": {
+        "armed": {
+          "type": "bool"
+        },
+        "hearing": {
+          "type": "ref(node)"
+        }
+      },
+      "target": "node"
+    },
+    "Speaker": {
+      "fields": {
+        "name": {
+          "type": "str"
+        }
+      },
+      "target": "node"
+    },
+    "Turn": {
+      "fields": {
+        "blocks": {
+          "default": 0,
+          "max": 256,
+          "min": 0,
+          "type": "int"
+        },
+        "controlled": {
+          "type": "ref(node)"
+        },
+        "payments": {
+          "default": 0,
+          "min": 0,
+          "type": "int"
+        },
+        "sealed": {
+          "default": false,
+          "type": "bool"
+        },
+        "style": {
+          "type": "str"
+        }
+      },
+      "target": "node"
+    },
+    "Wallet": {
+      "fields": {
+        "cash": {
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "target": "node"
+    }
+  },
+  "format": "meanwhile.blueprint/2",
+  "indexes": {
+    "reading_order": {
+      "order_by": [
+        "turn",
+        "ordinal",
+        "entity_id"
+      ],
+      "target": "Block"
+    }
+  },
+  "occurrences": {
+    "Append": {
+      "fields": {
+        "block": "ref(node)",
+        "kind": "str",
+        "text": "str",
+        "turn": "ref(node)"
+      }
+    },
+    "Quoted": {
+      "fields": {
+        "anonymous": "bool",
+        "block": "ref(node)",
+        "hearing": "ref(node)",
+        "subjective": "bool",
+        "turn": "ref(node)"
+      }
+    },
+    "Sealed": {
+      "fields": {
+        "blocks": "int",
+        "controlled": "ref(node)",
+        "turn": "ref(node)"
+      }
+    }
+  },
+  "pack": {
+    "id": "std.narrative",
+    "version": 1
+  },
+  "predicates": {
+    "attributed": {
+      "expr": "kind == \"narrative.Thought\" or kind == \"narrative.Message\" or kind == \"narrative.Letter\"",
+      "params": {
+        "kind": "str"
+      }
+    },
+    "identified": {
+      "expr": "not anonymous and not subjective and get(hearing, Hearing.precision) == \"clear\" and len(get(hearing, Hearing.display)) > 0",
+      "params": {
+        "anonymous": "bool",
+        "hearing": "ref(node)",
+        "subjective": "bool"
+      }
+    },
+    "label": {
+      "expr": "choose(identified(anonymous, hearing, subjective), get(hearing, Hearing.display), choose(not anonymous and len(get(hearing, Hearing.address)) > 0, get(hearing, Hearing.address), choose(get(hearing, Hearing.precision) == \"self\", \"self\", \"anonymous\")))",
+      "params": {
+        "anonymous": "bool",
+        "hearing": "ref(node)",
+        "subjective": "bool"
+      }
+    },
+    "open_turn": {
+      "expr": "has(turn, Turn) and not get(turn, Turn.sealed)",
+      "params": {
+        "turn": "ref(node)"
+      }
+    },
+    "prose": {
+      "expr": "kind == \"narrative.Paragraph\" or kind == \"narrative.Action\" or kind == \"narrative.Sound\" or kind == \"narrative.Heading\" or attributed(kind)",
+      "params": {
+        "kind": "str"
+      }
+    },
+    "readable": {
+      "expr": "has(turn, Turn) and get(turn, Turn.sealed) and get(turn, Turn.controlled) == reader",
+      "params": {
+        "reader": "ref(node)",
+        "turn": "ref(node)"
+      }
+    },
+    "text_present": {
+      "expr": "text >= \"!\"",
+      "params": {
+        "text": "str"
+      }
+    }
+  },
+  "queries": {
+    "Events": {
+      "body": [
+        {
+          "index": "reading_order",
+          "limit": 256,
+          "op": "index_range",
+          "prefix": [
+            "turn"
+          ]
+        },
+        {
+          "fields": {
+            "amount": "get(get(node, EventRef.receipt), Payment.amount)",
+            "balance": "get(get(node, EventRef.receipt), Payment.balance)",
+            "direction": "get(get(node, EventRef.receipt), Payment.direction)",
+            "ordinal": "get(node, Block.ordinal)",
+            "payment": "get(node, Block.payment)",
+            "reason": "get(get(node, EventRef.receipt), Payment.reason)"
+          },
+          "op": "project",
+          "where": "readable(reader, turn) and has(node, EventRef)"
+        }
+      ],
+      "params": {
+        "reader": "ref(node)",
+        "turn": "ref(node)"
+      }
+    },
+    "Plain": {
+      "body": [
+        {
+          "index": "reading_order",
+          "limit": 256,
+          "op": "index_range",
+          "prefix": [
+            "turn"
+          ]
+        },
+        {
+          "fields": {
+            "text": "get(node, Block.text)",
+            "translation": "get(node, Block.translation)"
+          },
+          "op": "project",
+          "where": "readable(reader, turn) and len(get(node, Block.text)) > 0"
+        }
+      ],
+      "params": {
+        "reader": "ref(node)",
+        "turn": "ref(node)"
+      }
+    }
+  },
+  "reactions": [
+    {
+      "body": [
+        {
+          "fields": {
+            "actor": "event.actor",
+            "scene": "event.scene"
+          },
+          "occurrence": "std.inventory.Arrived",
+          "op": "emit"
+        }
+      ],
+      "on": "std.spatial.Arrived"
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "recipient": "event.recipient",
+            "text": "event.text"
+          },
+          "occurrence": "std.cognition.Perceived",
+          "op": "emit"
+        }
+      ],
+      "on": "std.speech.Heard"
+    },
+    {
+      "body": [
+        {
+          "component": "Hearing",
+          "fields": {
+            "precision": "\"clear\"",
+            "words": "event.text"
+          },
+          "op": "patch",
+          "target": "get(event.recipient, PendingHearing.hearing)"
+        },
+        {
+          "component": "PendingHearing",
+          "field": "armed",
+          "op": "set_field",
+          "target": "event.recipient",
+          "value": "false"
+        }
+      ],
+      "on": "std.speech.Heard",
+      "where": "has(event.recipient, PendingHearing) and get(event.recipient, PendingHearing.armed)"
+    },
+    {
+      "body": [
+        {
+          "component": "PendingHearing",
+          "field": "armed",
+          "op": "set_field",
+          "target": "get(event.turn, Turn.controlled)",
+          "value": "false"
+        }
+      ],
+      "on": "Quoted",
+      "where": "has(get(event.turn, Turn.controlled), PendingHearing) and get(get(event.turn, Turn.controlled), PendingHearing.armed) and get(get(event.turn, Turn.controlled), PendingHearing.hearing) == event.hearing"
+    },
+    {
+      "body": [
+        {
+          "component": "PendingHearing",
+          "field": "armed",
+          "op": "set_field",
+          "target": "event.controlled",
+          "value": "false"
+        }
+      ],
+      "on": "Sealed",
+      "where": "has(event.controlled, PendingHearing) and get(event.controlled, PendingHearing.armed) and get(get(event.controlled, PendingHearing.hearing), Hearing.turn) == event.turn"
+    },
+    {
+      "body": [
+        {
+          "expr": "open_turn(event.turn) and get(event.turn, Turn.blocks) < 256 and not has(event.block, Block)",
+          "op": "guard"
+        },
+        {
+          "component": "Block",
+          "fields": {
+            "kind": "event.kind",
+            "ordinal": "get(event.turn, Turn.blocks)",
+            "text": "event.text",
+            "turn": "event.turn"
+          },
+          "op": "patch",
+          "target": "event.block"
+        },
+        {
+          "component": "Turn",
+          "field": "blocks",
+          "op": "set_field",
+          "target": "event.turn",
+          "value": "get(event.turn, Turn.blocks) + 1"
+        }
+      ],
+      "on": "Append"
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "block": "event.block",
+            "kind": "choose(identified(event.anonymous, event.hearing, event.subjective), \"narrative.Dialogue\", \"narrative.Paragraph\")",
+            "text": "get(event.hearing, Hearing.words)",
+            "turn": "event.turn"
+          },
+          "occurrence": "Append",
+          "op": "emit"
+        },
+        {
+          "component": "Block",
+          "fields": {
+            "mode": "get(event.hearing, Hearing.precision)",
+            "speaker": "label(event.anonymous, event.hearing, event.subjective)"
+          },
+          "op": "patch",
+          "target": "event.block"
+        }
+      ],
+      "on": "Quoted",
+      "where": "get(event.hearing, Hearing.precision) != \"missed\""
+    }
+  ],
+  "requires": [
+    {
+      "id": "std.speech",
+      "version": 1
+    },
+    {
+      "id": "std.cognition",
+      "version": 1
+    },
+    {
+      "id": "std.inventory",
+      "version": 1
+    }
+  ],
+  "views": {
+    "TurnView": {
+      "body": [
+        {
+          "index": "reading_order",
+          "limit": 256,
+          "op": "index_range",
+          "prefix": [
+            "turn"
+          ]
+        },
+        {
+          "fields": {
+            "kind": "get(node, Block.kind)",
+            "language": "get(node, Block.language)",
+            "mode": "get(node, Block.mode)",
+            "ordinal": "get(node, Block.ordinal)",
+            "payment": "get(node, Block.payment)",
+            "speaker": "get(node, Block.speaker)",
+            "style": "get(turn, Turn.style)",
+            "text": "get(node, Block.text)",
+            "translation": "get(node, Block.translation)"
+          },
+          "op": "project",
+          "where": "readable(reader, turn)"
+        }
+      ],
+      "params": {
+        "reader": "ref(node)",
+        "turn": "ref(node)"
+      }
+    }
+  }
+}

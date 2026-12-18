@@ -21,7 +21,7 @@ call actor:Mage.Attack(target)
 
 ## 背包示例：谁能把剑交出去？
 
-[std.inventory](../../packs/rpg/inventory/blueprint.yaml) 的 `Placement.at` 记录直接放置位置，不代表所有权。假设林岚在客栈，剑可以移动，箱子未封：
+[std.inventory](../../packs/rpg/inventory/blueprint.mw) 的 `Placement.at` 记录直接放置位置，不代表所有权。假设林岚在客栈，剑可以移动，箱子未封：
 
 | 剑的状态 | `sword:Placement.at` | 林岚直接携带 | 林岚能触及 |
 | --- | --- | --- | --- |

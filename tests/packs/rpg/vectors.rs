@@ -9,7 +9,7 @@ use meanwhile_store::*;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../packs");
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
 const STANDARD: &[&str] = &["time_stepped", "time_wall", "activities", "cognition"];
 const CORE: &[&str] = &[
     "spatial",
@@ -24,6 +24,7 @@ mod scenarios;
 
 fn directory(name: &str) -> std::path::PathBuf {
     Path::new(ROOT)
+        .join("packs")
         .join(if STANDARD.contains(&name) {
             "std"
         } else {
@@ -36,9 +37,9 @@ fn load(name: &str, docs: &mut BTreeMap<String, BlueprintDoc>) {
     if docs.contains_key(name) {
         return;
     }
-    let src = fs::read_to_string(directory(name).join("blueprint.yaml"))
-        .unwrap_or_else(|err| panic!("{name}: {err}"));
-    let doc = BlueprintDoc::from_yaml(&src).unwrap();
+    let path = Path::new(ROOT).join(format!("schema/blueprints/std.{name}.json"));
+    let src = fs::read_to_string(path).unwrap_or_else(|err| panic!("{name}: {err}"));
+    let doc = BlueprintDoc::from_json(&src).unwrap();
     assert_eq!(doc.pack.id, format!("std.{name}"));
     let deps = doc.requires.clone();
     docs.insert(name.to_owned(), doc);

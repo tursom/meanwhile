@@ -1,7 +1,9 @@
 //! Precedence climbing with a register stack. Each subexpression writes its
 //! result to `dst` and may use only higher registers as scratch. Both paths of
 //! a short circuit therefore agree on the result register without a phi op.
+mod canonical;
 mod syntax;
+pub(super) use canonical::normalize;
 
 use super::{
     schema::{field_type, Ty},
@@ -277,7 +279,7 @@ impl<'a> Parser<'a, '_> {
     }
 
     fn expression(&mut self, dst: Reg, min: u8, depth: usize) -> Parsed<Ty> {
-        if depth > 64 {
+        if depth > MAX_DEPTH {
             return Err(exhausted().into());
         }
         let mut ty = self.atom(dst, depth + 1)?;
@@ -331,13 +333,13 @@ impl<'a> Parser<'a, '_> {
                 return Ok(ty);
             }
             "not" => {
-                Ty::Bool.expect(&self.expression(dst, 3, depth)?)?;
+                Ty::Bool.expect(&self.expression(dst, NOT_POWER, depth)?)?;
                 self.out.emit(Not(dst, dst))?;
                 return Ok(Ty::Bool);
             }
             "-" if self.eat("9223372036854775808") => (Value::Int(i64::MIN), Ty::Int),
             "-" => {
-                let ty = self.expression(dst, 7, depth)?;
+                let ty = self.expression(dst, NEG_POWER, depth)?;
                 if !ty.numeric() && ty != Ty::UnboundOld {
                     return Err(bad("expected numeric operand"));
                 }

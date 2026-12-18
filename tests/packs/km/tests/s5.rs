@@ -20,7 +20,11 @@ macro_rules! pack {
     };
 }
 
-const SLICE: [&str; 3] = [pack!("std/time_wall"), pack!("km/api"), pack!("km/collab")];
+const SLICE: [&str; 3] = [
+    include_str!("../../../../schema/blueprints/std.time_wall.json"),
+    pack!("km/api"),
+    pack!("km/collab"),
+];
 const KM: [&str; 6] = [
     SLICE[0],
     SLICE[1],
@@ -33,7 +37,13 @@ const KM: [&str; 6] = [
 fn compile(cache: &PlanCache, sources: &[&str]) -> Arc<CompiledPackSet> {
     let docs = sources
         .iter()
-        .map(|s| BlueprintDoc::from_yaml(s).unwrap())
+        .map(|s| {
+            if s.trim_start().starts_with('{') {
+                BlueprintDoc::from_json(s).unwrap()
+            } else {
+                BlueprintDoc::from_yaml(s).unwrap()
+            }
+        })
         .collect::<Vec<_>>();
     cache.get_or_compile(&docs).unwrap()
 }

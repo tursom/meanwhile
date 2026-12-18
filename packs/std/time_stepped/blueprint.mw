@@ -1,0 +1,90 @@
+pack std.time_stepped @1
+
+component SteppedClock on node {
+    now: int min 0 = 0,
+    unit: str = "minute",
+}
+
+component DueAt on node {
+    clock: node,
+    at: int,
+    active: bool,
+}
+
+component TimedAlarm on node requires DueAt { message: str }
+
+component Wakes on edge indexed {}
+
+capability AdvancableClock = self has SteppedClock
+
+index stepped_due on DueAt where active == true order by (clock, at, entity_id)
+
+hook BreakpointSource(clock: node, now: int, target: int) -> int? reduce min_non_null
+
+event IntervalElapsed(clock: node, start: int, end: int, checkpoint: bool)
+event PointReached(clock: node, at: int)
+event AlarmDue(item: node, at: int, clock: node)
+
+action Initialize(clock: node, now: int, unit: str) requires author {
+    guard clock lacks SteppedClock
+    guard now >= 0 and len(unit) > 0
+    patch clock:SteppedClock { now, unit }
+}
+
+action Schedule(item: node, clock: node, at: int) requires write {
+    guard clock has SteppedClock and at > clock:SteppedClock.now
+    patch item:DueAt { clock, at, active: true }
+}
+
+action Arm(item: node, clock: node, delay: int, message: str) requires system_sync {
+    guard delay > 0 and len(message) > 0
+    guard item lacks DueAt
+
+    for node in item <- Wakes scan 2 limit 1 {
+        check node == clock
+        patch item:DueAt { clock, at: clock:SteppedClock.now + delay, active: true }
+    }
+    check item has DueAt
+    set item:TimedAlarm.message = message
+}
+
+action Cancel(item: node) requires write {
+    guard item has DueAt and item:DueAt.active
+    set item:DueAt.active = false
+}
+
+action Advance(clock: node, delta: int) requires write {
+    guard delta > 0
+    step clock:SteppedClock.now to clock:SteppedClock.now + delta
+        using stepped_due hook BreakpointSource limit 256 {
+        emit IntervalElapsed { clock, start, end, checkpoint }
+        yield boundary
+    }
+}
+
+on IntervalElapsed when event.checkpoint {
+    emit PointReached { clock: event.clock, at: event.end }
+    barrier must_complete checkpoint { at: event.end }
+}
+
+on PointReached {
+    for node in event.clock -> Wakes
+        where node has TimedAlarm and node:DueAt.active
+        scan 129 limit 128 {
+        emit AlarmDue { item: node, at: event.at, clock: event.clock }
+    }
+}
+
+on AlarmDue when event.item:DueAt.at == event.at and event.item:DueAt.clock == event.clock {
+    set event.item:DueAt.active = false
+    deliver alarm { at: event.at, message: event.item:TimedAlarm.message }
+}
+
+query NextDue(clock: node, through: int) {
+    first stepped_due prefix (clock) gt clock:SteppedClock.now lte through
+    project { item: node, at: node:DueAt.at }
+}
+
+view Clock(clock: node) {
+    project { now: clock:SteppedClock.now }
+}

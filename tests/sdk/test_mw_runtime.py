@@ -1,14 +1,14 @@
-"""Run .mw examples through the same native compiler and memory store as YAML."""
+"""Run .mw examples through the native compiler and memory store."""
+import json
 import re
 from pathlib import Path
 
 import meanwhile_v2
 import msgpack
 import pytest
-import yaml
 
 from meanwhile.apps.core import MeanwhileError, WorkspaceService
-from meanwhile.apps.core.local import BlueprintLoader
+from meanwhile.apps.core.local import read_packs
 from meanwhile.apps.core.native import NativeEngine, unpack_value
 from meanwhile.contracts import (ApplyRequest, AuthorityToken, ErrorCode, QueryRequest,
                                  ResumeRequest, ScopeGrant, StoreOptions)
@@ -111,13 +111,21 @@ def run_clock(doc):
                 clock=query(service, 7, CLOCK + 'Clock', clock=clock))
 
 
-def test_stepped_clock_matches_yaml():
+def test_standard_library_has_one_mw_source_per_rust_fixture():
+    sources = sorted((ROOT / 'packs').glob('*/*/blueprint.mw'))
+    fixtures = {p.stem: json.loads(p.read_text(encoding='utf8'))
+                for p in (ROOT / 'schema/blueprints').glob('std.*.json')}
+    docs = {d['pack']['id']: d for d in read_packs(ROOT / 'packs') if d['pack']['id'].startswith('std.')}
+    assert {f'std.{p.parent.name}' for p in sources if p.parent.parent.name in ('std', 'rpg')} == set(docs)
+    assert docs == fixtures
+
+
+def test_stepped_clock_matches_documentation():
     path = ROOT / 'docs/v2/meanwhile_language.md'
     source, = re.findall(r'^```mw\n(pack std\.time_stepped @1\n.*?)^```$',
                          path.read_text(encoding='utf8'), re.MULTILINE | re.DOTALL)
     doc, summary = load_mw(path, source)
-    original = yaml.load((ROOT / 'packs/std/time_stepped/blueprint.yaml').read_text(encoding='utf8'),
-                         Loader=BlueprintLoader)
+    original = parse_mw((ROOT / 'packs/std/time_stepped/blueprint.mw').read_text(encoding='utf8'))
     # This translation deliberately preserves even the expression spelling.
     assert doc == original
     assert summary == compile_blueprint([original])

@@ -5,8 +5,13 @@ use meanwhile_compiler::{compile_inherited, compile_pack_set, PlanCache};
 use meanwhile_model::CompTypeId;
 use std::{collections::BTreeMap, sync::Arc};
 
-const INVENTORY: &str = include_str!("../../../../../packs/rpg/inventory/blueprint.yaml");
-const CLOTHING: &str = include_str!("../../../../../packs/rpg/clothing/blueprint.yaml");
+fn inventory_and_clothing() -> [BlueprintDoc; 2] {
+    [
+        include_str!("../../../../../schema/blueprints/std.inventory.json"),
+        include_str!("../../../../../schema/blueprints/std.clothing.json"),
+    ]
+    .map(|src| BlueprintDoc::from_json(src).unwrap())
+}
 
 fn parse(source: &str) -> BlueprintDoc {
     BlueprintDoc::from_yaml(source).unwrap()
@@ -21,18 +26,18 @@ fn digest(plan: &CompiledPackSet) -> String {
 }
 
 #[test]
-fn legacy_digest_vectors() {
+fn normalized_ast_digest_vectors() {
     let empty = compile_inherited(&[], &BTreeMap::new()).unwrap();
     assert_eq!(
         digest(&empty),
-        "8350aa1466e5c57188349fa87b9a82196f4e582d39e81a95d28d0891f4b08771"
+        "094cf1348bc31fc7cd11c42b7a681b34ab2a2710629bcc20def8136c08287e9a"
     );
-    let docs = [parse(INVENTORY), parse(CLOTHING)];
-    // Captured with the original edge-first-128/v1 compiler.
+    let docs = inventory_and_clothing();
+    // edge-first-128/v1 with expr-ast/v1, independent of expression formatting.
     for (n, expected) in [
-        "5d17c1b8897ca9f225db1fb815323558c9a820d7131247b221022f098a522f5b",
-        "d058b512577b4cfbad7c7c36b1495511bd434cee929389ac5bd44e0faa2777b4",
-        "3b856fafe3d262dfa2608fc3f6d770cdb8d0b74cc3c0a9a5315335b2a043e8d0",
+        "2fd5a3c1563e5d7d98a9543db5289a7d1ae60ce62d579812e7c2f4520cdef8f6",
+        "6ab75cecfaea198f1ea40588c0a56ced97e1d042327f0028e9ad597db6c17517",
+        "168d5f19dbb7b75cc590958b8e0e1e52324d0213247e7bf166c4431a88eb54bd",
     ]
     .into_iter()
     .enumerate()
@@ -47,7 +52,7 @@ fn legacy_digest_vectors() {
 
 #[test]
 fn clothing_installation_compiles_against_the_final_layout_and_reopens_from_cache() {
-    let mut docs = [parse(INVENTORY), parse(CLOTHING)];
+    let mut docs = inventory_and_clothing();
     let cache = PlanCache::new(4);
     let source = cache.get_or_compile(&docs[..1]).unwrap();
     let fresh = cache.get_or_compile(&docs).unwrap();

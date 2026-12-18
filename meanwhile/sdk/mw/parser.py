@@ -12,9 +12,8 @@ PRECEDENCE = {'or': 1, 'and': 2, '==': 4, '!=': 4, '<': 4, '<=': 4, '>': 4,
               '>=': 4, 'has': 4, 'lacks': 4, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6}
 BUILTINS = {'choose', 'clamp', 'abs', 'len', 'contains', 'starts_with', 'merge_rank_rrf',
             'coalesce', 'min_non_null', 'max_non_null', 'decimal', 'rational'}
-_RESERVED = {'true', 'false', 'null', 'and', 'or', 'not', 'self', 'node', 'edge', 'event',
-             'acc', 'start', 'end', 'checkpoint'}
-_SECTIONS = {'enum': 'enums', 'component': 'components', 'index': 'indexes',
+_RESERVED = {'true', 'false', 'null', 'and', 'or', 'not', 'self', 'node', 'edge', 'event', 'acc'}
+_SECTIONS = {'enum': 'enums', 'component': 'components', 'facet': 'scope_facets', 'index': 'indexes',
              'predicate': 'predicates', 'capability': 'capabilities', 'hook': 'extension_points',
              'event': 'occurrences', 'query': 'queries', 'view': 'views', 'action': 'actions'}
 
@@ -25,6 +24,7 @@ class Parser:
         self.pos = 0
         self.doc = Document(self.here)
         self.members: dict[str, Member] = {}
+        self.action_params = {}
 
     @property
     def here(self) -> Token:
@@ -80,11 +80,14 @@ class Parser:
 
     def string(self) -> str:
         t = self.here
-        if not t.text.startswith('"'):
+        if not t.text.startswith(('"', "'")):
             raise t.error('expected string')
         self.pos += 1
+        raw = t.text
+        if raw.startswith("'"):
+            raw = '"' + raw[1:-1].replace(r"\'", "'").replace('"', r'\"') + '"'
         try:
-            return json.loads(t.text)
+            return json.loads(raw)
         except ValueError as exc:
             raise t.error('invalid string') from exc
 
@@ -98,7 +101,7 @@ class Parser:
     def literal(self):
         if self.eat('['):
             return [self.literal() for _ in self.items(']')]
-        if self.text.startswith('"'):
+        if self.text.startswith(('"', "'")):
             return self.string()
         if self.text in ('true', 'false', 'null'):
             self.pos += 1
@@ -176,7 +179,7 @@ class Parser:
                 expr = Expr(t, 'unary', t.text, (self.expr(3 if t.text == 'not' else 7),))
         elif self.text.isdigit():
             expr = Expr(t, 'literal', str(self.integer()))
-        elif self.text.startswith('"'):
+        elif self.text.startswith(('"', "'")):
             expr = Expr(t, 'literal', json.dumps(self.string(), ensure_ascii=False))
         elif self.text in ('true', 'false', 'null'):
             self.pos += 1
@@ -253,6 +256,10 @@ class Parser:
             raise t.error('guard must precede action statements; use check here')
         if op == 'check':
             return dict(op='guard', expr=self.expr())
+        if op == 'claim':
+            target = self.expr()
+            self.expect('path')
+            return dict(op=op, target=target, path=self.path().split('.'))
         if op == 'call':
             call = self.atom()
             if call.kind != 'method':
@@ -270,6 +277,8 @@ class Parser:
             if op == 'set':
                 self.expect('=')
                 return dict(op='set_field', target=path.args[0], component=comp, field=field, value=self.expr())
+            if self.action_params.keys() & {'start', 'end', 'checkpoint'}:
+                raise t.error('step would shadow an action parameter: start, end or checkpoint')
             self.expect('to')
             target = self.expr()
             self.expect('using')
@@ -292,7 +301,7 @@ class Parser:
         if op == 'emit':
             return dict(op=op, occurrence=self.name(), fields=self.record())
         if op == 'deliver':
-            return dict(op=op, channel=self.ident(), fields=self.record())
+            return dict(op=op, channel=self.path(), fields=self.record())
         if op == 'barrier':
             if self.text not in ('ready', 'must_complete'):
                 raise self.here.error('expected ready or must_complete')
@@ -304,16 +313,20 @@ class Parser:
             self.expect('node')
             self.expect('in')
             seed = self.expr()
-            if self.eat('->'):
-                direction = 'outgoing'
-            else:
-                self.expect('<-')
-                direction = 'incoming'
+            direction = {'->': 'outgoing', '<-': 'incoming', '<->': 'both'}.get(self.text)
+            if not direction:
+                raise self.here.error('expected ->, <- or <->')
+            self.pos += 1
             graph = dict(op='neighbors', direction=direction, edge_filter={'primary_comp': self.name()})
+            if self.eat('via'):
+                graph['edge_guard'] = self.expr()
             if self.eat('where'):
                 graph['node_filter'] = self.expr()
-            self.expect('scan')
-            graph['limit'] = self.uint()
+            if self.eat('depth'):
+                graph.update(op='traverse', max_depth=self.uint())
+            else:
+                self.expect('scan')
+                graph['limit'] = self.uint()
             self.expect('limit')
             return dict(op='for_each', seed=seed, graph=graph, limit=self.uint(), body=self.block()[1])
         raise t.error(f'unknown statement {op}; actions require call')
@@ -357,10 +370,17 @@ class Parser:
             spec['requires'] = [self.name()]
             while self.eat(',') and self.text != '{':
                 spec['requires'].append(self.name())
+        fields = self.fields(f'components.{name}')
+        if fields:
+            spec['fields'] = fields
+        return spec
+
+    def fields(self, owner: str) -> dict:
+        fields = {}
         self.expect('{')
         for t in self.items('}'):
             field = self.ident()
-            self.mark(f'components.{name}.fields.{field}', t)
+            self.mark(f'{owner}.fields.{field}', t)
             self.expect(':')
             schema = {'type': self.type_name()}
             for bound in ('min', 'max'):
@@ -368,8 +388,8 @@ class Parser:
                     schema[bound] = self.integer()
             if self.eat('='):
                 schema['default'] = self.literal()
-            spec.setdefault('fields', {})[field] = schema
-        return spec
+            fields[field] = schema
+        return fields
 
     def declaration(self):
         t = self.here
@@ -393,6 +413,10 @@ class Parser:
         owner = None
         if kind == 'component':
             spec = self.component(name)
+        elif kind == 'facet':
+            if self.text not in ('privileged', 'ordinary'):
+                raise self.here.error('facet requires privileged or ordinary')
+            spec = dict(privileged=self.ident() == 'privileged', fields=self.fields(f'{section}.{name}'))
         elif kind in ('enum', 'open', 'extend'):
             self.expect('{')
             spec = dict(values=[self.string() for _ in self.items('}')])
@@ -444,7 +468,9 @@ class Parser:
                 if self.text not in ('read', 'write', 'author', 'approve', 'export', 'system_sync'):
                     raise self.here.error('unknown action permission')
                 perm = self.ident()
+                self.action_params = params
                 guards, body = self.block(action=True)
+                self.action_params = {}
                 spec = dict(params=params, required_perm=perm, body=body)
                 if guards:
                     spec['guards'] = guards

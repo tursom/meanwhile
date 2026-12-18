@@ -112,20 +112,28 @@ def freeze_posting_fixture(source, scratch, old_binary):
     return {p.name: base64.b64encode(zlib.compress(p.read_bytes(), 9)).decode() for p in files}
 
 
-@pytest.mark.parametrize('postings', [False, True], ids=['current-index', 'pre-tantivy'])
-def test_after_legacy_index_upgrade(binary, source, tmp_path, postings):
+def test_pre_tantivy_text_digest_is_not_an_ast_digest(binary, tmp_path):
+    # The frozen fixture predates expr-ast/v1. A storage conversion may not
+    # silently rebind its historical receipts to the new program identity.
     old, out = tmp_path / 'config3', tmp_path / 'config4'
-    if postings:
-        home = folder(folder(old, 'local') / 'workspaces', KEY)
-        home.mkdir(parents=True)
-        (home / 'approval.key').write_bytes(bytes(range(32)))
-        fixture = Path(__file__).with_name('fixtures') / 'v2_blueprint_postings.json'
-        for name, data in json.loads(fixture.read_bytes()).items():
-            (home / name).write_bytes(zlib.decompress(base64.b64decode(data)))
-    else:
-        tool = indexes.helper()
-        plan = indexes.run(tool, source, PLAN)
-        indexes.run(tool, source, PLAN, old, plan['confirmation'])
+    home = folder(folder(old, 'local') / 'workspaces', KEY)
+    home.mkdir(parents=True)
+    (home / 'approval.key').write_bytes(bytes(range(32)))
+    fixture = Path(__file__).with_name('fixtures') / 'v2_blueprint_postings.json'
+    for name, data in json.loads(fixture.read_bytes()).items():
+        (home / name).write_bytes(zlib.decompress(base64.b64decode(data)))
+    before = indexes.fingerprint(old)
+    with pytest.raises(ValueError, match='VERSION_CONFLICT'):
+        upgrade.run(binary, old)
+    assert indexes.fingerprint(old) == before
+    assert not out.exists() and not list(tmp_path.glob('.blueprint-*'))
+
+
+def test_after_legacy_index_upgrade(binary, source, tmp_path):
+    old, out = tmp_path / 'config3', tmp_path / 'config4'
+    tool = indexes.helper()
+    plan = indexes.run(tool, source, PLAN)
+    indexes.run(tool, source, PLAN, old, plan['confirmation'])
     report, = migrate(binary, old, out)
     assert report['history']['store']['outbox'] == 9
     assert report['history']['store']['revisions'] == 7

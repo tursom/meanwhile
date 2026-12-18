@@ -18,7 +18,7 @@
 
 ### 两个典型操作
 
-**给旧城安装服装系统。** 存档已锁定 `std.inventory` v1。玩家选择仓库现有的 [std.clothing](../../packs/rpg/clothing/blueprint.yaml) v1。系统复用存档中的背包蓝图，列出新增的组件、动作、反应和查询。玩家选择只安装规则。既有人物、物品、容器关系、故事时间都保持原值。安装完成后能看到 `Outfit` 查询，但没有 `Attire` 的角色仍需按蓝图要求初始化。界面明确区分「已安装」与「已有角色可用」。
+**给旧城安装服装系统。** 存档已锁定 `std.inventory` v1。玩家选择仓库现有的 [std.clothing](../../packs/rpg/clothing/blueprint.mw) v1。系统复用存档中的背包蓝图，列出新增的组件、动作、反应和查询。玩家选择只安装规则。既有人物、物品、容器关系、故事时间都保持原值。安装完成后能看到 `Outfit` 查询，但没有 `Attire` 的角色仍需按蓝图要求初始化。界面明确区分「已安装」与「已有角色可用」。
 
 **给食物增加保质期。** 假设另一个存档有示例包 `demo.cooking` v1。v2 要求记录每份食物的生产时间，旧存档缺少该事实。预演指出 47 份食物需要处理，列出作者提供的转换策略。玩家可以取消、改选目标版本，或明确选择以当前世界时间为起点。系统不能自行猜测生产日期。若同批还需更新依赖或重建索引，所有变化共同确认并提交一次。
 
@@ -71,7 +71,7 @@ C = 背包 v1 + 烹饪 v2
 | 现状依据 | 基线版本的行为 | 改造目标 |
 | --- | --- | --- |
 | [LibraryService](../../meanwhile/apps/core/library.py)、[LocalWorkspaces](../../meanwhile/apps/core/local.py) | 资源库按包 ID 保存单份文档。创建解析完整依赖，清单保存 `docs`，未记录用户原选根包 | 创建时保存根包和解析结果。变更以存档锁为起点，只从库取指定的新内容 |
-| [编译器依赖检查](../../native/v2/crates/compiler/src/passes/dag.rs)、[摘要](../../native/v2/crates/compiler/src/passes/lower.rs) | `requires` 精确匹配 `u32` 版本。编译摘要含编号算法标识和规范文档 | 增加沿用已有编号的编译模式，区分每份文档、编译产物与整份锁的身份 |
+| [编译器依赖检查](../../native/v2/crates/compiler/src/passes/dag.rs)、[摘要](../../native/v2/crates/compiler/src/passes/digest.rs) | `requires` 精确匹配 `u32` 版本。编译摘要含编号算法标识和规范文档 | 增加沿用已有编号的编译模式，区分每份文档、编译产物与整份锁的身份 |
 | [Root](../../native/v2/crates/store/src/graph.rs)、[持久化重开](../../native/v2/crates/store/src/backends/mod.rs) | `Root.meta` 跳过序列化，读取时 `bind(initial)`，`config/3` 核对整库元数据 | 根持久化 `lock_id`，按锁恢复元数据，保留全库桥和实例约束 |
 | [StoreHandle](../../native/v2/crates/py/src/lib.rs)、[RuntimeEngine](../../native/v2/crates/runtime/src/lib.rs) | 打开时编译一次，查询、提交和续算共用一套 `packs` | 句柄按快照选编译结果，续算保留发起时的锁，空包集合也要核对 |
 | [工作区路由](../../meanwhile/server/routers/workspaces.py)、[离线 CLI](../../meanwhile/cli/main.py)、[受信任务](../../meanwhile/server/jobs.py) | `studio` 和同步权限预检从清单 `docs` 重新编译 | 统一通过目标快照返回实际编译摘要，废止清单作为当前版本来源 |
@@ -98,7 +98,7 @@ C = 背包 v1 + 烹饪 v2
 ### 摘要和重开
 
 1. `library_revision` 与资源库条目的 `digest` 沿用 [Python 规范 JSON](../../meanwhile/apps/core/workspace.py) 检测候选是否改变。工坊原文摘要验证下载来源。这两个值都不能直接代替编译器摘要。
-2. `doc_id` 由 Rust 对具有格式标识的规范蓝图字节计算。`pack_digest` 覆盖按确定性依赖顺序排列的文档、编译语义版本、编号算法与完整有效布局。沿用旧编译模式时保持旧摘要算法不变。
+2. `doc_id` 由 Rust 对存储的规范文档字节计算。`pack_digest` 使用[规范化表达式 AST](component_ids.md)，覆盖按确定性依赖顺序排列的文档、编号算法与继承模式下的完整有效布局。两份文档的原始表达式文本可以不同但拥有相同的 `pack_digest`。不接受旧的表达式文本摘要作为回退。
 3. `lock_id` 对锁的规范编码取 SHA-256，包含 `pack_digest`，计算 `pack_digest` 时不引用 `lock_id`。各类新摘要使用独立域前缀、定长字段或长度前缀、排序映射和明确的数字编码。HTTP 新增摘要用 `sha256:` 加 64 位小写十六进制，既有 `Hash32` 字段保留原类型。
 4. 冷启动校验根与锁的引用、文档摘要、依赖闭包、布局和编译摘要。按唯一锁去重校验，按需保留编译结果。缺页、内容不一致、锁未知时拒绝打开受影响的数据，禁止退回初始锁或最新版。加上锁引用后需要同时更新根的编码、摘要、遍历、装载和缓存逐出路径。
 5. 保留历史、标签、回执和迁移证明可达的对象。首期不做自动垃圾回收。归档自包含，副本只带所选历史可达的对象，不导出兄弟分支独有包。编译缓存可以丢弃，蓝图对象必须持久化。
@@ -115,7 +115,7 @@ C = 背包 v1 + 烹饪 v2
 
 ### 真实依赖示例
 
-`std.clothing` v1 和 [std.building](../../packs/rpg/building/blueprint.yaml) v1 都要求 `std.inventory` v1。若资源库中背包已经被替换为另一个 v1 文档，安装服装仍沿用存档的原 v1。若用户另选了假设的背包 v2，系统同时列出服装、建筑各自要求 v1 的冲突。只有提供兼容的联动版本并选入同一草稿，才可继续。资源库中某个包被删除也不应阻止打开或查询使用它的旧修订。
+`std.clothing` v1 和 [std.building](../../packs/rpg/building/blueprint.mw) v1 都要求 `std.inventory` v1。若资源库中背包已经被替换为另一个 v1 文档，安装服装仍沿用存档的原 v1。若用户另选了假设的背包 v2，系统同时列出服装、建筑各自要求 v1 的冲突。只有提供兼容的联动版本并选入同一草稿，才可继续。资源库中某个包被删除也不应阻止打开或查询使用它的旧修订。
 
 ## 组件编号与编译
 

@@ -1,0 +1,320 @@
+{
+  "actions": {
+    "Close": {
+      "body": [
+        {
+          "op": "claim",
+          "path": [
+            "passage",
+            "open"
+          ],
+          "target": "door"
+        },
+        {
+          "component": "Passage",
+          "field": "open",
+          "op": "set_field",
+          "target": "door",
+          "value": "false"
+        }
+      ],
+      "guards": [
+        "has(door, Passage)"
+      ],
+      "params": {
+        "door": "ref(edge)"
+      },
+      "required_perm": "write"
+    },
+    "Move": {
+      "body": [
+        {
+          "component": "Spatial",
+          "fields": {
+            "anchor": "\"\"",
+            "covered_by": "\"\"",
+            "facing": "\"\"",
+            "scene": "destination"
+          },
+          "op": "patch",
+          "target": "actor"
+        },
+        {
+          "fields": {
+            "actor": "actor",
+            "scene": "destination"
+          },
+          "occurrence": "Arrived",
+          "op": "emit"
+        }
+      ],
+      "guards": [
+        "has(via, Route) and has(destination, Scene) and get(via, Passage.open)",
+        "not has(via, Lock) or not get(via, Lock.locked)",
+        "get(actor, Spatial.scene) == get(via, Route.a) and destination == get(via, Route.b) or get(via, Route.bidirectional) and get(actor, Spatial.scene) == get(via, Route.b) and destination == get(via, Route.a)"
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "destination": "ref(node)",
+        "via": "ref(edge)"
+      },
+      "required_perm": "write"
+    },
+    "Open": {
+      "body": [
+        {
+          "op": "claim",
+          "path": [
+            "passage",
+            "open"
+          ],
+          "target": "door"
+        },
+        {
+          "component": "Passage",
+          "field": "open",
+          "op": "set_field",
+          "target": "door",
+          "value": "true"
+        }
+      ],
+      "guards": [
+        "has(door, Passage) and (not has(door, Lock) or not get(door, Lock.locked))"
+      ],
+      "params": {
+        "door": "ref(edge)"
+      },
+      "required_perm": "write"
+    },
+    "Place": {
+      "body": [
+        {
+          "component": "Spatial",
+          "field": "scene",
+          "op": "set_field",
+          "target": "actor",
+          "value": "scene"
+        },
+        {
+          "fields": {
+            "actor": "actor",
+            "scene": "scene"
+          },
+          "occurrence": "Arrived",
+          "op": "emit"
+        }
+      ],
+      "guards": [
+        "not has(actor, Spatial) and has(scene, Scene)"
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "scene": "ref(node)"
+      },
+      "required_perm": "author"
+    },
+    "Pose": {
+      "body": [
+        {
+          "component": "Spatial",
+          "fields": {
+            "anchor": "anchor",
+            "covered_by": "covered_by",
+            "facing": "facing"
+          },
+          "op": "patch",
+          "target": "actor"
+        }
+      ],
+      "guards": [
+        "has(actor, Spatial)"
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "anchor": "str",
+        "covered_by": "str",
+        "facing": "str"
+      },
+      "required_perm": "write"
+    },
+    "SetLock": {
+      "body": [
+        {
+          "op": "claim",
+          "path": [
+            "passage",
+            "lock"
+          ],
+          "target": "door"
+        },
+        {
+          "component": "Lock",
+          "field": "locked",
+          "op": "set_field",
+          "target": "door",
+          "value": "locked"
+        }
+      ],
+      "guards": [
+        "has(door, Lock) and get(door, Lock.key) == key and not get(door, Passage.open)"
+      ],
+      "params": {
+        "door": "ref(edge)",
+        "key": "ref(node)",
+        "locked": "bool"
+      },
+      "required_perm": "write"
+    }
+  },
+  "capabilities": {
+    "Located": {
+      "expr": "has(self, Spatial)"
+    }
+  },
+  "components": {
+    "Environment": {
+      "fields": {
+        "humidity": {
+          "default": 50,
+          "max": 100,
+          "min": 0,
+          "type": "int"
+        },
+        "lighting": {
+          "default": "daylight",
+          "type": "str"
+        },
+        "temperature": {
+          "default": 20,
+          "type": "int"
+        }
+      },
+      "requires": [
+        "Scene"
+      ],
+      "target": "node"
+    },
+    "Lock": {
+      "fields": {
+        "key": {
+          "type": "ref(node)"
+        },
+        "locked": {
+          "type": "bool"
+        }
+      },
+      "requires": [
+        "Passage"
+      ],
+      "target": "edge"
+    },
+    "Passage": {
+      "edge_index": true,
+      "fields": {
+        "open": {
+          "type": "bool"
+        }
+      },
+      "target": "edge"
+    },
+    "Route": {
+      "fields": {
+        "a": {
+          "type": "ref(node)"
+        },
+        "b": {
+          "type": "ref(node)"
+        },
+        "bidirectional": {
+          "type": "bool"
+        }
+      },
+      "requires": [
+        "Passage"
+      ],
+      "target": "edge"
+    },
+    "Scene": {
+      "fields": {
+        "name": {
+          "type": "str"
+        },
+        "privacy": {
+          "default": "public",
+          "type": "str"
+        }
+      },
+      "target": "node"
+    },
+    "Spatial": {
+      "fields": {
+        "anchor": {
+          "default": "",
+          "type": "str"
+        },
+        "covered_by": {
+          "default": "",
+          "type": "str"
+        },
+        "facing": {
+          "default": "",
+          "type": "str"
+        },
+        "scene": {
+          "type": "ref(node)"
+        }
+      },
+      "target": "node"
+    },
+    "Transmission": {
+      "fields": {
+        "smell": {
+          "max": 100,
+          "min": 0,
+          "type": "int"
+        },
+        "sound": {
+          "max": 100,
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "requires": [
+        "Passage"
+      ],
+      "target": "edge"
+    }
+  },
+  "format": "meanwhile.blueprint/2",
+  "occurrences": {
+    "Arrived": {
+      "fields": {
+        "actor": "ref(node)",
+        "scene": "ref(node)"
+      }
+    }
+  },
+  "pack": {
+    "id": "std.spatial",
+    "version": 1
+  },
+  "views": {
+    "Position": {
+      "body": [
+        {
+          "fields": {
+            "anchor": "get(actor, Spatial.anchor)",
+            "covered_by": "get(actor, Spatial.covered_by)",
+            "facing": "get(actor, Spatial.facing)",
+            "scene": "get(actor, Spatial.scene)"
+          },
+          "op": "project",
+          "where": "has(actor, Spatial)"
+        }
+      ],
+      "params": {
+        "actor": "ref(node)"
+      }
+    }
+  }
+}

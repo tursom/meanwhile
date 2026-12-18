@@ -8,12 +8,12 @@ use std::{collections::BTreeMap, sync::Arc};
 use Value::{Bool, Int, List, Ref};
 
 const RPG: [&str; 3] = [
-    include_str!("../../../../../../packs/std/time_stepped/blueprint.yaml"),
-    include_str!("../../../../../../packs/rpg/spatial/blueprint.yaml"),
-    include_str!("../../../../../../packs/rpg/speech/blueprint.yaml"),
+    include_str!("../../../../../../schema/blueprints/std.time_stepped.json"),
+    include_str!("../../../../../../schema/blueprints/std.spatial.json"),
+    include_str!("../../../../../../schema/blueprints/std.speech.json"),
 ];
 const KM: [&str; 3] = [
-    include_str!("../../../../../../packs/std/time_wall/blueprint.yaml"),
+    include_str!("../../../../../../schema/blueprints/std.time_wall.json"),
     include_str!("../../../../../../packs/km/api/blueprint.yaml"),
     include_str!("../../../../../../packs/km/collab/blueprint.yaml"),
 ];
@@ -89,7 +89,13 @@ impl Case {
     fn with_bridges(docs: &[&str], bridges: Vec<BridgeSpec>) -> Self {
         let docs = docs
             .iter()
-            .map(|s| BlueprintDoc::from_yaml(s).unwrap())
+            .map(|s| {
+                if s.trim_start().starts_with('{') {
+                    BlueprintDoc::from_json(s).unwrap()
+                } else {
+                    BlueprintDoc::from_yaml(s).unwrap()
+                }
+            })
             .collect::<Vec<_>>();
         let cache = Arc::new(PlanCache::new(4));
         let packs = cache.get_or_compile(&docs).unwrap();

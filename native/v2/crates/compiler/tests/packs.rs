@@ -5,16 +5,26 @@ use meanwhile_compiler::{compile_pack_set, PlanCache};
 use meanwhile_model::{ErrorCode, Hash32};
 use std::sync::{Arc, Barrier};
 
-const A: [&str; 3] = [
-    include_str!("../../../../../packs/std/time_stepped/blueprint.yaml"),
-    include_str!("../../../../../packs/rpg/speech/blueprint.yaml"),
-    include_str!("../../../../../packs/rpg/spatial/blueprint.yaml"),
-];
-const B: [&str; 3] = [
-    include_str!("../../../../../packs/km/collab/blueprint.yaml"),
-    include_str!("../../../../../packs/km/api/blueprint.yaml"),
-    include_str!("../../../../../packs/std/time_wall/blueprint.yaml"),
-];
+fn rpg_docs() -> [BlueprintDoc; 3] {
+    [
+        include_str!("../../../../../schema/blueprints/std.time_stepped.json"),
+        include_str!("../../../../../schema/blueprints/std.speech.json"),
+        include_str!("../../../../../schema/blueprints/std.spatial.json"),
+    ]
+    .map(|src| BlueprintDoc::from_json(src).unwrap())
+}
+
+const COLLAB: &str = include_str!("../../../../../packs/km/collab/blueprint.yaml");
+const API: &str = include_str!("../../../../../packs/km/api/blueprint.yaml");
+const TIME_WALL: &str = include_str!("../../../../../schema/blueprints/std.time_wall.json");
+
+fn km_docs() -> [BlueprintDoc; 3] {
+    [
+        parse(COLLAB),
+        parse(API),
+        BlueprintDoc::from_json(TIME_WALL).unwrap(),
+    ]
+}
 
 fn parse(src: &str) -> BlueprintDoc {
     BlueprintDoc::from_yaml(src).unwrap()
@@ -22,7 +32,7 @@ fn parse(src: &str) -> BlueprintDoc {
 
 #[test]
 fn step_slots_event_fields_cross_pack_edge_guard_and_map() {
-    let docs = A.map(parse);
+    let docs = rpg_docs();
     let plan = compile_pack_set(&docs).unwrap();
     let action = &plan.actions["std.time_stepped.Advance"];
     assert!(matches!(
@@ -97,7 +107,7 @@ fn step_slots_event_fields_cross_pack_edge_guard_and_map() {
 
 #[test]
 fn closure_is_deterministic_and_content_addressed() {
-    let mut docs = B.map(parse);
+    let mut docs = km_docs();
     let a = compile_pack_set(&docs).unwrap();
     assert_eq!(
         a.pack_order
@@ -120,7 +130,7 @@ fn closure_is_deterministic_and_content_addressed() {
     };
     assert_eq!(required_comps, &["km.api.Invocation", "km.api.Attempt"]);
     docs.reverse();
-    docs[0] = parse(&format!("# note\n{}", B[2]));
+    docs[2] = parse(&format!("# note\n{COLLAB}"));
     let b = compile_pack_set(&docs).unwrap();
     assert_eq!(a.pack_digest, b.pack_digest);
     assert_eq!(a.comp_by_name, b.comp_by_name);
@@ -190,7 +200,7 @@ views:
 
 #[test]
 fn lru_hits_refresh_order_and_capacity_zero_disables_reuse() {
-    let docs = A.map(parse);
+    let docs = rpg_docs();
     let cache = PlanCache::new(2);
     let first = cache.get_or_compile(&docs[..1]).unwrap();
     let second = cache.get_or_compile(&docs[2..]).unwrap();
@@ -222,7 +232,7 @@ fn lru_hits_refresh_order_and_capacity_zero_disables_reuse() {
 fn concurrent_cache_misses_share_one_plan() {
     let cache = PlanCache::new(1);
     let gate = Barrier::new(8);
-    let docs = B.map(parse);
+    let docs = km_docs();
     std::thread::scope(|s| {
         let threads: Vec<_> = (0..8)
             .map(|_| {

@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) const MAX_DEPTH: usize = 64;
+pub(super) const NOT_POWER: u8 = 3;
+pub(super) const NEG_POWER: u8 = 7;
+
 pub(super) fn tokens(mut input: &str) -> Parsed<Vec<&str>> {
     let mut result = vec![];
     while !input.is_empty() {

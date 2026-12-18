@@ -28,7 +28,8 @@ class Token:
 _ID = r'[a-zA-Z_][a-zA-Z_0-9]*'
 IDENT = re.compile(_ID)
 _TOKEN = re.compile(rf'\s+|//[^\n]*|{_ID}|[0-9]+|"(?:[^"\\\r\n]|\\["\\nrt])*"|'
-                    r'::|->|<-|==|!=|<=|>=|[.{}()\[\],:@?=+*/%<>-]')
+                    r"'(?:[^'\\\r\n]|\\['\\nrt])*'|"
+                    r'::|<->|->|<-|==|!=|<=|>=|[.{}()\[\],:@?=+*/%<>-]')
 
 
 def tokenize(source: str, filename: str) -> list[Token]:
@@ -42,7 +43,7 @@ def tokenize(source: str, filename: str) -> list[Token]:
         match = _TOKEN.match(source, pos)
         if not match:
             char = source[pos]
-            message = 'invalid or unterminated string' if char == '"' else f'unexpected character {char!r}'
+            message = 'invalid or unterminated string' if char in ('"', "'") else f'unexpected character {char!r}'
             raise MwError(Token(char, filename, line, col), message)
         text = match[0]
         if not text.isspace() and not text.startswith('//'):

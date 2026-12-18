@@ -1,17 +1,21 @@
 use meanwhile_blueprint::{ActionPlan, ActionStmt, BlueprintDoc};
 use meanwhile_model::{ActionPerm, CompTypeId};
-const FIXTURES: [&str; 6] = [
-    include_str!("../../../../../packs/std/time_stepped/blueprint.yaml"),
-    include_str!("../../../../../packs/std/time_wall/blueprint.yaml"),
-    include_str!("../../../../../packs/rpg/spatial/blueprint.yaml"),
-    include_str!("../../../../../packs/rpg/speech/blueprint.yaml"),
+const STD: [&str; 4] = [
+    include_str!("../../../../../schema/blueprints/std.time_stepped.json"),
+    include_str!("../../../../../schema/blueprints/std.time_wall.json"),
+    include_str!("../../../../../schema/blueprints/std.spatial.json"),
+    include_str!("../../../../../schema/blueprints/std.speech.json"),
+];
+const KM: [&str; 2] = [
     include_str!("../../../../../packs/km/api/blueprint.yaml"),
     include_str!("../../../../../packs/km/collab/blueprint.yaml"),
 ];
 #[test]
 fn roundtrip_six_documents() {
-    for src in FIXTURES {
-        let doc = BlueprintDoc::from_yaml(src).unwrap();
+    let std_docs = STD.into_iter().map(BlueprintDoc::from_json);
+    let km_docs = KM.into_iter().map(BlueprintDoc::from_yaml);
+    for doc in std_docs.chain(km_docs) {
+        let doc = doc.unwrap();
         assert_eq!(doc.pack.version, 1);
         let bytes = doc.canonical_bytes();
         assert_eq!(
@@ -27,12 +31,33 @@ fn roundtrip_six_documents() {
             bytes
         );
     }
-    let doc = BlueprintDoc::from_yaml(FIXTURES[0]).unwrap();
+    let doc = BlueprintDoc::from_json(STD[0]).unwrap();
     assert_eq!(doc.indexes["stepped_due"].name, "stepped_due");
-    assert_eq!(doc.span("components.SteppedClock.fields.now").line, 7);
 }
 #[test]
 fn strict_nested_decoding() {
+    let yaml = r#"format: meanwhile.blueprint/2
+pack: {id: demo, version: 1}
+components:
+  Counter:
+    target: node
+    fields:
+      count: {type: int}
+actions:
+  Tick:
+    required_perm: write
+    body:
+      - op: step_loop
+        clock: counter
+        target: '1'
+        component: Counter
+        field: count
+        index: due
+        body: []
+"#;
+    let doc = BlueprintDoc::from_yaml(yaml).unwrap();
+    let span = doc.span("components.Counter.fields.count");
+    assert_eq!((span.line, span.col), (7, 7));
     for (source, bad) in [
         ("target: node", "target: node\n    typo: true"),
         ("op: step_loop", "op: step_loop\n        xx: a"),
@@ -41,11 +66,11 @@ fn strict_nested_decoding() {
         ("version: 1", "version: 1, owner: z"),
     ] {
         assert!(
-            BlueprintDoc::from_yaml(&FIXTURES[0].replace(source, bad)).is_err(),
+            BlueprintDoc::from_yaml(&yaml.replace(source, bad)).is_err(),
             "{bad}"
         );
     }
-    assert!(BlueprintDoc::from_yaml(&format!("{}\nextra: a", FIXTURES[0])).is_err());
+    assert!(BlueprintDoc::from_yaml(&format!("{yaml}extra: a")).is_err());
 }
 
 #[test]

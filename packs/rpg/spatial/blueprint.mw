@@ -1,0 +1,95 @@
+pack std.spatial @1
+
+component Scene on node {
+    name: str,
+    privacy: str = "public",
+}
+
+component Environment on node requires Scene {
+    lighting: str = "daylight",
+    temperature: int = 20,
+    humidity: int min 0 max 100 = 50,
+}
+
+component Spatial on node {
+    scene: node,
+    anchor: str = "",
+    facing: str = "",
+    covered_by: str = "",
+}
+
+component Passage on edge indexed { open: bool }
+
+// The map supplies immutable endpoint references on walkable edges.
+// Sound-only links do not grant a route.
+component Route on edge requires Passage {
+    a: node,
+    b: node,
+    bidirectional: bool,
+}
+
+component Lock on edge requires Passage {
+    locked: bool,
+    key: node,
+}
+
+component Transmission on edge requires Passage {
+    sound: int min 0 max 100,
+    smell: int min 0 max 100,
+}
+
+capability Located = self has Spatial
+
+event Arrived(actor: node, scene: node)
+
+action Place(actor: node, scene: node) requires author {
+    guard actor lacks Spatial and scene has Scene
+
+    set actor:Spatial.scene = scene
+    emit Arrived { actor, scene }
+}
+
+action Move(actor: node, via: edge, destination: node) requires write {
+    guard via has Route and destination has Scene and via:Passage.open
+    guard via lacks Lock or not via:Lock.locked
+    guard (actor:Spatial.scene == via:Route.a and destination == via:Route.b)
+        or (via:Route.bidirectional and actor:Spatial.scene == via:Route.b and destination == via:Route.a)
+
+    patch actor:Spatial { scene: destination, anchor: "", facing: "", covered_by: "" }
+    emit Arrived { actor, scene: destination }
+}
+
+action Pose(actor: node, anchor: str, facing: str, covered_by: str) requires write {
+    guard actor has Spatial
+    patch actor:Spatial { anchor, facing, covered_by }
+}
+
+action SetLock(door: edge, key: node, locked: bool) requires write {
+    guard door has Lock and door:Lock.key == key and not door:Passage.open
+
+    claim door path passage.lock
+    set door:Lock.locked = locked
+}
+
+action Open(door: edge) requires write {
+    guard door has Passage and (door lacks Lock or not door:Lock.locked)
+
+    claim door path passage.open
+    set door:Passage.open = true
+}
+
+action Close(door: edge) requires write {
+    guard door has Passage
+
+    claim door path passage.open
+    set door:Passage.open = false
+}
+
+view Position(actor: node) {
+    project where actor has Spatial {
+        scene: actor:Spatial.scene,
+        anchor: actor:Spatial.anchor,
+        facing: actor:Spatial.facing,
+        covered_by: actor:Spatial.covered_by,
+    }
+}

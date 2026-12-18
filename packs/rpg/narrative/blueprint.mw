@@ -1,0 +1,297 @@
+pack std.narrative @1
+use std.speech @1
+use std.cognition @1
+use std.inventory @1
+
+// Supply fresh nodes for turns, blocks, receipts and hearing records. A host can
+// submit Begin ... Seal as a single batch. Markdown and escaping belong to the UI.
+
+component Speaker on node { name: str }
+
+component Turn on node {
+    controlled: node,
+    style: str,
+    blocks: int min 0 max 256 = 0,
+    payments: int min 0 = 0,
+    sealed: bool = false,
+}
+
+component Block on node {
+    turn: node,
+    ordinal: int min 0,
+    kind: str,
+    text: str,
+    speaker: str = "",
+    language: str = "",
+    translation: str = "",
+    mode: str = "",
+    payment: int min -1 = -1,
+}
+
+component Format on node {
+    kind: str,
+    mode: str,
+}
+
+component PendingHearing on node {
+    hearing: node,
+    armed: bool,
+}
+
+component Hearing on node {
+    turn: node,
+    listener: node,
+    precision: str,
+    display: str,
+    address: str,
+    words: str,
+}
+
+component Wallet on node { cash: int min 0 }
+
+component Payment on node {
+    turn: node,
+    number: int min 0,
+    direction: str,
+    amount: int min 1,
+    reason: str,
+    balance: int min 0,
+}
+
+component EventRef on node requires Block { receipt: node }
+
+index reading_order on Block order by (turn, ordinal, entity_id)
+
+predicate open_turn(turn: node) = turn has Turn and not turn:Turn.sealed
+
+predicate readable(reader: node, turn: node) =
+    turn has Turn and turn:Turn.sealed and turn:Turn.controlled == reader
+
+predicate attributed(kind: str) =
+    kind == 'narrative.Thought' or kind == 'narrative.Message' or kind == 'narrative.Letter'
+
+predicate prose(kind: str) =
+    kind == 'narrative.Paragraph' or kind == 'narrative.Action' or kind == 'narrative.Sound'
+        or kind == 'narrative.Heading' or attributed(kind: kind)
+
+// No trim or regex builtin. Use canonical input without leading ASCII whitespace.
+predicate text_present(text: str) = text >= '!'
+
+predicate identified(anonymous: bool, hearing: node, subjective: bool) =
+    not anonymous and not subjective and hearing:Hearing.precision == 'clear'
+        and len(hearing:Hearing.display) > 0
+
+predicate label(anonymous: bool, hearing: node, subjective: bool) =
+    choose(identified(anonymous: anonymous, hearing: hearing, subjective: subjective),
+        hearing:Hearing.display,
+        choose(not anonymous and len(hearing:Hearing.address) > 0, hearing:Hearing.address,
+            choose(hearing:Hearing.precision == 'self', 'self', 'anonymous')))
+
+event Append(turn: node, block: node, kind: str, text: str)
+event Quoted(turn: node, block: node, hearing: node, anonymous: bool, subjective: bool)
+event Sealed(turn: node, controlled: node, blocks: int)
+
+action Begin(turn: node, controlled: node, style: str) requires write {
+    guard turn lacks Turn and controlled has Speaker
+    guard style == 'novel' or style == 'script' or style == 'dialogue'
+    patch turn:Turn { controlled, style }
+}
+
+action Text(turn: node, block: node, kind: str, text: str) requires write {
+    guard prose(kind: kind) and text_present(text: text)
+    emit Append { turn, block, kind, text }
+}
+
+action Attributed(turn: node, block: node, kind: str, speaker: node, text: str) requires write {
+    guard attributed(kind: kind) and speaker has Speaker and text_present(text: text)
+
+    emit Append { turn, block, kind, text }
+    set block:Block.speaker = speaker:Speaker.name
+}
+
+action Dialogue(turn: node, block: node, speaker: node, text: str, language: str,
+    translation: str) requires write {
+    guard speaker has Speaker and text_present(text: text)
+    guard language == '' or (len(language) >= 2 and not contains(language, ' '))
+    guard translation == '' or text_present(text: translation)
+
+    emit Append { turn, block, kind: 'narrative.Dialogue', text }
+    patch block:Block { speaker: speaker:Speaker.name, language, translation }
+}
+
+action SceneBreak(turn: node, block: node) requires write {
+    emit Append { turn, block, kind: 'narrative.SceneBreak', text: '' }
+}
+
+action Declare(declaration: node, kind: str, mode: str) requires author {
+    guard contains(kind, '.') and not starts_with(kind, '.') and not starts_with(kind, 'narrative.')
+        and not starts_with(kind, 'std.narrative.')
+    guard mode == 'quote' or mode == 'italic' or mode == 'bold' or mode == 'plain'
+    guard declaration lacks Format or kind == declaration:Format.kind
+    patch declaration:Format { kind, mode }
+}
+
+action Custom(turn: node, block: node, declaration: node, text: str) requires write {
+    guard declaration has Format and text_present(text: text)
+
+    emit Append { turn, block, kind: declaration:Format.kind, text }
+    set block:Block.mode = declaration:Format.mode
+}
+
+// In one batch reserve, execute speech, then reference the record. If no
+// Heard reaches this listener, Utterance closes the slot without a block.
+action ReserveHearing(turn: node, hearing: node) requires write {
+    guard open_turn(turn: turn) and hearing lacks Hearing
+    guard turn:Turn.controlled lacks PendingHearing or not turn:Turn.controlled:PendingHearing.armed
+
+    patch hearing:Hearing {
+        turn,
+        listener: turn:Turn.controlled,
+        precision: 'missed',
+        display: '',
+        address: '',
+        words: '',
+    }
+    patch turn:Turn.controlled:PendingHearing { hearing, armed: true }
+}
+
+// Trusted occurrence-time projection supplied by the hearing system. No live
+// speaker lookup and no words or identifying labels for inaudible speech.
+action RecordHearing(turn: node, hearing: node, listener: node, precision: str, display: str, address: str,
+    words: str) requires system_sync {
+    guard open_turn(turn: turn) and hearing lacks Hearing and listener == turn:Turn.controlled
+    guard precision == 'clear' or precision == 'self' or precision == 'muffled' or precision == 'missed'
+    guard choose(precision == 'missed' or precision == 'muffled',
+        words == '' and display == '' and address == '',
+        text_present(text: words) and len(words) <= 240)
+    patch hearing:Hearing { turn, listener, precision, display, address, words }
+}
+
+action Utterance(turn: node, block: node, hearing: node, anonymous: bool, subjective: bool) requires write {
+    guard open_turn(turn: turn) and hearing has Hearing and hearing:Hearing.turn == turn
+    guard hearing:Hearing.listener == turn:Turn.controlled
+    emit Quoted { turn, block, hearing, anonymous, subjective }
+}
+
+// Record the post-transfer balance while it is current. Unrelated transfers
+// consume an ordinal, but never acquire a displayable direction or balance.
+action Pay(turn: node, receipt: node, payer: node, payee: node, amount: int, reason: str) requires approve {
+    guard open_turn(turn: turn) and receipt lacks Payment and payer != payee
+    guard payer has Wallet and payee has Wallet and amount > 0 and amount <= payer:Wallet.cash
+        and text_present(text: reason)
+
+    transfer amount from payer to payee field Wallet.cash
+    patch receipt:Payment {
+        turn,
+        number: turn:Turn.payments,
+        direction: choose(turn:Turn.controlled == payer, 'expense',
+            choose(turn:Turn.controlled == payee, 'income', '')),
+        balance: choose(turn:Turn.controlled == payer
+            or turn:Turn.controlled == payee, turn:Turn.controlled:Wallet.cash, 0),
+        amount,
+        reason,
+    }
+    set turn:Turn.payments = turn:Turn.payments + 1
+}
+
+action Event(turn: node, block: node, receipt: node) requires write {
+    guard receipt has Payment and receipt:Payment.turn == turn and receipt:Payment.direction != ''
+
+    emit Append { turn, block, kind: 'narrative.Event', text: '' }
+    set block:Block.payment = receipt:Payment.number
+    patch block:EventRef { receipt }
+}
+
+action Seal(turn: node) requires write {
+    guard open_turn(turn: turn) and turn:Turn.blocks > 0
+
+    set turn:Turn.sealed = true
+    emit Sealed { turn, controlled: turn:Turn.controlled, blocks: turn:Turn.blocks }
+}
+
+on std.spatial::Arrived {
+    emit std.inventory::Arrived { actor: event.actor, scene: event.scene }
+}
+
+// Connect the RPG hearing projection to the domain-neutral observer. Keep
+// the speaker's objective identity out of the observer's decision input.
+on std.speech::Heard {
+    emit std.cognition::Perceived { recipient: event.recipient, text: event.text }
+}
+
+// Heard has no speaker or address. Only quote words actually delivered.
+on std.speech::Heard when event.recipient has PendingHearing and event.recipient:PendingHearing.armed {
+    patch event.recipient:PendingHearing.hearing:Hearing { precision: 'clear', words: event.text }
+    set event.recipient:PendingHearing.armed = false
+}
+
+on Quoted when event.turn:Turn.controlled has PendingHearing
+    and event.turn:Turn.controlled:PendingHearing.armed
+    and event.turn:Turn.controlled:PendingHearing.hearing == event.hearing {
+    set event.turn:Turn.controlled:PendingHearing.armed = false
+}
+
+on Sealed when event.controlled has PendingHearing and event.controlled:PendingHearing.armed
+    and event.controlled:PendingHearing.hearing:Hearing.turn == event.turn {
+    set event.controlled:PendingHearing.armed = false
+}
+
+on Append {
+    check open_turn(turn: event.turn) and event.turn:Turn.blocks < 256 and event.block lacks Block
+    patch event.block:Block {
+        turn: event.turn,
+        ordinal: event.turn:Turn.blocks,
+        kind: event.kind,
+        text: event.text,
+    }
+    set event.turn:Turn.blocks = event.turn:Turn.blocks + 1
+}
+
+on Quoted when event.hearing:Hearing.precision != 'missed' {
+    emit Append {
+        turn: event.turn,
+        block: event.block,
+        kind: choose(identified(anonymous: event.anonymous, hearing: event.hearing,
+            subjective: event.subjective), 'narrative.Dialogue', 'narrative.Paragraph'),
+        text: event.hearing:Hearing.words,
+    }
+    patch event.block:Block {
+        speaker: label(anonymous: event.anonymous, hearing: event.hearing, subjective: event.subjective),
+        mode: event.hearing:Hearing.precision,
+    }
+}
+
+query Plain(reader: node, turn: node) {
+    scan reading_order prefix (turn) limit 256
+    project where readable(reader: reader, turn: turn) and len(node:Block.text) > 0 {
+        text: node:Block.text,
+        translation: node:Block.translation,
+    }
+}
+
+query Events(reader: node, turn: node) {
+    scan reading_order prefix (turn) limit 256
+    project where readable(reader: reader, turn: turn) and node has EventRef {
+        ordinal: node:Block.ordinal,
+        payment: node:Block.payment,
+        amount: node:EventRef.receipt:Payment.amount,
+        reason: node:EventRef.receipt:Payment.reason,
+        direction: node:EventRef.receipt:Payment.direction,
+        balance: node:EventRef.receipt:Payment.balance,
+    }
+}
+
+view TurnView(reader: node, turn: node) {
+    scan reading_order prefix (turn) limit 256
+    project where readable(reader: reader, turn: turn) {
+        ordinal: node:Block.ordinal,
+        style: turn:Turn.style,
+        kind: node:Block.kind,
+        text: node:Block.text,
+        speaker: node:Block.speaker,
+        language: node:Block.language,
+        translation: node:Block.translation,
+        mode: node:Block.mode,
+        payment: node:Block.payment,
+    }
+}

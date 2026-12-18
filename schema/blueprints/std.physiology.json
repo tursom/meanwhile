@@ -1,0 +1,714 @@
+{
+  "actions": {
+    "Bind": {
+      "body": [
+        {
+          "body": [
+            {
+              "expr": "node == clock",
+              "op": "guard"
+            },
+            {
+              "component": "Rhythm",
+              "fields": {
+                "clock": "clock",
+                "through": "get(clock, std.time_stepped.SteppedClock.now)"
+              },
+              "op": "patch",
+              "target": "owner"
+            }
+          ],
+          "graph": {
+            "direction": "incoming",
+            "edge_filter": {
+              "primary_comp": "Regulates"
+            },
+            "limit": 2,
+            "op": "neighbors"
+          },
+          "limit": 1,
+          "op": "for_each",
+          "seed": "owner"
+        },
+        {
+          "expr": "has(owner, Rhythm)",
+          "op": "guard"
+        }
+      ],
+      "guards": [
+        "not has(owner, Rhythm) and (has(owner, Reservoir) or has(owner, Bladder) or has(owner, Secretion))",
+        "has(clock, std.time_stepped.SteppedClock) and get(clock, std.time_stepped.SteppedClock.unit) == \"minute\"",
+        "not has(owner, Reservoir) or get(owner, Reservoir.current) <= get(owner, Reservoir.capacity) and get(owner, Reservoir.fill_minutes) > 0",
+        "not has(owner, Bladder) or get(owner, Bladder.other_volume) <= get(owner, Bladder.current) and get(owner, Bladder.current) <= get(owner, Bladder.capacity) and get(owner, Bladder.cycle_minutes) > 0"
+      ],
+      "params": {
+        "clock": "ref(node)",
+        "owner": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "DrainBladder": {
+      "body": [
+        {
+          "component": "Bladder",
+          "fields": {
+            "current": "drained(amount, get(owner, Bladder.current))",
+            "other_content": "choose(get(owner, Bladder.other_volume) == 0 or amount >= get(owner, Bladder.current), \"无\", get(owner, Bladder.other_content))",
+            "other_volume": "min_non_null(get(owner, Bladder.other_volume), drained(amount, get(owner, Bladder.current)))",
+            "overflowing": "false"
+          },
+          "op": "patch",
+          "target": "owner"
+        }
+      ],
+      "guards": [
+        "amount > 0 and has(owner, Bladder) and get(owner, Bladder.current) > 0"
+      ],
+      "params": {
+        "amount": "int",
+        "owner": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "DrainReservoir": {
+      "body": [
+        {
+          "component": "Reservoir",
+          "fields": {
+            "current": "drained(amount, get(owner, Reservoir.current))",
+            "overflowing": "false"
+          },
+          "op": "patch",
+          "target": "owner"
+        }
+      ],
+      "guards": [
+        "amount > 0 and has(owner, Reservoir) and get(owner, Reservoir.current) > 0"
+      ],
+      "params": {
+        "amount": "int",
+        "owner": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "FillBladder": {
+      "body": [
+        {
+          "component": "Bladder",
+          "fields": {
+            "current": "bladder_fill(amount, owner)",
+            "other_content": "content",
+            "other_volume": "other_fill(amount, owner)",
+            "overflowing": "bladder_fill(amount, owner) == get(owner, Bladder.capacity)"
+          },
+          "op": "patch",
+          "target": "owner"
+        }
+      ],
+      "guards": [
+        "amount > 0 and has(owner, Bladder)",
+        "len(content) > 0 and len(content) <= 256 and not starts_with(content, \" \") and not starts_with(content, \"\\t\") and not starts_with(content, \"\\n\") and not starts_with(content, \"\\r\")",
+        "get(owner, Bladder.current) < get(owner, Bladder.capacity) or not get(owner, Bladder.overflowing) or other_fill(amount, owner) != get(owner, Bladder.other_volume) or content != get(owner, Bladder.other_content)"
+      ],
+      "params": {
+        "amount": "int",
+        "content": "str",
+        "owner": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "FillReservoir": {
+      "body": [
+        {
+          "component": "Reservoir",
+          "fields": {
+            "current": "filled(amount, get(owner, Reservoir.capacity), get(owner, Reservoir.current))",
+            "overflowing": "amount >= get(owner, Reservoir.capacity) - get(owner, Reservoir.current)"
+          },
+          "op": "patch",
+          "target": "owner"
+        }
+      ],
+      "guards": [
+        "amount > 0 and has(owner, Reservoir)",
+        "get(owner, Reservoir.current) < get(owner, Reservoir.capacity) or not get(owner, Reservoir.overflowing)"
+      ],
+      "params": {
+        "amount": "int",
+        "owner": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "SetStimulation": {
+      "body": [
+        {
+          "fields": {
+            "intensity": "intensity",
+            "owner": "owner"
+          },
+          "occurrence": "Stimulated",
+          "op": "emit"
+        },
+        {
+          "component": "Secretion",
+          "field": "intensity",
+          "op": "set_field",
+          "target": "owner",
+          "value": "intensity"
+        }
+      ],
+      "guards": [
+        "intensity >= 0 and intensity <= 100 and has(owner, Secretion) and intensity != get(owner, Secretion.intensity)"
+      ],
+      "params": {
+        "intensity": "int",
+        "owner": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "TriggerSecretionBurst": {
+      "body": [
+        {
+          "fields": {
+            "amount": "bolus(get(owner, Secretion.intensity), owner)",
+            "owner": "owner"
+          },
+          "occurrence": "Burst",
+          "op": "emit"
+        }
+      ],
+      "guards": [
+        "has(owner, Secretion) and get(owner, Secretion.intensity) >= get(owner, Secretion.threshold)",
+        "get(owner, Secretion.cooldown_remaining) == 0 and bolus(get(owner, Secretion.intensity), owner) > 0"
+      ],
+      "params": {
+        "owner": "ref(node)"
+      },
+      "required_perm": "write"
+    }
+  },
+  "components": {
+    "Bladder": {
+      "fields": {
+        "capacity": {
+          "min": 0,
+          "type": "int"
+        },
+        "current": {
+          "min": 0,
+          "type": "int"
+        },
+        "cycle_minutes": {
+          "min": 1,
+          "type": "int"
+        },
+        "leaked": {
+          "default": 0,
+          "min": 0,
+          "type": "int"
+        },
+        "other_content": {
+          "type": "str"
+        },
+        "other_volume": {
+          "min": 0,
+          "type": "int"
+        },
+        "overflowing": {
+          "type": "bool"
+        },
+        "produced": {
+          "default": 0,
+          "min": 0,
+          "type": "int"
+        },
+        "progress_minutes": {
+          "min": 0,
+          "type": "int"
+        },
+        "urine_amount": {
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "target": "node"
+    },
+    "Regulates": {
+      "edge_index": true,
+      "target": "edge"
+    },
+    "Reservoir": {
+      "fields": {
+        "capacity": {
+          "min": 0,
+          "type": "int"
+        },
+        "content": {
+          "type": "str"
+        },
+        "current": {
+          "min": 0,
+          "type": "int"
+        },
+        "fill_amount": {
+          "min": 0,
+          "type": "int"
+        },
+        "fill_minutes": {
+          "min": 1,
+          "type": "int"
+        },
+        "leaked": {
+          "default": 0,
+          "min": 0,
+          "type": "int"
+        },
+        "overflowing": {
+          "type": "bool"
+        },
+        "produced": {
+          "default": 0,
+          "min": 0,
+          "type": "int"
+        },
+        "progress_minutes": {
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "target": "node"
+    },
+    "Rhythm": {
+      "fields": {
+        "clock": {
+          "type": "ref(node)"
+        },
+        "through": {
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "target": "node"
+    },
+    "Secretion": {
+      "fields": {
+        "baseline_rate": {
+          "min": 0,
+          "type": "int"
+        },
+        "burst": {
+          "min": 0,
+          "type": "int"
+        },
+        "burst_response": {
+          "min": 0,
+          "type": "int"
+        },
+        "cooldown_minutes": {
+          "min": 0,
+          "type": "int"
+        },
+        "cooldown_remaining": {
+          "min": 0,
+          "type": "int"
+        },
+        "intensity": {
+          "max": 100,
+          "min": 0,
+          "type": "int"
+        },
+        "max_bolus": {
+          "min": 0,
+          "type": "int"
+        },
+        "max_rate": {
+          "min": 0,
+          "type": "int"
+        },
+        "produced": {
+          "min": 0,
+          "type": "int"
+        },
+        "progress": {
+          "max": 99,
+          "min": 0,
+          "type": "int"
+        },
+        "response": {
+          "min": 0,
+          "type": "int"
+        },
+        "threshold": {
+          "max": 100,
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "target": "node"
+    }
+  },
+  "format": "meanwhile.blueprint/2",
+  "occurrences": {
+    "Accumulate": {
+      "fields": {
+        "amount": "int",
+        "owner": "ref(node)",
+        "progress": "int"
+      }
+    },
+    "Burst": {
+      "fields": {
+        "amount": "int",
+        "owner": "ref(node)"
+      }
+    },
+    "Elapsed": {
+      "fields": {
+        "minutes": "int",
+        "owner": "ref(node)"
+      }
+    },
+    "Replenish": {
+      "fields": {
+        "amount": "int",
+        "owner": "ref(node)",
+        "progress": "int"
+      }
+    },
+    "Secreted": {
+      "fields": {
+        "amount": "int",
+        "owner": "ref(node)"
+      }
+    },
+    "Stimulated": {
+      "fields": {
+        "intensity": "int",
+        "owner": "ref(node)"
+      }
+    },
+    "Tick": {
+      "fields": {
+        "clock": "ref(node)",
+        "end": "int",
+        "owner": "ref(node)",
+        "start": "int"
+      }
+    }
+  },
+  "pack": {
+    "id": "std.physiology",
+    "version": 1
+  },
+  "predicates": {
+    "bladder_fill": {
+      "expr": "filled(amount, get(owner, Bladder.capacity), get(owner, Bladder.current))",
+      "params": {
+        "amount": "int",
+        "owner": "ref(node)"
+      }
+    },
+    "bolus": {
+      "expr": "capped(get(owner, Secretion.burst) + get(owner, Secretion.burst_response) * intensity / 100, get(owner, Secretion.max_bolus))",
+      "params": {
+        "intensity": "int",
+        "owner": "ref(node)"
+      }
+    },
+    "capped": {
+      "expr": "choose(limit > 0, min_non_null(amount, limit), amount)",
+      "params": {
+        "amount": "int",
+        "limit": "int"
+      }
+    },
+    "drained": {
+      "expr": "max_non_null(0, current - amount)",
+      "params": {
+        "amount": "int",
+        "current": "int"
+      }
+    },
+    "filled": {
+      "expr": "current + min_non_null(amount, capacity - current)",
+      "params": {
+        "amount": "int",
+        "capacity": "int",
+        "current": "int"
+      }
+    },
+    "other_fill": {
+      "expr": "filled(amount, bladder_fill(amount, owner), get(owner, Bladder.other_volume))",
+      "params": {
+        "amount": "int",
+        "owner": "ref(node)"
+      }
+    },
+    "rate": {
+      "expr": "capped(get(owner, Secretion.baseline_rate) + get(owner, Secretion.response) * get(owner, Secretion.intensity) / 100, get(owner, Secretion.max_rate))",
+      "params": {
+        "owner": "ref(node)"
+      }
+    }
+  },
+  "queries": {
+    "ShowBladder": {
+      "body": [
+        {
+          "fields": {
+            "capacity": "get(owner, Bladder.capacity)",
+            "current": "get(owner, Bladder.current)",
+            "leaked": "get(owner, Bladder.leaked)",
+            "other_content": "get(owner, Bladder.other_content)",
+            "other_volume": "get(owner, Bladder.other_volume)",
+            "overflowing": "get(owner, Bladder.overflowing)",
+            "produced": "get(owner, Bladder.produced)",
+            "progress_minutes": "get(owner, Bladder.progress_minutes)",
+            "urine": "get(owner, Bladder.current) - get(owner, Bladder.other_volume)"
+          },
+          "op": "project",
+          "where": "has(owner, Bladder)"
+        }
+      ],
+      "params": {
+        "owner": "ref(node)"
+      }
+    },
+    "ShowReservoir": {
+      "body": [
+        {
+          "fields": {
+            "capacity": "get(owner, Reservoir.capacity)",
+            "content": "get(owner, Reservoir.content)",
+            "current": "get(owner, Reservoir.current)",
+            "leaked": "get(owner, Reservoir.leaked)",
+            "overflowing": "get(owner, Reservoir.overflowing)",
+            "produced": "get(owner, Reservoir.produced)",
+            "progress_minutes": "get(owner, Reservoir.progress_minutes)"
+          },
+          "op": "project",
+          "where": "has(owner, Reservoir)"
+        }
+      ],
+      "params": {
+        "owner": "ref(node)"
+      }
+    },
+    "ShowSecretion": {
+      "body": [
+        {
+          "fields": {
+            "cooldown_remaining": "get(owner, Secretion.cooldown_remaining)",
+            "intensity": "get(owner, Secretion.intensity)",
+            "produced": "get(owner, Secretion.produced)",
+            "progress": "get(owner, Secretion.progress)",
+            "rate": "rate(owner)"
+          },
+          "op": "project",
+          "where": "has(owner, Secretion)"
+        }
+      ],
+      "params": {
+        "owner": "ref(node)"
+      }
+    }
+  },
+  "reactions": [
+    {
+      "body": [
+        {
+          "body": [
+            {
+              "fields": {
+                "clock": "event.clock",
+                "end": "event.end",
+                "owner": "node",
+                "start": "event.start"
+              },
+              "occurrence": "Tick",
+              "op": "emit"
+            }
+          ],
+          "graph": {
+            "direction": "outgoing",
+            "edge_filter": {
+              "primary_comp": "Regulates"
+            },
+            "limit": 257,
+            "node_filter": "has(node, Rhythm)",
+            "op": "neighbors"
+          },
+          "limit": 256,
+          "op": "for_each",
+          "seed": "event.clock"
+        }
+      ],
+      "on": "std.time_stepped.IntervalElapsed"
+    },
+    {
+      "body": [
+        {
+          "expr": "event.start == get(event.owner, Rhythm.through)",
+          "op": "guard"
+        },
+        {
+          "component": "Rhythm",
+          "field": "through",
+          "op": "set_field",
+          "target": "event.owner",
+          "value": "event.end"
+        },
+        {
+          "fields": {
+            "minutes": "event.end - event.start",
+            "owner": "event.owner"
+          },
+          "occurrence": "Elapsed",
+          "op": "emit"
+        }
+      ],
+      "on": "Tick",
+      "where": "event.clock == get(event.owner, Rhythm.clock) and event.end > get(event.owner, Rhythm.through)"
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "amount": "(get(event.owner, Reservoir.progress_minutes) + event.minutes) / get(event.owner, Reservoir.fill_minutes) * get(event.owner, Reservoir.fill_amount)",
+            "owner": "event.owner",
+            "progress": "choose(get(event.owner, Reservoir.fill_amount) == 0, get(event.owner, Reservoir.progress_minutes), (get(event.owner, Reservoir.progress_minutes) + event.minutes) % get(event.owner, Reservoir.fill_minutes))"
+          },
+          "occurrence": "Replenish",
+          "op": "emit"
+        }
+      ],
+      "on": "Elapsed",
+      "where": "has(event.owner, Reservoir)"
+    },
+    {
+      "body": [
+        {
+          "component": "Reservoir",
+          "fields": {
+            "current": "filled(event.amount, get(event.owner, Reservoir.capacity), get(event.owner, Reservoir.current))",
+            "leaked": "get(event.owner, Reservoir.leaked) + max_non_null(0, event.amount - (get(event.owner, Reservoir.capacity) - get(event.owner, Reservoir.current)))",
+            "overflowing": "event.amount >= get(event.owner, Reservoir.capacity) - get(event.owner, Reservoir.current)",
+            "produced": "get(event.owner, Reservoir.produced) + event.amount",
+            "progress_minutes": "event.progress"
+          },
+          "op": "patch",
+          "target": "event.owner"
+        }
+      ],
+      "on": "Replenish"
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "amount": "(get(event.owner, Bladder.progress_minutes) + event.minutes) / get(event.owner, Bladder.cycle_minutes) * get(event.owner, Bladder.urine_amount)",
+            "owner": "event.owner",
+            "progress": "choose(get(event.owner, Bladder.urine_amount) == 0, get(event.owner, Bladder.progress_minutes), (get(event.owner, Bladder.progress_minutes) + event.minutes) % get(event.owner, Bladder.cycle_minutes))"
+          },
+          "occurrence": "Accumulate",
+          "op": "emit"
+        }
+      ],
+      "on": "Elapsed",
+      "where": "has(event.owner, Bladder)"
+    },
+    {
+      "body": [
+        {
+          "component": "Bladder",
+          "fields": {
+            "current": "bladder_fill(event.amount, event.owner)",
+            "leaked": "get(event.owner, Bladder.leaked) + max_non_null(0, event.amount - (get(event.owner, Bladder.capacity) - get(event.owner, Bladder.current)))",
+            "overflowing": "bladder_fill(event.amount, event.owner) == get(event.owner, Bladder.capacity)",
+            "produced": "get(event.owner, Bladder.produced) + event.amount",
+            "progress_minutes": "event.progress"
+          },
+          "op": "patch",
+          "target": "event.owner"
+        }
+      ],
+      "on": "Accumulate"
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "amount": "(get(event.owner, Secretion.progress) + rate(event.owner) * event.minutes) / 100",
+            "owner": "event.owner"
+          },
+          "occurrence": "Secreted",
+          "op": "emit"
+        },
+        {
+          "component": "Secretion",
+          "fields": {
+            "cooldown_remaining": "drained(event.minutes, get(event.owner, Secretion.cooldown_remaining))",
+            "progress": "(get(event.owner, Secretion.progress) + rate(event.owner) * event.minutes) % 100"
+          },
+          "op": "patch",
+          "target": "event.owner"
+        }
+      ],
+      "on": "Elapsed",
+      "where": "has(event.owner, Secretion)"
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "amount": "bolus(event.intensity, event.owner)",
+            "owner": "event.owner"
+          },
+          "occurrence": "Burst",
+          "op": "emit"
+        }
+      ],
+      "on": "Stimulated",
+      "where": "get(event.owner, Secretion.intensity) < get(event.owner, Secretion.threshold) and event.intensity >= get(event.owner, Secretion.threshold) and get(event.owner, Secretion.cooldown_remaining) == 0 and bolus(event.intensity, event.owner) > 0"
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "amount": "event.amount",
+            "owner": "event.owner"
+          },
+          "occurrence": "Secreted",
+          "op": "emit"
+        },
+        {
+          "component": "Secretion",
+          "field": "cooldown_remaining",
+          "op": "set_field",
+          "target": "event.owner",
+          "value": "get(event.owner, Secretion.cooldown_minutes)"
+        }
+      ],
+      "on": "Burst"
+    },
+    {
+      "body": [
+        {
+          "component": "Secretion",
+          "field": "produced",
+          "op": "set_field",
+          "target": "event.owner",
+          "value": "get(event.owner, Secretion.produced) + event.amount"
+        }
+      ],
+      "on": "Secreted",
+      "where": "event.amount > 0"
+    }
+  ],
+  "requires": [
+    {
+      "id": "std.time_stepped",
+      "version": 1
+    }
+  ]
+}

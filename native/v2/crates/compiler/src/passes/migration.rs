@@ -12,7 +12,7 @@ pub struct Inspection {
 
 pub fn inspect(docs: &[BlueprintDoc]) -> Result<Inspection, KernelError> {
     let packs = Packages::new(docs)?;
-    lower::digest(&packs)?; // same depth and byte limits as strict compilation
+    digest::input_key(&packs)?; // same depth and byte limits as strict compilation
     let mut plan = CompiledPackSet {
         comp_by_name: schema::layout(&packs, &BTreeMap::new())?,
         ..Default::default()
@@ -24,8 +24,10 @@ pub fn inspect(docs: &[BlueprintDoc]) -> Result<Inspection, KernelError> {
     let mut issues = vec![];
     lower::lower_with_diagnostics(&bound, &mut plan, Some(&mut issues))?;
     let mut searches = BTreeMap::new();
-    let mut legacy = CompiledPackSet::default();
-    legacy.enums = plan.enums;
+    let mut legacy = CompiledPackSet {
+        enums: plan.enums,
+        ..Default::default()
+    };
     let mut hash = Sha256::new();
     let mut ids = BTreeMap::new();
     for &doc in &packs.order {

@@ -31,7 +31,7 @@ if __name__ == '__main__' and not __package__:
     as_module(__file__)
 
 from meanwhile.apps.core import MeanwhileError
-from meanwhile.apps.core.local import BlueprintLoader
+from meanwhile.sdk.sources import read_document
 from meanwhile.apps.core.native import NativeEngine
 from meanwhile.contracts import ApplyRequest, AuthorityToken, CommandBatch, CommandCall, ScopeGrant, StoreOptions, Value
 from meanwhile.contracts import packaging
@@ -475,8 +475,8 @@ def open_preview(opening):
     """Compile and initialize a fresh in-memory store. No draft-supplied file paths."""
     paths = ('inventory', 'spatial', 'building', 'clothing')
     requires = {r['id'] for r in opening['blueprint']['requires']}
-    docs = [yaml.load((ROOT / 'packs/rpg' / name / 'blueprint.yaml').read_text(encoding='utf-8'),
-                      Loader=BlueprintLoader) for name in paths if 'std.' + name in requires]
+    docs = [read_document(ROOT / 'packs/rpg' / name / 'blueprint.mw')
+            for name in paths if 'std.' + name in requires]
     options = StoreOptions(docs=[*docs, opening['blueprint']], initial_nodes=opening['initial_nodes'])
     token = AuthorityToken(principal='preview', purpose='user_write', auth_epoch=1,
                            scope_grants={'world': ScopeGrant(perms=['read', 'write', 'author'])})

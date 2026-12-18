@@ -1,0 +1,65 @@
+pack std.speech @1
+use std.spatial @1
+
+// Candidate listeners for a room. A moved listener must still pass the
+// current-location check at the occurrence, before any text is delivered.
+component Listener on edge indexed {}
+
+component Voice on node { enabled: bool }
+
+component Hearing on node { enabled: bool }
+
+event Spoken(source: node, text: str)
+event Heard(recipient: node, text: str)
+event Utterance(speaker: node, origin: node, text: str)
+event InRange(speaker: node, room: node, text: str)
+event Candidate(speaker: node, room: node, recipient: node, text: str)
+
+action Speak(actor: node, text: str) requires write {
+    guard len(text) > 0
+    guard actor has std.spatial::Spatial
+    guard actor lacks Voice or actor:Voice.enabled
+    emit Utterance { speaker: actor, origin: actor:std.spatial::Spatial.scene, text }
+}
+
+action Say(source: node, text: str) requires write {
+    guard len(text) > 0
+    guard source lacks Voice or source:Voice.enabled
+    emit Spoken { source, text }
+}
+
+on Spoken {
+    for node in event.source -> std.spatial::Passage
+        via edge:std.spatial::Passage.open
+            and (edge lacks std.spatial::Transmission or edge:std.spatial::Transmission.sound >= 50)
+        where node lacks std.spatial::Scene and (node lacks Hearing or node:Hearing.enabled)
+        scan 128 limit 128 {
+        deliver heard { recipient: node, text: event.text }
+        emit Heard { recipient: node, text: event.text }
+    }
+}
+
+on Utterance {
+    // Traverse includes the speaker's room once and deduplicates parallel doors.
+    for node in event.origin <-> std.spatial::Passage
+        via edge:std.spatial::Passage.open
+            and (edge lacks std.spatial::Transmission or edge:std.spatial::Transmission.sound >= 50)
+        where node has std.spatial::Scene
+        depth 1 limit 64 {
+        emit InRange { speaker: event.speaker, room: node, text: event.text }
+    }
+}
+
+on InRange {
+    for node in event.room -> Listener
+        where node has std.spatial::Spatial and (node lacks Hearing or node:Hearing.enabled)
+        scan 128 limit 128 {
+        emit Candidate { speaker: event.speaker, recipient: node, room: event.room, text: event.text }
+    }
+}
+
+on Candidate when event.recipient != event.speaker
+    and event.recipient:std.spatial::Spatial.scene == event.room {
+    deliver heard { recipient: event.recipient, text: event.text }
+    emit Heard { recipient: event.recipient, text: event.text }
+}

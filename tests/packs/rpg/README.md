@@ -1,6 +1,6 @@
 # 标准与 RPG 蓝图验收
 
-在仓库根目录运行。两个命令都直接调用 Rust 编译器、内存存储和事务运行时。第二条使用的目录可以完全不含 `packs/rpg/intimacy` 和 `packs/rpg/building`。
+在仓库根目录运行。两个命令都从 `schema/blueprints/std.*.json` 读取标准文档，直接调用 Rust 编译器、内存存储和事务运行时。修改 `packs/{std,rpg}/*/blueprint.mw` 后，先按[开发说明](../../../README.md#开发与验证)执行 `python3 tools/codegen.py --write`，不要手改 JSON。第二条使用的目录可以完全不含 `packs/rpg/intimacy` 和 `packs/rpg/building`。
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/native/v2/target"

@@ -1,0 +1,134 @@
+pack std.cognition @1
+
+facet memory ordinary {
+    page_root: str? = null,
+    vivid_min: int = 70,
+    gist_min: int = 30,
+}
+
+// EpistemicBindingTable rows belong to audit.privileged_facets only.
+// Neither the objective identity nor the binding is a searchable component.
+facet EpistemicBindingTable privileged {
+    objective: node,
+    objective_generation: int min 1,
+    subjective: node,
+    subjective_generation: int min 1,
+}
+
+component Mind on node {
+    execution_mode: str = "passive",
+    perceptions: int min 0 = 0,
+    reactions: int min 0 = 0,
+}
+
+// A host can reserve a fresh page slot for the next perception. No memory
+// is allocated for speech that is filtered out before reaching this actor.
+component PendingPage on node {
+    episode: node,
+    armed: bool,
+    summary: str,
+}
+
+component Memory on node {
+    owner: node,
+    ordinal: int min 1,
+    strength: int min 0 max 100,
+    detail: str,
+    summary: str,
+}
+
+index episodes on Memory where strength >= 30 order by (owner, ordinal, entity_id)
+
+predicate stage(strength: int) =
+    choose(strength >= 70, "vivid", choose(strength >= 30, "gist", "faded"))
+
+event Perceived(recipient: node, text: str)
+
+action SetMode(actor: node, mode: str) requires author {
+    guard mode == "passive" or mode == "reactive" or mode == "agentic"
+
+    claim actor path mind.mode
+    set actor:Mind.execution_mode = mode
+}
+
+action Record(actor: node, episode: node, detail: str, summary: str) requires write {
+    guard episode lacks Memory
+    guard len(detail) > 0 and len(summary) > 0
+    guard actor lacks PendingPage or not actor:PendingPage.armed
+
+    patch actor:PendingPage { episode, armed: true, summary }
+    emit Perceived { recipient: actor, text: detail }
+}
+
+action Reserve(actor: node, episode: node) requires write {
+    guard episode lacks Memory
+    guard actor lacks PendingPage or not actor:PendingPage.armed
+    patch actor:PendingPage { episode, armed: true, summary: "" }
+}
+
+action Summarize(actor: node, episode: node, summary: str) requires write {
+    guard episode:Memory.owner == actor and episode:Memory.strength >= 70
+    guard len(summary) > 0
+    set episode:Memory.summary = summary
+}
+
+action Decay(actor: node, episode: node, loss: int) requires write {
+    guard loss > 0 and episode:Memory.owner == actor
+
+    // If no summary was supplied, there is no gist to retain.
+    set episode:Memory.strength = choose(
+        episode:Memory.strength - loss < 70 and len(episode:Memory.summary) == 0,
+        0, clamp(episode:Memory.strength - loss, 0, 100))
+    // Erase the discarded channels, including for a direct vivid -> faded jump.
+    patch episode:Memory {
+        detail: choose(episode:Memory.strength >= 70, episode:Memory.detail, ""),
+        summary: choose(episode:Memory.strength >= 30, episode:Memory.summary, ""),
+    }
+}
+
+on Perceived {
+    set event.recipient:Mind.perceptions = choose(event.recipient has Mind,
+        event.recipient:Mind.perceptions + 1, 1)
+}
+
+on Perceived when event.recipient has PendingPage and event.recipient:PendingPage.armed {
+    check event.recipient:PendingPage.episode lacks Memory
+    patch event.recipient:PendingPage.episode:Memory {
+        owner: event.recipient,
+        ordinal: event.recipient:Mind.perceptions,
+        detail: event.text,
+        summary: event.recipient:PendingPage.summary,
+        strength: 100,
+    }
+    patch event.recipient:PendingPage { armed: false, summary: "" }
+}
+
+on Perceived when event.recipient has Mind and event.recipient:Mind.execution_mode == "reactive" {
+    set event.recipient:Mind.reactions = event.recipient:Mind.reactions + 1
+    deliver acknowledged { recipient: event.recipient }
+}
+
+on Perceived when event.recipient has Mind and event.recipient:Mind.execution_mode == "agentic" {
+    barrier must_complete respond_to_perception { recipient: event.recipient, text: event.text }
+}
+
+query Recall(actor: node, after: int) {
+    scan episodes prefix (actor) gt after limit 64
+    project {
+        stage: stage(strength: node:Memory.strength),
+        text: choose(node:Memory.strength >= 70, node:Memory.detail, node:Memory.summary),
+        ordinal: node:Memory.ordinal,
+    }
+}
+
+view Retention(episode: node) {
+    project { stage: stage(strength: episode:Memory.strength) }
+}
+
+view State(actor: node) {
+    project {
+        mode: actor:Mind.execution_mode,
+        perceptions: actor:Mind.perceptions,
+        reactions: actor:Mind.reactions,
+    }
+}

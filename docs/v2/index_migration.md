@@ -17,7 +17,7 @@ python -m tools.v2_index_upgrade check --root /srv/backup/v2
 
 `--root` 显式指定一个完整的数据根目录或单个账号目录，后者直接包含 `workspaces/` 或 `library.json`。每个部署、离线目录分别运行。多账号报告用相对路径中的账号目录散列定位，工作区另列出 `workspace` 原名。完整目录迁移会原样复制账号凭据文件和工作区实例密钥，保护备份、报告和输出目录。拒绝符号链接、硬链接及无法识别的目录项。不要把方案、输出或报告写入输入目录。
 
-`--packs` 单独检查默认资源树中的 `*/*/blueprint.yaml`。默认资源由部署方另行审阅、发布，在切换前对准备启用的资源树再检查一次。工具不会改共享 YAML。账号的 `library.json` 和各 `manifest.json` 中的 `docs` 各自检查，更新资源库无法修好已锁定的工作区。
+`--packs` 单独检查默认资源树中的 `*/*/blueprint.mw` 和 `*/*/blueprint.yaml`。默认资源由部署方另行审阅、发布，在切换前对准备启用的资源树再检查一次。工具不会改共享蓝图。账号的 `library.json` 和各 `manifest.json` 中的 `docs` 各自检查，更新资源库无法修好已锁定的工作区。
 
 ## 阅读报告并审定变更
 

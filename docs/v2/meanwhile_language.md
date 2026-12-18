@@ -13,7 +13,7 @@ Python 入口 `from meanwhile.sdk import parse_mw, compile_mw, MwError`。`parse
 
 ## 1. 从一次拾取开始
 
-下面是 [std.inventory](../../packs/rpg/inventory/blueprint.yaml) 的节选。沿着 `PickUp → Relocated → FreeHands` 阅读，可以看到拾取和丢弃为什么能共用同一套位置更新规则。省略的 `movable`、`reachable`、`held` 等定义见原包。
+下面是 [std.inventory](../../packs/rpg/inventory/blueprint.mw) 的节选。沿着 `PickUp → Relocated → FreeHands` 阅读，可以看到拾取和丢弃为什么能共用同一套位置更新规则。省略的 `movable`、`reachable`、`held` 等定义见原包。
 
 ```mw
 pack std.inventory @1
@@ -68,7 +68,8 @@ query Inventory(actor: node) {
 
 - UTF-8，`//` 到行末为注释。缩进仅用于排版。块用 `{}`；参数、字段、集合元素用逗号分隔，允许尾逗号。语句由起始关键字和各自的语法定界，不用分号；换行等价于空格。表达式可以跨行。
 - 标识符区分大小写，首版用 `[A-Za-z_][A-Za-z0-9_]*`。中文可用于注释和字符串。包名用点分段。关键字按上下文识别，`at`、`end` 等可以是字段名。禁止参数遮蔽隐式绑定及布尔、空值和逻辑运算关键字。
-- 字符串只用双引号，支持 `\"`、`\\`、`\n`、`\r`、`\t`。`true`、`false`、`null` 是字面量。整数为有符号 64 位十进制，精确数用 `decimal("1.25")`、`rational("1/3")`，不接受裸浮点数。
+- 字符串可用单引号或双引号，支持转义当前引号以及 `\\`、`\n`、`\r`、`\t`。`true`、`false`、`null` 是字面量。整数为有符号 64 位十进制，精确数用 `decimal("1.25")`、`rational("1/3")`，不接受裸浮点数。
+- 表达式直接跨行书写，不支持用行尾反斜杠续行。输出时按字符串的实际值重新转义，统一使用双引号。例如 `'it\'s "ok"'` 和 `"it's \"ok\""` 都输出为 `"it's \"ok\""`。
 - 同一命名空间内重复声明、重复字段、重复实参均报错，不取最后一个。允许前向引用；保留各反应的源码顺序，不按名称重排。
 
 ### 包、组件和类型
@@ -104,6 +105,8 @@ capability Wearable = self has Garment
 
 字段按 `名称: 类型 [min 下界] [max 上界] [= 默认值]` 书写。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。枚举语法针对当前工作树中的枚举模型，未支持枚举的编译器应明确拒绝。
 
+作用域槽复用字段声明，必须明确选择 `ordinary` 或 `privileged`，对应 `scope_facets` 中的 `privileged` 标志。声明不授予访问权限，也不创建绑定。参见 [std.cognition](../../packs/std/cognition/blueprint.mw)。
+
 ## 3. 表达式与名字
 
 **用 `:` 选择实体上的组件，用 `.` 访问成员。** 例如 `event.item:Placement.at` 先取事件的 `item` 字段，再选中该实体的 `Placement` 组件，最后读取 `at`。组件访问的冒号两侧不留空格；类型标注、具名参数和记录字段的冒号后留一个空格。这是排版约定，解析由语法位置决定，例如 `name: node:Item.name` 中第一个冒号分隔键和值，第二个选择组件。
@@ -122,7 +125,7 @@ capability Wearable = self has Garment
 
 只有实体引用才能继续访问组件。例如 `actor:Health.hp:Identity.name` 中的 `hp` 是 `int`，编译器应在 `Identity` 处报错。引用类型也不保证目标实体拥有相应组件；访问缺失的组件不会自动得到 `null`，可用 `item has Placement and item:Placement.at has Carrier` 逐级短路检查。
 
-运算符从高到低：字段访问、调用及括号；一元 `-`；`* / %`；`+ -`；`== != < <= > >= has lacks`；`not`；`and`；`or`。算术同级左结合，比较不连写，`has/lacks` 右侧是组件名。`and/or` 短路。输出表达式必须按解析树保留分组，不能用字符串替换实现语法糖。
+运算符从高到低：字段访问、调用及括号；一元 `-`；`* / %`；`+ -`；`== != < <= > >= has lacks`；`not`；`and`；`or`。算术同级左结合，比较不连写，`has/lacks` 右侧是组件名。`and/or` 短路。前端按解析树、优先级和结合性输出必要的括号。例如 `((a * b) + c)` 输出为 `a * b + c`，而 `(a + b) * c`、`a - (b - c)` 和 `(a < b) == (b < c)` 保留括号。
 
 自定义谓词调用必须写 `名称: 表达式`，不依赖形参声明顺序。[现有编译器](../../native/v2/crates/compiler/src/passes/expr.rs)按有序映射绑定位置参数，前端检查缺项、多项、重复项，再按形参名排序输出。内建函数仍按位置调用。无显式参数的能力使用隐式 `self`，如 `Wearable(item)`。不支持递归谓词。
 
@@ -194,7 +197,7 @@ deliver alarm { message: item:TimedAlarm.message }
 
 ## 5. 完整试写：步进时钟
 
-下例与 [std.time_stepped](../../packs/std/time_stepped/blueprint.yaml) 对照。[回归测试](../../tests/sdk/test_mw_runtime.py)直接提取这段源码，比较标准文档、编译摘要和内存工作区的运行结果。
+下例与 [std.time_stepped](../../packs/std/time_stepped/blueprint.mw) 对照。[回归测试](../../tests/sdk/test_mw_runtime.py)直接提取这段源码，比较标准文档、编译摘要和内存工作区的运行结果。
 
 ```mw
 pack std.time_stepped @1
@@ -289,6 +292,10 @@ view Clock(clock: node) {
 
 **图遍历。** `seed -> Wakes` 沿出边，`seed <- Wakes` 沿入边；`Wakes` 是主过滤组件，必须有 `edge_index`。首版只绑定固定名 `node`。`where` 编译为图算子的 `node_filter`，不能捕获动作参数或 `event`；循环体可以使用外层参数或事件。`scan 129` 是邻居算子的结果上限，`limit 128` 是循环最多接受的条数。[运行时](../../native/v2/crates/runtime/src/pipeline.rs)在结果不完整或超出循环上限时拒绝执行，不静默处理前 128 条。保留两个数字是为了表达这种区别。
 
+`<->` 表示双向。`via` 用 `edge` 过滤边；`where` 用 `node` 过滤节点。将 `scan N` 换成 `depth N` 表示有界的 `traverse`，它和单跳邻居查询的起点、去重语义不同。两者都必须写循环 `limit`。参见 [std.speech](../../packs/rpg/speech/blueprint.mw) 的 `Spoken` 和 `Utterance`。
+
+**声明冲突路径。** `claim door path passage.lock` 在当前批次为实体 `door` 声明路径 `['passage', 'lock']`，相同实体上路径相同或互为前缀的声明会冲突。它不是字段赋值。参见 [std.spatial](../../packs/rpg/spatial/blueprint.mw)。
+
 **时间与屏障。** `step` 是 `step_loop`，不是通用循环。`limit` 对应 `max_steps`，体内新增 `start`、`end`、`checkpoint`。`yield boundary` 是执行边界，不提交事务。`barrier` 后依次为种类、原因和字段；`must_complete` 不是自动确认。挂起和恢复由原有宿主协议负责。
 
 ## 6. 核心文法骨架
@@ -302,10 +309,11 @@ name      = [ path "::" ] id ;
 type      = ( name | "[" type "]" ) [ "?" ] ;
 params    = "(" [ list(id ":" type) ] ")" ;
 record    = "{" [ list(id [ ":" expr ]) ] "}" ;
-decl      = component | enum | index | predicate | capability | hook | event
+decl      = component | facet | enum | index | predicate | capability | hook | event
           | property | function | action | reaction | query ;
 component = "component" id "on" ("node" | "edge" | "any") [ "indexed" ]
             [ "requires" list(name) ] "{" [ list(field) ] "}" ;
+facet     = "facet" id ("ordinary" | "privileged") "{" [ list(field) ] "}" ;
 field     = id ":" type [ "min" int ] [ "max" int ] [ "=" literal ] ;
 enum      = ( [ "open" ] "enum" id | "extend" "enum" name ) "{" list(string) "}" ;
 index     = "index" id "on" name [ "where" expr ] "order" "by" "(" list(id) ")" ;
@@ -327,11 +335,12 @@ slot      = refExpr member ;
 stmt      = "check" expr | "patch" refExpr ":" name record | "set" slot "=" expr
           | "call" refExpr member args
           | "transfer" expr "from" expr "to" expr "field" name "." id
-          | "emit" name record | "deliver" id record
+          | "claim" expr "path" path
+          | "emit" name record | "deliver" path record
           | "barrier" ("ready" | "must_complete") id record | "yield" "boundary"
           | "step" slot "to" expr "using" name [ "hook" name ] "limit" uint block
-          | "for" "node" "in" expr ("->" | "<-") name [ "where" expr ]
-            "scan" uint "limit" uint block ;
+          | "for" "node" "in" expr ("->" | "<-" | "<->") name [ "via" expr ] [ "where" expr ]
+            ("scan" | "depth") uint "limit" uint block ;
 query     = ("query" | "view") id params "{" [ source ] "project" [ "where" expr ] record "}" ;
 source    = "scan" name bounds "limit" uint | "first" name bounds ;
 bounds    = [ "prefix" "(" list(expr) ")" ] [ "gt" expr ] [ "lte" expr ] ;
@@ -339,9 +348,9 @@ bounds    = [ "prefix" "(" list(expr) ")" ] [ "gt" expr ] [ "lte" expr ] ;
 
 ## 7. 实现边界与验收
 
-前端在 [meanwhile/sdk/mw](../../meanwhile/sdk/mw/) 中实现。成员限本包定义和调用，具体限制见[静态展开](meanwhile_domain_language.md#与-v2-的实现边界)。实体创建与删除、作用域特权槽、全文检索、多跳图算子、安装与迁移等未覆盖的构造请继续使用原蓝图。没有 YAML 到 `.mw` 的自动转换，不会执行任意脚本。
+前端在 [meanwhile/sdk/mw](../../meanwhile/sdk/mw/) 中实现。成员限本包定义和调用，具体限制见[静态展开](meanwhile_domain_language.md#与-v2-的实现边界)。实体创建与删除、全文检索、最短路、安装与迁移等未覆盖的构造请继续使用原蓝图。没有通用的 YAML 到 `.mw` 自动转换，不会执行任意脚本。
 
 1. **编译入口**：源码解析为带位置的语法树，解析名字和语法糖，生成 `meanwhile.blueprint/2` 文档。`ExprAst` 目前是字符串，需用固定的表达式打印规则生成。交给现有编译器完成类型、权限声明、依赖与预算检查，不改六入口 ABI。
 2. **诊断**：保留文档路径到源位置的映射。例如 `actions.Schedule.body.0.fields.at` 应定位到 `patch` 的 `at`，而非生成文档第一行。重复定义同时标记两处；缺少 `requires` 或循环上限在语法阶段报错。
-3. **一致性**：注释、空白和换行变化不应影响生成文档。与 YAML 对照时先比较声明、指令顺序和场景结果，再单独比较摘要。[摘要包含表达式文本](../../native/v2/crates/compiler/src/passes/lower.rs)，语义相同不保证旧锁相同。不得据此自动替换已锁定蓝图。
+3. **一致性**：不改变词法单元的排版和注释、冗余括号、同一字符串的不同引号写法应生成相同的标准文档。`PackDigest` 按规范化的表达式结构计算，不依赖源码排版。与 YAML 对照时还应检查声明、指令顺序和场景结果。
 4. **回归命令**：`python -m pytest -q tests/sdk tests/apps/test_mw_loading.py`。时钟验证初始化、排程、取消、跨检查点挂起与恢复；战斗验证同名实现、组件缺失、内层守卫和事务回滚。第 1 节是省略其他声明的片段，不能单独编译。

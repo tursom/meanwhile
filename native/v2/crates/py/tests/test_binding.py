@@ -87,7 +87,7 @@ def test_sdk_compiles_exact_fixture_and_surface():
     doc = stepped()
     summary = doc.compile()
     assert summary.enums == {} and 'enums' not in summary.model_dump()
-    assert bytes(summary.pack_digest).hex() == '051904c07a0d01f308e0004affcb81b96ca277546014b64d79405cc526aa6235'
+    assert bytes(summary.pack_digest).hex() == 'ec65860db31ab084db16d225d7067083399136e457a0a383fb3941280e8e8c91'
     assert 'std.time_stepped.Advance' in summary.ops.actions
     assert 'std.time_stepped.Clock' in summary.views
     assert summary.schemas['std.time_stepped.DueAt'].id == 128

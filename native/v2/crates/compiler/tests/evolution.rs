@@ -65,6 +65,35 @@ fn parse(source: &str) -> BlueprintDoc {
 }
 
 #[test]
+fn evolution_syntax_is_normalized_but_unbound_old_fields_are_not_interchangeable() {
+    let digest = |food: &str, storage: &str| {
+        compile_pack_set(&[parse(food), parse(storage)])
+            .unwrap()
+            .pack_digest
+    };
+    let formatted = NEW
+        .replace("old.mass_kg * 1000", "(old.mass_kg)*((1000))")
+        .replace("new.mass_g >= 0", "(new.mass_g>=0)");
+    let add = ADD
+        .replace("has(self, Storage)", "(has(self,Storage))")
+        .replace(
+            "temperature_c: params.temperature_c",
+            "temperature_c: (params.temperature_c)",
+        );
+    let original = digest(NEW, ADD);
+    assert_eq!(original, digest(&formatted, &add));
+    // A target-only compilation uses the same placeholder slot for all old.*.
+    assert_ne!(
+        original,
+        digest(&NEW.replace("old.label", "old.title"), ADD)
+    );
+    assert_ne!(
+        original,
+        digest(NEW, &ADD.replace("and not has", "and has"))
+    );
+}
+
+#[test]
 fn plans_use_sorted_row_and_parameter_slots_and_locked_selector_ids() {
     let before = compile_pack_set(&[parse(OLD)]).unwrap();
     let docs = [parse(ADD), parse(NEW)];

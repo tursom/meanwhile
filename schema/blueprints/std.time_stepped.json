@@ -1,0 +1,376 @@
+{
+  "actions": {
+    "Advance": {
+      "body": [
+        {
+          "body": [
+            {
+              "fields": {
+                "checkpoint": "checkpoint",
+                "clock": "clock",
+                "end": "end",
+                "start": "start"
+              },
+              "occurrence": "IntervalElapsed",
+              "op": "emit"
+            },
+            {
+              "op": "yield_boundary"
+            }
+          ],
+          "clock": "clock",
+          "component": "SteppedClock",
+          "field": "now",
+          "hook": "BreakpointSource",
+          "index": "stepped_due",
+          "max_steps": 256,
+          "op": "step_loop",
+          "target": "get(clock, SteppedClock.now) + delta"
+        }
+      ],
+      "guards": [
+        "delta > 0"
+      ],
+      "params": {
+        "clock": "ref(node)",
+        "delta": "int"
+      },
+      "required_perm": "write"
+    },
+    "Arm": {
+      "body": [
+        {
+          "body": [
+            {
+              "expr": "node == clock",
+              "op": "guard"
+            },
+            {
+              "component": "DueAt",
+              "fields": {
+                "active": "true",
+                "at": "get(clock, SteppedClock.now) + delay",
+                "clock": "clock"
+              },
+              "op": "patch",
+              "target": "item"
+            }
+          ],
+          "graph": {
+            "direction": "incoming",
+            "edge_filter": {
+              "primary_comp": "Wakes"
+            },
+            "limit": 2,
+            "op": "neighbors"
+          },
+          "limit": 1,
+          "op": "for_each",
+          "seed": "item"
+        },
+        {
+          "expr": "has(item, DueAt)",
+          "op": "guard"
+        },
+        {
+          "component": "TimedAlarm",
+          "field": "message",
+          "op": "set_field",
+          "target": "item",
+          "value": "message"
+        }
+      ],
+      "guards": [
+        "delay > 0 and len(message) > 0",
+        "not has(item, DueAt)"
+      ],
+      "params": {
+        "clock": "ref(node)",
+        "delay": "int",
+        "item": "ref(node)",
+        "message": "str"
+      },
+      "required_perm": "system_sync"
+    },
+    "Cancel": {
+      "body": [
+        {
+          "component": "DueAt",
+          "field": "active",
+          "op": "set_field",
+          "target": "item",
+          "value": "false"
+        }
+      ],
+      "guards": [
+        "has(item, DueAt) and get(item, DueAt.active)"
+      ],
+      "params": {
+        "item": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Initialize": {
+      "body": [
+        {
+          "component": "SteppedClock",
+          "fields": {
+            "now": "now",
+            "unit": "unit"
+          },
+          "op": "patch",
+          "target": "clock"
+        }
+      ],
+      "guards": [
+        "not has(clock, SteppedClock)",
+        "now >= 0 and len(unit) > 0"
+      ],
+      "params": {
+        "clock": "ref(node)",
+        "now": "int",
+        "unit": "str"
+      },
+      "required_perm": "author"
+    },
+    "Schedule": {
+      "body": [
+        {
+          "component": "DueAt",
+          "fields": {
+            "active": "true",
+            "at": "at",
+            "clock": "clock"
+          },
+          "op": "patch",
+          "target": "item"
+        }
+      ],
+      "guards": [
+        "has(clock, SteppedClock) and at > get(clock, SteppedClock.now)"
+      ],
+      "params": {
+        "at": "int",
+        "clock": "ref(node)",
+        "item": "ref(node)"
+      },
+      "required_perm": "write"
+    }
+  },
+  "capabilities": {
+    "AdvancableClock": {
+      "expr": "has(self, SteppedClock)"
+    }
+  },
+  "components": {
+    "DueAt": {
+      "fields": {
+        "active": {
+          "type": "bool"
+        },
+        "at": {
+          "type": "int"
+        },
+        "clock": {
+          "type": "ref(node)"
+        }
+      },
+      "target": "node"
+    },
+    "SteppedClock": {
+      "fields": {
+        "now": {
+          "default": 0,
+          "min": 0,
+          "type": "int"
+        },
+        "unit": {
+          "default": "minute",
+          "type": "str"
+        }
+      },
+      "target": "node"
+    },
+    "TimedAlarm": {
+      "fields": {
+        "message": {
+          "type": "str"
+        }
+      },
+      "requires": [
+        "DueAt"
+      ],
+      "target": "node"
+    },
+    "Wakes": {
+      "edge_index": true,
+      "target": "edge"
+    }
+  },
+  "extension_points": {
+    "BreakpointSource": {
+      "params": {
+        "clock": "ref(node)",
+        "now": "int",
+        "target": "int"
+      },
+      "reducer": "min_non_null",
+      "returns": "optional(int)"
+    }
+  },
+  "format": "meanwhile.blueprint/2",
+  "indexes": {
+    "stepped_due": {
+      "order_by": [
+        "clock",
+        "at",
+        "entity_id"
+      ],
+      "target": "DueAt",
+      "where": "active == true"
+    }
+  },
+  "occurrences": {
+    "AlarmDue": {
+      "fields": {
+        "at": "int",
+        "clock": "ref(node)",
+        "item": "ref(node)"
+      }
+    },
+    "IntervalElapsed": {
+      "fields": {
+        "checkpoint": "bool",
+        "clock": "ref(node)",
+        "end": "int",
+        "start": "int"
+      }
+    },
+    "PointReached": {
+      "fields": {
+        "at": "int",
+        "clock": "ref(node)"
+      }
+    }
+  },
+  "pack": {
+    "id": "std.time_stepped",
+    "version": 1
+  },
+  "queries": {
+    "NextDue": {
+      "body": [
+        {
+          "gt": "get(clock, SteppedClock.now)",
+          "index": "stepped_due",
+          "lte": "through",
+          "op": "index_min",
+          "prefix": [
+            "clock"
+          ]
+        },
+        {
+          "fields": {
+            "at": "get(node, DueAt.at)",
+            "item": "node"
+          },
+          "op": "project"
+        }
+      ],
+      "params": {
+        "clock": "ref(node)",
+        "through": "int"
+      }
+    }
+  },
+  "reactions": [
+    {
+      "body": [
+        {
+          "fields": {
+            "at": "event.end",
+            "clock": "event.clock"
+          },
+          "occurrence": "PointReached",
+          "op": "emit"
+        },
+        {
+          "fields": {
+            "at": "event.end"
+          },
+          "kind": "must_complete",
+          "op": "barrier",
+          "reason": "checkpoint"
+        }
+      ],
+      "on": "IntervalElapsed",
+      "where": "event.checkpoint"
+    },
+    {
+      "body": [
+        {
+          "body": [
+            {
+              "fields": {
+                "at": "event.at",
+                "clock": "event.clock",
+                "item": "node"
+              },
+              "occurrence": "AlarmDue",
+              "op": "emit"
+            }
+          ],
+          "graph": {
+            "direction": "outgoing",
+            "edge_filter": {
+              "primary_comp": "Wakes"
+            },
+            "limit": 129,
+            "node_filter": "has(node, TimedAlarm) and get(node, DueAt.active)",
+            "op": "neighbors"
+          },
+          "limit": 128,
+          "op": "for_each",
+          "seed": "event.clock"
+        }
+      ],
+      "on": "PointReached"
+    },
+    {
+      "body": [
+        {
+          "component": "DueAt",
+          "field": "active",
+          "op": "set_field",
+          "target": "event.item",
+          "value": "false"
+        },
+        {
+          "channel": "alarm",
+          "fields": {
+            "at": "event.at",
+            "message": "get(event.item, TimedAlarm.message)"
+          },
+          "op": "deliver"
+        }
+      ],
+      "on": "AlarmDue",
+      "where": "get(event.item, DueAt.at) == event.at and get(event.item, DueAt.clock) == event.clock"
+    }
+  ],
+  "views": {
+    "Clock": {
+      "body": [
+        {
+          "fields": {
+            "now": "get(clock, SteppedClock.now)"
+          },
+          "op": "project"
+        }
+      ],
+      "params": {
+        "clock": "ref(node)"
+      }
+    }
+  }
+}

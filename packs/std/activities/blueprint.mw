@@ -1,0 +1,240 @@
+pack std.activities @1
+use std.time_stepped @1
+
+// One fresh activity node per run. Seed clock --Drives--> activity before Start.
+// DueAt belongs to this run. The next wake is the earlier of stage and deadline.
+
+component Drives on edge indexed {}
+
+component State on node requires std.time_stepped::DueAt {
+    actor: node,
+    resource: node,
+    shared: bool,
+    clock: node,
+    kind: str,
+    status: str,
+    started_at: int min 0,
+    committed_until: int min 0,
+    deadline: int min 1,
+    finish_at: int min 1,
+    next_at: int min 1,
+    interval: int min 1,
+    checkpoints: int min 0 = 0,
+    review: bool,
+}
+
+component Assignment on node {
+    activity: node,
+    busy: bool,
+}
+
+component Lease on node {
+    holders: int min 0,
+    shared: bool,
+}
+
+predicate running(activity: node) =
+    activity has State and (activity:State.status == 'active' or activity:State.status == 'paused')
+
+predicate owns(activity: node, actor: node) =
+    running(activity: activity) and activity:State.actor == actor and actor has Assignment
+        and actor:Assignment.busy and actor:Assignment.activity == activity
+
+predicate now(activity: node) = activity:State.clock:std.time_stepped::SteppedClock.now
+
+predicate wake(activity: node) =
+    choose(activity:State.status == 'paused', activity:State.deadline,
+        min_non_null(activity:State.next_at, activity:State.deadline))
+
+predicate scheduled(activity: node, clock: node) =
+    activity:State.clock == clock and activity:std.time_stepped::DueAt.active
+        and activity:std.time_stepped::DueAt.clock == clock
+        and activity:std.time_stepped::DueAt.at == wake(activity: activity)
+
+predicate holders(resource: node) = choose(resource has Lease, resource:Lease.holders, 0)
+
+predicate available(resource: node, shared: bool) =
+    holders(resource: resource) == 0 or (shared and resource:Lease.shared)
+
+// A completion exactly on budget wins. A deadline between stages is not a stage.
+predicate outcome(activity: node, at: int) =
+    choose(activity:State.status == 'active' and at == activity:State.finish_at, 'completed',
+        choose(at == activity:State.deadline, 'interrupted',
+            choose(activity:State.review, 'paused', 'active')))
+
+event Resolve(activity: node, at: int, status: str)
+event Checkpoint(activity: node, actor: node, at: int, stage: int)
+event Decision(activity: node, choice: str)
+event Finish(activity: node, status: str)
+event Finished(activity: node, actor: node, status: str, at: int)
+
+action Start(activity: node, actor: node, clock: node, resource: node, shared: bool, kind: str,
+    duration: int, time_budget: int, interval: int, review: bool) requires write {
+    guard clock has std.time_stepped::SteppedClock and activity lacks State
+        and activity lacks std.time_stepped::DueAt
+    guard duration > 0 and interval > 0 and time_budget > 0 and len(kind) > 0
+    guard actor lacks Assignment or not actor:Assignment.busy
+    guard available(resource: resource, shared: shared)
+
+    // The extra neighbor makes an ambiguous binding fail instead of truncating it.
+    for node in activity <- Drives scan 2 limit 1 {
+        check node == clock
+        patch activity:std.time_stepped::DueAt {
+            clock,
+            active: true,
+            at: clock:std.time_stepped::SteppedClock.now + min_non_null(duration, interval, time_budget),
+        }
+    }
+    check activity has std.time_stepped::DueAt
+    patch activity:State {
+        clock,
+        actor,
+        resource,
+        shared,
+        kind,
+        status: 'active',
+        started_at: clock:std.time_stepped::SteppedClock.now,
+        committed_until: clock:std.time_stepped::SteppedClock.now,
+        deadline: clock:std.time_stepped::SteppedClock.now + time_budget,
+        finish_at: clock:std.time_stepped::SteppedClock.now + duration,
+        next_at: clock:std.time_stepped::SteppedClock.now + min_non_null(interval, duration),
+        interval,
+        review,
+    }
+    patch actor:Assignment { activity, busy: true }
+    patch resource:Lease { holders: holders(resource: resource) + 1, shared }
+}
+
+action Adjust(activity: node, actor: node, at: int) requires write {
+    guard owns(activity: activity, actor: actor) and activity:State.status == 'active'
+    guard at > now(activity: activity) and at <= activity:State.finish_at and at != activity:State.next_at
+
+    set activity:State.next_at = at
+    set activity:std.time_stepped::DueAt.at = wake(activity: activity)
+}
+
+action Decide(activity: node, actor: node, choice: str) requires write {
+    guard owns(activity: activity, actor: actor) and activity:State.status == 'paused'
+    guard choice == 'continue' or choice == 'stop'
+    emit Decision { activity, choice }
+}
+
+action End(activity: node, actor: node, status: str) requires write {
+    guard owns(activity: activity, actor: actor)
+    guard status == 'interrupted' or status == 'failed'
+    emit Finish { activity, status }
+}
+
+// Event arguments are not graph filter slots. Check clock and due time in the
+// loop body. Corrupt or cancelled schedules must not strand an actor silently.
+on std.time_stepped::IntervalElapsed {
+    for node in event.clock -> Drives
+        where running(activity: node)
+        scan 257 limit 256 {
+        check scheduled(activity: node, clock: event.clock) and wake(activity: node) >= event.end
+    }
+}
+
+on std.time_stepped::PointReached {
+    for node in event.clock -> Drives
+        where running(activity: node) and wake(activity: node) == now(activity: node)
+        scan 257 limit 256 {
+        check scheduled(activity: node, clock: event.clock) and wake(activity: node) == event.at
+        emit Resolve { activity: node, at: event.at, status: outcome(activity: node, at: event.at) }
+    }
+}
+
+on Resolve when event.activity:State.status == 'active' and event.at == event.activity:State.next_at {
+    patch event.activity:State {
+        checkpoints: event.activity:State.checkpoints + 1,
+        committed_until: event.at,
+    }
+    emit Checkpoint {
+        activity: event.activity,
+        actor: event.activity:State.actor,
+        at: event.at,
+        stage: event.activity:State.checkpoints,
+    }
+}
+
+on Resolve when event.status == 'active' or event.status == 'paused' {
+    patch event.activity:State {
+        status: event.status,
+        next_at: event.at + min_non_null(event.activity:State.interval,
+            event.activity:State.finish_at - event.at),
+    }
+    set event.activity:std.time_stepped::DueAt.at = wake(activity: event.activity)
+}
+
+on Resolve when event.status == 'completed' or event.status == 'interrupted' {
+    emit Finish { activity: event.activity, status: event.status }
+}
+
+on Decision when event.choice == 'continue' {
+    // Waiting consumes budget but does not do work or replay the last stage.
+    patch event.activity:State {
+        status: 'active',
+        next_at: event.activity:State.next_at
+            + (now(activity: event.activity) - event.activity:State.committed_until),
+        finish_at: event.activity:State.finish_at
+            + (now(activity: event.activity) - event.activity:State.committed_until),
+    }
+    set event.activity:std.time_stepped::DueAt.at = wake(activity: event.activity)
+}
+
+on Decision when event.choice == 'stop' {
+    emit Finish { activity: event.activity, status: 'interrupted' }
+}
+
+on Finish {
+    check owns(activity: event.activity, actor: event.activity:State.actor)
+    check holders(resource: event.activity:State.resource) > 0
+        and event.activity:State.resource:Lease.shared == event.activity:State.shared
+    set event.activity:std.time_stepped::DueAt.active = false
+    set event.activity:State.actor:Assignment.busy = false
+    patch event.activity:State.resource:Lease {
+        holders: holders(resource: event.activity:State.resource) - 1,
+        shared: holders(resource: event.activity:State.resource) > 1,
+    }
+    patch event.activity:State { status: event.status, committed_until: now(activity: event.activity) }
+    emit Finished {
+        activity: event.activity,
+        actor: event.activity:State.actor,
+        status: event.status,
+        at: now(activity: event.activity),
+    }
+}
+
+on Finished {
+    deliver activity {
+        recipient: event.actor,
+        activity: event.activity,
+        status: event.status,
+        at: event.at,
+    }
+}
+
+query Show(activity: node) {
+    project where activity has State {
+        actor: activity:State.actor,
+        kind: activity:State.kind,
+        status: activity:State.status,
+        started_at: activity:State.started_at,
+        committed_until: choose(activity:State.status == 'active', now(activity: activity),
+            activity:State.committed_until),
+        checkpoints: activity:State.checkpoints,
+        deadline: activity:State.deadline,
+        due: choose(running(activity: activity), wake(activity: activity), 0),
+    }
+}
+
+query Active(actor: node) {
+    project where actor has Assignment and actor:Assignment.busy {
+        activity: actor:Assignment.activity,
+        status: actor:Assignment.activity:State.status,
+    }
+}
+
+query Occupancy(resource: node) {
+    project { holders: holders(resource: resource), shared: resource has Lease and resource:Lease.shared }
+}

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 /// Most recently used first. Compilation never holds the cache lock.
 pub struct PlanCache {
     capacity: usize,
-    plans: Mutex<VecDeque<Arc<CompiledPackSet>>>,
+    plans: Mutex<VecDeque<(Hash32, Arc<CompiledPackSet>)>>,
 }
 
 impl PlanCache {
@@ -43,12 +43,20 @@ impl PlanCache {
             return insert;
         }
         let mut plans = self.plans.lock().unwrap_or_else(|p| p.into_inner());
+        // Only identical input bypasses validation. On insertion, equivalent
+        // validated inputs can share the plan and a single semantic LRU slot.
         let plan = plans
             .iter()
-            .position(|p| p.pack_digest == key)
+            .position(|(input, p)| {
+                *input == key
+                    || insert
+                        .as_ref()
+                        .is_some_and(|q| p.pack_digest == q.pack_digest)
+            })
             .and_then(|i| plans.remove(i))
+            .map(|(_, p)| p)
             .or(insert)?;
-        plans.push_front(plan.clone());
+        plans.push_front((key, plan.clone()));
         plans.truncate(self.capacity);
         Some(plan)
     }

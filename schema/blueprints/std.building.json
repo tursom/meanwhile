@@ -1,0 +1,781 @@
+{
+  "actions": {
+    "Demote": {
+      "body": [
+        {
+          "component": "Lifecycle",
+          "field": "state",
+          "op": "set_field",
+          "target": "item",
+          "value": "\"retired\""
+        },
+        {
+          "component": "std.inventory.Placement",
+          "fields": {
+            "at": "source",
+            "relation": "\"retired\""
+          },
+          "op": "patch",
+          "target": "item"
+        },
+        {
+          "component": "Source",
+          "field": "count",
+          "op": "set_field",
+          "target": "source",
+          "value": "get(source, Source.count) + 1"
+        },
+        {
+          "fields": {
+            "scene": "get(source, Source.scene)",
+            "source": "source"
+          },
+          "occurrence": "Revised",
+          "op": "emit"
+        }
+      ],
+      "guards": [
+        "demotable(item, source) and get(item, Lifecycle.state) == \"scheduled\" and get(item, Lifecycle.due) <= now",
+        "get(source, Source.count) < 9223372036854775807"
+      ],
+      "params": {
+        "item": "ref(node)",
+        "now": "int",
+        "source": "ref(node)"
+      },
+      "required_perm": "system_sync"
+    },
+    "Drain": {
+      "body": [
+        {
+          "channel": "building.drained",
+          "fields": {
+            "actor": "actor",
+            "device": "device",
+            "discarded_ml": "get(device, Reservoir.water_ml)"
+          },
+          "op": "deliver"
+        },
+        {
+          "component": "Reservoir",
+          "field": "water_ml",
+          "op": "set_field",
+          "target": "device",
+          "value": "0"
+        }
+      ],
+      "guards": [
+        "usable(actor, device)"
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "device": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Materialize": {
+      "body": [
+        {
+          "fields": {
+            "actor": "actor",
+            "item": "item",
+            "name": "name",
+            "revision": "revision",
+            "source": "source"
+          },
+          "occurrence": "Issue",
+          "op": "emit"
+        }
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "item": "ref(node)",
+        "name": "str",
+        "revision": "int",
+        "source": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Prepare": {
+      "body": [
+        {
+          "fields": {
+            "actor": "actor",
+            "item": "device",
+            "name": "\"\"",
+            "revision": "revision",
+            "source": "source"
+          },
+          "occurrence": "Issue",
+          "op": "emit"
+        },
+        {
+          "fields": {
+            "actor": "actor",
+            "device": "device",
+            "ingredient": "ingredient",
+            "product": "product",
+            "recipe": "recipe"
+          },
+          "occurrence": "Operate",
+          "op": "emit"
+        }
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "device": "ref(node)",
+        "ingredient": "ref(node)",
+        "product": "ref(node)",
+        "recipe": "ref(node)",
+        "revision": "int",
+        "source": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "Process": {
+      "body": [
+        {
+          "fields": {
+            "actor": "actor",
+            "device": "device",
+            "ingredient": "ingredient",
+            "product": "product",
+            "recipe": "recipe"
+          },
+          "occurrence": "Operate",
+          "op": "emit"
+        }
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "device": "ref(node)",
+        "ingredient": "ref(node)",
+        "product": "ref(node)",
+        "recipe": "ref(node)"
+      },
+      "required_perm": "write"
+    },
+    "ScheduleDemotion": {
+      "body": [
+        {
+          "component": "Lifecycle",
+          "fields": {
+            "due": "due",
+            "state": "\"scheduled\""
+          },
+          "op": "patch",
+          "target": "item"
+        }
+      ],
+      "guards": [
+        "due >= 0 and demotable(item, source)"
+      ],
+      "params": {
+        "due": "int",
+        "item": "ref(node)",
+        "source": "ref(node)"
+      },
+      "required_perm": "system_sync"
+    }
+  },
+  "components": {
+    "Catalog": {
+      "fields": {
+        "high_water": {
+          "min": 0,
+          "type": "int"
+        },
+        "policy": {
+          "type": "str"
+        },
+        "strict": {
+          "type": "bool"
+        }
+      },
+      "target": "node"
+    },
+    "Device": {
+      "fields": {
+        "kind": {
+          "type": "str"
+        }
+      },
+      "requires": [
+        "std.inventory.Item"
+      ],
+      "target": "node"
+    },
+    "Lifecycle": {
+      "fields": {
+        "due": {
+          "min": 0,
+          "type": "int"
+        },
+        "source": {
+          "type": "ref(node)"
+        },
+        "state": {
+          "type": "str"
+        }
+      },
+      "requires": [
+        "std.inventory.Item"
+      ],
+      "target": "node"
+    },
+    "Material": {
+      "fields": {
+        "kind": {
+          "type": "str"
+        },
+        "portions": {
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "requires": [
+        "std.inventory.Item"
+      ],
+      "target": "node"
+    },
+    "Recipe": {
+      "fields": {
+        "ingredient": {
+          "type": "str"
+        },
+        "portions": {
+          "min": 1,
+          "type": "int"
+        },
+        "product": {
+          "type": "str"
+        },
+        "water_ml": {
+          "min": 1,
+          "type": "int"
+        }
+      },
+      "target": "node"
+    },
+    "Reservoir": {
+      "fields": {
+        "capacity_ml": {
+          "min": 0,
+          "type": "int"
+        },
+        "water_ml": {
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "requires": [
+        "Device"
+      ],
+      "target": "node"
+    },
+    "Source": {
+      "fields": {
+        "ambiguous": {
+          "type": "bool"
+        },
+        "count": {
+          "min": 0,
+          "type": "int"
+        },
+        "device": {
+          "type": "bool"
+        },
+        "mode": {
+          "type": "str"
+        },
+        "name": {
+          "type": "str"
+        },
+        "revision": {
+          "min": 0,
+          "type": "int"
+        },
+        "scene": {
+          "type": "ref(node)"
+        },
+        "template": {
+          "type": "str"
+        }
+      },
+      "target": "node"
+    },
+    "SourceTank": {
+      "fields": {
+        "capacity_ml": {
+          "min": 0,
+          "type": "int"
+        },
+        "water_ml": {
+          "min": 0,
+          "type": "int"
+        }
+      },
+      "requires": [
+        "Source"
+      ],
+      "target": "node"
+    }
+  },
+  "format": "meanwhile.blueprint/2",
+  "occurrences": {
+    "Assessed": {
+      "fields": {
+        "actor": "ref(node)",
+        "device": "ref(node)",
+        "ingredient": "ref(node)",
+        "product": "ref(node)",
+        "reason": "str",
+        "recipe": "ref(node)"
+      }
+    },
+    "Issue": {
+      "fields": {
+        "actor": "ref(node)",
+        "item": "ref(node)",
+        "name": "str",
+        "revision": "int",
+        "source": "ref(node)"
+      }
+    },
+    "Operate": {
+      "fields": {
+        "actor": "ref(node)",
+        "device": "ref(node)",
+        "ingredient": "ref(node)",
+        "product": "ref(node)",
+        "recipe": "ref(node)"
+      }
+    },
+    "Promoted": {
+      "fields": {
+        "actor": "ref(node)",
+        "item": "ref(node)",
+        "scene": "ref(node)",
+        "source": "ref(node)"
+      }
+    },
+    "Revised": {
+      "fields": {
+        "scene": "ref(node)",
+        "source": "ref(node)"
+      }
+    }
+  },
+  "pack": {
+    "id": "std.building",
+    "version": 1
+  },
+  "predicates": {
+    "can_issue": {
+      "expr": "has(scene, Catalog) and has(source, Source) and get(source, Source.scene) == scene and get(source, Source.count) > 0 and len(get(source, Source.name)) > 0 and len(get(source, Source.template)) > 0 and (get(source, Source.mode) == \"detail\" and get(source, Source.count) == 1 or get(source, Source.mode) == \"group\" and not get(source, Source.device) or get(source, Source.mode) == \"listed\" and get(scene, Catalog.policy) == \"listed\" and get(source, Source.count) == 1 or get(source, Source.mode) == \"commonsense\" and get(scene, Catalog.policy) == \"commonsense\" and not get(source, Source.device))",
+      "params": {
+        "scene": "ref(node)",
+        "source": "ref(node)"
+      }
+    },
+    "demotable": {
+      "expr": "has(item, Lifecycle) and get(item, Lifecycle.source) == source and get(item, Lifecycle.state) != \"retired\" and std.inventory.movable(item) and get(item, std.inventory.Placement.relation) == \"at\" and not has(item, Device) and not has(item, Material) and not has(item, std.inventory.Container) and has(source, Source) and get(item, std.inventory.Placement.at) == get(source, Source.scene) and get(item, std.inventory.Item.name) == get(source, Source.name) and (get(source, Source.mode) == \"group\" or get(source, Source.mode) == \"detail\" and get(source, Source.count) == 0)",
+      "params": {
+        "item": "ref(node)",
+        "source": "ref(node)"
+      }
+    },
+    "shortage": {
+      "expr": "choose(get(device, Reservoir.water_ml) < get(recipe, Recipe.water_ml), \"insufficient_water\", choose(get(ingredient, Material.portions) < get(recipe, Recipe.portions), \"insufficient_ingredient\", \"\"))",
+      "params": {
+        "device": "ref(node)",
+        "ingredient": "ref(node)",
+        "recipe": "ref(node)"
+      }
+    },
+    "usable": {
+      "expr": "std.inventory.reachable(actor, device) and has(device, Device) and has(device, Reservoir) and get(device, Reservoir.water_ml) <= get(device, Reservoir.capacity_ml)",
+      "params": {
+        "actor": "ref(node)",
+        "device": "ref(node)"
+      }
+    }
+  },
+  "queries": {
+    "InspectDevice": {
+      "body": [
+        {
+          "fields": {
+            "capacity_ml": "get(device, Reservoir.capacity_ml)",
+            "kind": "get(device, Device.kind)",
+            "water_ml": "get(device, Reservoir.water_ml)"
+          },
+          "op": "project",
+          "where": "usable(actor, device)"
+        }
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "device": "ref(node)"
+      }
+    },
+    "InspectSource": {
+      "body": [
+        {
+          "fields": {
+            "count": "get(source, Source.count)",
+            "name": "get(source, Source.name)",
+            "revision": "get(source, Source.revision)"
+          },
+          "op": "project",
+          "where": "has(actor, std.inventory.Carrier) and can_issue(get(actor, std.inventory.Carrier.scene), source)"
+        }
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "source": "ref(node)"
+      }
+    },
+    "Stock": {
+      "body": [
+        {
+          "fields": {
+            "kind": "get(item, Material.kind)",
+            "portions": "get(item, Material.portions)"
+          },
+          "op": "project",
+          "where": "has(item, Material) and std.inventory.reachable(actor, item)"
+        }
+      ],
+      "params": {
+        "actor": "ref(node)",
+        "item": "ref(node)"
+      }
+    }
+  },
+  "reactions": [
+    {
+      "body": [
+        {
+          "component": "Lifecycle",
+          "field": "state",
+          "op": "set_field",
+          "target": "event.item",
+          "value": "\"permanent\""
+        }
+      ],
+      "on": "std.inventory.Relocated",
+      "where": "has(event.item, Lifecycle) and get(event.item, Lifecycle.state) == \"scheduled\""
+    },
+    {
+      "body": [
+        {
+          "expr": "std.inventory.vacant(event.item, \"building\") and has(event.actor, std.inventory.Carrier)",
+          "op": "guard"
+        },
+        {
+          "expr": "can_issue(get(event.actor, std.inventory.Carrier.scene), event.source)",
+          "op": "guard"
+        },
+        {
+          "expr": "get(event.source, Source.revision) == event.revision",
+          "op": "guard"
+        },
+        {
+          "expr": "event.name == \"\" or get(event.source, Source.mode) == \"commonsense\" and get(event.source, Source.template) == \"ordinary\" and len(event.name) <= 256",
+          "op": "guard"
+        },
+        {
+          "expr": "not has(event.source, SourceTank) or get(event.source, Source.device) and get(event.source, Source.mode) == \"detail\" and get(event.source, SourceTank.water_ml) <= get(event.source, SourceTank.capacity_ml)",
+          "op": "guard"
+        },
+        {
+          "op": "claim",
+          "path": [
+            "allocation"
+          ],
+          "target": "event.item"
+        },
+        {
+          "component": "std.inventory.Item",
+          "fields": {
+            "name": "choose(event.name == \"\", get(event.source, Source.name), event.name)"
+          },
+          "op": "patch",
+          "target": "event.item"
+        },
+        {
+          "component": "std.inventory.Placement",
+          "fields": {
+            "at": "get(event.source, Source.scene)",
+            "relation": "\"at\"",
+            "worn": "false"
+          },
+          "op": "patch",
+          "target": "event.item"
+        },
+        {
+          "fields": {
+            "actor": "event.actor",
+            "item": "event.item",
+            "scene": "get(event.source, Source.scene)",
+            "source": "event.source"
+          },
+          "occurrence": "Promoted",
+          "op": "emit"
+        }
+      ],
+      "on": "Issue"
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "actor": "event.actor",
+            "item": "event.item",
+            "name": "get(event.source, Source.name)",
+            "revision": "get(event.source, Source.revision)",
+            "scene": "event.scene",
+            "source": "event.source"
+          },
+          "kind": "must_complete",
+          "op": "barrier",
+          "reason": "source_match"
+        }
+      ],
+      "on": "Promoted",
+      "where": "(get(event.source, Source.mode) == \"detail\" or get(event.source, Source.mode) == \"group\") and (get(event.source, Source.ambiguous) or get(event.scene, Catalog.strict))"
+    },
+    {
+      "body": [
+        {
+          "component": "Source",
+          "field": "count",
+          "op": "set_field",
+          "target": "event.source",
+          "value": "get(event.source, Source.count) - 1"
+        }
+      ],
+      "on": "Promoted",
+      "where": "get(event.source, Source.mode) != \"commonsense\""
+    },
+    {
+      "body": [
+        {
+          "fields": {
+            "scene": "event.scene",
+            "source": "event.source"
+          },
+          "occurrence": "Revised",
+          "op": "emit"
+        }
+      ],
+      "on": "Promoted",
+      "where": "get(event.source, Source.mode) == \"group\""
+    },
+    {
+      "body": [
+        {
+          "component": "Lifecycle",
+          "fields": {
+            "due": "0",
+            "source": "event.source",
+            "state": "\"permanent\""
+          },
+          "op": "patch",
+          "target": "event.item"
+        }
+      ],
+      "on": "Promoted",
+      "where": "not get(event.source, Source.device) and (get(event.source, Source.mode) == \"group\" or get(event.source, Source.mode) == \"detail\")"
+    },
+    {
+      "body": [
+        {
+          "expr": "max_non_null(get(event.scene, Catalog.high_water), get(event.source, Source.revision)) < 9223372036854775807",
+          "op": "guard"
+        },
+        {
+          "component": "Catalog",
+          "field": "high_water",
+          "op": "set_field",
+          "target": "event.scene",
+          "value": "max_non_null(get(event.scene, Catalog.high_water), get(event.source, Source.revision)) + 1"
+        },
+        {
+          "component": "Source",
+          "field": "revision",
+          "op": "set_field",
+          "target": "event.source",
+          "value": "get(event.scene, Catalog.high_water)"
+        }
+      ],
+      "on": "Revised"
+    },
+    {
+      "body": [
+        {
+          "component": "Device",
+          "fields": {
+            "kind": "get(event.source, Source.template)"
+          },
+          "op": "patch",
+          "target": "event.item"
+        }
+      ],
+      "on": "Promoted",
+      "where": "get(event.source, Source.device)"
+    },
+    {
+      "body": [
+        {
+          "component": "Reservoir",
+          "fields": {
+            "capacity_ml": "get(event.source, SourceTank.capacity_ml)",
+            "water_ml": "get(event.source, SourceTank.water_ml)"
+          },
+          "op": "patch",
+          "target": "event.item"
+        },
+        {
+          "component": "SourceTank",
+          "field": "water_ml",
+          "op": "set_field",
+          "target": "event.source",
+          "value": "0"
+        }
+      ],
+      "on": "Promoted",
+      "where": "has(event.source, SourceTank)"
+    },
+    {
+      "body": [
+        {
+          "expr": "event.device != event.ingredient and usable(event.actor, event.device)",
+          "op": "guard"
+        },
+        {
+          "expr": "has(event.ingredient, Material) and std.inventory.reachable(event.actor, event.ingredient)",
+          "op": "guard"
+        },
+        {
+          "expr": "std.inventory.vacant(event.product, \"building\") and has(event.recipe, Recipe)",
+          "op": "guard"
+        },
+        {
+          "expr": "get(event.recipe, Recipe.ingredient) == get(event.ingredient, Material.kind)",
+          "op": "guard"
+        },
+        {
+          "expr": "len(get(event.recipe, Recipe.product)) > 0 and len(get(event.recipe, Recipe.ingredient)) > 0",
+          "op": "guard"
+        },
+        {
+          "expr": "get(event.recipe, Recipe.water_ml) > 0 and get(event.recipe, Recipe.portions) > 0",
+          "op": "guard"
+        },
+        {
+          "op": "claim",
+          "path": [
+            "allocation"
+          ],
+          "target": "event.product"
+        },
+        {
+          "fields": {
+            "actor": "event.actor",
+            "device": "event.device",
+            "ingredient": "event.ingredient",
+            "product": "event.product",
+            "reason": "shortage(event.device, event.ingredient, event.recipe)",
+            "recipe": "event.recipe"
+          },
+          "occurrence": "Assessed",
+          "op": "emit"
+        }
+      ],
+      "on": "Operate"
+    },
+    {
+      "body": [
+        {
+          "channel": "building.process",
+          "fields": {
+            "actor": "event.actor",
+            "portions": "0",
+            "reason": "event.reason",
+            "status": "\"blocked\"",
+            "water_ml": "0"
+          },
+          "op": "deliver"
+        }
+      ],
+      "on": "Assessed",
+      "where": "event.reason != \"\""
+    },
+    {
+      "body": [
+        {
+          "component": "Reservoir",
+          "field": "water_ml",
+          "op": "set_field",
+          "target": "event.device",
+          "value": "get(event.device, Reservoir.water_ml) - get(event.recipe, Recipe.water_ml)"
+        },
+        {
+          "component": "Material",
+          "field": "portions",
+          "op": "set_field",
+          "target": "event.ingredient",
+          "value": "get(event.ingredient, Material.portions) - get(event.recipe, Recipe.portions)"
+        },
+        {
+          "component": "std.inventory.Item",
+          "fields": {
+            "name": "get(event.recipe, Recipe.product)"
+          },
+          "op": "patch",
+          "target": "event.product"
+        },
+        {
+          "component": "std.inventory.Placement",
+          "fields": {
+            "at": "get(event.actor, std.inventory.Carrier.scene)",
+            "relation": "\"at\"",
+            "worn": "false"
+          },
+          "op": "patch",
+          "target": "event.product"
+        },
+        {
+          "component": "Material",
+          "fields": {
+            "kind": "get(event.recipe, Recipe.product)",
+            "portions": "1"
+          },
+          "op": "patch",
+          "target": "event.product"
+        },
+        {
+          "channel": "building.process",
+          "fields": {
+            "actor": "event.actor",
+            "portions": "get(event.recipe, Recipe.portions)",
+            "product": "event.product",
+            "status": "\"success\"",
+            "water_ml": "get(event.recipe, Recipe.water_ml)"
+          },
+          "op": "deliver"
+        }
+      ],
+      "on": "Assessed",
+      "where": "event.reason == \"\""
+    }
+  ],
+  "requires": [
+    {
+      "id": "std.inventory",
+      "version": 1
+    }
+  ]
+}

@@ -3,12 +3,12 @@ from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
-import yaml
 from fastapi import HTTPException
 
 from meanwhile.contracts import BudgetLimit
 from meanwhile.contracts.packaging import digest, fingerprint, parse_manifest, provides, serialize
 from meanwhile.sdk import Blueprint, compile_blueprint, field, statement
+from meanwhile.sdk.sources import read_document
 from registry.backend.validation import validate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +43,7 @@ def rejected(request, reason=''):
 
 
 def test_real_blueprint_and_release_identity():
-    doc = yaml.safe_load((ROOT / 'packs/std/time_wall/blueprint.yaml').read_text())
+    doc = dict(read_document(ROOT / 'packs/std/time_wall/blueprint.mw'))
     # Registry coordinates are single identifiers, unlike dotted SDK pack IDs.
     doc['pack']['id'] = 'clock'
     doc.setdefault('actions', {})['Record'] = dict(
