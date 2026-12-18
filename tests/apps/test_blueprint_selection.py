@@ -42,6 +42,14 @@ def test_explicit_same_version_replacement_and_retained_dependencies():
     assert result.roots == ['base', 'item'] and 'retained_root: base' in result.warnings
 
 
+def test_enum_changes_are_data_declarations():
+    base = doc('base', enums={'Status': {'open': True, 'values': ['pending']}})
+    item = doc('item', needs=[('base', 1)], extend_enums={'base.Status': {'values': ['done']}})
+    result = plan([], [base, item], ('add', item))
+    assert [row['path'] for row in result.diff['data']] == ['base.enums.Status', 'item.extend_enums.base.Status']
+    assert not result.diff['behavior']
+
+
 def test_complete_dependency_paths_conflicts_cycles_and_protected_boundaries():
     app = doc('app', needs=[('item', 1)])
     item = doc('item', needs=[('base', 1)])

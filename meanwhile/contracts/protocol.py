@@ -375,8 +375,14 @@ class Operations(DTO):
     queries: dict[str, dict[str, str]]
 
 
+class EnumInfo(DTO):
+    open: bool
+    values: list[str]
+
+
 class CompiledSummary(DTO):
     pack_digest: Hash32
+    enums: dict[str, EnumInfo] = Field(default_factory=dict, exclude_if=lambda v: not v)
     schemas: dict[str, ComponentInfo]
     ops: Operations
     views: dict[str, dict[str, str]]

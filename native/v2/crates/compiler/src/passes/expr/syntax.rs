@@ -74,7 +74,14 @@ pub(super) fn precedence(op: &str) -> u8 {
     }
 }
 
-pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Parsed<(ExprOp, Ty)> {
+pub(super) fn binary(
+    op: &str,
+    a: Reg,
+    b: Reg,
+    left: Ty,
+    right: Ty,
+    enums: &EnumTable,
+) -> Parsed<(ExprOp, Ty)> {
     use ExprOp::*;
     // A known operand fixes the domain of an as-yet unbound source field.
     let (left, right) = match (left, right) {
@@ -82,11 +89,19 @@ pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Parsed<(E
         pair => pair,
     };
     if matches!(op, "==" | "!=") {
-        if left != Ty::Null && right != Ty::Null && !left.accepts(&right) && !right.accepts(&left) {
+        if left != Ty::Null
+            && right != Ty::Null
+            && !left.accepts(&right, enums)
+            && !right.accepts(&left, enums)
+            && !matches!(
+                (left.required(), right.required()),
+                (Ty::Literals(_), Ty::Literals(_))
+            )
+        {
             return Err(bad("incompatible equality operands"));
         }
-    } else if left != right
-        || !(left.numeric() || left == Ty::UnboundOld || precedence(op) == 4 && left == Ty::Str)
+    } else if !(left == right && (left.numeric() || left == Ty::UnboundOld)
+        || precedence(op) == 4 && Ty::Str.accepts(&left, enums) && Ty::Str.accepts(&right, enums))
     {
         return Err(bad(format!("invalid operands {left:?} {op} {right:?}")));
     }
@@ -110,12 +125,23 @@ pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Parsed<(E
     ))
 }
 
-pub(super) fn join(a: &Ty, b: &Ty) -> Parsed<Ty> {
+pub(super) fn join(a: &Ty, b: &Ty, enums: &EnumTable) -> Parsed<Ty> {
     if a == &Ty::UnboundOld || b == &Ty::UnboundOld {
         Ok(Ty::UnboundOld)
-    } else if a.accepts(b) {
+    } else if matches!(a, Ty::Optional(_)) && !matches!(b, Ty::Null)
+        || matches!(b, Ty::Optional(_)) && !matches!(a, Ty::Null)
+    {
+        Ok(Ty::Optional(Box::new(join(
+            a.required(),
+            b.required(),
+            enums,
+        )?)))
+    } else if let (Ty::Literals(left), Ty::Literals(right)) = (a, b) {
+        let literals = Ty::Literals(Arc::new(left.union(right).cloned().collect()));
+        Ok(literals)
+    } else if a.accepts(b, enums) {
         Ok(a.clone())
-    } else if b.accepts(a) {
+    } else if b.accepts(a, enums) {
         Ok(b.clone())
     } else if *a == Ty::Null || *b == Ty::Null {
         Ok(Ty::Optional(Box::new(
@@ -126,7 +152,11 @@ pub(super) fn join(a: &Ty, b: &Ty) -> Parsed<Ty> {
     }
 }
 
-pub(super) fn builtin(name: &str, args: &[Ty]) -> Parsed<Option<(PureBuiltin, Ty)>> {
+pub(super) fn builtin(
+    name: &str,
+    args: &[Ty],
+    enums: &EnumTable,
+) -> Parsed<Option<(PureBuiltin, Ty)>> {
     use PureBuiltin::*;
     use Ty::*;
     if args.contains(&UnboundOld) {
@@ -145,15 +175,17 @@ pub(super) fn builtin(name: &str, args: &[Ty]) -> Parsed<Option<(PureBuiltin, Ty
     Ok(Some(match (name, args) {
         ("clamp", [a, b, c]) if a.numeric() && a == b && b == c => (Clamp, a.clone()),
         ("abs", [x]) if x.numeric() => (Abs, x.clone()),
-        ("len", [Str | List(_)]) => (Len, Int),
-        ("contains", [Str, Str]) => (Contains, Bool),
-        ("contains", [List(inner), x]) if inner.accepts(x) => (Contains, Bool),
-        ("starts_with", [Str, Str]) => (StartsWith, Bool),
+        ("len", [Str | Literals(_) | List(_)]) => (Len, Int),
+        ("contains", [Str | Literals(_), Str | Literals(_)]) => (Contains, Bool),
+        ("contains", [List(inner), x]) if inner.accepts(x, enums) => (Contains, Bool),
+        ("starts_with", [Str | Literals(_), Str | Literals(_)]) => (StartsWith, Bool),
         ("merge_rank_rrf", [x @ List(_), rest @ ..]) if rest.iter().all(|r| r == x) => {
             (MergeRankRrf, x.clone())
         }
         ("coalesce" | "min_non_null" | "max_non_null", [first, rest @ ..]) => {
-            let mut ty = rest.iter().try_fold(first.clone(), |t, n| join(&t, n))?;
+            let mut ty = rest
+                .iter()
+                .try_fold(first.clone(), |t, n| join(&t, n, enums))?;
             if args.iter().any(|a| !matches!(a, Null | Optional(_))) {
                 ty = ty.required().clone();
             }

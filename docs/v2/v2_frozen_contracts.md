@@ -5,6 +5,37 @@
 
 ---
 
+## 具名枚举增补
+
+§3 的 `meanwhile.blueprint/2` 新增可选的 `enums` 和 `extend_enums`。空声明表省略，不改变既有文档的规范字节。以下是两个独立的包：
+
+```yaml
+format: meanwhile.blueprint/2
+pack: {id: demo.tasks, version: 1}
+enums:
+  Status: {values: [pending, done]}
+  Category: {open: true, values: [work, personal]}
+components:
+  Task:
+    target: node
+    fields:
+      status: {type: Status, default: pending}
+      categories: {type: 'list(Category)', default: []}
+      preferred: {type: 'optional(Category)', default: null}
+```
+
+```yaml
+format: meanwhile.blueprint/2
+pack: {id: demo.travel, version: 1}
+requires: [{id: demo.tasks, version: 1}]
+extend_enums:
+  demo.tasks.Category: {values: [travel]}
+```
+
+- 枚举名使用普通声明标识符，不得占用基础类型或 `list`、`optional`。包内可写短名，跨包使用依赖闭包内的全名。`open` 默认 `false`，仅允许依赖方在编译时向开放枚举追加成员。声明与扩展的 `values` 必须是非空字符串列表，拒绝空白成员和任何重复成员。
+- 字段和参数使用相同的类型语法。表达式可用 `status == 'pending'`，按枚举校验字面量；不同枚举和动态 `str` 不可混用。线上值仍为 `Value::Str`，例如 `{"t":"str","v":"pending"}`，开放枚举同样拒绝未知成员。
+- `CompiledPackSet.enums` 和 Studio 的可选 `enums` 按全名列出 `open` 及本次锁定的合并成员，字段和参数类型使用全名。升级收紧成员时检查受影响的存量组件；迁移可按旧集合匹配 `old` 字段，写入按新集合校验。
+
 ## 存档蓝图管理增补
 
 本节将[存档蓝图管理](blueprint_evolution.md)对下列原始契约的变更集中列出。六个 PyO3 函数、现有错误码、事件信封及分层边界保持不变。

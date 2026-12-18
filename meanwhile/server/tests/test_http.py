@@ -249,6 +249,24 @@ def test_management_conflict_and_quota(server):
     assert s.call(W, token='manage')['branches']['main'] == 5
 
 
+def test_enum_metadata_in_studio_and_form(server):
+    s = server
+    doc = {'format': 'meanwhile.blueprint/2', 'pack': {'id': 'tasks', 'version': 1},
+           'enums': {'Status': {'values': ['pending', 'done']}},
+           'views': {'Echo': {'params': {'state': 'Status'},
+                              'body': [{'op': 'project', 'fields': {'state': 'state'}}]}}}
+    rev = s.call(PACKS, token='manage')['revision']
+    s.call(PACKS + '/tasks', dict(document=doc, expected_revision=rev), 'manage', method='PUT')
+    s.call(ROOT, {'id': 'tasks', 'packs': ['tasks']}, 'manage')
+    for path in [ROOT + '/tasks/studio', API + '/stories/tasks/form']:
+        schema = s.call(path, token='manage')
+        assert schema['enums'] == {'tasks.Status': {'open': False, 'values': ['done', 'pending']}}
+        assert schema['views']['tasks.Echo'] == {'state': 'tasks.Status'}
+    params = {'state': {'t': 'str', 'v': 'done'}}
+    result = s.call(ROOT + '/tasks/query', {'query': 'tasks.Echo', 'params': params})
+    assert result['data']['v'][0]['v'] == params
+
+
 def test_library_studio_casting_and_collab(server):
     s = server
     assert 'std.speech.Say' in s.call(W + '/studio', token='manage')['ops']['actions']

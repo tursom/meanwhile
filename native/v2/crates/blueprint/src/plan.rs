@@ -178,11 +178,22 @@ pub type ActionPlan = ActionSpec<ExprPlanId, CompTypeId, GraphSpecId>;
 pub type ReactionPlan = ReactionRule<ExprPlanId, CompTypeId, GraphSpecId>;
 pub type QueryPlan = QuerySpec<ExprPlanId, GraphSpecId>;
 pub type ViewPlan = ViewSpec<ExprPlanId, GraphSpecId>;
+pub type EnumTable = BTreeMap<String, CompiledEnum>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledEnum {
+    pub open: bool,
+    pub values: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompiledPackSet {
     pub pack_digest: Hash32,
     pub pack_order: Vec<(String, u32)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub enums: EnumTable,
     pub comp_by_name: BTreeMap<String, CompTypeId>,
     pub comp_schemas: BTreeMap<CompTypeId, CompiledCompSchema>,
     pub expr_plans: Vec<ExprPlan>,
@@ -201,6 +212,7 @@ impl Default for CompiledPackSet {
         Self {
             pack_digest: Hash32([0; 32]),
             pack_order: vec![],
+            enums: EnumTable::new(),
             comp_by_name: BTreeMap::new(),
             comp_schemas: BTreeMap::new(),
             expr_plans: vec![],

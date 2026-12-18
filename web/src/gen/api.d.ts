@@ -1119,6 +1119,10 @@ export interface components {
         };
         /** CompiledSummary */
         CompiledSummary: {
+            /** Enums */
+            enums?: {
+                [key: string]: components["schemas"]["EnumInfo"];
+            };
             ops: components["schemas"]["Operations"];
             /** Pack Digest */
             pack_digest: number[];
@@ -1235,6 +1239,13 @@ export interface components {
              * @enum {string}
              */
             kind: "node" | "edge";
+        };
+        /** EnumInfo */
+        EnumInfo: {
+            /** Open */
+            open: boolean;
+            /** Values */
+            values: string[];
         };
         /** Ephemeral */
         Ephemeral: {

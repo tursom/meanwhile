@@ -210,7 +210,7 @@ def instance(package, resources, item):
 def check_wire_shapes(doc):
     """MsgPack also accepts positional structs and numeric variants. YAML must use names."""
     pending = []
-    for section in SECTIONS.values():
+    for section in (*SECTIONS.values(), 'enums', 'extend_enums'):
         table = doc.get(section, {})
         if not isinstance(table, dict) or not all(isinstance(v, dict) for v in table.values()):
             raise ValueError(f'{section} 必须是命名声明表')

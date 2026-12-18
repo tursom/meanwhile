@@ -48,12 +48,12 @@ pub fn compile_migration(
     before: &CompiledPackSet,
     after: &CompiledPackSet,
 ) -> Result<MigrationPlan, KernelError> {
-    let path = doc
+    let index = doc
         .migrations
         .iter()
         .position(|item| item == migration)
-        .map(|i| format!("migrations.{i}"))
         .ok_or_else(|| at(invalid("undeclared migration"), doc, "migrations"))?;
+    let path = format!("migrations.{index}");
     if !has_version(before, doc, migration.from) || !has_version(after, doc, doc.pack.version) {
         return Err(at(invalid("migration version mismatch"), doc, &path));
     }
@@ -63,7 +63,8 @@ pub fn compile_migration(
         after,
         meter: &mut meter,
     };
-    cx.migration(migration, Some(before), &path)
+    let resolved = after.resolve_types(doc)?;
+    cx.migration(&resolved.migrations[index], Some(before), &path)
         .map_err(|e| at(e, doc, &path))
 }
 
@@ -90,7 +91,8 @@ pub fn compile_installation(
         after,
         meter: &mut meter,
     };
-    cx.installation(installation)
+    let resolved = after.resolve_types(doc)?;
+    cx.installation(resolved.installation.as_ref().unwrap())
         .map_err(|e| at(e, doc, "installation"))
 }
 
@@ -171,11 +173,12 @@ fn parameters(
     doc: &BlueprintDoc,
     path: &str,
     params: &BTreeMap<String, FieldSchema>,
+    enums: &EnumTable,
     meter: &mut BudgetMeter,
 ) -> Check<Env> {
     for (name, field) in params {
         let locate = |e| at(e, doc, &format!("{path}.params.{name}"));
-        schema::validate_field(field).map_err(locate)?;
+        schema::validate_field(field, enums).map_err(locate)?;
         if !ident(name) || matches!(Ty::parse(&field.ty)?.required(), Ty::Ref(_) | Ty::List(_)) {
             return Err(locate(invalid("expected a named scalar parameter")));
         }
@@ -201,7 +204,7 @@ impl Compiler<'_> {
         let locate = |e| at(e, self.doc, path);
         let (plan, actual) = expr::compile(scope, self.after, self.doc, params, source, self.meter)
             .map_err(locate)?;
-        ty.expect(&actual).map_err(locate)?;
+        ty.expect_in(&actual, &self.after.enums).map_err(locate)?;
         self.meter
             .charge(BudgetKind::VmOps, plan.ops.len() as u64)
             .map_err(locate)?;
@@ -266,7 +269,7 @@ impl Compiler<'_> {
         if migration.steps.is_empty() && migration.assertions.is_empty() {
             return Err(invalid("empty migration"));
         }
-        let params = parameters(doc, path, &migration.params, self.meter)?;
+        let params = parameters(doc, path, &migration.params, &self.after.enums, self.meter)?;
         let mut written = BTreeSet::new();
         let mut steps = Vec::new();
         for (
@@ -297,7 +300,10 @@ impl Compiler<'_> {
             } else {
                 None
             };
-            let scope = old.as_ref().map_or(Scope::UnboundTransform, Scope::Row);
+            let scope = match (&old, before) {
+                (Some(row), Some(source)) => Scope::Row(row, &source.enums),
+                _ => Scope::UnboundTransform,
+            };
             let fields = self.fields(scope, &params, &path, fields, target)?;
             if let Some(before) = before {
                 let consumed: BTreeSet<_> = fields
@@ -329,7 +335,7 @@ impl Compiler<'_> {
                 entry.insert(Env::evolution(&target.fields, "new", self.meter).map_err(locate)?);
             }
             let expr = self.expression(
-                Scope::Row(&rows[&id]),
+                Scope::Row(&rows[&id], &self.after.enums),
                 &params,
                 &format!("{path}.expr"),
                 &assertion.expr,
@@ -345,7 +351,13 @@ impl Compiler<'_> {
 
     fn installation(&mut self, installation: &Installation) -> Check<InstallationPlan> {
         let doc = self.doc;
-        let params = parameters(doc, "installation", &installation.params, self.meter)?;
+        let params = parameters(
+            doc,
+            "installation",
+            &installation.params,
+            &self.after.enums,
+            self.meter,
+        )?;
         if installation.steps.is_empty() {
             return Err(invalid("empty installation"));
         }

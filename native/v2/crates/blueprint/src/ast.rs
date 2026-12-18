@@ -167,12 +167,38 @@ pub enum InstallationStep {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EnumSpec {
+    #[serde(default)]
+    pub open: bool,
+    pub values: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnumExtension {
+    pub values: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlueprintDoc {
     #[serde(deserialize_with = "crate::wire::format")]
     pub format: String,
     pub pack: PackHeader,
     #[serde(default)]
     pub requires: Vec<PackRef>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub enums: BTreeMap<String, EnumSpec>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub extend_enums: BTreeMap<String, EnumExtension>,
     #[serde(default)]
     pub components: BTreeMap<String, ComponentSchema>,
     #[serde(default)]

@@ -3,6 +3,7 @@ import type { components } from '../gen/api'
 export type Value = components['schemas']['Value']
 export type Args = Record<string, Value>
 export type Params = Record<string, string>
+export type Enums = NonNullable<components['schemas']['CompiledSummary']['enums']>
 
 export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -70,19 +71,26 @@ export function isValue(x: unknown): x is Value {
   }
 }
 
-function typed(type: string, raw: unknown, scope: string): Value {
+function typed(type: string, raw: unknown, scope: string, enums: Enums): Value {
   const inner = unwrapOptional(type)
   if (inner !== type) {
     if (raw === null || (isValue(raw) && raw.t === 'null')) return { t: 'null' }
-    return typed(inner, raw, scope)
+    return typed(inner, raw, scope, enums)
   }
   const tagged = isValue(raw)
   if (type.startsWith('list(')) {
     const items: unknown = tagged && raw.t === 'list' ? raw.v : raw
     if (!Array.isArray(items)) throw new Error('请输入 JSON 数组')
-    return { t: 'list', v: items.map(item => typed(type.slice(5, -1), item, scope)) }
+    return { t: 'list', v: items.map(item => typed(type.slice(5, -1), item, scope, enums)) }
   }
-  if (type.startsWith('ref')) {
+  if (Object.hasOwn(enums, type)) {
+    const value = tagged && raw.t === 'str' ? raw.v : raw
+    if (typeof value !== 'string' || !enums[type]!.values.includes(value)) {
+      throw new Error(`不是 ${type} 的有效枚举值`)
+    }
+    return { t: 'str', v: value }
+  }
+  if (type === 'ref' || type === 'ref(any)' || type === 'ref(node)' || type === 'ref(edge)') {
     const fixed = type === 'ref(node)' ? 'node' : type === 'ref(edge)' ? 'edge' : undefined
     if (tagged && raw.t === 'ref' && isObject(raw.v) && isObject(raw.v.id)) {
       if (fixed && raw.v.id.kind !== fixed) throw new Error(`需要 ${type} 引用`)
@@ -111,14 +119,14 @@ function typed(type: string, raw: unknown, scope: string): Value {
   throw new Error(`参数不符合 ${type} 类型`)
 }
 
-export function buildArgs(params: Params, input: unknown, scope: string): Args {
+export function buildArgs(params: Params, input: unknown, scope: string, enums: Enums = {}): Args {
   if (!isObject(input)) throw new Error('参数必须是以参数名为键的 JSON 对象。')
   const extra = Object.keys(input).filter(key => !Object.hasOwn(params, key))
   if (extra.length) throw new Error(`未知参数 ${extra.join('、')}`)
   return Object.fromEntries(Object.entries(params).map(([name, type]) => {
     if (!Object.hasOwn(input, name)) throw new Error(`缺少参数 ${name}`)
     try {
-      return [name, typed(type, input[name], scope)]
+      return [name, typed(type, input[name], scope, enums)]
     } catch (error) {
       throw new Error(`${name} · ${error instanceof Error ? error.message : '无效参数'}`)
     }

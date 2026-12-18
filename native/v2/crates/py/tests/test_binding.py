@@ -86,6 +86,7 @@ def test_sdk_compiles_exact_fixture_and_surface():
     assert 'py.' + 'import' not in source and 'py.detach(' in source
     doc = stepped()
     summary = doc.compile()
+    assert summary.enums == {} and 'enums' not in summary.model_dump()
     assert bytes(summary.pack_digest).hex() == '051904c07a0d01f308e0004affcb81b96ca277546014b64d79405cc526aa6235'
     assert 'std.time_stepped.Advance' in summary.ops.actions
     assert 'std.time_stepped.Clock' in summary.views
@@ -95,6 +96,29 @@ def test_sdk_compiles_exact_fixture_and_surface():
     snapshot['actions'].clear()
     assert doc.compile() == summary
     assert field('optional(str)', default=None) != field('optional(str)')
+
+
+def test_enum_declarations():
+    values = ['pending', 'done']
+    doc = Blueprint('tasks').enum('Status', values)
+    values.clear()
+    assert doc.document()['enums'] == {'Status': {'open': False, 'values': ['pending', 'done']}}
+    with pytest.raises(ValueError, match='duplicate declaration'):
+        doc.enum('Status', ['other'])
+    with pytest.raises(TypeError):
+        doc.extend_enum('base.Status', 'more')
+
+
+def test_compiled_enums_include_extensions_and_qualified_types():
+    base = Blueprint('a.b').enum('Status', ['pending', 'done'], open=True)
+    base.component('Task', target='node', fields={'state': field('Status')})
+    base.view('States', params={'states': 'list(optional(Status))'}, body=[
+        op('project', fields={'states': 'states'})])
+    addon = Blueprint('addon').require('a.b').extend_enum('a.b.Status', ['more'])
+    summary = addon.compile(base)
+    assert summary.enums['a.b.Status'].model_dump() == {'open': True, 'values': ['done', 'more', 'pending']}
+    assert summary.schemas['a.b.Task'].definition['fields']['state']['type'] == 'a.b.Status'
+    assert summary.views['a.b.States'] == {'states': 'list(optional(a.b.Status))'}
 
 
 @pytest.mark.parametrize('scheme', ['memory', 'sqlite', 'blobdb'])

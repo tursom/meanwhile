@@ -1,5 +1,6 @@
 //! Resolve exactly one hop and check compatibility before touching instances.
 use super::*;
+use meanwhile_blueprint::EnumTable;
 use meanwhile_compiler::evolution::{
     compile_installation, compile_migration, InstallationPlan, MigrationPlan,
 };
@@ -21,6 +22,7 @@ pub(super) struct Install {
 
 fn parameters(
     schema: &BTreeMap<String, FieldSchema>,
+    enums: &EnumTable,
     input: Option<&BTreeMap<String, Scalar>>,
     budget: &mut BudgetMeter,
 ) -> ResultOf<Vec<Value>> {
@@ -56,13 +58,29 @@ fn parameters(
                 Some(Scalar::Str(s)) => Value::Str(s.clone()),
             };
             charge_value(budget, &value)?;
-            crate::validate_value(&value, &spec.ty, &|_| Ok(false)).map_err(|_| bad())?;
+            crate::validate_value_in(&value, &spec.ty, enums, &|_| Ok(false)).map_err(|_| bad())?;
             if !spec.in_bounds(&value) {
                 return Err(bad());
             }
             Ok(value)
         })
         .collect()
+}
+
+// The resolved type name can stay unchanged while its allowed values shrink.
+fn enum_narrowed(mut ty: &str, before: &EnumTable, after: &EnumTable) -> bool {
+    while let Some(inner) = ty
+        .strip_prefix("optional(")
+        .or_else(|| ty.strip_prefix("list("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        ty = inner;
+    }
+    before.get(ty).is_some_and(|old| {
+        after
+            .get(ty)
+            .is_none_or(|new| !old.values.is_subset(&new.values))
+    })
 }
 
 fn selection(
@@ -146,6 +164,14 @@ impl Plan {
                 .remove(id)
                 .filter(|d| d.pack.version == *to)
                 .ok_or_else(|| invalid("target blueprint mismatch"))?;
+            // Evolution compiles a second time from the original lock documents.
+            let resolved;
+            let doc = if !doc.migrations.is_empty() || doc.installation.is_some() {
+                resolved = after.resolve_types(doc)?;
+                &resolved
+            } else {
+                doc
+            };
             if let Some(from) = sources.remove(id) {
                 if from > *to {
                     return Err(invalid("blueprint downgrade is unsupported"));
@@ -168,6 +194,7 @@ impl Plan {
                     }
                     let values = parameters(
                         &migration.params,
+                        &after.enums,
                         args.and_then(|m| m.get(&migration.id)),
                         budget,
                     )?;
@@ -193,7 +220,12 @@ impl Plan {
                 }
                 plan.installations.push(Install {
                     plan: compiled,
-                    params: parameters(&installation.params, Some(&choice.params), budget)?,
+                    params: parameters(
+                        &installation.params,
+                        &after.enums,
+                        Some(&choice.params),
+                        budget,
+                    )?,
                     selected,
                 });
             }
@@ -250,7 +282,8 @@ impl Plan {
                     .is_some_and(|min| source.min.is_none_or(|v| min > v))
                     || target
                         .max
-                        .is_some_and(|max| source.max.is_none_or(|v| max < v));
+                        .is_some_and(|max| source.max.is_none_or(|v| max < v))
+                    || (!old.ephemeral && enum_narrowed(&source.ty, &before.enums, &after.enums));
             }
             if new.fields.len() != old.fields.len() {
                 // Absence of a default is legal only if the scan proves there

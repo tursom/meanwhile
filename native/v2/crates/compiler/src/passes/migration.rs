@@ -17,12 +17,15 @@ pub fn inspect(docs: &[BlueprintDoc]) -> Result<Inspection, KernelError> {
         comp_by_name: schema::layout(&packs, &BTreeMap::new())?,
         ..Default::default()
     };
-    schema::validate(&packs, &mut plan)?;
-    evolution::validate(&packs, &plan)?;
+    let bound = enums::bind(&packs, &mut plan)?;
+    let bound = Packages::new(&bound)?;
+    schema::validate(&bound, &mut plan)?;
+    evolution::validate(&bound, &plan)?;
     let mut issues = vec![];
-    lower::lower_with_diagnostics(&packs, &mut plan, Some(&mut issues))?;
+    lower::lower_with_diagnostics(&bound, &mut plan, Some(&mut issues))?;
     let mut searches = BTreeMap::new();
     let mut legacy = CompiledPackSet::default();
+    legacy.enums = plan.enums;
     let mut hash = Sha256::new();
     let mut ids = BTreeMap::new();
     for &doc in &packs.order {

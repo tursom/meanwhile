@@ -1,5 +1,6 @@
 mod access;
 mod dag;
+mod enums;
 pub mod evolution;
 mod expr;
 mod lower;
@@ -105,8 +106,10 @@ fn build(
             .collect(),
         ..Default::default()
     };
-    schema::validate(packs, &mut plan)?;
-    evolution::validate(packs, &plan)?;
-    lower::lower(packs, &mut plan)?;
+    let docs = enums::bind(packs, &mut plan)?;
+    let bound = Packages::new(&docs)?;
+    schema::validate(&bound, &mut plan)?;
+    evolution::validate(&bound, &plan)?;
+    lower::lower(&bound, &mut plan)?;
     Ok(plan)
 }

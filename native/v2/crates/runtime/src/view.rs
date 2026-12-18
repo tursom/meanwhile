@@ -291,6 +291,12 @@ impl<'a> View<'a> {
         self.authority(entity).map(|(scope, _)| scope.clone())
     }
 
+    pub(crate) fn validate(&self, value: &Value, ty: &str) -> Result<(), KernelError> {
+        crate::validate_value_in(value, ty, &self.inner.packs.enums, &|entity| {
+            self.visible(entity)
+        })
+    }
+
     pub(crate) fn charge_overlays(&self, budget: &mut BudgetMeter) -> Result<(), KernelError> {
         for entity in self.inner.overlays.nodes.keys() {
             if self.visible(entity)? {

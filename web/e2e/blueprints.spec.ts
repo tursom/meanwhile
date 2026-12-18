@@ -95,6 +95,35 @@ components:
   await button(page, '工作区').click()
 }
 
+test('工作台从锁定的枚举中选择扩展成员并查询', async ({ page }) => {
+  await login(page)
+  for (const [name, body] of [
+    ['demo.task', `enums: {Status: {open: true, values: [pending, done]}}
+views:
+  Echo:
+    params: {status: Status}
+    body: [{op: project, fields: {status: status}}]`],
+    ['demo.pause', `requires: [{id: demo.task, version: 1}]
+extend_enums: {demo.task.Status: {values: [paused]}}`],
+  ]) {
+    await button(page, '资源库').click()
+    await page.getByLabel('蓝图 YAML / JSON').fill(`format: meanwhile.blueprint/2
+pack: {id: ${name}, version: 1}
+${body}`)
+    await button(page, '编译并保存').click()
+    await expect(page.getByText(`${name} 已通过编译并保存`)).toBeVisible()
+    await button(page, '工作区').click()
+  }
+  await create(page, '枚举扩展', 'demo.pause')
+  await button(page, '进入工作台').click()
+  await page.getByLabel('操作', { exact: true }).selectOption('demo.task.Echo')
+  const status = page.getByRole('combobox', { name: '状态', exact: true })
+  await status.selectOption('paused')
+  const response = page.waitForResponse(r => r.url().endsWith('/query') && r.request().method() === 'POST')
+  await button(page, '执行查询').click()
+  expect((await (await response).json()).data.v[0].v.status).toEqual({ t: 'str', v: 'paused' })
+})
+
 test('资源库编辑不自动升级，真实预演阻断、升级与同版本替换', async ({ page }) => {
   await login(page)
   await save(page, 1, '')

@@ -154,34 +154,15 @@ fn validate(
         // Batches carry materialized components, including optional/defaulted fields.
         if fields.len() != schema.fields.len()
             || !schema.fields.iter().all(|(key, field)| {
-                fields
-                    .get(key)
-                    .is_some_and(|v| matches_type(&field.ty, v) && field.in_bounds(v))
+                fields.get(key).is_some_and(|v| {
+                    // Mount checks reference kinds; visibility is resolved on read.
+                    crate::validate_value_in(v, &field.ty, &packs.enums, &|_| Ok(true)).is_ok()
+                        && field.in_bounds(v)
+                })
             })
         {
             return Err(invalid("invalid overlay component fields"));
         }
     }
     Ok(())
-}
-
-fn matches_type(ty: &str, value: &Value) -> bool {
-    let inner = |prefix| ty.strip_prefix(prefix)?.strip_suffix(')');
-    if let Some(ty) = inner("optional(") {
-        return value == &Value::Null || matches_type(ty, value);
-    }
-    if let Some(ty) = inner("list(") {
-        return matches!(value, Value::List(items) if items.iter().all(|item| matches_type(ty, item)));
-    }
-    match (ty, value) {
-        ("int", Value::Int(_))
-        | ("bool", Value::Bool(_))
-        | ("str", Value::Str(_))
-        | ("decimal", Value::Decimal(_))
-        | ("rational", Value::Rational(_))
-        | ("ref" | "ref(any)", Value::Ref(_)) => true,
-        ("ref(node)", Value::Ref(id)) => matches!(entity_id(id), EntityId::Node(_)),
-        ("ref(edge)", Value::Ref(id)) => matches!(entity_id(id), EntityId::Edge(_)),
-        _ => false,
-    }
 }

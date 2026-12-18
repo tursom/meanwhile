@@ -205,6 +205,9 @@ mod component_ids {
 mod dependencies {
     include!("dependencies.rs");
 }
+mod enums {
+    include!("enums.rs");
+}
 mod external {
     include!("external.rs");
 }

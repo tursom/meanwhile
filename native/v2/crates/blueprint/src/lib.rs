@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod ast;
+mod enums;
 mod plan;
 mod wire;
 pub use ast::*;

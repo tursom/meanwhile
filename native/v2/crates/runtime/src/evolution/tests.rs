@@ -256,20 +256,20 @@ fn lock(docs: &[BlueprintDoc], packs: &CompiledPackSet, inherited: bool) -> Blue
 
 impl Fixture {
     fn new(source: &str, units: Option<i64>) -> Self {
+        Self::with_items(source, units.map(item), units.map(|_| item(1)))
+    }
+
+    fn with_items(source: &str, node: Option<Value>, edge: Option<Value>) -> Self {
         let docs = [doc(1, source)];
         let before = compile_pack_set(&docs).unwrap();
         let db = MemoryBackend::new_locked(&before, vec![], lock(&docs, &before, false)).unwrap();
         let comp = before.comp_by_name["test.pkg.Item"];
         let scope = ScopeId("s".into());
         let mut patches = Vec::new();
-        for name in ["isolated", "loop"] {
-            let components = if name == "isolated" {
-                units
-                    .map(|n| Components::from([(comp, item(n))]))
-                    .unwrap_or_default()
-            } else {
-                Components::new()
-            };
+        for (name, value) in [("isolated", node), ("loop", None)] {
+            let components = value
+                .map(|v| Components::from([(comp, v)]))
+                .unwrap_or_default();
             patches.push(PatchOp::PutNode {
                 scope: scope.clone(),
                 node: Node {
@@ -279,7 +279,7 @@ impl Fixture {
                 },
             });
         }
-        if units.is_some() {
+        if let Some(value) = edge {
             patches.push(PatchOp::PutEdge {
                 scope,
                 edge: Edge {
@@ -287,7 +287,7 @@ impl Fixture {
                     src: NodeId("loop".into()),
                     dst: NodeId("loop".into()),
                     generation: Generation(3),
-                    components: Components::from([(comp, item(1))]),
+                    components: Components::from([(comp, value)]),
                 },
             });
         }
@@ -333,6 +333,136 @@ impl Fixture {
 
     fn upgrade(&self, body: &str) -> ResultOf<Prepared> {
         self.prepare(&[doc(2, body)], &Options::default(), &token())
+    }
+}
+
+#[test]
+fn nested_enum_narrowing_scans_unchanged_fields_including_edges() {
+    let source = "enums:
+  Status: {open: true, values: [ready, paused, unused]}
+components:
+  Item:
+    target: any
+    fields: {states: {type: 'optional(list(optional(Status)))'}}";
+    let states = |name: &str| {
+        Value::Map(Fields::from([(
+            "states".into(),
+            Value::List(vec![Value::Null, Value::Str(name.into())]),
+        )]))
+    };
+    let f = Fixture::with_items(source, Some(states("ready")), Some(states("paused")));
+    for target in [
+        source.replace("unused", "unused, extra"),
+        source.replace("true", "false"),
+    ] {
+        assert!(!f.upgrade(&target).unwrap().effects.scan_required);
+    }
+    let checked = f.upgrade(&source.replace(", unused", "")).unwrap();
+    assert!(checked.effects.scan_required && checked.patches.is_empty() && !checked.rebuild);
+    assert_eq!(
+        (checked.effects.nodes_scanned, checked.effects.edges_scanned),
+        (2, 1)
+    );
+
+    let narrowed = source.replace(", paused", "");
+    assert_eq!(
+        f.upgrade(&narrowed).unwrap_err().code,
+        ErrorCode::SchemaInvalid
+    );
+    // Explicit transforms also have to produce values valid in the target table.
+    let copying = format!(
+        "{narrowed}
+migrations:
+  - id: copy
+    from: 1
+    to: 2
+    steps:
+      - {{op: transform_component, component: Item, fields: {{states: old.states}}}}"
+    );
+    assert_eq!(
+        f.upgrade(&copying).unwrap_err().code,
+        ErrorCode::SchemaInvalid
+    );
+}
+
+#[test]
+fn evolution_resolves_local_enum_params_and_defaults_before_scanning() {
+    let docs = [doc(
+        2,
+        "enums:
+  Status: {values: [ready, paused]}
+components:
+  Item:
+    target: any
+    fields: {label: {type: str}, units: {type: int}, state: {type: Status}}
+  Note:
+    target: any
+    fields: {state: {type: Status}, initial: {type: Status, default: ready}}
+migrations:
+  - id: convert
+    from: 1
+    to: 2
+    params: {state: {type: Status, default: ready}}
+    steps:
+      - op: transform_component
+        component: Item
+        fields: {label: old.label, units: old.units, state: params.state}
+installation:
+  params: {state: {type: Status}}
+  steps:
+    - op: attach_component
+      target: any
+      component: Note
+      select: 'has(self, Item)'
+      fields: {state: params.state}",
+    )];
+    let mut options = Options {
+        installation: vec![InstallationChoice {
+            id: "test.pkg".into(),
+            mode: InstallationMode::Matching,
+            params: BTreeMap::from([("state".into(), Scalar::Str("paused".into()))]),
+            entities: vec![],
+        }],
+        ..Default::default()
+    };
+    let f = Fixture::new(SOURCE, Some(2));
+    let result = f.prepare(&docs, &options, &token()).unwrap();
+    assert_eq!(result.patches.len(), 4);
+    for patch in result.patches {
+        let PatchOp::SetComponent {
+            comp,
+            value: Value::Map(fields),
+            ..
+        } = patch
+        else {
+            panic!()
+        };
+        if comp == f.before.comp_by_name["test.pkg.Item"] {
+            assert_eq!(fields["state"], Value::Str("ready".into()));
+        } else {
+            assert_eq!(fields["state"], Value::Str("paused".into()));
+            assert_eq!(fields["initial"], Value::Str("ready".into()));
+        }
+    }
+    // No matching instances: invalid parameters must still fail during planning.
+    let empty = Fixture::new(SOURCE, None);
+    for bad in [Scalar::Str("unknown".into()), Scalar::Bool(true)] {
+        let params = BTreeMap::from([("state".into(), bad)]);
+        options.migration_params.insert(
+            "test.pkg".into(),
+            BTreeMap::from([("convert".into(), params.clone())]),
+        );
+        assert_eq!(
+            empty.prepare(&docs, &options, &token()).unwrap_err().code,
+            ErrorCode::SchemaInvalid
+        );
+        options.migration_params.clear();
+        let valid = std::mem::replace(&mut options.installation[0].params, params);
+        assert_eq!(
+            empty.prepare(&docs, &options, &token()).unwrap_err().code,
+            ErrorCode::SchemaInvalid
+        );
+        options.installation[0].params = valid;
     }
 }
 

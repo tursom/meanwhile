@@ -1,6 +1,6 @@
 use super::*;
 use crate::view::View;
-use meanwhile_blueprint::{ExprPlanId, Params};
+use meanwhile_blueprint::{EnumTable, ExprPlanId, Params};
 use meanwhile_compute::GraphView;
 use meanwhile_vm::{EvalContext, ScalarVm};
 
@@ -94,18 +94,25 @@ pub(crate) fn args(
         return Err(bad());
     }
     for (value, ty) in values.values().zip(schema.values()) {
-        validate(value, ty, view)?;
+        view.validate(value, ty)?;
     }
     Ok(values.values().cloned().collect())
 }
-pub(super) fn validate(value: &Value, ty: &str, view: &View<'_>) -> Result<(), KernelError> {
-    validate_value(value, ty, &|entity| view.visible(entity))
-}
 
-/// Bootstrap references are resolved against the complete incoming graph.
+/// Validate a built-in type without a blueprint lock.
 pub fn validate_value(
     value: &Value,
     ty: &str,
+    visible: &impl Fn(&EntityRef) -> Result<bool, KernelError>,
+) -> Result<(), KernelError> {
+    validate_value_in(value, ty, &EnumTable::new(), visible)
+}
+
+/// Check a resolved schema type, using the caller's reference visibility policy.
+pub fn validate_value_in(
+    value: &Value,
+    ty: &str,
+    enums: &EnumTable,
     visible: &impl Fn(&EntityRef) -> Result<bool, KernelError>,
 ) -> Result<(), KernelError> {
     let bad = || KernelError::new(ErrorCode::SchemaInvalid, "type mismatch");
@@ -116,7 +123,7 @@ pub fn validate_value(
         return if value == &Value::Null {
             Ok(())
         } else {
-            validate_value(value, inner, visible)
+            validate_value_in(value, inner, enums, visible)
         };
     }
     match value {
@@ -126,7 +133,7 @@ pub fn validate_value(
                 .and_then(|s| s.strip_suffix(')'))
                 .ok_or_else(bad)?;
             for v in items {
-                validate_value(v, inner, visible)?;
+                validate_value_in(v, inner, enums, visible)?;
             }
         }
         Value::Ref(entity) => {
@@ -147,7 +154,8 @@ pub fn validate_value(
         }
         Value::Int(_) if ty == "int" => {}
         Value::Bool(_) if ty == "bool" => {}
-        Value::Str(_) if ty == "str" => {}
+        // `open` permits other packs to add members, not arbitrary wire values.
+        Value::Str(s) if ty == "str" || enums.get(ty).is_some_and(|e| e.values.contains(s)) => {}
         Value::Decimal(_) if ty == "decimal" => {}
         Value::Rational(_) if ty == "rational" => {}
         _ => return Err(bad()),

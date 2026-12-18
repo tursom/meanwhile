@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { buildArgs, parseJSON, unwrapOptional, type Params } from './workbenchValues'
+import { buildArgs, parseJSON, unwrapOptional, type Enums, type Params } from './workbenchValues'
 
 const labels = new Map(Object.entries({
   clock: '时钟节点', item: '事项节点', now: '初始时间', unit: '时间单位', delta: '推进量',
@@ -12,12 +12,13 @@ function describe(type: string) {
   switch (type) {
     case 'ref(node)': return '节点 ID'
     case 'ref(edge)': return '边 ID'
+    case 'ref': case 'ref(any)': return '节点 ID 或 edge:边 ID'
     case 'int': return '整数'
     case 'str': return '文本'
     case 'bool': return '布尔值'
     case 'decimal': return '十进制数，如 -0.25'
     case 'rational': return '分数，如 2/3'
-    default: return type.startsWith('list(') ? `JSON 数组 · ${type}` : '节点 ID 或 edge:边 ID'
+    default: return type.startsWith('list(') ? `JSON 数组 · ${type}` : type
   }
 }
 
@@ -38,16 +39,20 @@ function formInput(params: Params, fields: Fields) {
   }))
 }
 
-function Field({ name, type, value, change }: {
-  name: string; type: string; value: string | null; change: (value: string | null) => void
+function Field({ name, type, value, change, enums }: {
+  name: string; type: string; value: string | null; change: (value: string | null) => void; enums: Enums
 }) {
   const inner = unwrapOptional(type)
+  const choices = Object.hasOwn(enums, inner) ? enums[inner]!.values : undefined
   const label = labels.get(name) ?? name
   const props = { 'aria-label': label, value: value ?? '', disabled: value === null }
   return <div className="wb-field">
     <label>
       <span>{label} <small className="muted">{label !== name && `${name} · `}{describe(inner)}</small></span>
-      {inner === 'bool' ? <select {...props} onChange={e => change(e.target.value)}>
+      {choices ? <select {...props} required onChange={e => change(e.target.value)}>
+        <option value="" disabled>请选择</option>
+        {choices.map(item => <option key={item} value={item}>{item}</option>)}
+      </select> : inner === 'bool' ? <select {...props} onChange={e => change(e.target.value)}>
         <option value="true">是 · true</option><option value="false">否 · false</option>
       </select> : inner.startsWith('list(') ?
         <textarea {...props} rows={3} spellCheck={false} onChange={e => change(e.target.value)}/> :
@@ -60,7 +65,7 @@ function Field({ name, type, value, change }: {
   </div>
 }
 
-export function useWorkbenchFields(params: Params, scope: string, invalidate: () => void) {
+export function useWorkbenchFields(params: Params, scope: string, enums: Enums, invalidate: () => void) {
   const [fields, setFields] = useState<Fields>(() => Object.fromEntries(
     Object.entries(params).map(([key, type]) => [key, type === unwrapOptional(type) ? initial(type, key) : null]),
   ))
@@ -68,7 +73,7 @@ export function useWorkbenchFields(params: Params, scope: string, invalidate: ()
 
   function read() {
     const input = json === undefined ? formInput(params, fields) : parseJSON(json)
-    return buildArgs(params, input, scope)
+    return buildArgs(params, input, scope, enums)
   }
   function toggle() {
     invalidate()
@@ -87,7 +92,7 @@ export function useWorkbenchFields(params: Params, scope: string, invalidate: ()
       <button type="button" onClick={toggle}>{json === undefined ? '高级 JSON' : '放弃 JSON，返回表单'}</button>
     </div>
     {json === undefined ? <div className="wb-grid">
-      {keys.map(key => <Field key={key} name={key} type={params[key]!} value={fields[key] ?? null}
+      {keys.map(key => <Field key={key} name={key} type={params[key]!} enums={enums} value={fields[key] ?? null}
         change={value => { invalidate(); setFields({ ...fields, [key]: value }) }}/>) }
     </div> : <label>参数 JSON
       <textarea aria-label="参数 JSON" rows={10} spellCheck={false} value={json}

@@ -17,6 +17,20 @@ test('同一作用域内的节点与边按参数类型编码，嵌套列表和�
   assert.deepEqual(args.flags, { t: 'list', v: [{ t: 'bool', v: false }, { t: 'null' }, { t: 'bool', v: true }] })
 })
 
+test('具名枚举只接受当前编译表的成员，嵌套和高级输入均使用 str', () => {
+  const enums = { 'ref.tasks.Status': { open: true, values: ['done', 'more', 'pending'] } }
+  const params = { state: 'ref.tasks.Status', history: 'optional(list(optional(ref.tasks.Status)))' }
+  const input = { state: 'more', history: [null, { t: 'str', v: 'done' }] }
+  const args = buildArgs(params, input, '', enums)
+  assert.deepEqual(args, { state: { t: 'str', v: 'more' },
+    history: { t: 'list', v: [{ t: 'null' }, { t: 'str', v: 'done' }] } })
+  assert.deepEqual(buildArgs(params, args, '', enums), args)
+  for (const invalid of ['unknown', { t: 'str', v: 'unknown' }, 1, { t: 'bool', v: true }]) {
+    assert.throws(() => buildArgs(params, { ...input, history: [invalid] }, '', enums), /history.*ref.tasks.Status/)
+  }
+  assert.throws(() => buildArgs(params, input, 's'), /state.*ref.tasks.Status/)
+})
+
 test('高级输入接受自然值和带类型的值，保留跨作用域引用及空字符串', () => {
   const clock = buildArgs({ clock: 'ref(node)' }, { clock: 'clock' }, 'remote').clock
   const params = { clock: 'ref(node)', now: 'int', unit: 'str', note: 'optional(str)' }

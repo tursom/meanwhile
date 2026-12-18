@@ -129,6 +129,13 @@ def test_malformed_or_misbound_document(change):
     rejected(payload(package('demo', resource('demo.Doc', 'core.Blueprint', doc))))
 
 
+@pytest.mark.parametrize('section, spec', [('enums', [False, ['done']]), ('extend_enums', [['more']])])
+def test_enum_declarations_require_named_fields(section, spec):
+    doc = Blueprint('demo').document() | {section: {'Status': spec}}
+    root = package('demo', resource('demo.Doc', 'core.Blueprint', doc))
+    rejected({'raw': serialize(root)}, f'{section} 必须是命名声明表')
+
+
 def test_embedded_blueprint_cannot_omit_or_duplicate_dependencies():
     dep = package('dep')
     doc = Blueprint('demo').document()

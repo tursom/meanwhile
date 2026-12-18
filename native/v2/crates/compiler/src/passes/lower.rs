@@ -130,7 +130,9 @@ impl<'a> Lower<'a, '_> {
 
     fn typed(&mut self, env: &Env, path: &str, source: &str, expected: Ty) -> Check<ExprPlanId> {
         let (id, ty) = self.infer(env, path, source)?;
-        expected.expect(&ty).map_err(|e| at(e, self.doc, path))?;
+        expected
+            .expect_in(&ty, &self.plan.enums)
+            .map_err(|e| at(e, self.doc, path))?;
         Ok(id)
     }
 

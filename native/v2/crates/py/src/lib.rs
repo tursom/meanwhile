@@ -129,9 +129,14 @@ fn summary(packs: &CompiledPackSet) -> ResultOf<Vec<u8>> {
         .iter()
         .map(|(name, v)| (name, &v.params))
         .collect();
-    encode(
-        &serde_json::json!({"pack_digest":packs.pack_digest,"schemas":schemas,"ops":{"actions":actions,"queries":queries},"views":views}),
-    )
+    let mut result = serde_json::json!({
+        "pack_digest": packs.pack_digest, "schemas": schemas,
+        "ops": {"actions": actions, "queries": queries}, "views": views,
+    });
+    if !packs.enums.is_empty() {
+        result["enums"] = serde_json::json!(packs.enums);
+    }
+    encode(&result)
 }
 
 #[derive(Deserialize, Default)]

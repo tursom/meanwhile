@@ -1,5 +1,18 @@
 use super::*;
 
+#[derive(Clone, Debug, Eq)]
+pub(super) struct EnumType {
+    name: String,
+    source: bool,
+}
+
+// An upgrade can change membership without changing nominal identity.
+impl PartialEq for EnumType {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Ty {
     // Only during target-only validation of a migration. Executable plans
@@ -11,6 +24,10 @@ pub(super) enum Ty {
     Decimal,
     Rational,
     Str,
+    Enum(Arc<EnumType>),
+    // Preserve possible literal values across choose/coalesce until the
+    // surrounding expression supplies a nominal enum type.
+    Literals(Arc<BTreeSet<String>>),
     Ref(TargetKind),
     Optional(Box<Ty>),
     List(Box<Ty>),
@@ -38,6 +55,12 @@ impl Ty {
                     Optional(Box::new(ty))
                 } else if let Some(inner) = wrapped("list(") {
                     List(Box::new(Self::parse(inner)?))
+                } else if s.contains('.') && s.split('.').all(ident) {
+                    // All source names have already been bound by enums::bind.
+                    Enum(Arc::new(EnumType {
+                        name: s.into(),
+                        source: false,
+                    }))
                 } else {
                     return Err(invalid(format!("unknown type {s}")));
                 }
@@ -48,6 +71,22 @@ impl Ty {
 
     pub fn numeric(&self) -> bool {
         matches!(self, Self::Int | Self::Decimal | Self::Rational)
+    }
+
+    pub fn mark_source(&mut self) {
+        match self {
+            Self::Enum(ty) => Arc::make_mut(ty).source = true,
+            Self::Optional(inner) | Self::List(inner) => inner.mark_source(),
+            _ => {}
+        }
+    }
+
+    pub fn source_enum(&self) -> bool {
+        match self {
+            Self::Enum(ty) => ty.source,
+            Self::Optional(inner) | Self::List(inner) => inner.source_enum(),
+            _ => false,
+        }
     }
 
     pub fn contains_ref(&self) -> bool {
@@ -66,17 +105,27 @@ impl Ty {
         }
     }
 
-    pub fn accepts(&self, actual: &Self) -> bool {
+    pub fn accepts(&self, actual: &Self, enums: &EnumTable) -> bool {
         self == actual
             || match self {
-                Self::Optional(inner) => *actual == Self::Null || inner.accepts(actual.required()),
+                Self::Optional(inner) => {
+                    *actual == Self::Null || inner.accepts(actual.required(), enums)
+                }
+                Self::Str => matches!(actual, Self::Literals(_)),
+                Self::Enum(ty) => {
+                    matches!(actual, Self::Literals(values) if enums.get(&ty.name).is_some_and(|spec| values.is_subset(&spec.values)))
+                }
                 Self::Ref(TargetKind::Any) => matches!(actual, Self::Ref(_)),
                 _ => false,
             }
     }
 
     pub fn expect(&self, actual: &Self) -> Check<()> {
-        if self.accepts(actual) || *actual == Self::UnboundOld {
+        self.expect_in(actual, &EnumTable::new())
+    }
+
+    pub fn expect_in(&self, actual: &Self, enums: &EnumTable) -> Check<()> {
+        if self.accepts(actual, enums) || *actual == Self::UnboundOld {
             Ok(())
         } else {
             Err(error(
@@ -97,7 +146,16 @@ pub(super) fn field_type(comp: &CompiledCompSchema, field: &str) -> Check<Ty> {
     )
 }
 
-pub(super) fn validate_field(field: &FieldSchema) -> Check<()> {
+pub(super) fn validate_field(field: &FieldSchema, enums: &EnumTable) -> Check<()> {
+    fn members(ty: &Ty, value: &Value, enums: &EnumTable) -> bool {
+        match (ty.required(), value) {
+            (Ty::Enum(ty), Value::Str(v)) => enums
+                .get(&ty.name)
+                .is_some_and(|spec| spec.values.contains(v)),
+            (Ty::List(inner), Value::List(items)) => items.iter().all(|v| members(inner, v, enums)),
+            _ => true,
+        }
+    }
     let ty = Ty::parse(&field.ty)?;
     if (field.min.is_some() || field.max.is_some()) && !ty.required().numeric()
         || matches!((field.min, field.max), (Some(a), Some(b)) if a > b)
@@ -106,20 +164,25 @@ pub(super) fn validate_field(field: &FieldSchema) -> Check<()> {
     }
     if field
         .default_literal()?
-        .is_some_and(|value| !field.in_bounds(&value))
+        .is_some_and(|value| !field.in_bounds(&value) || !members(&ty, &value, enums))
     {
         return Err(invalid(format!("invalid default for {ty:?}")));
     }
     Ok(())
 }
 
-fn fields(doc: &BlueprintDoc, path: &str, fields: &BTreeMap<String, FieldSchema>) -> Check<()> {
+fn fields(
+    doc: &BlueprintDoc,
+    path: &str,
+    fields: &BTreeMap<String, FieldSchema>,
+    enums: &EnumTable,
+) -> Check<()> {
     for (name, field) in fields {
         let key = format!("{path}.fields.{name}");
         if !ident(name) {
             return Err(at(invalid("invalid field name"), doc, &key));
         }
-        validate_field(field).map_err(|e| at(e, doc, &key))?;
+        validate_field(field, enums).map_err(|e| at(e, doc, &key))?;
     }
     Ok(())
 }
@@ -221,11 +284,16 @@ pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()
             }
         }
         for (name, facet) in &doc.scope_facets {
-            fields(doc, &format!("scope_facets.{name}"), &facet.fields)?;
+            fields(
+                doc,
+                &format!("scope_facets.{name}"),
+                &facet.fields,
+                &plan.enums,
+            )?;
         }
         for (name, spec) in &doc.components {
             let path = format!("components.{name}");
-            fields(doc, &path, &spec.fields)?;
+            fields(doc, &path, &spec.fields, &plan.enums)?;
             if spec.target == TargetKind::Node && spec.edge_index {
                 return Err(at(
                     invalid("node component cannot have an edge index"),
@@ -246,7 +314,7 @@ pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()
             let dep = plan.comp_by_name[&packs.component(doc, name).map_err(locate)?];
             let other = components[&dep].2;
             if !seen.insert(dep)
-                || !Ty::Ref(other.target).accepts(&Ty::Ref(spec.target))
+                || !Ty::Ref(other.target).accepts(&Ty::Ref(spec.target), &plan.enums)
                 || (!spec.ephemeral && other.ephemeral)
             {
                 return Err(locate(invalid(format!(

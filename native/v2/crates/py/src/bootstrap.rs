@@ -2,7 +2,7 @@
 //! by actions so query indexes and the transaction scheduler remain consistent.
 use super::*;
 use meanwhile_model::{CompTypeId, Edge, EntityId, EntityRef, Generation, Node, Value};
-use meanwhile_runtime::validate_value;
+use meanwhile_runtime::validate_value_in;
 use meanwhile_store::initialize_graph;
 
 type Fields = BTreeMap<String, Value>;
@@ -35,6 +35,7 @@ impl Options {
 
     fn fields(
         &self,
+        packs: &CompiledPackSet,
         schema: &BTreeMap<String, meanwhile_blueprint::FieldSchema>,
         mut fields: Fields,
     ) -> ResultOf<Value> {
@@ -46,7 +47,7 @@ impl Options {
                 fields.insert(key.clone(), default);
             }
             let value = &fields[key];
-            validate_value(value, &spec.ty, &|entity| {
+            validate_value_in(value, &spec.ty, &packs.enums, &|entity| {
                 Ok(match entity {
                     EntityRef::Persistent {
                         scope,
@@ -94,22 +95,26 @@ impl Options {
                 }
                 Ok((
                     id,
-                    self.fields(&packs.comp_schemas[&id].fields, fields.clone())?,
+                    self.fields(packs, &packs.comp_schemas[&id].fields, fields.clone())?,
                 ))
             })
             .collect()
     }
 
-    fn binding(&self, binding: &Binding) -> ResultOf<Value> {
+    fn binding(&self, packs: &CompiledPackSet, binding: &Binding) -> ResultOf<Value> {
         let (pack, name) = binding
             .facet
             .rsplit_once('.')
             .ok_or_else(|| invalid("invalid facet"))?;
-        let facet = self
+        let doc = self
             .docs
             .iter()
             .find(|doc| doc.pack.id == pack)
-            .and_then(|doc| doc.scope_facets.get(name))
+            .ok_or_else(|| invalid("undeclared privileged facet"))?;
+        let resolved = packs.resolve_types(doc)?;
+        let facet = resolved
+            .scope_facets
+            .get(name)
             .filter(|facet| facet.privileged)
             .ok_or_else(|| invalid("undeclared privileged facet"))?;
         if !self.has_node(&binding.scope, &binding.owner) || binding.nodes.is_empty() {
@@ -126,7 +131,7 @@ impl Options {
             );
             fields.insert(format!("{name}_generation"), Value::Int(1));
         }
-        self.fields(&facet.fields, fields)
+        self.fields(packs, &facet.fields, fields)
     }
 
     pub(super) fn bootstrap(
@@ -190,7 +195,10 @@ impl Options {
                 .initial_bindings
                 .iter()
                 .map(|(key, binding)| {
-                    Ok((format!("privileged_facets/{key}"), self.binding(binding)?))
+                    Ok((
+                        format!("privileged_facets/{key}"),
+                        self.binding(packs, binding)?,
+                    ))
                 })
                 .collect::<ResultOf<_>>()?;
             initialize_graph(store, nodes, edges, facets)?;
@@ -231,5 +239,73 @@ impl Options {
             }
         }
         Ok(protected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meanwhile_model::Revision;
+
+    #[test]
+    fn bootstrap_checks_enum_members_before_publication_and_resolves_facet_defaults() {
+        let doc = BlueprintDoc::from_yaml(
+            "format: meanwhile.blueprint/2
+pack: {id: test.init, version: 1}
+enums:
+  Status: {values: [ready]}
+components:
+  Item:
+    target: node
+    fields: {states: {type: 'list(optional(Status))'}}
+scope_facets:
+  Owner:
+    privileged: true
+    fields:
+      item: {type: 'ref(node)'}
+      item_generation: {type: int}
+      state: {type: Status, default: ready}",
+        )
+        .unwrap();
+        let packs = compile(std::slice::from_ref(&doc)).unwrap();
+        let store = MemoryBackend::new(&packs, vec![]);
+        let scope = ScopeId("s".into());
+        let id = NodeId("n".into());
+        let binding = Binding {
+            facet: "test.init.Owner".into(),
+            scope: scope.clone(),
+            owner: id.clone(),
+            nodes: BTreeMap::from([("item".into(), id.clone())]),
+        };
+        let mut options = Options {
+            docs: vec![doc],
+            initial_nodes: BTreeMap::from([(scope.clone(), BTreeSet::from([id.clone()]))]),
+            initial_bindings: BTreeMap::from([("owner".into(), binding)]),
+            binding_keys: BTreeSet::from(["owner".into()]),
+            ..Default::default()
+        };
+        let components = |state: &str| {
+            let states = Value::List(vec![Value::Null, Value::Str(state.into())]);
+            let fields = Fields::from([("states".into(), states)]);
+            let items = Components::from([("test.init.Item".into(), fields)]);
+            BTreeMap::from([(scope.clone(), BTreeMap::from([(id.clone(), items)]))])
+        };
+        options.initial_components = components("unknown");
+        assert_eq!(
+            options.bootstrap(&store, &packs).unwrap_err().code,
+            ErrorCode::SchemaInvalid
+        );
+        assert_eq!(
+            store.open_snapshot("main", None).unwrap().revision(),
+            Revision(0)
+        );
+        options.initial_components = components("ready");
+        assert_eq!(options.bootstrap(&store, &packs).unwrap().len(), 1);
+        let snapshot = store.open_snapshot("main", None).unwrap();
+        let Some(Value::Map(fields)) = snapshot.read_audit("privileged_facets/owner").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(fields["state"], Value::Str("ready".into()));
     }
 }

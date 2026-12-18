@@ -41,6 +41,7 @@ assert result.data.v[0].v['answer'].v == 42
 ## 调用约定
 
 - `compile_blueprint` 接受完整蓝图列表，返回 `CompiledSummary`。`pack_digest` 是 32 字节的整数数组。`schemas` 按组件全名索引，`ops` 包含 `actions` 和 `queries`。`views` 按视图全名列出参数类型。
+- 用 `Blueprint('tasks').enum('Status', ['pending', 'done'], open=True)` 声明具名枚举。默认不允许扩展；开放后，依赖包可用 `.require('tasks').extend_enum('tasks.Status', ['more'])` 添加成员。`summary.enums['tasks.Status'].values` 列出本次编译的全部合法值。参数类型使用全名（如 `list(optional(tasks.Status))`），单个成员仍传 `{'t': 'str', 'v': 'done'}`。
 - `open_store` 支持 `memory:`、`sqlite:/文件路径` 和 `blobdb:/目录路径`。每次打开传 `docs` 和 `bridges`，默认均为空列表。磁盘库复验蓝图与桥接配置。路径与管理命令应由可信宿主提供。
 - 新库位于 `main` 修订 0。仅在首次初始化时提供 `initial_nodes`，按 Scope 映射到节点 ID 列表。受信导入还可提供 `initial_components[scope][node]` 和 `initial_edges[scope][edge]`。每条边指定同作用域的 `src`、`dst` 和非空 `components`。组件按全限定名映射到字段名和带类型的 `Value`。初始化会检查默认值、类型、上下界、引用、目标和组件依赖，并在一次提交中产生修订 1。需要有序或全文索引的组件必须通过动作写入。邻接索引随边建立。
 - `initial_bindings` 按行键指定特权槽 `facet`、作用域 `scope`、所有者 `owner` 和 `nodes`。`nodes` 将字段名映射到该作用域的节点 ID，宿主为每个字段补齐同名加 `_generation` 的代次。声明必须是蓝图中的特权槽。只有审计区保存这组引用。`binding_keys` 列出全部行键，重新打开时保留行键、蓝图和桥，省略所有 `initial_*`。打开时在 `main` 检查绑定行及各端代次，缺失或失效会拒绝打开。带绑定的初始化修订是撤销下限，后续动作仍可正常撤销。

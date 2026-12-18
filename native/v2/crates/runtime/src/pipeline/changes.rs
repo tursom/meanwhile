@@ -202,7 +202,7 @@ impl TransactionPipeline {
         for (key, val) in edits {
             no_overlay(&val)?;
             let spec = schema.fields.get(&key).ok_or_else(bad)?;
-            crate::eval::validate(&val, &spec.ty, graph)?;
+            graph.validate(&val, &spec.ty)?;
             if !spec.in_bounds(&val) {
                 return Err(bad());
             }

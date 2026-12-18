@@ -359,7 +359,7 @@ impl Run<'_> {
     }
 
     fn validate_fields(&mut self, schema: &CompiledCompSchema, fields: &Fields) -> ResultOf<()> {
-        // validate_value takes a shared callback, including for nested lists.
+        // validate_value_in takes a shared callback, including for nested lists.
         // A hop cannot create or delete entities, so existence is invariant.
         let budget = std::cell::RefCell::new(&mut self.budget);
         let exists = |entity: &EntityRef| {
@@ -380,7 +380,7 @@ impl Run<'_> {
         };
         for (name, field) in &schema.fields {
             let value = &fields[name];
-            crate::validate_value(value, &field.ty, &exists)?;
+            crate::validate_value_in(value, &field.ty, &self.after.enums, &exists)?;
             if !field.in_bounds(value) {
                 return Err(invalid(format!("field {name} outside target bounds")));
             }

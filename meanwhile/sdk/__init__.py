@@ -11,6 +11,12 @@ Document = dict[str, Any]
 _UNSET = object()
 
 
+def _enum_values(values: Sequence[str]) -> list[str]:
+    if isinstance(values, str):
+        raise TypeError('expected a sequence of enum values, not a single string')
+    return list(values)
+
+
 def field(type_name: str, *, default: Any = _UNSET, min: int | None = None,
           max: int | None = None) -> Document:
     """An omitted default and an explicit null are distinct on the wire."""
@@ -50,6 +56,12 @@ class Blueprint:
             raise ValueError(f'duplicate declaration {section}.{name}')
         definitions[name] = deepcopy(spec)
         return self
+
+    def enum(self, name: str, values: Sequence[str], *, open: bool = False) -> Self:
+        return self._add('enums', name, open=open, values=_enum_values(values))
+
+    def extend_enum(self, name: str, values: Sequence[str]) -> Self:
+        return self._add('extend_enums', name, values=_enum_values(values))
 
     def component(self, name: str, *, target: str, fields: Mapping[str, Document],
                   **options: Any) -> Self:

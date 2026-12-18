@@ -1360,6 +1360,13 @@
       "CompiledSummary": {
         "additionalProperties": false,
         "properties": {
+          "enums": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EnumInfo"
+            },
+            "title": "Enums",
+            "type": "object"
+          },
           "ops": {
             "$ref": "#/components/schemas/Operations"
           },
@@ -1694,6 +1701,28 @@
           "id"
         ],
         "title": "EntityId",
+        "type": "object"
+      },
+      "EnumInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "open": {
+            "title": "Open",
+            "type": "boolean"
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "open",
+          "values"
+        ],
+        "title": "EnumInfo",
         "type": "object"
       },
       "Ephemeral": {

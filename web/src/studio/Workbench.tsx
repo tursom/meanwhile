@@ -72,13 +72,14 @@ function requestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
 }
 
-function Editor({ operation, scope, id, branch, revision, run, clear }: {
+function Editor({ operation, enums, scope, id, branch, revision, run, clear }: {
+  enums: S['CompiledSummary']['enums']
   operation: Operation; scope: string; id: string; branch: string; revision: number
   run: (work: () => Promise<Outcome | void>) => void; clear: () => void
 }) {
   const { sdk } = useSession()
   const [review, setReview] = useState<Review | 'expired'>()
-  const fields = useWorkbenchFields(operation.params, scope, () => { setReview(undefined); clear() })
+  const fields = useWorkbenchFields(operation.params, scope, enums ?? {}, () => { setReview(undefined); clear() })
   const { permission, name } = operation
   const params = { path: { id } }
   const allowed = !permission || permission === 'write' || permission === 'read' || permission === 'author'
@@ -186,7 +187,7 @@ function WorkspacePanel({ id, branch, revision, schema, scopes, onCommit }: Prop
               {scopes.map(s => <option key={s} value={s}>{s}</option>)}
             </select></label>
           </div>
-          <Editor key={JSON.stringify([operation.name, scope])} operation={operation} scope={scope}
+          <Editor key={JSON.stringify([operation.name, scope])} operation={operation} scope={scope} enums={schema.enums}
             id={id} branch={branch} revision={revision} run={run} clear={clear}/>
           {result && (result.status === 'done' && result.revision !== revision ?
             <p className="muted">分支已更新，请重新执行查询。</p> : <Receipt name={operation.name} result={result}/>)}

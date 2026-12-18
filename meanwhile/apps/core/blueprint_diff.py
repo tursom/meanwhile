@@ -93,7 +93,7 @@ def differences(before, after, roots_before, roots_after, transforms, *, undo=Fa
                 if not undo:
                     entry['handling'] = 'rebuild'
                 diff['indexes'].append(entry)
-            elif section in ('installation', 'migrations'):
+            elif section in ('enums', 'extend_enums', 'installation', 'migrations'):
                 diff['data'].append(entry)
             else:
                 diff['behavior'].append(entry)

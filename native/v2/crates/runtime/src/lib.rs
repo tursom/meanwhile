@@ -15,7 +15,7 @@ mod continuation_tests;
 mod eval;
 pub mod evolution;
 pub mod transitions;
-pub use eval::validate_value;
+pub use eval::{validate_value, validate_value_in};
 mod pipeline;
 mod protocol;
 mod query;

@@ -157,6 +157,9 @@ impl FieldSchema {
             Ok(match ty {
                 "int" => Value::Int(v.as_i64().ok_or_else(bad)?),
                 "str" => Value::Str(v.as_str().ok_or_else(bad)?.into()),
+                // Compiled enum types are qualified names. The compiler checks
+                // membership against the merged table before using a default.
+                name if name.contains('.') => Value::Str(v.as_str().ok_or_else(bad)?.into()),
                 "bool" => Value::Bool(v.as_bool().ok_or_else(bad)?),
                 "decimal" => Value::Decimal(number()?.parse().map_err(|_| bad())?),
                 "rational" => Value::Rational(number()?.parse().map_err(|_| bad())?),

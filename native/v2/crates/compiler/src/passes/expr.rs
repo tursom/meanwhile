@@ -50,8 +50,11 @@ impl Env {
             } else {
                 SlotRef::EventField(i)
             };
-            env.slots
-                .insert(format!("{prefix}.{name}"), (Ty::parse(&field.ty)?, slot));
+            let mut ty = Ty::parse(&field.ty)?;
+            if prefix == "old" {
+                ty.mark_source();
+            }
+            env.slots.insert(format!("{prefix}.{name}"), (ty, slot));
         }
         Ok(env)
     }
@@ -138,7 +141,7 @@ impl Env {
 pub(super) enum Scope<'a> {
     Rules(&'a Packages<'a>),
     UnboundTransform,
-    Row(&'a Env),
+    Row(&'a Env, &'a EnumTable),
     Installation,
     Selector(TargetKind),
 }
@@ -303,12 +306,20 @@ impl<'a> Parser<'a, '_> {
                 compared |= p == 4;
                 let rhs = reg(dst, 1)?;
                 let other = self.expression(rhs, p + 1, depth + 1)?;
-                let (inst, result) = binary(op, dst, rhs, ty, other)?;
+                let enums = self.comparison_enums(ty.source_enum() || other.source_enum());
+                let (inst, result) = binary(op, dst, rhs, ty, other, enums)?;
                 self.out.emit(inst)?;
                 ty = result;
             }
         }
         Ok(ty)
+    }
+
+    fn comparison_enums(&self, source: bool) -> &EnumTable {
+        match self.out.scope {
+            Scope::Row(_, enums) if source => enums,
+            _ => &self.out.plan.enums,
+        }
     }
 
     fn atom(&mut self, dst: Reg, depth: usize) -> Parsed<Ty> {
@@ -335,7 +346,16 @@ impl<'a> Parser<'a, '_> {
             }
             "true" | "false" => (Value::Bool(name == "true"), Ty::Bool),
             "null" => (Value::Null, Ty::Null),
-            _ if name.starts_with(['\'', '"']) => (Value::Str(string(name)?), Ty::Str),
+            _ if name.starts_with(['\'', '"']) => {
+                let text = string(name)?;
+                let ty = if self.out.plan.enums.is_empty() && self.comparison_enums(true).is_empty()
+                {
+                    Ty::Str
+                } else {
+                    Ty::Literals(Arc::new(BTreeSet::from([text.clone()])))
+                };
+                (Value::Str(text), ty)
+            }
             _ if name.as_bytes()[0].is_ascii_digit() => (
                 Value::Int(name.parse().map_err(|_| bad("integer out of range"))?),
                 Ty::Int,
@@ -351,7 +371,7 @@ impl<'a> Parser<'a, '_> {
         use SlotRef::*;
         if !matches!(self.out.scope, Scope::Rules(_)) {
             let binding = self.env.slots.get(name).or_else(|| match self.out.scope {
-                Scope::Row(row) => row.slots.get(name),
+                Scope::Row(row, _) => row.slots.get(name),
                 _ => None,
             });
             if let Some((ty, slot)) = binding {
@@ -468,7 +488,7 @@ impl<'a> Parser<'a, '_> {
                 let no = self.expression(dst, 1, depth)?;
                 self.expect(")")?;
                 self.out.ops[skip] = Jump(self.out.pc());
-                return join(&yes, &no);
+                return join(&yes, &no, &self.out.plan.enums);
             }
             "decimal" | "rational" => {
                 let text = string(self.take()?)?;
@@ -496,7 +516,9 @@ impl<'a> Parser<'a, '_> {
                 self.expect(",")?;
             }
         }
-        if let Some((builtin, ty)) = builtin(name, &types)? {
+        let enums =
+            self.comparison_enums(name == "contains" && types.first().is_some_and(Ty::source_enum));
+        if let Some((builtin, ty)) = builtin(name, &types, enums)? {
             if !matches!(self.out.scope, Scope::Rules(_))
                 && matches!(builtin, PureBuiltin::MergeRankRrf)
             {
@@ -548,8 +570,14 @@ impl<'a> Parser<'a, '_> {
                 return Err(bad("predicate arity mismatch"));
             }
             for ((param, ty), (actual, r)) in pred.params.iter().zip(types.into_iter().zip(&regs)) {
-                Ty::parse(ty)?.expect(&actual)?;
-                env.bindings.insert(param.clone(), (actual, *r));
+                let expected = Ty::parse(ty)?;
+                expected.expect_in(&actual, &self.out.plan.enums)?;
+                let binding = if matches!(actual, Ty::Literals(_)) {
+                    expected.required().clone()
+                } else {
+                    actual
+                };
+                env.bindings.insert(param.clone(), (binding, *r));
             }
         }
         let result = reg(dst, regs.len())?;

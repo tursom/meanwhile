@@ -35,7 +35,7 @@ def register(app: FastAPI):
         library = host.library()
         schema = host.studio.schema(library.resolve([short]))
         return {'short': short, 'revision': library.catalog()['revision'], 'actions': schema.ops.actions,
-                'views': schema.views, 'pack_digest': schema.pack_digest}
+                **schema.model_dump(include={'views', 'pack_digest', 'enums'})}
 
     @app.post('/api/v2/stories/{short}/casting/preview')
     @policy(scope='manage')
