@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn tokens(mut input: &str) -> Check<Vec<&str>> {
+pub(super) fn tokens(mut input: &str) -> Parsed<Vec<&str>> {
     let mut result = vec![];
     while !input.is_empty() {
         input = input.trim_start();
@@ -34,14 +34,14 @@ pub(super) fn tokens(mut input: &str) -> Check<Vec<&str>> {
         };
         result.push(&input[..len]);
         if result.len() > u16::MAX as usize {
-            return Err(exhausted());
+            return Err(exhausted().into());
         }
         input = &input[len..];
     }
     Ok(result)
 }
 
-pub(super) fn string(token: &str) -> Check<String> {
+pub(super) fn string(token: &str) -> Parsed<String> {
     if !token.starts_with(['\'', '"']) {
         return Err(bad("expected quoted string"));
     }
@@ -74,7 +74,7 @@ pub(super) fn precedence(op: &str) -> u8 {
     }
 }
 
-pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Check<(ExprOp, Ty)> {
+pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Parsed<(ExprOp, Ty)> {
     use ExprOp::*;
     // A known operand fixes the domain of an as-yet unbound source field.
     let (left, right) = match (left, right) {
@@ -110,7 +110,7 @@ pub(super) fn binary(op: &str, a: Reg, b: Reg, left: Ty, right: Ty) -> Check<(Ex
     ))
 }
 
-pub(super) fn join(a: &Ty, b: &Ty) -> Check<Ty> {
+pub(super) fn join(a: &Ty, b: &Ty) -> Parsed<Ty> {
     if a == &Ty::UnboundOld || b == &Ty::UnboundOld {
         Ok(Ty::UnboundOld)
     } else if a.accepts(b) {
@@ -126,7 +126,7 @@ pub(super) fn join(a: &Ty, b: &Ty) -> Check<Ty> {
     }
 }
 
-pub(super) fn builtin(name: &str, args: &[Ty]) -> Check<Option<(PureBuiltin, Ty)>> {
+pub(super) fn builtin(name: &str, args: &[Ty]) -> Parsed<Option<(PureBuiltin, Ty)>> {
     use PureBuiltin::*;
     use Ty::*;
     if args.contains(&UnboundOld) {

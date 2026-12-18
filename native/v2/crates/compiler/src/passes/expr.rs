@@ -10,8 +10,12 @@ use super::{
 use syntax::*;
 use ExprOp::*;
 
-fn bad(message: impl Into<String>) -> KernelError {
-    error(ErrorCode::CompileError, message)
+// Debug builds keep many Result temporaries per recursive descent. Carry the
+// diagnostic by pointer so even 64 inlined predicates fit the thread stack.
+type Parsed<T> = Result<T, Box<KernelError>>;
+
+fn bad(message: impl Into<String>) -> Box<KernelError> {
+    Box::new(error(ErrorCode::CompileError, message))
 }
 fn exhausted() -> KernelError {
     error(
@@ -155,8 +159,8 @@ pub(super) fn compile(
         calls: BTreeSet::new(),
         meter,
     };
-    let result = out.parse(doc, env, source, Reg(0), 0)?;
-    out.emit(Return(Reg(0)))?;
+    let result = out.parse(doc, env, source, Reg(0), 0).map_err(|e| *e)?;
+    out.emit(Return(Reg(0))).map_err(|e| *e)?;
     // Forward-only control flow is a DAG. Compute the exact longest path,
     // including the return instruction and the jump past a choose branch.
     let mut cost = vec![0; out.ops.len()];
@@ -190,9 +194,9 @@ struct Emitter<'a> {
 }
 
 impl Emitter<'_> {
-    fn emit(&mut self, op: ExprOp) -> Check<()> {
+    fn emit(&mut self, op: ExprOp) -> Parsed<()> {
         if self.ops.len() >= u16::MAX as usize {
-            return Err(exhausted());
+            return Err(exhausted().into());
         }
         self.ops.push(op);
         Ok(())
@@ -209,7 +213,7 @@ impl Emitter<'_> {
         source: &str,
         dst: Reg,
         depth: usize,
-    ) -> Check<Ty> {
+    ) -> Parsed<Ty> {
         // Count each expansion, not just the unique predicate source. This
         // limits repeated tokenization and literal copying during inlining.
         self.meter.charge(BudgetKind::Bytes, source.len() as u64)?;
@@ -235,16 +239,16 @@ struct Parser<'a, 'p> {
     out: &'a mut Emitter<'p>,
 }
 
-fn reg(dst: Reg, increment: usize) -> Check<Reg> {
+fn reg(dst: Reg, increment: usize) -> Parsed<Reg> {
     let idx = dst.0 as usize + increment;
     if idx >= 64 {
-        return Err(exhausted());
+        return Err(exhausted().into());
     }
     Ok(Reg(idx as u8))
 }
 
 impl<'a> Parser<'a, '_> {
-    fn take(&mut self) -> Check<&'a str> {
+    fn take(&mut self) -> Parsed<&'a str> {
         let (token, rest) = self
             .input
             .split_first()
@@ -261,7 +265,7 @@ impl<'a> Parser<'a, '_> {
         true
     }
 
-    fn expect(&mut self, token: &str) -> Check<()> {
+    fn expect(&mut self, token: &str) -> Parsed<()> {
         if self.eat(token) {
             Ok(())
         } else {
@@ -269,9 +273,9 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    fn expression(&mut self, dst: Reg, min: u8, depth: usize) -> Check<Ty> {
+    fn expression(&mut self, dst: Reg, min: u8, depth: usize) -> Parsed<Ty> {
         if depth > 64 {
-            return Err(exhausted());
+            return Err(exhausted().into());
         }
         let mut ty = self.atom(dst, depth + 1)?;
         let mut compared = false;
@@ -307,7 +311,7 @@ impl<'a> Parser<'a, '_> {
         Ok(ty)
     }
 
-    fn atom(&mut self, dst: Reg, depth: usize) -> Check<Ty> {
+    fn atom(&mut self, dst: Reg, depth: usize) -> Parsed<Ty> {
         let name = self.take()?;
         let (value, ty) = match name {
             "(" => {
@@ -343,7 +347,7 @@ impl<'a> Parser<'a, '_> {
         Ok(ty)
     }
 
-    fn variable(&mut self, name: &str, dst: Reg) -> Check<Ty> {
+    fn variable(&mut self, name: &str, dst: Reg) -> Parsed<Ty> {
         use SlotRef::*;
         if !matches!(self.out.scope, Scope::Rules(_)) {
             let binding = self.env.slots.get(name).or_else(|| match self.out.scope {
@@ -398,7 +402,7 @@ impl<'a> Parser<'a, '_> {
         Ok(ty)
     }
 
-    fn read_field(&mut self, dst: Reg, id: CompTypeId, field: &str) -> Check<Ty> {
+    fn read_field(&mut self, dst: Reg, id: CompTypeId, field: &str) -> Parsed<Ty> {
         let ty = field_type(&self.out.plan.comp_schemas[&id], field)?;
         let idx = self.out.fields.len() as u16;
         self.out.fields.push(field.to_owned());
@@ -406,7 +410,7 @@ impl<'a> Parser<'a, '_> {
         Ok(ty)
     }
 
-    fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Check<Ty> {
+    fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Parsed<Ty> {
         match name {
             "has" | "get" => {
                 let Scope::Rules(packs) = self.out.scope else {
@@ -475,7 +479,7 @@ impl<'a> Parser<'a, '_> {
                     Value::Rational(text.parse().map_err(|_| bad("invalid rational"))?)
                 };
                 self.out.emit(LoadConst(dst, value))?;
-                return Ty::parse(name);
+                return Ty::parse(name).map_err(Into::into);
             }
             _ => {}
         }
@@ -511,7 +515,7 @@ impl<'a> Parser<'a, '_> {
         depth: usize,
         types: Vec<Ty>,
         regs: Vec<Reg>,
-    ) -> Check<Ty> {
+    ) -> Parsed<Ty> {
         let Scope::Rules(packs) = self.out.scope else {
             return Err(bad(format!("forbidden evolution function {name}")));
         };
@@ -519,10 +523,10 @@ impl<'a> Parser<'a, '_> {
             d.predicates.contains_key(n) || d.capabilities.contains_key(n)
         })?;
         if !self.out.calls.insert(full.clone()) {
-            return Err(error(
+            return Err(Box::new(error(
                 ErrorCode::CycleDetected,
                 format!("recursive predicate {name}"),
-            ));
+            )));
         }
         let (owner, key) = full.rsplit_once('.').unwrap();
         let doc = packs.docs[owner];

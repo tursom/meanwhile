@@ -180,7 +180,8 @@ fn exact_literals_strings_and_lexical_parameter_slots() {
 #[test]
 fn inlining_depth_and_statement_depth_are_bounded_before_expansion() {
     let mut doc = BlueprintDoc::from_yaml("format: meanwhile.blueprint/2\npack: {id: p, version: 1}\nactions:\n  A: {required_perm: write, body: []}").unwrap();
-    for n in 0..100 {
+    // Build from the leaf so each intermediate chain can be compiled.
+    for n in (0..100).rev() {
         doc.predicates.insert(
             format!("p{n}"),
             Predicate {
@@ -192,6 +193,16 @@ fn inlining_depth_and_statement_depth_are_bounded_before_expansion() {
                 },
             },
         );
+        match 99 - n {
+            64 => {
+                compile_pack_set(std::slice::from_ref(&doc)).unwrap();
+            }
+            65 => assert_eq!(
+                compile_pack_set(std::slice::from_ref(&doc)).unwrap_err()[0].code,
+                ErrorCode::BudgetExceeded
+            ),
+            _ => {}
+        }
     }
     assert_eq!(
         compile_pack_set(std::slice::from_ref(&doc)).unwrap_err()[0].code,
