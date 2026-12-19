@@ -71,10 +71,11 @@ def test_nightbus_world_graph_pruning_bfs_and_studio_preset():
         assert r2['status'] == 'committed'
         rev = r2['revision']
 
-        # Full graph includes scenes, passenger, beacon (isolated), and edges.
+        # Full graph includes the three isolated signal pulses at the station.
+        beacons = {'beacon_violet', 'beacon_green', 'beacon_red'}
         full = s.call(W + '/graph', {'branch': 'main'}, 'game')
         full_ids = {n['id']['id']['id'] for n in full['nodes']}
-        assert {'ward', 'hall', 'nursery', 'skylight', 'gallery', 'platform', 'yard', 'passenger', 'beacon'} <= full_ids
+        assert {'ward', 'hall', 'nursery', 'skylight', 'gallery', 'platform', 'yard', 'passenger', *beacons} <= full_ids
         assert 'std.spatial.Scene' in full['node_comps']
         assert 'std.spatial.Route' in full['edge_comps']
         assert full['truncated'] is False
@@ -99,7 +100,7 @@ def test_nightbus_world_graph_pruning_bfs_and_studio_preset():
         }, 'game')
         connected_ids = {n['id']['id']['id'] for n in connected['nodes']}
         assert 'passenger' not in connected_ids
-        assert 'beacon' not in connected_ids
+        assert beacons.isdisjoint(connected_ids)
         assert 'ward' in connected_ids
 
         # BFS 1-hop around 'hall' returns hall + its direct neighbors (ward, nursery, gallery).
