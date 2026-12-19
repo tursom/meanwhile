@@ -10,11 +10,13 @@ COPY registry/requirements.txt registry/requirements.txt
 COPY pyproject.toml ./
 COPY meanwhile/ meanwhile/
 COPY native/v2/ native/v2/
+RUN cargo install --locked --path native/v2/crates/compiler --bin mwc --root /tools
 RUN python -m pip wheel --no-cache-dir --wheel-dir /wheels -r registry/requirements.txt
 
 FROM python:3.13-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
+COPY --from=build /tools/bin/mwc /usr/local/bin/mwc
 RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=bind,from=build,source=/wheels,target=/wheels \

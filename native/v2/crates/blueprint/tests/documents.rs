@@ -1,10 +1,10 @@
-use meanwhile_blueprint::{ActionPlan, ActionStmt, BlueprintDoc};
+use meanwhile_blueprint::{mw, ActionPlan, ActionStmt, BlueprintDoc};
 use meanwhile_model::{ActionPerm, CompTypeId};
 const STD: [&str; 4] = [
-    include_str!("../../../../../schema/blueprints/std.time_stepped.json"),
-    include_str!("../../../../../schema/blueprints/std.time_wall.json"),
-    include_str!("../../../../../schema/blueprints/std.spatial.json"),
-    include_str!("../../../../../schema/blueprints/std.speech.json"),
+    include_str!("../../../../../packs/std/time_stepped/blueprint.mw"),
+    include_str!("../../../../../packs/std/time_wall/blueprint.mw"),
+    include_str!("../../../../../packs/rpg/spatial/blueprint.mw"),
+    include_str!("../../../../../packs/rpg/speech/blueprint.mw"),
 ];
 const KM: [&str; 2] = [
     include_str!("../../../../../packs/km/api/blueprint.yaml"),
@@ -12,10 +12,9 @@ const KM: [&str; 2] = [
 ];
 #[test]
 fn roundtrip_six_documents() {
-    let std_docs = STD.into_iter().map(BlueprintDoc::from_json);
-    let km_docs = KM.into_iter().map(BlueprintDoc::from_yaml);
-    for doc in std_docs.chain(km_docs) {
-        let doc = doc.unwrap();
+    let std_docs = STD.map(|src| mw::parse(src).unwrap().blueprint().unwrap());
+    let km_docs = KM.map(|src| BlueprintDoc::from_yaml(src).unwrap());
+    for doc in std_docs.iter().chain(&km_docs) {
         assert_eq!(doc.pack.version, 1);
         let bytes = doc.canonical_bytes();
         assert_eq!(
@@ -25,13 +24,13 @@ fn roundtrip_six_documents() {
             bytes
         );
         assert_eq!(
-            BlueprintDoc::from_yaml(&serde_yaml::to_string(&doc).unwrap())
+            BlueprintDoc::from_yaml(&serde_yaml::to_string(doc).unwrap())
                 .unwrap()
                 .canonical_bytes(),
             bytes
         );
     }
-    let doc = BlueprintDoc::from_json(STD[0]).unwrap();
+    let doc = &std_docs[0];
     assert_eq!(doc.indexes["stepped_due"].name, "stepped_due");
 }
 #[test]

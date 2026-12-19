@@ -1,0 +1,132 @@
+use super::{Diagnostic, Span};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    Whitespace,
+    Comment,
+    Identifier,
+    Integer,
+    String,
+    Punctuation,
+    Eof,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Token<'a> {
+    pub text: &'a str,
+    pub span: Span,
+    pub kind: TokenKind,
+}
+
+/// Lossless token stream, including trivia and the zero-width end marker.
+pub fn lex(source: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
+    scan(source, true)
+}
+
+pub(super) fn significant(source: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
+    scan(source, false)
+}
+
+fn scan(source: &str, trivia: bool) -> Result<Vec<Token<'_>>, Diagnostic> {
+    const LIMIT: usize = 1 << 20;
+    if source.len() > LIMIT && source.chars().count() > LIMIT {
+        return Err(Span::START.error("source exceeds 1 Mi characters"));
+    }
+    let mut tokens = Vec::new();
+    let mut cursor = Span::START;
+    let mut count = 0;
+    let mut depth = 0usize;
+    while cursor.start < source.len() {
+        let rest = &source[cursor.start..];
+        let ch = rest.chars().next().unwrap();
+        let mut span = Span {
+            end: cursor.start + ch.len_utf8(),
+            ..cursor
+        };
+        let (kind, len) = match ch {
+            '/' if rest.starts_with("//") => {
+                (TokenKind::Comment, rest.find('\n').unwrap_or(rest.len()))
+            }
+            c if c.is_whitespace() => (TokenKind::Whitespace, rest.len() - rest.trim_start().len()),
+            'A'..='Z' | 'a'..='z' | '_' => (
+                TokenKind::Identifier,
+                rest.bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count(),
+            ),
+            '0'..='9' => (
+                TokenKind::Integer,
+                rest.bytes().take_while(u8::is_ascii_digit).count(),
+            ),
+            '"' | '\'' => (
+                TokenKind::String,
+                quoted(rest, ch as u8)
+                    .ok_or_else(|| span.error("invalid or unterminated string"))?,
+            ),
+            _ if rest.starts_with("<->") => (TokenKind::Punctuation, 3),
+            _ if matches!(
+                rest.as_bytes().get(..2),
+                Some(b"::" | b"->" | b"<-" | b"==" | b"!=" | b"<=" | b">=")
+            ) =>
+            {
+                (TokenKind::Punctuation, 2)
+            }
+            c if ".{}()[],:@?=+*/%<>-".contains(c) => (TokenKind::Punctuation, 1),
+            _ => return Err(span.error(format!("unexpected character {ch:?}"))),
+        };
+        span.end = span.start + len;
+        let text = &rest[..len];
+        let significant = !matches!(kind, TokenKind::Comment | TokenKind::Whitespace);
+        if significant {
+            count += 1;
+            if count > 100_000 {
+                return Err(span.error("too many tokens"));
+            }
+            match ch {
+                '(' | '{' | '[' => depth += 1,
+                ')' | '}' | ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if depth > 96 {
+                return Err(span.error("source nesting limit exceeded"));
+            }
+        }
+        if trivia || significant {
+            tokens.push(Token { text, span, kind });
+        }
+        cursor.start = span.end;
+        cursor.end = span.end;
+        for c in text.chars() {
+            if c == '\n' {
+                cursor.line += 1;
+                cursor.col = 1;
+            } else {
+                cursor.col += 1;
+            }
+        }
+    }
+    tokens.push(Token {
+        text: "",
+        span: cursor,
+        kind: TokenKind::Eof,
+    });
+    Ok(tokens)
+}
+
+fn quoted(source: &str, quote: u8) -> Option<usize> {
+    let mut bytes = source.bytes().enumerate().skip(1);
+    while let Some((i, b)) = bytes.next() {
+        match b {
+            b if b == quote => return Some(i + 1),
+            b'\n' | b'\r' => return None,
+            b'\\' => {
+                let (_, escaped) = bytes.next()?;
+                if escaped != quote && !matches!(escaped, b'\\' | b'n' | b'r' | b't') {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}

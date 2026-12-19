@@ -5,25 +5,25 @@ use meanwhile_compiler::{compile_pack_set, PlanCache};
 use meanwhile_model::{ErrorCode, Hash32};
 use std::sync::{Arc, Barrier};
 
+fn parse_mw(src: &str) -> BlueprintDoc {
+    mw::parse(src).unwrap().blueprint().unwrap()
+}
+
 fn rpg_docs() -> [BlueprintDoc; 3] {
     [
-        include_str!("../../../../../schema/blueprints/std.time_stepped.json"),
-        include_str!("../../../../../schema/blueprints/std.speech.json"),
-        include_str!("../../../../../schema/blueprints/std.spatial.json"),
+        include_str!("../../../../../packs/std/time_stepped/blueprint.mw"),
+        include_str!("../../../../../packs/rpg/speech/blueprint.mw"),
+        include_str!("../../../../../packs/rpg/spatial/blueprint.mw"),
     ]
-    .map(|src| BlueprintDoc::from_json(src).unwrap())
+    .map(parse_mw)
 }
 
 const COLLAB: &str = include_str!("../../../../../packs/km/collab/blueprint.yaml");
 const API: &str = include_str!("../../../../../packs/km/api/blueprint.yaml");
-const TIME_WALL: &str = include_str!("../../../../../schema/blueprints/std.time_wall.json");
+const TIME_WALL: &str = include_str!("../../../../../packs/std/time_wall/blueprint.mw");
 
 fn km_docs() -> [BlueprintDoc; 3] {
-    [
-        parse(COLLAB),
-        parse(API),
-        BlueprintDoc::from_json(TIME_WALL).unwrap(),
-    ]
+    [parse(COLLAB), parse(API), parse_mw(TIME_WALL)]
 }
 
 fn parse(src: &str) -> BlueprintDoc {

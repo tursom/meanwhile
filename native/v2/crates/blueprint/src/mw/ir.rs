@@ -1,0 +1,45 @@
+//! Intermediate representation of MW declarations, before member resolution.
+use super::Span;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub(super) struct Parsed {
+    // Header (format, pack, requires) only.
+    pub header: Value,
+    pub locations: BTreeMap<String, Span>,
+    pub declarations: Vec<Declaration>,
+    pub members: Vec<Member>,
+}
+
+pub(super) struct Declaration {
+    pub section: String,
+    pub name: String, // decimal index for reactions
+    pub spec: Object,
+}
+
+pub(super) struct Member {
+    pub span: Span,
+    pub kind: String,
+    pub component: String,
+    pub name: String,                  // short (unqualified) name
+    pub params: Vec<(String, String)>, // preserve declaration order
+    pub spec: Object,
+}
+
+pub(super) type Object = BTreeMap<String, Node>;
+pub(super) type Body = Vec<(Span, Object)>;
+pub(super) enum Node {
+    Json(Value),
+    Expr(Expr),
+    Object(Object),
+    List(Vec<Node>),
+    Body(Body),
+}
+
+pub(super) struct Expr {
+    pub span: Span,
+    pub kind: &'static str,
+    pub name: String,
+    pub args: Vec<Expr>,
+    pub keys: Vec<String>,
+}

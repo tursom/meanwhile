@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
+use meanwhile_blueprint::{mw, BlueprintDoc, CompiledPackSet};
 use meanwhile_compiler::PlanCache;
 use meanwhile_compute::OperatorRegistry;
 use meanwhile_model::*;
@@ -11,53 +11,47 @@ use Value::*;
 
 macro_rules! pack {
     ($path:literal) => {
-        include_str!(concat!(
+        BlueprintDoc::from_yaml(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../packs/",
             $path,
             "/blueprint.yaml"
-        ))
+        )))
+        .unwrap()
     };
 }
 
-const SLICE: [&str; 3] = [
-    include_str!("../../../../schema/blueprints/std.time_wall.json"),
-    pack!("km/api"),
-    pack!("km/collab"),
-];
-const KM: [&str; 6] = [
-    SLICE[0],
-    SLICE[1],
-    SLICE[2],
-    pack!("km/git"),
-    pack!("km/release"),
-    pack!("km/check"),
-];
+fn slice_docs() -> [BlueprintDoc; 3] {
+    let wall = include_str!("../../../../packs/std/time_wall/blueprint.mw");
+    [
+        mw::parse(wall).unwrap().blueprint().unwrap(),
+        pack!("km/api"),
+        pack!("km/collab"),
+    ]
+}
 
-fn compile(cache: &PlanCache, sources: &[&str]) -> Arc<CompiledPackSet> {
-    let docs = sources
-        .iter()
-        .map(|s| {
-            if s.trim_start().starts_with('{') {
-                BlueprintDoc::from_json(s).unwrap()
-            } else {
-                BlueprintDoc::from_yaml(s).unwrap()
-            }
-        })
-        .collect::<Vec<_>>();
-    cache.get_or_compile(&docs).unwrap()
+fn km_docs() -> [BlueprintDoc; 6] {
+    let [wall, api, collab] = slice_docs();
+    [
+        wall,
+        api,
+        collab,
+        pack!("km/git"),
+        pack!("km/release"),
+        pack!("km/check"),
+    ]
 }
 
 #[test]
 fn slice_stays_standalone() {
-    let plan = compile(&PlanCache::new(1), &SLICE);
+    let plan = PlanCache::new(1).get_or_compile(&slice_docs()).unwrap();
     assert_eq!(plan.queries.len(), 5);
     assert_eq!(plan.pack_order.len(), 3);
 }
 
 #[test]
 fn full_swap() {
-    let plan = compile(&PlanCache::new(1), &KM);
+    let plan = PlanCache::new(1).get_or_compile(&km_docs()).unwrap();
     assert_eq!(plan.pack_order.len(), 6);
     assert!(plan.comp_schemas[&plan.comp_by_name["km.git.Parent"]].edge_index);
     for name in ["PageRun", "Exchange", "Invocation", "FlagEvaluation"] {
@@ -197,11 +191,11 @@ struct World {
 }
 impl World {
     fn new() -> Self {
-        Self::with(&KM)
+        Self::with(&km_docs())
     }
-    fn with(sources: &[&str]) -> Self {
+    fn with(docs: &[BlueprintDoc]) -> Self {
         let cache = Arc::new(PlanCache::new(1));
-        let plan = compile(&cache, sources);
+        let plan = cache.get_or_compile(docs).unwrap();
         Self {
             rt: RuntimeEngine::new(cache, OperatorRegistry::with_builtins()),
             store: MemoryBackend::new(&plan, vec![]),

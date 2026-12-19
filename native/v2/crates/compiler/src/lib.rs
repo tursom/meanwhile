@@ -19,6 +19,35 @@ pub fn compile_pack_set(docs: &[BlueprintDoc]) -> Result<Arc<CompiledPackSet>, V
     passes::compile(docs, None, None).map_err(|error| vec![error])
 }
 
+/// Check an authoring batch, including named calls and otherwise unreachable
+/// member bodies. Only the public documents can contribute to the returned plan.
+pub fn compile_mw(
+    sources: &[meanwhile_blueprint::mw::Document],
+) -> Result<Arc<CompiledPackSet>, (usize, meanwhile_blueprint::mw::Diagnostic)> {
+    use meanwhile_blueprint::mw::{check_calls, Diagnostic};
+    check_calls(sources)?;
+    let compile = |validate_members: bool| {
+        let docs = sources
+            .iter()
+            .enumerate()
+            .map(|(i, source)| {
+                let doc = if validate_members {
+                    source.validation_blueprint()
+                } else {
+                    source.blueprint()
+                };
+                doc.map_err(|e| (i, source.locate("").error(e)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // passes::compile reports one kernel error, with the originating rule path.
+        passes::compile(&docs, None, None).map_err(|e| Diagnostic::from_kernel(sources, &e))
+    };
+    if sources.iter().any(|d| !d.validation_actions.is_empty()) {
+        compile(true)?;
+    }
+    compile(false)
+}
+
 /// Preserve every locked ID, then allocate missing components. An already
 /// complete layout produces the same digest as the upgrade that created it.
 /// A layout carries no prior schemas. Callers evolving a live graph must also

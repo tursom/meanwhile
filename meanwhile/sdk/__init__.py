@@ -7,8 +7,7 @@ from typing import Any, Self
 
 from meanwhile.contracts import CompiledSummary
 
-from .mw import MwError, compile_mw, parse_mw
-from .mw.syntax import check_calls
+from .mw import MwError, check_calls, compile_mw, parse_mw
 
 Document = dict[str, Any]
 _UNSET = object()

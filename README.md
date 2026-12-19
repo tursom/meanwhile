@@ -23,6 +23,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e '.[host,test]' 'maturin>=1.9,<2'
 maturin develop --locked -m native/v2/crates/py/Cargo.toml
+cargo install --locked --path native/v2/crates/compiler --bin mwc
 npm --prefix web ci
 npm --prefix web run build
 go -C client build -trimpath -o story .
@@ -73,15 +74,17 @@ component Label on node { name: str }
 ```
 
 ```sh
-python -m meanwhile.sdk.mw label.mw > label.json
-python -m meanwhile.sdk.mw label.mw --check
+mwc export label.mw > label.json
+mwc check label.mw
 ```
 
-默认只解析源码，向标准输出写入可导入的 `meanwhile.blueprint/2` JSON。`--check` 调用原生编译器，成功时不输出文档，失败时向标准错误报告诊断并以非零状态退出。若 `item.mw` 声明了 `use demo.label @1`，可运行 `python -m meanwhile.sdk.mw item.mw --check --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。
+`mwc` 是独立的 Rust 程序，不需要 Python、原生扩展或存档服务。`export` 输出可导入的 `meanwhile.blueprint/2` JSON；`check` 做语义检查，成功时默认静默，加 `--summary` 输出编译摘要。若 `item.mw` 声明了 `use demo.label @1`，可运行 `mwc check item.mw --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。`mwc syntax -` 可直接从标准输入检查未保存的文本。
+
+Python SDK、宿主、离线 CLI 和 `tools/codegen.py` 使用同版本 `mwc`，先查找 Python 环境的脚本目录，再查 `PATH`。修改 Rust 前端或编译器后重新运行安装命令。`python -m meanwhile.sdk.mw label.mw --check` 等旧命令仍可使用。
 
 服务端和离线 CLI 按路径排序读取 `packs/<分组>/<包名>/blueprint.mw` 或同级 `blueprint.yaml`。不同包可以混用两种格式，同一包目录同时存在这两个文件会报错。
 
-`std.*` 标准库的 12 个包以 `packs/std` 和 `packs/rpg` 中的 `blueprint.mw` 为唯一源码，`km.*` 可继续使用 YAML。可从[步进时钟](packs/std/time_stepped/blueprint.mw)、[背包](packs/rpg/inventory/blueprint.mw)和[声音传播](packs/rpg/speech/blueprint.mw)开始阅读。`vectors.yaml` 仍是行为测试数据。`schema/blueprints/std.*.json` 是 `tools/codegen.py` 导出的 Rust 测试输入，不要手改。
+`std.*` 标准库的 12 个包以 `packs/std` 和 `packs/rpg` 中的 `blueprint.mw` 为唯一源码，`km.*` 可继续使用 YAML。可从[步进时钟](packs/std/time_stepped/blueprint.mw)、[背包](packs/rpg/inventory/blueprint.mw)和[声音传播](packs/rpg/speech/blueprint.mw)开始阅读。Rust 测试直接读取 `.mw`，不需要先生成 JSON；`vectors.yaml` 仍是行为测试数据。
 
 ## 开发与验证
 

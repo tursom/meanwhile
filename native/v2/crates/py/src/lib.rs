@@ -99,44 +99,7 @@ fn compile_blueprint<'py>(py: Python<'py>, docs_msgpack: &[u8]) -> PyResult<Boun
 }
 
 fn summary(packs: &CompiledPackSet) -> ResultOf<Vec<u8>> {
-    let schemas: BTreeMap<_, _> = packs
-        .comp_by_name
-        .iter()
-        .map(|(name, id)| {
-            (
-                name,
-                serde_json::json!({"id":id,"schema":packs.comp_schemas[id]}),
-            )
-        })
-        .collect();
-    let actions: BTreeMap<_, _> = packs
-        .actions
-        .iter()
-        .map(|(name, a)| {
-            (
-                name,
-                serde_json::json!({"params":a.params,"required_perm":a.required_perm}),
-            )
-        })
-        .collect();
-    let queries: BTreeMap<_, _> = packs
-        .queries
-        .iter()
-        .map(|(name, q)| (name, &q.params))
-        .collect();
-    let views: BTreeMap<_, _> = packs
-        .views
-        .iter()
-        .map(|(name, v)| (name, &v.params))
-        .collect();
-    let mut result = serde_json::json!({
-        "pack_digest": packs.pack_digest, "schemas": schemas,
-        "ops": {"actions": actions, "queries": queries}, "views": views,
-    });
-    if !packs.enums.is_empty() {
-        result["enums"] = serde_json::json!(packs.enums);
-    }
-    encode(&result)
+    encode(&meanwhile_blueprint::compiled_summary(packs))
 }
 
 #[derive(Deserialize, Default)]

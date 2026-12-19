@@ -2,14 +2,21 @@
 
 **状态：首版作者前端。** 一个文件声明一个包，生成现有 [BlueprintDoc](../../native/v2/crates/blueprint/src/ast.rs)，不经过 YAML，不引入第二套执行器。下文的 `@1` 是包版本，不是语言版本。宿主可直接扫描 `packs/<分组>/<包名>/blueprint.mw`。资源库和工作区仍使用标准文档，不会自动替换已有锁。
 
-在仓库根目录激活已安装 `meanwhile_v2` 的虚拟环境，试用[可运行样例](../../tests/sdk/fixtures/battle.mw)：
+在仓库根目录安装 Rust 工具，试用[可运行样例](../../tests/sdk/fixtures/battle.mw)，不需要 Python 或运行中的服务：
 
 ```sh
-python -m meanwhile.sdk.mw tests/sdk/fixtures/battle.mw --check
-python -m meanwhile.sdk.mw tests/sdk/fixtures/battle.mw > battle.json
+cargo install --locked --path native/v2/crates/compiler --bin mwc
+mwc syntax tests/sdk/fixtures/battle.mw
+mwc check tests/sdk/fixtures/battle.mw
+mwc export tests/sdk/fixtures/battle.mw > battle.json
+mwc check --packs packs --summary
 ```
 
-Python 入口 `from meanwhile.sdk import parse_mw, compile_mw, MwError`。`parse_mw(source, filename=...)` 返回可序列化文档，不代表已通过 Rust 语义检查。`compile_mw(source, filename=..., dependencies=[...])` 校验完整包集并返回编译摘要。存在依赖时应先用 `--check --dep ...` 检查源文件，尤其是跨包谓词的实参名在导出后会变成位置参数。
+`mwc syntax -` 读取标准输入，只检查语法，可在声明边界恢复后继续报告语法错误。`mwc check` 严格检查完整包集，可加 `--summary` 输出编译摘要。存在依赖时应先用 `mwc check FILE --dep ...` 检查源文件，尤其是跨包谓词的实参名在导出后会变成位置参数。`check --packs DIR` 和 `export --packs DIR` 分别检查或导出整个两级包目录，采用与宿主相同的排序和冲突检查。
+
+Rust 入口 `meanwhile_blueprint::mw::{lex, syntax_diagnostics, parse}` 和 `meanwhile_compiler::compile_mw` 可直接在进程内调用。词法流保留注释和空白；源码范围为 UTF-8 字节半开区间，显示行列从 1 开始，列按 Unicode 标量计数。编辑器接入时应按协商的编码转换位置。容错检查不生成可执行文档。
+
+Python 兼容入口 `from meanwhile.sdk import parse_mw, compile_mw, MwError` 调用同一 `mwc`。`parse_mw(source, filename=...)` 返回可序列化文档，不代表已通过语义检查。`compile_mw(source, filename=..., dependencies=[...])` 校验完整包集并返回编译摘要。
 
 ## 1. 从一次拾取开始
 
@@ -348,9 +355,9 @@ bounds    = [ "prefix" "(" list(expr) ")" ] [ "gt" expr ] [ "lte" expr ] ;
 
 ## 7. 实现边界与验收
 
-前端在 [meanwhile/sdk/mw](../../meanwhile/sdk/mw/) 中实现。成员限本包定义和调用，具体限制见[静态展开](meanwhile_domain_language.md#与-v2-的实现边界)。实体创建与删除、全文检索、最短路、安装与迁移等未覆盖的构造请继续使用原蓝图。没有通用的 YAML 到 `.mw` 自动转换，不会执行任意脚本。
+前端在 [meanwhile_blueprint::mw](../../native/v2/crates/blueprint/src/mw/) 中实现，[mwc](../../native/v2/crates/compiler/src/bin/mwc.rs) 和 Python 适配器共用这套实现。成员限本包定义和调用，具体限制见[静态展开](meanwhile_domain_language.md#与-v2-的实现边界)。实体创建与删除、全文检索、最短路、安装与迁移等未覆盖的构造请继续使用原蓝图。没有通用的 YAML 到 `.mw` 自动转换，不会执行任意脚本。
 
 1. **编译入口**：源码解析为带位置的语法树，解析名字和语法糖，生成 `meanwhile.blueprint/2` 文档。`ExprAst` 目前是字符串，需用固定的表达式打印规则生成。交给现有编译器完成类型、权限声明、依赖与预算检查，不改六入口 ABI。
 2. **诊断**：保留文档路径到源位置的映射。例如 `actions.Schedule.body.0.fields.at` 应定位到 `patch` 的 `at`，而非生成文档第一行。重复定义同时标记两处；缺少 `requires` 或循环上限在语法阶段报错。
 3. **一致性**：不改变词法单元的排版和注释、冗余括号、同一字符串的不同引号写法应生成相同的标准文档。`PackDigest` 按规范化的表达式结构计算，不依赖源码排版。与 YAML 对照时还应检查声明、指令顺序和场景结果。
-4. **回归命令**：`python -m pytest -q tests/sdk tests/apps/test_mw_loading.py`。时钟验证初始化、排程、取消、跨检查点挂起与恢复；战斗验证同名实现、组件缺失、内层守卫和事务回滚。第 1 节是省略其他声明的片段，不能单独编译。
+4. **回归命令**：`cargo test --locked --manifest-path native/v2/Cargo.toml -p meanwhile-blueprint -p meanwhile-compiler` 验证 Rust 工具链；`python -m pytest -q tests/sdk tests/apps/test_mw_loading.py` 验证 SDK 和宿主。时钟验证初始化、排程、取消、跨检查点挂起与恢复；战斗验证同名实现、组件缺失、内层守卫和事务回滚。第 1 节是省略其他声明的片段，不能单独编译。

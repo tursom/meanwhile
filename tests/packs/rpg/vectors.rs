@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
+use meanwhile_blueprint::{mw, BlueprintDoc, CompiledPackSet};
 use meanwhile_compiler::PlanCache;
 use meanwhile_compute::OperatorRegistry;
 use meanwhile_model::*;
@@ -37,9 +37,12 @@ fn load(name: &str, docs: &mut BTreeMap<String, BlueprintDoc>) {
     if docs.contains_key(name) {
         return;
     }
-    let path = Path::new(ROOT).join(format!("schema/blueprints/std.{name}.json"));
+    let path = directory(name).join("blueprint.mw");
     let src = fs::read_to_string(path).unwrap_or_else(|err| panic!("{name}: {err}"));
-    let doc = BlueprintDoc::from_json(&src).unwrap();
+    let doc = mw::parse(&src)
+        .unwrap_or_else(|err| panic!("{name}: {err}"))
+        .blueprint()
+        .unwrap_or_else(|err| panic!("{name}: {err}"));
     assert_eq!(doc.pack.id, format!("std.{name}"));
     let deps = doc.requires.clone();
     docs.insert(name.to_owned(), doc);

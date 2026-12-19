@@ -16,8 +16,8 @@ from pydantic import Field
 
 from meanwhile.contracts import AuthorityToken, CompiledSummary, ErrorCode, ScopeGrant, StoreOptions
 from meanwhile.contracts.protocol import DTO, Permission, U64
-from meanwhile.sdk.mw.syntax import check_calls
-from meanwhile.sdk.sources import BlueprintLoader as BlueprintLoader, read_document
+from meanwhile.sdk.mw import read_packs as read_packs
+from meanwhile.sdk.sources import BlueprintLoader as BlueprintLoader
 
 from .library import StudioService
 from .library_versions import VersionedLibrary
@@ -26,20 +26,6 @@ from .workspace import MeanwhileError, WorkspaceService, canonical, digest, mana
 
 Name = Annotated[str, Field(min_length=1, max_length=128)]
 DEFAULT_BACKEND = 'blobdb'
-
-
-def read_packs(root: Path) -> list[dict]:
-    sources = {}
-    for path in root.glob('*/*/blueprint.*'):
-        if path.name not in ('blueprint.yaml', 'blueprint.mw'):
-            continue
-        if path.parent in sources:
-            raise ValueError(f'{path.parent}: cannot contain both blueprint.yaml and blueprint.mw')
-        sources[path.parent] = path
-
-    documents = [read_document(path) for path in sorted(sources.values())]
-    check_calls(documents)
-    return [dict(doc) for doc in documents]
 
 
 class Create(DTO):

@@ -1,6 +1,6 @@
 use super::*;
 fn room() -> Case {
-    let c = Case::new(&RPG);
+    let c = Case::rpg();
     c.seed(vec![
         c.put("inside", []),
         c.put("anna", []),
@@ -86,7 +86,7 @@ fn conflicting_claims_rollback_the_entire_batch() {
     assert!(c.store.read_outbox(0, 1).unwrap().is_empty());
 }
 fn checkpoint() -> Case {
-    let c = Case::new(&RPG);
+    let c = Case::rpg();
     c.seed(vec![
         c.put(
             "t",

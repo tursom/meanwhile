@@ -7,10 +7,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 fn inventory_and_clothing() -> [BlueprintDoc; 2] {
     [
-        include_str!("../../../../../schema/blueprints/std.inventory.json"),
-        include_str!("../../../../../schema/blueprints/std.clothing.json"),
+        include_str!("../../../../../packs/rpg/inventory/blueprint.mw"),
+        include_str!("../../../../../packs/rpg/clothing/blueprint.mw"),
     ]
-    .map(|src| BlueprintDoc::from_json(src).unwrap())
+    .map(|src| mw::parse(src).unwrap().blueprint().unwrap())
 }
 
 fn parse(source: &str) -> BlueprintDoc {

@@ -25,11 +25,10 @@ if __name__ == '__main__' and not __package__:
 from pydantic import TypeAdapter
 
 from evaluation import telemetry
-from meanwhile.apps.core.local import read_packs
 from meanwhile.apps.story.guidance import GuidanceService, Stage
 from meanwhile.contracts import ApplyOutcome, ErrorCode, QueryOutcome, Value
 from meanwhile.contracts.guidance.story import COMMIT_CONSTRAINTS, Envelope, ROOT as GUIDANCE, STORY_QUERIES
-from meanwhile.sdk import compile_blueprint
+from meanwhile.sdk.mw import compile_packs
 from tools import generate_story_operations
 
 
@@ -179,16 +178,7 @@ def outputs():
     from meanwhile.server import create_app
     with TemporaryDirectory() as tmp:
         spec = create_app(root=Path(tmp)).openapi()
-    docs = read_packs(ROOT / 'packs')
-    if not docs:
-        raise ValueError('no blueprints found')
-    compiled = compile_blueprint(docs)
-    # Rust tests consume the same lowered documents without a Python build
-    # dependency. Only packs/ contains editable blueprint sources.
-    for doc in docs:
-        name = doc['pack']['id']
-        if name.startswith('std.'):
-            yield ROOT / f'schema/blueprints/{name}.json', json_file(doc)
+    compiled = compile_packs(ROOT / 'packs')
     pack_digest = 'sha256:' + bytes(compiled.pack_digest).hex()
     p = protocols(compiled)
     yield ROOT / 'schema/openapi.json', json_file(spec)

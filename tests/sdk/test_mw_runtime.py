@@ -1,5 +1,4 @@
 """Run .mw examples through the native compiler and memory store."""
-import json
 import re
 from pathlib import Path
 
@@ -13,7 +12,7 @@ from meanwhile.apps.core.native import NativeEngine, unpack_value
 from meanwhile.contracts import (ApplyRequest, AuthorityToken, ErrorCode, QueryRequest,
                                  ResumeRequest, ScopeGrant, StoreOptions)
 from meanwhile.sdk import compile_blueprint
-from meanwhile.sdk.mw import compile_mw, parse_mw
+from meanwhile.sdk.mw import compile_mw, compile_packs, parse_mw
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,13 +110,13 @@ def run_clock(doc):
                 clock=query(service, 7, CLOCK + 'Clock', clock=clock))
 
 
-def test_standard_library_has_one_mw_source_per_rust_fixture():
+def test_standard_library_matches_native_batch_and_binding():
     sources = sorted((ROOT / 'packs').glob('*/*/blueprint.mw'))
-    fixtures = {p.stem: json.loads(p.read_text(encoding='utf8'))
-                for p in (ROOT / 'schema/blueprints').glob('std.*.json')}
-    docs = {d['pack']['id']: d for d in read_packs(ROOT / 'packs') if d['pack']['id'].startswith('std.')}
-    assert {f'std.{p.parent.name}' for p in sources if p.parent.parent.name in ('std', 'rpg')} == set(docs)
-    assert docs == fixtures
+    docs = read_packs(ROOT / 'packs')
+    standard = {d['pack']['id']: d for d in docs if d['pack']['id'].startswith('std.')}
+    assert standard == {f'std.{p.parent.name}': parse_mw(p.read_text(encoding='utf8'))
+                        for p in sources if p.parent.parent.name in ('std', 'rpg')}
+    assert compile_packs(ROOT / 'packs') == compile_blueprint(docs)
 
 
 def test_stepped_clock_matches_documentation():

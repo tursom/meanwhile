@@ -1,0 +1,394 @@
+use super::*;
+
+fn section(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "enum" | "open" => "enums",
+        "extend" => "extend_enums",
+        "component" => "components",
+        "facet" => "scope_facets",
+        "index" => "indexes",
+        "predicate" => "predicates",
+        "capability" => "capabilities",
+        "hook" => "extension_points",
+        "event" => "occurrences",
+        "query" => "queries",
+        "view" => "views",
+        "action" => "actions",
+        "fn" | "property" => "members",
+        "on" => "reactions",
+        _ => return None,
+    })
+}
+
+fn reserved(name: &str) -> bool {
+    name.starts_with("__mw_")
+        || matches!(
+            name,
+            "true"
+                | "false"
+                | "null"
+                | "and"
+                | "or"
+                | "not"
+                | "self"
+                | "node"
+                | "edge"
+                | "event"
+                | "acc"
+        )
+}
+
+fn params_node(params: &[(String, String)]) -> Node {
+    plain(Value::Object(
+        params
+            .iter()
+            .map(|(k, ty)| (k.clone(), Value::String(ty.clone())))
+            .collect(),
+    ))
+}
+
+impl Parser<'_, '_> {
+    fn params(&mut self, event: bool, predicate: Option<&str>) -> PResult<Vec<(String, String)>> {
+        self.expect("(")?;
+        let mut seen = BTreeSet::new();
+        let mut params = Vec::new();
+        self.items(")", |p, t| {
+            let name = p.ident()?;
+            if !seen.insert(name) || (!event && reserved(name)) {
+                return Err(t
+                    .span
+                    .error(format!("duplicate or reserved parameter {name}")));
+            }
+            if let Some(owner) = predicate {
+                p.mark(format!("predicates.{owner}.params.{name}"), t.span)?;
+            }
+            p.expect(":")?;
+            params.push((name.to_owned(), p.type_name()?));
+            Ok(())
+        })?;
+        Ok(params)
+    }
+
+    fn fields(&mut self, owner: &str) -> PResult<Map<String, Value>> {
+        self.expect("{")?;
+        let mut fields = Map::new();
+        self.items("}", |p, t| {
+            let field = p.ident()?;
+            p.mark(format!("{owner}.fields.{field}"), t.span)?;
+            p.expect(":")?;
+            let mut schema = json!({"type": p.type_name()?});
+            for bound in ["min", "max"] {
+                if p.eat(bound) {
+                    schema[bound] = p.integer()?.into();
+                }
+            }
+            if p.eat("=") {
+                schema["default"] = p.literal(0)?;
+            }
+            fields.insert(field.to_owned(), schema);
+            Ok(())
+        })?;
+        Ok(fields)
+    }
+
+    fn component(&mut self, name: &str) -> PResult<Object> {
+        self.expect("on")?;
+        if !matches!(self.text(), "node" | "edge" | "any") {
+            return Err(self.here().span.error("expected node, edge or any"));
+        }
+        let mut spec = object([("target", plain(self.ident()?))]);
+        if self.eat("indexed") {
+            spec.insert("edge_index".into(), plain(true));
+        }
+        if self.eat("requires") {
+            let mut requires = vec![self.name()?];
+            while self.eat(",") && self.text() != "{" {
+                requires.push(self.name()?);
+            }
+            spec.insert("requires".into(), plain(requires));
+        }
+        let fields = self.fields(&format!("components.{name}"))?;
+        if !fields.is_empty() {
+            spec.insert("fields".into(), plain(fields));
+        }
+        Ok(spec)
+    }
+
+    fn enumeration(&mut self, span: Span, open: bool) -> PResult<Object> {
+        self.expect("{")?;
+        let mut values = Vec::new();
+        self.items("}", |p, _| {
+            values.push(p.string()?);
+            Ok(())
+        })?;
+        if values.is_empty() {
+            return Err(span.error("empty enum"));
+        }
+        let mut spec = object([("values", plain(values))]);
+        if open {
+            spec.insert("open".into(), plain(true));
+        }
+        Ok(spec)
+    }
+
+    fn index(&mut self, span: Span) -> PResult<Object> {
+        self.expect("on")?;
+        let mut spec = object([("target", plain(self.name()?))]);
+        if self.eat("where") {
+            spec.insert("where".into(), Node::Expr(self.expr()?));
+        }
+        self.expect("order")?;
+        self.expect("by")?;
+        self.expect("(")?;
+        let mut order = Vec::new();
+        self.items(")", |p, _| {
+            order.push(p.ident()?);
+            Ok(())
+        })?;
+        if order.is_empty() {
+            return Err(span.error("empty index order"));
+        }
+        spec.insert("order_by".into(), plain(order));
+        Ok(spec)
+    }
+
+    fn action(&mut self, params: &[(String, String)]) -> PResult<Object> {
+        self.expect("requires")?;
+        if !matches!(
+            self.text(),
+            "read" | "write" | "author" | "approve" | "export" | "system_sync"
+        ) {
+            return Err(self.here().span.error("unknown action permission"));
+        }
+        let permission = self.ident()?;
+        let shadows = params
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "start" | "end" | "checkpoint"));
+        self.expect("{")?;
+        let mut guards = Vec::new();
+        while self.eat("guard") {
+            guards.push(Node::Expr(self.expr()?));
+        }
+        let body = self.body(shadows)?;
+        let mut spec = object([
+            ("params", params_node(params)),
+            ("required_perm", plain(permission)),
+            ("body", Node::Body(body)),
+        ]);
+        if !guards.is_empty() {
+            spec.insert("guards".into(), Node::List(guards));
+        }
+        Ok(spec)
+    }
+
+    fn reaction(&mut self, span: Span) -> PResult<()> {
+        let name = self.reactions.to_string();
+        self.mark(format!("reactions.{name}"), span)?;
+        let mut spec = object([("on", plain(self.name()?))]);
+        if self.eat("when") {
+            spec.insert("where".into(), Node::Expr(self.expr()?));
+        }
+        self.expect("{")?;
+        spec.insert("body".into(), Node::Body(self.body(false)?));
+        self.parsed.declarations.push(Declaration {
+            section: "reactions".into(),
+            name,
+            spec,
+        });
+        self.reactions += 1;
+        Ok(())
+    }
+
+    fn declaration(&mut self) -> PResult<()> {
+        let span = self.here().span;
+        let kind = self.ident()?;
+        if kind == "on" {
+            return self.reaction(span);
+        }
+        let section =
+            section(kind).ok_or_else(|| span.error(format!("unknown declaration {kind}")))?;
+        if matches!(kind, "open" | "extend") {
+            self.expect("enum")?;
+        }
+        let name = if kind == "extend" {
+            self.name()?
+        } else {
+            self.ident()?.to_owned()
+        };
+        let mut owner = None;
+        let mut params = Vec::new();
+        let spec = match kind {
+            "component" => self.component(&name)?,
+            "facet" => {
+                if !matches!(self.text(), "privileged" | "ordinary") {
+                    return Err(self
+                        .here()
+                        .span
+                        .error("facet requires privileged or ordinary"));
+                }
+                object([
+                    ("privileged", plain(self.ident()? == "privileged")),
+                    ("fields", plain(self.fields(&format!("{section}.{name}"))?)),
+                ])
+            }
+            "enum" | "open" | "extend" => self.enumeration(span, kind == "open")?,
+            "index" => self.index(span)?,
+            "capability" => {
+                self.expect("=")?;
+                object([("expr", Node::Expr(self.expr()?))])
+            }
+            "event" => object([("fields", params_node(&self.params(true, None)?))]),
+            "predicate" => {
+                let params = self.params(false, Some(&name))?;
+                self.expect("=")?;
+                object([
+                    ("params", params_node(&params)),
+                    ("expr", Node::Expr(self.expr()?)),
+                ])
+            }
+            "hook" => {
+                let params = self.params(false, None)?;
+                self.expect("->")?;
+                let returns = self.type_name()?;
+                self.expect("reduce")?;
+                object([
+                    ("params", params_node(&params)),
+                    ("returns", plain(returns)),
+                    ("reducer", plain(self.ident()?)),
+                ])
+            }
+            "query" | "view" => object([
+                ("params", params_node(&self.params(false, None)?)),
+                ("body", Node::Body(self.query()?)),
+            ]),
+            "fn" | "property" => {
+                if kind == "fn" {
+                    params = self.params(false, None)?;
+                }
+                self.expect("on")?;
+                owner = Some(self.ident()?);
+                self.expect("->")?;
+                let returns = self.type_name()?;
+                self.expect("{")?;
+                self.expect("return")?;
+                let expr = self.expr()?;
+                self.expect("}")?;
+                object([("returns", plain(returns)), ("expr", Node::Expr(expr))])
+            }
+            "action" => {
+                params = self.params(false, None)?;
+                if self.eat("on") {
+                    owner = Some(self.ident()?);
+                }
+                self.action(&params)?
+            }
+            _ => return Err(span.error(format!("unknown declaration {kind}"))),
+        };
+        if let Some(component) = owner {
+            self.mark(format!("members.{component}.{name}"), span)?;
+            self.parsed.members.push(Member {
+                span,
+                kind: kind.into(),
+                component: component.into(),
+                name,
+                params,
+                spec,
+            });
+        } else {
+            self.mark(format!("{section}.{name}"), span)?;
+            self.parsed.declarations.push(Declaration {
+                section: section.into(),
+                name,
+                spec,
+            });
+        }
+        Ok(())
+    }
+
+    fn header(&mut self) -> PResult<(String, u32)> {
+        let id = self.path()?;
+        self.expect("@")?;
+        Ok((id, self.count()?))
+    }
+
+    fn dependency(&mut self, seen: &mut BTreeSet<String>, deps: &mut Vec<Value>) -> PResult<()> {
+        let span = self.here().span;
+        let (id, version) = self.header()?;
+        if !seen.insert(id.clone()) {
+            return Err(span.error(format!("duplicate dependency {id}")));
+        }
+        self.mark(format!("requires.{}", deps.len()), span)?;
+        deps.push(json!({"id": id, "version": version}));
+        Ok(())
+    }
+
+    pub(super) fn document(mut self, mut errors: Option<&mut Vec<Diagnostic>>) -> PResult<Parsed> {
+        match self.expect("pack").and_then(|_| self.header()) {
+            Ok((id, version)) => self.parsed.header["pack"] = json!({"id": id, "version": version}),
+            Err(e) => self.synchronize(0, e, errors.as_deref_mut())?,
+        }
+        let mut seen = BTreeSet::new();
+        let mut deps = Vec::new();
+        let mut imports = true;
+        while !self.text().is_empty() {
+            let start = self.pos;
+            let result = if imports && self.eat("use") {
+                self.dependency(&mut seen, &mut deps)
+            } else {
+                imports = false;
+                self.declaration()
+            };
+            match result {
+                Ok(()) => self
+                    .parsed
+                    .locations
+                    .extend(std::mem::take(&mut self.pending)),
+                Err(e) => self.synchronize(start + 1, e, errors.as_deref_mut())?,
+            }
+        }
+        if !deps.is_empty() {
+            self.parsed.header["requires"] = Value::Array(deps);
+        }
+        Ok(self.parsed)
+    }
+
+    fn synchronize(
+        &mut self,
+        resume: usize,
+        error: Diagnostic,
+        errors: Option<&mut Vec<Diagnostic>>,
+    ) -> PResult<()> {
+        let Some(errors) = errors else {
+            return Err(error);
+        };
+        if errors.len() + 1 >= MAX_DIAGNOSTICS {
+            return Err(error);
+        }
+        errors.push(error);
+        self.pending.clear();
+        // Skip a damaged body, but allow a declaration on a new line to
+        // resynchronize even when the closing brace is still being typed.
+        let failed_at = self.pos;
+        self.pos = resume;
+        let mut braces = 0usize;
+        let mut line = 0;
+        while !self.text().is_empty() {
+            let t = self.here();
+            if self.pos >= failed_at
+                && (braces == 0 || t.span.line > line)
+                && (section(t.text).is_some() || t.text == "use")
+                && !(t.text == "event" && self.peek(1).text == ".")
+            {
+                break;
+            }
+            line = t.span.line;
+            match t.text {
+                "{" => braces += 1,
+                "}" => braces = braces.saturating_sub(1),
+                _ => {}
+            }
+            self.pos += 1;
+        }
+        Ok(())
+    }
+}

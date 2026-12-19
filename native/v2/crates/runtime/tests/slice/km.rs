@@ -1,6 +1,6 @@
 use super::*;
 pub(super) fn decisions() -> Case {
-    let c = Case::new(&KM);
+    let c = Case::km();
     assert_eq!(c.packs.pack_order.len(), 3);
     let clause = |name, days, start, end, at| {
         c.put(

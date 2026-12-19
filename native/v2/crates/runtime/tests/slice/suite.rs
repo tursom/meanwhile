@@ -1,4 +1,4 @@
-use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
+use meanwhile_blueprint::{mw, BlueprintDoc, CompiledPackSet};
 use meanwhile_compiler::PlanCache;
 use meanwhile_compute::OperatorRegistry;
 use meanwhile_model::*;
@@ -7,16 +7,12 @@ use meanwhile_store::*;
 use std::{collections::BTreeMap, sync::Arc};
 use Value::{Bool, Int, List, Ref};
 
-const RPG: [&str; 3] = [
-    include_str!("../../../../../../schema/blueprints/std.time_stepped.json"),
-    include_str!("../../../../../../schema/blueprints/std.spatial.json"),
-    include_str!("../../../../../../schema/blueprints/std.speech.json"),
-];
-const KM: [&str; 3] = [
-    include_str!("../../../../../../schema/blueprints/std.time_wall.json"),
-    include_str!("../../../../../../packs/km/api/blueprint.yaml"),
-    include_str!("../../../../../../packs/km/collab/blueprint.yaml"),
-];
+fn parse_mw(src: &str) -> BlueprintDoc {
+    mw::parse(src).unwrap().blueprint().unwrap()
+}
+fn parse_yaml(src: &str) -> BlueprintDoc {
+    BlueprintDoc::from_yaml(src).unwrap()
+}
 fn scope() -> ScopeId {
     ScopeId("visible".into())
 }
@@ -83,22 +79,39 @@ struct Case {
     packs: Arc<CompiledPackSet>,
 }
 impl Case {
+    fn rpg() -> Self {
+        let docs = [
+            include_str!("../../../../../../packs/std/time_stepped/blueprint.mw"),
+            include_str!("../../../../../../packs/rpg/spatial/blueprint.mw"),
+            include_str!("../../../../../../packs/rpg/speech/blueprint.mw"),
+        ]
+        .map(parse_mw);
+        Self::from_docs(&docs, vec![])
+    }
+    fn km() -> Self {
+        let docs = [
+            parse_mw(include_str!(
+                "../../../../../../packs/std/time_wall/blueprint.mw"
+            )),
+            parse_yaml(include_str!(
+                "../../../../../../packs/km/api/blueprint.yaml"
+            )),
+            parse_yaml(include_str!(
+                "../../../../../../packs/km/collab/blueprint.yaml"
+            )),
+        ];
+        Self::from_docs(&docs, vec![])
+    }
     fn new(docs: &[&str]) -> Self {
         Self::with_bridges(docs, vec![])
     }
     fn with_bridges(docs: &[&str], bridges: Vec<BridgeSpec>) -> Self {
-        let docs = docs
-            .iter()
-            .map(|s| {
-                if s.trim_start().starts_with('{') {
-                    BlueprintDoc::from_json(s).unwrap()
-                } else {
-                    BlueprintDoc::from_yaml(s).unwrap()
-                }
-            })
-            .collect::<Vec<_>>();
+        let docs = docs.iter().copied().map(parse_yaml).collect::<Vec<_>>();
+        Self::from_docs(&docs, bridges)
+    }
+    fn from_docs(docs: &[BlueprintDoc], bridges: Vec<BridgeSpec>) -> Self {
         let cache = Arc::new(PlanCache::new(4));
-        let packs = cache.get_or_compile(&docs).unwrap();
+        let packs = cache.get_or_compile(docs).unwrap();
         let rt = RuntimeEngine::new(cache, OperatorRegistry::with_builtins());
         let (store, _dir) = backend(&packs, bridges);
         Self {

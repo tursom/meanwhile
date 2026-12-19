@@ -43,7 +43,7 @@ fn trace() -> QueryRequest {
     query("km.api.Trace", [("request", node("request"))])
 }
 fn evidence() -> Case {
-    let c = Case::new(&KM);
+    let c = Case::km();
     c.seed(vec![c.put(
         "request",
         [("km.api.Evidence", map([("locator", text("R7"))]))],

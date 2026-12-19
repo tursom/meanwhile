@@ -1,10 +1,9 @@
 """Blueprint file formats shared by the authoring CLI and local pack discovery."""
-import json
 from pathlib import Path
 
 import yaml
 
-from .mw import parse_mw
+from .mw import read_documents
 
 
 class BlueprintLoader(yaml.SafeLoader):
@@ -17,13 +16,4 @@ class BlueprintLoader(yaml.SafeLoader):
 
 
 def read_document(path: Path) -> dict:
-    source = path.read_text(encoding='utf8')
-    if path.suffix == '.mw':
-        return parse_mw(source, filename=str(path))
-    try:
-        doc = json.loads(source) if path.suffix == '.json' else yaml.load(source, Loader=BlueprintLoader)
-    except (ValueError, yaml.YAMLError) as exc:
-        raise ValueError(f'{path}: {exc}') from exc
-    if not isinstance(doc, dict) or not isinstance(doc.get('pack'), dict) or not isinstance(doc['pack'].get('id'), str):
-        raise ValueError(f'{path}: expected a blueprint document with pack.id')
-    return doc
+    return read_documents([path])[0]

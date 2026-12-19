@@ -5,6 +5,7 @@
 ```sh
 python -m pip install -e '.[test]' -r meanwhile/server/requirements.txt 'maturin>=1.9,<2'
 maturin develop -m native/v2/crates/py/Cargo.toml
+cargo install --locked --path native/v2/crates/compiler --bin mwc
 python -m uvicorn meanwhile.server:create_app --factory --host 127.0.0.1
 ```
 
