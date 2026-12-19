@@ -69,7 +69,7 @@ struct Context<'a> {
     engine: &'a RuntimeEngine,
     packs: &'a CompiledPackSet,
     view: &'a View<'a>,
-    params: &'a [Value],
+    params: Vec<Value>,
     overlays: &'a [EphemeralBatch],
     revision: Revision,
 }
@@ -86,11 +86,97 @@ impl Context<'_> {
             self.view,
             budget,
             id,
-            self.params,
+            &self.params,
             &[],
             row.map(|r| &r.0),
             row.and_then(|r| r.1.as_ref()),
         )
+    }
+}
+
+impl Cursor {
+    fn new(budget: BudgetMeter, preloaded: usize) -> Self {
+        Self {
+            pc: 0,
+            budget,
+            rows: None,
+            projected: None,
+            text: None,
+            preloaded,
+            resolved: BTreeSet::new(),
+            complete: true,
+            degraded: None,
+        }
+    }
+}
+
+/// Embedded queries borrow the caller's authorized reader. They have no host
+/// round trip or continuation: handle missing external data as unavailable.
+pub(super) struct EmbeddedQuery<'a> {
+    pub engine: &'a RuntimeEngine,
+    pub packs: &'a CompiledPackSet,
+    pub view: &'a View<'a>,
+    pub revision: Revision,
+}
+
+pub(super) struct EmbeddedRows {
+    pub rows: Vec<Value>,
+    pub complete: bool,
+    pub degraded: Option<String>,
+}
+
+impl EmbeddedQuery<'_> {
+    pub fn run(
+        &self,
+        plan: &QueryPlan,
+        values: &BTreeMap<String, Value>,
+        budget: &mut BudgetMeter,
+        limit: usize,
+    ) -> Result<EmbeddedRows, KernelError> {
+        let params = args(&plan.params, values, self.view)?;
+        let cx = Context {
+            engine: self.engine,
+            packs: self.packs,
+            view: self.view,
+            params,
+            overlays: &[],
+            revision: self.revision,
+        };
+        // Cursor owns its meter for normal resumable reads. Always hand the
+        // updated counters back, including on a redacted/missing field error.
+        let mut cursor = Cursor::new(budget.clone(), 0);
+        let result = (|| {
+            let mut next = Next::Continue;
+            while let Some(wait) = cursor.advance(&cx, plan, next, limit)? {
+                cursor.complete = false;
+                next = match wait {
+                    Wait::Search(request) => {
+                        let chunk = SearchChunk::Unavailable {
+                            search_index: request.search_index.clone(),
+                            reason: "unavailable".into(),
+                        };
+                        Next::Search(request, chunk)
+                    }
+                    Wait::Overlay { requests, .. } => {
+                        cursor.resolved.extend(
+                            requests
+                                .into_iter()
+                                .map(|r| (r.authority_scope, r.evidence_ref)),
+                        );
+                        cursor.degraded = Some("overlay_unavailable".into());
+                        Next::Continue
+                    }
+                };
+            }
+            let rows = cursor.output(limit);
+            Ok(EmbeddedRows {
+                rows,
+                complete: cursor.complete,
+                degraded: cursor.degraded.take(),
+            })
+        })();
+        *budget = cursor.budget;
+        result
     }
 }
 
@@ -108,17 +194,7 @@ impl QueryEngine {
                 .get(&batch.authority_scope)
                 .is_some_and(|grant| grant.perms.contains(&meanwhile_model::ActionPerm::Read))
         });
-        let cursor = Cursor {
-            pc: 0,
-            budget: BudgetMeter::new(req.budget),
-            rows: None,
-            projected: None,
-            text: None,
-            preloaded: req.overlays.len(),
-            resolved: BTreeSet::new(),
-            complete: true,
-            degraded: None,
-        };
+        let cursor = Cursor::new(BudgetMeter::new(req.budget), req.overlays.len());
         cursor.run(engine, snapshot.as_ref(), packs, req, Next::Continue)
     }
 
@@ -257,11 +333,11 @@ impl Cursor {
             engine,
             packs,
             view: &reader,
-            params: &params,
+            params,
             overlays: &req.overlays[..self.preloaded],
             revision: snapshot.revision(),
         };
-        if let Some(wait) = self.advance(&cx, plan, next)? {
+        if let Some(wait) = self.advance(&cx, plan, next, usize::MAX)? {
             return QueryEngine {
                 req,
                 cursor: self,
@@ -269,7 +345,7 @@ impl Cursor {
             }
             .suspend(engine, snapshot, packs);
         }
-        let data = self.output();
+        let data = self.output(usize::MAX);
         Ok(QueryOutcome::Done {
             revision: snapshot.revision(),
             view_version: view_version(snapshot, &req.token)?,
@@ -279,14 +355,15 @@ impl Cursor {
         })
     }
 
-    fn output(&mut self) -> Vec<Value> {
+    fn output(&mut self, limit: usize) -> Vec<Value> {
         // Project paid for the final maps as it produced them. Otherwise bill
         // the public rows here, in addition to any intermediate compute hits.
-        if let Some(projected) = self.projected.take() {
+        if let Some(mut projected) = self.projected.take() {
+            projected.truncate(limit);
             return projected;
         }
         let mut data = Vec::new();
-        for (entity, score) in self.rows.take().unwrap_or_default() {
+        for (entity, score) in self.rows.take().unwrap_or_default().into_iter().take(limit) {
             let row = match score {
                 None => Value::Ref(entity),
                 Some(score) => Value::Map(BTreeMap::from([
@@ -312,6 +389,7 @@ impl Cursor {
         cx: &Context<'_>,
         plan: &QueryPlan,
         next: Next,
+        limit: usize,
     ) -> Result<Option<Wait>, KernelError> {
         match next {
             Next::Continue => {}
@@ -327,7 +405,14 @@ impl Cursor {
             if !matches!(stmt, QueryStmt::SemanticSearch { .. }) {
                 self.text = None;
             }
-            if let Some(wait) = self.step(cx, stmt)? {
+            // A candidate limit can only be pushed into the final statement:
+            // earlier rows may still be filtered, reordered or aggregated.
+            let cap = if self.pc == plan.body.len() {
+                limit
+            } else {
+                usize::MAX
+            };
+            if let Some(wait) = self.step(cx, stmt, cap)? {
                 return Ok(Some(wait));
             }
         }
@@ -339,7 +424,12 @@ impl Cursor {
         self.rows = Some(rows);
     }
 
-    fn step(&mut self, cx: &Context<'_>, stmt: &Statement) -> Result<Option<Wait>, KernelError> {
+    fn step(
+        &mut self,
+        cx: &Context<'_>,
+        stmt: &Statement,
+        cap: usize,
+    ) -> Result<Option<Wait>, KernelError> {
         use QueryStmt::*;
         match stmt {
             IndexMin {
@@ -378,7 +468,7 @@ impl Cursor {
                         &prefix,
                         lo,
                         hi,
-                        *limit,
+                        (*limit as usize).min(cap) as u32,
                         &mut self.budget,
                     )?;
                     self.complete &= page.complete;
@@ -416,7 +506,7 @@ impl Cursor {
                     query_text,
                     authorized_scopes: cx.view.search_scopes(index),
                     snapshot_rev: cx.revision,
-                    limit: *limit,
+                    limit: (*limit as usize).min(cap) as u32,
                 };
                 if matches!(stmt, SemanticSearch { .. }) {
                     if self.text.is_none() {
@@ -454,7 +544,7 @@ impl Cursor {
             Project {
                 filter_expr,
                 fields,
-            } => self.project(cx, *filter_expr, fields)?,
+            } => self.project(cx, *filter_expr, fields, cap)?,
         }
         Ok(None)
     }
@@ -507,6 +597,7 @@ impl Cursor {
         cx: &Context<'_>,
         filter: Option<ExprPlanId>,
         fields: &BTreeMap<String, ExprPlanId>,
+        cap: usize,
     ) -> Result<(), KernelError> {
         let mut output = Vec::new();
         let mut kept = Vec::new();
@@ -541,6 +632,9 @@ impl Cursor {
             }
             output.push(item);
             kept.extend(row);
+            if output.len() == cap {
+                break;
+            }
         }
         if !implicit || output.is_empty() {
             self.rows = Some(kept);

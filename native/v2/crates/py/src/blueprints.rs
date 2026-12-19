@@ -3,7 +3,7 @@
 //! compiler chooses IDs and only the runtime may produce component writes.
 use super::*;
 use meanwhile_model::{AuthorityToken, Hash32, Revision, Value};
-use meanwhile_runtime::{evolution, transitions};
+use meanwhile_runtime::{evolution, horizon, transitions};
 use meanwhile_store::{BlueprintChange, BlueprintLock, ManageCommand, Receipt, Snapshot};
 use serde_json::{json, Value as Json};
 use std::sync::Mutex;
@@ -91,6 +91,8 @@ enum Op {
     BlueprintState,
     BlueprintStudio,
     BlueprintGraph,
+    BlueprintHorizon,
+    BlueprintAffordance,
     BlueprintReceipt,
     BlueprintResolve,
     BlueprintPreview,
@@ -131,7 +133,18 @@ pub(super) struct Request {
     #[serde(default)]
     options: evolution::Options,
     graph: Option<meanwhile_runtime::graph_inspect::GraphInspectRequest>,
+    horizon: Option<horizon::HorizonEvalRequest>,
+    affordance: Option<horizon::AffordanceEvalRequest>,
+    expected_lock_id: Option<String>,
     token: Option<AuthorityToken>,
+}
+
+#[derive(Serialize)]
+struct Evaluated<T> {
+    revision: Revision,
+    lock_id: String,
+    #[serde(flatten)]
+    result: T,
 }
 
 impl StoreHandle {
@@ -185,12 +198,44 @@ impl StoreHandle {
         };
         match req.cmd {
             Op::BlueprintReceipt => return receipt(db, &req.request_id),
+            Op::BlueprintHorizon | Op::BlueprintAffordance => {
+                let snap = db.open_snapshot(&req.branch, req.at)?;
+                let lock = snap.blueprint_lock().unwrap_or(&self.programs.genesis);
+                let lock_id = hex(lock.id());
+                if req.expected_lock_id.is_some_and(|id| id != lock_id) {
+                    return Err(conflict("blueprint lock changed"));
+                }
+                let packs = self.program(snap.as_ref())?;
+                let revision = snap.revision();
+                if matches!(req.cmd, Op::BlueprintHorizon) {
+                    let input = req
+                        .horizon
+                        .ok_or_else(|| invalid("missing horizon request"))?;
+                    let result =
+                        self.runtime
+                            .eval_horizon(snap.as_ref(), &packs, &lock.roots, input)?;
+                    return encode(&Evaluated {
+                        revision,
+                        lock_id,
+                        result,
+                    });
+                }
+                let input = req
+                    .affordance
+                    .ok_or_else(|| invalid("missing affordance request"))?;
+                let result =
+                    self.runtime
+                        .eval_affordance(snap.as_ref(), &packs, &lock.roots, input)?;
+                encode(&Evaluated {
+                    revision,
+                    lock_id,
+                    result,
+                })
+            }
             Op::BlueprintGraph => {
                 let snap = db.open_snapshot(&req.branch, req.at)?;
                 let packs = self.program(snap.as_ref())?;
-                let graph_req = req
-                    .graph
-                    .ok_or_else(|| invalid("missing graph request"))?;
+                let graph_req = req.graph.ok_or_else(|| invalid("missing graph request"))?;
                 return encode(&meanwhile_runtime::graph_inspect::inspect_graph(
                     snap.as_ref(),
                     &packs,

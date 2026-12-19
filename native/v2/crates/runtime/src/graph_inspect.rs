@@ -1,12 +1,12 @@
 //! Permission-redacted, bounded world graph inspection for Studio and pack views.
 //! Unreadable scopes are never loaded; all filtering, search, component catalogs,
 //! and truncation counters operate strictly on post-redaction entities.
-use crate::view::{self, WorkingSetOverlay};
+use crate::view::{self, View, WorkingSetOverlay};
 use meanwhile_blueprint::CompiledPackSet;
 use meanwhile_compute::{EdgeFilter, GraphView};
 use meanwhile_model::{
-    ActionPerm, AuthorityToken, CompTypeId, Direction, EntityId, EntityRef, ErrorCode, KernelError,
-    ScopeId, Value,
+    ActionPerm, AuthorityToken, BudgetKind, BudgetMeter, CompTypeId, Direction, EntityId, EntityRef,
+    ErrorCode, KernelError, ScopeId, Value,
 };
 use meanwhile_store::Snapshot;
 use serde::{Deserialize, Serialize};
@@ -190,6 +190,91 @@ pub fn inspect_graph(
     packs: &CompiledPackSet,
     req: GraphInspectRequest,
 ) -> Result<WorldGraphResult, KernelError> {
+    let working = WorkingSetOverlay::new();
+    let view = view::view(snapshot, packs, &req.token, &working, &[])?;
+    inspect_in_view(snapshot, packs, &req, &view, None)
+}
+
+pub(super) fn local_graph(
+    snapshot: &dyn Snapshot,
+    packs: &CompiledPackSet,
+    view: &View<'_>,
+    token: &AuthorityToken,
+    seeds: Vec<EntityRef>,
+    budget: &mut BudgetMeter,
+) -> Result<WorldGraphResult, KernelError> {
+    let mut req = GraphInspectRequest {
+        token: token.clone(),
+        scope: None,
+        seeds,
+        hops: 1,
+        include_isolated: true,
+        node_comps: vec![],
+        exclude_node_comps: vec![],
+        edge_comps: vec![],
+        exclude_edge_comps: vec![],
+        search: None,
+        max_nodes: 20,
+        max_edges: 40,
+    };
+    // Snapshot visits in ID order. Only visible nodes may fill the window,
+    // including its one lookahead for truncation. Never inspect raw fields.
+    if req.seeds.is_empty() {
+        for scope in view.scopes() {
+            snapshot.visit_scope_entities(&scope, &mut |id, _, _| {
+                if req.seeds.len() <= req.max_nodes as usize
+                    && matches!(
+                        id,
+                        EntityRef::Persistent {
+                            id: EntityId::Node(_),
+                            ..
+                        }
+                    )
+                    && view.visible(id)?
+                {
+                    req.seeds.push(id.clone());
+                }
+                Ok(())
+            })?;
+            if req.seeds.len() > req.max_nodes as usize {
+                break;
+            }
+        }
+    }
+    inspect_in_view(snapshot, packs, &req, view, Some(budget))
+}
+
+fn charge_entity(
+    budget: &mut BudgetMeter,
+    entity: &EntityRef,
+    components: &BTreeMap<CompTypeId, Value>,
+) -> Result<(), KernelError> {
+    if matches!(
+        entity,
+        EntityRef::Persistent {
+            id: EntityId::Node(_),
+            ..
+        }
+    ) {
+        budget.charge(BudgetKind::Nodes, 1)?;
+    }
+    budget.charge(
+        BudgetKind::Bytes,
+        Value::Ref(entity.clone()).canonical_bytes().len() as u64,
+    )?;
+    for value in components.values() {
+        budget.charge(BudgetKind::Bytes, value.canonical_bytes().len() as u64)?;
+    }
+    Ok(())
+}
+
+fn inspect_in_view(
+    snapshot: &dyn Snapshot,
+    packs: &CompiledPackSet,
+    req: &GraphInspectRequest,
+    view: &View<'_>,
+    mut budget: Option<&mut BudgetMeter>,
+) -> Result<WorldGraphResult, KernelError> {
     let max_nodes = req.max_nodes.clamp(1, MAX_NODES_LIMIT) as usize;
     let max_edges = req.max_edges.clamp(1, MAX_EDGES_LIMIT) as usize;
     let hops = req.hops.min(MAX_HOPS_LIMIT);
@@ -210,7 +295,7 @@ pub fn inspect_graph(
         .map(|(name, id)| (*id, name.clone()))
         .collect();
 
-    let scopes = target_scopes(&req);
+    let scopes = target_scopes(req);
     let scope_set: BTreeSet<ScopeId> = scopes.iter().cloned().collect();
     if scope_set.is_empty() {
         return Ok(WorldGraphResult {
@@ -224,9 +309,6 @@ pub fn inspect_graph(
             omitted_edges: 0,
         });
     }
-
-    let working = WorkingSetOverlay::new();
-    let view = view::view(snapshot, packs, &req.token, &working, &[])?;
 
     let mut observed_node_comps = BTreeSet::new();
     let mut observed_edge_comps = BTreeSet::new();
@@ -249,6 +331,15 @@ pub fn inspect_graph(
             let Some(node) = view.node(seed.clone())? else {
                 continue;
             };
+            if let Some(meter) = budget.as_deref_mut() {
+                if candidate_nodes.len() >= max_nodes {
+                    scan_truncated = true;
+                    break;
+                }
+                meter.charge(BudgetKind::Scans, 1)?;
+                meter.charge(BudgetKind::Frontier, queue.len() as u64 + 1)?;
+                charge_entity(meter, seed, &node.components)?;
+            }
             let (comps, props) = extract_components(&node.components, &comp_names);
             observed_node_comps.extend(comps.iter().cloned());
             if !comps.iter().any(|c| node_exc.contains(c)) {
@@ -269,7 +360,26 @@ pub fn inspect_graph(
             if depth >= hops {
                 continue;
             }
-            let summaries = view.edges(current, Direction::Both, &filter)?;
+            let summaries = if let Some(meter) = budget.as_deref_mut() {
+                let mut edges = Vec::new();
+                let scan = view.try_adjacent(&current, Direction::Both, &filter, |edge| {
+                    meter.charge(BudgetKind::Scans, 1)?;
+                    meter.charge(BudgetKind::Hops, u64::from(depth + 1))?;
+                    if edges.len() >= max_edges {
+                        return Err(None);
+                    }
+                    edges.push(edge.clone());
+                    Ok(())
+                });
+                match scan {
+                    Err(Some(e)) => return Err(e),
+                    Err(None) => scan_truncated = true,
+                    Ok(_) => {}
+                }
+                edges
+            } else {
+                view.edges(current, Direction::Both, &filter)?
+            };
             for summary in summaries {
                 if candidate_edges.len() >= MAX_SCAN_EDGES {
                     scan_truncated = true;
@@ -277,6 +387,10 @@ pub fn inspect_graph(
                 }
                 if candidate_edges.contains_key(&summary.edge) {
                     continue;
+                }
+                if budget.is_some() && candidate_edges.len() >= max_edges {
+                    scan_truncated = true;
+                    break;
                 }
                 let Some(edge) = view.edge(summary.edge.clone())? else {
                     continue;
@@ -296,7 +410,9 @@ pub fn inspect_graph(
                     if candidate_nodes.contains_key(peer) {
                         continue;
                     }
-                    if candidate_nodes.len() >= MAX_SCAN_NODES {
+                    if candidate_nodes.len() >= MAX_SCAN_NODES
+                        || (budget.is_some() && candidate_nodes.len() >= max_nodes)
+                    {
                         scan_truncated = true;
                         endpoints_ok = false;
                         break;
@@ -305,6 +421,10 @@ pub fn inspect_graph(
                         endpoints_ok = false;
                         break;
                     };
+                    if let Some(meter) = budget.as_deref_mut() {
+                        meter.charge(BudgetKind::Frontier, queue.len() as u64 + 1)?;
+                        charge_entity(meter, peer, &node.components)?;
+                    }
                     let (ncomps, nprops) = extract_components(&node.components, &comp_names);
                     observed_node_comps.extend(ncomps.iter().cloned());
                     if !matches_comp_filter(&ncomps, &node_inc, &node_exc)
@@ -327,6 +447,9 @@ pub fn inspect_graph(
                     }
                 }
                 if endpoints_ok {
+                    if let Some(meter) = budget.as_deref_mut() {
+                        charge_entity(meter, &summary.edge, &edge.components)?;
+                    }
                     candidate_edges.insert(
                         summary.edge.clone(),
                         WorldGraphEdge {
@@ -339,7 +462,7 @@ pub fn inspect_graph(
                     );
                 }
             }
-            if scan_truncated {
+            if scan_truncated && (budget.is_none() || candidate_edges.len() >= max_edges) {
                 break;
             }
         }
