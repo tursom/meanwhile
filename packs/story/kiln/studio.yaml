@@ -3,39 +3,93 @@ id: story.kiln
 match_packs: [story.kiln]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.kiln.Start: 开局
+    story.kiln.VisitParty: 走访
+    story.kiln.FollowKilnShift: 跟窑
+    story.kiln.SeekGuarantor: 邀保
+    story.kiln.WaitForNextShift: 候班
+    story.kiln.SubmitCaseFile: 交卷
+    rules.investigation.Profile: 人物
+    story.kiln.ShiftBoard: 轮班牌
+    story.kiln.NumberSevenEvidence: 七号凭据
+    rules.investigation.CheckHistory: 记录
+    story.kiln.OfficialReply: 回批
+  params:
+    name: 姓名
+    investigator: 调查员
+    destination: 去处
+    check_id: 单号
+    guarantor: 保人
+    mode: 方式
 actions:
-  start: { op: story.kiln.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 方雁竹 } }
-  visit: { op: story.kiln.走访, label: 走访离窑方, defaults: { 调查员: $investigator } }
-  watch: { op: story.kiln.跟窑, label: 跟窑（侦查，填新单号）, defaults: { 调查员: $investigator } }
-  sign: { op: story.kiln.邀保, label: 邀保（东撤工，工撤药，药撤东）, defaults: { 调查员: $investigator } }
-  wait: { op: story.kiln.候班, label: 候班, defaults: { 调查员: $investigator } }
-  submit: { op: story.kiln.交卷, label: 交卷, defaults: { 调查员: $investigator } }
+  start: { op: story.kiln.Start, label: 开局, defaults: { investigator: $investigator, name: 方雁竹 } }
+  visit: { op: story.kiln.VisitParty, label: 走访离窑方, defaults: { investigator: $investigator } }
+  watch: { op: story.kiln.FollowKilnShift, label: 跟窑（侦查，填新单号）, defaults: { investigator: $investigator } }
+  sign: { op: story.kiln.SeekGuarantor, label: 邀保（东撤工，工撤药，药撤东）, defaults: { investigator: $investigator } }
+  wait: { op: story.kiln.WaitForNextShift, label: 候班, defaults: { investigator: $investigator } }
+  submit: { op: story.kiln.SubmitCaseFile, label: 交卷, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   shifts:
     kind: query
     title: 轮班牌 · 窑东、火班、药号各轮两回
-    source: { op: story.kiln.轮班牌, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.kiln.ShiftBoard, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: shift_number, label: 班次 }
+        - { field: duty_label, label: 当值方 }
+        - { field: owner_signed, label: 东押 }
+        - { field: crew_signed, label: 工押 }
+        - { field: pharmacy_signed, label: 药押 }
   slips:
     kind: query
     title: 七号凭据
-    source: { op: story.kiln.七号凭据, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.kiln.NumberSevenEvidence, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: owners_ledger, label: 东柜 }
+        - { field: workers_shed, label: 工棚 }
+        - { field: pharmacy, label: 药铺 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   reply:
     kind: query
     title: 回批
-    source: { op: story.kiln.回批, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.kiln.OfficialReply, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: resolution, label: 办法 }
+        - { field: injured_worker, label: 伤工 }
+        - { field: town, label: 镇上 }
+        - { field: medical_levy, label: 药捐 }
 workspace:
   default_tabs: [{ page: kiln, pinned: true }]
   pages:

@@ -12,67 +12,69 @@ def test_heirloom_two_dates_one_file(ticket, box):
         r = ref('investigator')
 
         def act(op, **args):
-            return d.act(op, 调查员=r, **args)
+            return d.act(op, investigator=r, **args)
 
         def read(view):
-            row, = d.read(view, 调查员=r)
+            row, = d.read(view, investigator=r)
             return row
 
         def probe(chapter, hole, shadow):
-            act('探梭', 本孔=hole)
-            row = read('梭盘')
-            assert row['章'] == chapter and row['影孔'] == row['缺齿'] == shadow
-            assert row['现场'].startswith('1994' if chapter % 2 else '2026')
-            assert read('家卷')[row['现场'].split()[1]] == row['回梭']
+            act('ProbeShuttle', primary_hole=hole)
+            row = read('ShuttleDial')
+            assert row['chapter'] == chapter and row['shadow_hole'] == row['missing_tooth'] == shadow
+            assert row['scene'].startswith('1994' if chapter % 2 else '2026')
+            scenes = {'门房': 'gatehouse', '寄存所': 'depository', '合样间': 'sample_matching_room', '礼堂': 'assembly_hall'}
+            field = scenes[row['scene'].split()[1]]
+            assert read('FamilyFile')[field] == row['shuttle_response']
 
-        for view in ('梭盘', '家卷', '复查结果'):
-            assert not d.read(view, 调查员=r)
-        act('探梭', 本孔=5, reject=True)
-        act('开局', author=True, 姓名='蔺小满')
-        act('交卷', 办法='封存', reject=True)
-        act('探梭', 本孔=5, reject=True)
-        check, = act('验灰', 单号='ash')
-        record = read('rules.investigation.记录')
-        assert 1 <= record['点数'] == check['点数'] <= 100
-        assert record['目标'] == 55 and check['成功'] == (record['点数'] <= 55)
-        pieces = 2 + int(check['成功'])
-        act('验灰', 单号='again', reject=True)
-        act('探梭', 本孔=0, reject=True)
-        act('探梭', 本孔=1)
-        assert read('梭盘')['影孔'] == 3 and not read('家卷')['门房']
-        act('收筒', 办法=ticket, reject=True)
+        for view in ('ShuttleDial', 'FamilyFile', 'ReviewOutcome'):
+            assert not d.read(view, investigator=r)
+        act('ProbeShuttle', primary_hole=5, reject=True)
+        act('Start', author=True, name='蔺小满')
+        act('SubmitCaseFile', method='封存', reject=True)
+        act('ProbeShuttle', primary_hole=5, reject=True)
+        check, = act('InspectAshes', check_id='ash')
+        record = read('rules.investigation.CheckHistory')
+        assert 1 <= record['roll'] == check['roll'] <= 100
+        assert record['target'] == 55 and check['success'] == (record['roll'] <= 55)
+        pieces = 2 + int(check['success'])
+        act('InspectAshes', check_id='again', reject=True)
+        act('ProbeShuttle', primary_hole=0, reject=True)
+        act('ProbeShuttle', primary_hole=1)
+        assert read('ShuttleDial')['shadow_hole'] == 3 and not read('FamilyFile')['gatehouse']
+        act('SecureBellCylinder', method=ticket, reject=True)
         probe(1, 5, 1)
-        act('探梭', 本孔=1)
-        assert read('梭盘')['隔片'] == pieces and '四下铃' in read('家卷')['门房']
-        act('收筒', 办法=ticket)
+        act('ProbeShuttle', primary_hole=1)
+        assert read('ShuttleDial')['spacers'] == pieces and '四下铃' in read('FamilyFile')['gatehouse']
+        act('SecureBellCylinder', method=ticket)
         price = 0 if ticket == '剪票' else 2
-        assert read('家卷')['开薪匣耗片'] == price
-        act('立约', 副联='焚联', reject=True)
+        assert read('FamilyFile')['spacers_to_open_wage_box'] == price
+        act('MakePact', duplicate_copy='焚联', reject=True)
         probe(2, 6, 4)
-        act('拆匣', 选择=box)
+        act('OpenBox', choice=box)
         left = pieces - int(ticket == '剪票') - (price if box == '薪匣' else 0)
-        assert read('梭盘')['隔片'] == left
-        act('拆匣', 选择=box, reject=True)
+        assert read('ShuttleDial')['spacers'] == left
+        act('OpenBox', choice=box, reject=True)
         probe(3, 4, 6)
         if not left:
-            act('立约', 副联='存联', reject=True)
-        act('立约', 副联='存联' if box == '帖匣' else '焚联')
-        act('交卷', 办法='具名', reject=True)
+            act('MakePact', duplicate_copy='存联', reject=True)
+        act('MakePact', duplicate_copy='存联' if box == '帖匣' else '焚联')
+        act('SubmitCaseFile', method='具名', reject=True)
         probe(4, 4, 2)
         if box == '帖匣':
-            act('交卷', 办法='实证复核', reject=True)
-            act('交卷', 办法='退经')
-            assert read('梭盘')['隔片'] == left - 2
-            assert '晚安' in read('复查结果')['两家']
+            act('SubmitCaseFile', method='实证复核', reject=True)
+            act('SubmitCaseFile', method='退经')
+            assert read('ShuttleDial')['spacers'] == left - 2
+            assert '晚安' in read('ReviewOutcome')['two_families']
         else:
-            act('交卷', 办法='退经', reject=True)
+            act('SubmitCaseFile', method='退经', reject=True)
             if ticket == '剪票':
-                assert read('家卷')['实证'] == 2
-                act('交卷', 办法='实证复核')
-                assert '补发抚恤' in read('复查结果')['四工']
+                assert read('FamilyFile')['evidence_count'] == 2
+                act('SubmitCaseFile', method='实证复核')
+                assert '补发抚恤' in read('ReviewOutcome')['four_workers']
             else:
-                act('交卷', 办法='实证复核', reject=True)
-                act('交卷', 办法='具名')
-                assert '另案' in read('复查结果')['追查']
-        act('交卷', 办法='封存', reject=True)
-        act('探梭', 本孔=1, reject=True)
+                act('SubmitCaseFile', method='实证复核', reject=True)
+                act('SubmitCaseFile', method='具名')
+                assert '另案' in read('ReviewOutcome')['follow_up_inquiry']
+        act('SubmitCaseFile', method='封存', reject=True)
+        act('ProbeShuttle', primary_hole=1, reject=True)

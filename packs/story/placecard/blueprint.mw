@@ -1,101 +1,147 @@
 pack story.placecard @1
 use rules.investigation @1
 
-enum 宾客 { "秋棠", "罗锦" }
-enum 杯势 { "无", "举", "落" }
-enum 签法 { "按印", "烧票" }
-component 席面 on node requires rules.investigation::档案 {
-    我席: int = 1, 徒席: int = 2, 东席: int = 4, 空席: int = 3, 火柴: int min 0 = 7,
-    徒记: 杯势 = "无", 东记: 杯势 = "无", 桌沿: str = "", 徒声: str = "", 东声: str = "", 走向: str = "",
-    碗底: str = "", 印契: str = "", 散席: str = "",
+enum Guest { "秋棠", "罗锦" }
+enum CupGesture { "无", "举", "落" }
+enum SettlementMethod { "按印", "烧票" }
+component BanquetTable on node requires rules.investigation::Sheet {
+    my_seat: int = 1, apprentice_seat: int = 2, proprietor_seat: int = 4, empty_seat: int = 3,
+    matches_left: int min 0 = 7,
+    apprentice_memory: CupGesture = "无", proprietor_memory: CupGesture = "无", table_edge: str = "",
+    apprentice_words: str = "", proprietor_words: str = "", message_path: str = "",
+    bowl_inscription: str = "", contract_terms: str = "", banquet_outcome: str = "",
 }
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:席面 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:BanquetTable {}
 }
-fn 在席(人: node) -> bool { return 人 has 席面 and 人:席面.散席 == "" }
-fn 顺(位: int) -> int { return match 位 { 4 => 1, _ => 位 + 1 } }
-fn 逆(位: int) -> int { return match 位 { 1 => 4, _ => 位 - 1 } }
-fn 所闻(自: int, 至: int) -> 杯势 {
-    return match { 顺(自) == 至 => "举", 逆(自) == 至 => "落", _ => "无" }
-}
-fn 原话(谁: 宾客, 势: 杯势) -> str {
+fn at_table(person: node) -> bool { return person has BanquetTable and person:BanquetTable.banquet_outcome == "" }
+fn next_seat(seat: int) -> int { return match seat { 4 => 1, _ => seat + 1 } }
+fn previous_seat(seat: int) -> int { return match seat { 1 => 4, _ => seat - 1 } }
+fn heard_gesture(source_seat: int, listener_seat: int) -> CupGesture {
     return match {
-        势 == "无" => "——",
-        谁 == "秋棠" and 势 == "举" => "秋棠：我替阿荞守灶三年，放她带票走。",
-        谁 == "秋棠" => "秋棠：落盏那句倒着走，我在一席落，四席就听见。",
-        势 == "举" => "罗锦：举杯那句顺号走，我在四席举，你在一席准听见。",
+        next_seat(source_seat) == listener_seat => "举", previous_seat(source_seat) == listener_seat => "落", _ => "无"
+    }
+}
+fn original_words(speaker: Guest, gesture: CupGesture) -> str {
+    return match {
+        gesture == "无" => "——",
+        speaker == "秋棠" and gesture == "举" => "秋棠：我替阿荞守灶三年，放她带票走。",
+        speaker == "秋棠" => "秋棠：落盏那句倒着走，我在一席落，四席就听见。",
+        gesture == "举" => "罗锦：举杯那句顺号走，我在四席举，你在一席准听见。",
         _ => "罗锦：我卖掉染坊，今夜付清阿荞的工钱。",
     }
 }
-action 摸桌沿(调查员: node, 单号: str) requires write {
-    guard 在席(调查员) and 调查员:席面.桌沿 == "" and 调查员:席面.火柴 > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "摸索桌沿下的火柴槽", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:席面 {
-        火柴: 调查员:席面.火柴 + match { 点数 <= 目标 => 2, _ => 0 },
-        桌沿: match { 点数 <= 目标 => "摸出两根干火柴。槽内刻着：举顺落逆，各一席；转述照旧势。", _ => "两根都受潮了。槽口刻着：转述照旧势。" },
+action SearchTableEdge(investigator: node, check_id: str) requires write {
+    guard at_table(investigator)
+        and investigator:BanquetTable.table_edge == ""
+        and investigator:BanquetTable.matches_left > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "摸索桌沿下的火柴槽", target, roll, sanity_loss: 0
+    }
+    patch investigator:BanquetTable {
+        matches_left: investigator:BanquetTable.matches_left + match { roll <= target => 2, _ => 0 },
+        table_edge: match { roll <= target => "摸出两根干火柴。槽内刻着：举顺落逆，各一席；转述照旧势。", _ => "两根都受潮了。槽口刻着：转述照旧势。" },
     }
 }
-action 换席(调查员: node, 去几席: int) requires write {
-    guard 在席(调查员) and 调查员:席面.火柴 > 0
-    guard 去几席 >= 1 and 去几席 <= 4 and 去几席 != 调查员:席面.我席
-    let 原 = 调查员:席面.我席
-    patch 调查员:席面 {
-        我席: 去几席, 火柴: 调查员:席面.火柴 - 1,
-        徒席: match { 去几席 == 调查员:席面.徒席 => 原, _ => 调查员:席面.徒席 },
-        东席: match { 去几席 == 调查员:席面.东席 => 原, _ => 调查员:席面.东席 },
-        空席: match { 去几席 == 调查员:席面.空席 => 原, _ => 调查员:席面.空席 },
+action ChangeSeats(investigator: node, destination_seat: int) requires write {
+    guard at_table(investigator) and investigator:BanquetTable.matches_left > 0
+    guard destination_seat >= 1 and destination_seat <= 4 and destination_seat != investigator:BanquetTable.my_seat
+    let old_seat = investigator:BanquetTable.my_seat
+    patch investigator:BanquetTable {
+        my_seat: destination_seat, matches_left: investigator:BanquetTable.matches_left - 1,
+        apprentice_seat: match {
+            destination_seat == investigator:BanquetTable.apprentice_seat => old_seat,
+            _ => investigator:BanquetTable.apprentice_seat
+        },
+        proprietor_seat: match {
+            destination_seat == investigator:BanquetTable.proprietor_seat => old_seat,
+            _ => investigator:BanquetTable.proprietor_seat
+        },
+        empty_seat: match {
+            destination_seat == investigator:BanquetTable.empty_seat => old_seat,
+            _ => investigator:BanquetTable.empty_seat
+        },
     }
 }
-action 对饮(调查员: node) requires write {
-    guard 在席(调查员) and 调查员:席面.火柴 > 0
-    let 徒 = 调查员:席面.徒席
-    let 东 = 调查员:席面.东席
-    let 我 = 调查员:席面.我席
-    patch 调查员:席面 {
-        徒记: 所闻(东, 徒), 东记: 所闻(徒, 东), 火柴: 调查员:席面.火柴 - 1,
-        徒声: 原话("秋棠", 所闻(徒, 我)), 东声: 原话("罗锦", 所闻(东, 我)), 走向: "两人各说两句，空碗不收原话。",
+action DrinkTogether(investigator: node) requires write {
+    guard at_table(investigator) and investigator:BanquetTable.matches_left > 0
+    let apprentice = investigator:BanquetTable.apprentice_seat
+    let proprietor = investigator:BanquetTable.proprietor_seat
+    let player = investigator:BanquetTable.my_seat
+    patch investigator:BanquetTable {
+        apprentice_memory: heard_gesture(proprietor, apprentice),
+        proprietor_memory: heard_gesture(apprentice, proprietor),
+        matches_left: investigator:BanquetTable.matches_left - 1,
+        apprentice_words: original_words("秋棠", heard_gesture(apprentice, player)),
+        proprietor_words: original_words("罗锦", heard_gesture(proprietor, player)), message_path: "两人各说两句，空碗不收原话。",
     }
 }
-action 托话(调查员: node, 托谁: 宾客) requires write {
-    guard 在席(调查员) and 调查员:席面.火柴 > 0
-    guard match 托谁 { "秋棠" => 调查员:席面.徒记 != "无", _ => 调查员:席面.东记 != "无" }
-    let 势 = match 托谁 { "秋棠" => 调查员:席面.徒记, _ => 调查员:席面.东记 }
-    let 位 = match 托谁 { "秋棠" => 调查员:席面.徒席, _ => 调查员:席面.东席 }
-    let 原主 = match 托谁 { "秋棠" => "罗锦", _ => "秋棠" }
-    let 话 = 原话(原主, 势)
-    let 到 = match 势 { "举" => 顺(位), _ => 逆(位) }
-    let 进碗 = 到 == 调查员:席面.空席
-    patch 调查员:席面 {
-        火柴: 调查员:席面.火柴 - 1,
-        徒声: match { 到 == 调查员:席面.我席 and 托谁 == "秋棠" => 话, _ => "——" },
-        东声: match { 到 == 调查员:席面.我席 and 托谁 == "罗锦" => 话, _ => "——" },
-        走向: match { 进碗 => "空碗浮字。", 到 == 调查员:席面.我席 => "传给了你。", _ => "原主点头。" },
-        碗底: match { 进碗 => 话, _ => 调查员:席面.碗底 },
-        印契: match { 到 != 调查员:席面.空席 => 调查员:席面.印契, 托谁 == "秋棠" and 势 == "落" => "卖坊", 托谁 == "罗锦" and 势 == "举" => "替守", _ => "" },
+action RelayMessage(investigator: node, messenger: Guest) requires write {
+    guard at_table(investigator) and investigator:BanquetTable.matches_left > 0
+    guard match messenger {
+        "秋棠" => investigator:BanquetTable.apprentice_memory != "无",
+        _ => investigator:BanquetTable.proprietor_memory != "无"
+    }
+    let gesture = match messenger {
+        "秋棠" => investigator:BanquetTable.apprentice_memory, _ => investigator:BanquetTable.proprietor_memory
+    }
+    let seat = match messenger {
+        "秋棠" => investigator:BanquetTable.apprentice_seat, _ => investigator:BanquetTable.proprietor_seat
+    }
+    let original_speaker = match messenger { "秋棠" => "罗锦", _ => "秋棠" }
+    let message = original_words(original_speaker, gesture)
+    let recipient_seat = match gesture { "举" => next_seat(seat), _ => previous_seat(seat) }
+    let reaches_bowl = recipient_seat == investigator:BanquetTable.empty_seat
+    patch investigator:BanquetTable {
+        matches_left: investigator:BanquetTable.matches_left - 1,
+        apprentice_words: match {
+            recipient_seat == investigator:BanquetTable.my_seat and messenger == "秋棠" => message, _ => "——"
+        },
+        proprietor_words: match {
+            recipient_seat == investigator:BanquetTable.my_seat and messenger == "罗锦" => message, _ => "——"
+        },
+        message_path: match {
+            reaches_bowl => "空碗浮字。", recipient_seat == investigator:BanquetTable.my_seat => "传给了你。", _ => "原主点头。"
+        },
+        bowl_inscription: match { reaches_bowl => message, _ => investigator:BanquetTable.bowl_inscription },
+        contract_terms: match {
+            recipient_seat != investigator:BanquetTable.empty_seat => investigator:BanquetTable.contract_terms,
+            messenger == "秋棠" and gesture == "落" => "卖坊", messenger == "罗锦" and gesture == "举" => "替守", _ => ""
+        },
     }
 }
-action 结账(调查员: node, 如何签: 签法) requires write {
-    guard 在席(调查员)
-    guard match 如何签 { "按印" => 调查员:席面.印契 != "", _ => 调查员:席面.碗底 != "" or 调查员:席面.火柴 == 0 }
-    patch 调查员:席面 {
-        散席: match { 如何签 == "烧票" => "票灰吹开两道门。阿荞出来了，三年工钱再无凭据。",
-            调查员:席面.印契 == "卖坊" => "门开了。阿荞领足工钱；染坊易主，全班散工。",
+action SettleBill(investigator: node, settlement_method: SettlementMethod) requires write {
+    guard at_table(investigator)
+    guard match settlement_method {
+        "按印" => investigator:BanquetTable.contract_terms != "",
+        _ => investigator:BanquetTable.bowl_inscription != "" or investigator:BanquetTable.matches_left == 0
+    }
+    patch investigator:BanquetTable {
+        banquet_outcome: match { settlement_method == "烧票" => "票灰吹开两道门。阿荞出来了，三年工钱再无凭据。",
+            investigator:BanquetTable.contract_terms == "卖坊" => "门开了。阿荞领足工钱；染坊易主，全班散工。",
             _ => "门开了。阿荞带票回家，钱仍欠着。秋棠进灶间，门在她身后锁上三年。" },
     }
 }
-view 座次(调查员: node) {
-    project where 调查员 has 席面 {
-        你: 调查员:席面.我席, 秋棠: 调查员:席面.徒席, 罗锦: 调查员:席面.东席, 空席: 调查员:席面.空席,
-        火柴: 调查员:席面.火柴, 桌沿: 调查员:席面.桌沿, 秋棠所记: 调查员:席面.徒记, 罗锦所记: 调查员:席面.东记,
+view SeatingPlan(investigator: node) {
+    project where investigator has BanquetTable {
+        you: investigator:BanquetTable.my_seat, qiutang: investigator:BanquetTable.apprentice_seat,
+        luo_jin: investigator:BanquetTable.proprietor_seat, empty_seat: investigator:BanquetTable.empty_seat,
+        matches_left: investigator:BanquetTable.matches_left, table_edge: investigator:BanquetTable.table_edge,
+        qiutang_memory: investigator:BanquetTable.apprentice_memory,
+        luo_jin_memory: investigator:BanquetTable.proprietor_memory,
     }
 }
-view 账桌(调查员: node) {
-    project where 调查员 has 席面 {
-        上回听秋棠: 调查员:席面.徒声, 上回听罗锦: 调查员:席面.东声, 上回走向: 调查员:席面.走向,
-        碗底: 调查员:席面.碗底, 印契: 调查员:席面.印契, 散席: 调查员:席面.散席,
+view SettlementDesk(investigator: node) {
+    project where investigator has BanquetTable {
+        last_heard_from_qiutang: investigator:BanquetTable.apprentice_words,
+        last_heard_from_luo_jin: investigator:BanquetTable.proprietor_words,
+        last_message_path: investigator:BanquetTable.message_path,
+        bowl_inscription: investigator:BanquetTable.bowl_inscription,
+        contract_terms: investigator:BanquetTable.contract_terms,
+        banquet_outcome: investigator:BanquetTable.banquet_outcome,
     }
 }

@@ -3,34 +3,84 @@ id: story.magnetic
 match_packs: [story.magnetic]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.magnetic.Start: 开局
+    story.magnetic.InspectTapeSplice: 查接头
+    story.magnetic.PassThroughDoor: 穿门
+    story.magnetic.RecordSample: 取样
+    story.magnetic.PlayInvertedPhase: 反相回放
+    story.magnetic.ShutDown: 停机
+    rules.investigation.Profile: 人物
+    story.magnetic.AcousticConsole: 测声台
+    rules.investigation.CheckHistory: 记录
+    story.magnetic.HearingEve: 听证前夜
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    destination: 去处
+    disposition: 处置
 actions:
-  start: { op: story.magnetic.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 程砾秋 } }
-  splice: { op: story.magnetic.查接头, label: 查接头（侦查）, defaults: { 调查员: $investigator } }
-  move: { op: story.magnetic.穿门, label: 穿门, defaults: { 调查员: $investigator } }
-  sample: { op: story.magnetic.取样, label: 取样（覆盖 A 轨）, defaults: { 调查员: $investigator } }
-  play: { op: story.magnetic.反相回放, label: 反相回放, defaults: { 调查员: $investigator } }
-  stop: { op: story.magnetic.停机, label: 停机收场, defaults: { 调查员: $investigator } }
+  start: { op: story.magnetic.Start, label: 开局, defaults: { investigator: $investigator, name: 程砾秋 } }
+  splice: { op: story.magnetic.InspectTapeSplice, label: 查接头（侦查）, defaults: { investigator: $investigator } }
+  move: { op: story.magnetic.PassThroughDoor, label: 穿门, defaults: { investigator: $investigator } }
+  sample: { op: story.magnetic.RecordSample, label: 取样（覆盖 A 轨）, defaults: { investigator: $investigator } }
+  play: { op: story.magnetic.PlayInvertedPhase, label: 反相回放, defaults: { investigator: $investigator } }
+  stop: { op: story.magnetic.ShutDown, label: 停机收场, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   meter:
     kind: query
     title: 测声台 · 样本与落点为零表示尚无读数
-    source: { op: story.magnetic.测声台, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.magnetic.AcousticConsole, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: current_room, label: 所在 }
+        - { field: current_delay, label: 当前程格 }
+        - { field: segments_remaining, label: 余段 }
+        - { field: tape_splice, label: 接头 }
+        - { field: sample_delay, label: 样本格 }
+        - { field: last_combined_delay, label: 上次落点格 }
+        - { field: playback_audio, label: 返听 }
+        - { field: vent_open, label: 风窗已开 }
+        - { field: confession_recorded, label: 留下口供 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   outcome:
     kind: query
     title: 听证前夜
-    source: { op: story.magnetic.听证前夜, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.magnetic.HearingEve, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: disposition, label: 处置 }
+        - { field: old_case, label: 旧案 }
+        - { field: tonight, label: 今夜 }
 workspace:
   default_tabs: [{ page: magnetic, pinned: true }]
   pages:

@@ -7,53 +7,53 @@ def test_lilac_two_layers_for_inspection():
     with ephemeral_server() as server:
         d = Desk(server, 'lilac', 'investigator')
         r = ref('investigator')
-        for view in ('复查室', '照片', '回执'):
-            assert not d.read(view, 调查员=r)
-        d.act('验封', 调查员=r, 单号='early', reject=True)
-        d.act('开局', author=True, 调查员=r, 姓名='浅井千冬')
-        d.act('套验', 调查员=r, 上页='绳', 下页='人', reject=True)
-        roll, = d.act('验封', 调查员=r, 单号='lilacSeal')
-        row, = d.read('rules.investigation.记录', 调查员=r)
-        assert row['目标'] == 55 and 1 <= row['点数'] == roll['点数'] <= 100
-        assert roll['成功'] == (row['点数'] <= 55) and row['扣理智'] == 0
-        d.act('验封', 调查员=r, 单号='again', reject=True)
-        d.act('套验', 调查员=r, 上页='绳', 下页='绳', reject=True)
-        first, = d.act('套验', 调查员=r, 上页='绳', 下页='人')
-        assert first['层次'] == '初记' and '铝箍' in first['字迹']
-        d.act('会签', 调查员=r, 页='人', reject=True)
-        d.act('套验', 调查员=r, 上页='人', 下页='门')
+        for view in ('ReviewRoom', 'Photographs', 'Receipt'):
+            assert not d.read(view, investigator=r)
+        d.act('InspectSeal', investigator=r, check_id='early', reject=True)
+        d.act('Start', author=True, investigator=r, name='浅井千冬')
+        d.act('OverlayPages', investigator=r, top_page='绳', bottom_page='人', reject=True)
+        roll, = d.act('InspectSeal', investigator=r, check_id='lilacSeal')
+        row, = d.read('rules.investigation.CheckHistory', investigator=r)
+        assert row['target'] == 55 and 1 <= row['roll'] == roll['roll'] <= 100
+        assert roll['success'] == (row['roll'] <= 55) and row['lost_sanity'] == 0
+        d.act('InspectSeal', investigator=r, check_id='again', reject=True)
+        d.act('OverlayPages', investigator=r, top_page='绳', bottom_page='绳', reject=True)
+        first, = d.act('OverlayPages', investigator=r, top_page='绳', bottom_page='人')
+        assert first['layer'] == '初记' and '铝箍' in first['handwriting']
+        d.act('CountersignPage', investigator=r, page='人', reject=True)
+        d.act('OverlayPages', investigator=r, top_page='人', bottom_page='门')
         for page in ('绳', '人'):
-            d.act('会签', 调查员=r, 页=page)
-        d.act('递呈', 调查员=r, 去向='移送监察', reject=True)
-        last, = d.act('套验', 调查员=r, 上页='绳', 下页='门')
-        assert last['层次'] == '批注' and '出库簿' in last['字迹']
-        room, = d.read('复查室', 调查员=r)
-        assert room['绳页'] == '两层' and room['余签'] == int(roll['成功'])
-        d.act('递呈', 调查员=r, 去向='移送监察')
-        assert '回避' in d.read('回执', 调查员=r)[0]['后果']
-        d.act('递呈', 调查员=r, 去向='留卷待查', reject=True)
-        d.act('套验', 调查员=r, 上页='门', 下页='人', reject=True)
-        assert d.read('复查室', 调查员=r) == [room]
+            d.act('CountersignPage', investigator=r, page=page)
+        d.act('SubmitReport', investigator=r, disposition='移送监察', reject=True)
+        last, = d.act('OverlayPages', investigator=r, top_page='绳', bottom_page='门')
+        assert last['layer'] == '批注' and '出库簿' in last['handwriting']
+        room, = d.read('ReviewRoom', investigator=r)
+        assert room['rope_page'] == '两层' and room['seals_remaining'] == int(roll['success'])
+        d.act('SubmitReport', investigator=r, disposition='移送监察')
+        assert '回避' in d.read('Receipt', investigator=r)[0]['consequence']
+        d.act('SubmitReport', investigator=r, disposition='留卷待查', reject=True)
+        d.act('OverlayPages', investigator=r, top_page='门', bottom_page='人', reject=True)
+        assert d.read('ReviewRoom', investigator=r) == [room]
 
 
 def test_lilac_repeat_costs_a_seal_and_third_signature_is_refused():
     with ephemeral_server() as server:
         d = Desk(server, 'lilac', 'investigator')
         r = ref('investigator')
-        d.act('开局', author=True, 调查员=r, 姓名='浅井千冬')
-        d.act('验封', 调查员=r, 单号='seal')
-        count = d.read('复查室', 调查员=r)[0]['余签']
+        d.act('Start', author=True, investigator=r, name='浅井千冬')
+        d.act('InspectSeal', investigator=r, check_id='seal')
+        count = d.read('ReviewRoom', investigator=r)[0]['seals_remaining']
         assert count in (3, 4)
         for page in ('门', '绳', '人', '门')[:count]:
-            d.act('套验', 调查员=r, 上页=page, 下页='人' if page == '门' else '门')
-        photos = d.read('照片', 调查员=r)
-        assert len(photos) == count and photos[0]['层次'] == '批注'
+            d.act('OverlayPages', investigator=r, top_page=page, bottom_page='人' if page == '门' else '门')
+        photos = d.read('Photographs', investigator=r)
+        assert len(photos) == count and photos[0]['layer'] == '批注'
         if count == 4:
-            assert photos[0]['字迹'] == photos[3]['字迹']
-        d.act('套验', 调查员=r, 上页='绳', 下页='人', reject=True)
-        d.act('会签', 调查员=r, 页='门')
-        d.act('会签', 调查员=r, 页='门', reject=True)
-        d.act('会签', 调查员=r, 页='绳')
-        d.act('会签', 调查员=r, 页='人', reject=True)
-        d.act('递呈', 调查员=r, 去向='订正通报')
-        assert '撤回' in d.read('回执', 调查员=r)[0]['后果']
+            assert photos[0]['handwriting'] == photos[3]['handwriting']
+        d.act('OverlayPages', investigator=r, top_page='绳', bottom_page='人', reject=True)
+        d.act('CountersignPage', investigator=r, page='门')
+        d.act('CountersignPage', investigator=r, page='门', reject=True)
+        d.act('CountersignPage', investigator=r, page='绳')
+        d.act('CountersignPage', investigator=r, page='人', reject=True)
+        d.act('SubmitReport', investigator=r, disposition='订正通报')
+        assert '撤回' in d.read('Receipt', investigator=r)[0]['consequence']

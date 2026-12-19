@@ -7,47 +7,47 @@ def test_downbeat_cut_at_double_click():
     with ephemeral_server() as server:
         d = Desk(server, 'downbeat', 'investigator')
         r = ref('investigator')
-        for view in ('倒计时', '分轨表', '幕启'):
-            assert not d.read(view, 调查员=r)
-        d.act('单谈', 调查员=r, 找谁='键盘', reject=True)
-        d.act('开局', author=True, 调查员=r, 姓名='何沐弦')
-        check, = d.act('查跳线', 调查员=r, 单号='gain01')
-        row, = d.read('rules.investigation.记录', 调查员=r)
-        assert row['目标'] == 55 and row['扣理智'] == 0
-        assert row['成功'] == check['成功'] == (row['点数'] <= 55)
-        assert ('+2' in d.read('倒计时', 调查员=r)[0]['贴条']) == row['成功']
-        d.act('查跳线', 调查员=r, 单号='gain02', reject=True)
-        d.act('单谈', 调查员=r, 找谁='键盘')
-        d.act('交台', 调查员=r, 对讲轨='封存', reject=True)
-        d.act('试混', 调查员=r, 唱='正送', 键='正送', 鼓='正送')
-        d.act('交台', 调查员=r, 对讲轨='整轨公开', reject=True)
-        d.act('试混', 调查员=r, 唱='静音', 键='正送', 鼓='反相')
-        d.act('核剪', 调查员=r, reject=True)
-        d.act('试混', 调查员=r, 唱='正送', 键='反相', 鼓='静音')
-        mixes = d.read('分轨表', 调查员=r)
-        assert [(m['灯'], m['话']) for m in mixes] == [(0, 0), (0, 3), (3, 0)]
-        assert '退学' in mixes[1]['耳机'] and '双击' in mixes[2]['耳机']
-        d.act('交台', 调查员=r, 对讲轨='剪段公开', reject=True)
-        d.act('核剪', 调查员=r)
-        d.act('交台', 调查员=r, 对讲轨='剪段公开')
-        assert '合作展演' in d.read('幕启', 调查员=r)[0]['台前']
-        d.act('单谈', 调查员=r, 找谁='主唱', reject=True)
-        d.act('交台', 调查员=r, 对讲轨='整轨公开', reject=True)
-        assert d.read('倒计时', 调查员=r)[0]['余格'] == 1
+        for view in ('Countdown', 'TrackSheet', 'CurtainUp'):
+            assert not d.read(view, investigator=r)
+        d.act('TalkPrivately', investigator=r, band_member='键盘', reject=True)
+        d.act('Start', author=True, investigator=r, name='何沐弦')
+        check, = d.act('InspectPatchCables', investigator=r, check_id='gain01')
+        row, = d.read('rules.investigation.CheckHistory', investigator=r)
+        assert row['target'] == 55 and row['lost_sanity'] == 0
+        assert row['success'] == check['success'] == (row['roll'] <= 55)
+        assert ('+2' in d.read('Countdown', investigator=r)[0]['gain_label']) == row['success']
+        d.act('InspectPatchCables', investigator=r, check_id='gain02', reject=True)
+        d.act('TalkPrivately', investigator=r, band_member='键盘')
+        d.act('HandOverConsole', investigator=r, talkback_track='封存', reject=True)
+        d.act('TestMix', investigator=r, vocals='正送', keys='正送', drums='正送')
+        d.act('HandOverConsole', investigator=r, talkback_track='整轨公开', reject=True)
+        d.act('TestMix', investigator=r, vocals='静音', keys='正送', drums='反相')
+        d.act('ReviewEdit', investigator=r, reject=True)
+        d.act('TestMix', investigator=r, vocals='正送', keys='反相', drums='静音')
+        mixes = d.read('TrackSheet', investigator=r)
+        assert [(m['lighting_cue_level'], m['speech_level']) for m in mixes] == [(0, 0), (0, 3), (3, 0)]
+        assert '退学' in mixes[1]['headphone_output'] and '双击' in mixes[2]['headphone_output']
+        d.act('HandOverConsole', investigator=r, talkback_track='剪段公开', reject=True)
+        d.act('ReviewEdit', investigator=r)
+        d.act('HandOverConsole', investigator=r, talkback_track='剪段公开')
+        assert '合作展演' in d.read('CurtainUp', investigator=r)[0]['onstage']
+        d.act('TalkPrivately', investigator=r, band_member='主唱', reject=True)
+        d.act('HandOverConsole', investigator=r, talkback_track='整轨公开', reject=True)
+        assert d.read('Countdown', investigator=r)[0]['slots_remaining'] == 1
 
 
 def test_downbeat_last_slot_preserves_a_conversation_and_sealing():
     with ephemeral_server() as server:
         d = Desk(server, 'downbeat', 'investigator')
         r = ref('investigator')
-        d.act('开局', author=True, 调查员=r, 姓名='何沐弦')
-        d.act('试混', 调查员=r, 唱='静音', 键='静音', 鼓='静音', reject=True)
+        d.act('Start', author=True, investigator=r, name='何沐弦')
+        d.act('TestMix', investigator=r, vocals='静音', keys='静音', drums='静音', reject=True)
         for _ in range(6):
-            d.act('试混', 调查员=r, 唱='静音', 键='反相', 鼓='正送')
-        assert [m['话'] for m in d.read('分轨表', 调查员=r)] == [-3] * 6
-        d.act('试混', 调查员=r, 唱='正送', 键='反相', 鼓='静音', reject=True)
-        d.act('交台', 调查员=r, 对讲轨='封存', reject=True)
-        d.act('单谈', 调查员=r, 找谁='主唱')
-        d.act('单谈', 调查员=r, 找谁='键盘', reject=True)
-        d.act('交台', 调查员=r, 对讲轨='封存')
-        assert '复议' in d.read('幕启', 调查员=r)[0]['台后']
+            d.act('TestMix', investigator=r, vocals='静音', keys='反相', drums='正送')
+        assert [m['speech_level'] for m in d.read('TrackSheet', investigator=r)] == [-3] * 6
+        d.act('TestMix', investigator=r, vocals='正送', keys='反相', drums='静音', reject=True)
+        d.act('HandOverConsole', investigator=r, talkback_track='封存', reject=True)
+        d.act('TalkPrivately', investigator=r, band_member='主唱')
+        d.act('TalkPrivately', investigator=r, band_member='键盘', reject=True)
+        d.act('HandOverConsole', investigator=r, talkback_track='封存')
+        assert '复议' in d.read('CurtainUp', investigator=r)[0]['backstage']

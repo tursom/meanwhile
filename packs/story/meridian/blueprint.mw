@@ -1,125 +1,193 @@
 pack story.meridian @1
 use rules.investigation @1
 
-enum 联络人 { "林棹", "贝娜" }
-enum 电稿 { "声册", "时谱" }
-enum 终令 { "断轴", "渡盟独播", "量局独播", "盟声局谱", "局声盟谱" }
-component 西行 on node requires rules.investigation::档案 {
-    站: int min 1 max 4 = 1, 银芯: int min 0 = 3, 并救数: int min 0 = 0,
-    迹象: str = "", 试次: int min 0 = 0, 拨秒: int = 0, 余差: int = -8,
-    盟声: bool = false, 盟谱: bool = false, 局声: bool = false, 局谱: bool = false,
-    螺湾发往: str = "", 螺湾结果: str = "", 赤屿发往: str = "", 赤屿结果: str = "",
-    苇齿发往: str = "", 苇齿结果: str = "",
+enum Contact { "林棹", "贝娜" }
+enum DispatchType { "声册", "时谱" }
+enum FinalOrder { "断轴", "渡盟独播", "量局独播", "盟声局谱", "局声盟谱" }
+component WestwardJourney on node requires rules.investigation::Sheet {
+    station_number: int min 1 max 4 = 1, silver_cores: int min 0 = 3, dual_rescue_count: int min 0 = 0,
+    clues: str = "", attempts: int min 0 = 0, dial_seconds: int = 0, residual_offset: int = -8,
+    alliance_has_voice_register: bool = false, alliance_has_time_chart: bool = false,
+    bureau_has_voice_register: bool = false, bureau_has_time_chart: bool = false,
+    conch_bay_dispatch: str = "", conch_bay_outcome: str = "", red_islet_dispatch: str = "",
+    red_islet_outcome: str = "",
+    reed_tooth_dispatch: str = "", reed_tooth_outcome: str = "",
 }
-component 归线 on node { 指令: 终令, 余波: str }
+component MeridianOutcome on node { command: FinalOrder, aftermath: str }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:西行 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:WestwardJourney {}
 }
-fn 在途(人: node) -> bool { return 人 has 西行 and 人 lacks 归线 }
-fn 站名(站: int) -> str {
-    return match 站 { 1 => "螺湾球塔", 2 => "赤屿镜井", 3 => "苇齿双闸", _ => "钉雪总台" }
+fn is_en_route(person: node) -> bool { return person has WestwardJourney and person lacks MeridianOutcome }
+fn station_name(station_number: int) -> str {
+    return match station_number { 1 => "螺湾球塔", 2 => "赤屿镜井", 3 => "苇齿双闸", _ => "钉雪总台" }
 }
-fn 原差(站: int, 并救数: int) -> int { return match 站 { 4 => -8 - 2 * 并救数, _ => -8 } }
-fn 传动(站: int) -> int { return match 站 { 1 => 1, 2 => -1, 3 => 2, _ => -2 } }
-action 勘站(调查员: node, 单号: str) requires write {
-    guard 在途(调查员) and 调查员:西行.迹象 == "" and len(单号) > 0
-    let 站 = 调查员:西行.站
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: 站名(站), 目标, 点数, 失败扣理智: 0 }
-    let 细看 = match 站 {
+fn initial_offset(station_number: int, dual_rescue_count: int) -> int {
+    return match station_number { 4 => -8 - 2 * dual_rescue_count, _ => -8 }
+}
+fn gear_ratio(station_number: int) -> int { return match station_number { 1 => 1, 2 => -1, 3 => 2, _ => -2 } }
+action InspectStation(investigator: node, check_id: str) requires write {
+    guard is_en_route(investigator) and investigator:WestwardJourney.clues == "" and len(check_id) > 0
+    let station_number = investigator:WestwardJourney.station_number
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: station_name(station_number), target, roll, sanity_loss: 0
+    }
+    let detailed_observation = match station_number {
         1 => "球未落，水上倒影先落。拨轮和球绳同向，一格一秒。",
         2 => "井底只有倒影有船。背面的字向左爬，一格倒走一秒。",
         3 => "两个空闸各吐半声姓氏。两条齿带同向，各进一秒。",
         _ => "两根逆轴共咬一轮。每份并救回单底下多压了两秒。",
     }
-    patch 调查员:西行 {
-        银芯: 调查员:西行.银芯 + match { 点数 <= 目标 => 1, _ => 0 },
-        迹象: match { 点数 <= 目标 => 细看, _ => "封蜡裹住传动箱，没能拆出备用芯。听值班人复述试车，或从零位试拨。" },
+    patch investigator:WestwardJourney {
+        silver_cores: investigator:WestwardJourney.silver_cores + match { roll <= target => 1, _ => 0 },
+        clues: match { roll <= target => detailed_observation, _ => "封蜡裹住传动箱，没能拆出备用芯。听值班人复述试车，或从零位试拨。" },
     }
 }
 // 拨秒是从零位量起的绝对读数；试偏烧一芯，无芯仍能手摇。
-action 试拨(调查员: node, 拨秒: int) requires write {
-    guard 在途(调查员) and 调查员:西行.迹象 != "" and 调查员:西行.余差 != 0
-    guard 拨秒 >= -8 and 拨秒 <= 8
-    let 站 = 调查员:西行.站
-    let 余差 = 原差(站, 调查员:西行.并救数) + 传动(站) * 拨秒
-    let 烧芯 = match { 余差 != 0 and 调查员:西行.银芯 > 0 => 1, _ => 0 }
-    patch 调查员:西行 { 拨秒, 余差, 试次: 调查员:西行.试次 + 1, 银芯: 调查员:西行.银芯 - 烧芯 }
-    deliver 试车 { 拨秒, 余差, 烧芯 }
+action TestDial(investigator: node, dial_seconds: int) requires write {
+    guard is_en_route(investigator)
+        and investigator:WestwardJourney.clues != ""
+        and investigator:WestwardJourney.residual_offset != 0
+    guard dial_seconds >= -8 and dial_seconds <= 8
+    let station_number = investigator:WestwardJourney.station_number
+    let residual_offset = initial_offset(
+        station_number, investigator:WestwardJourney.dual_rescue_count
+    ) + gear_ratio(station_number) * dial_seconds
+    let cores_burned = match { residual_offset != 0 and investigator:WestwardJourney.silver_cores > 0 => 1, _ => 0 }
+    patch investigator:WestwardJourney {
+        dial_seconds, residual_offset, attempts: investigator:WestwardJourney.attempts + 1,
+        silver_cores: investigator:WestwardJourney.silver_cores - cores_burned
+    }
+    deliver trial_run { dial_seconds, residual_offset, cores_burned }
 }
 // 只有另一张网已拿到异类稿，才能借它的底样补发第二路。
-fn 有底(人: node, 收件人: 联络人, 稿件: 电稿) -> bool {
+fn has_complementary_copy(person: node, recipient: Contact, message: DispatchType) -> bool {
     return match {
-        收件人 == "林棹" and 稿件 == "声册" => 人:西行.局谱,
-        收件人 == "林棹" => 人:西行.局声,
-        稿件 == "声册" => 人:西行.盟谱,
-        _ => 人:西行.盟声,
+        recipient == "林棹" and message == "声册" => person:WestwardJourney.bureau_has_time_chart,
+        recipient == "林棹" => person:WestwardJourney.bureau_has_voice_register,
+        message == "声册" => person:WestwardJourney.alliance_has_time_chart,
+        _ => person:WestwardJourney.alliance_has_voice_register,
     }
 }
-action 递报(调查员: node, 收件人: 联络人, 稿件: 电稿, 并救: bool) requires write {
-    guard 在途(调查员) and 调查员:西行.站 < 4 and 调查员:西行.余差 == 0
-    guard not 并救 or (调查员:西行.银芯 >= 2 and 有底(调查员, 收件人, 稿件))
-    let 站 = 调查员:西行.站
-    let 交盟 = 收件人 == "林棹"
-    let 交声 = 稿件 == "声册"
-    let 发往 = match {
-        交盟 and 交声 => "林棹·声册", 交盟 => "林棹·时谱", 交声 => "贝娜·声册", _ => "贝娜·时谱",
+action SendDispatch(investigator: node, recipient: Contact, message: DispatchType, save_both: bool) requires write {
+    guard is_en_route(investigator)
+        and investigator:WestwardJourney.station_number < 4
+        and investigator:WestwardJourney.residual_offset == 0
+    guard not save_both
+        or (
+            investigator:WestwardJourney.silver_cores >= 2
+                and has_complementary_copy(investigator, recipient, message)
+        )
+    let station_number = investigator:WestwardJourney.station_number
+    let send_to_alliance = recipient == "林棹"
+    let send_voice_register = message == "声册"
+    let dispatch_details = match {
+        send_to_alliance and send_voice_register => "林棹·声册", send_to_alliance => "林棹·时谱",
+        send_voice_register => "贝娜·声册", _ => "贝娜·时谱",
     }
-    let 结果 = match { 并救 => "人港俱在", 交声 => "人上船，港没入差中", _ => "港在，人留在差中" }
-    let 总数 = 调查员:西行.并救数 + match 并救 { true => 1, false => 0 }
-    let 余芯 = 调查员:西行.银芯 - match 并救 { true => 2, false => 0 } + match 交盟 { true => 0, false => 1 }
-    patch 调查员:西行 {
-        站: 站 + 1, 银芯: 余芯, 并救数: 总数, 迹象: "", 试次: 0, 拨秒: 0, 余差: 原差(站 + 1, 总数),
-        盟声: 调查员:西行.盟声 or (交盟 and 交声), 盟谱: 调查员:西行.盟谱 or (交盟 and not 交声),
-        局声: 调查员:西行.局声 or (not 交盟 and 交声), 局谱: 调查员:西行.局谱 or (not 交盟 and not 交声),
-        螺湾发往: match 站 { 1 => 发往, _ => 调查员:西行.螺湾发往 }, 螺湾结果: match 站 { 1 => 结果, _ => 调查员:西行.螺湾结果 },
-        赤屿发往: match 站 { 2 => 发往, _ => 调查员:西行.赤屿发往 }, 赤屿结果: match 站 { 2 => 结果, _ => 调查员:西行.赤屿结果 },
-        苇齿发往: match 站 { 3 => 发往, _ => 调查员:西行.苇齿发往 }, 苇齿结果: match 站 { 3 => 结果, _ => 调查员:西行.苇齿结果 },
+    let outcome = match { save_both => "人港俱在", send_voice_register => "人上船，港没入差中", _ => "港在，人留在差中" }
+    let total_dual_rescues = investigator:WestwardJourney.dual_rescue_count + match save_both {
+        true => 1, false => 0
     }
-    deliver 回执 { 站, 发往, 结果, 余芯 }
+    let remaining_cores = investigator:WestwardJourney.silver_cores - match save_both {
+        true => 2, false => 0
+    } + match send_to_alliance { true => 0, false => 1 }
+    patch investigator:WestwardJourney {
+        station_number: station_number + 1, silver_cores: remaining_cores, dual_rescue_count: total_dual_rescues,
+        clues: "", attempts: 0, dial_seconds: 0,
+        residual_offset: initial_offset(station_number + 1, total_dual_rescues),
+        alliance_has_voice_register: investigator:WestwardJourney.alliance_has_voice_register
+            or (send_to_alliance and send_voice_register),
+        alliance_has_time_chart: investigator:WestwardJourney.alliance_has_time_chart
+            or (send_to_alliance and not send_voice_register),
+        bureau_has_voice_register: investigator:WestwardJourney.bureau_has_voice_register
+            or (not send_to_alliance and send_voice_register),
+        bureau_has_time_chart: investigator:WestwardJourney.bureau_has_time_chart
+            or (not send_to_alliance and not send_voice_register),
+        conch_bay_dispatch: match station_number {
+            1 => dispatch_details, _ => investigator:WestwardJourney.conch_bay_dispatch
+        },
+        conch_bay_outcome: match station_number {
+            1 => outcome, _ => investigator:WestwardJourney.conch_bay_outcome
+        },
+        red_islet_dispatch: match station_number {
+            2 => dispatch_details, _ => investigator:WestwardJourney.red_islet_dispatch
+        },
+        red_islet_outcome: match station_number {
+            2 => outcome, _ => investigator:WestwardJourney.red_islet_outcome
+        },
+        reed_tooth_dispatch: match station_number {
+            3 => dispatch_details, _ => investigator:WestwardJourney.reed_tooth_dispatch
+        },
+        reed_tooth_outcome: match station_number {
+            3 => outcome, _ => investigator:WestwardJourney.reed_tooth_outcome
+        },
+    }
+    deliver receipt { station_number, dispatch_details, outcome, remaining_cores }
 }
-fn 播费(指令: 终令) -> int {
-    return match 指令 { "断轴" => 0, "渡盟独播" => 1, "量局独播" => 1, _ => 2 }
+fn broadcast_cost(command: FinalOrder) -> int {
+    return match command { "断轴" => 0, "渡盟独播" => 1, "量局独播" => 1, _ => 2 }
 }
-action 封线(调查员: node, 指令: 终令) requires write {
-    guard 在途(调查员) and 调查员:西行.站 == 4 and 调查员:西行.余差 == 0
-    guard match 指令 {
+action SealMeridian(investigator: node, command: FinalOrder) requires write {
+    guard is_en_route(investigator)
+        and investigator:WestwardJourney.station_number == 4
+        and investigator:WestwardJourney.residual_offset == 0
+    guard match command {
         "断轴" => true,
-        "渡盟独播" => 调查员:西行.盟声 and 调查员:西行.盟谱,
-        "量局独播" => 调查员:西行.局声 and 调查员:西行.局谱,
-        "盟声局谱" => 调查员:西行.盟声 and 调查员:西行.局谱,
-        "局声盟谱" => 调查员:西行.局声 and 调查员:西行.盟谱,
+        "渡盟独播" => investigator:WestwardJourney.alliance_has_voice_register
+            and investigator:WestwardJourney.alliance_has_time_chart,
+        "量局独播" => investigator:WestwardJourney.bureau_has_voice_register
+            and investigator:WestwardJourney.bureau_has_time_chart,
+        "盟声局谱" => investigator:WestwardJourney.alliance_has_voice_register
+            and investigator:WestwardJourney.bureau_has_time_chart,
+        "局声盟谱" => investigator:WestwardJourney.bureau_has_voice_register
+            and investigator:WestwardJourney.alliance_has_time_chart,
     }
-    guard 调查员:西行.银芯 >= 播费(指令)
-    let 余波 = match 指令 {
+    guard investigator:WestwardJourney.silver_cores >= broadcast_cost(command)
+    let aftermath = match command {
         "断轴" => "钉雪免灾，前三港照回执永定。留在差中的东西，再也叫不回来了。",
         "渡盟独播" => "人港全还。经线从此随领渡船移动；不入盟的船找不到岸。",
         "量局独播" => "人港全还。量局把每个人的报时声写进了出境许可。",
         "盟声局谱" => "人港全还。渡盟保管嗓音，量局给出航道；港灯要等两家都点头才亮。",
         "局声盟谱" => "人港全还。量局能按声征人；渡盟握着潮路，可以藏船。",
     }
-    patch 调查员:西行 { 银芯: 调查员:西行.银芯 - 播费(指令) }
-    patch 调查员:归线 { 指令, 余波 }
+    patch investigator:WestwardJourney {
+        silver_cores: investigator:WestwardJourney.silver_cores - broadcast_cost(command)
+    }
+    patch investigator:MeridianOutcome { command, aftermath }
 }
 
-view 校准台(调查员: node) {
-    project where 调查员 has 西行 {
-        章: 调查员:西行.站, 站点: 站名(调查员:西行.站), 银芯: 调查员:西行.银芯, 并救数: 调查员:西行.并救数,
-        迹象: 调查员:西行.迹象, 试次: 调查员:西行.试次, 拨秒: 调查员:西行.拨秒, 余差: 调查员:西行.余差,
+view CalibrationConsole(investigator: node) {
+    project where investigator has WestwardJourney {
+        chapter: investigator:WestwardJourney.station_number,
+        station: station_name(investigator:WestwardJourney.station_number),
+        silver_cores: investigator:WestwardJourney.silver_cores,
+        dual_rescue_count: investigator:WestwardJourney.dual_rescue_count,
+        clues: investigator:WestwardJourney.clues, attempts: investigator:WestwardJourney.attempts,
+        dial_seconds: investigator:WestwardJourney.dial_seconds,
+        residual_offset: investigator:WestwardJourney.residual_offset,
     }
 }
-view 交接簿(调查员: node) {
-    project where 调查员 has 西行 {
-        螺湾发往: 调查员:西行.螺湾发往, 螺湾结果: 调查员:西行.螺湾结果,
-        赤屿发往: 调查员:西行.赤屿发往, 赤屿结果: 调查员:西行.赤屿结果,
-        苇齿发往: 调查员:西行.苇齿发往, 苇齿结果: 调查员:西行.苇齿结果,
-        盟声: 调查员:西行.盟声, 盟谱: 调查员:西行.盟谱, 局声: 调查员:西行.局声, 局谱: 调查员:西行.局谱,
+view HandoverLog(investigator: node) {
+    project where investigator has WestwardJourney {
+        conch_bay_dispatch: investigator:WestwardJourney.conch_bay_dispatch,
+        conch_bay_outcome: investigator:WestwardJourney.conch_bay_outcome,
+        red_islet_dispatch: investigator:WestwardJourney.red_islet_dispatch,
+        red_islet_outcome: investigator:WestwardJourney.red_islet_outcome,
+        reed_tooth_dispatch: investigator:WestwardJourney.reed_tooth_dispatch,
+        reed_tooth_outcome: investigator:WestwardJourney.reed_tooth_outcome,
+        alliance_has_voice_register: investigator:WestwardJourney.alliance_has_voice_register,
+        alliance_has_time_chart: investigator:WestwardJourney.alliance_has_time_chart,
+        bureau_has_voice_register: investigator:WestwardJourney.bureau_has_voice_register,
+        bureau_has_time_chart: investigator:WestwardJourney.bureau_has_time_chart,
     }
 }
-view 尾声(调查员: node) {
-    project where 调查员 has 归线 { 指令: 调查员:归线.指令, 余波: 调查员:归线.余波 }
+view Epilogue(investigator: node) {
+    project where investigator has MeridianOutcome {
+        command: investigator:MeridianOutcome.command, aftermath: investigator:MeridianOutcome.aftermath
+    }
 }

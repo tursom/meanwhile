@@ -3,40 +3,102 @@ id: story.birthmark
 match_packs: [story.birthmark]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.birthmark.Start: 开局
+    story.birthmark.RetrieveRegister: 调底册
+    story.birthmark.VerifyDuplicate: 核副卷
+    story.birthmark.TransferOriginal: 移联
+    story.birthmark.RelayTestimony: 传证
+    story.birthmark.RingBell: 响铃
+    story.birthmark.IssueRuling: 出具
+    rules.investigation.Profile: 人物
+    story.birthmark.ReviewDesk: 核卷台
+    story.birthmark.WitnessPanel: 四席
+    rules.investigation.CheckHistory: 记录
+    story.birthmark.LastShift: 末班
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    recipient: 交给
+    speaker: 发话
+    listener: 听者
+    method: 方式
+    proposal: 主张
 actions:
-  start: { op: story.birthmark.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 葛棠声 } }
-  roll: { op: story.birthmark.调底册, label: 调底册（侦查一次）, defaults: { 调查员: $investigator, 单号: birthmark-register } }
-  copy: { op: story.birthmark.核副卷, label: 核副卷（费一签）, defaults: { 调查员: $investigator } }
-  pass: { op: story.birthmark.移联, label: 移联（费一签）, defaults: { 调查员: $investigator } }
-  hear: { op: story.birthmark.传证, label: 传证（费一签）, defaults: { 调查员: $investigator } }
-  ring: { op: story.birthmark.响铃, label: 响铃（KP 按时提交）, defaults: { 调查员: $investigator } }
-  rule: { op: story.birthmark.出具, label: 出具意见（收场）, defaults: { 调查员: $investigator } }
+  start: { op: story.birthmark.Start, label: 开局, defaults: { investigator: $investigator, name: 葛棠声 } }
+  roll: { op: story.birthmark.RetrieveRegister, label: 调底册（侦查一次）, defaults: { investigator: $investigator, check_id: birthmark-register } }
+  copy: { op: story.birthmark.VerifyDuplicate, label: 核副卷（费一签）, defaults: { investigator: $investigator } }
+  pass: { op: story.birthmark.TransferOriginal, label: 移联（费一签）, defaults: { investigator: $investigator } }
+  hear: { op: story.birthmark.RelayTestimony, label: 传证（费一签）, defaults: { investigator: $investigator } }
+  ring: { op: story.birthmark.RingBell, label: 响铃（KP 按时提交）, defaults: { investigator: $investigator } }
+  rule: { op: story.birthmark.IssueRuling, label: 出具意见（收场）, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 听证调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   file:
     kind: query
     title: 七号寄衣柜 · 公私核卷
-    source: { op: story.birthmark.核卷台, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.birthmark.ReviewDesk, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: bell_count, label: 铃次 }
+        - { field: tokens_remaining, label: 余签 }
+        - { field: public_record, label: 公卷 }
+        - { field: notarized_excerpt, label: 公证摘录 }
+        - { field: original_holder, label: 原联在 }
+        - { field: original_front, label: 原联正面 }
   witnesses:
     kind: query
     title: 四席当前证词 · 红蓝两盆
-    source: { op: story.birthmark.四席, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.birthmark.WitnessPanel, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: aunt_tong, label: 佟姨 }
+        - { field: yu_an, label: 余岸 }
+        - { field: lu_dong, label: 卢冬 }
+        - { field: jin_tan, label: 金檀 }
+        - { field: red_vote_count, label: 红票数 }
+        - { field: testimony_changes, label: 换词次数 }
+        - { field: latest_entry, label: 末次记录 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   outcome:
     kind: query
     title: 末班 · 身份、公告与交箱
-    source: { op: story.birthmark.末班, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.birthmark.LastShift, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: basis, label: 依据 }
+        - { field: legal_status, label: 身份 }
+        - { field: announcement, label: 公告 }
+        - { field: trunk_handover, label: 交箱 }
 workspace:
   default_tabs: [{ page: birthmark, pinned: true }]
   pages:

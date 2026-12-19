@@ -3,40 +3,107 @@ id: story.pierseven
 match_packs: [story.pierseven]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.pierseven.Start: 开局
+    story.pierseven.InspectBackingSheet: 斜看底纸
+    story.pierseven.TakeImpression: 压印
+    story.pierseven.SendLightSignal: 发灯
+    story.pierseven.LockGangway: 扣廊
+    story.pierseven.HoistCargoNet: 绞网
+    story.pierseven.AdvanceOneMinute: 过一分钟
+    rules.investigation.Profile: 人物
+    story.pierseven.LampRoom: 灯房
+    story.pierseven.NavigationChart: 航图
+    story.pierseven.SignalTimeline: 对时卷
+    rules.investigation.CheckHistory: 记录
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    direction: 朝向
+    signal: 灯号
 actions:
-  start: { op: story.pierseven.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 陶沅秋 } }
-  inspect: { op: story.pierseven.斜看底纸, label: 斜看底纸（侦查）, defaults: { 调查员: $investigator, 单号: pierPaper } }
-  press: { op: story.pierseven.压印, label: 压印, defaults: { 调查员: $investigator } }
-  light: { op: story.pierseven.发灯, label: 发灯（耗一匣）, defaults: { 调查员: $investigator } }
-  seal: { op: story.pierseven.扣廊, label: 扣廊（不可拆）, defaults: { 调查员: $investigator } }
-  net: { op: story.pierseven.绞网, label: 绞网（耗两匣）, defaults: { 调查员: $investigator } }
-  tick: { op: story.pierseven.过一分钟, label: 过一分钟（主持人）, defaults: { 调查员: $investigator } }
+  start: { op: story.pierseven.Start, label: 开局, defaults: { investigator: $investigator, name: 陶沅秋 } }
+  inspect: { op: story.pierseven.InspectBackingSheet, label: 斜看底纸（侦查）, defaults: { investigator: $investigator, check_id: pierPaper } }
+  press: { op: story.pierseven.TakeImpression, label: 压印, defaults: { investigator: $investigator } }
+  light: { op: story.pierseven.SendLightSignal, label: 发灯（耗一匣）, defaults: { investigator: $investigator } }
+  seal: { op: story.pierseven.LockGangway, label: 扣廊（不可拆）, defaults: { investigator: $investigator } }
+  net: { op: story.pierseven.HoistCargoNet, label: 绞网（耗两匣）, defaults: { investigator: $investigator } }
+  tick: { op: story.pierseven.AdvanceOneMinute, label: 过一分钟（主持人）, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   desk:
     kind: query
     title: 第七码头 · 第八分末封港
-    source: { op: story.pierseven.灯房, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.pierseven.LampRoom, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: minute, label: 分 }
+        - { field: current_task, label: 当班 }
+        - { field: battery_charges, label: 电匣 }
+        - { field: gangway_side, label: 接廊 }
+        - { field: medicine_net_ready, label: 药网 }
+        - { field: backing_sheet, label: 底纸 }
+        - { field: west_sent, label: 西发 }
+        - { field: east_sent, label: 东发 }
   boats:
     kind: query
     title: 航图 · 仅主持人
-    source: { op: story.pierseven.航图, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.pierseven.NavigationChart, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: west_distance, label: 西距 }
+        - { field: east_distance, label: 东距 }
+        - { field: west_advancing, label: 西进 }
+        - { field: east_clearance_count, label: 东票 }
+        - { field: west_vessel_outcome, label: 双箸 }
+        - { field: east_vessel_outcome, label: 青瓷 }
+        - { field: shift_over, label: 收场 }
   roll:
     kind: query
     title: 对时卷 · 上分发灯，本分显字与移船
-    source: { op: story.pierseven.对时卷, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 到分 }, { field: 上分工序 }, { field: 西发 }, { field: 东发 }, { field: 西显 }, { field: 东显 }, { field: 西距 }, { field: 东距 }, { field: 西进 }, { field: 东票 }] }
+    source: { op: story.pierseven.SignalTimeline, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: minute_reached, label: 到分 }
+        - { field: previous_task, label: 上分工序 }
+        - { field: west_sent, label: 西发 }
+        - { field: east_sent, label: 东发 }
+        - { field: west_display, label: 西显 }
+        - { field: east_display, label: 东显 }
+        - { field: west_distance, label: 西距 }
+        - { field: east_distance, label: 东距 }
+        - { field: west_advancing, label: 西进 }
+        - { field: east_clearance_count, label: 东票 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
 workspace:
   default_tabs: [{ page: pierseven, pinned: true }]
   pages:

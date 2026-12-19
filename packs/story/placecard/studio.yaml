@@ -3,34 +3,87 @@ id: story.placecard
 match_packs: [story.placecard]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.placecard.Start: 开局
+    story.placecard.SearchTableEdge: 摸桌沿
+    story.placecard.DrinkTogether: 对饮
+    story.placecard.ChangeSeats: 换席
+    story.placecard.RelayMessage: 托话
+    story.placecard.SettleBill: 结账
+    rules.investigation.Profile: 人物
+    story.placecard.SeatingPlan: 座次
+    story.placecard.SettlementDesk: 账桌
+    rules.investigation.CheckHistory: 记录
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    destination_seat: 去几席
+    messenger: 托谁
+    settlement_method: 如何签
 actions:
-  start: { op: story.placecard.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 陆靛生 } }
-  feel: { op: story.placecard.摸桌沿, label: 摸桌沿（侦查一次）, defaults: { 调查员: $investigator, 单号: groove } }
-  toast: { op: story.placecard.对饮, label: 对饮, defaults: { 调查员: $investigator } }
-  swap: { op: story.placecard.换席, label: 换席, defaults: { 调查员: $investigator } }
-  relay: { op: story.placecard.托话, label: 托话, defaults: { 调查员: $investigator } }
-  sign: { op: story.placecard.结账, label: 结账, defaults: { 调查员: $investigator } }
+  start: { op: story.placecard.Start, label: 开局, defaults: { investigator: $investigator, name: 陆靛生 } }
+  feel: { op: story.placecard.SearchTableEdge, label: 摸桌沿（侦查一次）, defaults: { investigator: $investigator, check_id: groove } }
+  toast: { op: story.placecard.DrinkTogether, label: 对饮, defaults: { investigator: $investigator } }
+  swap: { op: story.placecard.ChangeSeats, label: 换席, defaults: { investigator: $investigator } }
+  relay: { op: story.placecard.RelayMessage, label: 托话, defaults: { investigator: $investigator } }
+  sign: { op: story.placecard.SettleBill, label: 结账, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 查账人
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   seats:
     kind: query
     title: 席位与杯势 · 换席、对饮、托话各用一根火柴
-    source: { op: story.placecard.座次, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.placecard.SeatingPlan, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: you, label: 你 }
+        - { field: qiutang, label: 秋棠 }
+        - { field: luo_jin, label: 罗锦 }
+        - { field: empty_seat, label: 空席 }
+        - { field: matches_left, label: 火柴 }
+        - { field: table_edge, label: 桌沿 }
+        - { field: qiutang_memory, label: 秋棠所记 }
+        - { field: luo_jin_memory, label: 罗锦所记 }
   bowl:
     kind: query
     title: 最近一次发声与空碗存证
-    source: { op: story.placecard.账桌, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.placecard.SettlementDesk, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: last_heard_from_qiutang, label: 上回听秋棠 }
+        - { field: last_heard_from_luo_jin, label: 上回听罗锦 }
+        - { field: last_message_path, label: 上回走向 }
+        - { field: bowl_inscription, label: 碗底 }
+        - { field: contract_terms, label: 印契 }
+        - { field: banquet_outcome, label: 散席 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
 workspace:
   default_tabs: [{ page: placecard, pinned: true }]
   pages:

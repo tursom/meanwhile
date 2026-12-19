@@ -1,167 +1,231 @@
 pack story.whitetower @1
 use rules.investigation @1
 
-enum 楼翼 { "东", "南", "西" }
-enum 铅字 { "医生", "护士", "病人", "空框" }
-enum 问法 { "称谓", "心愿", "出示走纸证据" }
-enum 去向 { "封存", "递交匿名样张" }
-component 夜班 on node requires rules.investigation::档案 {
-    东: node, 南: node, 西: node, 响: int = 0, 工位: int min 0 = 2, 套在: str = "架上",
-    压痕: str = "", 样张: str = "", 无套试印: str = "", 有据: bool = false, 结案: str = "", 晨景: str = "",
+enum HospitalWing { "东", "南", "西" }
+enum LeadType { "医生", "护士", "病人", "空框" }
+enum QuestionTopic { "称谓", "心愿", "出示走纸证据" }
+enum EvidenceDisposition { "封存", "递交匿名样张" }
+component NightShift on node requires rules.investigation::Sheet {
+    east: node, south: node, west: node, chime_number: int = 0, work_slots: int min 0 = 2,
+    sleeve_location: str = "架上",
+    indentations: str = "", sample_sheet: str = "", unsleeved_proof: str = "", has_evidence: bool = false,
+    case_resolution: str = "", morning_scene: str = "",
 }
-component 分册 on node {
-    主持: node, 序: int, 翼: 楼翼, 人数: int, 见证人: str, 本职: str, 心愿: str,
-    题头: 铅字 = "医生", 自认: str = "医生", 上次回答: str = "我是医生。", 看过证据: bool = false,
-    动静: str = "", 折名: bool = false, 外泄: int = 0, 强印次数: int = 0,
+component WingRegister on node {
+    supervisor: node, wing_order: int, wing: HospitalWing, headcount: int, witness: str, actual_role: str,
+    wish: str,
+    heading: LeadType = "医生", perceived_role: str = "医生", last_reply: str = "我是医生。",
+    has_seen_evidence: bool = false,
+    witness_activity: str = "", names_folded_away: bool = false, name_exposure: int = 0, forced_imprints: int = 0,
 }
-index 库底 on 分册 order by (主持, 序, entity_id)
+index registers_by_supervisor on WingRegister order by (supervisor, wing_order, entity_id)
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    create node as 东 id "east"
-    patch 东:分册 { 主持: 调查员, 序: 1, 翼: "东", 人数: 11, 见证人: "谷青", 本职: "病人",
-        心愿: "楼下等车的人都看得见橱窗。能不能只送数，不送名字？" }
-    create node as 南 id "south"
-    patch 南:分册 { 主持: 调查员, 序: 2, 翼: "南", 人数: 12, 见证人: "柳渔", 本职: "护士",
-        心愿: "西楼有人托我让那声音停一停。南册上那块铅，我想把它卸了。" }
-    create node as 西 id "west"
-    patch 西:分册 { 主持: 调查员, 序: 3, 翼: "西", 人数: 12, 见证人: "程阔", 本职: "医生",
-        心愿: "西册得有医生担责。除非你能让我看见，字会落在别处。" }
-    patch 调查员:夜班 { 东, 南, 西 }
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    create node as east id "east"
+    patch east:WingRegister { supervisor: investigator, wing_order: 1, wing: "东", headcount: 11, witness: "谷青", actual_role: "病人",
+        wish: "楼下等车的人都看得见橱窗。能不能只送数，不送名字？" }
+    create node as south id "south"
+    patch south:WingRegister { supervisor: investigator, wing_order: 2, wing: "南", headcount: 12, witness: "柳渔", actual_role: "护士",
+        wish: "西楼有人托我让那声音停一停。南册上那块铅，我想把它卸了。" }
+    create node as west id "west"
+    patch west:WingRegister { supervisor: investigator, wing_order: 3, wing: "西", headcount: 12, witness: "程阔", actual_role: "医生",
+        wish: "西册得有医生担责。除非你能让我看见，字会落在别处。" }
+    patch investigator:NightShift { east, south, west }
 }
-fn 当班(人: node) -> bool { return 人 has 夜班 and 人:夜班.结案 == "" }
-fn 可动(人: node) -> bool { return 当班(人) and 人:夜班.响 < 4 and 人:夜班.工位 > 0 }
-fn 找册(人: node, 翼: 楼翼) -> node {
-    return match 翼 { "东" => 人:夜班.东, "南" => 人:夜班.南, "西" => 人:夜班.西 }
+fn on_duty(person: node) -> bool { return person has NightShift and person:NightShift.case_resolution == "" }
+fn can_act(person: node) -> bool {
+    return on_duty(person) and person:NightShift.chime_number < 4 and person:NightShift.work_slots > 0
 }
-fn 下联(人: node, 翼: 楼翼) -> node {
-    return match 翼 { "东" => 人:夜班.南, "南" => 人:夜班.西, "西" => 人:夜班.东 }
-}
-fn 印文(字: 铅字) -> str {
-    return match 字 { "空框" => "自行判断", "医生" => "医生", "护士" => "护士", "病人" => "病人" }
-}
-action 辨压痕(调查员: node, 单号: str) requires write {
-    guard 可动(调查员) and 调查员:夜班.压痕 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "辨认三道错位的复写压痕", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:夜班 {
-        压痕: match { 点数 <= 目标 => "东压南，南压西，西压东。蜡底可以揭下。", _ => "蜡底起毛。旁边还有一叠无名试纸。" },
-        有据: 调查员:夜班.有据 or 点数 <= 目标, 工位: 调查员:夜班.工位 - match { 点数 <= 目标 => 0, _ => 1 },
+fn find_register(person: node, wing: HospitalWing) -> node {
+    return match wing {
+        "东" => person:NightShift.east, "南" => person:NightShift.south, "西" => person:NightShift.west
     }
 }
-action 交谈(调查员: node, 楼: 楼翼, 问: 问法) requires write {
-    guard 当班(调查员) and (问 != "出示走纸证据" or 调查员:夜班.有据)
-    let 册 = 找册(调查员, 楼)
-    let 回答 = match 问 {
-        "心愿" => 册:分册.心愿,
-        "出示走纸证据" => match 楼 {
-            "西" => match { 调查员:夜班.响 < 3 => "那我不补签了。我去守着铅盒。", _ => "原来如此。你得自己查一遍西册。" },
+fn receiving_register(person: node, wing: HospitalWing) -> node {
+    return match wing {
+        "东" => person:NightShift.south, "南" => person:NightShift.west, "西" => person:NightShift.east
+    }
+}
+fn printed_role(type_block: LeadType) -> str {
+    return match type_block { "空框" => "自行判断", "医生" => "医生", "护士" => "护士", "病人" => "病人" }
+}
+action InspectIndentations(investigator: node, check_id: str) requires write {
+    guard can_act(investigator) and investigator:NightShift.indentations == "" and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "辨认三道错位的复写压痕", target, roll, sanity_loss: 0
+    }
+    patch investigator:NightShift {
+        indentations: match { roll <= target => "东压南，南压西，西压东。蜡底可以揭下。", _ => "蜡底起毛。旁边还有一叠无名试纸。" },
+        has_evidence: investigator:NightShift.has_evidence or roll <= target,
+        work_slots: investigator:NightShift.work_slots - match { roll <= target => 0, _ => 1 },
+    }
+}
+action TalkToWitness(investigator: node, selected_wing: HospitalWing, topic: QuestionTopic) requires write {
+    guard on_duty(investigator) and (topic != "出示走纸证据" or investigator:NightShift.has_evidence)
+    let register = find_register(investigator, selected_wing)
+    let reply = match topic {
+        "心愿" => register:WingRegister.wish,
+        "出示走纸证据" => match selected_wing {
+            "西" => match { investigator:NightShift.chime_number < 3 => "那我不补签了。我去守着铅盒。", _ => "原来如此。你得自己查一遍西册。" },
             "东" => "能把名字也挡住吗？", "南" => "果然是我这边送过去的。",
         },
-        "称谓" => match 册:分册.自认 {
+        "称谓" => match register:WingRegister.perceived_role {
             "医生" => "我是医生。", "护士" => "我是护士。", "病人" => "我是病人。",
-            _ => match 楼 { "东" => "叫我谷青吧。", "南" => "我是护士，但今晚我想先歇一会儿。", "西" => "我是医生。刚才那句话倒像有人替我说的。" },
+            _ => match selected_wing { "东" => "叫我谷青吧。", "南" => "我是护士，但今晚我想先歇一会儿。", "西" => "我是医生。刚才那句话倒像有人替我说的。" },
         },
     }
-    patch 册:分册 { 上次回答: 回答, 看过证据: 册:分册.看过证据 or 问 == "出示走纸证据" }
-    deliver 答话 { 楼, 回答 }
+    patch register:WingRegister {
+        last_reply: reply, has_seen_evidence: register:WingRegister.has_seen_evidence or topic == "出示走纸证据"
+    }
+    deliver witness_reply { selected_wing, reply }
 }
 // 试纸不动正本；正本改字也要等钟响才会影响人。
-event 走纸(调查员: node, 收: node, 字: 铅字, 试送: bool)
-on 走纸 when event.试送 {
-    let 收 = event.收
-    let 线路 = match 收:分册.翼 { "南" => "东出南收", "西" => "南出西收", "东" => "西出东收" }
-    patch event.调查员:夜班 { 样张: 线路, 无套试印: 印文(event.字), 有据: true }
-    deliver 试纸 { 线路, 字: event.字, 无套时: 印文(event.字), 有套时: "保持原状" }
+event PaperFeed(investigator: node, recipient: node, type_block: LeadType, test_run: bool)
+on PaperFeed when event.test_run {
+    let recipient = event.recipient
+    let paper_route = match recipient:WingRegister.wing { "南" => "东出南收", "西" => "南出西收", "东" => "西出东收" }
+    patch event.investigator:NightShift {
+        sample_sheet: paper_route, unsleeved_proof: printed_role(event.type_block), has_evidence: true
+    }
+    deliver test_sheet {
+        paper_route, type_block: event.type_block, without_sleeve: printed_role(event.type_block),
+        with_sleeve: "保持原状"
+    }
 }
-action 排字(调查员: node, 楼: 楼翼, 字: 铅字, 试送: bool) requires write {
-    guard 可动(调查员)
-    let 册 = 找册(调查员, 楼)
-    let 收 = 下联(调查员, 楼)
-    check 试送 or 册:分册.题头 != 字
-    set 调查员:夜班.工位 = 调查员:夜班.工位 - 1
-    set 册:分册.题头 = match { 试送 => 册:分册.题头, _ => 字 }
-    emit 走纸 { 调查员, 收, 字, 试送 }
+action SetType(
+    investigator: node, selected_wing: HospitalWing, type_block: LeadType, test_run: bool
+) requires write {
+    guard can_act(investigator)
+    let register = find_register(investigator, selected_wing)
+    let recipient = receiving_register(investigator, selected_wing)
+    check test_run or register:WingRegister.heading != type_block
+    set investigator:NightShift.work_slots = investigator:NightShift.work_slots - 1
+    set register:WingRegister.heading = match { test_run => register:WingRegister.heading, _ => type_block }
+    emit PaperFeed { investigator, recipient, type_block, test_run }
 }
-action 移套(调查员: node, 位置: str) requires write {
-    guard 可动(调查员) and 调查员:夜班.套在 != 位置
-    guard 位置 == "东" or 位置 == "南" or 位置 == "西" or 位置 == "架上"
-    patch 调查员:夜班 { 套在: 位置, 工位: 调查员:夜班.工位 - 1 }
+action MoveSleeve(investigator: node, position: str) requires write {
+    guard can_act(investigator) and investigator:NightShift.sleeve_location != position
+    guard position == "东" or position == "南" or position == "西" or position == "架上"
+    patch investigator:NightShift { sleeve_location: position, work_slots: investigator:NightShift.work_slots - 1 }
 }
 
-event 落版(收: node, 响: int, 套在: str, 字: 铅字)
-event 钟后(册: node, 翼: 楼翼, 响: int, 自认: str)
-on 落版 {
-    let 册 = event.收
-    let 翼 = 册:分册.翼
-    let 遮 = match 翼 { "东" => event.套在 == "东", "南" => event.套在 == "南", "西" => event.套在 == "西" }
-    let 开窗 = event.响 == 册:分册.序 + 1
-    let 外泄 = 开窗 and not 遮 and not 册:分册.折名
-    let 自认 = match { 遮 => 册:分册.自认, _ => 印文(event.字) }
-    patch 册:分册 {
-        自认, 外泄: match { 外泄 => 册:分册.人数, _ => 册:分册.外泄 },
-        强印次数: 册:分册.强印次数 + match { 遮 or event.字 == "空框" => 0, _ => 1 },
+event ImprintApplied(recipient: node, chime_number: int, sleeve_location: str, type_block: LeadType)
+event AfterChime(register: node, wing: HospitalWing, chime_number: int, perceived_role: str)
+on ImprintApplied {
+    let register = event.recipient
+    let wing = register:WingRegister.wing
+    let shielded = match wing {
+        "东" => event.sleeve_location == "东", "南" => event.sleeve_location == "南",
+        "西" => event.sleeve_location == "西"
     }
-    deliver 钟印 { 翼, 遮, 开窗, 外泄, 自认 }
-    emit 钟后 { 册, 翼, 响: event.响, 自认 }
+    let window_open = event.chime_number == register:WingRegister.wing_order + 1
+    let names_exposed = window_open and not shielded and not register:WingRegister.names_folded_away
+    let perceived_role = match {
+        shielded => register:WingRegister.perceived_role, _ => printed_role(event.type_block)
+    }
+    patch register:WingRegister {
+        perceived_role,
+        name_exposure: match {
+            names_exposed => register:WingRegister.headcount, _ => register:WingRegister.name_exposure
+        },
+        forced_imprints: register:WingRegister.forced_imprints + match {
+            shielded or event.type_block == "空框" => 0, _ => 1
+        },
+    }
+    deliver chime_imprint { wing, shielded, window_open, name_exposure: names_exposed, perceived_role }
+    emit AfterChime { register, wing, chime_number: event.chime_number, perceived_role }
 }
-on 钟后 when event.响 == 1 and event.翼 == "东" {
-    let 册 = event.册
-    patch 册:分册 { 折名: 册:分册.看过证据, 动静: match { 册:分册.看过证据 => "谷青沿压线折回了东册姓名栏。", _ => "谷青用毯子遮橱窗，被传送带卷走了毯子。" } }
+on AfterChime when event.chime_number == 1 and event.wing == "东" {
+    let register = event.register
+    patch register:WingRegister {
+        names_folded_away: register:WingRegister.has_seen_evidence,
+        witness_activity: match {
+            register:WingRegister.has_seen_evidence => "谷青沿压线折回了东册姓名栏。", _ => "谷青用毯子遮橱窗，被传送带卷走了毯子。"
+        }
+    }
 }
-on 钟后 when event.响 == 2 and event.翼 == "南" {
-    let 原有字 = event.册:分册.题头 != "空框"
-    patch event.册:分册 { 题头: "空框", 动静: match { 原有字 => "柳渔卸下南册的字，把它们沉进了水壶。", _ => "柳渔沿空框摸了一圈，把备用字沉进了水壶。" } }
+on AfterChime when event.chime_number == 2 and event.wing == "南" {
+    let had_type = event.register:WingRegister.heading != "空框"
+    patch event.register:WingRegister {
+        heading: "空框", witness_activity: match { had_type => "柳渔卸下南册的字，把它们沉进了水壶。", _ => "柳渔沿空框摸了一圈，把备用字沉进了水壶。" }
+    }
 }
-on 钟后 when event.响 == 3 and event.翼 == "西" {
-    let 册 = event.册
-    let 补签 = event.自认 == "医生" and not 册:分册.看过证据
-    patch 册:分册 { 题头: match { 补签 => "医生", _ => 册:分册.题头 },
-        动静: match { 补签 => "程阔把医生两字嵌回西册。", _ => "程阔没动西册，合上了铅盒。" } }
+on AfterChime when event.chime_number == 3 and event.wing == "西" {
+    let register = event.register
+    let restore_doctor_heading = event.perceived_role == "医生" and not register:WingRegister.has_seen_evidence
+    patch register:WingRegister { heading: match { restore_doctor_heading => "医生", _ => register:WingRegister.heading },
+        witness_activity: match { restore_doctor_heading => "程阔把医生两字嵌回西册。", _ => "程阔没动西册，合上了铅盒。" } }
 }
-action 报时(调查员: node) requires write {
-    guard 当班(调查员) and 调查员:夜班.响 < 4
-    let 响 = 调查员:夜班.响 + 1
-    let 套在 = 调查员:夜班.套在
+action SoundChime(investigator: node) requires write {
+    guard on_duty(investigator) and investigator:NightShift.chime_number < 4
+    let chime_number = investigator:NightShift.chime_number + 1
+    let sleeve_location = investigator:NightShift.sleeve_location
     // 三册先一起取样，免得钟后拆下的字倒灌回同一响。
-    let 东字 = 调查员:夜班.东:分册.题头
-    let 南字 = 调查员:夜班.南:分册.题头
-    let 西字 = 调查员:夜班.西:分册.题头
-    emit 落版 { 收: 下联(调查员, "东"), 响, 套在, 字: 东字 }
-    emit 落版 { 收: 下联(调查员, "南"), 响, 套在, 字: 南字 }
-    emit 落版 { 收: 下联(调查员, "西"), 响, 套在, 字: 西字 }
-    patch 调查员:夜班 { 响, 工位: match 响 { 4 => 0, _ => 2 } }
+    let east_type = investigator:NightShift.east:WingRegister.heading
+    let south_type = investigator:NightShift.south:WingRegister.heading
+    let west_type = investigator:NightShift.west:WingRegister.heading
+    emit ImprintApplied {
+        recipient: receiving_register(investigator, "东"), chime_number, sleeve_location, type_block: east_type
+    }
+    emit ImprintApplied {
+        recipient: receiving_register(investigator, "南"), chime_number, sleeve_location, type_block: south_type
+    }
+    emit ImprintApplied {
+        recipient: receiving_register(investigator, "西"), chime_number, sleeve_location, type_block: west_type
+    }
+    patch investigator:NightShift { chime_number, work_slots: match chime_number { 4 => 0, _ => 2 } }
 }
-fn 未解(册: node) -> int { return match { 册:分册.自认 == "自行判断" => 0, _ => 册:分册.人数 } }
-fn 受印(人: node) -> int { return 未解(人:夜班.东) + 未解(人:夜班.南) + 未解(人:夜班.西) }
-fn 见报(人: node) -> int { return 人:夜班.东:分册.外泄 + 人:夜班.南:分册.外泄 + 人:夜班.西:分册.外泄 }
-action 交班(调查员: node, 处理: 去向) requires write {
-    guard 当班(调查员) and 调查员:夜班.响 == 4 and (处理 == "封存" or 调查员:夜班.有据)
-    patch 调查员:夜班 {
-        结案: match 处理 { "封存" => "整机封存，交班只报人数。院方仍可否认错印。", _ => "匿名走纸证据送交监察，样件离院，无法就地复核。" },
-        晨景: match {
-            受印(调查员) == 0 and 见报(调查员) == 0 => "门外没人能叫出他们的名字。有人自己开了口，有人只挥挥手。",
-            受印(调查员) == 0 => "人们终于能不回答了。站牌下却已经有人在抄名字。",
-            见报(调查员) == 0 => "橱窗里只有数字。有人对着镜子，仍只能想起铅字给的身份。",
+fn count_bound_in_wing(register: node) -> int {
+    return match { register:WingRegister.perceived_role == "自行判断" => 0, _ => register:WingRegister.headcount }
+}
+fn count_bound_total(person: node) -> int {
+    return count_bound_in_wing(person:NightShift.east) + count_bound_in_wing(person:NightShift.south) + count_bound_in_wing(person:NightShift.west)
+}
+fn count_exposed_total(person: node) -> int {
+    return person:NightShift.east:WingRegister.name_exposure + person:NightShift.south:WingRegister.name_exposure + person:NightShift.west:WingRegister.name_exposure
+}
+action HandOverShift(investigator: node, disposition: EvidenceDisposition) requires write {
+    guard on_duty(investigator)
+        and investigator:NightShift.chime_number == 4
+        and (disposition == "封存" or investigator:NightShift.has_evidence)
+    patch investigator:NightShift {
+        case_resolution: match disposition { "封存" => "整机封存，交班只报人数。院方仍可否认错印。", _ => "匿名走纸证据送交监察，样件离院，无法就地复核。" },
+        morning_scene: match {
+            count_bound_total(investigator) == 0
+                and count_exposed_total(investigator) == 0 => "门外没人能叫出他们的名字。有人自己开了口，有人只挥挥手。",
+            count_bound_total(investigator) == 0 => "人们终于能不回答了。站牌下却已经有人在抄名字。",
+            count_exposed_total(investigator) == 0 => "橱窗里只有数字。有人对着镜子，仍只能想起铅字给的身份。",
             _ => "车站有人照抄名单。楼里有人还在照着铅字回答自己。",
         },
     }
 }
-view 钟房(调查员: node) {
-    project where 调查员 has 夜班 {
-        清点: "27病人、6护士、3医生（含散页代班医生），共36", 已响: 调查员:夜班.响, 工位: 调查员:夜班.工位,
-        套在: 调查员:夜班.套在, 压痕: 调查员:夜班.压痕, 样张: 调查员:夜班.样张, 结案: 调查员:夜班.结案,
-        无套试印: 调查员:夜班.无套试印, 未解人数: 受印(调查员), 外泄人数: 见报(调查员), 晨景: 调查员:夜班.晨景,
+view ClockRoom(investigator: node) {
+    project where investigator has NightShift {
+        roster_summary: "27病人、6护士、3医生（含散页代班医生），共36", chimes_elapsed: investigator:NightShift.chime_number,
+        work_slots: investigator:NightShift.work_slots,
+        sleeve_location: investigator:NightShift.sleeve_location,
+        indentations: investigator:NightShift.indentations, sample_sheet: investigator:NightShift.sample_sheet,
+        case_resolution: investigator:NightShift.case_resolution,
+        unsleeved_proof: investigator:NightShift.unsleeved_proof,
+        people_still_bound: count_bound_total(investigator), people_exposed: count_exposed_total(investigator),
+        morning_scene: investigator:NightShift.morning_scene,
     }
 }
-view 三翼(调查员: node) {
-    scan 库底 prefix (调查员) limit 3
+view ThreeWings(investigator: node) {
+    scan registers_by_supervisor prefix (investigator) limit 3
     project {
-        楼: node:分册.翼, 人数: node:分册.人数, 见证人: node:分册.见证人, 本职: node:分册.本职, 自认: node:分册.自认,
-        原册: match node:分册.翼 { "东" => "9病人、2护士", _ => "9病人、2护士、1医生" },
-        上次回答: node:分册.上次回答, 题头: node:分册.题头, 看过证据: node:分册.看过证据, 动静: node:分册.动静,
-        折名: node:分册.折名, 外泄: node:分册.外泄, 强印次数: node:分册.强印次数,
+        selected_wing: node:WingRegister.wing, headcount: node:WingRegister.headcount,
+        witness: node:WingRegister.witness, actual_role: node:WingRegister.actual_role,
+        perceived_role: node:WingRegister.perceived_role,
+        original_roster: match node:WingRegister.wing { "东" => "9病人、2护士", _ => "9病人、2护士、1医生" },
+        last_reply: node:WingRegister.last_reply, heading: node:WingRegister.heading,
+        has_seen_evidence: node:WingRegister.has_seen_evidence,
+        witness_activity: node:WingRegister.witness_activity,
+        names_folded_away: node:WingRegister.names_folded_away, name_exposure: node:WingRegister.name_exposure,
+        forced_imprints: node:WingRegister.forced_imprints,
     }
 }

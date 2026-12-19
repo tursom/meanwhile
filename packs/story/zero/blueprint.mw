@@ -1,144 +1,179 @@
 pack story.zero @1
 use rules.investigation @1
 
-enum 画面 { "甲", "乙", "黑屏" }
-enum 片令 { "封甲", "封乙", "显影" }
-enum 尺法 { "拓印", "下销" }
-enum 留存 { "甲", "乙", "兼容" }
-component 井架 on node requires rules.investigation::档案 {
-    拍: int min 0 max 8 = 0, 余电: int min 0 = 9, 亮路: 画面 = "甲",
-    甲高: int min 0 max 12 = 2, 乙高: int min 0 max 12 = 10,
-    销位: int = -1, 背字: str = "",
+enum CameraFeed { "甲", "乙", "黑屏" }
+enum FilmCommand { "封甲", "封乙", "显影" }
+enum RulerMethod { "拓印", "下销" }
+enum RetentionChoice { "甲", "乙", "兼容" }
+component ShaftRig on node requires rules.investigation::Sheet {
+    beat: int min 0 max 8 = 0, power_left: int min 0 = 9, active_feed: CameraFeed = "甲",
+    height_a: int min 0 max 12 = 2, height_b: int min 0 max 12 = 10,
+    pin_position: int = -1, vest_writing: str = "",
 }
-component 铝尺 on node {
-    甲印: int = -1, 甲拍: int = -1, 乙印: int = -1, 乙拍: int = -1,
+component AluminumRuler on node {
+    imprint_height_a: int = -1, imprint_beat_a: int = -1, imprint_height_b: int = -1, imprint_beat_b: int = -1,
 }
-component 暗盒 on node {
-    待冲: bool = false, 片源: str = "", 封拍: int = -1, 底片: int = -1,
-    照片: str = "", 摄于: int = -1, 标高: int = -1,
+component FilmCassette on node {
+    awaiting_development: bool = false, film_source: str = "", sealed_at_beat: int = -1, negative_height: int = -1,
+    photo_source: str = "", photo_beat: int = -1, photo_height: int = -1,
 }
-component 定稿 on node { 选择: 留存, 井口: str, 原带: str, 旁证: str }
+component FinalRecord on node {
+    choice: RetentionChoice, shaft_exit: str, original_tape: str, corroborating_evidence: str
+}
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:井架 {}
-    patch 调查员:铝尺 {}
-    patch 调查员:暗盒 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:ShaftRig {}
+    patch investigator:AluminumRuler {}
+    patch investigator:FilmCassette {}
 }
-fn 在场(人: node) -> bool { return 人 has 井架 and 人 lacks 定稿 }
-fn 有电(人: node) -> bool { return 在场(人) and 人:井架.余电 > 0 and 人:井架.拍 < 8 }
-fn 读高(人: node) -> int {
-    return match 人:井架.亮路 { "甲" => 人:井架.甲高, "乙" => 人:井架.乙高, "黑屏" => -1 }
+fn at_scene(person: node) -> bool { return person has ShaftRig and person lacks FinalRecord }
+fn has_power(person: node) -> bool {
+    return at_scene(person) and person:ShaftRig.power_left > 0 and person:ShaftRig.beat < 8
 }
-action 辨字(调查员: node, 单号: str) requires write {
-    guard 在场(调查员) and 调查员:井架.背字 == "" and 调查员:井架.拍 < 8
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "辨认反光背心上的油笔字", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:井架 { 背字: match { 点数 <= 目标 => "喻：第三响起拨快挡。童：第五响先锁死。",
+fn read_height(person: node) -> int {
+    return match person:ShaftRig.active_feed {
+        "甲" => person:ShaftRig.height_a, "乙" => person:ShaftRig.height_b, "黑屏" => -1
+    }
+}
+action ReadVestWriting(investigator: node, check_id: str) requires write {
+    guard at_scene(investigator) and investigator:ShaftRig.vest_writing == "" and investigator:ShaftRig.beat < 8
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "辨认反光背心上的油笔字", target, roll, sanity_loss: 0
+    }
+    patch investigator:ShaftRig { vest_writing: match { roll <= target => "喻：第三响起拨快挡。童：第五响先锁死。",
         _ => "两道反光条泛白。对讲座上还挂着演练分工单。" } }
 }
-action 切镜(调查员: node, 接入: 画面) requires write {
-    guard 有电(调查员) and 接入 != 调查员:井架.亮路
-    patch 调查员:井架 { 亮路: 接入, 余电: 调查员:井架.余电 - 1 }
+action SwitchFeed(investigator: node, selected_feed: CameraFeed) requires write {
+    guard has_power(investigator) and selected_feed != investigator:ShaftRig.active_feed
+    patch investigator:ShaftRig { active_feed: selected_feed, power_left: investigator:ShaftRig.power_left - 1 }
 }
 // 夹在任一记录上的销，都伸进同一条实体导轨，快挡也不能跳过。
-fn 升(高: int, 销: int, 拍: int) -> int {
-    return min_non_null(高 + match { 拍 >= 3 => 2, _ => 1 }, match { 销 >= 高 => 销, _ => 12 })
+fn ascend(height: int, pin: int, beat: int) -> int {
+    return min_non_null(height + match { beat >= 3 => 2, _ => 1 }, match { pin >= height => pin, _ => 12 })
 }
-fn 降(高: int, 销: int) -> int {
-    return match { 销 == 高 => 高, 高 == 0 => 0, _ => 高 - 1 }
+fn descend(height: int, pin: int) -> int {
+    return match { pin == height => height, height == 0 => 0, _ => height - 1 }
 }
-action 过拍(调查员: node) requires write {
-    guard 在场(调查员) and 调查员:井架.拍 < 8
-    let 拍 = 调查员:井架.拍 + 1
-    let 镜 = 调查员:井架.亮路
-    let 销 = 调查员:井架.销位
-    let 甲 = 调查员:井架.甲高
-    let 乙 = 调查员:井架.乙高
-    patch 调查员:井架 {
-        拍, 甲高: match { 镜 == "甲" => 甲, _ => 升(甲, 销, 拍) },
-        乙高: match { 镜 == "乙" or 拍 >= 5 => 乙, _ => 降(乙, 销) },
+action AdvanceBeat(investigator: node) requires write {
+    guard at_scene(investigator) and investigator:ShaftRig.beat < 8
+    let beat = investigator:ShaftRig.beat + 1
+    let displayed_feed = investigator:ShaftRig.active_feed
+    let pin = investigator:ShaftRig.pin_position
+    let track_a = investigator:ShaftRig.height_a
+    let track_b = investigator:ShaftRig.height_b
+    patch investigator:ShaftRig {
+        beat, height_a: match { displayed_feed == "甲" => track_a, _ => ascend(track_a, pin, beat) },
+        height_b: match { displayed_feed == "乙" or beat >= 5 => track_b, _ => descend(track_b, pin) },
     }
 }
-action 洗片(调查员: node, 操作: 片令) requires write {
-    guard 在场(调查员)
-    guard (操作 == "显影") == 调查员:暗盒.待冲
-    guard match 操作 {
-        "显影" => 调查员:井架.拍 > 调查员:暗盒.封拍,
-        "封甲" => 有电(调查员) and 调查员:井架.亮路 != "甲",
-        "封乙" => 有电(调查员) and 调查员:井架.亮路 != "乙",
+action ProcessFilm(investigator: node, operation: FilmCommand) requires write {
+    guard at_scene(investigator)
+    guard (operation == "显影") == investigator:FilmCassette.awaiting_development
+    guard match operation {
+        "显影" => investigator:ShaftRig.beat > investigator:FilmCassette.sealed_at_beat,
+        "封甲" => has_power(investigator) and investigator:ShaftRig.active_feed != "甲",
+        "封乙" => has_power(investigator) and investigator:ShaftRig.active_feed != "乙",
     }
-    let 冲 = 操作 == "显影"
-    let 拍 = 调查员:井架.拍
-    let 路 = match 操作 { "封甲" => "甲", "封乙" => "乙", "显影" => "" }
-    patch 调查员:暗盒 {
-        待冲: not 冲, 片源: 路, 封拍: match { 冲 => -1, _ => 拍 },
-        底片: match 操作 { "封甲" => 调查员:井架.甲高, "封乙" => 调查员:井架.乙高, "显影" => -1 },
-        照片: match { 冲 => 调查员:暗盒.片源, _ => 调查员:暗盒.照片 },
-        摄于: match { 冲 => 调查员:暗盒.封拍, _ => 调查员:暗盒.摄于 },
-        标高: match { 冲 => 调查员:暗盒.底片, _ => 调查员:暗盒.标高 },
+    let developing = operation == "显影"
+    let beat = investigator:ShaftRig.beat
+    let source_feed = match operation { "封甲" => "甲", "封乙" => "乙", "显影" => "" }
+    patch investigator:FilmCassette {
+        awaiting_development: not developing, film_source: source_feed,
+        sealed_at_beat: match { developing => -1, _ => beat },
+        negative_height: match operation {
+            "封甲" => investigator:ShaftRig.height_a, "封乙" => investigator:ShaftRig.height_b, "显影" => -1
+        },
+        photo_source: match {
+            developing => investigator:FilmCassette.film_source, _ => investigator:FilmCassette.photo_source
+        },
+        photo_beat: match {
+            developing => investigator:FilmCassette.sealed_at_beat, _ => investigator:FilmCassette.photo_beat
+        },
+        photo_height: match {
+            developing => investigator:FilmCassette.negative_height, _ => investigator:FilmCassette.photo_height
+        },
     }
-    patch 调查员:井架 { 余电: 调查员:井架.余电 - match { 冲 => 0, _ => 1 } }
+    patch investigator:ShaftRig { power_left: investigator:ShaftRig.power_left - match { developing => 0, _ => 1 } }
 }
-action 压尺(调查员: node, 手法: 尺法) requires write {
-    guard 有电(调查员) and 调查员:井架.亮路 != "黑屏"
-    let 甲 = 调查员:井架.亮路 == "甲"
-    let 高 = 读高(调查员)
-    let 拍 = 调查员:井架.拍
-    patch 调查员:铝尺 {
-        甲印: match { 甲 => 高, _ => 调查员:铝尺.甲印 }, 甲拍: match { 甲 => 拍, _ => 调查员:铝尺.甲拍 },
-        乙印: match { 甲 => 调查员:铝尺.乙印, _ => 高 }, 乙拍: match { 甲 => 调查员:铝尺.乙拍, _ => 拍 },
+action PressRuler(investigator: node, technique: RulerMethod) requires write {
+    guard has_power(investigator) and investigator:ShaftRig.active_feed != "黑屏"
+    let is_track_a = investigator:ShaftRig.active_feed == "甲"
+    let height = read_height(investigator)
+    let beat = investigator:ShaftRig.beat
+    patch investigator:AluminumRuler {
+        imprint_height_a: match { is_track_a => height, _ => investigator:AluminumRuler.imprint_height_a },
+        imprint_beat_a: match { is_track_a => beat, _ => investigator:AluminumRuler.imprint_beat_a },
+        imprint_height_b: match { is_track_a => investigator:AluminumRuler.imprint_height_b, _ => height },
+        imprint_beat_b: match { is_track_a => investigator:AluminumRuler.imprint_beat_b, _ => beat },
     }
-    patch 调查员:井架 { 销位: match 手法 { "拓印" => -1, "下销" => 高 }, 余电: 调查员:井架.余电 - 1 }
+    patch investigator:ShaftRig {
+        pin_position: match technique { "拓印" => -1, "下销" => height },
+        power_left: investigator:ShaftRig.power_left - 1
+    }
 }
-fn 出井(高: int) -> str {
-    return match 高 { 6 => "平层，开门接人。", 12 => "撞上顶缓冲，伤员等破拆。", _ => "悬在门外，等绳队接应。" }
+fn exit_outcome(height: int) -> str {
+    return match height { 6 => "平层，开门接人。", 12 => "撞上顶缓冲，伤员等破拆。", _ => "悬在门外，等绳队接应。" }
 }
 // 同拍异高的双印需有独立的暗片支持。后一次拓印或显影会覆盖旧证。
-fn 可复核(人: node) -> bool {
-    return 人:铝尺.甲拍 >= 0 and 人:铝尺.甲拍 == 人:铝尺.乙拍 and 人:铝尺.甲印 != 人:铝尺.乙印
-        and 人:暗盒.摄于 == 人:铝尺.甲拍 and match 人:暗盒.照片 {
-            "甲" => 人:暗盒.标高 == 人:铝尺.甲印, "乙" => 人:暗盒.标高 == 人:铝尺.乙印, _ => false,
+fn can_verify(person: node) -> bool {
+    return person:AluminumRuler.imprint_beat_a >= 0
+        and person:AluminumRuler.imprint_beat_a == person:AluminumRuler.imprint_beat_b
+        and person:AluminumRuler.imprint_height_a != person:AluminumRuler.imprint_height_b
+        and person:FilmCassette.photo_beat == person:AluminumRuler.imprint_beat_a
+            and match person:FilmCassette.photo_source {
+            "甲" => person:FilmCassette.photo_height == person:AluminumRuler.imprint_height_a,
+            "乙" => person:FilmCassette.photo_height == person:AluminumRuler.imprint_height_b, _ => false,
         }
 }
-action 定轨(调查员: node, 选择: 留存) requires write {
-    guard 在场(调查员) and 调查员:井架.拍 >= 2
-    let 甲 = 调查员:井架.甲高
-    let 乙 = 调查员:井架.乙高
-    patch 调查员:定稿 {
-        选择, 井口: match {
-            选择 == "甲" => 出井(甲), 选择 == "乙" => 出井(乙),
-            甲 != 乙 => "错层。兜绳从两处同时绷断，井里没人应声。",
-            甲 == 6 => "两人一同滚出井门。地板上还站着一双湿鞋印。",
+action FinalizeTracks(investigator: node, choice: RetentionChoice) requires write {
+    guard at_scene(investigator) and investigator:ShaftRig.beat >= 2
+    let track_a = investigator:ShaftRig.height_a
+    let track_b = investigator:ShaftRig.height_b
+    patch investigator:FinalRecord {
+        choice, shaft_exit: match {
+            choice == "甲" => exit_outcome(track_a), choice == "乙" => exit_outcome(track_b),
+            track_a != track_b => "错层。兜绳从两处同时绷断，井里没人应声。",
+            track_a == 6 => "两人一同滚出井门。地板上还站着一双湿鞋印。",
             _ => "两人挤在同一只兜里，绳芯开裂。绳队只能一人一人吊。",
         },
-        旁证: match { 可复核(调查员) => "同拍双印与暗片相合。停用整批试机，另案调查。",
+        corroborating_evidence: match { can_verify(investigator) => "同拍双印与暗片相合。停用整批试机，另案调查。",
             _ => "缺少独立复核，厂方把事故记作个人操作失误。" },
-        原带: match 选择 { "甲" => "喻苔在兜，童朔失联。保留甲带。", "乙" => "童朔在兜，喻苔失联。保留乙带。",
+        original_tape: match choice { "甲" => "喻苔在兜，童朔失联。保留甲带。", "乙" => "童朔在兜，喻苔失联。保留乙带。",
             "兼容" => "两段原声互相抹掉。事故录像只剩空井。" },
     }
 }
 
-view 监视器(调查员: node) {
-    project where 调查员 has 井架 {
-        拍: 调查员:井架.拍, 余电: 调查员:井架.余电, 亮路: 调查员:井架.亮路, 直播高度: 读高(调查员),
-        销位: 调查员:井架.销位, 背字: 调查员:井架.背字,
-        井声: match { 调查员:井架.拍 >= 8 => "双闸锁止", 调查员:井架.拍 >= 5 => "童朔拉死了手闸",
-            调查员:井架.拍 >= 3 => "喻苔拨上快挡", _ => "慢挡试运转" },
+view Monitor(investigator: node) {
+    project where investigator has ShaftRig {
+        beat: investigator:ShaftRig.beat, power_left: investigator:ShaftRig.power_left,
+        active_feed: investigator:ShaftRig.active_feed, live_height: read_height(investigator),
+        pin_position: investigator:ShaftRig.pin_position, vest_writing: investigator:ShaftRig.vest_writing,
+        shaft_sounds: match { investigator:ShaftRig.beat >= 8 => "双闸锁止", investigator:ShaftRig.beat >= 5 => "童朔拉死了手闸",
+            investigator:ShaftRig.beat >= 3 => "喻苔拨上快挡", _ => "慢挡试运转" },
     }
 }
-view 物证台(调查员: node) {
-    project where 调查员 has 铝尺 {
-        甲拍: 调查员:铝尺.甲拍, 甲印: 调查员:铝尺.甲印, 乙拍: 调查员:铝尺.乙拍, 乙印: 调查员:铝尺.乙印,
-        待冲: 调查员:暗盒.待冲, 片源: 调查员:暗盒.片源, 封拍: 调查员:暗盒.封拍,
-        照片: 调查员:暗盒.照片, 摄于: 调查员:暗盒.摄于, 标高: 调查员:暗盒.标高,
+view EvidenceTable(investigator: node) {
+    project where investigator has AluminumRuler {
+        imprint_beat_a: investigator:AluminumRuler.imprint_beat_a,
+        imprint_height_a: investigator:AluminumRuler.imprint_height_a,
+        imprint_beat_b: investigator:AluminumRuler.imprint_beat_b,
+        imprint_height_b: investigator:AluminumRuler.imprint_height_b,
+        awaiting_development: investigator:FilmCassette.awaiting_development,
+        film_source: investigator:FilmCassette.film_source,
+        sealed_at_beat: investigator:FilmCassette.sealed_at_beat,
+        photo_source: investigator:FilmCassette.photo_source, photo_beat: investigator:FilmCassette.photo_beat,
+        photo_height: investigator:FilmCassette.photo_height,
     }
 }
-view 事故卷(调查员: node) {
-    project where 调查员 has 定稿 {
-        选择: 调查员:定稿.选择, 甲终高: 调查员:井架.甲高, 乙终高: 调查员:井架.乙高,
-        井口: 调查员:定稿.井口, 原带: 调查员:定稿.原带, 旁证: 调查员:定稿.旁证,
+view AccidentFile(investigator: node) {
+    project where investigator has FinalRecord {
+        choice: investigator:FinalRecord.choice, final_height_a: investigator:ShaftRig.height_a,
+        final_height_b: investigator:ShaftRig.height_b,
+        shaft_exit: investigator:FinalRecord.shaft_exit, original_tape: investigator:FinalRecord.original_tape,
+        corroborating_evidence: investigator:FinalRecord.corroborating_evidence,
     }
 }

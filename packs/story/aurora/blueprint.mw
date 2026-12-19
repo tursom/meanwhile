@@ -1,133 +1,173 @@
 pack story.aurora @1
 use rules.investigation @1
 
-enum 呼号 { "甲", "乙", "丙" }
-enum 环路 { "烧断", "留线" }
-component 夜班 on node requires rules.investigation::档案 {
-    章: int min 1 max 4 = 1, 已过: int min 0 max 3 = 0, 失真: int min 0 max 2 = 0,
-    归声: str = "", 地线: bool = false, 接力: bool = false,
-    甲: bool = false, 乙: bool = false, 丙: bool = false, 反馈: str = "",
-    岗台: str = "", 吊站: str = "", 筒馆: str = "", 井口: str = "", 结局: str = "",
+enum CallSign { "甲", "乙", "丙" }
+enum LoopDecision { "烧断", "留线" }
+component NightShift on node requires rules.investigation::Sheet {
+    chapter: int min 1 max 4 = 1, beats_elapsed: int min 0 max 3 = 0, distortion: int min 0 max 2 = 0,
+    returning_echo: str = "", has_ground_wire: bool = false, has_relay: bool = false,
+    alpha_warned: bool = false, bravo_warned: bool = false, charlie_warned: bool = false, feedback: str = "",
+    ridge_station: str = "", cable_station: str = "", wax_cylinder_hall: str = "", wellhead: str = "",
+    outcome: str = "",
 }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:夜班 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:NightShift {}
 }
-fn 在班(人: node) -> bool { return 人 has 夜班 and 人:夜班.结局 == "" }
-fn 警单(章: int) -> str {
-    return match 章 {
+fn is_on_duty(person: node) -> bool { return person has NightShift and person:NightShift.outcome == "" }
+fn warning_list(chapter: int) -> str {
+    return match chapter {
         1 => "赤牙岗 · 馈线闪爆｜甲调谐棚退人，乙调车班断轨电，丙水楼关汽",
         2 => "吊站 · 曳索断裂｜甲客笼靠台，乙牵引房落闸，丙刻音车脱钩",
         3 => "蜡筒馆 · 号角共振｜甲抄音室撤离，乙倒片组堵喇叭，丙诊所开窗",
         _ => "归流井 · 地火上冲｜甲井班升梯，乙工舍出门，丙接续船抛缆",
     }
 }
-fn 对照(章: int) -> str {
-    return match 章 {
+fn reference_echo(chapter: int) -> str {
+    return match chapter {
         1 => "拆下发报键，耳机里仍有键簧折断的两声脆响。簧片上只有一道裂纹。",
         2 => "三个频段里的断索声一模一样，尾声却分别是三处不同的求救。",
         3 => "倒转空白筒，针尖先唱出明天听证会的点名，针后才出现刻痕。",
         _ => "把井环移出绿光，明天的点名断了；移回去，点名里少了已收到预警的班组。",
     }
 }
-action 核听(调查员: node, 单号: str) requires write {
-    guard 在班(调查员) and 调查员:夜班.归声 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "循极光回声找未烧断的地线", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:夜班 {
-        归声: 对照(调查员:夜班.章), 地线: 点数 <= 目标,
-        反馈: match { 点数 <= 目标 => "找到冷线，交班或终报时泄去一格。", _ => "地线发红。可照常发报，余音不会自行消退。" },
+action VerifyEcho(investigator: node, check_id: str) requires write {
+    guard is_on_duty(investigator) and investigator:NightShift.returning_echo == "" and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "循极光回声找未烧断的地线", target, roll, sanity_loss: 0
+    }
+    patch investigator:NightShift {
+        returning_echo: reference_echo(investigator:NightShift.chapter), has_ground_wire: roll <= target,
+        feedback: match { roll <= target => "找到冷线，交班或终报时泄去一格。", _ => "地线发红。可照常发报，余音不会自行消退。" },
     }
 }
 // 接力只改下一站的班表或开放反键，不重排已经过去的拍子。
-fn 当班(人: node, 拍: int) -> 呼号 {
+fn scheduled_call_sign(person: node, beat: int) -> CallSign {
     return match {
-        人:夜班.章 == 1 => match 拍 { 1 => "乙", 2 => "丙", _ => "甲" },
-        人:夜班.章 == 2 => match { 拍 == 1 => "丙", 拍 == 2 and not 人:夜班.接力 => "甲", _ => "乙" },
-        人:夜班.章 == 3 => match { 拍 == 1 and not 人:夜班.接力 => "乙", 拍 == 3 => "丙", _ => "甲" },
-        _ => match 拍 { 3 => "乙", _ => "丙" },
+        person:NightShift.chapter == 1 => match beat { 1 => "乙", 2 => "丙", _ => "甲" },
+        person:NightShift.chapter == 2 => match {
+            beat == 1 => "丙", beat == 2 and not person:NightShift.has_relay => "甲", _ => "乙"
+        },
+        person:NightShift.chapter == 3 => match {
+            beat == 1 and not person:NightShift.has_relay => "乙", beat == 3 => "丙", _ => "甲"
+        },
+        _ => match beat { 3 => "乙", _ => "丙" },
     }
 }
-fn 可发(人: node) -> bool { return 在班(人) and 人:夜班.归声 != "" and 人:夜班.已过 < 3 }
-fn 能反键(人: node) -> bool { return 人:夜班.章 == 4 and 人:夜班.接力 }
-fn 已报(人: node) -> bool { return 人:夜班.甲 or 人:夜班.乙 or 人:夜班.丙 }
-fn 未过期(人: node, 台: 呼号) -> bool {
-    return match 台 {
-        "甲" => 人:夜班.已过 == 0 and not 人:夜班.甲,
-        "乙" => 人:夜班.已过 < 2 and not 人:夜班.乙,
-        "丙" => not 人:夜班.丙,
+fn can_transmit(person: node) -> bool {
+    return is_on_duty(person) and person:NightShift.returning_echo != "" and person:NightShift.beats_elapsed < 3
+}
+fn can_reverse_key(person: node) -> bool { return person:NightShift.chapter == 4 and person:NightShift.has_relay }
+fn has_sent_warning(person: node) -> bool {
+    return person:NightShift.alpha_warned or person:NightShift.bravo_warned or person:NightShift.charlie_warned
+}
+fn is_warning_window_open(person: node, station: CallSign) -> bool {
+    return match station {
+        "甲" => person:NightShift.beats_elapsed == 0 and not person:NightShift.alpha_warned,
+        "乙" => person:NightShift.beats_elapsed < 2 and not person:NightShift.bravo_warned,
+        "丙" => not person:NightShift.charlie_warned,
     }
 }
-action 预警(调查员: node, 对象: 呼号, 反键: bool) requires write {
-    guard 可发(调查员) and 未过期(调查员, 对象)
-    guard (调查员:夜班.失真 < 2 and not 反键) or (调查员:夜班.失真 == 2 and 反键 and 能反键(调查员))
-    let 拍 = 调查员:夜班.已过 + 1
-    let 噪 = 调查员:夜班.失真
-    let 顺台 = 当班(调查员, 拍) == 对象
-    patch 调查员:夜班 {
-        已过: 拍, 甲: 调查员:夜班.甲 or 对象 == "甲", 乙: 调查员:夜班.乙 or 对象 == "乙", 丙: 调查员:夜班.丙 or 对象 == "丙",
-        失真: match { 反键 => 2, not 顺台 => 噪 + 1, 噪 > 0 => 噪 - 1, _ => 0 },
-        反馈: match {
-            反键 => "反敲平安，彼端抄成撤离。井里还在喊平安。",
-            顺台 => "对方在自己的报尾签收，重音退去。",
-            噪 == 0 => "抢下信道，收到回执。尾音多了一遍。",
+action SendWarning(investigator: node, recipient: CallSign, use_reverse_key: bool) requires write {
+    guard can_transmit(investigator) and is_warning_window_open(investigator, recipient)
+    guard (investigator:NightShift.distortion < 2 and not use_reverse_key)
+        or (investigator:NightShift.distortion == 2 and use_reverse_key and can_reverse_key(investigator))
+    let beat = investigator:NightShift.beats_elapsed + 1
+    let noise_level = investigator:NightShift.distortion
+    let matches_schedule = scheduled_call_sign(investigator, beat) == recipient
+    patch investigator:NightShift {
+        beats_elapsed: beat, alpha_warned: investigator:NightShift.alpha_warned or recipient == "甲",
+        bravo_warned: investigator:NightShift.bravo_warned or recipient == "乙",
+        charlie_warned: investigator:NightShift.charlie_warned or recipient == "丙",
+        distortion: match {
+            use_reverse_key => 2, not matches_schedule => noise_level + 1, noise_level > 0 => noise_level - 1,
+            _ => 0
+        },
+        feedback: match {
+            use_reverse_key => "反敲平安，彼端抄成撤离。井里还在喊平安。",
+            matches_schedule => "对方在自己的报尾签收，重音退去。",
+            noise_level == 0 => "抢下信道，收到回执。尾音多了一遍。",
             _ => "强插成功。试键的撤离已反成平安，停用正键！",
         },
     }
 }
-action 静听(调查员: node) requires write {
-    guard 可发(调查员) and (已报(调查员) or 调查员:夜班.失真 > 0)
-    patch 调查员:夜班 { 已过: 调查员:夜班.已过 + 1, 失真: 0, 反馈: "让出一拍。绿光退到瓷瓶尖上，试键正读。" }
+action ListenSilently(investigator: node) requires write {
+    guard can_transmit(investigator) and (has_sent_warning(investigator) or investigator:NightShift.distortion > 0)
+    patch investigator:NightShift {
+        beats_elapsed: investigator:NightShift.beats_elapsed + 1, distortion: 0, feedback: "让出一拍。绿光退到瓷瓶尖上，试键正读。"
+    }
 }
-fn 签收(人: node) -> str {
+fn acknowledgments(person: node) -> str {
     return match {
-        人:夜班.甲 and 人:夜班.乙 and 人:夜班.丙 => "甲乙丙",
-        人:夜班.甲 and 人:夜班.乙 => "甲乙", 人:夜班.甲 and 人:夜班.丙 => "甲丙", 人:夜班.乙 and 人:夜班.丙 => "乙丙",
-        人:夜班.甲 => "甲", 人:夜班.乙 => "乙", 人:夜班.丙 => "丙", _ => "无",
+        person:NightShift.alpha_warned
+            and person:NightShift.bravo_warned
+            and person:NightShift.charlie_warned => "甲乙丙",
+        person:NightShift.alpha_warned and person:NightShift.bravo_warned => "甲乙",
+        person:NightShift.alpha_warned and person:NightShift.charlie_warned => "甲丙",
+        person:NightShift.bravo_warned and person:NightShift.charlie_warned => "乙丙",
+        person:NightShift.alpha_warned => "甲", person:NightShift.bravo_warned => "乙",
+        person:NightShift.charlie_warned => "丙", _ => "无",
     }
 }
-fn 余响(人: node) -> int {
-    return match { 人:夜班.地线 and 人:夜班.失真 > 0 => 人:夜班.失真 - 1, _ => 人:夜班.失真 }
-}
-action 交班(调查员: node) requires write {
-    guard 在班(调查员) and 调查员:夜班.已过 == 3 and 调查员:夜班.章 < 4
-    let 章 = 调查员:夜班.章
-    let 收条 = 签收(调查员)
-    let 支援 = match 章 { 2 => 调查员:夜班.丙, _ => 调查员:夜班.乙 }
-    patch 调查员:夜班 {
-        岗台: match 章 { 1 => 收条, _ => 调查员:夜班.岗台 }, 吊站: match 章 { 2 => 收条, _ => 调查员:夜班.吊站 },
-        筒馆: match 章 { 3 => 收条, _ => 调查员:夜班.筒馆 },
-        章: 章 + 1, 已过: 0, 归声: "", 地线: false, 失真: 余响(调查员), 接力: 支援,
-        甲: false, 乙: false, 丙: false, 反馈: match { 支援 => "支援已到，核对新班表。", _ => "无人接力，照旧班表发报。" },
+fn residual_distortion(person: node) -> int {
+    return match {
+        person:NightShift.has_ground_wire and person:NightShift.distortion > 0 => person:NightShift.distortion - 1,
+        _ => person:NightShift.distortion
     }
 }
-action 终报(调查员: node, 处置: 环路) requires write {
-    guard 在班(调查员) and 调查员:夜班.章 == 4 and 调查员:夜班.已过 == 3
-    let 底噪 = 余响(调查员)
-    patch 调查员:夜班 {
-        井口: 签收(调查员), 失真: 底噪, 地线: false,
-        结局: match {
-            处置 == "烧断" => "烧断井环。听证声止息，整个北线要靠雪橇送信过冬。",
-            底噪 == 0 => "留线。下一场风暴提前一夜报到，听证席给未出事的人留了空椅。",
-            底噪 == 1 => "留线。每条警讯都带两份署名，活人和本会死去的自己轮班守夜。",
+action HandOverShift(investigator: node) requires write {
+    guard is_on_duty(investigator)
+        and investigator:NightShift.beats_elapsed == 3
+        and investigator:NightShift.chapter < 4
+    let chapter = investigator:NightShift.chapter
+    let receipt = acknowledgments(investigator)
+    let support_available = match chapter {
+        2 => investigator:NightShift.charlie_warned, _ => investigator:NightShift.bravo_warned
+    }
+    patch investigator:NightShift {
+        ridge_station: match chapter { 1 => receipt, _ => investigator:NightShift.ridge_station },
+        cable_station: match chapter { 2 => receipt, _ => investigator:NightShift.cable_station },
+        wax_cylinder_hall: match chapter { 3 => receipt, _ => investigator:NightShift.wax_cylinder_hall },
+        chapter: chapter + 1, beats_elapsed: 0, returning_echo: "", has_ground_wire: false,
+        distortion: residual_distortion(investigator), has_relay: support_available,
+        alpha_warned: false, bravo_warned: false, charlie_warned: false,
+        feedback: match { support_available => "支援已到，核对新班表。", _ => "无人接力，照旧班表发报。" },
+    }
+}
+action SendFinalReport(investigator: node, decision: LoopDecision) requires write {
+    guard is_on_duty(investigator)
+        and investigator:NightShift.chapter == 4
+        and investigator:NightShift.beats_elapsed == 3
+    let background_noise = residual_distortion(investigator)
+    patch investigator:NightShift {
+        wellhead: acknowledgments(investigator), distortion: background_noise, has_ground_wire: false,
+        outcome: match {
+            decision == "烧断" => "烧断井环。听证声止息，整个北线要靠雪橇送信过冬。",
+            background_noise == 0 => "留线。下一场风暴提前一夜报到，听证席给未出事的人留了空椅。",
+            background_noise == 1 => "留线。每条警讯都带两份署名，活人和本会死去的自己轮班守夜。",
             _ => "留线。平安报淹没北线，听证席再也等不到活人作证。",
         },
     }
 }
-view 收报台(调查员: node) {
-    project where 调查员 has 夜班 {
-        章: 调查员:夜班.章, 警单: 警单(调查员:夜班.章), 归声: 调查员:夜班.归声,
-        已过: 调查员:夜班.已过, 失真: 调查员:夜班.失真, 地线: 调查员:夜班.地线, 接力: 调查员:夜班.接力,
-        一拍: 当班(调查员, 1), 二拍: 当班(调查员, 2), 三拍: 当班(调查员, 3), 反键许可: 能反键(调查员),
-        签收: 签收(调查员), 反馈: 调查员:夜班.反馈,
+view ReceivingDesk(investigator: node) {
+    project where investigator has NightShift {
+        chapter: investigator:NightShift.chapter, warning_list: warning_list(investigator:NightShift.chapter),
+        returning_echo: investigator:NightShift.returning_echo,
+        beats_elapsed: investigator:NightShift.beats_elapsed, distortion: investigator:NightShift.distortion,
+        has_ground_wire: investigator:NightShift.has_ground_wire, has_relay: investigator:NightShift.has_relay,
+        first_beat: scheduled_call_sign(investigator, 1), second_beat: scheduled_call_sign(investigator, 2),
+        third_beat: scheduled_call_sign(investigator, 3), reverse_key_allowed: can_reverse_key(investigator),
+        acknowledgments: acknowledgments(investigator), feedback: investigator:NightShift.feedback,
     }
 }
-view 回执簿(调查员: node) {
-    project where 调查员 has 夜班 {
-        岗台: 调查员:夜班.岗台, 吊站: 调查员:夜班.吊站, 筒馆: 调查员:夜班.筒馆,
-        井口: 调查员:夜班.井口, 结局: 调查员:夜班.结局,
+view AcknowledgmentLog(investigator: node) {
+    project where investigator has NightShift {
+        ridge_station: investigator:NightShift.ridge_station, cable_station: investigator:NightShift.cable_station,
+        wax_cylinder_hall: investigator:NightShift.wax_cylinder_hall,
+        wellhead: investigator:NightShift.wellhead, outcome: investigator:NightShift.outcome,
     }
 }

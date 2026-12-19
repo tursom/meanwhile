@@ -1,90 +1,133 @@
 pack story.snowed @1
 use rules.investigation @1
 
-enum 同桌 { "闻杏", "罗婆", "邵准" }
-enum 分座 { "举证同坐", "让出我的座", "让闻杏坐门边" }
-component 火塘 on node requires rules.investigation::档案 {
-    炉温: int min 0 = 5, 炭筐: int min 0 = 2,
-    闻杏: str = "", 罗婆: str = "", 邵准: str = "", 口供数: int = 0,
-    待验: int = 0, 前印: int = 0, 新印: int = 0, 见绳: bool = false, 琴箱: str = "",
+enum Tablemate { "闻杏", "罗婆", "邵准" }
+enum SeatingChoice { "举证同坐", "让出我的座", "让闻杏坐门边" }
+component Hearth on node requires rules.investigation::Sheet {
+    stove_heat: int min 0 = 5, charcoal_baskets: int min 0 = 2,
+    wen_xing: str = "", granny_luo: str = "", shao_zhun: str = "", statement_count: int = 0,
+    pending_stomps: int = 0, previous_print_count: int = 0, latest_print_count: int = 0, rope_spotted: bool = false,
+    instrument_case: str = "",
 }
-component 晨光 on node { 排座: 分座, 门边: str, 余火: str, 早饭: str, 琴声: str }
+component MorningLight on node {
+    seating: SeatingChoice, by_the_door: str, remaining_heat: str, breakfast: str, instrument_sound: str
+}
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:火塘 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:Hearth {}
 }
-fn 夜里(人: node) -> bool { return 人 has 火塘 and 人 lacks 晨光 }
-fn 空闲(人: node) -> bool { return 夜里(人) and 人:火塘.待验 == 0 and 人:火塘.炉温 > 0 }
-fn 能作证(人: node) -> bool { return 人:火塘.新印 > 0 and (人:火塘.闻杏 != "" or 人:火塘.前印 > 0) }
-action 添炭(调查员: node) requires write {
-    guard 夜里(调查员) and 调查员:火塘.炭筐 > 0 and 调查员:火塘.炉温 <= 3
-    patch 调查员:火塘 { 炉温: 调查员:火塘.炉温 + 3, 炭筐: 调查员:火塘.炭筐 - 1 }
+fn is_night(person: node) -> bool { return person has Hearth and person lacks MorningLight }
+fn can_act(person: node) -> bool {
+    return is_night(person) and person:Hearth.pending_stomps == 0 and person:Hearth.stove_heat > 0
 }
-action 问话(调查员: node, 找谁: 同桌) requires write {
-    guard 空闲(调查员)
-    guard match 找谁 { "闻杏" => 调查员:火塘.闻杏 == "", "罗婆" => 调查员:火塘.罗婆 == "", "邵准" => 调查员:火塘.邵准 == "" }
-    patch 调查员:火塘 {
-        炉温: 调查员:火塘.炉温 - 1, 口供数: 调查员:火塘.口供数 + 1,
-        闻杏: match 找谁 { "闻杏" => "我踩着厅里的白砖给他打拍子，左脚连跺两下，跨过裂砖。门外也缺了那一步？", _ => 调查员:火塘.闻杏 },
-        罗婆: match 找谁 { "罗婆" => "炭筐都系蓝绳。断电那会儿，靠窗那架空琴箱响了一声，像一筐炭倒在木板上。", _ => 调查员:火塘.罗婆 },
-        邵准: match 找谁 { "邵准" => "我一直拉琴，箱子没动过。别开扣，我死去的妹妹刚在里面说冷。", _ => 调查员:火塘.邵准 },
+fn can_testify(person: node) -> bool {
+    return person:Hearth.latest_print_count > 0
+        and (person:Hearth.wen_xing != "" or person:Hearth.previous_print_count > 0)
+}
+action AddCharcoal(investigator: node) requires write {
+    guard is_night(investigator)
+        and investigator:Hearth.charcoal_baskets > 0
+        and investigator:Hearth.stove_heat <= 3
+    patch investigator:Hearth {
+        stove_heat: investigator:Hearth.stove_heat + 3, charcoal_baskets: investigator:Hearth.charcoal_baskets - 1
     }
 }
-action 试步(调查员: node, 跺脚数: int) requires write {
-    guard 空闲(调查员) and 调查员:火塘.炉温 >= 3
-    guard 跺脚数 >= 1 and 跺脚数 <= 4 and 跺脚数 != 调查员:火塘.新印
-    patch 调查员:火塘 { 待验: 跺脚数, 炉温: 调查员:火塘.炉温 - 1 }
-}
-action 踏雪(调查员: node, 单号: str) requires write {
-    guard 夜里(调查员) and 调查员:火塘.待验 > 0 and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "沿墙绕看雪印，贴着低窗往回看", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:火塘 {
-        炉温: 调查员:火塘.炉温 - 2, 前印: 调查员:火塘.新印, 新印: 调查员:火塘.待验, 待验: 0,
-        见绳: 调查员:火塘.见绳 or 点数 <= 目标,
+action QuestionTablemate(investigator: node, interviewee: Tablemate) requires write {
+    guard can_act(investigator)
+    guard match interviewee {
+        "闻杏" => investigator:Hearth.wen_xing == "", "罗婆" => investigator:Hearth.granny_luo == "",
+        "邵准" => investigator:Hearth.shao_zhun == ""
+    }
+    patch investigator:Hearth {
+        stove_heat: investigator:Hearth.stove_heat - 1, statement_count: investigator:Hearth.statement_count + 1,
+        wen_xing: match interviewee {
+            "闻杏" => "我踩着厅里的白砖给他打拍子，左脚连跺两下，跨过裂砖。门外也缺了那一步？", _ => investigator:Hearth.wen_xing
+        },
+        granny_luo: match interviewee {
+            "罗婆" => "炭筐都系蓝绳。断电那会儿，靠窗那架空琴箱响了一声，像一筐炭倒在木板上。", _ => investigator:Hearth.granny_luo
+        },
+        shao_zhun: match interviewee {
+            "邵准" => "我一直拉琴，箱子没动过。别开扣，我死去的妹妹刚在里面说冷。", _ => investigator:Hearth.shao_zhun
+        },
     }
 }
-action 查琴箱(调查员: node) requires write {
-    guard 空闲(调查员) and 调查员:火塘.琴箱 == ""
-    guard 调查员:火塘.罗婆 != "" and (调查员:火塘.邵准 != "" or 调查员:火塘.见绳)
-    patch 调查员:火塘 {
-        炉温: 调查员:火塘.炉温 - 1, 炭筐: 调查员:火塘.炭筐 + 1,
-        琴箱: "蓝绳还拴在筐耳上。邵准说：她说给她留一筐就能熬到天亮。箱底的霜里印出一排细牙。",
+action TestFootsteps(investigator: node, stomp_count: int) requires write {
+    guard can_act(investigator) and investigator:Hearth.stove_heat >= 3
+    guard stomp_count >= 1 and stomp_count <= 4 and stomp_count != investigator:Hearth.latest_print_count
+    patch investigator:Hearth { pending_stomps: stomp_count, stove_heat: investigator:Hearth.stove_heat - 1 }
+}
+action InspectSnowTracks(investigator: node, check_id: str) requires write {
+    guard is_night(investigator) and investigator:Hearth.pending_stomps > 0 and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "沿墙绕看雪印，贴着低窗往回看", target, roll, sanity_loss: 0
+    }
+    patch investigator:Hearth {
+        stove_heat: investigator:Hearth.stove_heat - 2,
+        previous_print_count: investigator:Hearth.latest_print_count,
+        latest_print_count: investigator:Hearth.pending_stomps, pending_stomps: 0,
+        rope_spotted: investigator:Hearth.rope_spotted or roll <= target,
     }
 }
-action 守夜(调查员: node, 排座: 分座) requires write {
-    guard 夜里(调查员) and 调查员:火塘.待验 == 0
-    guard 调查员:火塘.口供数 >= 2 or 能作证(调查员) or (调查员:火塘.口供数 == 1 and 调查员:火塘.新印 > 0)
-    guard 排座 != "举证同坐" or 能作证(调查员) or 调查员:火塘.琴箱 != ""
-    patch 调查员:晨光 {
-        排座, 门边: match 排座 {
+action InspectInstrumentCase(investigator: node) requires write {
+    guard can_act(investigator) and investigator:Hearth.instrument_case == ""
+    guard investigator:Hearth.granny_luo != ""
+        and (investigator:Hearth.shao_zhun != "" or investigator:Hearth.rope_spotted)
+    patch investigator:Hearth {
+        stove_heat: investigator:Hearth.stove_heat - 1, charcoal_baskets: investigator:Hearth.charcoal_baskets + 1,
+        instrument_case: "蓝绳还拴在筐耳上。邵准说：她说给她留一筐就能熬到天亮。箱底的霜里印出一排细牙。",
+    }
+}
+action KeepVigil(investigator: node, seating: SeatingChoice) requires write {
+    guard is_night(investigator) and investigator:Hearth.pending_stomps == 0
+    guard investigator:Hearth.statement_count >= 2
+        or can_testify(investigator)
+        or (investigator:Hearth.statement_count == 1 and investigator:Hearth.latest_print_count > 0)
+    guard seating != "举证同坐" or can_testify(investigator) or investigator:Hearth.instrument_case != ""
+    patch investigator:MorningLight {
+        seating, by_the_door: match seating {
             "举证同坐" => "罗婆撤了门边的罚凳。闻杏挪开谱架，给每个人腾出一点地方。",
             "让出我的座" => "闻杏留在炉边。你的手冻得握不住笔，她替你记下了这一夜。",
             "让闻杏坐门边" => "闻杏独自在门边坐到天亮。她没再为这支乐队抄过谱。",
         },
-        余火: match { 调查员:火塘.炉温 >= 2 => "炉子一直红到换班。", 调查员:火塘.炉温 == 1 => "后半夜只能裹毯子取暖。", _ => "火断了。天明时，屋里人人都冻裂了手。" },
-        早饭: match { 调查员:火塘.炭筐 >= 2 => "余炭够煮粥、烘干湿靴。", 调查员:火塘.炭筐 == 1 => "只够烧一壶热水。", _ => "众人嚼着冻硬的饼等雪停。" },
-        琴声: match { 调查员:火塘.琴箱 != "" => "邵准认了藏炭。雪下仍有人央他再留一筐。", _ => "琴箱里响起一声饱嗝。邵准抱着箱子不肯上车。" },
+        remaining_heat: match {
+            investigator:Hearth.stove_heat >= 2 => "炉子一直红到换班。",
+            investigator:Hearth.stove_heat == 1 => "后半夜只能裹毯子取暖。", _ => "火断了。天明时，屋里人人都冻裂了手。"
+        },
+        breakfast: match {
+            investigator:Hearth.charcoal_baskets >= 2 => "余炭够煮粥、烘干湿靴。",
+            investigator:Hearth.charcoal_baskets == 1 => "只够烧一壶热水。", _ => "众人嚼着冻硬的饼等雪停。"
+        },
+        instrument_sound: match {
+            investigator:Hearth.instrument_case != "" => "邵准认了藏炭。雪下仍有人央他再留一筐。", _ => "琴箱里响起一声饱嗝。邵准抱着箱子不肯上车。"
+        },
     }
 }
-view 夜账(调查员: node) {
-    project where 调查员 has 火塘 {
-        炉温: 调查员:火塘.炉温, 炭筐: 调查员:火塘.炭筐, 闻杏: 调查员:火塘.闻杏, 罗婆: 调查员:火塘.罗婆,
-        邵准: 调查员:火塘.邵准, 琴箱: 调查员:火塘.琴箱,
-        窗下: match { 调查员:火塘.见绳 => "从低窗看见一截蓝绳夹在琴箱底缝里。", 调查员:火塘.新印 > 0 => "窗上结霜。还可以分开问罗婆和邵准。", _ => "" },
+view NightLedger(investigator: node) {
+    project where investigator has Hearth {
+        stove_heat: investigator:Hearth.stove_heat, charcoal_baskets: investigator:Hearth.charcoal_baskets,
+        wen_xing: investigator:Hearth.wen_xing, granny_luo: investigator:Hearth.granny_luo,
+        shao_zhun: investigator:Hearth.shao_zhun, instrument_case: investigator:Hearth.instrument_case,
+        below_window: match {
+            investigator:Hearth.rope_spotted => "从低窗看见一截蓝绳夹在琴箱底缝里。",
+            investigator:Hearth.latest_print_count > 0 => "窗上结霜。还可以分开问罗婆和邵准。", _ => ""
+        },
     }
 }
-view 白砖与雪(调查员: node) {
-    project where 调查员 has 火塘 {
-        原印: "月牙钉，左脚两记，随后空一砖。", 厅内待验: 调查员:火塘.待验,
-        上回雪印: 调查员:火塘.前印, 本回雪印: 调查员:火塘.新印, 足以作证: 能作证(调查员),
+view WhiteTilesAndSnow(investigator: node) {
+    project where investigator has Hearth {
+        original_tracks: "月牙钉，左脚两记，随后空一砖。", pending_hall_test: investigator:Hearth.pending_stomps,
+        previous_snow_tracks: investigator:Hearth.previous_print_count,
+        current_snow_tracks: investigator:Hearth.latest_print_count, sufficient_evidence: can_testify(investigator),
     }
 }
-view 天明(调查员: node) {
-    project where 调查员 has 晨光 {
-        排座: 调查员:晨光.排座, 门边: 调查员:晨光.门边, 余火: 调查员:晨光.余火, 早饭: 调查员:晨光.早饭, 琴声: 调查员:晨光.琴声,
+view Daybreak(investigator: node) {
+    project where investigator has MorningLight {
+        seating: investigator:MorningLight.seating, by_the_door: investigator:MorningLight.by_the_door,
+        remaining_heat: investigator:MorningLight.remaining_heat, breakfast: investigator:MorningLight.breakfast,
+        instrument_sound: investigator:MorningLight.instrument_sound,
     }
 }

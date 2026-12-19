@@ -3,67 +3,129 @@ id: story.nightbus
 match_packs: [story.nightbus]
 variables:
   actor: { label: 本人节点, type: ref(node), default: passenger }
-  ward: { label: 醒来室, type: ref(node), default: ward }
+  ward: { label: 值班宿房, type: ref(node), default: ward }
 actions:
-  build: { op: story.nightbus.建站, label: 建站, defaults: { 醒来室: $ward } }
-  wake: { op: story.nightbus.醒来, label: 登记新乘客, defaults: { 醒来室: $ward, 乘客: $actor } }
+  build: { op: story.nightbus.InitStation, label: 建站, defaults: { ward: $ward } }
+  wake: { op: story.nightbus.WakePassenger, label: 登记新乘客, defaults: { ward: $ward, passenger: $actor } }
   open: { op: std.spatial.Open, label: 开门, defaults: { door: sliding } }
   move: { op: std.spatial.Move, label: 移动, defaults: { actor: $actor } }
-  note: { op: story.nightbus.记一笔, label: 记一笔, defaults: { 乘客: $actor } }
-  name: { op: story.nightbus.换词, label: 换词, defaults: { 乘客: $actor } }
-  sign: { op: story.nightbus.登记, label: 接车登记, defaults: { 乘客: $actor } }
-  crop: { op: story.nightbus.观测一轮, label: 观测一轮, defaults: { 乘客: $actor } }
-  flash: { op: story.nightbus.发光, label: 自选缺口, defaults: { 乘客: $actor } }
-  wait: { op: story.nightbus.等到, label: 等到指定刻度, defaults: { 乘客: $actor } }
-  run: { op: story.nightbus.发车, label: 封签发车, defaults: { 乘客: $actor } }
-  unseal: { op: story.nightbus.回站拆封, label: 回站拆封, defaults: { 乘客: $actor } }
+  note: { op: story.nightbus.RecordNote, label: 记一笔, defaults: { passenger: $actor } }
+  sign: { op: story.nightbus.RegisterDestination, label: 行程登记, defaults: { passenger: $actor } }
+  crop: { op: story.nightbus.ObserveCycle, label: 观测一轮, defaults: { passenger: $actor } }
+  flash: { op: story.nightbus.EmitSignal, label: 自选缺口, defaults: { passenger: $actor } }
+  old_signal: { op: story.nightbus.SeedSignal, label: 载入旧讯 }
+  wait: { op: story.nightbus.WaitUntil, label: 等到指定刻度, defaults: { passenger: $actor } }
+  run: { op: story.nightbus.DispatchRun, label: 封签发车, defaults: { passenger: $actor } }
+  unseal: { op: story.nightbus.UnsealRun, label: 回站拆封, defaults: { passenger: $actor } }
+  expand: { op: story.nightbus.ExpandPlace, label: 拓新地点 }
+  link: { op: story.nightbus.ConnectPlaces, label: 连新通路 }
+  equip: { op: story.nightbus.InstallFacility, label: 设站务设施 }
+  lore: { op: story.nightbus.RecordLore, label: 记风物 }
+  update_lore: { op: story.nightbus.UpdateLore, label: 改风物 }
 modules:
   rider:
     kind: query
-    title: 乘客联 · true 表示直述
-    source: { op: story.nightbus.乘客视角, params: { 乘客: $actor } }
-    viz: { type: kv }
+    title: 乘客联
+    source: { op: story.nightbus.PassengerView, params: { passenger: $actor } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: place, label: 地点 }
+        - { field: skill, label: 拿手事 }
+        - { field: promise, label: 约定 }
+        - { field: gesture, label: 手势 }
   journal:
     kind: query
     title: 本人值班纸
-    source: { op: story.nightbus.值班纸, params: { 乘客: $actor } }
-    viz: { type: feed, title_field: 类别, text_field: 原文, meta_fields: [序号, 地点, 栏] }
+    source: { op: story.nightbus.Journal, params: { passenger: $actor } }
+    viz: { type: feed, title_field: kind, text_field: text, meta_fields: [seq, place, section] }
   choice:
     kind: query
-    title: 接车存根
-    source: { op: story.nightbus.乘客存根, params: { 乘客: $actor } }
-    viz: { type: kv }
+    title: 行程存根
+    source: { op: story.nightbus.PassengerStub, params: { passenger: $actor } }
+    viz:
+      type: kv
+      fields:
+        - { field: destination, label: 当前去向 }
+        - { field: contact_tomorrow, label: 联系人 }
   tray:
     kind: query
-    title: 育苗室 · 备用盘
-    source: { op: story.nightbus.苗床, params: { 乘客: $actor } }
-    viz: { type: kv }
+    title: 驿站菜棚 · 留种菜盘
+    source: { op: story.nightbus.SeedBed, params: { passenger: $actor } }
+    viz:
+      type: kv
+      fields:
+        - { field: cycles, label: 周期 }
+        - { field: nutrient, label: 养分 }
   light:
     kind: query
-    title: 天窗台 · 每刻六格，-1 未到
-    source: { op: story.nightbus.天窗读数, params: { 乘客: $actor } }
+    title: 报班信号房 · 每刻六格，-1 未到
+    source: { op: story.nightbus.SignalReadings, params: { passenger: $actor } }
     viz:
       type: table
-      columns: [{ field: 灯 }, { field: 现在 }, { field: 距离 }, { field: 发出 }, { field: 紫 }, { field: 绿 }, { field: 红 }, { field: 缺口 }]
+      columns:
+        - { field: signal, label: 灯 }
+        - { field: now, label: 现在 }
+        - { field: distance, label: 距离 }
+        - { field: sent_at, label: 发出 }
+        - { field: violet, label: 紫 }
+        - { field: green, label: 绿 }
+        - { field: red, label: 红 }
+        - { field: pattern, label: 缺口 }
   clocks:
     kind: query
-    title: 验车场 · -1 未拆封
-    source: { op: story.nightbus.验收单, params: { 乘客: $actor } }
+    title: 修车棚 · -1 未拆封
+    source: { op: story.nightbus.RunLog, params: { passenger: $actor } }
     viz:
       type: table
-      columns: [{ field: 单 }, { field: 封签 }, { field: 每程站钟 }, { field: 路程 }, { field: 往返站钟 }, { field: 往返车钟 }]
+      columns:
+        - { field: run, label: 单 }
+        - { field: seal, label: 封签 }
+        - { field: station_leg, label: 每程站钟 }
+        - { field: distance, label: 路程 }
+        - { field: round_station, label: 往返站钟 }
+        - { field: round_vehicle, label: 往返车钟 }
+  places:
+    kind: query
+    title: 山脊地图 · 已落盘地点
+    source: { op: story.nightbus.WorldMap, params: { ward: $ward } }
+    viz:
+      type: table
+      columns:
+        - { field: place, label: 地块 }
+        - { field: name, label: 地名 }
+        - { field: note, label: 备注 }
+  chronicle:
+    kind: query
+    title: 山脊风物志 · 人物、旧档与风俗
+    source: { op: story.nightbus.WorldLore, params: { ward: $ward } }
+    viz:
+      type: table
+      columns:
+        - { field: entry, label: 条目 }
+        - { field: category, label: 类别 }
+        - { field: title, label: 名称 }
+        - { field: place, label: 地点 }
+        - { field: summary, label: 记事 }
 workspace:
-  default_tabs: [{ page: night, pinned: true }, { page: instruments }]
+  default_tabs: [{ page: night, pinned: true }, { page: instruments }, { page: sandbox }]
   pages:
     night:
-      title: 夜班站 · 主持人
-      toolbar: [build, wake, open, move, note, name, sign]
+      title: 山脊驿站 · 主持人
+      toolbar: [build, wake, open, move, note, sign]
       layout:
         type: grid
         children: [{ module: rider, span: 5 }, { module: journal, span: 7 }, { module: choice, span: 12 }]
     instruments:
-      title: 现场仪器
-      toolbar: [move, crop, flash, wait, run, unseal, note]
+      title: 站务设施
+      toolbar: [move, crop, flash, old_signal, wait, run, unseal, note]
       layout:
         type: stack
         children: [{ module: tray }, { module: light }, { module: clocks }]
+    sandbox:
+      title: 山脊沙盒
+      toolbar: [expand, link, equip, lore, update_lore, old_signal, move]
+      layout:
+        type: stack
+        children: [{ module: places }, { module: chronicle }]

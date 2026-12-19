@@ -1,134 +1,179 @@
 pack story.pierseven @1
 use rules.investigation @1
 
-enum 岸别 { "东", "西" }
-enum 闪法 { "长短", "短长", "短短长", "长短短" }
-component 值台 on node requires rules.investigation::档案 {
-    分: int = 0, 电匣: int min 0 = 5, 当班: str = "", 接廊: str = "", 药网: bool = false,
-    底纸: str = "未查", 西发: str = "", 东发: str = "",
-    西前: str = "", 东前: str = "短长", 西旧: str = "", 东旧: str = "",
+enum ShoreSide { "东", "西" }
+enum FlashPattern { "长短", "短长", "短短长", "长短短" }
+component SignalDesk on node requires rules.investigation::Sheet {
+    minute: int = 0, battery_charges: int min 0 = 5, current_task: str = "", gangway_side: str = "",
+    medicine_net_ready: bool = false,
+    backing_sheet: str = "未查", west_sent: str = "", east_sent: str = "",
+    west_sent_last_minute: str = "", east_sent_last_minute: str = "短长", west_sent_two_minutes_ago: str = "",
+    east_sent_two_minutes_ago: str = "",
 }
-component 船况 on node {
-    西距: int min 0 = 5, 东距: int min 0 = 4, 西进: bool = true, 东票: int = 0,
-    双箸: str = "", 青瓷: str = "",
+component VesselStatus on node {
+    west_distance: int min 0 = 5, east_distance: int min 0 = 4, west_advancing: bool = true,
+    east_clearance_count: int = 0,
+    west_vessel_outcome: str = "", east_vessel_outcome: str = "",
 }
-component 纸行 on node {
-    本人: node, 到分: int, 上分工序: str, 西发: str, 东发: str, 西显: str, 东显: str,
-    西距: int, 东距: int, 西进: bool, 东票: int,
+component SignalLogEntry on node {
+    owner: node, minute_reached: int, previous_task: str, west_sent: str, east_sent: str, west_display: str,
+    east_display: str,
+    west_distance: int, east_distance: int, west_advancing: bool, east_clearance_count: int,
 }
-index 分卷 on 纸行 order by (本人, 到分, entity_id)
+index by_minute on SignalLogEntry order by (owner, minute_reached, entity_id)
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:值台 {}
-    patch 调查员:船况 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:SignalDesk {}
+    patch investigator:VesselStatus {}
 }
-fn 未散(人: node) -> bool {
-    return 人 has 值台 and 人:值台.分 < 8 and (人:船况.西距 > 0 or 人:船况.东距 > 0)
+fn shift_active(person: node) -> bool {
+    return person has SignalDesk
+        and person:SignalDesk.minute < 8
+        and (person:VesselStatus.west_distance > 0 or person:VesselStatus.east_distance > 0)
 }
-fn 空手(人: node) -> bool { return 未散(人) and 人:值台.当班 == "" }
-fn 复原() -> str { return "负三分、负一分，东键各打短长。西键自交班起空白。" }
-action 斜看底纸(调查员: node, 单号: str) requires write {
-    guard 空手(调查员) and 调查员:值台.底纸 == "未查" and len(单号) > 0
-    guard match 单号 { "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7" | "p8" => false, _ => true }
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "辨认发灯键下的交班压痕", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:值台 { 底纸: match { 点数 <= 目标 => 复原(), _ => "水渍连片" } }
+fn is_idle(person: node) -> bool { return shift_active(person) and person:SignalDesk.current_task == "" }
+fn reconstruct_signals() -> str { return "负三分、负一分，东键各打短长。西键自交班起空白。" }
+action InspectBackingSheet(investigator: node, check_id: str) requires write {
+    guard is_idle(investigator) and investigator:SignalDesk.backing_sheet == "未查" and len(check_id) > 0
+    guard match check_id { "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7" | "p8" => false, _ => true }
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "辨认发灯键下的交班压痕", target, roll, sanity_loss: 0
+    }
+    patch investigator:SignalDesk { backing_sheet: match { roll <= target => reconstruct_signals(), _ => "水渍连片" } }
 }
-action 压印(调查员: node) requires write {
-    guard 空手(调查员) and 调查员:值台.底纸 != 复原()
-    patch 调查员:值台 { 当班: "压印", 底纸: 复原() }
+action TakeImpression(investigator: node) requires write {
+    guard is_idle(investigator) and investigator:SignalDesk.backing_sheet != reconstruct_signals()
+    patch investigator:SignalDesk { current_task: "压印", backing_sheet: reconstruct_signals() }
 }
-fn 灯文(号: 闪法) -> str {
-    return match 号 { "短长" => "短长", "长短" => "长短", "短短长" => "短短长", "长短短" => "长短短" }
+fn signal_text(pattern: FlashPattern) -> str {
+    return match pattern { "短长" => "短长", "长短" => "长短", "短短长" => "短短长", "长短短" => "长短短" }
 }
-action 发灯(调查员: node, 朝向: 岸别, 灯号: 闪法) requires write {
-    guard 空手(调查员) and 调查员:值台.电匣 > 0
-    patch 调查员:值台 {
-        当班: "发灯", 电匣: 调查员:值台.电匣 - 1,
-        西发: match 朝向 { "西" => 灯文(灯号), "东" => "" }, 东发: match 朝向 { "东" => 灯文(灯号), "西" => "" },
+action SendLightSignal(investigator: node, direction: ShoreSide, signal: FlashPattern) requires write {
+    guard is_idle(investigator) and investigator:SignalDesk.battery_charges > 0
+    patch investigator:SignalDesk {
+        current_task: "发灯", battery_charges: investigator:SignalDesk.battery_charges - 1,
+        west_sent: match direction { "西" => signal_text(signal), "东" => "" },
+        east_sent: match direction { "东" => signal_text(signal), "西" => "" },
     }
 }
-action 扣廊(调查员: node, 朝向: 岸别) requires write {
-    guard 空手(调查员) and 调查员:值台.接廊 == ""
-    guard match 朝向 { "西" => 调查员:船况.西距 > 0, "东" => 调查员:船况.东距 > 0 }
-    patch 调查员:值台 { 当班: "扣廊", 接廊: match 朝向 { "西" => "西", "东" => "东" } }
+action LockGangway(investigator: node, direction: ShoreSide) requires write {
+    guard is_idle(investigator) and investigator:SignalDesk.gangway_side == ""
+    guard match direction {
+        "西" => investigator:VesselStatus.west_distance > 0, "东" => investigator:VesselStatus.east_distance > 0
+    }
+    patch investigator:SignalDesk { current_task: "扣廊", gangway_side: match direction { "西" => "西", "东" => "东" } }
 }
-action 绞网(调查员: node) requires write {
-    guard 空手(调查员) and 调查员:船况.东距 > 0 and not 调查员:值台.药网 and 调查员:值台.电匣 >= 2
-    patch 调查员:值台 { 当班: "绞网", 药网: true, 电匣: 调查员:值台.电匣 - 2 }
+action HoistCargoNet(investigator: node) requires write {
+    guard is_idle(investigator)
+        and investigator:VesselStatus.east_distance > 0
+        and not investigator:SignalDesk.medicine_net_ready
+        and investigator:SignalDesk.battery_charges >= 2
+    patch investigator:SignalDesk {
+        current_task: "绞网", medicine_net_ready: true, battery_charges: investigator:SignalDesk.battery_charges - 2
+    }
 }
 
 // 每面雾窗接本侧一分前的光和对面三分前的倒影。叠印时整行作废。
-fn 显字(近: str, 远: str) -> str {
+fn resolve_display(local_signal: str, reflected_signal: str) -> str {
     return match {
-        远 == "" => 近, 近 != "" => "重光",
-        _ => match 远 { "长短" => "短长", "短长" => "长短", "短短长" => "长短短", _ => "短短长" },
+        reflected_signal == "" => local_signal, local_signal != "" => "重光",
+        _ => match reflected_signal { "长短" => "短长", "短长" => "长短", "短短长" => "长短短", _ => "短短长" },
     }
 }
-fn 行号(分: int) -> str {
-    return match 分 { 1 => "p1", 2 => "p2", 3 => "p3", 4 => "p4", 5 => "p5", 6 => "p6", 7 => "p7", _ => "p8" }
+fn entry_id(minute: int) -> str {
+    return match minute { 1 => "p1", 2 => "p2", 3 => "p3", 4 => "p4", 5 => "p5", 6 => "p6", 7 => "p7", _ => "p8" }
 }
-action 过一分钟(调查员: node) requires write {
-    guard 未散(调查员)
-    let 分 = 调查员:值台.分 + 1
-    let 西显 = 显字(调查员:值台.西发, 调查员:值台.东旧)
-    let 东显 = 显字(调查员:值台.东发, 调查员:值台.西旧)
-    let 西进 = match {
-        调查员:船况.西距 == 0 => false, 西显 == "长短" => true, 西显 == "短长" => false,
-        _ => 调查员:船况.西进,
+action AdvanceOneMinute(investigator: node) requires write {
+    guard shift_active(investigator)
+    let minute = investigator:SignalDesk.minute + 1
+    let west_display = resolve_display(
+        investigator:SignalDesk.west_sent, investigator:SignalDesk.east_sent_two_minutes_ago
+    )
+    let east_display = resolve_display(
+        investigator:SignalDesk.east_sent, investigator:SignalDesk.west_sent_two_minutes_ago
+    )
+    let west_advancing = match {
+        investigator:VesselStatus.west_distance == 0 => false, west_display == "长短" => true,
+        west_display == "短长" => false,
+        _ => investigator:VesselStatus.west_advancing,
     }
-    let 东票 = match {
-        调查员:船况.东距 == 0 or 东显 == "短长" => 0,
-        东显 == "长短" and 调查员:船况.东票 < 2 => 调查员:船况.东票 + 1,
-        _ => 调查员:船况.东票,
+    let east_clearance_count = match {
+        investigator:VesselStatus.east_distance == 0 or east_display == "短长" => 0,
+        east_display == "长短"
+            and investigator:VesselStatus.east_clearance_count < 2 => investigator:VesselStatus.east_clearance_count + 1,
+        _ => investigator:VesselStatus.east_clearance_count,
     }
-    let 西距 = match { 西进 => 调查员:船况.西距 - 1, _ => 调查员:船况.西距 }
-    let 东距 = match { 东票 == 2 => 调查员:船况.东距 - 1, _ => 调查员:船况.东距 }
-    let 双箸 = match {
-        调查员:船况.西距 == 0 => 调查员:船况.双箸,
-        西距 == 0 and 调查员:值台.接廊 == "西" => "六人进隔离廊",
-        西距 == 0 => "六人越栏，接船班一并留观",
-        分 == 8 => "退去外锚地，伤员熬夜等救援", _ => "",
+    let west_distance = match {
+        west_advancing => investigator:VesselStatus.west_distance - 1, _ => investigator:VesselStatus.west_distance
     }
-    let 青瓷 = match {
-        调查员:船况.东距 == 0 => 调查员:船况.青瓷,
-        东距 == 0 and 调查员:值台.接廊 == "东" => "两箱药过廊",
-        东距 == 0 and 调查员:值台.药网 => "投下一箱，余药带回",
-        东距 == 0 => "无处交割，原货掉头",
-        分 == 8 => "随潮返港，药留船上", _ => "",
+    let east_distance = match {
+        east_clearance_count == 2 => investigator:VesselStatus.east_distance - 1,
+        _ => investigator:VesselStatus.east_distance
     }
-    create node as 行 id 行号(分)
-    patch 行:纸行 {
-        本人: 调查员, 到分: 分, 上分工序: 调查员:值台.当班, 西发: 调查员:值台.西发, 东发: 调查员:值台.东发,
-        西显, 东显, 西距, 东距, 西进, 东票,
+    let west_vessel_outcome = match {
+        investigator:VesselStatus.west_distance == 0 => investigator:VesselStatus.west_vessel_outcome,
+        west_distance == 0 and investigator:SignalDesk.gangway_side == "西" => "六人进隔离廊",
+        west_distance == 0 => "六人越栏，接船班一并留观",
+        minute == 8 => "退去外锚地，伤员熬夜等救援", _ => "",
     }
-    patch 调查员:船况 { 西进, 东票, 西距, 东距, 双箸, 青瓷 }
-    patch 调查员:值台 {
-        分, 当班: "", 西发: "", 东发: "", 西前: 调查员:值台.西发, 东前: 调查员:值台.东发,
-        西旧: 调查员:值台.西前, 东旧: 调查员:值台.东前,
+    let east_vessel_outcome = match {
+        investigator:VesselStatus.east_distance == 0 => investigator:VesselStatus.east_vessel_outcome,
+        east_distance == 0 and investigator:SignalDesk.gangway_side == "东" => "两箱药过廊",
+        east_distance == 0 and investigator:SignalDesk.medicine_net_ready => "投下一箱，余药带回",
+        east_distance == 0 => "无处交割，原货掉头",
+        minute == 8 => "随潮返港，药留船上", _ => "",
+    }
+    create node as entry id entry_id(minute)
+    patch entry:SignalLogEntry {
+        owner: investigator, minute_reached: minute, previous_task: investigator:SignalDesk.current_task,
+        west_sent: investigator:SignalDesk.west_sent, east_sent: investigator:SignalDesk.east_sent,
+        west_display, east_display, west_distance, east_distance, west_advancing, east_clearance_count,
+    }
+    patch investigator:VesselStatus {
+        west_advancing, east_clearance_count, west_distance, east_distance, west_vessel_outcome, east_vessel_outcome
+    }
+    patch investigator:SignalDesk {
+        minute, current_task: "", west_sent: "", east_sent: "",
+        west_sent_last_minute: investigator:SignalDesk.west_sent,
+        east_sent_last_minute: investigator:SignalDesk.east_sent,
+        west_sent_two_minutes_ago: investigator:SignalDesk.west_sent_last_minute,
+        east_sent_two_minutes_ago: investigator:SignalDesk.east_sent_last_minute,
     }
 }
 
-view 灯房(调查员: node) {
-    project where 调查员 has 值台 {
-        分: 调查员:值台.分, 当班: 调查员:值台.当班, 电匣: 调查员:值台.电匣, 接廊: 调查员:值台.接廊,
-        药网: 调查员:值台.药网, 底纸: 调查员:值台.底纸, 西发: 调查员:值台.西发, 东发: 调查员:值台.东发,
+view LampRoom(investigator: node) {
+    project where investigator has SignalDesk {
+        minute: investigator:SignalDesk.minute, current_task: investigator:SignalDesk.current_task,
+        battery_charges: investigator:SignalDesk.battery_charges,
+        gangway_side: investigator:SignalDesk.gangway_side,
+        medicine_net_ready: investigator:SignalDesk.medicine_net_ready,
+        backing_sheet: investigator:SignalDesk.backing_sheet, west_sent: investigator:SignalDesk.west_sent,
+        east_sent: investigator:SignalDesk.east_sent,
     }
 }
-view 航图(调查员: node) {
-    project where 调查员 has 船况 {
-        西距: 调查员:船况.西距, 东距: 调查员:船况.东距, 西进: 调查员:船况.西进, 东票: 调查员:船况.东票,
-        双箸: 调查员:船况.双箸, 青瓷: 调查员:船况.青瓷, 收场: not 未散(调查员),
+view NavigationChart(investigator: node) {
+    project where investigator has VesselStatus {
+        west_distance: investigator:VesselStatus.west_distance,
+        east_distance: investigator:VesselStatus.east_distance,
+        west_advancing: investigator:VesselStatus.west_advancing,
+        east_clearance_count: investigator:VesselStatus.east_clearance_count,
+        west_vessel_outcome: investigator:VesselStatus.west_vessel_outcome,
+        east_vessel_outcome: investigator:VesselStatus.east_vessel_outcome,
+        shift_over: not shift_active(investigator),
     }
 }
-view 对时卷(调查员: node) {
-    scan 分卷 prefix (调查员) limit 8
+view SignalTimeline(investigator: node) {
+    scan by_minute prefix (investigator) limit 8
     project {
-        到分: node:纸行.到分, 上分工序: node:纸行.上分工序, 西发: node:纸行.西发, 东发: node:纸行.东发,
-        西显: node:纸行.西显, 东显: node:纸行.东显, 西距: node:纸行.西距, 东距: node:纸行.东距,
-        西进: node:纸行.西进, 东票: node:纸行.东票,
+        minute_reached: node:SignalLogEntry.minute_reached, previous_task: node:SignalLogEntry.previous_task,
+        west_sent: node:SignalLogEntry.west_sent, east_sent: node:SignalLogEntry.east_sent,
+        west_display: node:SignalLogEntry.west_display, east_display: node:SignalLogEntry.east_display,
+        west_distance: node:SignalLogEntry.west_distance, east_distance: node:SignalLogEntry.east_distance,
+        west_advancing: node:SignalLogEntry.west_advancing,
+        east_clearance_count: node:SignalLogEntry.east_clearance_count,
     }
 }

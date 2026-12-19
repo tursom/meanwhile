@@ -7,55 +7,55 @@ def test_reflection_direction_and_verdict():
     with ephemeral_server() as server:
         d = Desk(server, 'reflection', 'investigator')
         r = ref('investigator')
-        for view in ('工房', '盲证簿', '判后'):
-            assert not d.read(view, 调查员=r)
-        d.act('比指纹', 调查员=r, 单号='card01', reject=True)
-        d.act('开局', author=True, 调查员=r, 姓名='纪雪屏')
-        d.act('设盲', 调查员=r, 收条人='靛袖', 密词='早潮', reject=True)
-        check, = d.act('比指纹', 调查员=r, 单号='card01')
-        row, = d.read('rules.investigation.记录', 调查员=r)
-        assert row['目标'] == 55 and 1 <= row['点数'] == check['点数'] <= 100
-        assert row['成功'] == check['成功'] == (row['点数'] <= 55) and row['扣理智'] == 0
-        room, = d.read('工房', 调查员=r)
-        assert '靛袖相合' in room['比对'] and room['余电'] == 5 + int(row['成功'])
-        d.act('比指纹', 调查员=r, 单号='again', reject=True)
-        verdict = dict(调查员=r, 工号='两人联署', 正钟='留钟')
+        for view in ('Workshop', 'BlindTestLog', 'Aftermath'):
+            assert not d.read(view, investigator=r)
+        d.act('CompareFingerprints', investigator=r, check_id='card01', reject=True)
+        d.act('Start', author=True, investigator=r, name='纪雪屏')
+        d.act('SetUpBlindTest', investigator=r, slip_recipient='靛袖', secret_word='早潮', reject=True)
+        check, = d.act('CompareFingerprints', investigator=r, check_id='card01')
+        row, = d.read('rules.investigation.CheckHistory', investigator=r)
+        assert row['target'] == 55 and 1 <= row['roll'] == check['roll'] <= 100
+        assert row['success'] == check['success'] == (row['roll'] <= 55) and row['lost_sanity'] == 0
+        room, = d.read('Workshop', investigator=r)
+        assert '靛袖相合' in room['fingerprint_comparison'] and room['charge_remaining'] == 5 + int(row['success'])
+        d.act('CompareFingerprints', investigator=r, check_id='again', reject=True)
+        verdict = dict(investigator=r, employee_id_assignment='两人联署', main_bell='留钟')
         for i, (who, bell, word, blue, white) in enumerate([
             ('靛袖', '静默', '青李', '青李', ''),
             ('靛袖', '正钟', '黄杏', '黄杏', '黄杏'),
             ('白袖', '正钟', '苦橙', '', '苦橙'),
         ]):
-            d.act('设盲', 调查员=r, 收条人=who, 密词=word)
-            d.act('设盲', 调查员=r, 收条人=who, 密词='掉包', reject=True)
-            d.act('签裁书', **verdict, reject=True)
-            assert len(d.read('盲证簿', 调查员=r)) == i
-            result, = d.act('开封', 调查员=r, 试法=bell)
-            assert result == d.read('盲证簿', 调查员=r)[-1]
-            assert (result['靛袖答'], result['白袖答']) == (blue, white)
+            d.act('SetUpBlindTest', investigator=r, slip_recipient=who, secret_word=word)
+            d.act('SetUpBlindTest', investigator=r, slip_recipient=who, secret_word='掉包', reject=True)
+            d.act('SignRuling', **verdict, reject=True)
+            assert len(d.read('BlindTestLog', investigator=r)) == i
+            result, = d.act('UnsealAnswers', investigator=r, test_condition=bell)
+            assert result == d.read('BlindTestLog', investigator=r)[-1]
+            assert (result['indigo_sleeve_answer'], result['white_sleeve_answer']) == (blue, white)
             if i == 0:
-                d.act('签裁书', **verdict, reject=True)
-        d.act('签裁书', **verdict)
-        end, = d.read('判后', 调查员=r)
-        assert '平分' in end['生计'] and '靛袖' in end['记忆']
-        assert ('船离了岸' in end['夜渡']) == row['成功']
-        d.act('设盲', 调查员=r, 收条人='白袖', 密词='尾声', reject=True)
-        d.act('签裁书', **verdict, reject=True)
+                d.act('SignRuling', **verdict, reject=True)
+        d.act('SignRuling', **verdict)
+        end, = d.read('Aftermath', investigator=r)
+        assert '平分' in end['livelihood'] and '靛袖' in end['memory']
+        assert ('船离了岸' in end['night_ferry']) == row['success']
+        d.act('SetUpBlindTest', investigator=r, slip_recipient='白袖', secret_word='尾声', reject=True)
+        d.act('SignRuling', **verdict, reject=True)
 
 
 def test_reflection_last_charge():
     with ephemeral_server() as server:
         d = Desk(server, 'reflection', 'investigator')
         r = ref('investigator')
-        d.act('开局', author=True, 调查员=r, 姓名='纪雪屏')
-        d.act('比指纹', 调查员=r, 单号='print')
-        n = d.read('工房', 调查员=r)[0]['余电']
+        d.act('Start', author=True, investigator=r, name='纪雪屏')
+        d.act('CompareFingerprints', investigator=r, check_id='print')
+        n = d.read('Workshop', investigator=r)[0]['charge_remaining']
         for i in range(n - 1):
-            d.act('设盲', 调查员=r, 收条人='靛袖', 密词=str(i))
+            d.act('SetUpBlindTest', investigator=r, slip_recipient='靛袖', secret_word=str(i))
             if i == n - 2:
-                d.act('开封', 调查员=r, 试法='正钟', reject=True)
-            result, = d.act('开封', 调查员=r, 试法='副钟' if i == 0 else '静默')
-            assert result['白袖答'] == '' and result['轮次'] == i + 1
-        d.act('设盲', 调查员=r, 收条人='靛袖', 密词='多一张', reject=True)
-        d.act('签裁书', 调查员=r, 工号='封存工号', 正钟='拆簧')
-        end, = d.read('判后', 调查员=r)
-        assert '托管' in end['生计'] and '换钟' in end['夜渡']
+                d.act('UnsealAnswers', investigator=r, test_condition='正钟', reject=True)
+            result, = d.act('UnsealAnswers', investigator=r, test_condition='副钟' if i == 0 else '静默')
+            assert result['white_sleeve_answer'] == '' and result['trial_number'] == i + 1
+        d.act('SetUpBlindTest', investigator=r, slip_recipient='靛袖', secret_word='多一张', reject=True)
+        d.act('SignRuling', investigator=r, employee_id_assignment='封存工号', main_bell='拆簧')
+        end, = d.read('Aftermath', investigator=r)
+        assert '托管' in end['livelihood'] and '换钟' in end['night_ferry']

@@ -20,6 +20,15 @@ CLOCK = 'std.time_stepped.'
 BATTLE = 'demo.battle.'
 
 
+def test_builtin_mw_identifiers_are_ascii():
+    # A convention for shipped scripts, not a restriction on the MW language.
+    text = re.compile(r"""//[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'""")
+    for path in sorted((ROOT / 'packs').glob('*/*/blueprint.mw')):
+        code = text.sub('', path.read_text(encoding='utf-8'))
+        for lineno, line in enumerate(code.splitlines(), 1):
+            assert line.isascii(), f'{path}:{lineno}: {line.strip()}'
+
+
 def load_mw(path, source):
     doc = parse_mw(source, filename=str(path))
     summary = compile_mw(source, filename=str(path))

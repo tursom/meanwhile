@@ -1,88 +1,117 @@
 pack story.saltbell @1
 use rules.investigation @1
 
-enum 锤头 { "铜锤", "铁锤", "停敲" }
-enum 去处 { "东礁", "西礁" }
-component 钟房 on node requires rules.investigation::档案 {
-    刻: int min 0 max 8 = 0, 钟声: 锤头 = "停敲", 余油: int min 0 = 3,
-    夹层: str = "", 已取油: bool = false, 已接人: bool = false, 已报位: bool = false,
+enum HammerChoice { "铜锤", "铁锤", "停敲" }
+enum ReefDestination { "东礁", "西礁" }
+component BellRoom on node requires rules.investigation::Sheet {
+    time_slot: int min 0 max 8 = 0, bell_signal: HammerChoice = "停敲", oil_remaining: int min 0 = 3,
+    hidden_compartment: str = "", oil_collected: bool = false, survivor_retrieved: bool = false,
+    position_reported: bool = false,
 }
-component 归途 on node { 方式: str, 岛上: str, 东礁: str }
+component ReturnOutcome on node { rescue_method: str, island_outcome: str, east_reef_outcome: str }
 
-fn 当值(人: node) -> bool { return 人 has 钟房 and 人 lacks 归途 }
-fn 尚早(人: node) -> bool { return 当值(人) and 人:钟房.刻 < 8 }
-fn 正潮(刻: int) -> int { return match { 刻 <= 4 => 5 - 刻, _ => 刻 - 3 } }
-fn 偏差(声: 锤头) -> int { return match 声 { "铜锤" => -2, "铁锤" => 2, "停敲" => 0 } }
-fn 东尺(人: node) -> int { return 正潮(人:钟房.刻) + 偏差(人:钟房.钟声) }
-fn 西尺(人: node) -> int { return 正潮(人:钟房.刻) - 偏差(人:钟房.钟声) }
-
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:钟房 {}
+fn on_duty(person: node) -> bool { return person has BellRoom and person lacks ReturnOutcome }
+fn has_time_left(person: node) -> bool { return on_duty(person) and person:BellRoom.time_slot < 8 }
+fn natural_tide(time_slot: int) -> int { return match { time_slot <= 4 => 5 - time_slot, _ => time_slot - 3 } }
+fn tide_offset(signal: HammerChoice) -> int { return match signal { "铜锤" => -2, "铁锤" => 2, "停敲" => 0 } }
+fn east_gauge(person: node) -> int {
+    return natural_tide(person:BellRoom.time_slot) + tide_offset(person:BellRoom.bell_signal)
 }
-action 查钟座(调查员: node, 单号: str) requires write {
-    guard 尚早(调查员) and 调查员:钟房.夹层 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "循油迹翻查钟座夹层", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:钟房 {
-        刻: 调查员:钟房.刻 + 1, 钟声: "停敲",
-        余油: 调查员:钟房.余油 + match { 点数 <= 目标 => 1, _ => 0 },
-        夹层: match { 点数 <= 目标 => "起出一听油。听底刻着：铜退东二，铁退西二，借一刻即还。",
+fn west_gauge(person: node) -> int {
+    return natural_tide(person:BellRoom.time_slot) - tide_offset(person:BellRoom.bell_signal)
+}
+
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:BellRoom {}
+}
+action InspectBellBase(investigator: node, check_id: str) requires write {
+    guard has_time_left(investigator) and investigator:BellRoom.hidden_compartment == "" and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "循油迹翻查钟座夹层", target, roll, sanity_loss: 0
+    }
+    patch investigator:BellRoom {
+        time_slot: investigator:BellRoom.time_slot + 1, bell_signal: "停敲",
+        oil_remaining: investigator:BellRoom.oil_remaining + match { roll <= target => 1, _ => 0 },
+        hidden_compartment: match { roll <= target => "起出一听油。听底刻着：铜退东二，铁退西二，借一刻即还。",
                     _ => "油迹断在碎石里。两张潮纸叠在一起，一道凸起正好填平另一道凹痕。" },
     }
 }
-action 报时(调查员: node, 用锤: 锤头) requires write {
-    guard 尚早(调查员)
-    patch 调查员:钟房 { 刻: 调查员:钟房.刻 + 1, 钟声: 用锤 }
+action MarkTime(investigator: node, hammer: HammerChoice) requires write {
+    guard has_time_left(investigator)
+    patch investigator:BellRoom { time_slot: investigator:BellRoom.time_slot + 1, bell_signal: hammer }
 }
-action 走礁道(调查员: node, 方向: 去处) requires write {
-    guard 尚早(调查员)
-    guard (方向 == "东礁" and 东尺(调查员) <= 1 and not 调查员:钟房.已接人 and 调查员:钟房.余油 >= 1) or
-          (方向 == "西礁" and 西尺(调查员) <= 1 and not 调查员:钟房.已取油)
-    let 东 = 方向 == "东礁"
-    patch 调查员:钟房 {
-        刻: 调查员:钟房.刻 + 1, 钟声: "停敲",
-        已接人: 调查员:钟房.已接人 or 东, 已取油: 调查员:钟房.已取油 or not 东,
-        余油: 调查员:钟房.余油 + match { 东 => -1, _ => 2 },
+action CrossReefPath(investigator: node, direction: ReefDestination) requires write {
+    guard has_time_left(investigator)
+    guard (
+        direction == "东礁"
+            and east_gauge(investigator) <= 1
+            and not investigator:BellRoom.survivor_retrieved
+            and investigator:BellRoom.oil_remaining >= 1
+    ) or (
+        direction == "西礁"
+            and west_gauge(investigator) <= 1
+            and not investigator:BellRoom.oil_collected
+    )
+    let heading_east = direction == "东礁"
+    patch investigator:BellRoom {
+        time_slot: investigator:BellRoom.time_slot + 1, bell_signal: "停敲",
+        survivor_retrieved: investigator:BellRoom.survivor_retrieved or heading_east,
+        oil_collected: investigator:BellRoom.oil_collected or not heading_east,
+        oil_remaining: investigator:BellRoom.oil_remaining + match { heading_east => -1, _ => 2 },
     }
 }
-action 报位(调查员: node) requires write {
-    guard 尚早(调查员) and not 调查员:钟房.已报位 and 调查员:钟房.余油 >= 2
-    patch 调查员:钟房 {
-        刻: 调查员:钟房.刻 + 1, 钟声: "停敲", 已报位: true, 余油: 调查员:钟房.余油 - 2,
+action ReportPosition(investigator: node) requires write {
+    guard has_time_left(investigator)
+        and not investigator:BellRoom.position_reported
+        and investigator:BellRoom.oil_remaining >= 2
+    patch investigator:BellRoom {
+        time_slot: investigator:BellRoom.time_slot + 1, bell_signal: "停敲", position_reported: true,
+        oil_remaining: investigator:BellRoom.oil_remaining - 2,
     }
 }
-action 引航(调查员: node) requires write {
-    guard 当值(调查员) and 调查员:钟房.已报位 and 调查员:钟房.余油 >= 2 and 东尺(调查员) >= 6
-    patch 调查员:钟房 { 余油: 调查员:钟房.余油 - 2 }
-    patch 调查员:归途 {
-        方式: "引航", 岛上: "电台接通拖轮。船腹擦过钟岛的盐壳，接走了钟房里所有人。",
-        东礁: match { 调查员:钟房.已接人 => "石苇躺在拖轮餐桌上，手里还攥着绞车的销子。",
+action GuideTugboat(investigator: node) requires write {
+    guard on_duty(investigator)
+        and investigator:BellRoom.position_reported
+        and investigator:BellRoom.oil_remaining >= 2
+        and east_gauge(investigator) >= 6
+    patch investigator:BellRoom { oil_remaining: investigator:BellRoom.oil_remaining - 2 }
+    patch investigator:ReturnOutcome {
+        rescue_method: "引航", island_outcome: "电台接通拖轮。船腹擦过钟岛的盐壳，接走了钟房里所有人。",
+        east_reef_outcome: match { investigator:BellRoom.survivor_retrieved => "石苇躺在拖轮餐桌上，手里还攥着绞车的销子。",
                     _ => "船尾浪掀翻了石苇栖身的半截船壳。搜到天亮，只有救生衣。" },
     }
 }
-action 守岛(调查员: node) requires write {
-    guard 当值(调查员) and 调查员:钟房.刻 == 8
-    patch 调查员:归途 {
-        方式: "守岛",
-        岛上: match { 调查员:钟房.已报位 => "拖轮在外海守了一夜。天亮，船员划小艇来接。",
+action StayOnIsland(investigator: node) requires write {
+    guard on_duty(investigator) and investigator:BellRoom.time_slot == 8
+    patch investigator:ReturnOutcome {
+        rescue_method: "守岛",
+        island_outcome: match { investigator:BellRoom.position_reported => "拖轮在外海守了一夜。天亮，船员划小艇来接。",
                     _ => "拖轮走了。第三天，采盐队在钟房找到了脱水的幸存者。" },
-        东礁: match { 调查员:钟房.已接人 => "石苇熬过了这一夜，伤腿保住了。",
-                    调查员:钟房.已报位 => "小艇从船壳救出石苇，冻坏的左脚没能保住。",
+        east_reef_outcome: match { investigator:BellRoom.survivor_retrieved => "石苇熬过了这一夜，伤腿保住了。",
+                    investigator:BellRoom.position_reported => "小艇从船壳救出石苇，冻坏的左脚没能保住。",
                     _ => "采盐队在船壳里找到了石苇的遗体。" },
     }
 }
-view 潮尺(调查员: node) {
-    project where 调查员 has 钟房 {
-        刻: 调查员:钟房.刻, 正潮: 正潮(调查员:钟房.刻), 钟声: 调查员:钟房.钟声,
-        东尺: 东尺(调查员), 西尺: 西尺(调查员), 余油: 调查员:钟房.余油, 夹层: 调查员:钟房.夹层,
-        已接人: 调查员:钟房.已接人, 已取油: 调查员:钟房.已取油, 已报位: 调查员:钟房.已报位,
+view TideGauges(investigator: node) {
+    project where investigator has BellRoom {
+        time_slot: investigator:BellRoom.time_slot, natural_tide: natural_tide(investigator:BellRoom.time_slot),
+        bell_signal: investigator:BellRoom.bell_signal,
+        east_gauge: east_gauge(investigator), west_gauge: west_gauge(investigator),
+        oil_remaining: investigator:BellRoom.oil_remaining,
+        hidden_compartment: investigator:BellRoom.hidden_compartment,
+        survivor_retrieved: investigator:BellRoom.survivor_retrieved,
+        oil_collected: investigator:BellRoom.oil_collected,
+        position_reported: investigator:BellRoom.position_reported,
     }
 }
-view 搜救簿(调查员: node) {
-    project where 调查员 has 归途 {
-        方式: 调查员:归途.方式, 岛上: 调查员:归途.岛上, 东礁: 调查员:归途.东礁,
+view RescueLog(investigator: node) {
+    project where investigator has ReturnOutcome {
+        rescue_method: investigator:ReturnOutcome.rescue_method,
+        island_outcome: investigator:ReturnOutcome.island_outcome,
+        east_reef_outcome: investigator:ReturnOutcome.east_reef_outcome,
     }
 }

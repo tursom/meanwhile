@@ -3,38 +3,97 @@ id: story.wetwall
 match_packs: [story.wetwall]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.wetwall.Start: 开局
+    story.wetwall.InspectDeed: 验契
+    story.wetwall.KnockOnWall: 敲墙
+    story.wetwall.RepurposeOriginalDeed: 拆用原契
+    story.wetwall.SettleDeed: 结契
+    rules.investigation.Profile: 人物
+    story.wetwall.SurveyOverview: 勘界
+    story.wetwall.PrintSheets: 印纸
+    rules.investigation.CheckHistory: 记录
+    story.wetwall.Aftermath: 余波
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    tapped_cell: 敲格
+    redeem_cell_three: 赎三
+    redeem_cell_two: 赎二
+    redeem_cell_four: 赎四
 actions:
-  start: { op: story.wetwall.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 施照野 } }
-  deed: { op: story.wetwall.验契, label: 验契（侦查）, defaults: { 调查员: $investigator, 单号: wetdeed } }
-  knock: { op: story.wetwall.敲墙, label: 敲墙（用纸一张）, defaults: { 调查员: $investigator } }
-  tear: { op: story.wetwall.拆用原契, label: 拆用原契（毁印）, defaults: { 调查员: $investigator } }
-  close: { op: story.wetwall.结契, label: 结契（不可撤回）, defaults: { 调查员: $investigator } }
+  start: { op: story.wetwall.Start, label: 开局, defaults: { investigator: $investigator, name: 施照野 } }
+  deed: { op: story.wetwall.InspectDeed, label: 验契（侦查）, defaults: { investigator: $investigator, check_id: wetdeed } }
+  knock: { op: story.wetwall.KnockOnWall, label: 敲墙（用纸一张）, defaults: { investigator: $investigator } }
+  tear: { op: story.wetwall.RepurposeOriginalDeed, label: 拆用原契（毁印）, defaults: { investigator: $investigator } }
+  close: { op: story.wetwall.SettleDeed, label: 结契（不可撤回）, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 勘界员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   wall:
     kind: query
     title: 宅界与巷口天色
-    source: { op: story.wetwall.勘界, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.wetwall.SurveyOverview, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: deed_text, label: 契文 }
+        - { field: sheets_left, label: 余纸 }
+        - { field: original_deed_used, label: 原契已用 }
+        - { field: alley_weather, label: 巷口 }
+        - { field: cell_two_both_prints, label: 二格双印 }
+        - { field: cell_three_both_prints, label: 三格双印 }
+        - { field: cell_four_both_prints, label: 四格双印 }
   log:
     kind: query
     title: 按敲墙先后排印
-    source: { op: story.wetwall.印纸, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 次 }, { field: 巷口 }, { field: 敲格 }, { field: 落格 }, { field: 回音 }] }
+    source: { op: story.wetwall.PrintSheets, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: knock_number, label: 次 }
+        - { field: alley_weather, label: 巷口 }
+        - { field: tapped_cell, label: 敲格 }
+        - { field: imprint_cell, label: 落格 }
+        - { field: echo, label: 回音 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   ending:
     kind: query
     title: 三泉余波
-    source: { op: story.wetwall.余波, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.wetwall.Aftermath, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: decision, label: 处置 }
+        - { field: west_mill, label: 西磨 }
+        - { field: south_field, label: 南田 }
+        - { field: east_well, label: 东井 }
+        - { field: prosecution, label: 追诉 }
 workspace:
   default_tabs: [{ page: wetwall, pinned: true }]
   pages:

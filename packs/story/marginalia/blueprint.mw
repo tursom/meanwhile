@@ -1,93 +1,123 @@
 pack story.marginalia @1
 use rules.investigation @1
 
-enum 书名 { "燕巢", "报时", "缝边" }
-enum 决定 { "送播", "封存", "换读" }
-component 书桌 on node requires rules.investigation::档案 {
-    余分: int min 0 = 4, 柜底: str = "", 借期: str = "", 排次: int = 0,
+enum BookTitle { "燕巢", "报时", "缝边" }
+enum Decision { "送播", "封存", "换读" }
+component WritingDesk on node requires rules.investigation::Sheet {
+    minutes_remaining: int min 0 = 4, bookcase_base: str = "", loan_dates: str = "", arrangement_count: int = 0,
 }
-component 读条 on node {
-    首借: 书名, 次借: 书名, 末借: 书名, 首句: str, 次句: str, 末句: str, 左缝: bool, 右缝: bool,
+component ReadingStrip on node {
+    first_loan: BookTitle, second_loan: BookTitle, last_loan: BookTitle, first_line: str, second_line: str,
+    last_line: str, left_join_matches: bool, right_join_matches: bool,
 }
-component 落款 on node { 处置: 决定, 余波: str }
+component SignedReply on node { disposition: Decision, aftermath: str }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:书桌 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:WritingDesk {}
 }
-fn 在场(人: node) -> bool { return 人 has 书桌 and 人 lacks 落款 }
-fn 过一分钟(人: node) -> int { return match { 人:书桌.余分 > 0 => 人:书桌.余分 - 1, _ => 0 } }
-fn 日期() -> str { return "五月借出：缝边十九，报时初五，燕巢十二。三笔借书人都是空白。" }
-action 查柜(调查员: node, 单号: str) requires write {
-    guard 在场(调查员) and 调查员:书桌.柜底 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "从书柜底板上辨认借簿压痕", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:书桌 {
-        余分: 过一分钟(调查员), 借期: match { 点数 <= 目标 => 日期(), _ => "" },
-        柜底: match { 点数 <= 目标 => "蓝线通到楼下。包里三册都在，底板上还压着借期。",
+fn is_present(person: node) -> bool { return person has WritingDesk and person lacks SignedReply }
+fn spend_one_minute(person: node) -> int {
+    return match { person:WritingDesk.minutes_remaining > 0 => person:WritingDesk.minutes_remaining - 1, _ => 0 }
+}
+fn read_loan_dates() -> str { return "五月借出：缝边十九，报时初五，燕巢十二。三笔借书人都是空白。" }
+action InspectBookcase(investigator: node, check_id: str) requires write {
+    guard is_present(investigator) and investigator:WritingDesk.bookcase_base == "" and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "从书柜底板上辨认借簿压痕", target, roll, sanity_loss: 0
+    }
+    patch investigator:WritingDesk {
+        minutes_remaining: spend_one_minute(investigator),
+        loan_dates: match { roll <= target => read_loan_dates(), _ => "" },
+        bookcase_base: match { roll <= target => "蓝线通到楼下。包里三册都在，底板上还压着借期。",
                     _ => "蓝线通到楼下。包里三册都在，底板字迹不清。可找阿滕对票。" },
     }
 }
-action 对票(调查员: node) requires write {
-    guard 在场(调查员) and 调查员:书桌.柜底 != "" and 调查员:书桌.借期 == ""
-    patch 调查员:书桌 { 余分: 过一分钟(调查员), 借期: 日期() }
-}
-fn 一道(书: 书名) -> str {
-    return match 书 { "燕巢" => "妈，把带子交给电台。", "报时" => "妈，我那盘带子别外借。", _ => "妈，洗掉那盘带子吧。" }
-}
-fn 二道(书: 书名) -> str {
-    return match 书 { "燕巢" => "周三晚上，还是楼下那桌，", "报时" => "等厂里换班铃一响，", _ => "趁屋里没人，" }
-}
-fn 三道(书: 书名) -> str {
-    return match 书 { "燕巢" => "再叫我一声小燕子。", "报时" => "把我的名字念三遍。", _ => "这回你念给我听。磕巴也行。" }
-}
-fn 拼合(前: 书名, 后: 书名) -> bool {
-    return (前 == "报时" and 后 == "燕巢") or (前 == "燕巢" and 后 == "缝边")
-}
-action 试排(调查员: node, 首借: 书名, 次借: 书名, 末借: 书名) requires write {
-    guard 在场(调查员) and 调查员:书桌.柜底 != ""
-    guard 首借 != 次借 and 次借 != 末借 and 首借 != 末借
-    patch 调查员:读条 {
-        首借, 次借, 末借, 首句: 一道(首借), 次句: 二道(次借), 末句: 三道(末借),
-        左缝: 拼合(首借, 次借), 右缝: 拼合(次借, 末借),
+action CrossCheckLoanSlips(investigator: node) requires write {
+    guard is_present(investigator)
+        and investigator:WritingDesk.bookcase_base != ""
+        and investigator:WritingDesk.loan_dates == ""
+    patch investigator:WritingDesk {
+        minutes_remaining: spend_one_minute(investigator), loan_dates: read_loan_dates()
     }
-    patch 调查员:书桌 { 余分: 过一分钟(调查员), 排次: 调查员:书桌.排次 + 1 }
 }
-action 回话(调查员: node, 处置: 决定) requires write {
-    guard 在场(调查员) and 调查员 has 读条
-    guard 处置 != "送播" or 调查员:书桌.余分 > 0
-    guard 处置 != "换读" or (调查员:读条.左缝 and 调查员:读条.右缝)
-    let 余波 = match {
-        处置 == "送播" => "电台播了方苇的声音。三户人家来认领同一个女儿，罗茵整夜在接电话。",
-        处置 == "封存" => "带子锁回柜里。阿滕把书交还，罗茵在借簿上给女儿空出一行。",
-        调查员:书桌.余分 > 0 => "带子留在家里。罗茵赶在整点前念完第一句，书边多了两个湿字：慢点。",
+fn first_fragment(book: BookTitle) -> str {
+    return match book { "燕巢" => "妈，把带子交给电台。", "报时" => "妈，我那盘带子别外借。", _ => "妈，洗掉那盘带子吧。" }
+}
+fn second_fragment(book: BookTitle) -> str {
+    return match book { "燕巢" => "周三晚上，还是楼下那桌，", "报时" => "等厂里换班铃一响，", _ => "趁屋里没人，" }
+}
+fn third_fragment(book: BookTitle) -> str {
+    return match book { "燕巢" => "再叫我一声小燕子。", "报时" => "把我的名字念三遍。", _ => "这回你念给我听。磕巴也行。" }
+}
+fn fits_together(preceding_book: BookTitle, following_book: BookTitle) -> bool {
+    return (preceding_book == "报时" and following_book == "燕巢")
+        or (preceding_book == "燕巢" and following_book == "缝边")
+}
+action TryBookOrder(
+    investigator: node, first_loan: BookTitle, second_loan: BookTitle, last_loan: BookTitle
+) requires write {
+    guard is_present(investigator) and investigator:WritingDesk.bookcase_base != ""
+    guard first_loan != second_loan and second_loan != last_loan and first_loan != last_loan
+    patch investigator:ReadingStrip {
+        first_loan, second_loan, last_loan, first_line: first_fragment(first_loan),
+        second_line: second_fragment(second_loan), last_line: third_fragment(last_loan),
+        left_join_matches: fits_together(first_loan, second_loan),
+        right_join_matches: fits_together(second_loan, last_loan),
+    }
+    patch investigator:WritingDesk {
+        minutes_remaining: spend_one_minute(investigator),
+        arrangement_count: investigator:WritingDesk.arrangement_count + 1
+    }
+}
+action Reply(investigator: node, disposition: Decision) requires write {
+    guard is_present(investigator) and investigator has ReadingStrip
+    guard disposition != "送播" or investigator:WritingDesk.minutes_remaining > 0
+    guard disposition != "换读"
+        or (investigator:ReadingStrip.left_join_matches and investigator:ReadingStrip.right_join_matches)
+    let aftermath = match {
+        disposition == "送播" => "电台播了方苇的声音。三户人家来认领同一个女儿，罗茵整夜在接电话。",
+        disposition == "封存" => "带子锁回柜里。阿滕把书交还，罗茵在借簿上给女儿空出一行。",
+        investigator:WritingDesk.minutes_remaining > 0 => "带子留在家里。罗茵赶在整点前念完第一句，书边多了两个湿字：慢点。",
         _ => "带子留在家里。钟已响过，书边没有回音。罗茵念到第二页，约大家下周三再来。",
     }
-    patch 调查员:落款 { 处置, 余波 }
+    patch investigator:SignedReply { disposition, aftermath }
 }
-view 柜台(调查员: node) {
-    project where 调查员 has 书桌 {
-        余分: 调查员:书桌.余分, 柜底: 调查员:书桌.柜底, 借期: 调查员:书桌.借期, 排次: 调查员:书桌.排次,
-        燕巢一: match { 调查员:书桌.柜底 != "" => 一道("燕巢"), _ => "" },
-        燕巢二: match { 调查员:书桌.柜底 != "" => 二道("燕巢"), _ => "" },
-        燕巢三: match { 调查员:书桌.柜底 != "" => 三道("燕巢"), _ => "" },
-        报时一: match { 调查员:书桌.柜底 != "" => 一道("报时"), _ => "" },
-        报时二: match { 调查员:书桌.柜底 != "" => 二道("报时"), _ => "" },
-        报时三: match { 调查员:书桌.柜底 != "" => 三道("报时"), _ => "" },
-        缝边一: match { 调查员:书桌.柜底 != "" => 一道("缝边"), _ => "" },
-        缝边二: match { 调查员:书桌.柜底 != "" => 二道("缝边"), _ => "" },
-        缝边三: match { 调查员:书桌.柜底 != "" => 三道("缝边"), _ => "" },
+view LibraryCounter(investigator: node) {
+    project where investigator has WritingDesk {
+        minutes_remaining: investigator:WritingDesk.minutes_remaining,
+        bookcase_base: investigator:WritingDesk.bookcase_base, loan_dates: investigator:WritingDesk.loan_dates,
+        arrangement_count: investigator:WritingDesk.arrangement_count,
+        swallow_nest_first: match { investigator:WritingDesk.bookcase_base != "" => first_fragment("燕巢"), _ => "" },
+        swallow_nest_second: match {
+            investigator:WritingDesk.bookcase_base != "" => second_fragment("燕巢"), _ => ""
+        },
+        swallow_nest_third: match { investigator:WritingDesk.bookcase_base != "" => third_fragment("燕巢"), _ => "" },
+        time_signal_first: match { investigator:WritingDesk.bookcase_base != "" => first_fragment("报时"), _ => "" },
+        time_signal_second: match {
+            investigator:WritingDesk.bookcase_base != "" => second_fragment("报时"), _ => ""
+        },
+        time_signal_third: match { investigator:WritingDesk.bookcase_base != "" => third_fragment("报时"), _ => "" },
+        hem_first: match { investigator:WritingDesk.bookcase_base != "" => first_fragment("缝边"), _ => "" },
+        hem_second: match { investigator:WritingDesk.bookcase_base != "" => second_fragment("缝边"), _ => "" },
+        hem_third: match { investigator:WritingDesk.bookcase_base != "" => third_fragment("缝边"), _ => "" },
     }
 }
-view 拼读(调查员: node) {
-    project where 调查员 has 读条 {
-        首借: 调查员:读条.首借, 次借: 调查员:读条.次借, 末借: 调查员:读条.末借,
-        首句: 调查员:读条.首句, 次句: 调查员:读条.次句, 末句: 调查员:读条.末句,
-        左缝: 调查员:读条.左缝, 右缝: 调查员:读条.右缝,
+view AssembledReading(investigator: node) {
+    project where investigator has ReadingStrip {
+        first_loan: investigator:ReadingStrip.first_loan, second_loan: investigator:ReadingStrip.second_loan,
+        last_loan: investigator:ReadingStrip.last_loan,
+        first_line: investigator:ReadingStrip.first_line, second_line: investigator:ReadingStrip.second_line,
+        last_line: investigator:ReadingStrip.last_line,
+        left_join_matches: investigator:ReadingStrip.left_join_matches,
+        right_join_matches: investigator:ReadingStrip.right_join_matches,
     }
 }
-view 散场(调查员: node) {
-    project where 调查员 has 落款 { 处置: 调查员:落款.处置, 余波: 调查员:落款.余波 }
+view Epilogue(investigator: node) {
+    project where investigator has SignedReply {
+        disposition: investigator:SignedReply.disposition, aftermath: investigator:SignedReply.aftermath
+    }
 }

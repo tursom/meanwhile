@@ -3,42 +3,128 @@ id: story.fourthfloor
 match_packs: [story.fourthfloor]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.fourthfloor.Start: 开局
+    story.fourthfloor.InspectFormAgainstLight: 透光验单
+    story.fourthfloor.SetUpWatch: 布置
+    story.fourthfloor.TakeStairs: 走梯
+    story.fourthfloor.StayPut: 留步
+    story.fourthfloor.CheckOut: 退房
+    rules.investigation.Profile: 人物
+    story.fourthfloor.BuildingStatus: 楼况
+    story.fourthfloor.MovementLog: 脚程
+    story.fourthfloor.HandoverNotes: 交班条
+    rules.investigation.CheckHistory: 记录
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    qiao_zhen: 乔祯
+    shi_ping: 施平
+    camera: 相机
+    method: 做法
+    stairwell: 梯
+    mark_text: 门记
+    stay_mode: 方式
+    decision: 批注
 actions:
-  start: { op: story.fourthfloor.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 蔺岑 } }
-  inspect: { op: story.fourthfloor.透光验单, label: 透光验单（一次）, defaults: { 调查员: $investigator } }
-  post: { op: story.fourthfloor.布置, label: 架相机与分派守望, defaults: { 调查员: $investigator } }
-  measure: { op: story.fourthfloor.走梯, label: 量梯, defaults: { 调查员: $investigator, 做法: 量梯, 门记: △ } }
-  mark: { op: story.fourthfloor.走梯, label: 标门, defaults: { 调查员: $investigator, 做法: 标门, 门记: △ } }
-  cross: { op: story.fourthfloor.走梯, label: 穿门, defaults: { 调查员: $investigator, 做法: 穿门, 门记: △ } }
-  help: { op: story.fourthfloor.走梯, label: 搀扶, defaults: { 调查员: $investigator, 做法: 搀扶, 门记: △ } }
-  stay: { op: story.fourthfloor.留步, label: 等候或睡觉, defaults: { 调查员: $investigator } }
-  settle: { op: story.fourthfloor.退房, label: 退房（收场）, defaults: { 调查员: $investigator } }
+  start: { op: story.fourthfloor.Start, label: 开局, defaults: { investigator: $investigator, name: 蔺岑 } }
+  inspect: { op: story.fourthfloor.InspectFormAgainstLight, label: 透光验单（一次）, defaults: { investigator: $investigator } }
+  post: { op: story.fourthfloor.SetUpWatch, label: 架相机与分派守望, defaults: { investigator: $investigator } }
+  measure: { op: story.fourthfloor.TakeStairs, label: 量梯, defaults: { investigator: $investigator, method: 量梯, mark_text: △ } }
+  mark: { op: story.fourthfloor.TakeStairs, label: 标门, defaults: { investigator: $investigator, method: 标门, mark_text: △ } }
+  cross: { op: story.fourthfloor.TakeStairs, label: 穿门, defaults: { investigator: $investigator, method: 穿门, mark_text: △ } }
+  help: { op: story.fourthfloor.TakeStairs, label: 搀扶, defaults: { investigator: $investigator, method: 搀扶, mark_text: △ } }
+  stay: { op: story.fourthfloor.StayPut, label: 等候或睡觉, defaults: { investigator: $investigator } }
+  settle: { op: story.fourthfloor.CheckOut, label: 退房（收场）, defaults: { investigator: $investigator } }
 modules:
   person:
     kind: query
     title: 具名房客
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   night:
     kind: query
     title: 302 值夜簿 · 走梯或留步过半小时，06:00 封楼
-    source: { op: story.fourthfloor.楼况, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.fourthfloor.BuildingStatus, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: shift_number, label: 班 }
+        - { field: hour, label: 时 }
+        - { field: minute, label: 分 }
+        - { field: location, label: 位置 }
+        - { field: stamina, label: 脚力 }
+        - { field: camera, label: 相机 }
+        - { field: battery_remaining, label: 余电 }
+        - { field: qiao_zhen, label: 乔祯 }
+        - { field: shi_ping, label: 施平 }
+        - { field: desk_visits, label: 经办 }
+        - { field: deposit_deducted, label: 押金已扣 }
+        - { field: inspection_result, label: 验单 }
+        - { field: has_checkout_slip, label: 退住联 }
+        - { field: has_footage, label: 留影 }
+        - { field: met_qiao_sang, label: 会面 }
+        - { field: brought_qiao_sang_back, label: 接回 }
+        - { field: outcome, label: 结果 }
   steps:
     kind: query
     title: 脚程 · 分钟从 22:00 起算，台阶 0 表示无读数
-    source: { op: story.fourthfloor.脚程, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 班 }, { field: 腕表分 }, { field: 起点 }, { field: 动作 }, { field: 口 }, { field: 台阶 }, { field: 门 }, { field: 印 }, { field: 经过 }, { field: 落脚 }] }
+    source: { op: story.fourthfloor.MovementLog, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: shift_number, label: 班 }
+        - { field: watch_minutes, label: 腕表分 }
+        - { field: starting_location, label: 起点 }
+        - { field: activity, label: 动作 }
+        - { field: stairwell_side, label: 口 }
+        - { field: step_count, label: 台阶 }
+        - { field: door, label: 门 }
+        - { field: mark, label: 印 }
+        - { field: account, label: 经过 }
+        - { field: final_location, label: 落脚 }
   slips:
     kind: query
     title: 交班条 · 同班对读，分钟从 22:00 起算
-    source: { op: story.fourthfloor.交班条, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 班 }, { field: 墙钟分 }, { field: 镜头 }, { field: 画面 }, { field: 机印 }, { field: 乔位 }, { field: 乔报 }, { field: 乔印 }, { field: 乔笺 }, { field: 施位 }, { field: 施报 }, { field: 施印 }] }
+    source: { op: story.fourthfloor.HandoverNotes, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: shift_number, label: 班 }
+        - { field: wall_clock_minutes, label: 墙钟分 }
+        - { field: camera_direction, label: 镜头 }
+        - { field: camera_view, label: 画面 }
+        - { field: recorded_mark, label: 机印 }
+        - { field: qiao_post, label: 乔位 }
+        - { field: qiao_report, label: 乔报 }
+        - { field: qiao_mark, label: 乔印 }
+        - { field: qiao_note, label: 乔笺 }
+        - { field: shi_post, label: 施位 }
+        - { field: shi_report, label: 施报 }
+        - { field: shi_mark, label: 施印 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
 workspace:
   default_tabs: [{ page: night, pinned: true }]
   pages:

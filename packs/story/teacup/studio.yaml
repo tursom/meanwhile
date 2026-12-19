@@ -3,39 +3,99 @@ id: story.teacup
 match_packs: [story.teacup]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.teacup.Start: 开局
+    story.teacup.PullOutTray: 抽盘
+    story.teacup.TakePinholeRubbings: 拓孔
+    story.teacup.ExposeTestStrip: 试晒
+    story.teacup.ProjectStackedCups: 叠照
+    story.teacup.RingBell: 鸣铃
+    rules.investigation.Profile: 人物
+    story.teacup.Fireside: 炉边
+    story.teacup.RedLightAlbum: 红样册
+    rules.investigation.CheckHistory: 记录
+    story.teacup.DevelopedPrint: 出片
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    second_direction: 乙向
+    second_cup: 乙杯
+    first_direction: 甲向
+    first_cup: 甲杯
 actions:
-  start: { op: story.teacup.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 桐谷澄 } }
-  draw: { op: story.teacup.抽盘, label: 抽盘（侦查一次）, defaults: { 调查员: $investigator, 单号: tray } }
-  rub: { op: story.teacup.拓孔, label: 拓孔（未辨时）, defaults: { 调查员: $investigator } }
-  proof: { op: story.teacup.试晒, label: 茶杓试晒, defaults: { 调查员: $investigator } }
-  stack: { op: story.teacup.叠照, label: 叠照（向指缺口）, defaults: { 调查员: $investigator } }
-  bell: { op: story.teacup.鸣铃, label: 鸣铃（立即归零）, defaults: { 调查员: $investigator } }
+  start: { op: story.teacup.Start, label: 开局, defaults: { investigator: $investigator, name: 桐谷澄 } }
+  draw: { op: story.teacup.PullOutTray, label: 抽盘（侦查一次）, defaults: { investigator: $investigator, check_id: tray } }
+  rub: { op: story.teacup.TakePinholeRubbings, label: 拓孔（未辨时）, defaults: { investigator: $investigator } }
+  proof: { op: story.teacup.ExposeTestStrip, label: 茶杓试晒, defaults: { investigator: $investigator } }
+  stack: { op: story.teacup.ProjectStackedCups, label: 叠照（向指缺口）, defaults: { investigator: $investigator } }
+  bell: { op: story.teacup.RingBell, label: 鸣铃（立即归零）, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   hearth:
     kind: query
     title: 茶室 · 每次操作一刻，归零即定局
-    source: { op: story.teacup.炉边, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.teacup.Fireside, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: ticks_left, label: 余刻 }
+        - { field: orientation_guide, label: 方位 }
+        - { field: box_inscription, label: 匣铭 }
+        - { field: pinhole_positions, label: 孔位 }
+        - { field: test_strip, label: 试条 }
+        - { field: moon_face, label: 月面 }
+        - { field: rim_star, label: 边星 }
   samples:
     kind: query
     title: 红样册 · 以末次摆法为准
-    source: { op: story.teacup.红样册, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 第几刻 }, { field: 甲杯 }, { field: 甲向 }, { field: 乙杯 }, { field: 乙向 }, { field: 月面 }, { field: 边星 }] }
+    source: { op: story.teacup.RedLightAlbum, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: tick_number, label: 第几刻 }
+        - { field: first_cup, label: 甲杯 }
+        - { field: first_direction, label: 甲向 }
+        - { field: second_cup, label: 乙杯 }
+        - { field: second_direction, label: 乙向 }
+        - { field: moon_face, label: 月面 }
+        - { field: rim_star, label: 边星 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   photo:
     kind: query
     title: 出片
-    source: { op: story.teacup.出片, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.teacup.DevelopedPrint, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: moon_face, label: 月面 }
+        - { field: rim_star, label: 边星 }
+        - { field: after_door_opens, label: 门开后 }
 workspace:
   default_tabs: [{ page: teacup, pinned: true }]
   pages:

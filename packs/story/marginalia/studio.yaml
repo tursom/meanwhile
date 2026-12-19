@@ -3,38 +3,103 @@ id: story.marginalia
 match_packs: [story.marginalia]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.marginalia.Start: 开局
+    story.marginalia.InspectBookcase: 查柜
+    story.marginalia.CrossCheckLoanSlips: 对票
+    story.marginalia.TryBookOrder: 试排
+    story.marginalia.Reply: 回话
+    rules.investigation.Profile: 人物
+    story.marginalia.LibraryCounter: 柜台
+    story.marginalia.AssembledReading: 拼读
+    rules.investigation.CheckHistory: 记录
+    story.marginalia.Epilogue: 散场
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    last_loan: 末借
+    second_loan: 次借
+    first_loan: 首借
+    disposition: 处置
 actions:
-  start: { op: story.marginalia.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 谷映秋 } }
-  cabinet: { op: story.marginalia.查柜, label: 查柜（侦查）, defaults: { 调查员: $investigator, 单号: cabinet } }
-  slips: { op: story.marginalia.对票, label: 找阿滕对票, defaults: { 调查员: $investigator } }
-  order: { op: story.marginalia.试排, label: 试排借序, defaults: { 调查员: $investigator } }
-  reply: { op: story.marginalia.回话, label: 回话收场, defaults: { 调查员: $investigator } }
+  start: { op: story.marginalia.Start, label: 开局, defaults: { investigator: $investigator, name: 谷映秋 } }
+  cabinet: { op: story.marginalia.InspectBookcase, label: 查柜（侦查）, defaults: { investigator: $investigator, check_id: cabinet } }
+  slips: { op: story.marginalia.CrossCheckLoanSlips, label: 找阿滕对票, defaults: { investigator: $investigator } }
+  order: { op: story.marginalia.TryBookOrder, label: 试排借序, defaults: { investigator: $investigator } }
+  reply: { op: story.marginalia.Reply, label: 回话收场, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   cabinet:
     kind: query
     title: 距整点余分 · 页边批注
-    source: { op: story.marginalia.柜台, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.marginalia.LibraryCounter, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: minutes_remaining, label: 余分 }
+        - { field: bookcase_base, label: 柜底 }
+        - { field: loan_dates, label: 借期 }
+        - { field: arrangement_count, label: 排次 }
+        - { field: swallow_nest_first, label: 燕巢一 }
+        - { field: swallow_nest_second, label: 燕巢二 }
+        - { field: swallow_nest_third, label: 燕巢三 }
+        - { field: time_signal_first, label: 报时一 }
+        - { field: time_signal_second, label: 报时二 }
+        - { field: time_signal_third, label: 报时三 }
+        - { field: hem_first, label: 缝边一 }
+        - { field: hem_second, label: 缝边二 }
+        - { field: hem_third, label: 缝边三 }
   reading:
     kind: query
     title: 最近一次拼读 · 两缝是否吻合
-    source: { op: story.marginalia.拼读, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.marginalia.AssembledReading, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: first_loan, label: 首借 }
+        - { field: second_loan, label: 次借 }
+        - { field: last_loan, label: 末借 }
+        - { field: first_line, label: 首句 }
+        - { field: second_line, label: 次句 }
+        - { field: last_line, label: 末句 }
+        - { field: left_join_matches, label: 左缝 }
+        - { field: right_join_matches, label: 右缝 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   ending:
     kind: query
     title: 散场
-    source: { op: story.marginalia.散场, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.marginalia.Epilogue, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: disposition, label: 处置 }
+        - { field: aftermath, label: 余波 }
 workspace:
   default_tabs: [{ page: marginalia, pinned: true }]
   pages:

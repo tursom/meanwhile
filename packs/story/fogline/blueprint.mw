@@ -1,76 +1,112 @@
 pack story.fogline @1
 use rules.investigation @1
 
-enum 工序 { "收索", "接人" }
-enum 去处 { "雪窖", "风脊" }
-component 绞盘 on node requires rules.investigation::档案 {
-    校听结果: str = "未校听", 吊篮站: int min 1 max 5 = 1, 追迹站: int min 0 max 5 = 0,
-    发声: int min 0 = 0, 岑冬: str = "一站候救", 邬照: str = "三站候救", 上拍: str = "",
-    去向: str = "",
+enum WinchOperation { "收索", "接人" }
+enum EvacuationDestination { "雪窖", "风脊" }
+component Winch on node requires rules.investigation::Sheet {
+    calibration_result: str = "未校听", basket_station: int min 1 max 5 = 1, pursuer_station: int min 0 max 5 = 0,
+    transmission_count: int min 0 = 0, cen_dong: str = "一站候救", wu_zhao: str = "三站候救", last_beat: str = "",
+    destination: str = "",
 }
 
-fn 在场(人: node) -> bool { return 人 has 绞盘 and 人:绞盘.去向 == "" }
-fn 频位(站: int) -> int { return match 站 { 1 => 4, 2 => 1, 3 => 5, 4 => 2, _ => 3 } }
+fn is_present(person: node) -> bool { return person has Winch and person:Winch.destination == "" }
+fn frequency_slot(station: int) -> int { return match station { 1 => 4, 2 => 1, 3 => 5, 4 => 2, _ => 3 } }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:绞盘 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:Winch {}
 }
-action 校听(调查员: node, 单号: str) requires write {
-    guard 在场(调查员) and 调查员:绞盘.校听结果 == "未校听"
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "分辨五路底噪，给巡检灯对频", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:绞盘 {
-        校听结果: match { 点数 <= 目标 => "巡检灯指示下一站频位", _ => "灯串频，按塔脚瓷片手查" },
+action CalibrateReceiver(investigator: node, check_id: str) requires write {
+    guard is_present(investigator) and investigator:Winch.calibration_result == "未校听"
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "分辨五路底噪，给巡检灯对频", target, roll, sanity_loss: 0
+    }
+    patch investigator:Winch {
+        calibration_result: match { roll <= target => "巡检灯指示下一站频位", _ => "灯串频，按塔脚瓷片手查" },
     }
 }
 
-fn 一站候救(人: node) -> bool { return 人:绞盘.吊篮站 == 1 and 人:绞盘.岑冬 == "一站候救" }
-fn 三站候救(人: node) -> bool { return 人:绞盘.吊篮站 == 3 and 人:绞盘.邬照 == "三站候救" }
+fn pickup_ready_at_first_station(person: node) -> bool {
+    return person:Winch.basket_station == 1 and person:Winch.cen_dong == "一站候救"
+}
+fn pickup_ready_at_third_station(person: node) -> bool {
+    return person:Winch.basket_station == 3 and person:Winch.wu_zhao == "三站候救"
+}
 // 先做完一拍作业，再判追迹。频位对错均按发话次数留声。
-action 调度(调查员: node, 作业: 工序, 应答: int) requires write {
-    guard 在场(调查员) and 调查员:绞盘.校听结果 != "未校听" and 调查员:绞盘.吊篮站 < 5
-    guard 应答 >= 0 and 应答 <= 5
-    guard 作业 == "收索" or 一站候救(调查员) or 三站候救(调查员)
-    let 原站 = 调查员:绞盘.吊篮站
-    let 篮 = match 作业 { "收索" => 原站 + 1, "接人" => 原站 }
-    let 旧迹 = 调查员:绞盘.追迹站
-    let 新迹 = match { 应答 == 频位(旧迹 + 1) => 旧迹, _ => 旧迹 + 1 }
-    let 声 = 调查员:绞盘.发声 + match 应答 { 0 => 0, _ => 1 }
-    let 回音 = match { 应答 == 0 => "静默，爪印向北一站", 新迹 == 旧迹 => "对频，爪印原地打转", _ => "错频，爪印向北一站" }
-    patch 调查员:绞盘 {
-        去向: match { 新迹 >= 篮 => "被追上", _ => "" },
-        吊篮站: 篮, 追迹站: 新迹, 发声: 声, 上拍: 回音,
-        岑冬: match { 一站候救(调查员) => match 作业 { "接人" => "登篮", "收索" => "留在一站" }, _ => 调查员:绞盘.岑冬 },
-        邬照: match { 三站候救(调查员) => match 作业 { "接人" => "登篮", "收索" => "留在三站" }, _ => 调查员:绞盘.邬照 },
+action OperateWinch(investigator: node, operation: WinchOperation, reply_frequency: int) requires write {
+    guard is_present(investigator)
+        and investigator:Winch.calibration_result != "未校听"
+        and investigator:Winch.basket_station < 5
+    guard reply_frequency >= 0 and reply_frequency <= 5
+    guard operation == "收索"
+        or pickup_ready_at_first_station(investigator)
+        or pickup_ready_at_third_station(investigator)
+    let original_station = investigator:Winch.basket_station
+    let new_basket_station = match operation { "收索" => original_station + 1, "接人" => original_station }
+    let previous_pursuer_station = investigator:Winch.pursuer_station
+    let new_pursuer_station = match {
+        reply_frequency == frequency_slot(previous_pursuer_station + 1) => previous_pursuer_station,
+        _ => previous_pursuer_station + 1
     }
-    deliver 巡线 { 作业, 应答, 篮, 新迹, 声, 回音 }
+    let updated_transmission_count = investigator:Winch.transmission_count + match reply_frequency {
+        0 => 0, _ => 1
+    }
+    let echo = match {
+        reply_frequency == 0 => "静默，爪印向北一站", new_pursuer_station == previous_pursuer_station => "对频，爪印原地打转",
+        _ => "错频，爪印向北一站"
+    }
+    patch investigator:Winch {
+        destination: match { new_pursuer_station >= new_basket_station => "被追上", _ => "" },
+        basket_station: new_basket_station, pursuer_station: new_pursuer_station,
+        transmission_count: updated_transmission_count, last_beat: echo,
+        cen_dong: match {
+            pickup_ready_at_first_station(investigator) => match operation { "接人" => "登篮", "收索" => "留在一站" },
+            _ => investigator:Winch.cen_dong
+        },
+        wu_zhao: match {
+            pickup_ready_at_third_station(investigator) => match operation { "接人" => "登篮", "收索" => "留在三站" },
+            _ => investigator:Winch.wu_zhao
+        },
+    }
+    deliver line_report {
+        operation, reply_frequency, new_basket_station, new_pursuer_station, updated_transmission_count, echo
+    }
 }
-action 撤离(调查员: node, 去向: 去处) requires write {
-    guard 在场(调查员) and 调查员:绞盘.吊篮站 == 5
-    patch 调查员:绞盘 { 去向: match 去向 { "风脊" => "风脊", "雪窖" => "雪窖" } }
+action Evacuate(investigator: node, destination: EvacuationDestination) requires write {
+    guard is_present(investigator) and investigator:Winch.basket_station == 5
+    patch investigator:Winch { destination: match destination { "风脊" => "风脊", "雪窖" => "雪窖" } }
 }
 
-view 巡山盘(调查员: node) {
-    project where 调查员 has 绞盘 {
-        校听结果: 调查员:绞盘.校听结果, 吊篮站: 调查员:绞盘.吊篮站, 追迹站: 调查员:绞盘.追迹站,
-        巡检灯: match { 调查员:绞盘.校听结果 == "巡检灯指示下一站频位" and 在场(调查员) and 调查员:绞盘.吊篮站 < 5 => 频位(调查员:绞盘.追迹站 + 1), _ => 0 },
-        发声: 调查员:绞盘.发声, 岑冬: 调查员:绞盘.岑冬, 邬照: 调查员:绞盘.邬照, 上拍: 调查员:绞盘.上拍,
+view MountainPatrolPanel(investigator: node) {
+    project where investigator has Winch {
+        calibration_result: investigator:Winch.calibration_result,
+        basket_station: investigator:Winch.basket_station, pursuer_station: investigator:Winch.pursuer_station,
+        indicator_light: match {
+            investigator:Winch.calibration_result == "巡检灯指示下一站频位"
+                and is_present(investigator)
+                and investigator:Winch.basket_station < 5 => frequency_slot(investigator:Winch.pursuer_station + 1),
+            _ => 0
+        },
+        transmission_count: investigator:Winch.transmission_count, cen_dong: investigator:Winch.cen_dong,
+        wu_zhao: investigator:Winch.wu_zhao, last_beat: investigator:Winch.last_beat,
     }
 }
-fn 护住(人: node) -> bool { return 人:绞盘.去向 == "风脊" or 人:绞盘.发声 < 2 }
-view 天明(调查员: node) {
-    project where 调查员 has 绞盘 and 调查员:绞盘.去向 != "" {
-        去向: 调查员:绞盘.去向,
-        篮中人: match { 调查员:绞盘.去向 == "被追上" => "吊篮没回来，沿线无人获救",
-                     调查员:绞盘.岑冬 != "登篮" and 调查员:绞盘.邬照 != "登篮" => "空篮到站，沿线无人获救",
-                     护住(调查员) => "登篮者随六人藏到天明", _ => "登篮者跟着六人逃散" },
-        窖中人: match { 护住(调查员) => "六人平安", _ => "雪门被刨开，六人逃散" },
-        调查员下落: match 调查员:绞盘.去向 {
+fn shelter_safe(person: node) -> bool {
+    return person:Winch.destination == "风脊" or person:Winch.transmission_count < 2
+}
+view Daybreak(investigator: node) {
+    project where investigator has Winch and investigator:Winch.destination != "" {
+        destination: investigator:Winch.destination,
+        basket_passengers: match { investigator:Winch.destination == "被追上" => "吊篮没回来，沿线无人获救",
+                     investigator:Winch.cen_dong != "登篮" and investigator:Winch.wu_zhao != "登篮" => "空篮到站，沿线无人获救",
+                     shelter_safe(investigator) => "登篮者随六人藏到天明", _ => "登篮者跟着六人逃散" },
+        cellar_occupants: match { shelter_safe(investigator) => "六人平安", _ => "雪门被刨开，六人逃散" },
+        investigator_fate: match investigator:Winch.destination {
             "被追上" => "绞盘倒转，腕绳把你拖出了机棚", "风脊" => "你一路呼叫引它上脊，天亮还在独自逃命",
-            _ => match { 护住(调查员) => "你和众人一起获救", _ => "它用你的声音点名，你困在倒塌的雪门下" },
+            _ => match { shelter_safe(investigator) => "你和众人一起获救", _ => "它用你的声音点名，你困在倒塌的雪门下" },
         }
     }
 }

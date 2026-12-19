@@ -3,38 +3,96 @@ id: story.lilac
 match_packs: [story.lilac]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.lilac.Start: 开局
+    story.lilac.InspectSeal: 验封
+    story.lilac.OverlayPages: 套验
+    story.lilac.CountersignPage: 会签
+    story.lilac.SubmitReport: 递呈
+    rules.investigation.Profile: 人物
+    story.lilac.ReviewRoom: 复查室
+    rules.investigation.CheckHistory: 记录
+    story.lilac.Photographs: 照片
+    story.lilac.Receipt: 回执
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    top_page: 上页
+    bottom_page: 下页
+    page: 页
+    disposition: 去向
 actions:
-  start: { op: story.lilac.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 浅井千冬 } }
-  seal: { op: story.lilac.验封, label: 验封（侦查）, defaults: { 调查员: $investigator, 单号: lilacSeal } }
-  expose: { op: story.lilac.套验, label: 套验（耗一签）, defaults: { 调查员: $investigator } }
-  attest: { op: story.lilac.会签, label: 会签（限两页）, defaults: { 调查员: $investigator } }
-  file: { op: story.lilac.递呈, label: 递呈（收尾）, defaults: { 调查员: $investigator } }
+  start: { op: story.lilac.Start, label: 开局, defaults: { investigator: $investigator, name: 浅井千冬 } }
+  seal: { op: story.lilac.InspectSeal, label: 验封（侦查）, defaults: { investigator: $investigator, check_id: lilacSeal } }
+  expose: { op: story.lilac.OverlayPages, label: 套验（耗一签）, defaults: { investigator: $investigator } }
+  attest: { op: story.lilac.CountersignPage, label: 会签（限两页）, defaults: { investigator: $investigator } }
+  file: { op: story.lilac.SubmitReport, label: 递呈（收尾）, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 复查主任
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   room:
     kind: query
     title: 笹岬署 · 会签与余签
-    source: { op: story.lilac.复查室, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.lilac.ReviewRoom, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: seal_report, label: 验封 }
+        - { field: seals_remaining, label: 余签 }
+        - { field: countersignatures_remaining, label: 名额 }
+        - { field: door_page, label: 门页 }
+        - { field: rope_page, label: 绳页 }
+        - { field: witness_page, label: 人页 }
+        - { field: door_evidence, label: 门证 }
+        - { field: rope_evidence, label: 绳证 }
+        - { field: witness_testimony, label: 人证 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   photos:
     kind: query
     title: 套验留影 · 只读上页
-    source: { op: story.lilac.照片, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 片号 }, { field: 上页 }, { field: 下页 }, { field: 层次 }, { field: 字迹 }] }
+    source: { op: story.lilac.Photographs, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: negative_number, label: 片号 }
+        - { field: top_page, label: 上页 }
+        - { field: bottom_page, label: 下页 }
+        - { field: layer, label: 层次 }
+        - { field: handwriting, label: 字迹 }
   end:
     kind: query
     title: 递呈回执
-    source: { op: story.lilac.回执, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.lilac.Receipt, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: disposition, label: 去向 }
+        - { field: consequence, label: 后果 }
 workspace:
   default_tabs: [{ page: lilac, pinned: true }]
   pages:

@@ -3,34 +3,86 @@ id: story.driftice
 match_packs: [story.driftice]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.driftice.Start: 开局
+    story.driftice.PeelBackCarbonCopy: 揭底联
+    story.driftice.SwitchGate: 切闸
+    story.driftice.IlluminateWindow: 照窗
+    story.driftice.BringAboard: 接回
+    story.driftice.Evacuate: 撤离
+    rules.investigation.Profile: 人物
+    story.driftice.WatchRoster: 值班表
+    rules.investigation.CheckHistory: 记录
+    story.driftice.Handover: 交接
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    active_passage: 接通
+    gangway_decision: 处置
 actions:
-  start: { op: story.driftice.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 向知岑 } }
-  log: { op: story.driftice.揭底联, label: 揭底联（侦查）, defaults: { 调查员: $investigator, 单号: frostlog } }
-  gate: { op: story.driftice.切闸, label: 切闸, defaults: { 调查员: $investigator } }
-  light: { op: story.driftice.照窗, label: 照窗, defaults: { 调查员: $investigator } }
-  take: { op: story.driftice.接回, label: 接回, defaults: { 调查员: $investigator } }
-  leave: { op: story.driftice.撤离, label: 撤离, defaults: { 调查员: $investigator } }
+  start: { op: story.driftice.Start, label: 开局, defaults: { investigator: $investigator, name: 向知岑 } }
+  log: { op: story.driftice.PeelBackCarbonCopy, label: 揭底联（侦查）, defaults: { investigator: $investigator, check_id: frostlog } }
+  gate: { op: story.driftice.SwitchGate, label: 切闸, defaults: { investigator: $investigator } }
+  light: { op: story.driftice.IlluminateWindow, label: 照窗, defaults: { investigator: $investigator } }
+  take: { op: story.driftice.BringAboard, label: 接回, defaults: { investigator: $investigator } }
+  leave: { op: story.driftice.Evacuate, label: 撤离, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 搜救员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   shifts:
     kind: query
     title: 冷舱值班表 · 摄氏度
-    source: { op: story.driftice.值班表, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.driftice.WatchRoster, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: bells_remaining, label: 余铃 }
+        - { field: active_passage, label: 接通 }
+        - { field: forward_temperature, label: 前温 }
+        - { field: midship_temperature, label: 中温 }
+        - { field: aft_temperature, label: 后温 }
+        - { field: forward_pickup_complete, label: 前已接 }
+        - { field: midship_pickup_complete, label: 中已接 }
+        - { field: aft_pickup_complete, label: 后已接 }
+        - { field: carbon_copy, label: 底联 }
+        - { field: last_window_sighting, label: 末次照窗 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   result:
     kind: query
     title: 返艇交接
-    source: { op: story.driftice.交接, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.driftice.Handover, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: people_rescued, label: 实救 }
+        - { field: gangway_decision, label: 处置 }
+        - { field: brought_frost_aboard, label: 带回船霜 }
+        - { field: aftermath, label: 余波 }
 workspace:
   default_tabs: [{ page: driftice, pinned: true }]
   pages:

@@ -3,32 +3,81 @@ id: story.fogline
 match_packs: [story.fogline]
 variables:
   ranger: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.fogline.Start: 开局
+    story.fogline.CalibrateReceiver: 校听
+    story.fogline.OperateWinch: 调度
+    story.fogline.Evacuate: 撤离
+    rules.investigation.Profile: 人物
+    story.fogline.MountainPatrolPanel: 巡山盘
+    rules.investigation.CheckHistory: 记录
+    story.fogline.Daybreak: 天明
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    operation: 作业
+    reply_frequency: 应答
+    destination: 去向
 actions:
-  start: { op: story.fogline.开局, label: 开局, defaults: { 调查员: $ranger, 姓名: 郁听松 } }
-  tune: { op: story.fogline.校听, label: 校听（侦查一次）, defaults: { 调查员: $ranger, 单号: fogtune } }
-  run: { op: story.fogline.调度, label: 调度（应答 0 静默，1–5 发话）, defaults: { 调查员: $ranger } }
-  leave: { op: story.fogline.撤离, label: 撤离（五站）, defaults: { 调查员: $ranger } }
+  start: { op: story.fogline.Start, label: 开局, defaults: { investigator: $ranger, name: 郁听松 } }
+  tune: { op: story.fogline.CalibrateReceiver, label: 校听（侦查一次）, defaults: { investigator: $ranger, check_id: fogtune } }
+  run: { op: story.fogline.OperateWinch, label: 调度（应答 0 静默，1–5 发话）, defaults: { investigator: $ranger } }
+  leave: { op: story.fogline.Evacuate, label: 撤离（五站）, defaults: { investigator: $ranger } }
 modules:
   sheet:
     kind: query
     title: 巡林员档案
-    source: { op: rules.investigation.人物, params: { 调查员: $ranger } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $ranger } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   cable:
     kind: query
     title: 巡山盘 · 巡检灯 0 为不亮
-    source: { op: story.fogline.巡山盘, params: { 调查员: $ranger } }
-    viz: { type: kv }
+    source: { op: story.fogline.MountainPatrolPanel, params: { investigator: $ranger } }
+    viz:
+      type: kv
+      fields:
+        - { field: calibration_result, label: 校听结果 }
+        - { field: basket_station, label: 吊篮站 }
+        - { field: pursuer_station, label: 追迹站 }
+        - { field: indicator_light, label: 巡检灯 }
+        - { field: transmission_count, label: 发声 }
+        - { field: cen_dong, label: 岑冬 }
+        - { field: wu_zhao, label: 邬照 }
+        - { field: last_beat, label: 上拍 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $ranger } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $ranger } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   dawn:
     kind: query
     title: 天明 · 与巡山盘的登篮名单合读
-    source: { op: story.fogline.天明, params: { 调查员: $ranger } }
-    viz: { type: kv }
+    source: { op: story.fogline.Daybreak, params: { investigator: $ranger } }
+    viz:
+      type: kv
+      fields:
+        - { field: destination, label: 去向 }
+        - { field: basket_passengers, label: 篮中人 }
+        - { field: cellar_occupants, label: 窖中人 }
+        - { field: investigator_fate, label: 调查员下落 }
 workspace:
   default_tabs: [{ page: fogline, pinned: true }]
   pages:

@@ -3,35 +3,88 @@ id: story.falsecity
 match_packs: [story.falsecity]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.falsecity.Start: 开局
+    story.falsecity.InspectStreetSign: 查路牌
+    story.falsecity.QuestionDriver: 问司机
+    story.falsecity.ShiftFocus: 移焦
+    story.falsecity.SearchStop: 寻访
+    story.falsecity.GuideToNearStop: 引路
+    story.falsecity.FixImage: 定影
+    rules.investigation.Profile: 人物
+    story.falsecity.Viewfinder: 取景屏
+    rules.investigation.CheckHistory: 记录
+    story.falsecity.FinalCity: 城市定稿
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    new_near_stop: 新近端
+    stop_number: 站号
 actions:
-  start: { op: story.falsecity.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 卢霁川 } }
-  sign: { op: story.falsecity.查路牌, label: 查路牌（侦查）, defaults: { 调查员: $investigator, 单号: falsecity_sign } }
-  driver: { op: story.falsecity.问司机, label: 问司机, defaults: { 调查员: $investigator } }
-  focus: { op: story.falsecity.移焦, label: 移焦（耗一格电）, defaults: { 调查员: $investigator } }
-  visit: { op: story.falsecity.寻访, label: 寻访仓口, defaults: { 调查员: $investigator } }
-  guide: { op: story.falsecity.引路, label: 引路（远景到近景）, defaults: { 调查员: $investigator } }
-  fix: { op: story.falsecity.定影, label: 定影收场, defaults: { 调查员: $investigator } }
+  start: { op: story.falsecity.Start, label: 开局, defaults: { investigator: $investigator, name: 卢霁川 } }
+  sign: { op: story.falsecity.InspectStreetSign, label: 查路牌（侦查）, defaults: { investigator: $investigator, check_id: falsecity_sign } }
+  driver: { op: story.falsecity.QuestionDriver, label: 问司机, defaults: { investigator: $investigator } }
+  focus: { op: story.falsecity.ShiftFocus, label: 移焦（耗一格电）, defaults: { investigator: $investigator } }
+  visit: { op: story.falsecity.SearchStop, label: 寻访仓口, defaults: { investigator: $investigator } }
+  guide: { op: story.falsecity.GuideToNearStop, label: 引路（远景到近景）, defaults: { investigator: $investigator } }
+  fix: { op: story.falsecity.FixImage, label: 定影收场, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 寻人调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   screen:
     kind: query
     title: 取景屏 · 1 榆巷 / 2 花市 / 3 东仓 / 4 西仓
-    source: { op: story.falsecity.取景屏, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.falsecity.Viewfinder, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: near_stop, label: 近端 }
+        - { field: foreground, label: 近景 }
+        - { field: background, label: 远景 }
+        - { field: power_remaining, label: 余电 }
+        - { field: focus_shifts, label: 移动 }
+        - { field: latest_loss, label: 最近损失 }
+        - { field: street_sign, label: 路牌 }
+        - { field: driver_statement, label: 口供 }
+        - { field: east_warehouse_clue, label: 东仓 }
+        - { field: jian_di, label: 简荻 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   ending:
     kind: query
     title: 城市定稿
-    source: { op: story.falsecity.城市定稿, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.falsecity.FinalCity, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: preserved_places, label: 留下 }
+        - { field: erased_places, label: 抹去 }
+        - { field: whereabouts, label: 下落 }
+        - { field: cost, label: 代价 }
 workspace:
   default_tabs: [{ page: falsecity, pinned: true }]
   pages:

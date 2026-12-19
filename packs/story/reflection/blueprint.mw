@@ -1,84 +1,120 @@
 pack story.reflection @1
 use rules.investigation @1
 
-enum 袖色 { "靛袖", "白袖" }
-enum 声源 { "静默", "正钟", "副钟" }
-enum 署名 { "靛袖续任", "白袖续任", "两人联署", "封存工号" }
-enum 处置 { "留钟", "拆簧" }
-component 钟房 on node requires rules.investigation::档案 {
-    比对: str = "", 旁证: str = "", 余电: int min 0 = 5, 已验: int min 0 = 0,
-    收条人: 袖色 = "靛袖", 密词: str = "",
+enum SleeveColor { "靛袖", "白袖" }
+enum SoundSource { "静默", "正钟", "副钟" }
+enum SignatoryChoice { "靛袖续任", "白袖续任", "两人联署", "封存工号" }
+enum BellDisposition { "留钟", "拆簧" }
+component BellRoom on node requires rules.investigation::Sheet {
+    fingerprint_comparison: str = "", supporting_evidence: str = "", charge_remaining: int min 0 = 5,
+    completed_trials: int min 0 = 0,
+    slip_recipient: SleeveColor = "靛袖", secret_word: str = "",
 }
-component 答卷 on node { 调查员: node, 轮次: int, 收条人: 袖色, 密词: str, 试法: 声源, 靛袖答: str, 白袖答: str }
-index 封袋 on 答卷 order by (调查员, 轮次, entity_id)
-component 裁书 on node { 工号: 署名, 正钟: 处置, 生计: str, 记忆: str, 夜渡: str }
+component AnswerSheet on node {
+    investigator: node, trial_number: int, slip_recipient: SleeveColor, secret_word: str,
+    test_condition: SoundSource, indigo_sleeve_answer: str, white_sleeve_answer: str
+}
+index by_sealed_bag on AnswerSheet order by (investigator, trial_number, entity_id)
+component Ruling on node {
+    employee_id_assignment: SignatoryChoice, main_bell: BellDisposition, livelihood: str, memory: str,
+    night_ferry: str
+}
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:钟房 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:BellRoom {}
 }
-fn 在场(人: node) -> bool { return 人 has 钟房 and 人 lacks 裁书 }
-action 比指纹(调查员: node, 单号: str) requires write {
-    guard 在场(调查员) and 调查员:钟房.比对 == ""
-    guard len(单号) > 0 and not starts_with(单号, "bag")
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "用侧光查昨日指印卡背面的压痕", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:钟房 {
-        比对: "昨日交班卡的右拇指印与靛袖相合。白袖的纹路左右相反。",
-        旁证: match { 点数 <= 目标 => "压痕写着：备用电芯在正钟座下。取出还剩一格。", _ => "卡背泡软了。渡工说雷后头一声正钟响时，白袖突然喊了烫。" },
-        余电: match { 点数 <= 目标 => 6, _ => 5 },
+fn is_present(person: node) -> bool { return person has BellRoom and person lacks Ruling }
+action CompareFingerprints(investigator: node, check_id: str) requires write {
+    guard is_present(investigator) and investigator:BellRoom.fingerprint_comparison == ""
+    guard len(check_id) > 0 and not starts_with(check_id, "bag")
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "用侧光查昨日指印卡背面的压痕", target, roll, sanity_loss: 0
+    }
+    patch investigator:BellRoom {
+        fingerprint_comparison: "昨日交班卡的右拇指印与靛袖相合。白袖的纹路左右相反。",
+        supporting_evidence: match {
+            roll <= target => "压痕写着：备用电芯在正钟座下。取出还剩一格。", _ => "卡背泡软了。渡工说雷后头一声正钟响时，白袖突然喊了烫。"
+        },
+        charge_remaining: match { roll <= target => 6, _ => 5 },
     }
 }
-action 设盲(调查员: node, 收条人: 袖色, 密词: str) requires write {
-    guard 在场(调查员) and 调查员:钟房.比对 != "" and 调查员:钟房.密词 == ""
-    guard 调查员:钟房.余电 >= 1 and len(密词) > 0 and len(密词) <= 24
-    patch 调查员:钟房 { 收条人, 密词, 余电: 调查员:钟房.余电 - 1 }
+action SetUpBlindTest(investigator: node, slip_recipient: SleeveColor, secret_word: str) requires write {
+    guard is_present(investigator)
+        and investigator:BellRoom.fingerprint_comparison != ""
+        and investigator:BellRoom.secret_word == ""
+    guard investigator:BellRoom.charge_remaining >= 1 and len(secret_word) > 0 and len(secret_word) <= 24
+    patch investigator:BellRoom {
+        slip_recipient, secret_word, charge_remaining: investigator:BellRoom.charge_remaining - 1
+    }
 }
-action 开封(调查员: node, 试法: 声源) requires write {
-    guard 在场(调查员) and 调查员:钟房.密词 != ""
-    guard 试法 == "静默" or 调查员:钟房.余电 >= 1
-    let 耗电 = match 试法 { "静默" => 0, _ => 1 }
-    let 轮次 = 调查员:钟房.已验 + 1
-    let 袋号 = match 轮次 { 1 => "bag1", 2 => "bag2", 3 => "bag3", 4 => "bag4", 5 => "bag5", _ => "bag6" }
-    let 收条人 = 调查员:钟房.收条人
-    let 密词 = 调查员:钟房.密词
-    let 靛袖答 = match 收条人 { "靛袖" => 密词, _ => "" }
-    let 白袖答 = match { 收条人 == "白袖" or 试法 == "正钟" => 密词, _ => "" }
-    create node as 袋 id 袋号
-    patch 袋:答卷 { 调查员, 轮次, 收条人, 密词, 试法, 靛袖答, 白袖答 }
-    patch 调查员:钟房 { 已验: 轮次, 密词: "", 余电: 调查员:钟房.余电 - 耗电 }
-    deliver 核答 { 轮次, 收条人, 密词, 试法, 靛袖答, 白袖答 }
+action UnsealAnswers(investigator: node, test_condition: SoundSource) requires write {
+    guard is_present(investigator) and investigator:BellRoom.secret_word != ""
+    guard test_condition == "静默" or investigator:BellRoom.charge_remaining >= 1
+    let charge_cost = match test_condition { "静默" => 0, _ => 1 }
+    let trial_number = investigator:BellRoom.completed_trials + 1
+    let bag_id = match trial_number { 1 => "bag1", 2 => "bag2", 3 => "bag3", 4 => "bag4", 5 => "bag5", _ => "bag6" }
+    let slip_recipient = investigator:BellRoom.slip_recipient
+    let secret_word = investigator:BellRoom.secret_word
+    let indigo_sleeve_answer = match slip_recipient { "靛袖" => secret_word, _ => "" }
+    let white_sleeve_answer = match { slip_recipient == "白袖" or test_condition == "正钟" => secret_word, _ => "" }
+    create node as bag id bag_id
+    patch bag:AnswerSheet {
+        investigator, trial_number, slip_recipient, secret_word, test_condition, indigo_sleeve_answer,
+        white_sleeve_answer
+    }
+    patch investigator:BellRoom {
+        completed_trials: trial_number, secret_word: "",
+        charge_remaining: investigator:BellRoom.charge_remaining - charge_cost
+    }
+    deliver answer_verification {
+        trial_number, slip_recipient, secret_word, test_condition, indigo_sleeve_answer, white_sleeve_answer
+    }
 }
-action 签裁书(调查员: node, 工号: 署名, 正钟: 处置) requires write {
-    guard 在场(调查员) and 调查员:钟房.已验 >= 2 and 调查员:钟房.密词 == ""
-    patch 调查员:裁书 {
-        工号, 正钟,
-        生计: match 工号 {
+action SignRuling(
+    investigator: node, employee_id_assignment: SignatoryChoice, main_bell: BellDisposition
+) requires write {
+    guard is_present(investigator)
+        and investigator:BellRoom.completed_trials >= 2
+        and investigator:BellRoom.secret_word == ""
+    patch investigator:Ruling {
+        employee_id_assignment, main_bell,
+        livelihood: match employee_id_assignment {
             "靛袖续任" => "靛袖领回工钱。白袖以新工名从学徒做起，失去十八年工龄。",
             "白袖续任" => "白袖领回工钱。靛袖交出工房，带着旧印卡去申请复议。",
             "两人联署" => "一份工钱平分，修钟单须两人同意。她们先谈谁值夜。",
             _ => "两人各领临时证。旧薪入托管，债单也一同冻结。",
         },
-        记忆: match 正钟 { "拆簧" => "往后两人各自做梦。白袖仍记得借来的那阵烫。", _ => "每逢正钟响，白袖又多了一段靛袖的生活。靛袖开始躲着人写信。" },
-        夜渡: match { 正钟 == "拆簧" => "没有报潮信号，夜渡停到换钟。", 调查员:钟房.余电 == 0 => "电池见底。末船停航，明早充电。", _ => "余电够发末班信号。船离了岸。" },
+        memory: match main_bell { "拆簧" => "往后两人各自做梦。白袖仍记得借来的那阵烫。", _ => "每逢正钟响，白袖又多了一段靛袖的生活。靛袖开始躲着人写信。" },
+        night_ferry: match {
+            main_bell == "拆簧" => "没有报潮信号，夜渡停到换钟。", investigator:BellRoom.charge_remaining == 0 => "电池见底。末船停航，明早充电。",
+            _ => "余电够发末班信号。船离了岸。"
+        },
     }
 }
-view 工房(调查员: node) {
-    project where 调查员 has 钟房 {
-        比对: 调查员:钟房.比对, 旁证: 调查员:钟房.旁证, 余电: 调查员:钟房.余电,
-        已验: 调查员:钟房.已验, 待开封: 调查员:钟房.密词 != "",
+view Workshop(investigator: node) {
+    project where investigator has BellRoom {
+        fingerprint_comparison: investigator:BellRoom.fingerprint_comparison,
+        supporting_evidence: investigator:BellRoom.supporting_evidence,
+        charge_remaining: investigator:BellRoom.charge_remaining,
+        completed_trials: investigator:BellRoom.completed_trials,
+        awaiting_unsealing: investigator:BellRoom.secret_word != "",
     }
 }
-view 盲证簿(调查员: node) {
-    scan 封袋 prefix (调查员) limit 6
-    project { 轮次: node:答卷.轮次, 收条人: node:答卷.收条人, 密词: node:答卷.密词,
-              试法: node:答卷.试法, 靛袖答: node:答卷.靛袖答, 白袖答: node:答卷.白袖答 }
+view BlindTestLog(investigator: node) {
+    scan by_sealed_bag prefix (investigator) limit 6
+    project { trial_number: node:AnswerSheet.trial_number, slip_recipient: node:AnswerSheet.slip_recipient, secret_word: node:AnswerSheet.secret_word,
+              test_condition: node:AnswerSheet.test_condition,
+              indigo_sleeve_answer: node:AnswerSheet.indigo_sleeve_answer,
+              white_sleeve_answer: node:AnswerSheet.white_sleeve_answer }
 }
-view 判后(调查员: node) {
-    project where 调查员 has 裁书 {
-        工号: 调查员:裁书.工号, 正钟: 调查员:裁书.正钟, 生计: 调查员:裁书.生计,
-        记忆: 调查员:裁书.记忆, 夜渡: 调查员:裁书.夜渡,
+view Aftermath(investigator: node) {
+    project where investigator has Ruling {
+        employee_id_assignment: investigator:Ruling.employee_id_assignment,
+        main_bell: investigator:Ruling.main_bell, livelihood: investigator:Ruling.livelihood,
+        memory: investigator:Ruling.memory, night_ferry: investigator:Ruling.night_ferry,
     }
 }

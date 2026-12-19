@@ -3,39 +3,105 @@ id: story.snowline
 match_packs: [story.snowline]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.snowline.Start: 开局
+    story.snowline.InspectFrost: 辨霜
+    story.snowline.ShareOxygen: 匀氧
+    story.snowline.TakeSled: 接橇
+    story.snowline.PlanMove: 定步
+    story.snowline.ResolveGust: 过风
+    rules.investigation.Profile: 人物
+    story.snowline.WindPass: 风口
+    story.snowline.BothRoutes: 双路
+    story.snowline.RollCall: 点名
+    rules.investigation.CheckHistory: 记录
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    requested_task: 托付
+    deploy_foil: 展箔
+    planned_move: 脚步
 actions:
-  start: { op: story.snowline.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 陆葵宁 } }
-  frost: { op: story.snowline.辨霜, label: 废棚辨霜（侦查）, defaults: { 调查员: $investigator } }
-  share: { op: story.snowline.匀氧, label: 匀两格氧并托付, defaults: { 调查员: $investigator } }
-  sled: { op: story.snowline.接橇, label: 三层亲自接橇, defaults: { 调查员: $investigator } }
-  plan: { op: story.snowline.定步, label: 定步与展箔, defaults: { 调查员: $investigator } }
-  tick: { op: story.snowline.过风, label: KP · 实过一阵, defaults: { 调查员: $investigator } }
+  start: { op: story.snowline.Start, label: 开局, defaults: { investigator: $investigator, name: 陆葵宁 } }
+  frost: { op: story.snowline.InspectFrost, label: 废棚辨霜（侦查）, defaults: { investigator: $investigator } }
+  share: { op: story.snowline.ShareOxygen, label: 匀两格氧并托付, defaults: { investigator: $investigator } }
+  sled: { op: story.snowline.TakeSled, label: 三层亲自接橇, defaults: { investigator: $investigator } }
+  plan: { op: story.snowline.PlanMove, label: 定步与展箔, defaults: { investigator: $investigator } }
+  tick: { op: story.snowline.ResolveGust, label: KP · 实过一阵, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   weather:
     kind: query
     title: 风口 · 来风层 5 在峰顶之上，0 已停
-    source: { op: story.snowline.风口, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.snowline.WindPass, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: gusts_elapsed, label: 已过阵数 }
+        - { field: last_gust_level, label: 上阵风层 }
+        - { field: incoming_gust_level, label: 来风层 }
+        - { field: abandoned_shelter, label: 废棚 }
+        - { field: foil_remaining, label: 余箔 }
+        - { field: last_gust_cover, label: 上阵遮护 }
+        - { field: pending_move, label: 待走 }
+        - { field: will_deploy_foil, label: 将展箔 }
+        - { field: qi_lan_next_level, label: 戚澜下一落点 }
   teams:
     kind: query
     title: 双路 · 0 营地 / 1 废棚 / 2 雪鞍 / 3 救生舱 / 4 峰顶
-    source: { op: story.snowline.双路, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.snowline.BothRoutes, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: my_level, label: 我层 }
+        - { field: my_warmth, label: 我温 }
+        - { field: my_oxygen, label: 我氧 }
+        - { field: my_status, label: 我 }
+        - { field: qi_level, label: 戚层 }
+        - { field: qi_warmth, label: 戚温 }
+        - { field: qi_oxygen, label: 戚氧 }
+        - { field: qi_lan, label: 戚澜 }
+        - { field: agreed_task, label: 口信 }
+        - { field: tang_wei, label: 唐苇 }
+        - { field: crystal_core, label: 晶芯 }
   end:
     kind: query
     title: 营地最后一次点名
-    source: { op: story.snowline.点名, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.snowline.RollCall, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: investigator_back_at_camp, label: 调查员回营 }
+        - { field: qi_lan_back_at_camp, label: 戚澜回营 }
+        - { field: tang_wei, label: 唐苇 }
+        - { field: crystal_core, label: 晶芯 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
 workspace:
   default_tabs: [{ page: snowline, pinned: true }]
   pages:

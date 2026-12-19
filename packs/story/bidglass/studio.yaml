@@ -3,39 +3,99 @@ id: story.bidglass
 match_packs: [story.bidglass]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.bidglass.Start: 开局
+    story.bidglass.FogGlass: 呵气
+    story.bidglass.MakeSecretDeal: 密约
+    story.bidglass.PlaceBid: 投标
+    story.bidglass.SettleLot: 交割
+    story.bidglass.CloseCase: 结案
+    rules.investigation.Profile: 人物
+    story.bidglass.BiddingDesk: 叫价台
+    story.bidglass.GoodsLedger: 货簿
+    rules.investigation.CheckHistory: 记录
+    story.bidglass.MorningPaper: 早报
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    buyer: 买家
+    bid_amount: 报价
+    method: 办法
+    release_air: 放气
 actions:
-  start: { op: story.bidglass.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 池照棠 } }
-  mist: { op: story.bidglass.呵气, label: 呵气（填新单号）, defaults: { 调查员: $investigator } }
-  pact: { op: story.bidglass.密约, label: 密约（交出保单）, defaults: { 调查员: $investigator } }
-  bid: { op: story.bidglass.投标, label: 投标（0 弃标）, defaults: { 调查员: $investigator } }
-  ship: { op: story.bidglass.交割, label: 交割, defaults: { 调查员: $investigator } }
-  finish: { op: story.bidglass.结案, label: 结案, defaults: { 调查员: $investigator } }
+  start: { op: story.bidglass.Start, label: 开局, defaults: { investigator: $investigator, name: 池照棠 } }
+  mist: { op: story.bidglass.FogGlass, label: 呵气（填新单号）, defaults: { investigator: $investigator } }
+  pact: { op: story.bidglass.MakeSecretDeal, label: 密约（交出保单）, defaults: { investigator: $investigator } }
+  bid: { op: story.bidglass.PlaceBid, label: 投标（0 弃标）, defaults: { investigator: $investigator } }
+  ship: { op: story.bidglass.SettleLot, label: 交割, defaults: { investigator: $investigator } }
+  finish: { op: story.bidglass.CloseCase, label: 结案, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 保险勘验员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   auction:
     kind: query
     title: 叫价台 · 我标 -1 待投，偷见底标 0 未知
-    source: { op: story.bidglass.叫价台, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.bidglass.BiddingDesk, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: current_lot, label: 拍品 }
+        - { field: silver_dollars, label: 银元 }
+        - { field: fire_tokens, label: 火签 }
+        - { field: insurance_policy, label: 保单 }
+        - { field: condensation_marks, label: 雾迹 }
+        - { field: glimpsed_rival_bid, label: 偷见底标 }
+        - { field: my_bid, label: 我标 }
+        - { field: hammer_price, label: 槌价 }
+        - { field: has_winning_bid, label: 中标 }
   ledger:
     kind: query
     title: 货簿 · 午夜前
-    source: { op: story.bidglass.货簿, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.bidglass.GoodsLedger, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: glass_cup, label: 料杯 }
+        - { field: air_cylinder, label: 风筒 }
+        - { field: glass_pillow, label: 料枕 }
+        - { field: breathless_count, label: 失息 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   news:
     kind: query
     title: 早报
-    source: { op: story.bidglass.早报, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.bidglass.MorningPaper, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: revived_count, label: 复苏 }
+        - { field: suffocated_count, label: 窒息 }
+        - { field: cylinder_core, label: 筒芯 }
+        - { field: legal_action, label: 追诉 }
 workspace:
   default_tabs: [{ page: bidglass, pinned: true }]
   pages:

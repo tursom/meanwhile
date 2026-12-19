@@ -3,40 +3,105 @@ id: story.timetable
 match_packs: [story.timetable]
 variables:
   inspector: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.timetable.Start: 开局
+    story.timetable.TakeRubbing: 取拓
+    story.timetable.TestHole: 试孔
+    story.timetable.PassExitGate: 出关
+    story.timetable.ClearPassenger: 通关
+    story.timetable.ChangeLines: 换线
+    story.timetable.SettleBoundary: 交界
+    rules.investigation.Profile: 人物
+    story.timetable.StationClock: 站钟
+    story.timetable.TicketBack: 票背
+    rules.investigation.CheckHistory: 记录
+    story.timetable.BoundaryBulletin: 交界公报
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    hole_number: 孔号
+    stamp: 印
+    method: 方式
+    traveler: 谁
+    train: 车
 actions:
-  start: { op: story.timetable.开局, label: 开局, defaults: { 调查员: $inspector, 姓名: 黎涟初 } }
-  rub: { op: story.timetable.取拓, label: 每站取拓（新单号）, defaults: { 调查员: $inspector } }
-  test: { op: story.timetable.试孔, label: 试孔（两分，每站两次）, defaults: { 调查员: $inspector } }
-  stamp: { op: story.timetable.出关, label: 一 · 出关, defaults: { 调查员: $inspector } }
-  papers: { op: story.timetable.通关, label: 二 · 逐人通关, defaults: { 调查员: $inspector } }
-  train: { op: story.timetable.换线, label: 三 · 换线, defaults: { 调查员: $inspector } }
-  press: { op: story.timetable.交界, label: 四 · 交界（终局）, defaults: { 调查员: $inspector } }
+  start: { op: story.timetable.Start, label: 开局, defaults: { investigator: $inspector, name: 黎涟初 } }
+  rub: { op: story.timetable.TakeRubbing, label: 每站取拓（新单号）, defaults: { investigator: $inspector } }
+  test: { op: story.timetable.TestHole, label: 试孔（两分，每站两次）, defaults: { investigator: $inspector } }
+  stamp: { op: story.timetable.PassExitGate, label: 一 · 出关, defaults: { investigator: $inspector } }
+  papers: { op: story.timetable.ClearPassenger, label: 二 · 逐人通关, defaults: { investigator: $inspector } }
+  train: { op: story.timetable.ChangeLines, label: 三 · 换线, defaults: { investigator: $inspector } }
+  press: { op: story.timetable.SettleBoundary, label: 四 · 交界（终局）, defaults: { investigator: $inspector } }
 modules:
   sheet:
     kind: query
     title: 联票复核员
-    source: { op: rules.investigation.人物, params: { 调查员: $inspector } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $inspector } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   clock:
     kind: query
     title: 站钟 · 全线用铁路时
-    source: { op: story.timetable.站钟, params: { 调查员: $inspector } }
-    viz: { type: kv }
+    source: { op: story.timetable.StationClock, params: { investigator: $inspector } }
+    viz:
+      type: kv
+      fields:
+        - { field: location, label: 地点 }
+        - { field: hour, label: 时 }
+        - { field: minute, label: 分 }
+        - { field: notice, label: 告示 }
+        - { field: rubbing_text, label: 拓文 }
+        - { field: test_count, label: 试次 }
+        - { field: water_trace, label: 水痕 }
   ticket:
     kind: query
     title: 票背 · 顺移六格归零
-    source: { op: story.timetable.票背, params: { 调查员: $inspector } }
-    viz: { type: kv }
+    source: { op: story.timetable.TicketBack, params: { investigator: $inspector } }
+    viz:
+      type: kv
+      fields:
+        - { field: gate_stamp, label: 关印 }
+        - { field: departure_time, label: 发车 }
+        - { field: huan_qiao, label: 桓荞 }
+        - { field: ling_mo, label: 铃陌 }
+        - { field: connection_time, label: 接驳 }
+        - { field: route, label: 路线 }
+        - { field: clockwise_offset, label: 顺移 }
+        - { field: base_map, label: 底图 }
   checks:
     kind: query
     title: 取拓记录
-    source: { op: rules.investigation.记录, params: { 调查员: $inspector } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $inspector } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   result:
     kind: query
     title: 交界公报
-    source: { op: story.timetable.交界公报, params: { 调查员: $inspector } }
-    viz: { type: kv }
+    source: { op: story.timetable.BoundaryBulletin, params: { investigator: $inspector } }
+    viz:
+      type: kv
+      fields:
+        - { field: operation, label: 操作 }
+        - { field: main_gate, label: 正门 }
+        - { field: secondary_gate, label: 副门 }
+        - { field: well_and_ferry, label: 井渡 }
+        - { field: passenger_stubs, label: 旅客存根 }
 workspace:
   default_tabs: [{ page: timetable, pinned: true }]
   pages:

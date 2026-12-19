@@ -81,6 +81,10 @@ JSON
 
 #### 用 `.mw` 编写蓝图
 
+仓库内置的 `packs/` 脚本统一用英文命名组件、事件、动作、视图、函数、字段和变量。剧情、玩家选项和注释可以用中文；操作名和参数名的中文显示写在 `studio.yaml` 的 `labels.ops` 和 `labels.params`，结果字段用 `viz` 的 `label`。这只是内置包的约定，不限制自编蓝图。
+
+调查规则与剧本改用英文标识符后，新建工作区使用新名称（如 `rules.investigation.CheckHistory`）。旧工作区仍按原锁定版本调用，请以该工作区的 `studio` 输出为准，不要直接替换旧包。
+
 在 VS Code 中可以安装 [Meanwhile Language Tools](editors/vscode/README.md)。用 VS Code 打开仓库根目录，进入 `packs/rpg/clothing/blueprint.mw`，在 `std.inventory::owns` 上按 F12 可跳到背包蓝图；运行 **Meanwhile: 检查当前蓝图** 会一起检查未保存的依赖。Linux x64 的 VSIX 内置 [Rust 语言服务器](tools/mw-lsp/README.md)，不要求另外安装 `mwc`。
 
 每个 UTF-8 源文件声明一个包。参阅[语言说明](docs/v2/meanwhile_language.md)和[组件成员示例](tests/sdk/fixtures/battle.mw)。例如将以下内容保存为 `label.mw`：

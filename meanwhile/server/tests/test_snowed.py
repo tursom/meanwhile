@@ -7,53 +7,53 @@ def test_snowed_coal_and_testimony():
     with ephemeral_server() as server:
         d = Desk(server, 'snowed', 'investigator')
         r = ref('investigator')
-        for view in ('夜账', '白砖与雪', '天明'):
-            assert not d.read(view, 调查员=r)
-        d.act('问话', 调查员=r, 找谁='罗婆', reject=True)
-        d.act('开局', author=True, 调查员=r, 姓名='池霁川')
-        d.act('添炭', 调查员=r, reject=True)
-        d.act('问话', 调查员=r, 找谁='罗婆')
-        d.act('问话', 调查员=r, 找谁='罗婆', reject=True)
-        d.act('试步', 调查员=r, 跺脚数=3)
-        d.act('守夜', 调查员=r, 排座='让出我的座', reject=True)
-        roll, = d.act('踏雪', 调查员=r, 单号='lowwindow')
-        check, = d.read('rules.investigation.记录', 调查员=r)
-        assert check['目标'] == 55 and 1 <= check['点数'] == roll['点数'] <= 100
-        assert check['成功'] == ('蓝绳' in d.read('夜账', 调查员=r)[0]['窗下']) == (roll['点数'] <= 55)
-        d.act('守夜', 调查员=r, 排座='举证同坐', reject=True)
-        if not check['成功']:
-            d.act('查琴箱', 调查员=r, reject=True)
-            d.act('问话', 调查员=r, 找谁='邵准')
-            d.act('查琴箱', 调查员=r, reject=True)
-        d.act('添炭', 调查员=r)
-        d.act('查琴箱', 调查员=r)
-        d.act('查琴箱', 调查员=r, reject=True)
-        fire, = d.read('夜账', 调查员=r)
-        assert fire['炉温'] == (3 if check['成功'] else 2) and fire['炭筐'] == 2
-        d.act('守夜', 调查员=r, 排座='举证同坐')
-        end, = d.read('天明', 调查员=r)
-        assert '撤了' in end['门边'] and '煮粥' in end['早饭'] and '认了' in end['琴声']
-        d.act('添炭', 调查员=r, reject=True)
-        d.act('守夜', 调查员=r, 排座='让闻杏坐门边', reject=True)
-        assert d.read('夜账', 调查员=r) == [fire]
+        for view in ('NightLedger', 'WhiteTilesAndSnow', 'Daybreak'):
+            assert not d.read(view, investigator=r)
+        d.act('QuestionTablemate', investigator=r, interviewee='罗婆', reject=True)
+        d.act('Start', author=True, investigator=r, name='池霁川')
+        d.act('AddCharcoal', investigator=r, reject=True)
+        d.act('QuestionTablemate', investigator=r, interviewee='罗婆')
+        d.act('QuestionTablemate', investigator=r, interviewee='罗婆', reject=True)
+        d.act('TestFootsteps', investigator=r, stomp_count=3)
+        d.act('KeepVigil', investigator=r, seating='让出我的座', reject=True)
+        roll, = d.act('InspectSnowTracks', investigator=r, check_id='lowwindow')
+        check, = d.read('rules.investigation.CheckHistory', investigator=r)
+        assert check['target'] == 55 and 1 <= check['roll'] == roll['roll'] <= 100
+        assert check['success'] == ('蓝绳' in d.read('NightLedger', investigator=r)[0]['below_window']) == (roll['roll'] <= 55)
+        d.act('KeepVigil', investigator=r, seating='举证同坐', reject=True)
+        if not check['success']:
+            d.act('InspectInstrumentCase', investigator=r, reject=True)
+            d.act('QuestionTablemate', investigator=r, interviewee='邵准')
+            d.act('InspectInstrumentCase', investigator=r, reject=True)
+        d.act('AddCharcoal', investigator=r)
+        d.act('InspectInstrumentCase', investigator=r)
+        d.act('InspectInstrumentCase', investigator=r, reject=True)
+        fire, = d.read('NightLedger', investigator=r)
+        assert fire['stove_heat'] == (3 if check['success'] else 2) and fire['charcoal_baskets'] == 2
+        d.act('KeepVigil', investigator=r, seating='举证同坐')
+        end, = d.read('Daybreak', investigator=r)
+        assert '撤了' in end['by_the_door'] and '煮粥' in end['breakfast'] and '认了' in end['instrument_sound']
+        d.act('AddCharcoal', investigator=r, reject=True)
+        d.act('KeepVigil', investigator=r, seating='让闻杏坐门边', reject=True)
+        assert d.read('NightLedger', investigator=r) == [fire]
 
 
 def test_snowed_repeat_with_different_rhythm():
     with ephemeral_server() as server:
         d = Desk(server, 'snowed', 'investigator')
         r = ref('investigator')
-        d.act('开局', author=True, 调查员=r, 姓名='池霁川')
-        d.act('试步', 调查员=r, 跺脚数=1)
-        d.act('踏雪', 调查员=r, 单号='one')
-        assert not d.read('白砖与雪', 调查员=r)[0]['足以作证']
-        d.act('试步', 调查员=r, 跺脚数=4, reject=True)
-        d.act('添炭', 调查员=r)
-        d.act('试步', 调查员=r, 跺脚数=1, reject=True)
-        d.act('试步', 调查员=r, 跺脚数=4)
-        d.act('踏雪', 调查员=r, 单号='four')
-        tracks, = d.read('白砖与雪', 调查员=r)
-        assert (tracks['上回雪印'], tracks['本回雪印'], tracks['厅内待验']) == (1, 4, 0)
-        assert tracks['足以作证'] and len(d.read('rules.investigation.记录', 调查员=r)) == 2
-        d.act('守夜', 调查员=r, 排座='举证同坐')
-        end, = d.read('天明', 调查员=r)
-        assert '热水' in end['早饭'] and '饱嗝' in end['琴声']
+        d.act('Start', author=True, investigator=r, name='池霁川')
+        d.act('TestFootsteps', investigator=r, stomp_count=1)
+        d.act('InspectSnowTracks', investigator=r, check_id='one')
+        assert not d.read('WhiteTilesAndSnow', investigator=r)[0]['sufficient_evidence']
+        d.act('TestFootsteps', investigator=r, stomp_count=4, reject=True)
+        d.act('AddCharcoal', investigator=r)
+        d.act('TestFootsteps', investigator=r, stomp_count=1, reject=True)
+        d.act('TestFootsteps', investigator=r, stomp_count=4)
+        d.act('InspectSnowTracks', investigator=r, check_id='four')
+        tracks, = d.read('WhiteTilesAndSnow', investigator=r)
+        assert (tracks['previous_snow_tracks'], tracks['current_snow_tracks'], tracks['pending_hall_test']) == (1, 4, 0)
+        assert tracks['sufficient_evidence'] and len(d.read('rules.investigation.CheckHistory', investigator=r)) == 2
+        d.act('KeepVigil', investigator=r, seating='举证同坐')
+        end, = d.read('Daybreak', investigator=r)
+        assert '热水' in end['breakfast'] and '饱嗝' in end['instrument_sound']

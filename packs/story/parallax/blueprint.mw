@@ -1,95 +1,151 @@
 pack story.parallax @1
 use rules.investigation @1
 
-enum 席次 { "苓贺", "贺苓", "双苓", "双贺" }
-enum 先后 { "东早", "齐平", "东晚" }
-enum 终星 { "沈苓", "贺鸣", "撤镜" }
-component 观测夜 on node requires rules.investigation::档案 {
-    旧报: str = "", 已封: bool = false, 正排: 先后 = "齐平", 倒排: 先后 = "齐平", 同读: 先后 = "齐平",
-    正次: int = 0, 倒次: int = 0, 苓次: int = 0, 贺次: int = 0, 已用: int = 0,
-    错报: int = 0, 已揭: bool = false, 研究结论: str = "", 终报: str = "",
+enum ObserverPairing { "苓贺", "贺苓", "双苓", "双贺" }
+enum TimingOrder { "东早", "齐平", "东晚" }
+enum FinalObservationChoice { "沈苓", "贺鸣", "撤镜" }
+component ObservationNight on node requires rules.investigation::Sheet {
+    previous_report: str = "", predictions_sealed: bool = false, forward_prediction: TimingOrder = "齐平",
+    reverse_prediction: TimingOrder = "齐平", same_reader_prediction: TimingOrder = "齐平",
+    forward_trial: int = 0, reverse_trial: int = 0, shen_ling_only_trial: int = 0, he_ming_only_trial: int = 0,
+    trials_used: int = 0,
+    prediction_errors: int = 0, unblinded: bool = false, research_conclusion: str = "", final_report: str = "",
 }
-component 星条 on node { 调查员: node, 序: int, 排席: 席次, 预报: 先后, 东毫秒: int, 西毫秒: int, 实测: 先后 }
-index 掩星序 on 星条 order by (调查员, 序, entity_id)
+component OccultationRecord on node {
+    investigator: node, trial_number: int, pairing: ObserverPairing, prediction: TimingOrder, east_offset_ms: int,
+    west_offset_ms: int, observed_order: TimingOrder
+}
+index by_occultation_order on OccultationRecord order by (investigator, trial_number, entity_id)
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:观测夜 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:ObservationNight {}
 }
-action 追帧(调查员: node, 单号: str) requires write {
-    guard 调查员 has 观测夜 and not 调查员:观测夜.已封 and 调查员:观测夜.旧报 == ""
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "沿昨夜丢包处追查山脊缓存的首帧回条", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:观测夜 { 旧报: match {
-        点数 <= 目标 => "西站换过钟。换前换后，只要沈苓先看，消光沿都早四毫秒。贺鸣接手后晚四毫秒。",
+action TraceFirstFrame(investigator: node, check_id: str) requires write {
+    guard investigator has ObservationNight
+        and not investigator:ObservationNight.predictions_sealed
+        and investigator:ObservationNight.previous_report == ""
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "沿昨夜丢包处追查山脊缓存的首帧回条", target, roll, sanity_loss: 0
+    }
+    patch investigator:ObservationNight { previous_report: match {
+        roll <= target => "西站换过钟。换前换后，只要沈苓先看，消光沿都早四毫秒。贺鸣接手后晚四毫秒。",
         _ => "回条碎了。西站说值班车有一份授时台的语音录音。",
     } }
 }
-action 封存(调查员: node, 正排: 先后, 倒排: 先后, 同读: 先后) requires write {
-    guard 调查员 has 观测夜 and not 调查员:观测夜.已封
-    patch 调查员:观测夜 { 已封: true, 正排, 倒排, 同读 }
-}
-action 联测(调查员: node, 排席: 席次) requires write {
-    guard 调查员 has 观测夜 and 调查员:观测夜.已封 and not 调查员:观测夜.已揭
-    guard match 排席 {
-        "苓贺" => 调查员:观测夜.正次, "贺苓" => 调查员:观测夜.倒次,
-        "双苓" => 调查员:观测夜.苓次, _ => 调查员:观测夜.贺次,
-    } == 0
-    let 正 = 调查员:观测夜.正次
-    let 倒 = 调查员:观测夜.倒次
-    let 苓 = 调查员:观测夜.苓次
-    let 贺 = 调查员:观测夜.贺次
-    let 序 = 调查员:观测夜.已用 + 1
-    let 星号 = match 序 { 1 => "arc1", 2 => "arc2", 3 => "arc3", _ => "arc4" }
-    let 预报 = match 排席 { "苓贺" => 调查员:观测夜.正排, "贺苓" => 调查员:观测夜.倒排, _ => 调查员:观测夜.同读 }
-    let 东毫秒 = match { 排席 == "苓贺" or 排席 == "双苓" => -4, _ => 4 }
-    let 西毫秒 = match { 排席 == "贺苓" or 排席 == "双苓" => -4, _ => 4 }
-    let 实测 = match { 东毫秒 < 西毫秒 => "东早", 东毫秒 > 西毫秒 => "东晚", _ => "齐平" }
-    create node as 条 id 星号
-    patch 条:星条 { 调查员, 序, 排席, 预报, 东毫秒, 西毫秒, 实测 }
-    patch 调查员:观测夜 {
-        错报: 调查员:观测夜.错报 + match { 实测 == 预报 => 0, _ => 1 },
-        正次: match 排席 { "苓贺" => 序, _ => 正 }, 倒次: match 排席 { "贺苓" => 序, _ => 倒 },
-        苓次: match 排席 { "双苓" => 序, _ => 苓 }, 贺次: match 排席 { "双贺" => 序, _ => 贺 }, 已用: 序,
+action SealPredictions(
+    investigator: node, forward_prediction: TimingOrder, reverse_prediction: TimingOrder,
+    same_reader_prediction: TimingOrder
+) requires write {
+    guard investigator has ObservationNight and not investigator:ObservationNight.predictions_sealed
+    patch investigator:ObservationNight {
+        predictions_sealed: true, forward_prediction, reverse_prediction, same_reader_prediction
     }
 }
-action 揭盲(调查员: node) requires write {
-    guard 调查员 has 观测夜 and not 调查员:观测夜.已揭
-    guard 调查员:观测夜.正次 > 0 and 调查员:观测夜.倒次 > 0 and 调查员:观测夜.苓次 + 调查员:观测夜.贺次 > 0
-    patch 调查员:观测夜 { 已揭: true, 研究结论: match {
-        调查员:观测夜.错报 == 0 => "三项预报全中。联席会接受首读者校正表。",
-        调查员:观测夜.已用 == 4 => "原预报有误。两次同读绝对残差反号，联席会准予试用校正表，须另夜复核。",
+action ObserveTogether(investigator: node, pairing: ObserverPairing) requires write {
+    guard investigator has ObservationNight
+        and investigator:ObservationNight.predictions_sealed
+        and not investigator:ObservationNight.unblinded
+    guard match pairing {
+        "苓贺" => investigator:ObservationNight.forward_trial, "贺苓" => investigator:ObservationNight.reverse_trial,
+        "双苓" => investigator:ObservationNight.shen_ling_only_trial,
+        _ => investigator:ObservationNight.he_ming_only_trial,
+    } == 0
+    let prior_forward_trial = investigator:ObservationNight.forward_trial
+    let prior_reverse_trial = investigator:ObservationNight.reverse_trial
+    let prior_shen_ling_trial = investigator:ObservationNight.shen_ling_only_trial
+    let prior_he_ming_trial = investigator:ObservationNight.he_ming_only_trial
+    let trial_number = investigator:ObservationNight.trials_used + 1
+    let star_id = match trial_number { 1 => "arc1", 2 => "arc2", 3 => "arc3", _ => "arc4" }
+    let prediction = match pairing {
+        "苓贺" => investigator:ObservationNight.forward_prediction,
+        "贺苓" => investigator:ObservationNight.reverse_prediction,
+        _ => investigator:ObservationNight.same_reader_prediction
+    }
+    let east_offset_ms = match { pairing == "苓贺" or pairing == "双苓" => -4, _ => 4 }
+    let west_offset_ms = match { pairing == "贺苓" or pairing == "双苓" => -4, _ => 4 }
+    let observed_order = match {
+        east_offset_ms < west_offset_ms => "东早", east_offset_ms > west_offset_ms => "东晚", _ => "齐平"
+    }
+    create node as observation id star_id
+    patch observation:OccultationRecord {
+        investigator, trial_number, pairing, prediction, east_offset_ms, west_offset_ms, observed_order
+    }
+    patch investigator:ObservationNight {
+        prediction_errors: investigator:ObservationNight.prediction_errors + match {
+            observed_order == prediction => 0, _ => 1
+        },
+        forward_trial: match pairing { "苓贺" => trial_number, _ => prior_forward_trial },
+        reverse_trial: match pairing { "贺苓" => trial_number, _ => prior_reverse_trial },
+        shen_ling_only_trial: match pairing { "双苓" => trial_number, _ => prior_shen_ling_trial },
+        he_ming_only_trial: match pairing { "双贺" => trial_number, _ => prior_he_ming_trial },
+        trials_used: trial_number,
+    }
+}
+action UnblindResults(investigator: node) requires write {
+    guard investigator has ObservationNight and not investigator:ObservationNight.unblinded
+    guard investigator:ObservationNight.forward_trial > 0
+        and investigator:ObservationNight.reverse_trial > 0
+        and investigator:ObservationNight.shen_ling_only_trial + investigator:ObservationNight.he_ming_only_trial > 0
+    patch investigator:ObservationNight { unblinded: true, research_conclusion: match {
+        investigator:ObservationNight.prediction_errors == 0 => "三项预报全中。联席会接受首读者校正表。",
+        investigator:ObservationNight.trials_used == 4 => "原预报有误。两次同读绝对残差反号，联席会准予试用校正表，须另夜复核。",
         _ => "原预报有误。只收探索记录，两站下季机时被撤。",
     } }
 }
-action 守主星(调查员: node, 首读: 终星, 移窗毫秒: int) requires write {
-    guard 调查员 has 观测夜 and 调查员:观测夜.已揭 and 调查员:观测夜.终报 == ""
-    guard 移窗毫秒 >= -8 and 移窗毫秒 <= 8 and (首读 != "撤镜" or 移窗毫秒 == 0)
-    patch 调查员:观测夜 { 终报: match {
-        首读 == "撤镜" => "两站合盖。十九年一次的直径测量空缺，两人仍能在冬夜找到引路星。",
-        首读 == "沈苓" and 移窗毫秒 == -4 => "两站都录到末道亮纹。沈苓此后带队过垭口，只能请人指出引路星。",
-        首读 == "贺鸣" and 移窗毫秒 == 4 => "两站都录到末道亮纹。贺鸣再教女儿认星时，指着他眼里的黑处。",
-        首读 == "沈苓" => "采样门错过亮纹。沈苓的冬天仍永远少了引路星。",
+action WatchPrimaryStar(
+    investigator: node, first_reader: FinalObservationChoice, window_shift_ms: int
+) requires write {
+    guard investigator has ObservationNight
+        and investigator:ObservationNight.unblinded
+        and investigator:ObservationNight.final_report == ""
+    guard window_shift_ms >= -8 and window_shift_ms <= 8 and (first_reader != "撤镜" or window_shift_ms == 0)
+    patch investigator:ObservationNight { final_report: match {
+        first_reader == "撤镜" => "两站合盖。十九年一次的直径测量空缺，两人仍能在冬夜找到引路星。",
+        first_reader == "沈苓" and window_shift_ms == -4 => "两站都录到末道亮纹。沈苓此后带队过垭口，只能请人指出引路星。",
+        first_reader == "贺鸣" and window_shift_ms == 4 => "两站都录到末道亮纹。贺鸣再教女儿认星时，指着他眼里的黑处。",
+        first_reader == "沈苓" => "采样门错过亮纹。沈苓的冬天仍永远少了引路星。",
         _ => "采样门错过亮纹。贺鸣再也看不见女儿指的引路星。",
     } }
 }
-view 值夜簿(调查员: node) {
-    project where 调查员 has 观测夜 {
-        旧报: 调查员:观测夜.旧报, 已封: 调查员:观测夜.已封, 已用: 调查员:观测夜.已用,
-        正排: match { 调查员:观测夜.已封 => 调查员:观测夜.正排, _ => null },
-        倒排: match { 调查员:观测夜.已封 => 调查员:观测夜.倒排, _ => null },
-        同读: match { 调查员:观测夜.已封 => 调查员:观测夜.同读, _ => null },
-        已揭: 调查员:观测夜.已揭, 研究结论: 调查员:观测夜.研究结论, 终报: 调查员:观测夜.终报,
+view NightLog(investigator: node) {
+    project where investigator has ObservationNight {
+        previous_report: investigator:ObservationNight.previous_report,
+        predictions_sealed: investigator:ObservationNight.predictions_sealed,
+        trials_used: investigator:ObservationNight.trials_used,
+        forward_prediction: match {
+            investigator:ObservationNight.predictions_sealed => investigator:ObservationNight.forward_prediction,
+            _ => null
+        },
+        reverse_prediction: match {
+            investigator:ObservationNight.predictions_sealed => investigator:ObservationNight.reverse_prediction,
+            _ => null
+        },
+        same_reader_prediction: match {
+            investigator:ObservationNight.predictions_sealed => investigator:ObservationNight.same_reader_prediction,
+            _ => null
+        },
+        unblinded: investigator:ObservationNight.unblinded,
+        research_conclusion: investigator:ObservationNight.research_conclusion,
+        final_report: investigator:ObservationNight.final_report,
     }
 }
-view 盲表(调查员: node) {
-    scan 掩星序 prefix (调查员) limit 4
+view BlindedReadings(investigator: node) {
+    scan by_occultation_order prefix (investigator) limit 4
     project {
-        序: node:星条.序, 排席: node:星条.排席, 预报: node:星条.预报,
-        东毫秒: match { 调查员:观测夜.已揭 => node:星条.东毫秒, _ => null },
-        西毫秒: match { 调查员:观测夜.已揭 => node:星条.西毫秒, _ => null },
-        实测: match { 调查员:观测夜.已揭 => node:星条.实测, _ => null },
+        trial_number: node:OccultationRecord.trial_number, pairing: node:OccultationRecord.pairing,
+        prediction: node:OccultationRecord.prediction,
+        east_offset_ms: match {
+            investigator:ObservationNight.unblinded => node:OccultationRecord.east_offset_ms, _ => null
+        },
+        west_offset_ms: match {
+            investigator:ObservationNight.unblinded => node:OccultationRecord.west_offset_ms, _ => null
+        },
+        observed_order: match {
+            investigator:ObservationNight.unblinded => node:OccultationRecord.observed_order, _ => null
+        },
     }
 }

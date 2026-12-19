@@ -1,91 +1,146 @@
 pack story.downbeat @1
 use rules.investigation @1
 
-enum 推子 { "正送", "静音", "反相" }
-enum 队员 { "主唱", "键盘", "鼓手" }
-enum 播法 { "封存", "整轨公开", "剪段公开" }
-component 控台 on node requires rules.investigation::档案 {
-    余格: int min 0 = 7, 贴条: str = "", 回放: int = 0, 净灯: bool = false, 净话: bool = false,
-    唱答: str = "", 键答: str = "", 鼓答: str = "", 许可: str = "",
+enum FaderSetting { "正送", "静音", "反相" }
+enum BandMember { "主唱", "键盘", "鼓手" }
+enum ReleaseMode { "封存", "整轨公开", "剪段公开" }
+component MixingConsole on node requires rules.investigation::Sheet {
+    slots_remaining: int min 0 = 7, gain_label: str = "", playback_count: int = 0,
+    lighting_cues_isolated: bool = false, speech_isolated: bool = false,
+    singer_reply: str = "", keyboardist_reply: str = "", drummer_reply: str = "", edit_approval: str = "",
 }
-component 监听单 on node { 本人: node, 次: int, 唱: 推子, 键: 推子, 鼓: 推子, 灯: int, 话: int, 耳机: str }
-index 回听 on 监听单 order by (本人, 次, entity_id)
-component 首演 on node { 对讲轨: 播法, 台前: str, 台后: str }
+component MonitorRecord on node {
+    owner: node, mix_number: int, vocals: FaderSetting, keys: FaderSetting, drums: FaderSetting,
+    lighting_cue_level: int, speech_level: int, headphone_output: str
+}
+index by_playback_order on MonitorRecord order by (owner, mix_number, entity_id)
+component Premiere on node { talkback_track: ReleaseMode, onstage: str, backstage: str }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:控台 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:MixingConsole {}
 }
-fn 在场(人: node) -> bool { return 人 has 控台 and 人 lacks 首演 }
-fn 问过(人: node) -> bool { return 人:控台.唱答 != "" or 人:控台.键答 != "" or 人:控台.鼓答 != "" }
-action 查跳线(调查员: node, 单号: str) requires write {
-    guard 在场(调查员) and 调查员:控台.贴条 == "" and 调查员:控台.余格 > 1
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "辨认三路返送的褪色增益表", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:控台 { 余格: 调查员:控台.余格 - 1, 贴条: match {
-        点数 <= 目标 => "唱、键、鼓：灯为 +2、−1、−1；话为 +1、+1、−2。",
+fn is_present(person: node) -> bool { return person has MixingConsole and person lacks Premiere }
+fn has_interviewed_anyone(person: node) -> bool {
+    return person:MixingConsole.singer_reply != ""
+        or person:MixingConsole.keyboardist_reply != ""
+        or person:MixingConsole.drummer_reply != ""
+}
+action InspectPatchCables(investigator: node, check_id: str) requires write {
+    guard is_present(investigator)
+        and investigator:MixingConsole.gain_label == ""
+        and investigator:MixingConsole.slots_remaining > 1
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "辨认三路返送的褪色增益表", target, roll, sanity_loss: 0
+    }
+    patch investigator:MixingConsole { slots_remaining: investigator:MixingConsole.slots_remaining - 1, gain_label: match {
+        roll <= target => "唱、键、鼓：灯为 +2、−1、−1；话为 +1、+1、−2。",
         _ => "只认出背面铅笔字：同量相减。画表的人在换鼓皮。" } }
 }
-action 单谈(调查员: node, 找谁: 队员) requires write {
-    guard 在场(调查员) and 调查员:控台.余格 > 0
-    guard match 找谁 { "主唱" => 调查员:控台.唱答 == "", "键盘" => 调查员:控台.键答 == "", "鼓手" => 调查员:控台.鼓答 == "" }
-    patch 调查员:控台 {
-        余格: 调查员:控台.余格 - 1,
-        唱答: match 找谁 { "主唱" => "乔津摊开报名表：我报的是独创。弟弟肯一起签，我可以撤奖换双署名。", _ => 调查员:控台.唱答 },
-        键答: match 找谁 { "键盘" => "乔秧翻出三月的逆行灯谱：我想署名。家里的话别放，能让我先听听切口吗？", _ => 调查员:控台.键答 },
-        鼓答: match 找谁 { "鼓手" => "袁芮在鼓皮上画了两对等号：键鼓的灯一样，唱键的话一样。每次只留一对，翻一路。", _ => 调查员:控台.鼓答 },
+action TalkPrivately(investigator: node, band_member: BandMember) requires write {
+    guard is_present(investigator) and investigator:MixingConsole.slots_remaining > 0
+    guard match band_member {
+        "主唱" => investigator:MixingConsole.singer_reply == "",
+        "键盘" => investigator:MixingConsole.keyboardist_reply == "",
+        "鼓手" => investigator:MixingConsole.drummer_reply == ""
+    }
+    patch investigator:MixingConsole {
+        slots_remaining: investigator:MixingConsole.slots_remaining - 1,
+        singer_reply: match band_member {
+            "主唱" => "乔津摊开报名表：我报的是独创。弟弟肯一起签，我可以撤奖换双署名。", _ => investigator:MixingConsole.singer_reply
+        },
+        keyboardist_reply: match band_member {
+            "键盘" => "乔秧翻出三月的逆行灯谱：我想署名。家里的话别放，能让我先听听切口吗？", _ => investigator:MixingConsole.keyboardist_reply
+        },
+        drummer_reply: match band_member {
+            "鼓手" => "袁芮在鼓皮上画了两对等号：键鼓的灯一样，唱键的话一样。每次只留一对，翻一路。", _ => investigator:MixingConsole.drummer_reply
+        },
     }
 }
-fn 电平(路: 推子) -> int { return match 路 { "正送" => 1, "静音" => 0, "反相" => -1 } }
-action 试混(调查员: node, 唱: 推子, 键: 推子, 鼓: 推子) requires write {
-    guard 在场(调查员) and (调查员:控台.余格 > 1 or (问过(调查员) and 调查员:控台.余格 > 0))
-    guard 唱 != "静音" or 键 != "静音" or 鼓 != "静音"
-    let 灯 = 2 * 电平(唱) - 电平(键) - 电平(鼓)
-    let 话 = 电平(唱) + 电平(键) - 2 * 电平(鼓)
-    let 耳机 = match {
-        灯 == 0 and 话 == 0 => "表针归零，三路合起来一片静。",
-        灯 == 0 => "乔秧：灯到墙根别灭。让最后一排先放下手，一排一排还给台上。……姐，退学的事先别告诉爸。",
-        话 == 0 => "四响由近到远，空两拍，再由远到近。第二拍末有个双击。",
+fn signal_level(channel: FaderSetting) -> int { return match channel { "正送" => 1, "静音" => 0, "反相" => -1 } }
+action TestMix(investigator: node, vocals: FaderSetting, keys: FaderSetting, drums: FaderSetting) requires write {
+    guard is_present(investigator)
+        and (
+            investigator:MixingConsole.slots_remaining > 1
+                or (has_interviewed_anyone(investigator) and investigator:MixingConsole.slots_remaining > 0)
+        )
+    guard vocals != "静音" or keys != "静音" or drums != "静音"
+    let lighting_cue_level = 2 * signal_level(vocals) - signal_level(keys) - signal_level(drums)
+    let speech_level = signal_level(vocals) + signal_level(keys) - 2 * signal_level(drums)
+    let headphone_output = match {
+        lighting_cue_level == 0 and speech_level == 0 => "表针归零，三路合起来一片静。",
+        lighting_cue_level == 0 => "乔秧：灯到墙根别灭。让最后一排先放下手，一排一排还给台上。……姐，退学的事先别告诉爸。",
+        speech_level == 0 => "四响由近到远，空两拍，再由远到近。第二拍末有个双击。",
         _ => "脉冲盖住了人声，只听出‘最后一排’和一声‘姐’。",
     }
-    let 次 = 调查员:控台.回放 + 1
-    let 编号 = match 次 { 1 => "mix1", 2 => "mix2", 3 => "mix3", 4 => "mix4", 5 => "mix5", _ => "mix6" }
-    create node as 单 id 编号
-    patch 单:监听单 { 本人: 调查员, 次, 唱, 键, 鼓, 灯, 话, 耳机 }
-    patch 调查员:控台 { 余格: 调查员:控台.余格 - 1, 回放: 次,
-        净灯: 调查员:控台.净灯 or (灯 != 0 and 话 == 0), 净话: 调查员:控台.净话 or (话 != 0 and 灯 == 0) }
-    deliver 听感 { 次, 唱, 键, 鼓, 灯, 话, 耳机 }
+    let mix_number = investigator:MixingConsole.playback_count + 1
+    let mix_id = match mix_number { 1 => "mix1", 2 => "mix2", 3 => "mix3", 4 => "mix4", 5 => "mix5", _ => "mix6" }
+    create node as monitor_record id mix_id
+    patch monitor_record:MonitorRecord {
+        owner: investigator, mix_number, vocals, keys, drums, lighting_cue_level, speech_level, headphone_output
+    }
+    patch investigator:MixingConsole { slots_remaining: investigator:MixingConsole.slots_remaining - 1, playback_count: mix_number,
+        lighting_cues_isolated: investigator:MixingConsole.lighting_cues_isolated
+            or (lighting_cue_level != 0 and speech_level == 0),
+        speech_isolated: investigator:MixingConsole.speech_isolated
+            or (speech_level != 0 and lighting_cue_level == 0) }
+    deliver listening_report { mix_number, vocals, keys, drums, lighting_cue_level, speech_level, headphone_output }
 }
-action 核剪(调查员: node) requires write {
-    guard 在场(调查员) and 调查员:控台.余格 > 0 and 调查员:控台.许可 == ""
-    guard 调查员:控台.净灯 and 调查员:控台.净话 and 调查员:控台.键答 != ""
-    patch 调查员:控台 { 余格: 调查员:控台.余格 - 1, 许可: "按双击切在‘姐’前。乔秧听过，签准只播前段。" }
-}
-action 交台(调查员: node, 对讲轨: 播法) requires write {
-    guard 在场(调查员) and 问过(调查员) and 调查员:控台.回放 > 0
-    guard match 对讲轨 { "封存" => true, "整轨公开" => 调查员:控台.净话, "剪段公开" => 调查员:控台.许可 != "" }
-    let 联签 = 调查员:控台.唱答 != "" and 调查员:控台.键答 != ""
-    patch 调查员:首演 { 对讲轨, 台前: match {
-        对讲轨 == "封存" and 联签 => "姐弟赶在封表前联签撤奖。灯亮时，字幕已有两个人的名字。",
-        对讲轨 == "封存" => "独创报名照旧。最后一排把手放下时，字幕只有乔津。",
-        对讲轨 == "整轨公开" => "整段对讲随直播流出。评委冻结独创奖，父亲听见了退学的事。",
-        _ => "全场听着乔秧的指挥练了一遍。评委改列合作展演，不发奖金。" },
-        台后: match { 对讲轨 == "整轨公开" => "乔秧拔掉对讲线，拒录下一场。",
-            对讲轨 == "封存" and 联签 == false => "乔秧把灯谱收回琴盒，要求复议。",
-            _ => "姐弟商量怎么付下月的排练费。退学的事留给乔秧自己说。" } }
-}
-view 倒计时(调查员: node) {
-    project where 调查员 has 控台 {
-        余格: 调查员:控台.余格, 贴条: 调查员:控台.贴条, 净灯: 调查员:控台.净灯, 净话: 调查员:控台.净话,
-        主唱: 调查员:控台.唱答, 键盘: 调查员:控台.键答, 鼓手: 调查员:控台.鼓答, 许可: 调查员:控台.许可,
+action ReviewEdit(investigator: node) requires write {
+    guard is_present(investigator)
+        and investigator:MixingConsole.slots_remaining > 0
+        and investigator:MixingConsole.edit_approval == ""
+    guard investigator:MixingConsole.lighting_cues_isolated
+        and investigator:MixingConsole.speech_isolated
+        and investigator:MixingConsole.keyboardist_reply != ""
+    patch investigator:MixingConsole {
+        slots_remaining: investigator:MixingConsole.slots_remaining - 1, edit_approval: "按双击切在‘姐’前。乔秧听过，签准只播前段。"
     }
 }
-view 分轨表(调查员: node) {
-    scan 回听 prefix (调查员) limit 6
-    project { 次: node:监听单.次, 唱: node:监听单.唱, 键: node:监听单.键, 鼓: node:监听单.鼓, 灯: node:监听单.灯, 话: node:监听单.话, 耳机: node:监听单.耳机 }
+action HandOverConsole(investigator: node, talkback_track: ReleaseMode) requires write {
+    guard is_present(investigator)
+        and has_interviewed_anyone(investigator)
+        and investigator:MixingConsole.playback_count > 0
+    guard match talkback_track {
+        "封存" => true, "整轨公开" => investigator:MixingConsole.speech_isolated,
+        "剪段公开" => investigator:MixingConsole.edit_approval != ""
+    }
+    let joint_signature = investigator:MixingConsole.singer_reply != ""
+        and investigator:MixingConsole.keyboardist_reply != ""
+    patch investigator:Premiere { talkback_track, onstage: match {
+        talkback_track == "封存" and joint_signature => "姐弟赶在封表前联签撤奖。灯亮时，字幕已有两个人的名字。",
+        talkback_track == "封存" => "独创报名照旧。最后一排把手放下时，字幕只有乔津。",
+        talkback_track == "整轨公开" => "整段对讲随直播流出。评委冻结独创奖，父亲听见了退学的事。",
+        _ => "全场听着乔秧的指挥练了一遍。评委改列合作展演，不发奖金。" },
+        backstage: match { talkback_track == "整轨公开" => "乔秧拔掉对讲线，拒录下一场。",
+            talkback_track == "封存" and joint_signature == false => "乔秧把灯谱收回琴盒，要求复议。",
+            _ => "姐弟商量怎么付下月的排练费。退学的事留给乔秧自己说。" } }
 }
-view 幕启(调查员: node) {
-    project where 调查员 has 首演 { 对讲轨: 调查员:首演.对讲轨, 台前: 调查员:首演.台前, 台后: 调查员:首演.台后 }
+view Countdown(investigator: node) {
+    project where investigator has MixingConsole {
+        slots_remaining: investigator:MixingConsole.slots_remaining,
+        gain_label: investigator:MixingConsole.gain_label,
+        lighting_cues_isolated: investigator:MixingConsole.lighting_cues_isolated,
+        speech_isolated: investigator:MixingConsole.speech_isolated,
+        lead_singer: investigator:MixingConsole.singer_reply,
+        keyboardist: investigator:MixingConsole.keyboardist_reply,
+        drummer: investigator:MixingConsole.drummer_reply, edit_approval: investigator:MixingConsole.edit_approval,
+    }
+}
+view TrackSheet(investigator: node) {
+    scan by_playback_order prefix (investigator) limit 6
+    project {
+        mix_number: node:MonitorRecord.mix_number, vocals: node:MonitorRecord.vocals, keys: node:MonitorRecord.keys,
+        drums: node:MonitorRecord.drums, lighting_cue_level: node:MonitorRecord.lighting_cue_level,
+        speech_level: node:MonitorRecord.speech_level, headphone_output: node:MonitorRecord.headphone_output
+    }
+}
+view CurtainUp(investigator: node) {
+    project where investigator has Premiere {
+        talkback_track: investigator:Premiere.talkback_track, onstage: investigator:Premiere.onstage,
+        backstage: investigator:Premiere.backstage
+    }
 }

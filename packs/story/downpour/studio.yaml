@@ -3,39 +3,119 @@ id: story.downpour
 match_packs: [story.downpour]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.downpour.Start: 开局
+    story.downpour.AllocatePower: 配电
+    story.downpour.InspectFootage: 查帧
+    story.downpour.HandleChore: 照应
+    story.downpour.TakeRearDitchRoute: 走后沟
+    story.downpour.AdvanceRound: 推进
+    rules.investigation.Profile: 人物
+    story.downpour.NightShift: 夜班
+    story.downpour.RainTimeline: 雨线
+    rules.investigation.CheckHistory: 记录
+    story.downpour.Headcount: 清点
+  params:
+    name: 姓名
+    investigator: 调查员
+    hall_lights: 厅灯
+    parking_lot_lights: 场灯
+    outdoor_speakers: 外播
+    drainage_pump: 排泵
+    check_id: 单号
+    chore: 做法
 actions:
-  start: { op: story.downpour.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 唐秋弦 } }
-  power: { op: story.downpour.配电, label: 配电（最多两路）, defaults: { 调查员: $investigator } }
-  replay: { op: story.downpour.查帧, label: 查帧（侦查）, defaults: { 调查员: $investigator } }
-  help: { op: story.downpour.照应, label: 照应, defaults: { 调查员: $investigator } }
-  cross: { op: story.downpour.走后沟, label: 走后沟（先架梯，再过沟）, defaults: { 调查员: $investigator } }
-  tick: { op: story.downpour.推进, label: 推进五分钟, defaults: { 调查员: $investigator } }
+  start: { op: story.downpour.Start, label: 开局, defaults: { investigator: $investigator, name: 唐秋弦 } }
+  power: { op: story.downpour.AllocatePower, label: 配电（最多两路）, defaults: { investigator: $investigator } }
+  replay: { op: story.downpour.InspectFootage, label: 查帧（侦查）, defaults: { investigator: $investigator } }
+  help: { op: story.downpour.HandleChore, label: 照应, defaults: { investigator: $investigator } }
+  cross: { op: story.downpour.TakeRearDitchRoute, label: 走后沟（先架梯，再过沟）, defaults: { investigator: $investigator } }
+  tick: { op: story.downpour.AdvanceRound, label: 推进五分钟, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 旅客档案
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   night:
     kind: query
     title: 服务区 · 逼近六格或水位八格失守
-    source: { op: story.downpour.夜班, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.downpour.NightShift, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: time, label: 时刻 }
+        - { field: power_remaining, label: 余电 }
+        - { field: water_level, label: 水位 }
+        - { field: threat_proximity, label: 逼近 }
+        - { field: hall_lights, label: 厅灯 }
+        - { field: parking_lot_lights, label: 场灯 }
+        - { field: outdoor_speakers, label: 外播 }
+        - { field: drainage_pump, label: 排泵 }
+        - { field: curtains_drawn, label: 遮窗 }
+        - { field: current_task, label: 本轮 }
+        - { field: side_booth, label: 侧亭 }
+        - { field: shang_heng, label: 尚衡 }
+        - { field: horn_uses_remaining, label: 鸣车次数可用 }
+        - { field: frame_findings, label: 帧读 }
+        - { field: ladder_bridge, label: 梯桥 }
+        - { field: copy_made, label: 副本 }
   traces:
     kind: query
     title: 雨线 · 当轮实况（杜令落帘从下一轮生效）
-    source: { op: story.downpour.雨线, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 时刻 }, { field: 经手 }, { field: 耗电 }, { field: 厅灯 }, { field: 遮窗 }, { field: 场灯 }, { field: 外播 }, { field: 排泵 }, { field: 报警 }, { field: 内引 }, { field: 外引 }, { field: 逼近 }, { field: 水位 }, { field: 杜令落帘 }, { field: 沟边 }] }
+    source: { op: story.downpour.RainTimeline, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: time, label: 时刻 }
+        - { field: task_performed, label: 经手 }
+        - { field: power_used, label: 耗电 }
+        - { field: hall_lights, label: 厅灯 }
+        - { field: curtains_drawn, label: 遮窗 }
+        - { field: parking_lot_lights, label: 场灯 }
+        - { field: outdoor_speakers, label: 外播 }
+        - { field: drainage_pump, label: 排泵 }
+        - { field: alarm_triggered, label: 报警 }
+        - { field: inward_pull, label: 内引 }
+        - { field: outward_pull, label: 外引 }
+        - { field: threat_proximity, label: 逼近 }
+        - { field: water_level, label: 水位 }
+        - { field: du_ling_drew_curtains, label: 杜令落帘 }
+        - { field: ditch_status, label: 沟边 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   end:
     kind: query
     title: 末班清点 · 同队不等于生还
-    source: { op: story.downpour.清点, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.downpour.Headcount, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: outcome, label: 收场 }
+        - { field: side_booth, label: 侧亭 }
+        - { field: shang_heng, label: 尚衡 }
+        - { field: group_size_including_investigator, label: 同队含本人 }
+        - { field: footage_copy, label: 录像副本 }
 workspace:
   default_tabs: [{ page: downpour, pinned: true }]
   pages:

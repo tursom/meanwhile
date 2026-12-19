@@ -3,40 +3,114 @@ id: story.blueice
 match_packs: [story.blueice]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.blueice.Start: 开局
+    story.blueice.InspectSled: 查橇
+    story.blueice.RunTapTest: 敲测
+    story.blueice.PlaceFuelCache: 布仓
+    story.blueice.RaiseCages: 起笼
+    story.blueice.ManageBorehole: 处置钻孔
+    story.blueice.Evacuate: 撤离
+    rules.investigation.Profile: 人物
+    story.blueice.TravelLog: 行车簿
+    story.blueice.LastHydrophoneReading: 末次水听
+    rules.investigation.CheckHistory: 记录
+    story.blueice.ShoreStationReceipt: 岸站回执
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    pattern: 拍型
+    cache_route: 存放
+    hoist_choice: 选择
+    operation: 决策
+    evacuation_route: 走法
 actions:
-  start: { op: story.blueice.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 乔知屿 } }
-  sled: { op: story.blueice.查橇, label: 查橇（侦查）, defaults: { 调查员: $investigator, 单号: sled1 } }
-  tap: { op: story.blueice.敲测, label: 敲测（进一更）, defaults: { 调查员: $investigator } }
-  cache: { op: story.blueice.布仓, label: 一 · 布仓, defaults: { 调查员: $investigator } }
-  lift: { op: story.blueice.起笼, label: 二 · 起笼, defaults: { 调查员: $investigator } }
-  bore: { op: story.blueice.处置钻孔, label: 三 · 处置钻孔, defaults: { 调查员: $investigator } }
-  exit: { op: story.blueice.撤离, label: 四 · 撤离, defaults: { 调查员: $investigator } }
+  start: { op: story.blueice.Start, label: 开局, defaults: { investigator: $investigator, name: 乔知屿 } }
+  sled: { op: story.blueice.InspectSled, label: 查橇（侦查）, defaults: { investigator: $investigator, check_id: sled1 } }
+  tap: { op: story.blueice.RunTapTest, label: 敲测（进一更）, defaults: { investigator: $investigator } }
+  cache: { op: story.blueice.PlaceFuelCache, label: 一 · 布仓, defaults: { investigator: $investigator } }
+  lift: { op: story.blueice.RaiseCages, label: 二 · 起笼, defaults: { investigator: $investigator } }
+  bore: { op: story.blueice.ManageBorehole, label: 三 · 处置钻孔, defaults: { investigator: $investigator } }
+  exit: { op: story.blueice.Evacuate, label: 四 · 撤离, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 领队档案
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   log:
     kind: query
     title: 行车簿 · 当前更与当地潮
-    source: { op: story.blueice.行车簿, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.blueice.TravelLog, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: location, label: 地点 }
+        - { field: watch, label: 更 }
+        - { field: local_tide, label: 当地潮 }
+        - { field: tests_at_station, label: 本站测次 }
+        - { field: onboard_fuel, label: 随车油 }
+        - { field: sled_underside, label: 橇底 }
+        - { field: cache_site, label: 缓存点 }
+        - { field: cages_raised, label: 吊笼 }
+        - { field: a_wei, label: 阿苇 }
+        - { field: borehole_status, label: 孔口 }
+        - { field: coring_watch, label: 取芯更 }
+        - { field: first_last_inversion_seen, label: 首尾反拍 }
+        - { field: first_pair_inversion_seen, label: 前双反拍 }
+        - { field: low_bridge_fuel_cost, label: 低桥耗油 }
+        - { field: high_slope_fuel_cost, label: 高坡耗油 }
+        - { field: has_evacuated, label: 已撤 }
   sound:
     kind: query
     title: 末次水听 · 采时为进更前
-    source: { op: story.blueice.末次水听, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.blueice.LastHydrophoneReading, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: sampling_station, label: 测站 }
+        - { field: sample_time, label: 采时 }
+        - { field: tide, label: 潮 }
+        - { field: tap_pattern, label: 击 }
+        - { field: open_pipe, label: 通管 }
+        - { field: sealed_pipe, label: 盲管 }
+        - { field: corroboration, label: 旁证 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   report:
     kind: query
     title: 岸站回执
-    source: { op: story.blueice.岸站回执, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.blueice.ShoreStationReceipt, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: evacuation_route, label: 走法 }
+        - { field: fuel_recovered, label: 取回 }
+        - { field: fuel_used, label: 油耗 }
+        - { field: personnel, label: 人员 }
+        - { field: research, label: 科研 }
+        - { field: evidence, label: 证据 }
 workspace:
   default_tabs: [{ page: blueice, pinned: true }]
   pages:

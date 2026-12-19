@@ -3,34 +3,87 @@ id: story.chalk
 match_packs: [story.chalk]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.chalk.Start: 开局
+    story.chalk.ReadIndentations: 辨压痕
+    story.chalk.DistributeCups: 分杯
+    story.chalk.EraseRow: 擦行
+    story.chalk.RestoreRow: 复写
+    story.chalk.HandOff: 交接
+    rules.investigation.Profile: 人物
+    story.chalk.ChalkboardTable: 粉笔表
+    rules.investigation.CheckHistory: 记录
+    story.chalk.ExhibitHall: 展厅
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    lectern_cups: 讲台杯
+    take_item: 取件
+    plan: 方案
 actions:
-  start: { op: story.chalk.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 祁照青 } }
-  trace: { op: story.chalk.辨压痕, label: 辨压痕（首次擦行前·侦查）, defaults: { 调查员: $investigator, 单号: chalk-trace } }
-  cups: { op: story.chalk.分杯, label: 分杯（讲台留零至六只）, defaults: { 调查员: $investigator } }
-  wipe: { op: story.chalk.擦行, label: 擦第九行（耗一纸）, defaults: { 调查员: $investigator } }
-  copy: { op: story.chalk.复写, label: 复写归位（选择是否取件）, defaults: { 调查员: $investigator } }
-  handover: { op: story.chalk.交接, label: 交接收场, defaults: { 调查员: $investigator } }
+  start: { op: story.chalk.Start, label: 开局, defaults: { investigator: $investigator, name: 祁照青 } }
+  trace: { op: story.chalk.ReadIndentations, label: 辨压痕（首次擦行前·侦查）, defaults: { investigator: $investigator, check_id: chalk-trace } }
+  cups: { op: story.chalk.DistributeCups, label: 分杯（讲台留零至六只）, defaults: { investigator: $investigator } }
+  wipe: { op: story.chalk.EraseRow, label: 擦第九行（耗一纸）, defaults: { investigator: $investigator } }
+  copy: { op: story.chalk.RestoreRow, label: 复写归位（选择是否取件）, defaults: { investigator: $investigator } }
+  handover: { op: story.chalk.HandOff, label: 交接收场, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   board:
     kind: query
     title: 废弃演算教室 · 四号柜口
-    source: { op: story.chalk.粉笔表, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.chalk.ChalkboardTable, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: lectern_cups, label: 讲台杯 }
+        - { field: windowsill_cups, label: 窗台杯 }
+        - { field: balance_after_eight_rows, label: 八行结余 }
+        - { field: ninth_row, label: 第九行 }
+        - { field: cup_change, label: 增减 }
+        - { field: cabinet_slot_number, label: 柜内格号 }
+        - { field: visible_item, label: 所见 }
+        - { field: sheets_remaining, label: 余纸 }
+        - { field: rows_erased, label: 擦行次数 }
+        - { field: indentations, label: 压痕 }
+        - { field: has_master_tape, label: 已取母带 }
+        - { field: has_correction_slip, label: 已取更正单 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   outcome:
     kind: query
     title: 展厅 · 交接回执
-    source: { op: story.chalk.展厅, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.chalk.ExhibitHall, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: plan, label: 方案 }
+        - { field: receipt, label: 回执 }
 workspace:
   default_tabs: [{ page: chalk, pinned: true }]
   pages:

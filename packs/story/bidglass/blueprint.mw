@@ -1,95 +1,128 @@
 pack story.bidglass @1
 use rules.investigation @1
 
-enum 买主 { "窑会", "票号" }
-enum 手法 { "照单", "摔碎", "截箱" }
-component 竞席 on node requires rules.investigation::档案 {
-    场: int = 1, 银元: int min 0 = 7, 火签: int min 0 = 1, 保单: str = "在手",
-    雾迹: str = "", 偷见底标: int = 0, 我标: int = -1, 槌价: int = 0,
-    失息: int = 0, 料杯: str = "", 风筒: str = "", 料枕: str = "",
+enum PolicyBuyer { "窑会", "票号" }
+enum SettlementMethod { "照单", "摔碎", "截箱" }
+component BidderSeat on node requires rules.investigation::Sheet {
+    round_number: int = 1, silver_dollars: int min 0 = 7, fire_tokens: int min 0 = 1, insurance_policy: str = "在手",
+    condensation_marks: str = "", glimpsed_rival_bid: int = 0, my_bid: int = -1, hammer_price: int = 0,
+    breathless_count: int = 0, glass_cup: str = "", air_cylinder: str = "", glass_pillow: str = "",
 }
-component 晨讯 on node { 复苏: int, 窒息: int, 筒芯: str, 追诉: str }
-fn 开拍中(人: node) -> bool { return 人 has 竞席 and 人:竞席.场 <= 3 }
-fn 底标(场: int) -> int { return 场 + 1 }
-fn 货名(人: node) -> str {
-    return match { 人 has 晨讯 => "已结案", 人:竞席.场 == 1 => "鱼纹料杯", 人:竞席.场 == 2 => "珐琅风筒",
-                   人:竞席.场 == 3 => "紫藤料枕", _ => "待清点" }
+component MorningBulletin on node {
+    revived_count: int, suffocated_count: int, cylinder_core: str, legal_action: str
+}
+fn is_auction_active(person: node) -> bool { return person has BidderSeat and person:BidderSeat.round_number <= 3 }
+fn rival_bid_for_round(round_number: int) -> int { return round_number + 1 }
+fn lot_name(person: node) -> str {
+    return match { person has MorningBulletin => "已结案", person:BidderSeat.round_number == 1 => "鱼纹料杯", person:BidderSeat.round_number == 2 => "珐琅风筒",
+                   person:BidderSeat.round_number == 3 => "紫藤料枕", _ => "待清点" }
 }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:竞席 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:BidderSeat {}
 }
-action 呵气(调查员: node, 单号: str) requires write {
-    guard 开拍中(调查员) and 调查员:竞席.我标 == -1 and 调查员:竞席.雾迹 == "" and len(单号) > 0
-    let 场 = 调查员:竞席.场
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "从呵雾的玻璃柜里辨认对席标封", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:竞席 {
-        雾迹: match 场 { 1 => "雾往鱼嘴里钻。鳞上浮出工号。", 2 => "筒嘴往外吐雾。活塞只能推三格。", _ => "雾被花心吸尽。藤上挂着工号牌。" },
-        偷见底标: match { 点数 <= 目标 => 底标(场), _ => 0 },
+action FogGlass(investigator: node, check_id: str) requires write {
+    guard is_auction_active(investigator)
+        and investigator:BidderSeat.my_bid == -1
+        and investigator:BidderSeat.condensation_marks == ""
+        and len(check_id) > 0
+    let round_number = investigator:BidderSeat.round_number
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "从呵雾的玻璃柜里辨认对席标封", target, roll, sanity_loss: 0
+    }
+    patch investigator:BidderSeat {
+        condensation_marks: match round_number {
+            1 => "雾往鱼嘴里钻。鳞上浮出工号。", 2 => "筒嘴往外吐雾。活塞只能推三格。", _ => "雾被花心吸尽。藤上挂着工号牌。"
+        },
+        glimpsed_rival_bid: match { roll <= target => rival_bid_for_round(round_number), _ => 0 },
     }
 }
-action 密约(调查员: node, 买家: 买主) requires write {
-    guard 开拍中(调查员) and 调查员:竞席.保单 == "在手"
-    patch 调查员:竞席 {
-        保单: match 买家 { "窑会" => "交窑会剪作火签", "票号" => "售予票号销账" },
-        火签: 调查员:竞席.火签 + match 买家 { "窑会" => 1, "票号" => 0 },
-        银元: 调查员:竞席.银元 + match 买家 { "窑会" => 0, "票号" => 5 },
+action MakeSecretDeal(investigator: node, buyer: PolicyBuyer) requires write {
+    guard is_auction_active(investigator) and investigator:BidderSeat.insurance_policy == "在手"
+    patch investigator:BidderSeat {
+        insurance_policy: match buyer { "窑会" => "交窑会剪作火签", "票号" => "售予票号销账" },
+        fire_tokens: investigator:BidderSeat.fire_tokens + match buyer { "窑会" => 1, "票号" => 0 },
+        silver_dollars: investigator:BidderSeat.silver_dollars + match buyer { "窑会" => 0, "票号" => 5 },
     }
 }
-action 投标(调查员: node, 报价: int) requires write {
-    guard 开拍中(调查员) and 调查员:竞席.我标 == -1 and 报价 >= 0 and 报价 <= 调查员:竞席.银元
-    let 对席 = 底标(调查员:竞席.场)
-    let 扣款 = match { 报价 > 对席 => 报价, 报价 == 0 => 0, _ => 1 }
-    patch 调查员:竞席 {
-        我标: 报价, 槌价: match { 报价 > 对席 => 报价, _ => 对席 }, 银元: 调查员:竞席.银元 - 扣款,
+action PlaceBid(investigator: node, bid_amount: int) requires write {
+    guard is_auction_active(investigator)
+        and investigator:BidderSeat.my_bid == -1
+        and bid_amount >= 0
+        and bid_amount <= investigator:BidderSeat.silver_dollars
+    let rival_bid = rival_bid_for_round(investigator:BidderSeat.round_number)
+    let charge = match { bid_amount > rival_bid => bid_amount, bid_amount == 0 => 0, _ => 1 }
+    patch investigator:BidderSeat {
+        my_bid: bid_amount, hammer_price: match { bid_amount > rival_bid => bid_amount, _ => rival_bid },
+        silver_dollars: investigator:BidderSeat.silver_dollars - charge,
     }
 }
-fn 中标(人: node) -> bool { return 人:竞席.我标 > 底标(人:竞席.场) }
-action 交割(调查员: node, 办法: 手法) requires write {
-    guard 开拍中(调查员) and 调查员:竞席.我标 >= 0
-    guard 办法 == "照单" or (调查员:竞席.场 != 2 and ((办法 == "摔碎" and 中标(调查员)) or
-          (办法 == "截箱" and 中标(调查员) == false and 调查员:竞席.火签 > 0)))
-    let 场 = 调查员:竞席.场
-    let 得手 = 中标(调查员)
-    let 去向 = match { 办法 == "摔碎" => "摔碎", 办法 == "截箱" => "截毁", 得手 => "带回", _ => "对席提货" }
-    let 被抽 = match { 场 != 2 and 办法 == "照单" => 调查员:竞席.槌价, _ => 0 }
-    patch 调查员:竞席 {
-        失息: 调查员:竞席.失息 + 被抽, 火签: 调查员:竞席.火签 - match 办法 { "截箱" => 1, _ => 0 },
-        料杯: match 场 { 1 => 去向, _ => 调查员:竞席.料杯 }, 风筒: match 场 { 2 => 去向, _ => 调查员:竞席.风筒 },
-        料枕: match 场 { 3 => 去向, _ => 调查员:竞席.料枕 },
-        场: 场 + 1, 我标: -1, 槌价: 0, 雾迹: "", 偷见底标: 0,
-    }
-    deliver 出库 { 场, 去向, 被抽 }
+fn has_winning_bid(person: node) -> bool {
+    return person:BidderSeat.my_bid > rival_bid_for_round(person:BidderSeat.round_number)
 }
-action 结案(调查员: node, 放气: bool) requires write {
-    guard 调查员 has 竞席 and 调查员:竞席.场 == 4 and 调查员 lacks 晨讯
-    guard 放气 == false or 调查员:竞席.风筒 == "带回"
-    let 复苏 = match { 放气 => min_non_null(3, 调查员:竞席.失息), _ => 0 }
-    patch 调查员:晨讯 {
-        复苏, 窒息: 调查员:竞席.失息 - 复苏, 筒芯: match { 放气 => "熔断", _ => "完好" },
-        追诉: match { 调查员:竞席.保单 != "在手" => "原契已毁，票号拒赔。",
-                    调查员:竞席.料杯 == "带回" or 调查员:竞席.料枕 == "带回" => "工号与原契相合，法院封存活器，冻结票号赔款。",
+action SettleLot(investigator: node, method: SettlementMethod) requires write {
+    guard is_auction_active(investigator) and investigator:BidderSeat.my_bid >= 0
+    guard method == "照单"
+        or (investigator:BidderSeat.round_number != 2 and ((method == "摔碎" and has_winning_bid(investigator)) or
+          (method == "截箱" and has_winning_bid(investigator) == false and investigator:BidderSeat.fire_tokens > 0)))
+    let round_number = investigator:BidderSeat.round_number
+    let won_lot = has_winning_bid(investigator)
+    let lot_destination = match { method == "摔碎" => "摔碎", method == "截箱" => "截毁", won_lot => "带回", _ => "对席提货" }
+    let breaths_drained = match {
+        round_number != 2 and method == "照单" => investigator:BidderSeat.hammer_price, _ => 0
+    }
+    patch investigator:BidderSeat {
+        breathless_count: investigator:BidderSeat.breathless_count + breaths_drained,
+        fire_tokens: investigator:BidderSeat.fire_tokens - match method { "截箱" => 1, _ => 0 },
+        glass_cup: match round_number { 1 => lot_destination, _ => investigator:BidderSeat.glass_cup },
+        air_cylinder: match round_number { 2 => lot_destination, _ => investigator:BidderSeat.air_cylinder },
+        glass_pillow: match round_number { 3 => lot_destination, _ => investigator:BidderSeat.glass_pillow },
+        round_number: round_number + 1, my_bid: -1, hammer_price: 0, condensation_marks: "", glimpsed_rival_bid: 0,
+    }
+    deliver warehouse_release { round_number, lot_destination, breaths_drained }
+}
+action CloseCase(investigator: node, release_air: bool) requires write {
+    guard investigator has BidderSeat
+        and investigator:BidderSeat.round_number == 4
+        and investigator lacks MorningBulletin
+    guard release_air == false or investigator:BidderSeat.air_cylinder == "带回"
+    let revived_count = match { release_air => min_non_null(3, investigator:BidderSeat.breathless_count), _ => 0 }
+    patch investigator:MorningBulletin {
+        revived_count, suffocated_count: investigator:BidderSeat.breathless_count - revived_count,
+        cylinder_core: match { release_air => "熔断", _ => "完好" },
+        legal_action: match { investigator:BidderSeat.insurance_policy != "在手" => "原契已毁，票号拒赔。",
+                    investigator:BidderSeat.glass_cup == "带回"
+                        or investigator:BidderSeat.glass_pillow == "带回" => "工号与原契相合，法院封存活器，冻结票号赔款。",
                     _ => "无活器可验，票号把事故推给窑烟。" },
     }
 }
-view 叫价台(调查员: node) {
-    project where 调查员 has 竞席 {
-        拍品: 货名(调查员), 银元: 调查员:竞席.银元, 火签: 调查员:竞席.火签, 保单: 调查员:竞席.保单,
-        雾迹: 调查员:竞席.雾迹, 偷见底标: 调查员:竞席.偷见底标,
-        我标: 调查员:竞席.我标, 槌价: 调查员:竞席.槌价, 中标: 中标(调查员),
+view BiddingDesk(investigator: node) {
+    project where investigator has BidderSeat {
+        current_lot: lot_name(investigator), silver_dollars: investigator:BidderSeat.silver_dollars,
+        fire_tokens: investigator:BidderSeat.fire_tokens,
+        insurance_policy: investigator:BidderSeat.insurance_policy,
+        condensation_marks: investigator:BidderSeat.condensation_marks,
+        glimpsed_rival_bid: investigator:BidderSeat.glimpsed_rival_bid,
+        my_bid: investigator:BidderSeat.my_bid, hammer_price: investigator:BidderSeat.hammer_price,
+        has_winning_bid: has_winning_bid(investigator),
     }
 }
-view 货簿(调查员: node) {
-    project where 调查员 has 竞席 {
-        料杯: 调查员:竞席.料杯, 风筒: 调查员:竞席.风筒, 料枕: 调查员:竞席.料枕, 失息: 调查员:竞席.失息,
+view GoodsLedger(investigator: node) {
+    project where investigator has BidderSeat {
+        glass_cup: investigator:BidderSeat.glass_cup, air_cylinder: investigator:BidderSeat.air_cylinder,
+        glass_pillow: investigator:BidderSeat.glass_pillow,
+        breathless_count: investigator:BidderSeat.breathless_count,
     }
 }
-view 早报(调查员: node) {
-    project where 调查员 has 晨讯 {
-        复苏: 调查员:晨讯.复苏, 窒息: 调查员:晨讯.窒息, 筒芯: 调查员:晨讯.筒芯, 追诉: 调查员:晨讯.追诉,
+view MorningPaper(investigator: node) {
+    project where investigator has MorningBulletin {
+        revived_count: investigator:MorningBulletin.revived_count,
+        suffocated_count: investigator:MorningBulletin.suffocated_count,
+        cylinder_core: investigator:MorningBulletin.cylinder_core,
+        legal_action: investigator:MorningBulletin.legal_action,
     }
 }

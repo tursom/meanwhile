@@ -3,39 +3,94 @@ id: story.lease
 match_packs: [story.lease]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.lease.Start: 开局
+    story.lease.InspectWritingPad: 侧看垫板
+    story.lease.DiscussShifts: 谈排班
+    story.lease.MakeTestPrint: 试印
+    story.lease.RenewLease: 续签
+    story.lease.DeclineRenewal: 不续租
+    rules.investigation.Profile: 人物
+    story.lease.Tabletop: 桌面
+    story.lease.TestPrintLog: 试印簿
+    rules.investigation.CheckHistory: 记录
+    story.lease.NextMorning: 翌晨
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    housemate_shift: 律方
+    my_shift: 我方
+    confirmed_draft_number: 确认稿号
 actions:
-  start: { op: story.lease.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 栗原千秋 } }
-  board: { op: story.lease.侧看垫板, label: 侧看垫板（侦查）, defaults: { 调查员: $investigator } }
-  talk: { op: story.lease.谈排班, label: 谈排班, defaults: { 调查员: $investigator } }
-  draft: { op: story.lease.试印, label: 试印（耗一张）, defaults: { 调查员: $investigator } }
-  sign: { op: story.lease.续签, label: 续签（仅末稿）, defaults: { 调查员: $investigator } }
-  leave: { op: story.lease.不续租, label: 不续租, defaults: { 调查员: $investigator } }
+  start: { op: story.lease.Start, label: 开局, defaults: { investigator: $investigator, name: 栗原千秋 } }
+  board: { op: story.lease.InspectWritingPad, label: 侧看垫板（侦查）, defaults: { investigator: $investigator } }
+  talk: { op: story.lease.DiscussShifts, label: 谈排班, defaults: { investigator: $investigator } }
+  draft: { op: story.lease.MakeTestPrint, label: 试印（耗一张）, defaults: { investigator: $investigator } }
+  sign: { op: story.lease.RenewLease, label: 续签（仅末稿）, defaults: { investigator: $investigator } }
+  leave: { op: story.lease.DeclineRenewal, label: 不续租, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 二〇三室 · 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   desk:
     kind: query
     title: 饭桌 · 末稿 0 表示尚未试印
-    source: { op: story.lease.桌面, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.lease.Tabletop, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: carbon_sheets, label: 复写纸 }
+        - { field: latest_draft, label: 末稿 }
+        - { field: indentations, label: 压痕 }
+        - { field: proposals, label: 提议 }
   drafts:
     kind: query
     title: 试印簿 · 只有最下面一张能签
-    source: { op: story.lease.试印簿, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 稿号 }, { field: 我方 }, { field: 律方 }, { field: 饭锅 }, { field: 热水瓶 }, { field: 收音机 }] }
+    source: { op: story.lease.TestPrintLog, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: draft_number, label: 稿号 }
+        - { field: my_shift, label: 我方 }
+        - { field: housemate_shift, label: 律方 }
+        - { field: rice_cooker, label: 饭锅 }
+        - { field: thermos, label: 热水瓶 }
+        - { field: radio, label: 收音机 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   ending:
     kind: query
     title: 翌晨
-    source: { op: story.lease.翌晨, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.lease.NextMorning, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: choice, label: 选择 }
+        - { field: effective_draft, label: 生效稿 }
+        - { field: morning_outcome, label: 明早 }
 workspace:
   default_tabs: [{ page: lease, pinned: true }]
   pages:

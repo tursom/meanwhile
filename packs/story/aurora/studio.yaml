@@ -3,34 +3,91 @@ id: story.aurora
 match_packs: [story.aurora]
 variables:
   operator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.aurora.Start: 开局
+    story.aurora.VerifyEcho: 核听
+    story.aurora.SendWarning: 预警
+    story.aurora.ListenSilently: 静听
+    story.aurora.HandOverShift: 交班
+    story.aurora.SendFinalReport: 终报
+    rules.investigation.Profile: 人物
+    story.aurora.ReceivingDesk: 收报台
+    story.aurora.AcknowledgmentLog: 回执簿
+    rules.investigation.CheckHistory: 记录
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    use_reverse_key: 反键
+    recipient: 对象
+    decision: 处置
 actions:
-  start: { op: story.aurora.开局, label: 开局, defaults: { 调查员: $operator, 姓名: 何枕川 } }
-  listen: { op: story.aurora.核听, label: 核听（新单号）, defaults: { 调查员: $operator } }
-  send: { op: story.aurora.预警, label: 预警（一拍）, defaults: { 调查员: $operator, 反键: false } }
-  rest: { op: story.aurora.静听, label: 静听（一拍清零）, defaults: { 调查员: $operator } }
-  change: { op: story.aurora.交班, label: 交班去下一站, defaults: { 调查员: $operator } }
-  close: { op: story.aurora.终报, label: 终报（第四章）, defaults: { 调查员: $operator } }
+  start: { op: story.aurora.Start, label: 开局, defaults: { investigator: $operator, name: 何枕川 } }
+  listen: { op: story.aurora.VerifyEcho, label: 核听（新单号）, defaults: { investigator: $operator } }
+  send: { op: story.aurora.SendWarning, label: 预警（一拍）, defaults: { investigator: $operator, use_reverse_key: false } }
+  rest: { op: story.aurora.ListenSilently, label: 静听（一拍清零）, defaults: { investigator: $operator } }
+  change: { op: story.aurora.HandOverShift, label: 交班去下一站, defaults: { investigator: $operator } }
+  close: { op: story.aurora.SendFinalReport, label: 终报（第四章）, defaults: { investigator: $operator } }
 modules:
   sheet:
     kind: query
     title: 收报人
-    source: { op: rules.investigation.人物, params: { 调查员: $operator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $operator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   radio:
     kind: query
     title: 收报台 · 各拍显示占台方，甲乙丙最晚分别在一二三拍签收
-    source: { op: story.aurora.收报台, params: { 调查员: $operator } }
-    viz: { type: kv }
+    source: { op: story.aurora.ReceivingDesk, params: { investigator: $operator } }
+    viz:
+      type: kv
+      fields:
+        - { field: chapter, label: 章 }
+        - { field: warning_list, label: 警单 }
+        - { field: returning_echo, label: 归声 }
+        - { field: beats_elapsed, label: 已过 }
+        - { field: distortion, label: 失真 }
+        - { field: has_ground_wire, label: 地线 }
+        - { field: has_relay, label: 接力 }
+        - { field: first_beat, label: 一拍 }
+        - { field: second_beat, label: 二拍 }
+        - { field: third_beat, label: 三拍 }
+        - { field: reverse_key_allowed, label: 反键许可 }
+        - { field: acknowledgments, label: 签收 }
+        - { field: feedback, label: 反馈 }
   log:
     kind: query
     title: 回执簿 · 各站签收方
-    source: { op: story.aurora.回执簿, params: { 调查员: $operator } }
-    viz: { type: kv }
+    source: { op: story.aurora.AcknowledgmentLog, params: { investigator: $operator } }
+    viz:
+      type: kv
+      fields:
+        - { field: ridge_station, label: 岗台 }
+        - { field: cable_station, label: 吊站 }
+        - { field: wax_cylinder_hall, label: 筒馆 }
+        - { field: wellhead, label: 井口 }
+        - { field: outcome, label: 结局 }
   history:
     kind: query
     title: 核听记录
-    source: { op: rules.investigation.记录, params: { 调查员: $operator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $operator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
 workspace:
   default_tabs: [{ page: aurora, pinned: true }]
   pages:

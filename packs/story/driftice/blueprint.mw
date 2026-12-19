@@ -1,101 +1,125 @@
 pack story.driftice @1
 use rules.investigation @1
 
-enum 通路 { "全闭", "前舱", "中舱", "后舱" }
-enum 桥务 { "留桥", "收桥" }
-component 轮值 on node requires rules.investigation::档案 {
-    余铃: int min 0 = 8, 接通: 通路 = "全闭", 前温: int = -18, 中温: int = -6, 后温: int = -30,
-    前已接: bool = false, 中已接: bool = false, 后已接: bool = false,
-    底联: str = "", 窗影: str = "",
+enum Passage { "全闭", "前舱", "中舱", "后舱" }
+enum GangwayDecision { "留桥", "收桥" }
+component WatchDuty on node requires rules.investigation::Sheet {
+    bells_remaining: int min 0 = 8, active_passage: Passage = "全闭", forward_temperature: int = -18,
+    midship_temperature: int = -6, aft_temperature: int = -30,
+    forward_pickup_complete: bool = false, midship_pickup_complete: bool = false, aft_pickup_complete: bool = false,
+    carbon_copy: str = "", window_sighting: str = "",
 }
-component 航报 on node { 实救: int, 处置: 桥务, 带回船霜: bool, 余波: str }
+component VoyageReport on node {
+    people_rescued: int, gangway_decision: GangwayDecision, brought_frost_aboard: bool, aftermath: str
+}
 
 // 每次作业结束才打铃。密闭舱按船首至船尾的次序，把本舱的温度交给下一间密闭舱。
-event 换班(人: node, 接通: 通路)
-on 换班 {
-    let 人 = event.人
-    let 前 = 人:轮值.前温
-    let 中 = 人:轮值.中温
-    let 后 = 人:轮值.后温
-    patch 人:轮值 {
-        余铃: 人:轮值.余铃 - 1, 接通: event.接通,
-        前温: match event.接通 { "前舱" => 前, "后舱" => 中, _ => 后 },
-        中温: match event.接通 { "中舱" => 中, "前舱" => 后, _ => 前 },
-        后温: match event.接通 { "后舱" => 后, "中舱" => 前, _ => 中 },
+event WatchChanged(person: node, active_passage: Passage)
+on WatchChanged {
+    let person = event.person
+    let forward = person:WatchDuty.forward_temperature
+    let midship = person:WatchDuty.midship_temperature
+    let aft = person:WatchDuty.aft_temperature
+    patch person:WatchDuty {
+        bells_remaining: person:WatchDuty.bells_remaining - 1, active_passage: event.active_passage,
+        forward_temperature: match event.active_passage { "前舱" => forward, "后舱" => midship, _ => aft },
+        midship_temperature: match event.active_passage { "中舱" => midship, "前舱" => aft, _ => forward },
+        aft_temperature: match event.active_passage { "后舱" => aft, "中舱" => forward, _ => midship },
     }
 }
-fn 可作业(人: node) -> bool { return 人 has 轮值 and 人 lacks 航报 and 人:轮值.余铃 > 0 }
-fn 有回应(人: node) -> bool {
-    return match 人:轮值.接通 {
-        "前舱" => not 人:轮值.前已接, "中舱" => not 人:轮值.中已接, "后舱" => not 人:轮值.后已接, _ => false,
+fn can_operate(person: node) -> bool {
+    return person has WatchDuty and person lacks VoyageReport and person:WatchDuty.bells_remaining > 0
+}
+fn has_response(person: node) -> bool {
+    return match person:WatchDuty.active_passage {
+        "前舱" => not person:WatchDuty.forward_pickup_complete, "中舱" => not person:WatchDuty.midship_pickup_complete,
+        "后舱" => not person:WatchDuty.aft_pickup_complete, _ => false,
     }
 }
-fn 闸温(人: node) -> int {
-    return match 人:轮值.接通 { "前舱" => 人:轮值.前温, "中舱" => 人:轮值.中温, _ => 人:轮值.后温 }
+fn gate_temperature(person: node) -> int {
+    return match person:WatchDuty.active_passage {
+        "前舱" => person:WatchDuty.forward_temperature, "中舱" => person:WatchDuty.midship_temperature,
+        _ => person:WatchDuty.aft_temperature
+    }
 }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:轮值 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:WatchDuty {}
 }
-action 揭底联(调查员: node, 单号: str) requires write {
-    guard 可作业(调查员) and 调查员:轮值.底联 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "分开冻在值班表背面的复写联", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:轮值 { 底联: match {
-        点数 <= 目标 => "前高穗，后柳合。中舱无人，签字的是霜。只在中舱降到零下三十度时收桥。",
+action PeelBackCarbonCopy(investigator: node, check_id: str) requires write {
+    guard can_operate(investigator) and investigator:WatchDuty.carbon_copy == "" and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "分开冻在值班表背面的复写联", target, roll, sanity_loss: 0
+    }
+    patch investigator:WatchDuty { carbon_copy: match {
+        roll <= target => "前高穗，后柳合。中舱无人，签字的是霜。只在中舱降到零下三十度时收桥。",
         _ => "蓝字随冰剥落，只剩三个圆圈，箭头从前指中、中指后、后指前。",
     } }
-    emit 换班 { 人: 调查员, 接通: "全闭" }
+    emit WatchChanged { person: investigator, active_passage: "全闭" }
 }
-action 切闸(调查员: node, 接通: 通路) requires write {
-    guard 可作业(调查员) and 接通 != 调查员:轮值.接通
-    emit 换班 { 人: 调查员, 接通 }
+action SwitchGate(investigator: node, active_passage: Passage) requires write {
+    guard can_operate(investigator) and active_passage != investigator:WatchDuty.active_passage
+    emit WatchChanged { person: investigator, active_passage }
 }
-action 照窗(调查员: node) requires write {
-    guard 可作业(调查员) and 有回应(调查员)
-    let 舱 = 调查员:轮值.接通
-    patch 调查员:轮值 { 窗影: match 舱 {
+action IlluminateWindow(investigator: node) requires write {
+    guard can_operate(investigator) and has_response(investigator)
+    let compartment = investigator:WatchDuty.active_passage
+    patch investigator:WatchDuty { window_sighting: match compartment {
         "前舱" => "高穗的护目镜里蒙着白汽。她举起登轮单，只有她和柳合两人。",
         "中舱" => "衣领上方空着。袖口伸出一只霜结的脚；窗框刻着：中舱负三十，霜足才收回。",
         _ => "柳合在保温袋里呼气，袋口起伏。他摊开手心：中舱负三十才好收桥。",
     } }
-    emit 换班 { 人: 调查员, 接通: 舱 }
+    emit WatchChanged { person: investigator, active_passage: compartment }
 }
-action 接回(调查员: node) requires write {
-    guard 可作业(调查员) and 有回应(调查员) and 闸温(调查员) == -6
-    let 舱 = 调查员:轮值.接通
-    patch 调查员:轮值 {
-        前已接: 调查员:轮值.前已接 or 舱 == "前舱", 中已接: 调查员:轮值.中已接 or 舱 == "中舱",
-        后已接: 调查员:轮值.后已接 or 舱 == "后舱",
+action BringAboard(investigator: node) requires write {
+    guard can_operate(investigator) and has_response(investigator) and gate_temperature(investigator) == -6
+    let compartment = investigator:WatchDuty.active_passage
+    patch investigator:WatchDuty {
+        forward_pickup_complete: investigator:WatchDuty.forward_pickup_complete or compartment == "前舱",
+        midship_pickup_complete: investigator:WatchDuty.midship_pickup_complete or compartment == "中舱",
+        aft_pickup_complete: investigator:WatchDuty.aft_pickup_complete or compartment == "后舱",
     }
-    emit 换班 { 人: 调查员, 接通: "全闭" }
+    emit WatchChanged { person: investigator, active_passage: "全闭" }
 }
-action 撤离(调查员: node, 处置: 桥务) requires write {
-    guard 调查员 has 轮值 and 调查员 lacks 航报 and 调查员:轮值.余铃 < 8
-    let 带回船霜 = 调查员:轮值.中已接 or (处置 == "收桥" and 调查员:轮值.中温 != -30)
-    let 前 = match { 调查员:轮值.前已接 => 1, _ => 0 }
-    let 后 = match { 调查员:轮值.后已接 => 1, _ => 0 }
-    patch 调查员:航报 {
-        实救: 前 + 后, 处置, 带回船霜, 余波: match {
-            带回船霜 => "救助艇的药柜和冰箱交换了温度。下一班签的是你的名字。",
-            处置 == "留桥" => "桥随船漂走。艇上没有结霜，下一处遇险点得等岸队另送一座桥。",
+action Evacuate(investigator: node, gangway_decision: GangwayDecision) requires write {
+    guard investigator has WatchDuty
+        and investigator lacks VoyageReport
+        and investigator:WatchDuty.bells_remaining < 8
+    let brought_frost_aboard = investigator:WatchDuty.midship_pickup_complete
+        or (gangway_decision == "收桥" and investigator:WatchDuty.midship_temperature != -30)
+    let forward = match { investigator:WatchDuty.forward_pickup_complete => 1, _ => 0 }
+    let aft = match { investigator:WatchDuty.aft_pickup_complete => 1, _ => 0 }
+    patch investigator:VoyageReport {
+        people_rescued: forward + aft, gangway_decision, brought_frost_aboard, aftermath: match {
+            brought_frost_aboard => "救助艇的药柜和冰箱交换了温度。下一班签的是你的名字。",
+            gangway_decision == "留桥" => "桥随船漂走。艇上没有结霜，下一处遇险点得等岸队另送一座桥。",
             _ => "桥节一根根缩回，末端留下两行湿脚印，朝着海里去。",
         },
     }
 }
-view 值班表(调查员: node) {
-    project where 调查员 has 轮值 {
-        余铃: 调查员:轮值.余铃, 接通: 调查员:轮值.接通,
-        前温: 调查员:轮值.前温, 中温: 调查员:轮值.中温, 后温: 调查员:轮值.后温,
-        前已接: 调查员:轮值.前已接, 中已接: 调查员:轮值.中已接, 后已接: 调查员:轮值.后已接,
-        底联: 调查员:轮值.底联, 末次照窗: 调查员:轮值.窗影,
+view WatchRoster(investigator: node) {
+    project where investigator has WatchDuty {
+        bells_remaining: investigator:WatchDuty.bells_remaining,
+        active_passage: investigator:WatchDuty.active_passage,
+        forward_temperature: investigator:WatchDuty.forward_temperature,
+        midship_temperature: investigator:WatchDuty.midship_temperature,
+        aft_temperature: investigator:WatchDuty.aft_temperature,
+        forward_pickup_complete: investigator:WatchDuty.forward_pickup_complete,
+        midship_pickup_complete: investigator:WatchDuty.midship_pickup_complete,
+        aft_pickup_complete: investigator:WatchDuty.aft_pickup_complete,
+        carbon_copy: investigator:WatchDuty.carbon_copy,
+        last_window_sighting: investigator:WatchDuty.window_sighting,
     }
 }
-view 交接(调查员: node) {
-    project where 调查员 has 航报 {
-        实救: 调查员:航报.实救, 处置: 调查员:航报.处置, 带回船霜: 调查员:航报.带回船霜, 余波: 调查员:航报.余波,
+view Handover(investigator: node) {
+    project where investigator has VoyageReport {
+        people_rescued: investigator:VoyageReport.people_rescued,
+        gangway_decision: investigator:VoyageReport.gangway_decision,
+        brought_frost_aboard: investigator:VoyageReport.brought_frost_aboard,
+        aftermath: investigator:VoyageReport.aftermath,
     }
 }

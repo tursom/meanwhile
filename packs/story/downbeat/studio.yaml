@@ -3,39 +3,101 @@ id: story.downbeat
 match_packs: [story.downbeat]
 variables:
   engineer: { label: 调音师, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.downbeat.Start: 开局
+    story.downbeat.InspectPatchCables: 查跳线
+    story.downbeat.TalkPrivately: 单谈
+    story.downbeat.TestMix: 试混
+    story.downbeat.ReviewEdit: 核剪
+    story.downbeat.HandOverConsole: 交台
+    rules.investigation.Profile: 人物
+    story.downbeat.Countdown: 倒计时
+    story.downbeat.TrackSheet: 分轨表
+    rules.investigation.CheckHistory: 记录
+    story.downbeat.CurtainUp: 幕启
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    band_member: 找谁
+    vocals: 唱
+    keys: 键
+    drums: 鼓
+    talkback_track: 对讲轨
 actions:
-  start: { op: story.downbeat.开局, label: 开局, defaults: { 调查员: $engineer, 姓名: 何沐弦 } }
-  patch: { op: story.downbeat.查跳线, label: 查跳线（侦查）, defaults: { 调查员: $engineer } }
-  talk: { op: story.downbeat.单谈, label: 单谈, defaults: { 调查员: $engineer } }
-  mix: { op: story.downbeat.试混, label: 试混, defaults: { 调查员: $engineer } }
-  trim: { op: story.downbeat.核剪, label: 核剪, defaults: { 调查员: $engineer } }
-  send: { op: story.downbeat.交台, label: 交台（不可撤回）, defaults: { 调查员: $engineer } }
+  start: { op: story.downbeat.Start, label: 开局, defaults: { investigator: $engineer, name: 何沐弦 } }
+  patch: { op: story.downbeat.InspectPatchCables, label: 查跳线（侦查）, defaults: { investigator: $engineer } }
+  talk: { op: story.downbeat.TalkPrivately, label: 单谈, defaults: { investigator: $engineer } }
+  mix: { op: story.downbeat.TestMix, label: 试混, defaults: { investigator: $engineer } }
+  trim: { op: story.downbeat.ReviewEdit, label: 核剪, defaults: { investigator: $engineer } }
+  send: { op: story.downbeat.HandOverConsole, label: 交台（不可撤回）, defaults: { investigator: $engineer } }
 modules:
   sheet:
     kind: query
     title: 调音师
-    source: { op: rules.investigation.人物, params: { 调查员: $engineer } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $engineer } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   clock:
     kind: query
     title: 首演倒计时 · 私谈仅供主持人核对
-    source: { op: story.downbeat.倒计时, params: { 调查员: $engineer } }
-    viz: { type: kv }
+    source: { op: story.downbeat.Countdown, params: { investigator: $engineer } }
+    viz:
+      type: kv
+      fields:
+        - { field: slots_remaining, label: 余格 }
+        - { field: gain_label, label: 贴条 }
+        - { field: lighting_cues_isolated, label: 净灯 }
+        - { field: speech_isolated, label: 净话 }
+        - { field: lead_singer, label: 主唱 }
+        - { field: keyboardist, label: 键盘 }
+        - { field: drummer, label: 鼓手 }
+        - { field: edit_approval, label: 许可 }
   log:
     kind: query
     title: 耳机监听 · 灯与话为带符号的相对电平
-    source: { op: story.downbeat.分轨表, params: { 调查员: $engineer } }
-    viz: { type: table, columns: [{ field: 次 }, { field: 唱 }, { field: 键 }, { field: 鼓 }, { field: 灯 }, { field: 话 }, { field: 耳机 }] }
+    source: { op: story.downbeat.TrackSheet, params: { investigator: $engineer } }
+    viz:
+      type: table
+      columns:
+        - { field: mix_number, label: 次 }
+        - { field: vocals, label: 唱 }
+        - { field: keys, label: 键 }
+        - { field: drums, label: 鼓 }
+        - { field: lighting_cue_level, label: 灯 }
+        - { field: speech_level, label: 话 }
+        - { field: headphone_output, label: 耳机 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $engineer } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $engineer } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   curtain:
     kind: query
     title: 幕启
-    source: { op: story.downbeat.幕启, params: { 调查员: $engineer } }
-    viz: { type: kv }
+    source: { op: story.downbeat.CurtainUp, params: { investigator: $engineer } }
+    viz:
+      type: kv
+      fields:
+        - { field: talkback_track, label: 对讲轨 }
+        - { field: onstage, label: 台前 }
+        - { field: backstage, label: 台后 }
 workspace:
   default_tabs: [{ page: downbeat, pinned: true }]
   pages:

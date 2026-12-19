@@ -1,141 +1,176 @@
 pack story.heirloom @1
 use rules.investigation @1
 
-enum 票法 { "剪票", "封筒" }
-enum 匣名 { "薪匣", "帖匣" }
-enum 约法 { "存联", "焚联" }
-enum 呈法 { "实证复核", "退经", "具名", "封存" }
-component 双经 on node requires rules.investigation::档案 {
-    章: int min 1 max 4 = 1, 隔片: int min 0 = 0, 灰迹: str = "",
-    本孔: int = 0, 影孔: int = 0, 回梭: str = "",
-    门房: str = "", 寄存所: str = "", 合样间: str = "", 礼堂: str = "",
-    藏法: str = "", 领物: str = "", 旧约: str = "", 实证: int min 0 = 0,
+enum TicketHandling { "剪票", "封筒" }
+enum BoxType { "薪匣", "帖匣" }
+enum PactCopyHandling { "存联", "焚联" }
+enum SubmissionMode { "实证复核", "退经", "具名", "封存" }
+component TwinWarps on node requires rules.investigation::Sheet {
+    chapter: int min 1 max 4 = 1, spacers: int min 0 = 0, ash_traces: str = "",
+    primary_hole: int = 0, shadow_hole: int = 0, shuttle_response: str = "",
+    gatehouse: str = "", depository: str = "", sample_matching_room: str = "", assembly_hall: str = "",
+    storage_method: str = "", claimed_box: str = "", old_pact: str = "", evidence_count: int min 0 = 0,
 }
-component 裁定 on node { 呈法: 呈法, 四工: str, 两家: str, 母案: str, 追查: str }
+component Ruling on node {
+    filing_method: SubmissionMode, four_workers: str, two_families: str, mothers_case: str, follow_up_inquiry: str
+}
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:双经 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:TwinWarps {}
 }
-fn 在查(人: node, 章: int) -> bool {
-    return 人 has 双经 and 人 lacks 裁定 and 人:双经.章 == 章
+fn is_investigating_chapter(person: node, chapter: int) -> bool {
+    return person has TwinWarps and person lacks Ruling and person:TwinWarps.chapter == chapter
 }
-action 验灰(调查员: node, 单号: str) requires write {
-    guard 在查(调查员, 1) and 调查员:双经.灰迹 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "从门房灰盘里挑出分隔双经的铜片", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:双经 {
-        隔片: match { 点数 <= 目标 => 3, _ => 2 },
-        灰迹: match { 点数 <= 目标 => "三片铜，背面刻着四个夜工号。", _ => "捡到两片。母亲拿粘灰的袖口拓出四个夜工号。" },
+action InspectAshes(investigator: node, check_id: str) requires write {
+    guard is_investigating_chapter(investigator, 1)
+        and investigator:TwinWarps.ash_traces == ""
+        and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "从门房灰盘里挑出分隔双经的铜片", target, roll, sanity_loss: 0
+    }
+    patch investigator:TwinWarps {
+        spacers: match { roll <= target => 3, _ => 2 },
+        ash_traces: match { roll <= target => "三片铜，背面刻着四个夜工号。", _ => "捡到两片。母亲拿粘灰的袖口拓出四个夜工号。" },
     }
 }
-fn 缺齿(章: int) -> int { return match 章 { 1 => 1, 2 => 4, 3 => 6, _ => 2 } }
-fn 绕盘(落点: int) -> int {
-    return match { 落点 > 6 => 落点 - 6, 落点 < 1 => 落点 + 6, _ => 落点 }
+fn missing_tooth(chapter: int) -> int { return match chapter { 1 => 1, 2 => 4, 3 => 6, _ => 2 } }
+fn wrap_dial_position(position: int) -> int {
+    return match { position > 6 => position - 6, position < 1 => position + 6, _ => position }
 }
-fn 跨孔(孔: int, 章: int) -> int {
-    return 绕盘(match 章 { 1 => 孔 + 2, 3 => 孔 + 2, _ => 孔 - 2 })
+fn compute_shadow_hole(hole: int, chapter: int) -> int {
+    return wrap_dial_position(match chapter { 1 => hole + 2, 3 => hole + 2, _ => hole - 2 })
 }
-fn 薪价(人: node) -> int { return match 人:双经.藏法 { "封筒" => 2, _ => 0 } }
+fn wage_box_cost(person: node) -> int { return match person:TwinWarps.storage_method { "封筒" => 2, _ => 0 } }
 // 同一梭盘从两面上机。试梭不动铜片，命中缺齿后把该段留在案卷。
-action 探梭(调查员: node, 本孔: int) requires write {
-    guard 调查员 has 双经 and 调查员 lacks 裁定 and 调查员:双经.灰迹 != ""
-    guard 本孔 >= 1 and 本孔 <= 6
-    let 章 = 调查员:双经.章
-    let 影孔 = 跨孔(本孔, 章)
-    let 回梭 = match {
-        影孔 != 缺齿(章) => "整齿，只有木响。",
-        章 == 1 => "四下铃。领班喊他们上夜班，票就卷在铃筒里。谁说是来偷丝的？",
-        章 == 2 => "我叫枝儿。拆薪匣看四人计件钱，拆帖匣看爹娘怎么退了婚。别替我选。",
-        章 == 3 => "阿姨，别把我织在案尾。刚才娘的名字从她的饭折上掉了。",
+action ProbeShuttle(investigator: node, primary_hole: int) requires write {
+    guard investigator has TwinWarps and investigator lacks Ruling and investigator:TwinWarps.ash_traces != ""
+    guard primary_hole >= 1 and primary_hole <= 6
+    let chapter = investigator:TwinWarps.chapter
+    let shadow_hole = compute_shadow_hole(primary_hole, chapter)
+    let shuttle_response = match {
+        shadow_hole != missing_tooth(chapter) => "整齿，只有木响。",
+        chapter == 1 => "四下铃。领班喊他们上夜班，票就卷在铃筒里。谁说是来偷丝的？",
+        chapter == 2 => "我叫枝儿。拆薪匣看四人计件钱，拆帖匣看爹娘怎么退了婚。别替我选。",
+        chapter == 3 => "阿姨，别把我织在案尾。刚才娘的名字从她的饭折上掉了。",
         _ => "我在没结成的那门亲里长到十九岁。你们拿我的名字交卷，娘就再没有名字了。",
     }
-    patch 调查员:双经 {
-        本孔, 影孔, 回梭,
-        门房: match { 章 == 1 and 影孔 == 缺齿(章) => 回梭, _ => 调查员:双经.门房 },
-        寄存所: match { 章 == 2 and 影孔 == 缺齿(章) => 回梭, _ => 调查员:双经.寄存所 },
-        合样间: match { 章 == 3 and 影孔 == 缺齿(章) => 回梭, _ => 调查员:双经.合样间 },
-        礼堂: match { 章 == 4 and 影孔 == 缺齿(章) => 回梭, _ => 调查员:双经.礼堂 },
+    patch investigator:TwinWarps {
+        primary_hole, shadow_hole, shuttle_response,
+        gatehouse: match {
+            chapter == 1 and shadow_hole == missing_tooth(chapter) => shuttle_response,
+            _ => investigator:TwinWarps.gatehouse
+        },
+        depository: match {
+            chapter == 2 and shadow_hole == missing_tooth(chapter) => shuttle_response,
+            _ => investigator:TwinWarps.depository
+        },
+        sample_matching_room: match {
+            chapter == 3 and shadow_hole == missing_tooth(chapter) => shuttle_response,
+            _ => investigator:TwinWarps.sample_matching_room
+        },
+        assembly_hall: match {
+            chapter == 4 and shadow_hole == missing_tooth(chapter) => shuttle_response,
+            _ => investigator:TwinWarps.assembly_hall
+        },
     }
 }
-action 收筒(调查员: node, 办法: 票法) requires write {
-    guard 在查(调查员, 1) and 调查员:双经.门房 != ""
-    let 花费 = match 办法 { "剪票" => 1, "封筒" => 0 }
-    patch 调查员:双经 {
-        章: 2, 本孔: 0, 影孔: 0, 回梭: "", 藏法: match 办法 { "剪票" => "剪票", "封筒" => "封筒" }, 实证: 花费,
-        隔片: 调查员:双经.隔片 - 花费,
+action SecureBellCylinder(investigator: node, method: TicketHandling) requires write {
+    guard is_investigating_chapter(investigator, 1) and investigator:TwinWarps.gatehouse != ""
+    let cost = match method { "剪票" => 1, "封筒" => 0 }
+    patch investigator:TwinWarps {
+        chapter: 2, primary_hole: 0, shadow_hole: 0, shuttle_response: "",
+        storage_method: match method { "剪票" => "剪票", "封筒" => "封筒" }, evidence_count: cost,
+        spacers: investigator:TwinWarps.spacers - cost,
     }
 }
-action 拆匣(调查员: node, 选择: 匣名) requires write {
-    guard 在查(调查员, 2) and 调查员:双经.寄存所 != ""
-    guard 选择 != "薪匣" or 调查员:双经.隔片 >= 薪价(调查员)
-    let 花费 = match 选择 { "薪匣" => 薪价(调查员), "帖匣" => 0 }
-    patch 调查员:双经 {
-        章: 3, 本孔: 0, 影孔: 0, 回梭: "", 领物: match 选择 { "薪匣" => "薪匣", "帖匣" => "帖匣" }, 隔片: 调查员:双经.隔片 - 花费,
-        实证: 调查员:双经.实证 + match 选择 { "薪匣" => 1, "帖匣" => 0 },
+action OpenBox(investigator: node, choice: BoxType) requires write {
+    guard is_investigating_chapter(investigator, 2) and investigator:TwinWarps.depository != ""
+    guard choice != "薪匣" or investigator:TwinWarps.spacers >= wage_box_cost(investigator)
+    let cost = match choice { "薪匣" => wage_box_cost(investigator), "帖匣" => 0 }
+    patch investigator:TwinWarps {
+        chapter: 3, primary_hole: 0, shadow_hole: 0, shuttle_response: "",
+        claimed_box: match choice { "薪匣" => "薪匣", "帖匣" => "帖匣" }, spacers: investigator:TwinWarps.spacers - cost,
+        evidence_count: investigator:TwinWarps.evidence_count + match choice { "薪匣" => 1, "帖匣" => 0 },
     }
 }
-action 立约(调查员: node, 副联: 约法) requires write {
-    guard 在查(调查员, 3) and 调查员:双经.合样间 != ""
-    guard 副联 != "存联" or 调查员:双经.隔片 >= 1
-    let 花费 = match 副联 { "存联" => 1, "焚联" => 0 }
-    patch 调查员:双经 {
-        章: 4, 本孔: 0, 影孔: 0, 回梭: "", 旧约: match 副联 { "存联" => "存联", "焚联" => "焚联" }, 隔片: 调查员:双经.隔片 - 花费,
-        实证: 调查员:双经.实证 + 花费,
+action MakePact(investigator: node, duplicate_copy: PactCopyHandling) requires write {
+    guard is_investigating_chapter(investigator, 3) and investigator:TwinWarps.sample_matching_room != ""
+    guard duplicate_copy != "存联" or investigator:TwinWarps.spacers >= 1
+    let cost = match duplicate_copy { "存联" => 1, "焚联" => 0 }
+    patch investigator:TwinWarps {
+        chapter: 4, primary_hole: 0, shadow_hole: 0, shuttle_response: "",
+        old_pact: match duplicate_copy { "存联" => "存联", "焚联" => "焚联" },
+        spacers: investigator:TwinWarps.spacers - cost,
+        evidence_count: investigator:TwinWarps.evidence_count + cost,
     }
 }
-action 交卷(调查员: node, 办法: 呈法) requires write {
-    guard 在查(调查员, 4) and 调查员:双经.礼堂 != ""
-    guard 办法 != "实证复核" or 调查员:双经.实证 >= 2
-    guard 办法 != "退经" or (调查员:双经.领物 == "帖匣" and 调查员:双经.隔片 > 0 and 调查员:双经.实证 >= 1)
-    patch 调查员:双经 { 隔片: 调查员:双经.隔片 - match 办法 { "退经" => 1, _ => 0 } }
-    patch 调查员:裁定 {
-        呈法: 办法,
-        四工: match 办法 {
+action SubmitCaseFile(investigator: node, method: SubmissionMode) requires write {
+    guard is_investigating_chapter(investigator, 4) and investigator:TwinWarps.assembly_hall != ""
+    guard method != "实证复核" or investigator:TwinWarps.evidence_count >= 2
+    guard method != "退经"
+        or (
+            investigator:TwinWarps.claimed_box == "帖匣"
+                and investigator:TwinWarps.spacers > 0
+                and investigator:TwinWarps.evidence_count >= 1
+        )
+    patch investigator:TwinWarps { spacers: investigator:TwinWarps.spacers - match method { "退经" => 1, _ => 0 } }
+    patch investigator:Ruling {
+        filing_method: method,
+        four_workers: match method {
             "封存" => "撤回复查。四户仍背着偷丝的污名。",
             "退经" => "退帖上浮出无名的派工底单。四人平反，家属领到抚恤。",
             "具名" => "工簿整页重现。枝儿签作领班，四家领恤。",
             _ => "复核组采信独立实证，改列因工身故，补发抚恤。",
         },
-        两家: match 办法 {
+        two_families: match method {
             "封存" => "梭盘交还两家。每逢换手，枝儿仍问：他们清白了吗？",
             "退经" => "青棠还在册。枝儿说了声晚安，往后只听得见木响。",
             "具名" => "青棠活着，所有文书却查无此人。枝儿的名字第一次上了户册。",
             _ => "两家依约轮守梭盘，枝儿可以说话，却不能署名。",
         },
-        母案: match {
-            办法 == "封存" => "母亲撤证的缘由仍留在家里。",
-            调查员:双经.旧约 == "存联" => "副联随卷公开。母亲当年压下口供，顾薄两家退婚的事也见了报。",
+        mothers_case: match {
+            method == "封存" => "母亲撤证的缘由仍留在家里。",
+            investigator:TwinWarps.old_pact == "存联" => "副联随卷公开。母亲当年压下口供，顾薄两家退婚的事也见了报。",
             _ => "副联已烧，两家免受追问。母亲为何撤证，卷中再无解释。",
         },
-        追查: match {
-            办法 == "封存" => "旧案不动。",
-            调查员:双经.藏法 == "封筒" and 调查员:双经.领物 == "薪匣" => "筒封与薪印合缝，另案追查厂长伪报。",
+        follow_up_inquiry: match {
+            method == "封存" => "旧案不动。",
+            investigator:TwinWarps.storage_method == "封筒"
+                and investigator:TwinWarps.claimed_box == "薪匣" => "筒封与薪印合缝，另案追查厂长伪报。",
             _ => "缺整印，厂长否认签发夜工钱。",
         },
     }
 }
-view 梭盘(调查员: node) {
-    project where 调查员 has 双经 {
-        章: 调查员:双经.章,
-        现场: match 调查员:双经.章 { 1 => "1994 门房", 2 => "2026 寄存所", 3 => "1994 合样间", _ => "2026 礼堂" },
-        灰迹: 调查员:双经.灰迹, 隔片: 调查员:双经.隔片, 缺齿: 缺齿(调查员:双经.章),
-        本孔: 调查员:双经.本孔, 影孔: 调查员:双经.影孔, 回梭: 调查员:双经.回梭,
+view ShuttleDial(investigator: node) {
+    project where investigator has TwinWarps {
+        chapter: investigator:TwinWarps.chapter,
+        scene: match investigator:TwinWarps.chapter {
+            1 => "1994 门房", 2 => "2026 寄存所", 3 => "1994 合样间", _ => "2026 礼堂"
+        },
+        ash_traces: investigator:TwinWarps.ash_traces, spacers: investigator:TwinWarps.spacers,
+        missing_tooth: missing_tooth(investigator:TwinWarps.chapter),
+        primary_hole: investigator:TwinWarps.primary_hole, shadow_hole: investigator:TwinWarps.shadow_hole,
+        shuttle_response: investigator:TwinWarps.shuttle_response,
     }
 }
-view 家卷(调查员: node) {
-    project where 调查员 has 双经 {
-        门房: 调查员:双经.门房, 藏法: 调查员:双经.藏法, 开薪匣耗片: 薪价(调查员),
-        寄存所: 调查员:双经.寄存所, 领物: 调查员:双经.领物,
-        合样间: 调查员:双经.合样间, 旧约: 调查员:双经.旧约,
-        礼堂: 调查员:双经.礼堂, 实证: 调查员:双经.实证,
+view FamilyFile(investigator: node) {
+    project where investigator has TwinWarps {
+        gatehouse: investigator:TwinWarps.gatehouse, storage_method: investigator:TwinWarps.storage_method,
+        spacers_to_open_wage_box: wage_box_cost(investigator),
+        depository: investigator:TwinWarps.depository, claimed_box: investigator:TwinWarps.claimed_box,
+        sample_matching_room: investigator:TwinWarps.sample_matching_room,
+        old_pact: investigator:TwinWarps.old_pact,
+        assembly_hall: investigator:TwinWarps.assembly_hall, evidence_count: investigator:TwinWarps.evidence_count,
     }
 }
-view 复查结果(调查员: node) {
-    project where 调查员 has 裁定 {
-        呈法: 调查员:裁定.呈法, 四工: 调查员:裁定.四工, 两家: 调查员:裁定.两家,
-        母案: 调查员:裁定.母案, 追查: 调查员:裁定.追查,
+view ReviewOutcome(investigator: node) {
+    project where investigator has Ruling {
+        filing_method: investigator:Ruling.filing_method, four_workers: investigator:Ruling.four_workers,
+        two_families: investigator:Ruling.two_families,
+        mothers_case: investigator:Ruling.mothers_case, follow_up_inquiry: investigator:Ruling.follow_up_inquiry,
     }
 }

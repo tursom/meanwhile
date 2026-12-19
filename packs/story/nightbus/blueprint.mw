@@ -1,192 +1,425 @@
 pack story.nightbus @1
 use std.spatial @1
 
-// 《劳驾，开一下门》。站内通路与传声管是两回事；听见声音不移动任何人。
-component 乘客联 on node requires std.spatial::Spatial {
-    姓名: str, 拿手事: str, 约定: str, 手势: str,
-    笔数: int min 0 = 0,
-}
-component 备用盘 on node { 养分: int min 0 = 20, 周期: int min 0 = 0 }
-component 接收台 on node { 六分刻: int min 0 }
-component 车台 on node {}
-component 验车场 on node {}
+// 《劳驾，开一下门》正交宇宙长线沙盒蓝图。
+// 蓝图只管客观硬事实：空间连通、三类正交物理读数、个人笔记、风物志与行程记录；
+// 角色主观认知与叙事语调完全交由主持人自然把握，不设开关或心理数值。
 
-event 连通(甲: node, 乙: node, 编号: str, 开着: bool)
-on 连通 {
-    create edge from event.甲 to event.乙 as 门 id event.编号
-    patch 门:std.spatial::Passage { open: event.开着 }
-    patch 门:std.spatial::Route { a: event.甲, b: event.乙, bidirectional: true }
+// 乘客联与个人记事计数
+component PassengerCard on node requires std.spatial::Spatial {
+    name: str,
+    skill: str,
+    promise: str,
+    gesture: str,
+    note_count: int min 0 = 0,
 }
 
-action 建站(醒来室: node) requires author {
-    guard 醒来室 lacks std.spatial::Scene
-    patch 醒来室:std.spatial::Scene { name: "醒来室" }
-    create node as 厅 id "hall"
-    patch 厅:std.spatial::Scene { name: "东厅" }
-    create node as 圃 id "nursery"
-    patch 圃:std.spatial::Scene { name: "育苗室" }
-    create node as 窗 id "skylight"
-    patch 窗:std.spatial::Scene { name: "天窗台" }
-    create node as 廊 id "gallery"
-    patch 廊:std.spatial::Scene { name: "传声管廊" }
-    create node as 台 id "platform"
-    patch 台:std.spatial::Scene { name: "西侧车台" }
-    create node as 场 id "yard"
-    patch 场:std.spatial::Scene { name: "验车场" }
-    patch 圃:备用盘 {}
-    patch 窗:接收台 { 六分刻: 26 * 6 }
-    create node as 车场灯 id "beacon"
-    patch 车场灯:脉冲 { 台: 窗, 发出: 20 * 6, 距离: 18, 缺口: "短、短、长、短" }
-    patch 台:车台 {}
-    patch 场:验车场 {}
-    emit 连通 { 甲: 醒来室, 乙: 厅, 编号: "sliding", 开着: false }
-    emit 连通 { 甲: 厅, 乙: 圃, 编号: "greenhouse", 开着: true }
-    emit 连通 { 甲: 圃, 乙: 窗, 编号: "steps", 开着: true }
-    emit 连通 { 甲: 厅, 乙: 廊, 编号: "corridor", 开着: true }
-    emit 连通 { 甲: 廊, 乙: 台, 编号: "west", 开着: true }
-    emit 连通 { 甲: 窗, 乙: 台, 编号: "overlook", 开着: true }
-    emit 连通 { 甲: 台, 乙: 场, 编号: "inspection", 开着: true }
+// 地图地标：挂在所有已落盘的场景节点上，供全图检索与沙盒扩图使用
+component Landmark on node requires std.spatial::Scene {
+    root: node,
+    note: str = "",
+}
+index all_landmarks on Landmark order by (root, entity_id)
+
+// 三类正交站务物理设施：发光蓄能菜盘、色散光讯接收台、正定车表修车棚
+component SeedTray on node { nutrient: int min 0 = 20, cycles: int min 0 = 0 }
+component SignalDesk on node { sixth_tick: int min 0 }
+component RepairYard on node {}
+
+// 建立双向可通行路线
+event LinkScenes(a: node, b: node, route_id: str, open: bool)
+on LinkScenes {
+    create edge from event.a to event.b as door id event.route_id
+    patch door:std.spatial::Passage { open: event.open }
+    patch door:std.spatial::Route { a: event.a, b: event.b, bidirectional: true }
 }
 
-action 醒来(乘客: node, 醒来室: node, 姓名: str, 拿手事: str, 约定: str, 手势: str) requires author {
-    guard 醒来室 has std.spatial::Scene and 醒来室:std.spatial::Scene.name == "醒来室"
-    guard 乘客 lacks std.spatial::Scene and 乘客 lacks std.spatial::Spatial and len(姓名) > 0
-    patch 乘客:std.spatial::Spatial { scene: 醒来室, anchor: "矮床" }
-    patch 乘客:乘客联 { 姓名, 拿手事, 约定, 手势 }
-    patch 乘客:旧屋 {}
-}
+// 建站：初始化山脊客运驿站 7 个初始场景、站务设施与内部通路
+action InitStation(ward: node) requires author {
+    guard ward lacks std.spatial::Scene
+    patch ward:std.spatial::Scene { name: "值班宿房" }
+    create node as hall id "hall"
+    patch hall:std.spatial::Scene { name: "东厅" }
+    create node as nursery id "nursery"
+    patch nursery:std.spatial::Scene { name: "驿站菜棚" }
+    create node as skylight id "skylight"
+    patch skylight:std.spatial::Scene { name: "报班信号房" }
+    create node as gallery id "gallery"
+    patch gallery:std.spatial::Scene { name: "传声管廊" }
+    create node as platform id "platform"
+    patch platform:std.spatial::Scene { name: "西侧车台" }
+    create node as yard id "yard"
+    patch yard:std.spatial::Scene { name: "修车棚" }
 
-// 个人实感不随讨论共享；提出猜想、读旧纸、复验和同意换词是不同的事。
-enum 栏目 { "身体", "环境", "归途" }
-enum 记录类别 { "预测", "观察", "复验", "转述" }
-component 笔记 on node {
-    本人: node, 序号: int, 地点: str, 栏: 栏目, 类别: 记录类别, 原文: str,
-}
-index 按人翻页 on 笔记 order by (本人, 序号, entity_id)
-action 记一笔(乘客: node, 纸号: str, 栏: 栏目, 类别: 记录类别, 原文: str) requires write {
-    guard 乘客 has 乘客联 and len(原文) > 0
-    let 序号 = 乘客:乘客联.笔数 + 1
-    create node as 纸 id 纸号
-    patch 纸:笔记 {
-        本人: 乘客, 序号, 地点: 乘客:std.spatial::Spatial.scene:std.spatial::Scene.name, 栏, 类别, 原文,
+    patch ward:Landmark { root: ward, note: "驿站值班宿舍，门闩槽里有干灰" }
+    patch hall:Landmark { root: ward, note: "过路客歇脚厅，桌上有温汤与空白便笺" }
+    patch nursery:Landmark { root: ward, note: "驿站自种口粮菜的夜圃" }
+    patch skylight:Landmark { root: ward, note: "山脊光讯报班台" }
+    patch gallery:Landmark { root: ward, note: "墙内传声管走廊" }
+    patch platform:Landmark { root: ward, note: "山脊接驳车停靠台" }
+    patch yard:Landmark { root: ward, note: "班车夜跑保养棚" }
+
+    patch nursery:SeedTray {}
+    patch skylight:SignalDesk { sixth_tick: 26 * 6 }
+    // 车场固定报班灯：第 20 刻发出，距 18；开局第 26 刻时紫带刚到
+    create node as beacon id "beacon"
+    patch beacon:SignalPulse {
+        desk: skylight, sent_at: 20 * 6, distance: 18, pattern: "短、短、长、短",
     }
-    set 乘客:乘客联.笔数 = 序号
-}
-view 值班纸(乘客: node) {
-    scan 按人翻页 prefix (乘客) limit 256
-    project { 序号: node:笔记.序号, 地点: node:笔记.地点, 栏: node:笔记.栏, 类别: node:笔记.类别, 原文: node:笔记.原文 }
+    patch yard:RepairYard {}
+
+    emit LinkScenes { a: ward, b: hall, route_id: "sliding", open: false }
+    emit LinkScenes { a: hall, b: nursery, route_id: "greenhouse", open: true }
+    emit LinkScenes { a: nursery, b: skylight, route_id: "steps", open: true }
+    emit LinkScenes { a: hall, b: gallery, route_id: "corridor", open: true }
+    emit LinkScenes { a: gallery, b: platform, route_id: "west", open: true }
+    emit LinkScenes { a: skylight, b: platform, route_id: "overlook", open: true }
+    emit LinkScenes { a: platform, b: yard, route_id: "inspection", open: true }
 }
 
-enum 称呼 { "自己的手", "弥安的手", "脸", "苗盘", "广播", "接驳车" }
-component 旧屋 on node {
-    自己: bool = false, 弥安: bool = false, 脸: bool = false,
-    苗盘: bool = false, 广播: bool = false, 车: bool = false,
+// 登记新乘客在值班宿房醒来
+action WakePassenger(
+    passenger: node,
+    ward: node,
+    name: str,
+    skill: str,
+    promise: str,
+    gesture: str,
+) requires author {
+    guard ward has std.spatial::Scene and ward:std.spatial::Scene.name == "值班宿房"
+    guard passenger lacks std.spatial::Scene and passenger lacks std.spatial::Spatial and len(name) > 0
+    patch passenger:std.spatial::Spatial { scene: ward, anchor: "矮床" }
+    patch passenger:PassengerCard { name, skill, promise, gesture }
 }
-action 换词(乘客: node, 对象: 称呼, 直述: bool) requires write {
-    guard 乘客 has 旧屋
-    patch 乘客:旧屋 {
-        自己: match { 对象 == "自己的手" => 直述, _ => 乘客:旧屋.自己 },
-        弥安: match { 对象 == "弥安的手" => 直述, _ => 乘客:旧屋.弥安 },
-        脸: match { 对象 == "脸" => 直述, _ => 乘客:旧屋.脸 },
-        苗盘: match { 对象 == "苗盘" => 直述, _ => 乘客:旧屋.苗盘 },
-        广播: match { 对象 == "广播" => 直述, _ => 乘客:旧屋.广播 },
-        车: match { 对象 == "接驳车" => 直述, _ => 乘客:旧屋.车 },
-    }
+
+// 开放沙盒：走出驿站后可随时拓新地点、连新通路并查询全图
+action ExpandPlace(
+    origin: node,
+    place_id: str,
+    route_id: str,
+    name: str,
+    note: str,
+    open: bool,
+) requires write {
+    guard origin has Landmark and len(place_id) > 0 and len(route_id) > 0 and len(name) > 0
+    create node as place id place_id
+    patch place:std.spatial::Scene { name }
+    patch place:Landmark { root: origin:Landmark.root, note }
+    emit LinkScenes { a: origin, b: place, route_id, open }
 }
-view 乘客视角(乘客: node) {
-    project where 乘客 has 乘客联 {
-        姓名: 乘客:乘客联.姓名, 地点: 乘客:std.spatial::Spatial.scene:std.spatial::Scene.name,
-        拿手事: 乘客:乘客联.拿手事, 约定: 乘客:乘客联.约定, 手势: 乘客:乘客联.手势,
-        自己的手: 乘客:旧屋.自己, 弥安的手: 乘客:旧屋.弥安, 脸: 乘客:旧屋.脸,
-        苗盘: 乘客:旧屋.苗盘, 广播: 乘客:旧屋.广播, 接驳车: 乘客:旧屋.车,
+
+action ConnectPlaces(a: node, b: node, route_id: str, open: bool) requires write {
+    guard a has Landmark and b has Landmark and a != b and len(route_id) > 0
+    emit LinkScenes { a, b, route_id, open }
+}
+
+view WorldMap(ward: node) {
+    scan all_landmarks prefix (ward) limit 256
+    project where node has std.spatial::Scene {
+        place: node,
+        name: node:std.spatial::Scene.name,
+        note: node:Landmark.note,
     }
 }
 
-// 只结算交班板标定的三个完整周期。移动苗盘本身不结算。
-enum 光口 { "暗天", "回光镜", "亮灯" }
-action 观测一轮(乘客: node, 布置: 光口) requires write {
-    guard 乘客 has 乘客联 and 乘客:std.spatial::Spatial.scene has 备用盘
-    let 盘 = 乘客:std.spatial::Spatial.scene
-    let 外入 = match 布置 { "暗天" => 0, "回光镜" => 15, "亮灯" => 21 }
-    let 叶出 = match 布置 { "暗天" => 18, "回光镜" => 16, "亮灯" => 8 }
-    let 净出 = 叶出 - 外入
-    let 增量 = match { 净出 >= 0 => 净出 / 3, _ => -((-净出) / 6) }
-    let 起 = 盘:备用盘.养分
-    patch 盘:备用盘 { 养分: match { 起 + 增量 < 0 => 0, _ => 起 + 增量 }, 周期: 盘:备用盘.周期 + 1 }
-    deliver 交班 { 布置, 外入, 叶出, 起, 终: 盘:备用盘.养分 }
+// 在任意新地点挂接正交物理设施（菜盘、信号台、修车棚）
+enum FacilityKind { "seed_tray", "signal_desk", "repair_yard" }
+event MountFacility(place: node, kind: FacilityKind, initial_sixth_tick: int)
+on MountFacility when event.kind == "seed_tray" and event.place lacks SeedTray {
+    patch event.place:SeedTray {}
 }
-view 苗床(乘客: node) {
-    project where 乘客 has 乘客联 and 乘客:std.spatial::Spatial.scene has 备用盘 {
-        周期: 乘客:std.spatial::Spatial.scene:备用盘.周期, 养分: 乘客:std.spatial::Spatial.scene:备用盘.养分,
+on MountFacility when event.kind == "signal_desk" and event.place lacks SignalDesk {
+    patch event.place:SignalDesk { sixth_tick: event.initial_sixth_tick }
+}
+on MountFacility when event.kind == "repair_yard" and event.place lacks RepairYard {
+    patch event.place:RepairYard {}
+}
+
+action InstallFacility(place: node, kind: FacilityKind, initial_sixth_tick: int) requires write {
+    guard place has std.spatial::Scene and initial_sixth_tick >= 0
+    guard match kind {
+        "seed_tray" => place lacks SeedTray,
+        "signal_desk" => place lacks SignalDesk,
+        "repair_yard" => place lacks RepairYard,
+    } else "这里已有这项站务设施"
+    emit MountFacility { place, kind, initial_sixth_tick }
+}
+
+// 个人值班纸：个人实感不随讨论共享；猜想、观察、复验、转述、旧档与留言各自留痕
+enum JournalSection { "body", "environment", "return_way", "people" }
+enum NoteKind { "prediction", "observation", "recheck", "hearsay", "archive", "message" }
+component JournalEntry on node {
+    owner: node,
+    seq: int,
+    place: str,
+    section: JournalSection,
+    kind: NoteKind,
+    text: str,
+}
+index entries_by_owner on JournalEntry order by (owner, seq, entity_id)
+
+action RecordNote(
+    passenger: node,
+    note_id: str,
+    section: JournalSection,
+    kind: NoteKind,
+    text: str,
+) requires write {
+    guard passenger has PassengerCard and len(text) > 0
+    let seq = passenger:PassengerCard.note_count + 1
+    create node as entry id note_id
+    patch entry:JournalEntry {
+        owner: passenger,
+        seq,
+        place: passenger:std.spatial::Spatial.scene:std.spatial::Scene.name,
+        section,
+        kind,
+        text,
+    }
+    set passenger:PassengerCard.note_count = seq
+}
+
+view Journal(passenger: node) {
+    scan entries_by_owner prefix (passenger) limit 256
+    project {
+        seq: node:JournalEntry.seq,
+        place: node:JournalEntry.place,
+        section: node:JournalEntry.section,
+        kind: node:JournalEntry.kind,
+        text: node:JournalEntry.text,
     }
 }
 
-// 第六分之一刻为整数单位。每次发出的缺口独立在途，换灯不覆盖旧信号。
-component 脉冲 on node { 台: node, 发出: int, 距离: int min 1, 缺口: str }
-index 到站本 on 脉冲 order by (台, 发出, entity_id)
-fn 在窗边(人: node) -> bool { return 人 has 乘客联 and 人:std.spatial::Spatial.scene has 接收台 }
-action 发光(乘客: node, 灯号: str, 距离: int, 缺口: str) requires write {
-    guard 在窗边(乘客) and 距离 > 0 and len(缺口) > 0
-    let 台 = 乘客:std.spatial::Spatial.scene
-    // 即使今天还读不到红带，它的到达刻度也须可表示。
-    check 距离 <= (9223372036854775807 - 台:接收台.六分刻) / 6
-    create node as 灯 id 灯号
-    patch 灯:脉冲 { 台, 发出: 台:接收台.六分刻, 距离, 缺口 }
+// 山脊风物志：持久记录 AI 创造的新人物、旧档、风俗、器物与留给后来者的留言
+enum LoreCategory { "person", "archive", "custom", "artifact", "message" }
+component LoreEntry on node {
+    root: node,
+    place: str,
+    category: LoreCategory,
+    title: str,
+    summary: str,
 }
-action 等到(乘客: node, 六分刻: int) requires write {
-    guard 在窗边(乘客)
-    let 台 = 乘客:std.spatial::Spatial.scene
-    check 六分刻 > 台:接收台.六分刻
-    set 台:接收台.六分刻 = 六分刻
+index lore_by_root on LoreEntry order by (root, category, entity_id)
+
+action RecordLore(
+    entry_id: str,
+    place: node,
+    category: LoreCategory,
+    title: str,
+    summary: str,
+) requires write {
+    guard place has Landmark and len(entry_id) > 0 and len(title) > 0 and len(summary) > 0
+    create node as entry id entry_id
+    patch entry:LoreEntry {
+        root: place:Landmark.root,
+        place: place:std.spatial::Scene.name,
+        category,
+        title,
+        summary,
+    }
 }
-fn 已到(每格: int) on 脉冲 -> int {
+
+action UpdateLore(entry: node, summary: str) requires write {
+    guard entry has LoreEntry and len(summary) > 0
+    set entry:LoreEntry.summary = summary
+}
+
+view WorldLore(ward: node) {
+    scan lore_by_root prefix (ward) limit 256
+    project where node has LoreEntry {
+        entry: node,
+        category: node:LoreEntry.category,
+        title: node:LoreEntry.title,
+        place: node:LoreEntry.place,
+        summary: node:LoreEntry.summary,
+    }
+}
+
+// 乘客当前客观档案与位置
+view PassengerView(passenger: node) {
+    project where passenger has PassengerCard {
+        name: passenger:PassengerCard.name,
+        place: passenger:std.spatial::Spatial.scene:std.spatial::Scene.name,
+        skill: passenger:PassengerCard.skill,
+        promise: passenger:PassengerCard.promise,
+        gesture: passenger:PassengerCard.gesture,
+    }
+}
+
+// 发光蓄能夜圃：只结算完整周期；暗天向外发光蓄能，外光过强则掉秤
+enum LightSetup { "dark_sky", "reflector", "lamp_on" }
+action ObserveCycle(passenger: node, setup: LightSetup) requires write {
+    guard passenger has PassengerCard and passenger:std.spatial::Spatial.scene has SeedTray
+    let tray = passenger:std.spatial::Spatial.scene
+    let light_in = match setup { "dark_sky" => 0, "reflector" => 15, "lamp_on" => 21 }
+    let leaf_out = match setup { "dark_sky" => 18, "reflector" => 16, "lamp_on" => 8 }
+    let net_out = leaf_out - light_in
+    let delta = match { net_out >= 0 => net_out / 3, _ => -((-net_out) / 6) }
+    let before = tray:SeedTray.nutrient
+    patch tray:SeedTray {
+        nutrient: match { before + delta < 0 => 0, _ => before + delta },
+        cycles: tray:SeedTray.cycles + 1,
+    }
+    deliver ShiftReport { setup, light_in, leaf_out, before, after: tray:SeedTray.nutrient }
+}
+
+view SeedBed(passenger: node) {
+    project where passenger has PassengerCard and passenger:std.spatial::Spatial.scene has SeedTray {
+        cycles: passenger:std.spatial::Spatial.scene:SeedTray.cycles,
+        nutrient: passenger:std.spatial::Spatial.scene:SeedTray.nutrient,
+    }
+}
+
+// 真空色散光讯：以六分之一刻为整数单位；紫/绿/红每格耗时分别为 2/3/6 六分刻（速度 3/2/1）
+component SignalPulse on node {
+    desk: node,
+    sent_at: int,
+    distance: int min 1,
+    pattern: str,
+}
+index pulses_by_desk on SignalPulse order by (desk, sent_at, entity_id)
+
+fn at_signal_desk(actor: node) -> bool {
+    return actor has PassengerCard and actor:std.spatial::Spatial.scene has SignalDesk
+}
+
+action EmitSignal(passenger: node, signal_id: str, distance: int, pattern: str) requires write {
+    guard at_signal_desk(passenger) and distance > 0 and len(pattern) > 0
+    let desk = passenger:std.spatial::Spatial.scene
+    // 确保最慢的红带到达刻度也不溢出
+    check distance <= (9223372036854775807 - desk:SignalDesk.sixth_tick) / 6
+    create node as pulse id signal_id
+    patch pulse:SignalPulse {
+        desk, sent_at: desk:SignalDesk.sixth_tick, distance, pattern,
+    }
+}
+
+// 载入远山提前发出的在途光讯（如紫带先到、红带后到的远方家书）
+action SeedSignal(
+    place: node,
+    signal_id: str,
+    sent_at: int,
+    distance: int,
+    pattern: str,
+) requires write {
+    guard place has SignalDesk and sent_at >= 0 and distance > 0 and len(signal_id) > 0 and len(pattern) > 0
+    check distance <= (9223372036854775807 - sent_at) / 6
+    create node as pulse id signal_id
+    patch pulse:SignalPulse { desk: place, sent_at, distance, pattern }
+}
+
+action WaitUntil(passenger: node, sixth_tick: int) requires write {
+    guard at_signal_desk(passenger)
+    let desk = passenger:std.spatial::Spatial.scene
+    check sixth_tick > desk:SignalDesk.sixth_tick
+    set desk:SignalDesk.sixth_tick = sixth_tick
+}
+
+fn arrival_tick(step_cost: int) on SignalPulse -> int {
     return match {
-        self:脉冲.发出 + 每格 * self:脉冲.距离 <= self:脉冲.台:接收台.六分刻 => self:脉冲.发出 + 每格 * self:脉冲.距离,
+        self:SignalPulse.sent_at + step_cost * self:SignalPulse.distance <= self:SignalPulse.desk:SignalDesk.sixth_tick
+            => self:SignalPulse.sent_at + step_cost * self:SignalPulse.distance,
         _ => -1,
     }
 }
-view 天窗读数(乘客: node) {
-    scan 到站本 prefix (match { 乘客 has 乘客联 => 乘客:std.spatial::Spatial.scene, _ => 乘客 }) limit 128
-    project where 在窗边(乘客) and node has 脉冲 {
-        灯: node, 现在: node:脉冲.台:接收台.六分刻, 发出: node:脉冲.发出, 距离: node:脉冲.距离,
-        紫: node:脉冲.已到(2), 绿: node:脉冲.已到(3), 红: node:脉冲.已到(6),
-        缺口: match { node:脉冲.已到(2) >= 0 => node:脉冲.缺口, _ => "" },
+
+view SignalReadings(passenger: node) {
+    scan pulses_by_desk prefix (match {
+        passenger has PassengerCard => passenger:std.spatial::Spatial.scene,
+        _ => passenger,
+    }) limit 128
+    project where at_signal_desk(passenger) and node has SignalPulse {
+        signal: node,
+        now: node:SignalPulse.desk:SignalDesk.sixth_tick,
+        sent_at: node:SignalPulse.sent_at,
+        distance: node:SignalPulse.distance,
+        violet: node:SignalPulse.arrival_tick(2),
+        green: node:SignalPulse.arrival_tick(3),
+        red: node:SignalPulse.arrival_tick(6),
+        pattern: match { node:SignalPulse.arrival_tick(2) >= 0 => node:SignalPulse.pattern, _ => "" },
     }
 }
 
-// 试车尺只标整格斜边 5、10、13。每一程单独量，不用负位移抵消去程。
-component 试车单 on node { 场: node, 路程: int, 每程站钟: int, 封签: str, 已拆: bool = false }
-index 验车簿 on 试车单 order by (场, entity_id)
-fn 量斜边(时: int, 距: int) -> int {
-    return match (时 * 时 + 距 * 距) { 25 => 5, 100 => 10, 169 => 13, _ => 0 }
+// 正定时空车表：支持常见整格勾股标定（斜边 5 至 50），去回分段计时
+component ClockRun on node {
+    yard: node,
+    distance: int,
+    station_leg: int,
+    seal: str,
+    unsealed: bool = false,
 }
-action 发车(乘客: node, 单号: str, 每程站钟: int, 路程: int, 封签: str) requires write {
-    guard 乘客 has 乘客联 and 乘客:std.spatial::Spatial.scene has 验车场 and len(封签) > 0
-    guard 每程站钟 > 0 and 每程站钟 <= 13 and 路程 > 0 and 路程 <= 13
-    guard 量斜边(每程站钟, 路程) > 0 else "这组条件超出试车尺标定"
-    create node as 单 id 单号
-    patch 单:试车单 { 场: 乘客:std.spatial::Spatial.scene, 每程站钟, 路程, 封签 }
-}
-action 回站拆封(乘客: node, 单: node) requires write {
-    guard 乘客 has 乘客联 and 单 has 试车单 and 乘客:std.spatial::Spatial.scene == 单:试车单.场
-    guard not 单:试车单.已拆
-    set 单:试车单.已拆 = true
-}
-view 验收单(乘客: node) {
-    scan 验车簿 prefix (match { 乘客 has 乘客联 => 乘客:std.spatial::Spatial.scene, _ => 乘客 }) limit 128
-    project where 乘客 has 乘客联 and 乘客:std.spatial::Spatial.scene == node:试车单.场 {
-        单: node, 封签: node:试车单.封签, 每程站钟: node:试车单.每程站钟, 路程: node:试车单.路程,
-        往返站钟: 2 * node:试车单.每程站钟,
-        往返车钟: match { node:试车单.已拆 => 2 * 量斜边(node:试车单.每程站钟, node:试车单.路程), _ => -1 },
+index runs_by_yard on ClockRun order by (yard, entity_id)
+
+fn measure_hypotenuse(time_leg: int, dist_leg: int) -> int {
+    return match (time_leg * time_leg + dist_leg * dist_leg) {
+        25 => 5, 100 => 10, 169 => 13, 225 => 15, 289 => 17, 400 => 20,
+        625 => 25, 676 => 26, 841 => 29, 900 => 30, 1156 => 34, 1225 => 35,
+        1369 => 37, 1521 => 39, 1600 => 40, 1681 => 41, 2025 => 45, 2500 => 50,
+        _ => 0,
     }
 }
 
-enum 去向 { "留站", "合住圃" }
-component 登记表 on node { 今晚: 去向, 明晚找谁: str }
-action 登记(乘客: node, 今晚: 去向, 明晚找谁: str) requires write {
-    guard 乘客 has 乘客联 and 乘客:std.spatial::Spatial.scene has 车台
-    patch 乘客:登记表 { 今晚, 明晚找谁 }
+action DispatchRun(
+    passenger: node,
+    run_id: str,
+    station_leg: int,
+    distance: int,
+    seal: str,
+) requires write {
+    guard passenger has PassengerCard and passenger:std.spatial::Spatial.scene has RepairYard and len(seal) > 0
+    guard station_leg > 0 and station_leg <= 48 and distance > 0 and distance <= 48
+    guard measure_hypotenuse(station_leg, distance) > 0 else "这组条件超出车表整格标定"
+    create node as run id run_id
+    patch run:ClockRun {
+        yard: passenger:std.spatial::Spatial.scene,
+        station_leg,
+        distance,
+        seal,
+    }
 }
-view 乘客存根(乘客: node) {
-    project where 乘客 has 登记表 { 今晚: 乘客:登记表.今晚, 明晚找谁: 乘客:登记表.明晚找谁 }
+
+action UnsealRun(passenger: node, run: node) requires write {
+    guard passenger has PassengerCard and run has ClockRun and passenger:std.spatial::Spatial.scene == run:ClockRun.yard
+    guard not run:ClockRun.unsealed
+    set run:ClockRun.unsealed = true
+}
+
+view RunLog(passenger: node) {
+    scan runs_by_yard prefix (match {
+        passenger has PassengerCard => passenger:std.spatial::Spatial.scene,
+        _ => passenger,
+    }) limit 128
+    project where passenger has PassengerCard and passenger:std.spatial::Spatial.scene == node:ClockRun.yard {
+        run: node,
+        seal: node:ClockRun.seal,
+        station_leg: node:ClockRun.station_leg,
+        distance: node:ClockRun.distance,
+        round_station: 2 * node:ClockRun.station_leg,
+        round_vehicle: match {
+            node:ClockRun.unsealed => 2 * measure_hypotenuse(node:ClockRun.station_leg, node:ClockRun.distance),
+            _ => -1,
+        },
+    }
+}
+
+// 行程登记：随时随地记录当前去向与联系人，不绑定特定房间
+component Registration on node {
+    destination: str,
+    contact_tomorrow: str,
+}
+
+action RegisterDestination(
+    passenger: node,
+    destination: str,
+    contact_tomorrow: str,
+) requires write {
+    guard passenger has PassengerCard and len(destination) > 0
+    patch passenger:Registration { destination, contact_tomorrow }
+}
+
+view PassengerStub(passenger: node) {
+    project where passenger has Registration {
+        destination: passenger:Registration.destination,
+        contact_tomorrow: passenger:Registration.contact_tomorrow,
+    }
 }

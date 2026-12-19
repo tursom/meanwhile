@@ -3,33 +3,84 @@ id: story.clinic
 match_packs: [story.clinic]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.clinic.Start: 开局
+    story.clinic.CheckCarbonCopy: 对底联
+    story.clinic.RotateQueue: 转号
+    story.clinic.MeetPassenger: 接应
+    story.clinic.CloseDesk: 收台
+    rules.investigation.Profile: 人物
+    story.clinic.WaitingDisplay: 候车屏
+    rules.investigation.CheckHistory: 记录
+    story.clinic.LastBus: 末班车
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    channel: 方式
+    ticket_number: 票号
 actions:
-  start: { op: story.clinic.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 桑闻竹 } }
-  compare: { op: story.clinic.对底联, label: 对底联（侦查）, defaults: { 调查员: $investigator, 单号: clinicSlip } }
-  rotate: { op: story.clinic.转号, label: 转号（队首移至队尾）, defaults: { 调查员: $investigator } }
-  call: { op: story.clinic.接应, label: 接应（耳机或通报）, defaults: { 调查员: $investigator } }
-  close: { op: story.clinic.收台, label: 收台发车, defaults: { 调查员: $investigator } }
+  start: { op: story.clinic.Start, label: 开局, defaults: { investigator: $investigator, name: 桑闻竹 } }
+  compare: { op: story.clinic.CheckCarbonCopy, label: 对底联（侦查）, defaults: { investigator: $investigator, check_id: clinicSlip } }
+  rotate: { op: story.clinic.RotateQueue, label: 转号（队首移至队尾）, defaults: { investigator: $investigator } }
+  call: { op: story.clinic.MeetPassenger, label: 接应（耳机或通报）, defaults: { investigator: $investigator } }
+  close: { op: story.clinic.CloseDesk, label: 收台发车, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员档案
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   queue:
     kind: query
     title: 候车屏 · 0 为空位，31 陶满，32 季棠，33 吴望川
-    source: { op: story.clinic.候车屏, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.clinic.WaitingDisplay, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: queue_front, label: 队首 }
+        - { field: second_in_queue, label: 第二位 }
+        - { field: third_in_queue, label: 第三位 }
+        - { field: queue_back, label: 队尾 }
+        - { field: slots_remaining, label: 余格 }
+        - { field: rotation_vouchers, label: 转号券 }
+        - { field: paper_clue, label: 纸痕 }
+        - { field: tao_man, label: 陶满 }
+        - { field: ji_tang, label: 季棠 }
+        - { field: wu_wangchuan, label: 吴望川 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   ending:
     kind: query
     title: 末班车 · 交班单
-    source: { op: story.clinic.末班车, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.clinic.LastBus, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: tao_man, label: 陶满 }
+        - { field: ji_tang, label: 季棠 }
+        - { field: wu_wangchuan, label: 吴望川 }
+        - { field: voided_slots, label: 作废格数 }
 workspace:
   default_tabs: [{ page: clinic, pinned: true }]
   pages:

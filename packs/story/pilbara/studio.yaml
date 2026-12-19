@@ -3,72 +3,174 @@ id: story.pilbara
 match_packs: [story.pilbara]
 variables:
   actor: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.pilbara.CheckIn: 报到
+    story.pilbara.Move: 移动
+    story.pilbara.AdvanceTime: 计时
+    story.pilbara.DrinkWater: 饮水
+    story.pilbara.RegainComposure: 定神
+    story.pilbara.VerifyRequirement: 核验
+    story.pilbara.ReassessSeal: 复测封印
+    story.pilbara.Investigate: 调查
+    story.pilbara.SanityCheck: 理智检定
+    story.pilbara.RecordExposure: 接触
+    story.pilbara.AddFieldNote: 记一笔
+    rules.investigation.Profile: 人物
+    story.pilbara.Briefing: 简报
+    story.pilbara.FieldStatus: 现场
+    story.pilbara.ShaftReadings: 井表
+    story.pilbara.SiteSurvey: 踏勘
+    rules.investigation.CheckHistory: 记录
+    story.pilbara.TestimonyAndEvidence: 口供与物证
+  params:
+    spot: 侦查
+    geology_and_engineering: 地质与工程
+    name: 姓名
+    age: 年龄
+    opening: 开场
+    personality_traits: 性格
+    sanity: 理智
+    listen: 聆听
+    occupation: 职业
+    additional_notes: 补充
+    investigator: 调查员
+    dylan_present: 迪伦在场
+    extra_equipment: 额外装备
+    destination: 去往
+    minutes: 分钟
+    temperature_celsius: 气温
+    lying_down: 躺卧
+    requirement_met: 具备
+    requirement: 项目
+    basis: 依据
+    seal_integrity: 完整度
+    check_id: 单号
+    selected_skill: 技能项
+    reason: 缘由
+    severity: 程度
+    trigger: 所遇
+    source: 出处
+    original_text: 原文
+    topic: 议题
+    page_id: 页号
 actions:
   start:
-    op: story.pilbara.报到
+    op: story.pilbara.CheckIn
     label: 报到 · 选开场
     defaults:
-      调查员: $actor
-      开场: 降落红土
-      姓名: 陆沉
-      年龄: 29
-      职业: 矿业安全审计员
-      理智: 65
-      侦查: 55
-      聆听: 50
-      地质与工程: 45
-      性格: []
-      额外装备: []
-      补充: ""
-      迪伦在场: true
-  go: { op: story.pilbara.移动, label: 移动, defaults: { 调查员: $actor } }
-  tick: { op: story.pilbara.计时, label: 计时, defaults: { 调查员: $actor, 躺卧: false } }
-  drink: { op: story.pilbara.饮水, label: 饮水, defaults: { 调查员: $actor } }
-  rest: { op: story.pilbara.定神, label: 定神, defaults: { 调查员: $actor } }
-  gear: { op: story.pilbara.核验, label: 核验下井条件, defaults: { 调查员: $actor } }
-  seal: { op: story.pilbara.复测封印, label: 复测封印, defaults: { 调查员: $actor } }
-  skill: { op: story.pilbara.调查, label: 技能检定, defaults: { 调查员: $actor } }
-  sanity: { op: story.pilbara.理智检定, label: 理智检定, defaults: { 调查员: $actor } }
-  touch: { op: story.pilbara.接触, label: 记错时接触, defaults: { 调查员: $actor } }
-  note: { op: story.pilbara.记一笔, label: 记一笔, defaults: { 调查员: $actor } }
+      investigator: $actor
+      opening: 降落红土
+      name: 陆沉
+      age: 29
+      occupation: 矿业安全审计员
+      sanity: 65
+      spot: 55
+      listen: 50
+      geology_and_engineering: 45
+      personality_traits: []
+      extra_equipment: []
+      additional_notes: ""
+      dylan_present: true
+  go: { op: story.pilbara.Move, label: 移动, defaults: { investigator: $actor } }
+  tick: { op: story.pilbara.AdvanceTime, label: 计时, defaults: { investigator: $actor, lying_down: false } }
+  drink: { op: story.pilbara.DrinkWater, label: 饮水, defaults: { investigator: $actor } }
+  rest: { op: story.pilbara.RegainComposure, label: 定神, defaults: { investigator: $actor } }
+  gear: { op: story.pilbara.VerifyRequirement, label: 核验下井条件, defaults: { investigator: $actor } }
+  seal: { op: story.pilbara.ReassessSeal, label: 复测封印, defaults: { investigator: $actor } }
+  skill: { op: story.pilbara.Investigate, label: 技能检定, defaults: { investigator: $actor } }
+  sanity: { op: story.pilbara.SanityCheck, label: 理智检定, defaults: { investigator: $actor } }
+  touch: { op: story.pilbara.RecordExposure, label: 记错时接触, defaults: { investigator: $actor } }
+  note: { op: story.pilbara.AddFieldNote, label: 记一笔, defaults: { investigator: $actor } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $actor } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $actor } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   brief:
     kind: query
     title: 珀斯派遣单
-    source: { op: story.pilbara.简报, params: { 调查员: $actor } }
-    viz: { type: kv }
+    source: { op: story.pilbara.Briefing, params: { investigator: $actor } }
+    viz:
+      type: kv
+      fields:
+        - { field: opening, label: 开场 }
+        - { field: dylan_present, label: 迪伦在场 }
+        - { field: age, label: 年龄 }
+        - { field: occupation, label: 职业 }
+        - { field: personality_traits, label: 性格 }
+        - { field: listen, label: 聆听 }
+        - { field: geology_and_engineering, label: 地质与工程 }
+        - { field: extra_equipment, label: 额外装备 }
+        - { field: additional_notes, label: 补充 }
   site:
     kind: query
     title: 红石 7 号 · 营地钟与随身状态
-    source: { op: story.pilbara.现场, params: { 调查员: $actor } }
-    viz: { type: kv }
+    source: { op: story.pilbara.FieldStatus, params: { investigator: $actor } }
+    viz:
+      type: kv
+      fields:
+        - { field: day_number, label: 第几天 }
+        - { field: hour, label: 时 }
+        - { field: minute, label: 分 }
+        - { field: elapsed_minutes, label: 已过分钟 }
+        - { field: location, label: 地点 }
+        - { field: stamina, label: 体力 }
+        - { field: hydration, label: 水分 }
+        - { field: stress, label: 压力 }
+        - { field: temporal_displacement, label: 错时 }
+        - { field: dehydrated, label: 脱水 }
+        - { field: flashback, label: 闪回 }
+        - { field: has_bright_light, label: 强光 }
+        - { field: has_radio, label: 无线电 }
+        - { field: has_winch_access, label: 绞车权限 }
   well:
     kind: query
     title: 封印 · 压差 hPa
-    source: { op: story.pilbara.井表, params: { 调查员: $actor } }
-    viz: { type: kv }
+    source: { op: story.pilbara.ShaftReadings, params: { investigator: $actor } }
+    viz:
+      type: kv
+      fields:
+        - { field: seal_integrity, label: 完整度 }
+        - { field: pressure_difference, label: 压差 }
+        - { field: basis, label: 依据 }
   leads:
     kind: query
     title: 本地备忘 · 仅 KP
-    source: { op: story.pilbara.踏勘, params: { 调查员: $actor } }
-    viz: { type: kv }
+    source: { op: story.pilbara.SiteSurvey, params: { investigator: $actor } }
+    viz:
+      type: kv
+      fields:
+        - { field: location, label: 地点 }
+        - { field: adjacent_sites, label: 邻接 }
+        - { field: leads_to_verify, label: 核对 }
   rolls:
     kind: query
     title: 检定原单
-    source: { op: rules.investigation.记录, params: { 调查员: $actor } }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $actor } }
     viz:
       type: table
-      columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }]
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   log:
     kind: query
     title: 口供与物证 · 分列异议
-    source: { op: story.pilbara.口供与物证, params: { 调查员: $actor } }
-    viz: { type: feed, title_field: 议题, text_field: 原文, meta_fields: [序号, 已过分钟, 地点, 出处] }
+    source: { op: story.pilbara.TestimonyAndEvidence, params: { investigator: $actor } }
+    viz: { type: feed, title_field: topic, text_field: original_text, meta_fields: [sequence, elapsed_minutes, location, source] }
 workspace:
   default_tabs: [{ page: camp, pinned: true }, { page: inquiry }]
   pages:

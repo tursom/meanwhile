@@ -1,90 +1,115 @@
 pack story.clinic @1
 use rules.investigation @1
 
-enum 渠道 { "耳机", "通报" }
-component 叫号机 on node requires rules.investigation::档案 {
-    一位: int = 31, 二位: int = 32, 三位: int = 33,
-    余格: int min 0 = 4, 转号券: int min 0 = 0, 纸痕: str = "",
-    陶满: str = "未到", 季棠: str = "未到", 吴望川: str = "未到",
+enum ContactChannel { "耳机", "通报" }
+component QueueMachine on node requires rules.investigation::Sheet {
+    first_slot: int = 31, second_slot: int = 32, third_slot: int = 33,
+    slots_remaining: int min 0 = 4, rotation_vouchers: int min 0 = 0, paper_clue: str = "",
+    tao_man: str = "未到", ji_tang: str = "未到", wu_wangchuan: str = "未到",
 }
-component 交班单 on node { 陶满: str, 季棠: str, 吴望川: str, 作废格数: int }
+component HandoverSheet on node { tao_man: str, ji_tang: str, wu_wangchuan: str, voided_slots: int }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:叫号机 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:QueueMachine {}
 }
-action 对底联(调查员: node, 单号: str) requires write {
-    guard 调查员 has 叫号机 and 调查员 lacks 交班单 and 调查员:叫号机.纸痕 == ""
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "分开粘在求助单背面的昨日通报底联", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:叫号机 {
-        纸痕: match { 点数 <= 目标 => "底联从队尾往前印，夹着一张完好的转号券。耳机线从队首穿出。",
+action CheckCarbonCopy(investigator: node, check_id: str) requires write {
+    guard investigator has QueueMachine
+        and investigator lacks HandoverSheet
+        and investigator:QueueMachine.paper_clue == ""
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "分开粘在求助单背面的昨日通报底联", target, roll, sanity_loss: 0
+    }
+    patch investigator:QueueMachine {
+        paper_clue: match { roll <= target => "底联从队尾往前印，夹着一张完好的转号券。耳机线从队首穿出。",
                      _ => "夹层碎了。看玻璃上的倒影：喇叭对着队尾，耳机对着队首。" },
-        转号券: match { 点数 <= 目标 => 1, _ => 0 },
+        rotation_vouchers: match { roll <= target => 1, _ => 0 },
     }
 }
-fn 值班(人: node) -> bool { return 人 has 叫号机 and 人 lacks 交班单 and 人:叫号机.纸痕 != "" }
+fn on_duty(person: node) -> bool {
+    return person has QueueMachine and person lacks HandoverSheet and person:QueueMachine.paper_clue != ""
+}
 // 空位一律补在右边。只有一人时，两种渠道都能接到此人。
-fn 末位(人: node) -> int {
-    return match { 人:叫号机.三位 != 0 => 人:叫号机.三位, 人:叫号机.二位 != 0 => 人:叫号机.二位, _ => 人:叫号机.一位 }
-}
-action 转号(调查员: node) requires write {
-    guard 值班(调查员) and 调查员:叫号机.二位 != 0
-    guard 调查员:叫号机.余格 > 1 - 调查员:叫号机.转号券
-    let 费用 = 1 - 调查员:叫号机.转号券
-    let 首 = 调查员:叫号机.一位
-    let 末 = 调查员:叫号机.三位
-    patch 调查员:叫号机 {
-        一位: 调查员:叫号机.二位, 二位: match 末 { 0 => 首, _ => 末 }, 三位: match 末 { 0 => 0, _ => 首 },
-        余格: 调查员:叫号机.余格 - 费用, 转号券: 0,
+fn last_occupied_ticket(person: node) -> int {
+    return match {
+        person:QueueMachine.third_slot != 0 => person:QueueMachine.third_slot,
+        person:QueueMachine.second_slot != 0 => person:QueueMachine.second_slot, _ => person:QueueMachine.first_slot
     }
 }
-action 接应(调查员: node, 方式: 渠道, 票号: int) requires write {
-    guard 值班(调查员) and 票号 != 0
-    guard (方式 == "耳机" and 票号 == 调查员:叫号机.一位 and 调查员:叫号机.余格 >= 2) or
-          (方式 == "通报" and 票号 == 末位(调查员) and 调查员:叫号机.余格 >= 1)
-    let 私下 = 方式 == "耳机"
-    let 首 = 调查员:叫号机.一位
-    let 中 = 调查员:叫号机.二位
-    let 末 = 调查员:叫号机.三位
-    let 费用 = match { 私下 => 2, _ => 1 }
-    let 去向 = match { 私下 => "私接", _ => "公示" }
-    patch 调查员:叫号机 {
-        一位: match { 私下 => 中, 中 == 0 => 0, _ => 首 },
-        二位: match { 私下 => 末, 末 == 0 => 0, _ => 中 }, 三位: 0,
-        余格: 调查员:叫号机.余格 - 费用,
-        陶满: match 票号 { 31 => 去向, _ => 调查员:叫号机.陶满 },
-        季棠: match 票号 { 32 => 去向, _ => 调查员:叫号机.季棠 },
-        吴望川: match 票号 { 33 => 去向, _ => 调查员:叫号机.吴望川 },
+action RotateQueue(investigator: node) requires write {
+    guard on_duty(investigator) and investigator:QueueMachine.second_slot != 0
+    guard investigator:QueueMachine.slots_remaining > 1 - investigator:QueueMachine.rotation_vouchers
+    let cost = 1 - investigator:QueueMachine.rotation_vouchers
+    let first_ticket = investigator:QueueMachine.first_slot
+    let third_ticket = investigator:QueueMachine.third_slot
+    patch investigator:QueueMachine {
+        first_slot: investigator:QueueMachine.second_slot,
+        second_slot: match third_ticket { 0 => first_ticket, _ => third_ticket },
+        third_slot: match third_ticket { 0 => 0, _ => first_ticket },
+        slots_remaining: investigator:QueueMachine.slots_remaining - cost, rotation_vouchers: 0,
     }
-    deliver 到站 { 票号, 去向, 费用 }
 }
-action 收台(调查员: node) requires write {
-    guard 值班(调查员) and 调查员:叫号机.三位 == 0
-    patch 调查员:交班单 {
-        陶满: match 调查员:叫号机.陶满 {
+action MeetPassenger(investigator: node, channel: ContactChannel, ticket_number: int) requires write {
+    guard on_duty(investigator) and ticket_number != 0
+    guard (
+        channel == "耳机"
+            and ticket_number == investigator:QueueMachine.first_slot
+            and investigator:QueueMachine.slots_remaining >= 2
+    ) or (
+        channel == "通报"
+            and ticket_number == last_occupied_ticket(investigator)
+            and investigator:QueueMachine.slots_remaining >= 1
+    )
+    let is_private = channel == "耳机"
+    let first_ticket = investigator:QueueMachine.first_slot
+    let second_ticket = investigator:QueueMachine.second_slot
+    let third_ticket = investigator:QueueMachine.third_slot
+    let cost = match { is_private => 2, _ => 1 }
+    let pickup_status = match { is_private => "私接", _ => "公示" }
+    patch investigator:QueueMachine {
+        first_slot: match { is_private => second_ticket, second_ticket == 0 => 0, _ => first_ticket },
+        second_slot: match { is_private => third_ticket, third_ticket == 0 => 0, _ => second_ticket },
+        third_slot: 0,
+        slots_remaining: investigator:QueueMachine.slots_remaining - cost,
+        tao_man: match ticket_number { 31 => pickup_status, _ => investigator:QueueMachine.tao_man },
+        ji_tang: match ticket_number { 32 => pickup_status, _ => investigator:QueueMachine.ji_tang },
+        wu_wangchuan: match ticket_number { 33 => pickup_status, _ => investigator:QueueMachine.wu_wangchuan },
+    }
+    deliver arrival { ticket_number, pickup_status, cost }
+}
+action CloseDesk(investigator: node) requires write {
+    guard on_duty(investigator) and investigator:QueueMachine.third_slot == 0
+    patch investigator:HandoverSheet {
+        tao_man: match investigator:QueueMachine.tao_man {
             "公示" => "陶满上了车。昨天起，夜校群就在转她的车费补助单。",
             "私接" => "陶满把补助单折进笔记本，赶上了夜校点名。", _ => "陶满缺了最后一堂课，点名簿把她划去了。" },
-        季棠: match 调查员:叫号机.季棠 {
+        ji_tang: match investigator:QueueMachine.ji_tang {
             "公示" => "季棠到了。昨天的通报已印出暂住巷名，她要求换个落脚处。",
             "私接" => "季棠在车门口轻声报站，昨天的公告栏上只有一道空行。", _ => "暂住处的钥匙无人认领，巷口还响着她昨天的脚步。" },
-        吴望川: match 调查员:叫号机.吴望川 {
+        wu_wangchuan: match investigator:QueueMachine.wu_wangchuan {
             "公示" => "吴望川拿着欠薪单上车。看过昨日通报的两位旧同事在终点等他作证。",
             "私接" => "吴望川赶到了登记处，独自递上欠薪单。", _ => "登记处落锁了。吴望川的欠薪单仍卡在昨天。" },
-        作废格数: 调查员:叫号机.余格,
+        voided_slots: investigator:QueueMachine.slots_remaining,
     }
 }
-view 候车屏(调查员: node) {
-    project where 调查员 has 叫号机 {
-        队首: 调查员:叫号机.一位, 第二位: 调查员:叫号机.二位, 第三位: 调查员:叫号机.三位, 队尾: 末位(调查员),
-        余格: 调查员:叫号机.余格, 转号券: 调查员:叫号机.转号券, 纸痕: 调查员:叫号机.纸痕,
-        陶满: 调查员:叫号机.陶满, 季棠: 调查员:叫号机.季棠, 吴望川: 调查员:叫号机.吴望川,
+view WaitingDisplay(investigator: node) {
+    project where investigator has QueueMachine {
+        queue_front: investigator:QueueMachine.first_slot, second_in_queue: investigator:QueueMachine.second_slot,
+        third_in_queue: investigator:QueueMachine.third_slot, queue_back: last_occupied_ticket(investigator),
+        slots_remaining: investigator:QueueMachine.slots_remaining,
+        rotation_vouchers: investigator:QueueMachine.rotation_vouchers,
+        paper_clue: investigator:QueueMachine.paper_clue,
+        tao_man: investigator:QueueMachine.tao_man, ji_tang: investigator:QueueMachine.ji_tang,
+        wu_wangchuan: investigator:QueueMachine.wu_wangchuan,
     }
 }
-view 末班车(调查员: node) {
-    project where 调查员 has 交班单 {
-        陶满: 调查员:交班单.陶满, 季棠: 调查员:交班单.季棠, 吴望川: 调查员:交班单.吴望川, 作废格数: 调查员:交班单.作废格数,
+view LastBus(investigator: node) {
+    project where investigator has HandoverSheet {
+        tao_man: investigator:HandoverSheet.tao_man, ji_tang: investigator:HandoverSheet.ji_tang,
+        wu_wangchuan: investigator:HandoverSheet.wu_wangchuan,
+        voided_slots: investigator:HandoverSheet.voided_slots,
     }
 }

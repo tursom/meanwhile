@@ -3,40 +3,100 @@ id: story.snowed
 match_packs: [story.snowed]
 variables:
   investigator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.snowed.Start: 开局
+    story.snowed.QuestionTablemate: 问话
+    story.snowed.TestFootsteps: 试步
+    story.snowed.InspectSnowTracks: 踏雪
+    story.snowed.AddCharcoal: 添炭
+    story.snowed.InspectInstrumentCase: 查琴箱
+    story.snowed.KeepVigil: 守夜
+    rules.investigation.Profile: 人物
+    story.snowed.NightLedger: 夜账
+    story.snowed.WhiteTilesAndSnow: 白砖与雪
+    rules.investigation.CheckHistory: 记录
+    story.snowed.Daybreak: 天明
+  params:
+    name: 姓名
+    investigator: 调查员
+    interviewee: 找谁
+    stomp_count: 跺脚数
+    check_id: 单号
+    seating: 排座
 actions:
-  start: { op: story.snowed.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 池霁川 } }
-  ask: { op: story.snowed.问话, label: 分开问话（温−1）, defaults: { 调查员: $investigator } }
-  steps: { op: story.snowed.试步, label: 厅内试步（1至4记）, defaults: { 调查员: $investigator } }
-  snow: { op: story.snowed.踏雪, label: 出门验印（填新单号）, defaults: { 调查员: $investigator } }
-  fuel: { op: story.snowed.添炭, label: 添一筐（温+3）, defaults: { 调查员: $investigator } }
-  case: { op: story.snowed.查琴箱, label: 查琴箱（温−1）, defaults: { 调查员: $investigator } }
-  watch: { op: story.snowed.守夜, label: 排座守夜（收场）, defaults: { 调查员: $investigator } }
+  start: { op: story.snowed.Start, label: 开局, defaults: { investigator: $investigator, name: 池霁川 } }
+  ask: { op: story.snowed.QuestionTablemate, label: 分开问话（温−1）, defaults: { investigator: $investigator } }
+  steps: { op: story.snowed.TestFootsteps, label: 厅内试步（1至4记）, defaults: { investigator: $investigator } }
+  snow: { op: story.snowed.InspectSnowTracks, label: 出门验印（填新单号）, defaults: { investigator: $investigator } }
+  fuel: { op: story.snowed.AddCharcoal, label: 添一筐（温+3）, defaults: { investigator: $investigator } }
+  case: { op: story.snowed.InspectInstrumentCase, label: 查琴箱（温−1）, defaults: { investigator: $investigator } }
+  watch: { op: story.snowed.KeepVigil, label: 排座守夜（收场）, defaults: { investigator: $investigator } }
 modules:
   sheet:
     kind: query
     title: 调查员
-    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   fire:
     kind: query
     title: 夜账 · 炉温不高于三可添炭
-    source: { op: story.snowed.夜账, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.snowed.NightLedger, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: stove_heat, label: 炉温 }
+        - { field: charcoal_baskets, label: 炭筐 }
+        - { field: wen_xing, label: 闻杏 }
+        - { field: granny_luo, label: 罗婆 }
+        - { field: shao_zhun, label: 邵准 }
+        - { field: instrument_case, label: 琴箱 }
+        - { field: below_window, label: 窗下 }
   tracks:
     kind: query
     title: 白砖与雪 · 试步耗一温，踏雪耗两温，零为无记录
-    source: { op: story.snowed.白砖与雪, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.snowed.WhiteTilesAndSnow, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: original_tracks, label: 原印 }
+        - { field: pending_hall_test, label: 厅内待验 }
+        - { field: previous_snow_tracks, label: 上回雪印 }
+        - { field: current_snow_tracks, label: 本回雪印 }
+        - { field: sufficient_evidence, label: 足以作证 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $investigator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   ending:
     kind: query
     title: 天明
-    source: { op: story.snowed.天明, params: { 调查员: $investigator } }
-    viz: { type: kv }
+    source: { op: story.snowed.Daybreak, params: { investigator: $investigator } }
+    viz:
+      type: kv
+      fields:
+        - { field: seating, label: 排座 }
+        - { field: by_the_door, label: 门边 }
+        - { field: remaining_heat, label: 余火 }
+        - { field: breakfast, label: 早饭 }
+        - { field: instrument_sound, label: 琴声 }
 workspace:
   default_tabs: [{ page: snowed, pinned: true }]
   pages:

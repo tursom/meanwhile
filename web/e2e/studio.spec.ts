@@ -182,7 +182,7 @@ for (const [story, actor, start] of [
   })
 }
 
-test('夜班站预设建站与登记后能读本人视角，换词不改其他项目', async ({ page }) => {
+test('山脊驿站预设建站与登记后能读本人视角并记一笔', async ({ page }) => {
   await login(page)
   await button(page, '新建工作区').click()
   await page.getByLabel('工作区名称').fill('夜班站')
@@ -195,7 +195,7 @@ test('夜班站预设建站与登记后能读本人视角，换词不改其他�
   for (const [i, action] of ['建站', '登记新乘客'].entries()) {
     await button(page, action).click()
     if (i === 1) {
-      for (const [key, value] of Object.entries({ 姓名: '小赵', 拿手事: '修门', 约定: '接人', 手势: '敲两下' })) {
+      for (const [key, value] of Object.entries({ name: '小赵', skill: '修门', promise: '接人', gesture: '敲两下' })) {
         await form.getByLabel(key, { exact: true }).fill(value)
       }
     }
@@ -205,13 +205,14 @@ test('夜班站预设建站与登记后能读本人视角，换词不改其他�
     await expect(page.getByText(`已提交 · 版本 ${i + 2}`)).toBeVisible()
   }
   await expect(canvas).toContainText('敲两下')
-  await button(page, '换词').click()
-  await form.getByLabel('对象', { exact: true }).selectOption('自己的手')
-  await form.getByLabel('直述', { exact: true }).selectOption('true')
+  await button(page, '记一笔').click()
+  await form.getByLabel('note_id', { exact: true }).fill('note1')
+  await form.getByLabel('section', { exact: true }).selectOption('body')
+  await form.getByLabel('kind', { exact: true }).selectOption('observation')
+  await form.getByLabel('text', { exact: true }).fill('门槽里有干灰')
   await button(page, '执行行动').click()
   await expect(page.getByText('已提交 · 版本 4')).toBeVisible()
-  await expect(canvas).toContainText('自己的手true')
-  await expect(canvas).toContainText('脸false')
+  await expect(canvas).toContainText('门槽里有干灰')
 })
 
 test('中央页参数隔离、去重与刷新恢复，工具窗独立换位，窄屏保留画布', async ({ page }) => {

@@ -1,85 +1,103 @@
 pack story.magnetic @1
 use rules.investigation @1
 
-enum 房间 { "茶厅", "浴室", "烫衣间" }
-enum 去向 { "交带", "消磁" }
-component 墙机 on node requires rules.investigation::档案 {
-    所在: 房间 = "茶厅", 余段: int min 0 = 7, 接头: str = "",
-    样本格: int min 0 = 0, 落点格: int min 0 = 0, 返听: str = "",
-    风窗已开: bool = false, 留下口供: bool = false,
+enum Room { "茶厅", "浴室", "烫衣间" }
+enum TapeDisposition { "交带", "消磁" }
+component WallRecorder on node requires rules.investigation::Sheet {
+    current_room: Room = "茶厅", segments_remaining: int min 0 = 7, tape_splice: str = "",
+    sample_delay: int min 0 = 0, combined_delay: int min 0 = 0, playback_audio: str = "",
+    vent_open: bool = false, confession_recorded: bool = false,
 }
-component 停机单 on node { 处置: 去向, 旧案: str, 今夜: str }
+component ShutdownRecord on node { disposition: TapeDisposition, old_case: str, tonight: str }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:墙机 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:WallRecorder {}
 }
-fn 在场(人: node) -> bool { return 人 has 墙机 and 人 lacks 停机单 }
-fn 声程(人: node) -> int {
-    return match 人:墙机.所在 { "浴室" => 2, "茶厅" => 5, _ => match { 人:墙机.风窗已开 => 6, _ => 7 } }
-}
-action 查接头(调查员: node, 单号: str) requires write {
-    guard 在场(调查员) and 调查员:墙机.所在 == "茶厅" and 调查员:墙机.接头 == ""
-    guard len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "在卷芯找旧接头下的带尾", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:墙机 {
-        接头: match { 点数 <= 目标 => "多接出一段。衬纸上写着：录时走一程，反相放回又走一程。", _ => "带尾一碰就碎。卷芯印着两枚首尾相接的箭头。" },
-        余段: 调查员:墙机.余段 + match { 点数 <= 目标 => 1, _ => 0 },
+fn is_present(person: node) -> bool { return person has WallRecorder and person lacks ShutdownRecord }
+fn acoustic_delay(person: node) -> int {
+    return match person:WallRecorder.current_room {
+        "浴室" => 2, "茶厅" => 5, _ => match { person:WallRecorder.vent_open => 6, _ => 7 }
     }
 }
-action 穿门(调查员: node, 去处: 房间) requires write {
-    guard 在场(调查员) and 去处 != 调查员:墙机.所在
-    guard 去处 == "茶厅" or 调查员:墙机.所在 == "茶厅"
-    patch 调查员:墙机 { 所在: 去处 }
+action InspectTapeSplice(investigator: node, check_id: str) requires write {
+    guard is_present(investigator)
+        and investigator:WallRecorder.current_room == "茶厅"
+        and investigator:WallRecorder.tape_splice == ""
+    guard len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "在卷芯找旧接头下的带尾", target, roll, sanity_loss: 0
+    }
+    patch investigator:WallRecorder {
+        tape_splice: match { roll <= target => "多接出一段。衬纸上写着：录时走一程，反相放回又走一程。", _ => "带尾一碰就碎。卷芯印着两枚首尾相接的箭头。" },
+        segments_remaining: investigator:WallRecorder.segments_remaining + match { roll <= target => 1, _ => 0 },
+    }
 }
-action 取样(调查员: node) requires write {
-    guard 在场(调查员) and 调查员:墙机.余段 > 1
-    patch 调查员:墙机 { 样本格: 声程(调查员), 余段: 调查员:墙机.余段 - 1 }
+action PassThroughDoor(investigator: node, destination: Room) requires write {
+    guard is_present(investigator) and destination != investigator:WallRecorder.current_room
+    guard destination == "茶厅" or investigator:WallRecorder.current_room == "茶厅"
+    patch investigator:WallRecorder { current_room: destination }
+}
+action RecordSample(investigator: node) requires write {
+    guard is_present(investigator) and investigator:WallRecorder.segments_remaining > 1
+    patch investigator:WallRecorder {
+        sample_delay: acoustic_delay(investigator),
+        segments_remaining: investigator:WallRecorder.segments_remaining - 1
+    }
 }
 // A 轨保留录入时的延迟；B 轨只收抵消后露出的声音。
-action 反相回放(调查员: node) requires write {
-    guard 在场(调查员) and 调查员:墙机.余段 > 0 and 调查员:墙机.样本格 > 0
-    let 落点格 = 调查员:墙机.样本格 + 声程(调查员)
-    let 开窗 = 落点格 == 9 and not 调查员:墙机.风窗已开
-    let 录供 = 落点格 == 12 and not 调查员:墙机.留下口供
-    let 返听 = match {
-        开窗 => "一声指环敲管。男人喊：烫衣间还有人！风窗推开，布管短了一节。",
-        录供 => "B 轨收进宅主的原话：干梯是我锁的。水上去，那几张毯子就完了。",
-        落点格 == 9 => "风窗还开着。有人在拧湿衣服。",
-        落点格 == 12 => "B 轨上的口供已锁存。",
+action PlayInvertedPhase(investigator: node) requires write {
+    guard is_present(investigator)
+        and investigator:WallRecorder.segments_remaining > 0
+        and investigator:WallRecorder.sample_delay > 0
+    let combined_delay = investigator:WallRecorder.sample_delay + acoustic_delay(investigator)
+    let open_vent = combined_delay == 9 and not investigator:WallRecorder.vent_open
+    let record_confession = combined_delay == 12 and not investigator:WallRecorder.confession_recorded
+    let playback_audio = match {
+        open_vent => "一声指环敲管。男人喊：烫衣间还有人！风窗推开，布管短了一节。",
+        record_confession => "B 轨收进宅主的原话：干梯是我锁的。水上去，那几张毯子就完了。",
+        combined_delay == 9 => "风窗还开着。有人在拧湿衣服。",
+        combined_delay == 12 => "B 轨上的口供已锁存。",
         _ => "多了一记空响。两下水锤声都还在。",
     }
-    patch 调查员:墙机 {
-        落点格, 返听, 余段: 调查员:墙机.余段 - 1,
-        风窗已开: 调查员:墙机.风窗已开 or 开窗, 留下口供: 调查员:墙机.留下口供 or 录供,
+    patch investigator:WallRecorder {
+        combined_delay, playback_audio, segments_remaining: investigator:WallRecorder.segments_remaining - 1,
+        vent_open: investigator:WallRecorder.vent_open or open_vent,
+        confession_recorded: investigator:WallRecorder.confession_recorded or record_confession,
     }
-    deliver 回声 { 落点格, 返听 }
+    deliver echo { combined_delay, playback_audio }
 }
-action 停机(调查员: node, 处置: 去向) requires write {
-    guard 在场(调查员) and 调查员:墙机.落点格 > 0
-    patch 调查员:停机单 {
-        处置,
-        旧案: match { 调查员:墙机.风窗已开 => "旧报上的溺亡名单空了。袁巧从风窗爬出，活到了今天。",
+action ShutDown(investigator: node, disposition: TapeDisposition) requires write {
+    guard is_present(investigator) and investigator:WallRecorder.combined_delay > 0
+    patch investigator:ShutdownRecord {
+        disposition,
+        old_case: match { investigator:WallRecorder.vent_open => "旧报上的溺亡名单空了。袁巧从风窗爬出，活到了今天。",
                      _ => "风窗没开。袁巧仍死于那场倒灌。" },
-        今夜: match {
-            处置 == "消磁" => "墙里的泵停了。没有录音能交给听证会。",
-            调查员:墙机.留下口供 => "听证会收到锁梯口供。放过带子的屋里都长出了湿风窗。",
+        tonight: match {
+            disposition == "消磁" => "墙里的泵停了。没有录音能交给听证会。",
+            investigator:WallRecorder.confession_recorded => "听证会收到锁梯口供。放过带子的屋里都长出了湿风窗。",
             _ => "听证会只收到水锤杂音。放过带子的屋里都长出了湿风窗。",
         },
     }
 }
-view 测声台(调查员: node) {
-    project where 调查员 has 墙机 {
-        所在: 调查员:墙机.所在, 当前程格: 声程(调查员), 余段: 调查员:墙机.余段, 接头: 调查员:墙机.接头,
-        样本格: 调查员:墙机.样本格, 上次落点格: 调查员:墙机.落点格, 返听: 调查员:墙机.返听,
-        风窗已开: 调查员:墙机.风窗已开, 留下口供: 调查员:墙机.留下口供,
+view AcousticConsole(investigator: node) {
+    project where investigator has WallRecorder {
+        current_room: investigator:WallRecorder.current_room, current_delay: acoustic_delay(investigator),
+        segments_remaining: investigator:WallRecorder.segments_remaining,
+        tape_splice: investigator:WallRecorder.tape_splice,
+        sample_delay: investigator:WallRecorder.sample_delay,
+        last_combined_delay: investigator:WallRecorder.combined_delay,
+        playback_audio: investigator:WallRecorder.playback_audio,
+        vent_open: investigator:WallRecorder.vent_open,
+        confession_recorded: investigator:WallRecorder.confession_recorded,
     }
 }
-view 听证前夜(调查员: node) {
-    project where 调查员 has 停机单 {
-        处置: 调查员:停机单.处置, 旧案: 调查员:停机单.旧案, 今夜: 调查员:停机单.今夜,
+view HearingEve(investigator: node) {
+    project where investigator has ShutdownRecord {
+        disposition: investigator:ShutdownRecord.disposition, old_case: investigator:ShutdownRecord.old_case,
+        tonight: investigator:ShutdownRecord.tonight,
     }
 }

@@ -1,48 +1,65 @@
 pack story.timetable @1
 use rules.investigation @1
 
-enum 出境印 { "齿印", "帆印" }
-enum 旅客 { "桓荞", "铃陌" }
-enum 验法 { "明签", "封签" }
-enum 支线 { "穿岭", "浮桥", "运盐" }
-component 联票 on node requires rules.investigation::档案 {
-    站: int = 1, 过分: int = 0, 拓文: str = "", 试次: int = 0, 水痕: str = "",
-    关印: str = "", 头班: str = "", 桓荞: str = "", 铃陌: str = "", 接驳: str = "",
-    路线: str = "", 顺移: int = 0,
+enum ExitStamp { "齿印", "帆印" }
+enum Passenger { "桓荞", "铃陌" }
+enum ClearanceMethod { "明签", "封签" }
+enum BranchLine { "穿岭", "浮桥", "运盐" }
+component ThroughTicket on node requires rules.investigation::Sheet {
+    station: int = 1, elapsed_minutes: int = 0, rubbing_text: str = "", test_count: int = 0, water_trace: str = "",
+    gate_stamp: str = "", first_departure: str = "", huan_qiao: str = "", ling_mo: str = "",
+    connection_time: str = "",
+    route: str = "", clockwise_offset: int = 0,
 }
-component 界报 on node { 操作: str, 正门: str, 副门: str, 井渡: str, 旅客存根: str }
+component BoundaryReport on node {
+    operation: str, main_gate: str, secondary_gate: str, well_and_ferry: str, passenger_stubs: str
+}
 
-fn 待办(人: node, 站: int) -> bool {
-    return 人 has 联票 and 人 lacks 界报 and 人:联票.站 == 站 and 人:联票.拓文 != ""
+fn ready_at_station(person: node, station: int) -> bool {
+    return person has ThroughTicket
+        and person lacks BoundaryReport
+        and person:ThroughTicket.station == station
+        and person:ThroughTicket.rubbing_text != ""
 }
-fn 双孔(人: node) -> bool {
-    return 人:联票.桓荞 == "明签" and 人:联票.铃陌 == "明签" and 人:联票.过分 <= 60
+fn can_use_two_holes(person: node) -> bool {
+    return person:ThroughTicket.huan_qiao == "明签"
+        and person:ThroughTicket.ling_mo == "明签"
+        and person:ThroughTicket.elapsed_minutes <= 60
 }
-fn 落点(孔: int, 移: int) -> str {
-    return match (孔 - 1 + 移) % 6 {
+fn destination(hole: int, offset: int) -> str {
+    return match (hole - 1 + offset) % 6 {
         0 => "井台", 1 => "鳗圃", 2 => "旧渡", 3 => "钟楼", 4 => "风磨", _ => "盐场",
     }
 }
-fn 赶岭(人: node) -> bool {
-    return 人:联票.关印 == "齿印" and 人:联票.桓荞 == "明签" and 人:联票.过分 <= 42
+fn can_catch_ridge_train(person: node) -> bool {
+    return person:ThroughTicket.gate_stamp == "齿印"
+        and person:ThroughTicket.huan_qiao == "明签"
+        and person:ThroughTicket.elapsed_minutes <= 42
 }
-fn 赶桥(人: node) -> bool {
-    return 人:联票.关印 == "帆印" and 人:联票.铃陌 == "明签" and 人:联票.过分 <= 44
+fn can_catch_bridge_train(person: node) -> bool {
+    return person:ThroughTicket.gate_stamp == "帆印"
+        and person:ThroughTicket.ling_mo == "明签"
+        and person:ThroughTicket.elapsed_minutes <= 44
 }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:联票 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:ThroughTicket {}
 }
-action 取拓(调查员: node, 单号: str) requires write {
-    guard 调查员 has 联票 and 调查员 lacks 界报 and 调查员:联票.拓文 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "从湿票下揭取界膜拓片", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:联票 {
-        过分: 调查员:联票.过分 + match { 点数 <= 目标 => 2, _ => 4 },
-        拓文: match 调查员:联票.站 {
+action TakeRubbing(investigator: node, check_id: str) requires write {
+    guard investigator has ThroughTicket
+        and investigator lacks BoundaryReport
+        and investigator:ThroughTicket.rubbing_text == ""
+        and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "从湿票下揭取界膜拓片", target, roll, sanity_loss: 0
+    }
+    patch investigator:ThroughTicket {
+        elapsed_minutes: investigator:ThroughTicket.elapsed_minutes + match { roll <= target => 2, _ => 4 },
+        rubbing_text: match investigator:ThroughTicket.station {
             1 => "没沾墨，远处盐墙却跟着印模转。齿顺一，帆顺三。",
             2 => "桓荞的指纹在膜下走一格，铃陌走两格；封蜡上没有脚印。",
             3 => "道岔下有脉。岭轨敲两拍，桥轨倒一拍，盐轨是直刃，不拨盘。",
@@ -50,101 +67,126 @@ action 取拓(调查员: node, 单号: str) requires write {
         },
     }
 }
-action 试孔(调查员: node, 孔号: int) requires write {
-    guard 调查员 has 联票 and 调查员 lacks 界报 and 调查员:联票.拓文 != ""
-    guard 孔号 >= 1 and 孔号 <= 6 and 调查员:联票.试次 < 2
-    let 水痕 = 落点(孔号, 调查员:联票.顺移)
-    patch 调查员:联票 { 试次: 调查员:联票.试次 + 1, 过分: 调查员:联票.过分 + 2, 水痕 }
-    deliver 湿样 { 孔号, 水痕 }
+action TestHole(investigator: node, hole_number: int) requires write {
+    guard investigator has ThroughTicket
+        and investigator lacks BoundaryReport
+        and investigator:ThroughTicket.rubbing_text != ""
+    guard hole_number >= 1 and hole_number <= 6 and investigator:ThroughTicket.test_count < 2
+    let water_trace = destination(hole_number, investigator:ThroughTicket.clockwise_offset)
+    patch investigator:ThroughTicket {
+        test_count: investigator:ThroughTicket.test_count + 1,
+        elapsed_minutes: investigator:ThroughTicket.elapsed_minutes + 2, water_trace
+    }
+    deliver wet_sample { hole_number, water_trace }
 }
-action 出关(调查员: node, 印: 出境印) requires write {
-    guard 待办(调查员, 1)
-    let 早 = 调查员:联票.过分 + match 印 { "齿印" => 2, "帆印" => 4 } <= 8
-    patch 调查员:联票 {
-        关印: match 印 { "齿印" => "齿印", _ => "帆印" }, 顺移: match 印 { "齿印" => 1, "帆印" => 3 },
-        头班: match { 早 => "06:08", _ => "06:16" }, 过分: match { 早 => 18, _ => 26 },
-        站: 2, 拓文: "", 试次: 0, 水痕: "",
+action PassExitGate(investigator: node, stamp: ExitStamp) requires write {
+    guard ready_at_station(investigator, 1)
+    let catches_early_train = investigator:ThroughTicket.elapsed_minutes + match stamp { "齿印" => 2, "帆印" => 4 } <= 8
+    patch investigator:ThroughTicket {
+        gate_stamp: match stamp { "齿印" => "齿印", _ => "帆印" }, clockwise_offset: match stamp { "齿印" => 1, "帆印" => 3 },
+        first_departure: match { catches_early_train => "06:08", _ => "06:16" },
+        elapsed_minutes: match { catches_early_train => 18, _ => 26 },
+        station: 2, rubbing_text: "", test_count: 0, water_trace: "",
     }
 }
-action 通关(调查员: node, 谁: 旅客, 方式: 验法) requires write {
-    guard 待办(调查员, 2)
-    guard match 谁 { "桓荞" => 调查员:联票.桓荞 == "", _ => 调查员:联票.铃陌 == "" }
-    let 井匠 = 谁 == "桓荞"
-    let 齐 = match { 井匠 => 调查员:联票.铃陌 != "", _ => 调查员:联票.桓荞 != "" }
-    let 分 = 调查员:联票.过分 + match 方式 { "明签" => 4, "封签" => 1 }
-    let 移 = match { 方式 == "封签" => 0, 井匠 => 1, _ => 2 }
-    let 存根 = match 方式 { "明签" => "明签", _ => "封签" }
-    patch 调查员:联票 {
-        桓荞: match { 井匠 => 存根, _ => 调查员:联票.桓荞 },
-        铃陌: match { 井匠 => 调查员:联票.铃陌, _ => 存根 },
-        顺移: (调查员:联票.顺移 + 移) % 6,
-        接驳: match { not 齐 => "", 分 <= 30 => "06:30", _ => "06:44" },
-        过分: match { not 齐 => 分, 分 <= 30 => 38, _ => 52 },
-        站: match { 齐 => 3, _ => 2 }, 拓文: match { 齐 => "", _ => 调查员:联票.拓文 },
-        试次: match { 齐 => 0, _ => 调查员:联票.试次 }, 水痕: "",
+action ClearPassenger(investigator: node, traveler: Passenger, method: ClearanceMethod) requires write {
+    guard ready_at_station(investigator, 2)
+    guard match traveler {
+        "桓荞" => investigator:ThroughTicket.huan_qiao == "", _ => investigator:ThroughTicket.ling_mo == ""
+    }
+    let is_well_digger = traveler == "桓荞"
+    let both_cleared = match {
+        is_well_digger => investigator:ThroughTicket.ling_mo != "", _ => investigator:ThroughTicket.huan_qiao != ""
+    }
+    let minute = investigator:ThroughTicket.elapsed_minutes + match method { "明签" => 4, "封签" => 1 }
+    let offset = match { method == "封签" => 0, is_well_digger => 1, _ => 2 }
+    let stub = match method { "明签" => "明签", _ => "封签" }
+    patch investigator:ThroughTicket {
+        huan_qiao: match { is_well_digger => stub, _ => investigator:ThroughTicket.huan_qiao },
+        ling_mo: match { is_well_digger => investigator:ThroughTicket.ling_mo, _ => stub },
+        clockwise_offset: (investigator:ThroughTicket.clockwise_offset + offset) % 6,
+        connection_time: match { not both_cleared => "", minute <= 30 => "06:30", _ => "06:44" },
+        elapsed_minutes: match { not both_cleared => minute, minute <= 30 => 38, _ => 52 },
+        station: match { both_cleared => 3, _ => 2 },
+        rubbing_text: match { both_cleared => "", _ => investigator:ThroughTicket.rubbing_text },
+        test_count: match { both_cleared => 0, _ => investigator:ThroughTicket.test_count }, water_trace: "",
     }
 }
-action 换线(调查员: node, 车: 支线) requires write {
-    guard 待办(调查员, 3)
-    guard match 车 { "穿岭" => 赶岭(调查员), "浮桥" => 赶桥(调查员), "运盐" => 调查员:联票.过分 <= 60 }
-    patch 调查员:联票 {
-        路线: match 车 { "穿岭" => "穿岭", "浮桥" => "浮桥", _ => "运盐" },
-        过分: match 车 { "穿岭" => 52, "浮桥" => 56, "运盐" => 72 },
-        顺移: (调查员:联票.顺移 + match 车 { "穿岭" => 2, "浮桥" => 5, "运盐" => 0 }) % 6,
-        站: 4, 拓文: "", 试次: 0, 水痕: "",
+action ChangeLines(investigator: node, train: BranchLine) requires write {
+    guard ready_at_station(investigator, 3)
+    guard match train {
+        "穿岭" => can_catch_ridge_train(investigator), "浮桥" => can_catch_bridge_train(investigator),
+        "运盐" => investigator:ThroughTicket.elapsed_minutes <= 60
+    }
+    patch investigator:ThroughTicket {
+        route: match train { "穿岭" => "穿岭", "浮桥" => "浮桥", _ => "运盐" },
+        elapsed_minutes: match train { "穿岭" => 52, "浮桥" => 56, "运盐" => 72 },
+        clockwise_offset: (
+            investigator:ThroughTicket.clockwise_offset + match train { "穿岭" => 2, "浮桥" => 5, "运盐" => 0 }
+        ) % 6,
+        station: 4, rubbing_text: "", test_count: 0, water_trace: "",
     }
 }
 // 运盐车的刮盐刀可破版；零不是盘上的孔。
-action 交界(调查员: node, 孔号: int) requires write {
-    guard 待办(调查员, 4)
-    guard (孔号 >= 1 and 孔号 <= 6) or (孔号 == 0 and 调查员:联票.路线 == "运盐")
-    let 移 = 调查员:联票.顺移
-    let 正门 = match 孔号 { 0 => "无", _ => 落点(孔号, 移) }
-    let 副门 = match { 双孔(调查员) => 落点(孔号, 移 + 2), _ => "无" }
-    let 水 = 正门 == "井台" or 副门 == "井台"
-    let 渡 = 正门 == "旧渡" or 副门 == "旧渡"
-    patch 调查员:界报 {
-        操作: match 孔号 { 0 => "破版", _ => "压票" }, 正门, 副门,
-        井渡: match {
-            孔号 == 0 => "整圈墙退潮，镇民尽撤，盐风埋井。",
-            水 and 渡 => "井渡相通，缝沙镇留在原地。",
-            水 => "可汲水，船队在外海过冬。", 渡 => "船队接走镇民，井台封死。",
+action SettleBoundary(investigator: node, hole_number: int) requires write {
+    guard ready_at_station(investigator, 4)
+    guard (hole_number >= 1 and hole_number <= 6) or (hole_number == 0 and investigator:ThroughTicket.route == "运盐")
+    let offset = investigator:ThroughTicket.clockwise_offset
+    let main_gate = match hole_number { 0 => "无", _ => destination(hole_number, offset) }
+    let secondary_gate = match { can_use_two_holes(investigator) => destination(hole_number, offset + 2), _ => "无" }
+    let well_accessible = main_gate == "井台" or secondary_gate == "井台"
+    let ferry_accessible = main_gate == "旧渡" or secondary_gate == "旧渡"
+    patch investigator:BoundaryReport {
+        operation: match hole_number { 0 => "破版", _ => "压票" }, main_gate, secondary_gate,
+        well_and_ferry: match {
+            hole_number == 0 => "整圈墙退潮，镇民尽撤，盐风埋井。",
+            well_accessible and ferry_accessible => "井渡相通，缝沙镇留在原地。",
+            well_accessible => "可汲水，船队在外海过冬。", ferry_accessible => "船队接走镇民，井台封死。",
             _ => "两处都被隔断，镇民沿干渠徒步撤离。",
         },
-        旅客存根: match {
-            调查员:联票.桓荞 == "明签" and 调查员:联票.铃陌 == "明签" => "两人都被点名服界役。",
-            调查员:联票.桓荞 == "明签" => "桓荞服役，铃陌自由。",
-            调查员:联票.铃陌 == "明签" => "铃陌服役，桓荞自由。", _ => "两人免役。",
+        passenger_stubs: match {
+            investigator:ThroughTicket.huan_qiao == "明签"
+                and investigator:ThroughTicket.ling_mo == "明签" => "两人都被点名服界役。",
+            investigator:ThroughTicket.huan_qiao == "明签" => "桓荞服役，铃陌自由。",
+            investigator:ThroughTicket.ling_mo == "明签" => "铃陌服役，桓荞自由。", _ => "两人免役。",
         },
     }
 }
 
-view 站钟(调查员: node) {
-    project where 调查员 has 联票 {
-        地点: match 调查员:联票.站 { 1 => "钉风站", 2 => "双瀑关", 3 => "蜃轮港", _ => "砧潮岛" },
-        时: 6 + 调查员:联票.过分 / 60, 分: 调查员:联票.过分 % 60,
-        告示: match {
-            调查员 has 界报 => "已交界", 调查员:联票.拓文 == "" => "请先取拓",
-            调查员:联票.站 == 1 => "06:08 / 06:16 出关；齿印两分，帆印四分",
-            调查员:联票.站 == 2 => "06:30 / 06:44 接驳；明签四分，封签一分",
-            调查员:联票.站 == 3 and 赶岭(调查员) => "06:42 穿岭或 07:00 运盐",
-            调查员:联票.站 == 3 and 赶桥(调查员) => "06:44 浮桥或 07:00 运盐",
-            调查员:联票.站 == 3 => "07:00 运盐",
-            双孔(调查员) => "双孔", 调查员:联票.路线 == "运盐" => "单孔或破版", _ => "单孔",
+view StationClock(investigator: node) {
+    project where investigator has ThroughTicket {
+        location: match investigator:ThroughTicket.station { 1 => "钉风站", 2 => "双瀑关", 3 => "蜃轮港", _ => "砧潮岛" },
+        hour: 6 + investigator:ThroughTicket.elapsed_minutes / 60,
+        minute: investigator:ThroughTicket.elapsed_minutes % 60,
+        notice: match {
+            investigator has BoundaryReport => "已交界", investigator:ThroughTicket.rubbing_text == "" => "请先取拓",
+            investigator:ThroughTicket.station == 1 => "06:08 / 06:16 出关；齿印两分，帆印四分",
+            investigator:ThroughTicket.station == 2 => "06:30 / 06:44 接驳；明签四分，封签一分",
+            investigator:ThroughTicket.station == 3 and can_catch_ridge_train(investigator) => "06:42 穿岭或 07:00 运盐",
+            investigator:ThroughTicket.station == 3
+                and can_catch_bridge_train(investigator) => "06:44 浮桥或 07:00 运盐",
+            investigator:ThroughTicket.station == 3 => "07:00 运盐",
+            can_use_two_holes(investigator) => "双孔", investigator:ThroughTicket.route == "运盐" => "单孔或破版", _ => "单孔",
         },
-        拓文: 调查员:联票.拓文, 试次: 调查员:联票.试次, 水痕: 调查员:联票.水痕,
+        rubbing_text: investigator:ThroughTicket.rubbing_text, test_count: investigator:ThroughTicket.test_count,
+        water_trace: investigator:ThroughTicket.water_trace,
     }
 }
-view 票背(调查员: node) {
-    project where 调查员 has 联票 {
-        关印: 调查员:联票.关印, 发车: 调查员:联票.头班, 桓荞: 调查员:联票.桓荞, 铃陌: 调查员:联票.铃陌,
-        接驳: 调查员:联票.接驳, 路线: 调查员:联票.路线, 顺移: 调查员:联票.顺移,
-        底图: "1井台 · 2鳗圃 · 3旧渡 · 4钟楼 · 5风磨 · 6盐场",
+view TicketBack(investigator: node) {
+    project where investigator has ThroughTicket {
+        gate_stamp: investigator:ThroughTicket.gate_stamp,
+        departure_time: investigator:ThroughTicket.first_departure, huan_qiao: investigator:ThroughTicket.huan_qiao,
+        ling_mo: investigator:ThroughTicket.ling_mo,
+        connection_time: investigator:ThroughTicket.connection_time, route: investigator:ThroughTicket.route,
+        clockwise_offset: investigator:ThroughTicket.clockwise_offset,
+        base_map: "1井台 · 2鳗圃 · 3旧渡 · 4钟楼 · 5风磨 · 6盐场",
     }
 }
-view 交界公报(调查员: node) {
-    project where 调查员 has 界报 {
-        操作: 调查员:界报.操作, 正门: 调查员:界报.正门, 副门: 调查员:界报.副门,
-        井渡: 调查员:界报.井渡, 旅客存根: 调查员:界报.旅客存根,
+view BoundaryBulletin(investigator: node) {
+    project where investigator has BoundaryReport {
+        operation: investigator:BoundaryReport.operation, main_gate: investigator:BoundaryReport.main_gate,
+        secondary_gate: investigator:BoundaryReport.secondary_gate,
+        well_and_ferry: investigator:BoundaryReport.well_and_ferry,
+        passenger_stubs: investigator:BoundaryReport.passenger_stubs,
     }
 }

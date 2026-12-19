@@ -8,38 +8,102 @@ variables:
   delay: { label: 母港晚出发几个半年, type: int, default: 0 }
   wait: { label: 近圃额外等几个半年, type: int, default: 0 }
   count: { label: 接走人数, type: int, default: 0 }
+labels:
+  ops:
+    story.signature.OpenSession: 开席
+    story.signature.SealPrediction: 封存
+    story.signature.IssueOrder: 签发
+    story.signature.WriteLog: 写日志
+    story.signature.TurnToBackCover: 翻到封底
+    story.signature.ReceivedSignals: 收讯
+    story.signature.PreviewSealAuthority: 试印
+    story.signature.OpenLetter: 拆信
+    story.signature.ShipboardCopy: 随船副本
+    story.signature.RouteProjection: 航线试算
+    story.signature.ShipboardRecord: 船上记录
+  params:
+    docket: 卷
+    location: 地点
+    sealing_year: 按印年
+    original_text: 原文
+    carries_mirror: 带镜
+    delay_half_years: 延误半年
+    ruling: 裁定
+    if_refused: 遇拒时
+    first_stop: 首站
+    participant_statement: 当事人的话
+    passengers_taken_aboard: 接走
+    rations_left_person_half_years: 留粮人半年
+    route: 路线
+    near_farm_extra_wait_half_years: 近圃加等半年
+    include_older_tapes: 含旧带
 actions:
-  start: { op: story.signature.开席, label: 开席, defaults: { 卷: $file } }
-  seal: { op: story.signature.封存, label: 封存预言, defaults: { 卷: $file } }
-  order: { op: story.signature.签发, label: 签发航令, defaults: { 卷: $file, 延误半年: $delay } }
-  log: { op: story.signature.写日志, label: 写航海日志, defaults: { 卷: $file, 路线: $route, 接走: $count, 近圃加等半年: $wait } }
-  end: { op: story.signature.翻到封底, label: 翻到封底, defaults: { 卷: $file } }
+  start: { op: story.signature.OpenSession, label: 开席, defaults: { docket: $file } }
+  seal: { op: story.signature.SealPrediction, label: 封存预言, defaults: { docket: $file } }
+  order: { op: story.signature.IssueOrder, label: 签发航令, defaults: { docket: $file, delay_half_years: $delay } }
+  log: { op: story.signature.WriteLog, label: 写航海日志, defaults: { docket: $file, route: $route, passengers_taken_aboard: $count, near_farm_extra_wait_half_years: $wait } }
+  end: { op: story.signature.TurnToBackCover, label: 翻到封底, defaults: { docket: $file } }
 modules:
   ribbons:
     kind: query
     title: 母港收讯簿
-    source: { op: story.signature.收讯, params: { 卷: $file, 含旧带: $archive } }
-    viz: { type: table, columns: [{ field: 年 }, { field: 色 }, { field: 令 }, { field: 齿纹 }] }
+    source: { op: story.signature.ReceivedSignals, params: { docket: $file, include_older_tapes: $archive } }
+    viz:
+      type: table
+      columns:
+        - { field: year, label: 年 }
+        - { field: color, label: 色 }
+        - { field: command, label: 令 }
+        - { field: tooth_pattern, label: 齿纹 }
   prediction:
     kind: query
     title: 学徒保管的信封
-    source: { op: story.signature.拆信, params: { 卷: $file } }
-    viz: { type: kv }
+    source: { op: story.signature.OpenLetter, params: { docket: $file } }
+    viz:
+      type: kv
+      fields:
+        - { field: original_prediction, label: 当年原文 }
   copy:
     kind: query
     title: 随船副本
-    source: { op: story.signature.随船副本, params: { 卷: $file } }
-    viz: { type: kv }
+    source: { op: story.signature.ShipboardCopy, params: { docket: $file } }
+    viz:
+      type: kv
+      fields:
+        - { field: first_stop, label: 首站 }
+        - { field: carries_mirror, label: 带镜 }
+        - { field: delay_half_years, label: 延误半年 }
+        - { field: if_refused, label: 遇拒时 }
+        - { field: ruling, label: 裁定 }
   plan:
     kind: query
     title: 船坞试算 · 按半年计，船寿为负则无法完航
-    source: { op: story.signature.航线试算, params: { 路线: $route, 延误半年: $delay, 近圃加等半年: $wait, 接走: $count } }
-    viz: { type: kv }
+    source: { op: story.signature.RouteProjection, params: { route: $route, delay_half_years: $delay, near_farm_extra_wait_half_years: $wait, passengers_taken_aboard: $count } }
+    viz:
+      type: kv
+      fields:
+        - { field: destination, label: 终点 }
+        - { field: arrival_port_half_years, label: 抵达港历半年 }
+        - { field: completion_port_half_years, label: 完工港历半年 }
+        - { field: onboard_half_years, label: 船上半年 }
+        - { field: remaining_ship_life_half_years, label: 船寿余半年 }
+        - { field: near_farm_status, label: 近圃 }
+        - { field: far_farm_status, label: 远圃 }
+        - { field: available_rations_person_half_years, label: 可留客粮人半年 }
+        - { field: far_farm_places_left, label: 远圃安置余位 }
   diary:
     kind: query
     title: 航海日志 · 不作为母港消息
-    source: { op: story.signature.船上记录, params: { 卷: $file } }
-    viz: { type: kv }
+    source: { op: story.signature.ShipboardRecord, params: { docket: $file } }
+    viz:
+      type: kv
+      fields:
+        - { field: route, label: 路线 }
+        - { field: passengers_taken_aboard, label: 接走 }
+        - { field: rations_left_person_half_years, label: 留粮人半年 }
+        - { field: near_farm_extra_wait_half_years, label: 近圃加等半年 }
+        - { field: completion_port_half_years, label: 完工港历半年 }
+        - { field: participant_statement, label: 当事人的话 }
 workspace:
   default_tabs: [{ page: port, pinned: true }, { page: ship }]
   pages:

@@ -3,42 +3,110 @@ id: story.airmail
 match_packs: [story.airmail]
 variables:
   pilot: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.airmail.Start: 开局
+    story.airmail.InspectStampWheel: 查轮
+    story.airmail.HandOverMail: 交邮
+    story.airmail.SwitchSides: 倒戈
+    story.airmail.CrossGorge: 穿峡
+    story.airmail.BreakThrough: 突围
+    story.airmail.MakeTestPrint: 垫纸
+    story.airmail.CircleAround: 盘旋
+    story.airmail.ApplyPostmark: 落戳
+    rules.investigation.Profile: 人物
+    story.airmail.FlightLog: 飞行簿
+    story.airmail.NavigationScale: 领航尺
+    rules.investigation.CheckHistory: 记录
+    story.airmail.ArrivalSlip: 到达联
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    mailbag_destination: 收袋处
+    maneuver: 机动
+    direction: 方向
+    decision: 处置
 actions:
-  start: { op: story.airmail.开局, label: 开局, defaults: { 调查员: $pilot, 姓名: 阮晴舸 } }
-  inspect: { op: story.airmail.查轮, label: 一 · 查轮（侦查）, defaults: { 调查员: $pilot } }
-  mail: { op: story.airmail.交邮, label: 一 · 交邮, defaults: { 调查员: $pilot } }
-  switch: { op: story.airmail.倒戈, label: 二或三 · 倒戈, defaults: { 调查员: $pilot } }
-  gorge: { op: story.airmail.穿峡, label: 二 · 穿峡, defaults: { 调查员: $pilot } }
-  dock: { op: story.airmail.突围, label: 三 · 突围, defaults: { 调查员: $pilot } }
-  proof: { op: story.airmail.垫纸, label: 四 · 垫纸试印, defaults: { 调查员: $pilot } }
-  turn: { op: story.airmail.盘旋, label: 四 · 盘旋（耗二油）, defaults: { 调查员: $pilot } }
-  stamp: { op: story.airmail.落戳, label: 四 · 落戳返航, defaults: { 调查员: $pilot } }
+  start: { op: story.airmail.Start, label: 开局, defaults: { investigator: $pilot, name: 阮晴舸 } }
+  inspect: { op: story.airmail.InspectStampWheel, label: 一 · 查轮（侦查）, defaults: { investigator: $pilot } }
+  mail: { op: story.airmail.HandOverMail, label: 一 · 交邮, defaults: { investigator: $pilot } }
+  switch: { op: story.airmail.SwitchSides, label: 二或三 · 倒戈, defaults: { investigator: $pilot } }
+  gorge: { op: story.airmail.CrossGorge, label: 二 · 穿峡, defaults: { investigator: $pilot } }
+  dock: { op: story.airmail.BreakThrough, label: 三 · 突围, defaults: { investigator: $pilot } }
+  proof: { op: story.airmail.MakeTestPrint, label: 四 · 垫纸试印, defaults: { investigator: $pilot } }
+  turn: { op: story.airmail.CircleAround, label: 四 · 盘旋（耗二油）, defaults: { investigator: $pilot } }
+  stamp: { op: story.airmail.ApplyPostmark, label: 四 · 落戳返航, defaults: { investigator: $pilot } }
 modules:
   sheet:
     kind: query
     title: 空邮飞行员
-    source: { op: rules.investigation.人物, params: { 调查员: $pilot } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $pilot } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   log:
     kind: query
     title: 缝天号 · 飞行簿（倒戈章 0 为邮署）
-    source: { op: story.airmail.飞行簿, params: { 调查员: $pilot } }
-    viz: { type: kv }
+    source: { op: story.airmail.FlightLog, params: { investigator: $pilot } }
+    viz:
+      type: kv
+      fields:
+        - { field: chapter, label: 章节 }
+        - { field: fuel_remaining, label: 余油 }
+        - { field: tooth_position, label: 齿位 }
+        - { field: wheel_inspection, label: 轮检 }
+        - { field: mail_handoff, label: 交接 }
+        - { field: defection_chapter, label: 倒戈章 }
+        - { field: gorge_route, label: 峡路 }
+        - { field: dock_route, label: 坞路 }
+        - { field: test_print, label: 试印 }
+        - { field: printed_landmark, label: 纸上地标 }
+        - { field: has_landed, label: 已落地 }
   ruler:
     kind: query
     title: 领航尺 · 本段耗油与机动后的齿位
-    source: { op: story.airmail.领航尺, params: { 调查员: $pilot } }
-    viz: { type: kv }
+    source: { op: story.airmail.NavigationScale, params: { investigator: $pilot } }
+    viz:
+      type: kv
+      fields:
+        - { field: left_cut_fuel, label: 左切油 }
+        - { field: left_cut_tooth, label: 左切齿 }
+        - { field: straight_fuel, label: 直穿油 }
+        - { field: straight_tooth, label: 直穿齿 }
+        - { field: right_detour_fuel, label: 右绕油 }
+        - { field: right_detour_tooth, label: 右绕齿 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $pilot } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $pilot } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   receipt:
     kind: query
     title: 到达联
-    source: { op: story.airmail.到达联, params: { 调查员: $pilot } }
-    viz: { type: kv }
+    source: { op: story.airmail.ArrivalSlip, params: { investigator: $pilot } }
+    viz:
+      type: kv
+      fields:
+        - { field: second_postmark, label: 第二戳 }
+        - { field: landing_site, label: 落点 }
+        - { field: aircraft, label: 飞机 }
+        - { field: shore_deed, label: 滩契 }
+        - { field: prosecution, label: 追诉 }
 workspace:
   default_tabs: [{ page: airmail, pinned: true }]
   pages:

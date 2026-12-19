@@ -3,34 +3,85 @@ id: story.callbox
 match_packs: [story.callbox]
 variables:
   operator: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.callbox.Start: 开局
+    story.callbox.InspectCallLog: 查码
+    story.callbox.ConnectCall: 接线
+    story.callbox.BridgeLine: 并线
+    story.callbox.CutCable: 切缆
+    story.callbox.ReviseDirectory: 改簿
+    rules.investigation.Profile: 人物
+    story.callbox.OperatorConsole: 话务台
+    rules.investigation.CheckHistory: 记录
+    story.callbox.HandoverLog: 交班簿
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    originating_number: 发端
+    dialed_number: 拨号
+    added_number: 加号
 actions:
-  start: { op: story.callbox.开局, label: 开局, defaults: { 调查员: $operator, 姓名: 琼·派克 } }
-  trace: { op: story.callbox.查码, label: 查码（侦查）, defaults: { 调查员: $operator } }
-  dial: { op: story.callbox.接线, label: 接线（换一通）, defaults: { 调查员: $operator } }
-  bridge: { op: story.callbox.并线, label: 并线（直插）, defaults: { 调查员: $operator } }
-  cut: { op: story.callbox.切缆, label: 切缆交班, defaults: { 调查员: $operator } }
-  publish: { op: story.callbox.改簿, label: 改簿交班, defaults: { 调查员: $operator } }
+  start: { op: story.callbox.Start, label: 开局, defaults: { investigator: $operator, name: 琼·派克 } }
+  trace: { op: story.callbox.InspectCallLog, label: 查码（侦查）, defaults: { investigator: $operator } }
+  dial: { op: story.callbox.ConnectCall, label: 接线（换一通）, defaults: { investigator: $operator } }
+  bridge: { op: story.callbox.BridgeLine, label: 并线（直插）, defaults: { investigator: $operator } }
+  cut: { op: story.callbox.CutCable, label: 切缆交班, defaults: { investigator: $operator } }
+  publish: { op: story.callbox.ReviseDirectory, label: 改簿交班, defaults: { investigator: $operator } }
 modules:
   profile:
     kind: query
     title: 夜班话务员
-    source: { op: rules.investigation.人物, params: { 调查员: $operator } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $operator } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   board:
     kind: query
     title: 21 餐馆 · 34 诊所 · 55 消防 · 43 涵洞（0 为空）
-    source: { op: story.callbox.话务台, params: { 调查员: $operator } }
-    viz: { type: kv }
+    source: { op: story.callbox.OperatorConsole, params: { investigator: $operator } }
+    viz:
+      type: kv
+      fields:
+        - { field: slots_remaining, label: 余格 }
+        - { field: call_log, label: 码单 }
+        - { field: originating_number, label: 发端 }
+        - { field: dialed_number, label: 拨号 }
+        - { field: connected_number, label: 实接 }
+        - { field: added_number, label: 加号 }
+        - { field: caller_id, label: 来显 }
+        - { field: borrowed_number, label: 借号 }
+        - { field: diversion_verified, label: 复核 }
+        - { field: headset_audio, label: 耳机 }
   checks:
     kind: query
     title: 检定历史
-    source: { op: rules.investigation.记录, params: { 调查员: $operator } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $operator } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   report:
     kind: query
     title: 交班簿
-    source: { op: story.callbox.交班簿, params: { 调查员: $operator } }
-    viz: { type: kv }
+    source: { op: story.callbox.HandoverLog, params: { investigator: $operator } }
+    viz:
+      type: kv
+      fields:
+        - { field: decision, label: 处置 }
+        - { field: cost, label: 代价 }
 workspace:
   default_tabs: [{ page: callbox, pinned: true }]
   pages:

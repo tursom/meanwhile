@@ -3,33 +3,85 @@ id: story.effects
 match_packs: [story.effects]
 variables:
   clerk: { label: 调查员, type: ref(node), default: investigator }
+labels:
+  ops:
+    story.effects.Start: 开局
+    story.effects.ReassembleStub: 拼存根
+    story.effects.TestImpression: 试压
+    story.effects.RequestOutsideGuard: 请外哨
+    story.effects.SettleClaim: 交割
+    rules.investigation.Profile: 人物
+    story.effects.ClaimsDesk: 交割台
+    story.effects.DuplicateRegister: 副联册
+    rules.investigation.CheckHistory: 记录
+  params:
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    claim_document: 凭据
+    lost_item: 失物
+    signature: 签名
 actions:
-  start: { op: story.effects.开局, label: 开局, defaults: { 调查员: $clerk, 姓名: 梁若筠 } }
-  join: { op: story.effects.拼存根, label: 拼存根（侦查）, defaults: { 调查员: $clerk, 单号: effects-check } }
-  press: { op: story.effects.试压, label: 试压副联（耗一格）, defaults: { 调查员: $clerk } }
-  watch: { op: story.effects.请外哨, label: 请外哨（耗两格，封市七晨）, defaults: { 调查员: $clerk } }
-  sign: { op: story.effects.交割, label: 交割（逐件，不可撤回）, defaults: { 调查员: $clerk } }
+  start: { op: story.effects.Start, label: 开局, defaults: { investigator: $clerk, name: 梁若筠 } }
+  join: { op: story.effects.ReassembleStub, label: 拼存根（侦查）, defaults: { investigator: $clerk, check_id: effects-check } }
+  press: { op: story.effects.TestImpression, label: 试压副联（耗一格）, defaults: { investigator: $clerk } }
+  watch: { op: story.effects.RequestOutsideGuard, label: 请外哨（耗两格，封市七晨）, defaults: { investigator: $clerk } }
+  sign: { op: story.effects.SettleClaim, label: 交割（逐件，不可撤回）, defaults: { investigator: $clerk } }
 modules:
   profile:
     kind: query
     title: 清点员
-    source: { op: rules.investigation.人物, params: { 调查员: $clerk } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $clerk } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   counter:
     kind: query
     title: 正联 · 两件办齐即结案
-    source: { op: story.effects.交割台, params: { 调查员: $clerk } }
-    viz: { type: kv }
+    source: { op: story.effects.ClaimsDesk, params: { investigator: $clerk } }
+    viz:
+      type: kv
+      fields:
+        - { field: stub, label: 存根 }
+        - { field: slots_remaining, label: 余格 }
+        - { field: outside_guard, label: 外哨 }
+        - { field: basket_claim, label: 篮单 }
+        - { field: counter_claim, label: 器单 }
+        - { field: meal_deliverer, label: 送饭人 }
+        - { field: cold_store_entrant, label: 入库人 }
+        - { field: case_outcome, label: 结案 }
   copies:
     kind: query
     title: 副联册 · 试压不交割
-    source: { op: story.effects.副联册, params: { 调查员: $clerk } }
-    viz: { type: table, columns: [{ field: 次 }, { field: 失物 }, { field: 凭据 }, { field: 签名 }, { field: 影中人 }, { field: 纸影 }] }
+    source: { op: story.effects.DuplicateRegister, params: { investigator: $clerk } }
+    viz:
+      type: table
+      columns:
+        - { field: trial_number, label: 次 }
+        - { field: lost_item, label: 失物 }
+        - { field: claim_document, label: 凭据 }
+        - { field: signature, label: 签名 }
+        - { field: person_in_impression, label: 影中人 }
+        - { field: paper_vision, label: 纸影 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $clerk } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $clerk } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
 workspace:
   default_tabs: [{ page: effects, pinned: true }]
   pages:

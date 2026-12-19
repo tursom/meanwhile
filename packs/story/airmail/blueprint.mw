@@ -1,130 +1,175 @@
 pack story.airmail @1
 use rules.investigation @1
 
-enum 投递处 { "官趸", "学堂" }
-enum 飞法 { "左切", "直穿", "右绕" }
-enum 转向 { "左", "右" }
-enum 母版处置 { "留版", "销版" }
-component 航簿 on node requires rules.investigation::档案 {
-    章节: int min 1 max 4 = 1, 余油: int min 0 = 6, 齿位: int min 1 max 3 = 1,
-    轮检: str = "", 交接: str = "", 倒戈章: int = 0,
-    峡路: str = "", 坞路: str = "", 试印: str = "",
+enum DeliverySite { "官趸", "学堂" }
+enum FlightManeuver { "左切", "直穿", "右绕" }
+enum TurnDirection { "左", "右" }
+enum MasterPlateDecision { "留版", "销版" }
+component FlightRecord on node requires rules.investigation::Sheet {
+    chapter: int min 1 max 4 = 1, fuel_remaining: int min 0 = 6, tooth_position: int min 1 max 3 = 1,
+    wheel_inspection: str = "", mail_handoff: str = "", defection_chapter: int = 0,
+    gorge_route: str = "", dock_route: str = "", test_print: str = "",
 }
-component 回执 on node { 第二戳: str, 落点: str, 飞机: str, 滩契: str, 追诉: str }
+component DeliveryReceipt on node {
+    second_postmark: str, landing_site: str, aircraft: str, shore_deed: str, prosecution: str
+}
 
-fn 在航(人: node, 章: int) -> bool {
-    return 人 has 航簿 and 人 lacks 回执 and 人:航簿.章节 == 章
+fn is_flying_chapter(person: node, required_chapter: int) -> bool {
+    return person has FlightRecord
+        and person lacks DeliveryReceipt
+        and person:FlightRecord.chapter == required_chapter
 }
-fn 移齿(原: int, 法: 飞法) -> int {
-    return match 法 {
-        "左切" => match 原 { 1 => 3, _ => 原 - 1 }, "直穿" => 原,
-        "右绕" => match 原 { 3 => 1, _ => 原 + 1 },
+fn shift_tooth(original_position: int, flight_path: FlightManeuver) -> int {
+    return match flight_path {
+        "左切" => match original_position { 1 => 3, _ => original_position - 1 }, "直穿" => original_position,
+        "右绕" => match original_position { 3 => 1, _ => original_position + 1 },
     }
 }
-fn 记法(法: 飞法) -> str { return match 法 { "左切" => "左切", "直穿" => "直穿", "右绕" => "右绕" } }
-fn 戳面(齿: int) -> str { return match 齿 { 1 => "圆", 2 => "浪", _ => "锤" } }
-fn 归址(齿: int) -> str { return match 齿 { 1 => "珠盘邮场", 2 => "苇镇学堂", _ => "黑砂铸厂" } }
-fn 耗油(人: node, 法: 飞法) -> int {
+fn maneuver_label(flight_path: FlightManeuver) -> str {
+    return match flight_path { "左切" => "左切", "直穿" => "直穿", "右绕" => "右绕" }
+}
+fn stamp_face(tooth: int) -> str { return match tooth { 1 => "圆", 2 => "浪", _ => "锤" } }
+fn return_address(tooth: int) -> str { return match tooth { 1 => "珠盘邮场", 2 => "苇镇学堂", _ => "黑砂铸厂" } }
+fn fuel_cost(person: node, flight_path: FlightManeuver) -> int {
     return match {
-        人:航簿.章节 == 2 and 法 == "直穿" => match 人:航簿.交接 { "官趸" => 1, _ => 3 },
-        人:航簿.章节 == 2 and 法 == "右绕" and 人:航簿.倒戈章 == 2 => 1,
-        人:航簿.章节 == 3 and 法 == "左切" and 人:航簿.倒戈章 == 0 => 1,
-        人:航簿.章节 == 3 and 法 == "右绕" and 人:航簿.倒戈章 == 3 => 1,
-        法 == "直穿" => 1, _ => 2,
+        person:FlightRecord.chapter == 2
+            and flight_path == "直穿" => match person:FlightRecord.mail_handoff { "官趸" => 1, _ => 3 },
+        person:FlightRecord.chapter == 2
+            and flight_path == "右绕"
+            and person:FlightRecord.defection_chapter == 2 => 1,
+        person:FlightRecord.chapter == 3
+            and flight_path == "左切"
+            and person:FlightRecord.defection_chapter == 0 => 1,
+        person:FlightRecord.chapter == 3
+            and flight_path == "右绕"
+            and person:FlightRecord.defection_chapter == 3 => 1,
+        flight_path == "直穿" => 1, _ => 2,
     }
 }
 
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:航簿 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:FlightRecord {}
 }
-action 查轮(调查员: node, 单号: str) requires write {
-    guard 在航(调查员, 1) and 调查员:航簿.轮检 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "沿戳轮背面的油迹查找暗管", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:航簿 {
-        轮检: match { 点数 <= 目标 => "暗管通副箱，开阀多一格油。轮缘有三齿。", _ => "油迹已干。纸拓露出三齿。" },
-        余油: match { 点数 <= 目标 => 7, _ => 6 },
+action InspectStampWheel(investigator: node, check_id: str) requires write {
+    guard is_flying_chapter(investigator, 1)
+        and investigator:FlightRecord.wheel_inspection == ""
+        and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "沿戳轮背面的油迹查找暗管", target, roll, sanity_loss: 0
+    }
+    patch investigator:FlightRecord {
+        wheel_inspection: match { roll <= target => "暗管通副箱，开阀多一格油。轮缘有三齿。", _ => "油迹已干。纸拓露出三齿。" },
+        fuel_remaining: match { roll <= target => 7, _ => 6 },
     }
 }
-action 交邮(调查员: node, 收袋处: 投递处) requires write {
-    guard 在航(调查员, 1) and 调查员:航簿.轮检 != ""
-    let 走内河 = 收袋处 == "学堂"
-    patch 调查员:航簿 {
-        交接: match { 走内河 => "学堂", _ => "官趸" }, 章节: 2, 余油: 调查员:航簿.余油 - match { 走内河 => 2, _ => 1 },
-        齿位: match { 走内河 => 移齿(调查员:航簿.齿位, "右绕"), _ => 调查员:航簿.齿位 },
+action HandOverMail(investigator: node, mailbag_destination: DeliverySite) requires write {
+    guard is_flying_chapter(investigator, 1) and investigator:FlightRecord.wheel_inspection != ""
+    let takes_river_route = mailbag_destination == "学堂"
+    patch investigator:FlightRecord {
+        mail_handoff: match { takes_river_route => "学堂", _ => "官趸" }, chapter: 2,
+        fuel_remaining: investigator:FlightRecord.fuel_remaining - match { takes_river_route => 2, _ => 1 },
+        tooth_position: match {
+            takes_river_route => shift_tooth(investigator:FlightRecord.tooth_position, "右绕"),
+            _ => investigator:FlightRecord.tooth_position
+        },
     }
 }
-action 倒戈(调查员: node) requires write {
-    guard (在航(调查员, 2) and 调查员:航簿.交接 == "学堂") or 在航(调查员, 3)
-    guard 调查员:航簿.倒戈章 == 0
-    patch 调查员:航簿 { 倒戈章: 调查员:航簿.章节 }
+action SwitchSides(investigator: node) requires write {
+    guard (is_flying_chapter(investigator, 2) and investigator:FlightRecord.mail_handoff == "学堂")
+        or is_flying_chapter(investigator, 3)
+    guard investigator:FlightRecord.defection_chapter == 0
+    patch investigator:FlightRecord { defection_chapter: investigator:FlightRecord.chapter }
 }
-action 穿峡(调查员: node, 机动: 飞法) requires write {
-    guard 在航(调查员, 2)
-    let 剩 = 调查员:航簿.余油 - 耗油(调查员, 机动)
-    check 剩 >= 1
-    patch 调查员:航簿 { 章节: 3, 峡路: 记法(机动), 余油: 剩, 齿位: 移齿(调查员:航簿.齿位, 机动) }
-}
-action 突围(调查员: node, 机动: 飞法) requires write {
-    guard 在航(调查员, 3) and 调查员:航簿.余油 >= 耗油(调查员, 机动)
-    patch 调查员:航簿 {
-        章节: 4, 坞路: 记法(机动), 余油: 调查员:航簿.余油 - 耗油(调查员, 机动),
-        齿位: 移齿(调查员:航簿.齿位, 机动),
+action CrossGorge(investigator: node, maneuver: FlightManeuver) requires write {
+    guard is_flying_chapter(investigator, 2)
+    let fuel_after_crossing = investigator:FlightRecord.fuel_remaining - fuel_cost(investigator, maneuver)
+    check fuel_after_crossing >= 1
+    patch investigator:FlightRecord {
+        chapter: 3, gorge_route: maneuver_label(maneuver), fuel_remaining: fuel_after_crossing,
+        tooth_position: shift_tooth(investigator:FlightRecord.tooth_position, maneuver)
     }
 }
-action 垫纸(调查员: node) requires write {
-    guard 在航(调查员, 4) and 调查员:航簿.试印 == ""
-    patch 调查员:航簿 { 试印: 戳面(调查员:航簿.齿位) }
+action BreakThrough(investigator: node, maneuver: FlightManeuver) requires write {
+    guard is_flying_chapter(investigator, 3)
+        and investigator:FlightRecord.fuel_remaining >= fuel_cost(investigator, maneuver)
+    patch investigator:FlightRecord {
+        chapter: 4, dock_route: maneuver_label(maneuver),
+        fuel_remaining: investigator:FlightRecord.fuel_remaining - fuel_cost(investigator, maneuver),
+        tooth_position: shift_tooth(investigator:FlightRecord.tooth_position, maneuver),
+    }
 }
-action 盘旋(调查员: node, 方向: 转向) requires write {
-    guard 在航(调查员, 4) and 调查员:航簿.试印 != ""
-    guard 调查员:航簿.坞路 != "直穿" and 调查员:航簿.余油 >= 2
-    let 新齿 = match 方向 { "左" => 移齿(调查员:航簿.齿位, "左切"), "右" => 移齿(调查员:航簿.齿位, "右绕") }
-    patch 调查员:航簿 { 齿位: 新齿, 余油: 调查员:航簿.余油 - 2, 试印: "" }
+action MakeTestPrint(investigator: node) requires write {
+    guard is_flying_chapter(investigator, 4) and investigator:FlightRecord.test_print == ""
+    patch investigator:FlightRecord { test_print: stamp_face(investigator:FlightRecord.tooth_position) }
 }
-action 落戳(调查员: node, 处置: 母版处置) requires write {
-    guard 在航(调查员, 4) and 调查员:航簿.试印 != ""
-    let 戳 = 调查员:航簿.试印
-    let 证人 = 调查员:航簿.坞路 == "直穿"
-    let 物证 = 调查员:航簿.峡路 == "左切"
-    patch 调查员:回执 {
-        第二戳: 戳, 落点: 归址(调查员:航簿.齿位),
-        飞机: match {
-            处置 == "销版" => "齿刀贯穿母版。缝天号降落后只是一架普通邮机，冬季巡诊线也没了。",
-            戳 == "圆" and 调查员:航簿.倒戈章 == 0 => "邮署留机，续聘你飞官线。",
-            戳 == "圆" => "邮署扣机，剪去你的飞行证一角。",
-            戳 == "浪" and 调查员:航簿.倒戈章 > 0 => "联社接机，聘你开通巡诊邮路。",
-            戳 == "浪" => "联社拆翼藏机，邮署传你回去受审。",
-            证人 and 物证 => "工人凭两证封存原机，厂主没能拆轮。",
+action CircleAround(investigator: node, direction: TurnDirection) requires write {
+    guard is_flying_chapter(investigator, 4) and investigator:FlightRecord.test_print != ""
+    guard investigator:FlightRecord.dock_route != "直穿" and investigator:FlightRecord.fuel_remaining >= 2
+    let new_position = match direction {
+        "左" => shift_tooth(investigator:FlightRecord.tooth_position, "左切"),
+        "右" => shift_tooth(investigator:FlightRecord.tooth_position, "右绕")
+    }
+    patch investigator:FlightRecord {
+        tooth_position: new_position, fuel_remaining: investigator:FlightRecord.fuel_remaining - 2, test_print: ""
+    }
+}
+action ApplyPostmark(investigator: node, decision: MasterPlateDecision) requires write {
+    guard is_flying_chapter(investigator, 4) and investigator:FlightRecord.test_print != ""
+    let postmark = investigator:FlightRecord.test_print
+    let has_witness = investigator:FlightRecord.dock_route == "直穿"
+    let has_physical_evidence = investigator:FlightRecord.gorge_route == "左切"
+    patch investigator:DeliveryReceipt {
+        second_postmark: postmark, landing_site: return_address(investigator:FlightRecord.tooth_position),
+        aircraft: match {
+            decision == "销版" => "齿刀贯穿母版。缝天号降落后只是一架普通邮机，冬季巡诊线也没了。",
+            postmark == "圆" and investigator:FlightRecord.defection_chapter == 0 => "邮署留机，续聘你飞官线。",
+            postmark == "圆" => "邮署扣机，剪去你的飞行证一角。",
+            postmark == "浪" and investigator:FlightRecord.defection_chapter > 0 => "联社接机，聘你开通巡诊邮路。",
+            postmark == "浪" => "联社拆翼藏机，邮署传你回去受审。",
+            has_witness and has_physical_evidence => "工人凭两证封存原机，厂主没能拆轮。",
             _ => "厂主拆走戳轮，次日开卖独家回程票。",
         },
-        滩契: match 调查员:航簿.交接 { "学堂" => "原契赶上公示，苇镇保住晒滩。", _ => "原契压在官趸，铸厂取得全年滩租。" },
-        追诉: match { 证人 and 物证 => "试飞员当庭展开改戳令，厂主被立案。", 证人 => "试飞员获救，厂方否认下令。",
-                      物证 => "改戳令登报，试飞员仍被困在针塔。", _ => "针塔封口，改戳案无人作证。" },
+        shore_deed: match investigator:FlightRecord.mail_handoff {
+            "学堂" => "原契赶上公示，苇镇保住晒滩。", _ => "原契压在官趸，铸厂取得全年滩租。"
+        },
+        prosecution: match { has_witness and has_physical_evidence => "试飞员当庭展开改戳令，厂主被立案。", has_witness => "试飞员获救，厂方否认下令。",
+                      has_physical_evidence => "改戳令登报，试飞员仍被困在针塔。", _ => "针塔封口，改戳案无人作证。" },
     }
 }
 
-view 飞行簿(调查员: node) {
-    project where 调查员 has 航簿 {
-        章节: 调查员:航簿.章节, 余油: 调查员:航簿.余油, 齿位: 调查员:航簿.齿位,
-        轮检: 调查员:航簿.轮检, 交接: 调查员:航簿.交接, 倒戈章: 调查员:航簿.倒戈章,
-        峡路: 调查员:航簿.峡路, 坞路: 调查员:航簿.坞路, 试印: 调查员:航簿.试印,
-        纸上地标: match { 调查员:航簿.试印 == "" => "", _ => 归址(调查员:航簿.齿位) }, 已落地: 调查员 has 回执,
+view FlightLog(investigator: node) {
+    project where investigator has FlightRecord {
+        chapter: investigator:FlightRecord.chapter, fuel_remaining: investigator:FlightRecord.fuel_remaining,
+        tooth_position: investigator:FlightRecord.tooth_position,
+        wheel_inspection: investigator:FlightRecord.wheel_inspection,
+        mail_handoff: investigator:FlightRecord.mail_handoff,
+        defection_chapter: investigator:FlightRecord.defection_chapter,
+        gorge_route: investigator:FlightRecord.gorge_route, dock_route: investigator:FlightRecord.dock_route,
+        test_print: investigator:FlightRecord.test_print,
+        printed_landmark: match {
+            investigator:FlightRecord.test_print == "" => "",
+            _ => return_address(investigator:FlightRecord.tooth_position)
+        },
+        has_landed: investigator has DeliveryReceipt,
     }
 }
-view 领航尺(调查员: node) {
-    project where 在航(调查员, 2) or 在航(调查员, 3) {
-        左切油: 耗油(调查员, "左切"), 左切齿: 移齿(调查员:航簿.齿位, "左切"),
-        直穿油: 耗油(调查员, "直穿"), 直穿齿: 调查员:航簿.齿位,
-        右绕油: 耗油(调查员, "右绕"), 右绕齿: 移齿(调查员:航簿.齿位, "右绕"),
+view NavigationScale(investigator: node) {
+    project where is_flying_chapter(investigator, 2) or is_flying_chapter(investigator, 3) {
+        left_cut_fuel: fuel_cost(investigator, "左切"),
+        left_cut_tooth: shift_tooth(investigator:FlightRecord.tooth_position, "左切"),
+        straight_fuel: fuel_cost(investigator, "直穿"), straight_tooth: investigator:FlightRecord.tooth_position,
+        right_detour_fuel: fuel_cost(investigator, "右绕"),
+        right_detour_tooth: shift_tooth(investigator:FlightRecord.tooth_position, "右绕"),
     }
 }
-view 到达联(调查员: node) {
-    project where 调查员 has 回执 {
-        第二戳: 调查员:回执.第二戳, 落点: 调查员:回执.落点, 飞机: 调查员:回执.飞机,
-        滩契: 调查员:回执.滩契, 追诉: 调查员:回执.追诉,
+view ArrivalSlip(investigator: node) {
+    project where investigator has DeliveryReceipt {
+        second_postmark: investigator:DeliveryReceipt.second_postmark,
+        landing_site: investigator:DeliveryReceipt.landing_site, aircraft: investigator:DeliveryReceipt.aircraft,
+        shore_deed: investigator:DeliveryReceipt.shore_deed, prosecution: investigator:DeliveryReceipt.prosecution,
     }
 }

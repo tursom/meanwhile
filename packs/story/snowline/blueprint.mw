@@ -1,131 +1,184 @@
 pack story.snowline @1
 use rules.investigation @1
 
-enum 约定 { "各走", "取芯", "救人" }
-enum 步法 { "未定", "上行", "留守", "下撤" }
-enum 雪橇 { "舱内", "我拖", "戚澜拖", "封冻" }
-component 雪脊 on node requires rules.investigation::档案 {
-    阵: int = 0, 风层: int = 2, 上次风层: int = 0, 霜字: str = "",
-    我层: int = 1, 我温: int = 8, 我氧: int = 11, 箔: int = 2,
-    戚层: int = 1, 戚温: int = 11, 戚氧: int = 8, 返程: bool = false,
-    口信: 约定 = "各走", 橇: 雪橇 = "舱内", 晶芯: str = "未取",
-    脚步: 步法 = "未定", 展箔: bool = false, 箔面: str = "",
+enum Agreement { "各走", "取芯", "救人" }
+enum MoveChoice { "未定", "上行", "留守", "下撤" }
+enum SledState { "舱内", "我拖", "戚澜拖", "封冻" }
+component SnowRidge on node requires rules.investigation::Sheet {
+    gust_number: int = 0, wind_level: int = 2, previous_wind_level: int = 0, frost_inscription: str = "",
+    my_level: int = 1, my_warmth: int = 8, my_oxygen: int = 11, foil_sheets: int = 2,
+    qi_level: int = 1, qi_warmth: int = 11, qi_oxygen: int = 8, qi_returning: bool = false,
+    agreed_task: Agreement = "各走", sled: SledState = "舱内", crystal_core: str = "未取",
+    planned_move: MoveChoice = "未定", deploy_foil: bool = false, foil_coverage: str = "",
 }
-action 开局(调查员: node, 姓名: str) requires author {
-    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    patch 调查员:雪脊 {}
+action Start(investigator: node, name: str) requires author {
+    guard investigator lacks rules.investigation::Sheet and len(name) > 0
+    patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
+    patch investigator:SnowRidge {}
 }
-fn 能走(层: int, 温: int, 氧: int) -> bool { return 层 > 0 and 温 > 0 and 氧 > 0 }
-fn 我动(人: node) -> bool { return 能走(人:雪脊.我层, 人:雪脊.我温, 人:雪脊.我氧) }
-fn 戚动(人: node) -> bool { return 能走(人:雪脊.戚层, 人:雪脊.戚温, 人:雪脊.戚氧) }
-fn 能整备(人: node) -> bool { return 人 has 雪脊 and 我动(人) and 人:雪脊.脚步 == "未定" }
+fn can_move(level: int, warmth: int, oxygen: int) -> bool { return level > 0 and warmth > 0 and oxygen > 0 }
+fn i_can_move(person: node) -> bool {
+    return can_move(person:SnowRidge.my_level, person:SnowRidge.my_warmth, person:SnowRidge.my_oxygen)
+}
+fn qi_can_move(person: node) -> bool {
+    return can_move(person:SnowRidge.qi_level, person:SnowRidge.qi_warmth, person:SnowRidge.qi_oxygen)
+}
+fn can_prepare(person: node) -> bool {
+    return person has SnowRidge and i_can_move(person) and person:SnowRidge.planned_move == "未定"
+}
 // 戚澜只在三层做一次取舍，回程不再冲顶。
-fn 戚去(人: node) -> int {
+fn predict_qi_level(person: node) -> int {
     return match {
-        not 戚动(人) => 人:雪脊.戚层, 人:雪脊.返程 or 人:雪脊.戚层 == 4 => 人:雪脊.戚层 - 1,
-        人:雪脊.戚层 == 3 and (人:雪脊.戚氧 < 6 or 人:雪脊.口信 == "救人") => 2,
-        _ => 人:雪脊.戚层 + 1,
+        not qi_can_move(person) => person:SnowRidge.qi_level,
+        person:SnowRidge.qi_returning or person:SnowRidge.qi_level == 4 => person:SnowRidge.qi_level - 1,
+        person:SnowRidge.qi_level == 3
+            and (person:SnowRidge.qi_oxygen < 6 or person:SnowRidge.agreed_task == "救人") => 2,
+        _ => person:SnowRidge.qi_level + 1,
     }
 }
-action 辨霜(调查员: node, 单号: str) requires write {
-    guard 能整备(调查员) and 调查员:雪脊.阵 == 0 and 调查员:雪脊.霜字 == "" and len(单号) > 0
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "从废棚的重叠霜印里分出旧箔", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:雪脊 {
-        霜字: match { 点数 <= 目标 => "箔背：取最高一口气，向上一层，迟一阵。", _ => "旧箔碎了。舱里的唐苇在敲话筒。" },
-        箔: 调查员:雪脊.箔 + match { 点数 <= 目标 => 1, _ => 0 },
+action InspectFrost(investigator: node, check_id: str) requires write {
+    guard can_prepare(investigator)
+        and investigator:SnowRidge.gust_number == 0
+        and investigator:SnowRidge.frost_inscription == ""
+        and len(check_id) > 0
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "从废棚的重叠霜印里分出旧箔", target, roll, sanity_loss: 0
+    }
+    patch investigator:SnowRidge {
+        frost_inscription: match { roll <= target => "箔背：取最高一口气，向上一层，迟一阵。", _ => "旧箔碎了。舱里的唐苇在敲话筒。" },
+        foil_sheets: investigator:SnowRidge.foil_sheets + match { roll <= target => 1, _ => 0 },
     }
 }
-action 匀氧(调查员: node, 托付: 约定) requires write {
-    guard 能整备(调查员) and 戚动(调查员) and 调查员:雪脊.我层 == 调查员:雪脊.戚层
-    guard not 调查员:雪脊.返程 and 调查员:雪脊.口信 == "各走" and 调查员:雪脊.我氧 > 2
-    guard 托付 == "取芯" or (托付 == "救人" and 调查员:雪脊.橇 == "舱内")
-    patch 调查员:雪脊 { 我氧: 调查员:雪脊.我氧 - 2, 戚氧: 调查员:雪脊.戚氧 + 2, 口信: 托付 }
+action ShareOxygen(investigator: node, requested_task: Agreement) requires write {
+    guard can_prepare(investigator)
+        and qi_can_move(investigator)
+        and investigator:SnowRidge.my_level == investigator:SnowRidge.qi_level
+    guard not investigator:SnowRidge.qi_returning
+        and investigator:SnowRidge.agreed_task == "各走"
+        and investigator:SnowRidge.my_oxygen > 2
+    guard requested_task == "取芯" or (requested_task == "救人" and investigator:SnowRidge.sled == "舱内")
+    patch investigator:SnowRidge {
+        my_oxygen: investigator:SnowRidge.my_oxygen - 2, qi_oxygen: investigator:SnowRidge.qi_oxygen + 2,
+        agreed_task: requested_task
+    }
 }
-action 接橇(调查员: node) requires write {
-    guard 能整备(调查员) and 调查员:雪脊.我层 == 3 and 调查员:雪脊.橇 == "舱内"
-    patch 调查员:雪脊 { 橇: "我拖" }
+action TakeSled(investigator: node) requires write {
+    guard can_prepare(investigator) and investigator:SnowRidge.my_level == 3 and investigator:SnowRidge.sled == "舱内"
+    patch investigator:SnowRidge { sled: "我拖" }
 }
-action 定步(调查员: node, 脚步: 步法, 展箔: bool) requires write {
-    guard 能整备(调查员) and 脚步 != "未定" and (not 展箔 or 调查员:雪脊.箔 > 0)
-    guard 脚步 != "上行" or (调查员:雪脊.我层 < 4 and 调查员:雪脊.橇 != "我拖")
-    patch 调查员:雪脊 { 脚步, 展箔 }
+action PlanMove(investigator: node, planned_move: MoveChoice, deploy_foil: bool) requires write {
+    guard can_prepare(investigator)
+        and planned_move != "未定"
+        and (not deploy_foil or investigator:SnowRidge.foil_sheets > 0)
+    guard planned_move != "上行" or (investigator:SnowRidge.my_level < 4 and investigator:SnowRidge.sled != "我拖")
+    patch investigator:SnowRidge { planned_move, deploy_foil }
 }
-fn 失温(层: int, 风: int, 遮: bool) -> int {
-    return match { 层 == 0 => 0, 层 == 风 and not 遮 => 3, _ => 1 }
+fn heat_loss(level: int, gust_level: int, sheltered: bool) -> int {
+    return match { level == 0 => 0, level == gust_level and not sheltered => 3, _ => 1 }
 }
-fn 耗氧(层: int, 拖: bool) -> int {
-    return match { 层 == 0 => 0, 层 >= 3 => 2, _ => 1 } + match { 拖 and 层 > 0 => 1, _ => 0 }
+fn oxygen_cost(level: int, towing_sled: bool) -> int {
+    return match { level == 0 => 0, level >= 3 => 2, _ => 1 } + match { towing_sled and level > 0 => 1, _ => 0 }
 }
-fn 扣(原: int, 费: int, 动: bool) -> int { return match { not 动 => 原, 原 <= 费 => 0, _ => 原 - 费 } }
+fn deduct_cost(initial_amount: int, cost: int, active: bool) -> int {
+    return match { not active => initial_amount, initial_amount <= cost => 0, _ => initial_amount - cost }
+}
 // 两路同时落脚。只有同起同落才在同一张箔下；先结算旧风，再找下一口气。
-action 过风(调查员: node) requires write {
-    guard 调查员 has 雪脊 and (我动(调查员) or 戚动(调查员))
-    guard not 我动(调查员) or 调查员:雪脊.脚步 != "未定"
-    let 阵 = 调查员:雪脊.阵 + 1
-    let 风 = 调查员:雪脊.风层
-    let 我 = 我动(调查员)
-    let 戚 = 戚动(调查员)
-    let 我层 = 调查员:雪脊.我层 + match 调查员:雪脊.脚步 { "上行" => 1, "下撤" => -1, _ => 0 }
-    let 戚层 = 戚去(调查员)
-    let 降 = 戚层 < 调查员:雪脊.戚层
-    let 展 = 调查员:雪脊.展箔
-    let 共 = 展 and 戚 and 调查员:雪脊.我层 == 调查员:雪脊.戚层 and 我层 == 戚层
-    let 橇 = match {
-        调查员:雪脊.橇 != "舱内" => 调查员:雪脊.橇,
-        降 and 戚层 == 2 and 调查员:雪脊.口信 == "救人" => "戚澜拖",
-        阵 >= 4 => "封冻", _ => "舱内",
+action ResolveGust(investigator: node) requires write {
+    guard investigator has SnowRidge and (i_can_move(investigator) or qi_can_move(investigator))
+    guard not i_can_move(investigator) or investigator:SnowRidge.planned_move != "未定"
+    let gust_number = investigator:SnowRidge.gust_number + 1
+    let gust_level = investigator:SnowRidge.wind_level
+    let investigator_active = i_can_move(investigator)
+    let qi_active = qi_can_move(investigator)
+    let my_level = investigator:SnowRidge.my_level + match investigator:SnowRidge.planned_move {
+        "上行" => 1, "下撤" => -1, _ => 0
     }
-    let 我温 = 扣(调查员:雪脊.我温, 失温(我层, 风, 展), 我)
-    let 戚温 = 扣(调查员:雪脊.戚温, 失温(戚层, 风, 共), 戚)
-    let 我氧 = 扣(调查员:雪脊.我氧, 耗氧(我层, 橇 == "我拖"), 我)
-    let 戚氧 = 扣(调查员:雪脊.戚氧, 耗氧(戚层, 橇 == "戚澜拖"), 戚)
-    let 我高 = match { 能走(我层, 我温, 我氧) => 我层, _ => 0 }
-    let 戚高 = match { 能走(戚层, 戚温, 戚氧) => 戚层, _ => 0 }
-    let 风层 = match { 我高 + 戚高 == 0 => 0, 我高 > 戚高 => 我高 + 1, _ => 戚高 + 1 }
-    let 晶芯 = match {
-        调查员:雪脊.晶芯 != "未取" => 调查员:雪脊.晶芯,
-        我高 == 4 => "我", 戚高 == 4 => "戚澜", _ => "未取",
+    let qi_level = predict_qi_level(investigator)
+    let qi_descending = qi_level < investigator:SnowRidge.qi_level
+    let foil_deployed = investigator:SnowRidge.deploy_foil
+    let sharing_foil = foil_deployed
+        and qi_active
+        and investigator:SnowRidge.my_level == investigator:SnowRidge.qi_level
+        and my_level == qi_level
+    let sled = match {
+        investigator:SnowRidge.sled != "舱内" => investigator:SnowRidge.sled,
+        qi_descending and qi_level == 2 and investigator:SnowRidge.agreed_task == "救人" => "戚澜拖",
+        gust_number >= 4 => "封冻", _ => "舱内",
     }
-    patch 调查员:雪脊 {
-        阵, 上次风层: 风, 风层, 我层, 戚层, 我温, 戚温, 我氧, 戚氧, 橇, 晶芯,
-        返程: 调查员:雪脊.返程 or 降, 脚步: "未定", 展箔: false,
-        箔: 调查员:雪脊.箔 - match 展 { true => 1, false => 0 },
-        箔面: match { 共 => "两人共遮", 展 => "只遮自己", _ => "未展" },
+    let my_warmth = deduct_cost(
+        investigator:SnowRidge.my_warmth, heat_loss(my_level, gust_level, foil_deployed), investigator_active
+    )
+    let qi_warmth = deduct_cost(
+        investigator:SnowRidge.qi_warmth, heat_loss(qi_level, gust_level, sharing_foil), qi_active
+    )
+    let my_oxygen = deduct_cost(
+        investigator:SnowRidge.my_oxygen, oxygen_cost(my_level, sled == "我拖"), investigator_active
+    )
+    let qi_oxygen = deduct_cost(investigator:SnowRidge.qi_oxygen, oxygen_cost(qi_level, sled == "戚澜拖"), qi_active)
+    let my_active_height = match { can_move(my_level, my_warmth, my_oxygen) => my_level, _ => 0 }
+    let qi_active_height = match { can_move(qi_level, qi_warmth, qi_oxygen) => qi_level, _ => 0 }
+    let wind_level = match {
+        my_active_height + qi_active_height == 0 => 0, my_active_height > qi_active_height => my_active_height + 1,
+        _ => qi_active_height + 1
     }
-}
-view 风口(调查员: node) {
-    project where 调查员 has 雪脊 {
-        已过阵数: 调查员:雪脊.阵, 上阵风层: 调查员:雪脊.上次风层, 来风层: 调查员:雪脊.风层,
-        废棚: 调查员:雪脊.霜字, 余箔: 调查员:雪脊.箔, 上阵遮护: 调查员:雪脊.箔面,
-        待走: 调查员:雪脊.脚步, 将展箔: 调查员:雪脊.展箔, 戚澜下一落点: 戚去(调查员),
+    let crystal_core = match {
+        investigator:SnowRidge.crystal_core != "未取" => investigator:SnowRidge.crystal_core,
+        my_active_height == 4 => "我", qi_active_height == 4 => "戚澜", _ => "未取",
     }
-}
-fn 状况(层: int, 温: int, 氧: int) -> str {
-    return match { 层 == 0 => "回营", 温 == 0 => "失温失联", 氧 == 0 => "断氧失联", _ => "在外" }
-}
-view 双路(调查员: node) {
-    project where 调查员 has 雪脊 {
-        我层: 调查员:雪脊.我层, 我温: 调查员:雪脊.我温, 我氧: 调查员:雪脊.我氧,
-        我: 状况(调查员:雪脊.我层, 调查员:雪脊.我温, 调查员:雪脊.我氧),
-        戚层: 调查员:雪脊.戚层, 戚温: 调查员:雪脊.戚温, 戚氧: 调查员:雪脊.戚氧,
-        戚澜: 状况(调查员:雪脊.戚层, 调查员:雪脊.戚温, 调查员:雪脊.戚氧),
-        口信: 调查员:雪脊.口信, 唐苇: 调查员:雪脊.橇, 晶芯: 调查员:雪脊.晶芯,
+    patch investigator:SnowRidge {
+        gust_number, previous_wind_level: gust_level, wind_level, my_level, qi_level, my_warmth, qi_warmth,
+        my_oxygen, qi_oxygen, sled, crystal_core,
+        qi_returning: investigator:SnowRidge.qi_returning or qi_descending, planned_move: "未定", deploy_foil: false,
+        foil_sheets: investigator:SnowRidge.foil_sheets - match foil_deployed { true => 1, false => 0 },
+        foil_coverage: match { sharing_foil => "两人共遮", foil_deployed => "只遮自己", _ => "未展" },
     }
 }
-view 点名(调查员: node) {
-    project where 调查员 has 雪脊 and not 我动(调查员) and not 戚动(调查员) {
-        调查员回营: 调查员:雪脊.我层 == 0, 戚澜回营: 调查员:雪脊.戚层 == 0,
-        唐苇: match {
-            调查员:雪脊.橇 == "封冻" => "封在三层",
-            (调查员:雪脊.橇 == "我拖" and 调查员:雪脊.我层 == 0) or (调查员:雪脊.橇 == "戚澜拖" and 调查员:雪脊.戚层 == 0) => "活着回营",
+view WindPass(investigator: node) {
+    project where investigator has SnowRidge {
+        gusts_elapsed: investigator:SnowRidge.gust_number,
+        last_gust_level: investigator:SnowRidge.previous_wind_level,
+        incoming_gust_level: investigator:SnowRidge.wind_level,
+        abandoned_shelter: investigator:SnowRidge.frost_inscription,
+        foil_remaining: investigator:SnowRidge.foil_sheets, last_gust_cover: investigator:SnowRidge.foil_coverage,
+        pending_move: investigator:SnowRidge.planned_move, will_deploy_foil: investigator:SnowRidge.deploy_foil,
+        qi_lan_next_level: predict_qi_level(investigator),
+    }
+}
+fn climber_status(level: int, warmth: int, oxygen: int) -> str {
+    return match { level == 0 => "回营", warmth == 0 => "失温失联", oxygen == 0 => "断氧失联", _ => "在外" }
+}
+view BothRoutes(investigator: node) {
+    project where investigator has SnowRidge {
+        my_level: investigator:SnowRidge.my_level, my_warmth: investigator:SnowRidge.my_warmth,
+        my_oxygen: investigator:SnowRidge.my_oxygen,
+        my_status: climber_status(
+            investigator:SnowRidge.my_level, investigator:SnowRidge.my_warmth, investigator:SnowRidge.my_oxygen
+        ),
+        qi_level: investigator:SnowRidge.qi_level, qi_warmth: investigator:SnowRidge.qi_warmth,
+        qi_oxygen: investigator:SnowRidge.qi_oxygen,
+        qi_lan: climber_status(
+            investigator:SnowRidge.qi_level, investigator:SnowRidge.qi_warmth, investigator:SnowRidge.qi_oxygen
+        ),
+        agreed_task: investigator:SnowRidge.agreed_task, tang_wei: investigator:SnowRidge.sled,
+        crystal_core: investigator:SnowRidge.crystal_core,
+    }
+}
+view RollCall(investigator: node) {
+    project where investigator has SnowRidge and not i_can_move(investigator) and not qi_can_move(investigator) {
+        investigator_back_at_camp: investigator:SnowRidge.my_level == 0,
+        qi_lan_back_at_camp: investigator:SnowRidge.qi_level == 0,
+        tang_wei: match {
+            investigator:SnowRidge.sled == "封冻" => "封在三层",
+            (investigator:SnowRidge.sled == "我拖" and investigator:SnowRidge.my_level == 0)
+                or (investigator:SnowRidge.sled == "戚澜拖" and investigator:SnowRidge.qi_level == 0) => "活着回营",
             _ => "随橇失联",
         },
-        晶芯: match {
-            调查员:雪脊.晶芯 == "未取" => "仍在峰顶",
-            (调查员:雪脊.晶芯 == "我" and 调查员:雪脊.我层 == 0) or (调查员:雪脊.晶芯 == "戚澜" and 调查员:雪脊.戚层 == 0) => "送达营地",
+        crystal_core: match {
+            investigator:SnowRidge.crystal_core == "未取" => "仍在峰顶",
+            (investigator:SnowRidge.crystal_core == "我" and investigator:SnowRidge.my_level == 0)
+                or (investigator:SnowRidge.crystal_core == "戚澜" and investigator:SnowRidge.qi_level == 0) => "送达营地",
             _ => "遗在途中",
         },
     }

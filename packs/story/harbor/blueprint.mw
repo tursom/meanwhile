@@ -1,99 +1,126 @@
 pack story.harbor @1
 use rules.investigation @1
 
-enum 进度 { "未拆", "待验", "没看清", "认出反刻", "已起样" }
-enum 水样 { "清水", "海水" }
-component 暗房 on node requires rules.investigation::档案 {
-    进度: 进度 = "未拆", 余纸: int min 0 = 4, 试次: int min 0 = 0,
-    信笺: str = "", 刻痕: str = "", 样片: str = "",
+enum Progress { "未拆", "待验", "没看清", "认出反刻", "已起样" }
+enum WaterType { "清水", "海水" }
+component Darkroom on node requires rules.investigation::Sheet {
+    stage: Progress = "未拆", sheets_remaining: int min 0 = 4, trial_count: int min 0 = 0,
+    letter: str = "", engraving: str = "", proof_print: str = "",
 }
-component 试纸 on node { 调查员: node, 次: int, 窗号: int, 用水: 水样, 舱牌: int, 所见: str }
-index 晾纸绳 on 试纸 order by (调查员, 次, entity_id)
-component 回信 on node { 处置: str, 窗号: int, 舱牌: int, 余波: str }
+component TestStrip on node {
+    investigator: node, trial_number: int, porthole_number: int, water_used: WaterType, cabin_number: int,
+    observation: str
+}
+index drying_line on TestStrip order by (investigator, trial_number, entity_id)
+component ReplyLetter on node { decision: str, porthole_number: int, cabin_number: int, aftermath: str }
 
-action 晨报(调查员: node, 姓名: str, 侦查: int) requires author {
-    guard 调查员 lacks rules.investigation::档案
-    guard len(姓名) > 0 and 侦查 >= 0 and 侦查 <= 100
-    patch 调查员:rules.investigation::档案 { 姓名, 侦查, 理智: 60 }
-    patch 调查员:暗房 {}
+action StartMorningEdition(investigator: node, name: str, spot: int) requires author {
+    guard investigator lacks rules.investigation::Sheet
+    guard len(name) > 0 and spot >= 0 and spot <= 100
+    patch investigator:rules.investigation::Sheet { name, spot, sanity: 60 }
+    patch investigator:Darkroom {}
 }
-action 查信封(调查员: node) requires write {
-    guard 调查员 has 暗房 and 调查员:暗房.进度 == "未拆"
-    patch 调查员:暗房 {
-        进度: "待验",
-        信笺: "夹层里有半张船票：邵平，二舱。背书：找刻反的那张。蘸海水，样片看舱牌，原片接人。开过的窗关不上。",
+action InspectEnvelope(investigator: node) requires write {
+    guard investigator has Darkroom and investigator:Darkroom.stage == "未拆"
+    patch investigator:Darkroom {
+        stage: "待验",
+        letter: "夹层里有半张船票：邵平，二舱。背书：找刻反的那张。蘸海水，样片看舱牌，原片接人。开过的窗关不上。",
     }
 }
-fn 痕迹() -> str { return "对照沈禾的编号簿：只有第七张从背面下刀，字迹与其余六张相反。" }
-action 斜照(调查员: node, 单号: str) requires write {
-    guard 调查员 has 暗房 and 调查员:暗房.进度 == "待验"
-    let 目标 = 调查员:rules.investigation::档案.侦查
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "斜照七张底片的片边", 目标, 点数, 失败扣理智: 0 }
-    patch 调查员:暗房 {
-        进度: match { 点数 <= 目标 => "认出反刻", _ => "没看清" },
-        刻痕: match { 点数 <= 目标 => 痕迹(), _ => "盐霜晃眼。沈禾递来一条薄纸和一支铅笔。" },
+fn engraving_clue() -> str { return "对照沈禾的编号簿：只有第七张从背面下刀，字迹与其余六张相反。" }
+action InspectInRakingLight(investigator: node, check_id: str) requires write {
+    guard investigator has Darkroom and investigator:Darkroom.stage == "待验"
+    let target = investigator:rules.investigation::Sheet.spot
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "侦查", reason: "斜照七张底片的片边", target, roll, sanity_loss: 0
+    }
+    patch investigator:Darkroom {
+        stage: match { roll <= target => "认出反刻", _ => "没看清" },
+        engraving: match { roll <= target => engraving_clue(), _ => "盐霜晃眼。沈禾递来一条薄纸和一支铅笔。" },
     }
 }
-action 拓号(调查员: node) requires write {
-    guard 调查员 has 暗房 and (调查员:暗房.进度 == "待验" or 调查员:暗房.进度 == "没看清")
-    patch 调查员:暗房 { 进度: "认出反刻", 刻痕: 痕迹(), 余纸: 调查员:暗房.余纸 - 1 }
+action MakeNumberRubbing(investigator: node) requires write {
+    guard investigator has Darkroom
+        and (investigator:Darkroom.stage == "待验" or investigator:Darkroom.stage == "没看清")
+    patch investigator:Darkroom {
+        stage: "认出反刻", engraving: engraving_clue(), sheets_remaining: investigator:Darkroom.sheets_remaining - 1
+    }
 }
-action 起样(调查员: node, 单号: str) requires write {
-    guard 调查员 has 暗房 and 调查员:暗房.进度 == "认出反刻"
-    let 目标 = 调查员:rules.investigation::档案.理智
-    let 点数 = random(1, 100)
-    emit rules.investigation::检定 { 调查员, 单号, 项目: "理智", 缘由: "六扇舷窗同时眨眼", 目标, 点数, 失败扣理智: 2 }
-    patch 调查员:暗房 {
-        进度: "已起样",
-        样片: match { 点数 <= 目标 => "六扇舷窗同时眨眼。眼睑上有一到六的白漆窗号。",
+action MakeProofPrint(investigator: node, check_id: str) requires write {
+    guard investigator has Darkroom and investigator:Darkroom.stage == "认出反刻"
+    let target = investigator:rules.investigation::Sheet.sanity
+    let roll = random(1, 100)
+    emit rules.investigation::CheckResolved {
+        investigator, check_id, skill: "理智", reason: "六扇舷窗同时眨眼", target, roll, sanity_loss: 2
+    }
+    patch investigator:Darkroom {
+        stage: "已起样",
+        proof_print: match { roll <= target => "六扇舷窗同时眨眼。眼睑上有一到六的白漆窗号。",
                     _ => "六扇舷窗同时眨眼。你听见睫毛刮过池底。沈禾念出窗号：一至六。" },
     }
 }
 
 // 样片和原片共用同一列窗。0 只表示没有显出舱牌。
-fn 对岸(窗号: int) -> int { return 7 - 窗号 }
-fn 可用(人: node) -> bool { return 人 has 暗房 and 人:暗房.进度 == "已起样" and 人 lacks 回信 }
-action 试窗(调查员: node, 窗号: int, 用水: 水样) requires write {
-    guard 可用(调查员) and 调查员:暗房.余纸 > 0 and 窗号 >= 1 and 窗号 <= 6
-    let 次 = 调查员:暗房.试次 + 1
-    let 纸号 = match 次 { 1 => "strip1", 2 => "strip2", 3 => "strip3", _ => "strip4" }
-    let 舱牌 = match 用水 { "清水" => 0, "海水" => 对岸(窗号) }
-    let 所见 = match 舱牌 {
+fn mirrored_cabin_number(porthole_number: int) -> int { return 7 - porthole_number }
+fn darkroom_ready(person: node) -> bool {
+    return person has Darkroom and person:Darkroom.stage == "已起样" and person lacks ReplyLetter
+}
+action TestPorthole(investigator: node, porthole_number: int, water_used: WaterType) requires write {
+    guard darkroom_ready(investigator)
+        and investigator:Darkroom.sheets_remaining > 0
+        and porthole_number >= 1
+        and porthole_number <= 6
+    let trial_number = investigator:Darkroom.trial_count + 1
+    let strip_id = match trial_number { 1 => "strip1", 2 => "strip2", 3 => "strip3", _ => "strip4" }
+    let cabin_number = match water_used { "清水" => 0, "海水" => mirrored_cabin_number(porthole_number) }
+    let observation = match cabin_number {
         0 => "白纸，只有水印。", 2 => "邵平把船票的另一半贴在玻璃上。他身后的肋骨还在长。",
         _ => "铜牌钉在一根肋骨上。肋骨后面，几千艘船在同一次呼吸里起伏。",
     }
-    create node as 纸 id 纸号
-    patch 纸:试纸 { 调查员, 次, 窗号, 用水, 舱牌, 所见 }
-    patch 调查员:暗房 { 试次: 次, 余纸: 调查员:暗房.余纸 - 1 }
-    deliver 显影 { 次, 窗号, 用水, 舱牌, 所见 }
+    create node as strip id strip_id
+    patch strip:TestStrip {
+        investigator, trial_number, porthole_number, water_used, cabin_number, observation
+    }
+    patch investigator:Darkroom {
+        trial_count: trial_number, sheets_remaining: investigator:Darkroom.sheets_remaining - 1
+    }
+    deliver developed_image { trial_number, porthole_number, water_used, cabin_number, observation }
 }
-action 接人(调查员: node, 窗号: int) requires write {
-    guard 可用(调查员) and 窗号 >= 1 and 窗号 <= 6
-    let 舱牌 = 对岸(窗号)
-    patch 调查员:回信 {
-        处置: "接人", 窗号, 舱牌,
-        余波: match 舱牌 { 2 => "邵平咳出半张船票。此后全港水池都能听见深处换气。",
+action RetrievePassenger(investigator: node, porthole_number: int) requires write {
+    guard darkroom_ready(investigator) and porthole_number >= 1 and porthole_number <= 6
+    let cabin_number = mirrored_cabin_number(porthole_number)
+    patch investigator:ReplyLetter {
+        decision: "接人", porthole_number, cabin_number,
+        aftermath: match cabin_number { 2 => "邵平咳出半张船票。此后全港水池都能听见深处换气。",
                          _ => "捞上来一根刻着舱号的肋骨。邵平仍在下面。全港水池开始换气。" },
     }
 }
-action 剪片(调查员: node) requires write {
-    guard 可用(调查员)
-    patch 调查员:回信 { 处置: "剪片", 窗号: 0, 舱牌: 0, 余波: "水面平了。邵平没回来，留给家属的只有半张票。" }
-}
-
-view 冲印台(调查员: node) {
-    project where 调查员 has 暗房 {
-        进度: 调查员:暗房.进度, 余纸: 调查员:暗房.余纸, 信笺: 调查员:暗房.信笺,
-        刻痕: 调查员:暗房.刻痕, 样片: 调查员:暗房.样片,
+action CutNegative(investigator: node) requires write {
+    guard darkroom_ready(investigator)
+    patch investigator:ReplyLetter {
+        decision: "剪片", porthole_number: 0, cabin_number: 0, aftermath: "水面平了。邵平没回来，留给家属的只有半张票。"
     }
 }
-view 晾纸(调查员: node) {
-    scan 晾纸绳 prefix (调查员) limit 4
-    project { 次: node:试纸.次, 窗号: node:试纸.窗号, 用水: node:试纸.用水, 舱牌: node:试纸.舱牌, 所见: node:试纸.所见 }
+
+view PrintingBench(investigator: node) {
+    project where investigator has Darkroom {
+        stage: investigator:Darkroom.stage, sheets_remaining: investigator:Darkroom.sheets_remaining,
+        letter: investigator:Darkroom.letter,
+        engraving: investigator:Darkroom.engraving, proof_print: investigator:Darkroom.proof_print,
+    }
 }
-view 收场(调查员: node) {
-    project where 调查员 has 回信 {
-        处置: 调查员:回信.处置, 窗号: 调查员:回信.窗号, 舱牌: 调查员:回信.舱牌, 余波: 调查员:回信.余波,
+view DryingPrints(investigator: node) {
+    scan drying_line prefix (investigator) limit 4
+    project {
+        trial_number: node:TestStrip.trial_number, porthole_number: node:TestStrip.porthole_number,
+        water_used: node:TestStrip.water_used, cabin_number: node:TestStrip.cabin_number,
+        observation: node:TestStrip.observation
+    }
+}
+view Outcome(investigator: node) {
+    project where investigator has ReplyLetter {
+        decision: investigator:ReplyLetter.decision, porthole_number: investigator:ReplyLetter.porthole_number,
+        cabin_number: investigator:ReplyLetter.cabin_number, aftermath: investigator:ReplyLetter.aftermath,
     }
 }

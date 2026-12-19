@@ -3,41 +3,99 @@ id: story.harbor
 match_packs: [story.harbor]
 variables:
   reporter: { label: 调查员, type: ref(node), default: reporter }
+labels:
+  ops:
+    story.harbor.StartMorningEdition: 晨报
+    story.harbor.InspectEnvelope: 查信封
+    story.harbor.InspectInRakingLight: 斜照
+    story.harbor.MakeNumberRubbing: 拓号
+    story.harbor.MakeProofPrint: 起样
+    story.harbor.TestPorthole: 试窗
+    story.harbor.RetrievePassenger: 接人
+    story.harbor.CutNegative: 剪片
+    rules.investigation.Profile: 人物
+    story.harbor.PrintingBench: 冲印台
+    rules.investigation.CheckHistory: 记录
+    story.harbor.DryingPrints: 晾纸
+    story.harbor.Outcome: 收场
+  params:
+    spot: 侦查
+    name: 姓名
+    investigator: 调查员
+    check_id: 单号
+    water_used: 用水
+    porthole_number: 窗号
 actions:
-  start: { op: story.harbor.晨报, label: 晨报开局, defaults: { 调查员: $reporter, 姓名: 许砚, 侦查: 55 } }
-  letter: { op: story.harbor.查信封, label: 查信封, defaults: { 调查员: $reporter } }
-  spot: { op: story.harbor.斜照, label: 斜照（侦查）, defaults: { 调查员: $reporter, 单号: spot } }
-  rub: { op: story.harbor.拓号, label: 拓号（耗一纸）, defaults: { 调查员: $reporter } }
-  proof: { op: story.harbor.起样, label: 起样（理智）, defaults: { 调查员: $reporter, 单号: sanity } }
-  test: { op: story.harbor.试窗, label: 试窗（耗一纸）, defaults: { 调查员: $reporter } }
-  open: { op: story.harbor.接人, label: 原片接人, defaults: { 调查员: $reporter } }
-  cut: { op: story.harbor.剪片, label: 剪片收场, defaults: { 调查员: $reporter } }
+  start: { op: story.harbor.StartMorningEdition, label: 晨报开局, defaults: { investigator: $reporter, name: 许砚, spot: 55 } }
+  letter: { op: story.harbor.InspectEnvelope, label: 查信封, defaults: { investigator: $reporter } }
+  spot: { op: story.harbor.InspectInRakingLight, label: 斜照（侦查）, defaults: { investigator: $reporter, check_id: spot } }
+  rub: { op: story.harbor.MakeNumberRubbing, label: 拓号（耗一纸）, defaults: { investigator: $reporter } }
+  proof: { op: story.harbor.MakeProofPrint, label: 起样（理智）, defaults: { investigator: $reporter, check_id: sanity } }
+  test: { op: story.harbor.TestPorthole, label: 试窗（耗一纸）, defaults: { investigator: $reporter } }
+  open: { op: story.harbor.RetrievePassenger, label: 原片接人, defaults: { investigator: $reporter } }
+  cut: { op: story.harbor.CutNegative, label: 剪片收场, defaults: { investigator: $reporter } }
 modules:
   sheet:
     kind: query
     title: 记者
-    source: { op: rules.investigation.人物, params: { 调查员: $reporter } }
-    viz: { type: kv }
+    source: { op: rules.investigation.Profile, params: { investigator: $reporter } }
+    viz:
+      type: kv
+      fields:
+        - { field: name, label: 姓名 }
+        - { field: spot, label: 侦查 }
+        - { field: sanity, label: 理智 }
+        - { field: count, label: 次数 }
   desk:
     kind: query
     title: 港口照相馆 · 冲印台
-    source: { op: story.harbor.冲印台, params: { 调查员: $reporter } }
-    viz: { type: kv }
+    source: { op: story.harbor.PrintingBench, params: { investigator: $reporter } }
+    viz:
+      type: kv
+      fields:
+        - { field: stage, label: 进度 }
+        - { field: sheets_remaining, label: 余纸 }
+        - { field: letter, label: 信笺 }
+        - { field: engraving, label: 刻痕 }
+        - { field: proof_print, label: 样片 }
   checks:
     kind: query
     title: 检定记录
-    source: { op: rules.investigation.记录, params: { 调查员: $reporter } }
-    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+    source: { op: rules.investigation.CheckHistory, params: { investigator: $reporter } }
+    viz:
+      type: table
+      columns:
+        - { field: sequence, label: 序号 }
+        - { field: check_id, label: 单号 }
+        - { field: skill, label: 项目 }
+        - { field: reason, label: 缘由 }
+        - { field: target, label: 目标 }
+        - { field: roll, label: 点数 }
+        - { field: success, label: 成功 }
+        - { field: lost_sanity, label: 扣理智 }
   strips:
     kind: query
     title: 晾纸绳 · 舱牌 0 表示空白
-    source: { op: story.harbor.晾纸, params: { 调查员: $reporter } }
-    viz: { type: table, columns: [{ field: 次 }, { field: 窗号 }, { field: 用水 }, { field: 舱牌 }, { field: 所见 }] }
+    source: { op: story.harbor.DryingPrints, params: { investigator: $reporter } }
+    viz:
+      type: table
+      columns:
+        - { field: trial_number, label: 次 }
+        - { field: porthole_number, label: 窗号 }
+        - { field: water_used, label: 用水 }
+        - { field: cabin_number, label: 舱牌 }
+        - { field: observation, label: 所见 }
   ending:
     kind: query
     title: 收场
-    source: { op: story.harbor.收场, params: { 调查员: $reporter } }
-    viz: { type: kv }
+    source: { op: story.harbor.Outcome, params: { investigator: $reporter } }
+    viz:
+      type: kv
+      fields:
+        - { field: decision, label: 处置 }
+        - { field: porthole_number, label: 窗号 }
+        - { field: cabin_number, label: 舱牌 }
+        - { field: aftermath, label: 余波 }
 workspace:
   default_tabs: [{ page: harbor, pinned: true }]
   pages:
