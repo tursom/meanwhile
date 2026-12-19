@@ -21,7 +21,7 @@ func TestPipe(t *testing.T) {
 			}
 			defer r.Close()
 			defer w.Close()
-			t.Setenv("STORY_EVAL_FD", strconv.Itoa(int(w.Fd())))
+			t.Setenv("MW_EVAL_FD", strconv.Itoa(int(w.Fd())))
 			tr := Open()
 			if tr == nil {
 				t.Fatal("disabled")

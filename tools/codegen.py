@@ -9,7 +9,6 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from typing import get_args
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / 'web'
@@ -27,8 +26,7 @@ from pydantic import TypeAdapter
 from evaluation import telemetry
 from meanwhile.apps.core.studio_assets import presets
 from meanwhile.apps.core.workspace import digest
-from meanwhile.apps.story.guidance import GuidanceService, Stage
-from meanwhile.contracts import ApplyOutcome, ErrorCode, QueryOutcome, Value
+from meanwhile.contracts import ApplyOutcome, ErrorCode, QueryOutcome
 from meanwhile.contracts.guidance.story import COMMIT_CONSTRAINTS, Envelope, ROOT as GUIDANCE, STORY_QUERIES
 from meanwhile.sdk.mw import compile_packs, read_packs
 from tools import generate_story_operations
@@ -81,11 +79,6 @@ def go(source):
     return subprocess.check_output(['gofmt'], input=(HEADER + '\npackage gen\n\n' + source).encode())
 
 
-def go_lookup(name, entries):
-    rows = ''.join(f'{dump(k)}: {dump(v)},\n' for k, v in sorted(entries.items()))
-    return f'var {name} = map[string]string{{\n{rows}}}\n'
-
-
 def go_set(name, entries):
     cases = ', '.join(map(dump, sorted(entries)))
     return f'func {name}(s string) bool {{ switch s {{case {cases}: return true}}; return false }}\n'
@@ -108,25 +101,13 @@ def go_protocols(p, pack_digest):
             } `json:"error"`
         }
     ''')
-    prompts = {stage: GuidanceService().prompt(stage, Value(t='null'))['instructions']
-               for stage in get_args(Stage)}
-    yield GO / 'guide.go', go(go_set('CommitConstraint', p['guide_constraint_codes']) +
-                              go_lookup('Guidance', prompts))
-    fields = p['building_schema']['properties']
-    yield GO / 'building.go', go(f'''
-        const BuildingProtocol = {dump(fields['protocol']['const'])}
-        const MaxReplies = {fields['replies']['maxProperties']}
-        const TicketPattern = {dump(fields['ticket']['anyOf'][0]['pattern'])}
-        const ActionIDPattern = {dump(p['building_schema']['$defs']['Reply']['properties']['action_id']['pattern'])}
+    yield GO / 'telemetry.go', go(f'''
         const TelemetryProtocol = {dump(p['telemetry_schema']['properties']['schema']['const'])}
     ''')
     for table, key, path in [('Queries', 'queries', 'queries.go'), ('Actions', 'cli_operations', 'ops.go')]:
         lines = []
-        if table == 'Queries':
-            lines.append(go_set('StoryQuery', (q['name'] for q in p[key] if q['kind'] == 'story')))
-        else:
+        if table == 'Actions':
             lines.append(f'const PackDigest = {dump(pack_digest)}\n')
-            lines.append(go_lookup('OperationAliases', {op['type']: op['alias'] for op in p[key] if 'alias' in op}))
             lines.append('type Operation struct { Kind, RequiredPerm string; Params map[string]string }\n')
         lines.append(f'var {table} = map[string]Operation{{')
         for op in p[key]:
@@ -210,7 +191,6 @@ def outputs():
                                  + dump(desk_titles(), pretty=True) + '\n').encode()
     yield TS / 'protocols.ts', (HEADER + f'export const packDigest = {dump(pack_digest)}\n'
                                 + 'export const protocols = ' + dump(p, pretty=True) + ' as const\n').encode()
-    yield generate_story_operations.TARGET, generate_story_operations.generate()
 
 
 def main():
@@ -220,9 +200,14 @@ def main():
     group.add_argument('--check', action='store_true')
     args = parser.parse_args()
     files = dict(outputs())
-    subprocess.run([sys.executable, '-B', ROOT / 'tools/generate_client_guidance.py',
-                    *(['--check'] if args.check else [])], check=True)
     stale = []
+    # Retire only the obsolete Go outputs owned by this generator.
+    for path in (GO / 'guide.go', GO / 'building.go', generate_story_operations.TARGET,
+                 ROOT / 'client/guide_copy_gen.go'):
+        if args.write:
+            path.unlink(missing_ok=True)
+        elif path.exists():
+            stale.append(str(path.relative_to(ROOT)))
     for path, content in files.items():
         if path.is_file() and path.read_bytes() == content:
             continue

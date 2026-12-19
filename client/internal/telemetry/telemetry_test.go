@@ -10,28 +10,28 @@ import (
 
 func setup(t *testing.T, endpoint string) {
 	t.Helper()
-	t.Setenv("STORY_EVAL_RUN_ID", "run_1-2")
-	t.Setenv("STORY_EVAL_TURN", "0")
-	t.Setenv("STORY_EVAL_CALL", "9")
-	for _, name := range []string{"STORY_EVAL_FD", "STORY_EVAL_TRACE"} {
+	t.Setenv("MW_EVAL_RUN_ID", "run_1-2")
+	t.Setenv("MW_EVAL_TURN", "0")
+	t.Setenv("MW_EVAL_CALL", "9")
+	for _, name := range []string{"MW_EVAL_FD", "MW_EVAL_TRACE"} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if endpoint != "" {
-		t.Setenv("STORY_EVAL_TRACE", endpoint)
+		t.Setenv("MW_EVAL_TRACE", endpoint)
 	}
 }
 
 func TestDisabled(t *testing.T) {
-	t.Setenv("STORY_EVAL_RUN_ID", "")
+	t.Setenv("MW_EVAL_RUN_ID", "")
 	if Open() != nil {
 		t.Fatal("enabled without a run ID")
 	}
 	// Windows allocates when reading the environment. Disabled tracing must
 	// add nothing beyond the single lookup needed to detect it.
-	lookup := testing.AllocsPerRun(1000, func() { os.Getenv("STORY_EVAL_RUN_ID") })
+	lookup := testing.AllocsPerRun(1000, func() { os.Getenv("MW_EVAL_RUN_ID") })
 	if n := testing.AllocsPerRun(1000, func() {
 		tr := Open()
 		tr.ErrorCode("INVALID_TEXT")
@@ -49,7 +49,7 @@ func TestBadConfig(t *testing.T) {
 		t.Run(tc.key+tc.value, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "trace")
 			setup(t, path)
-			t.Setenv("STORY_EVAL_"+tc.key, tc.value)
+			t.Setenv("MW_EVAL_"+tc.key, tc.value)
 			if tr := Open(); tr != nil {
 				tr.Finish(nil)
 				t.Fatal("accepted malformed config")
@@ -86,7 +86,7 @@ func TestExclusiveTrace(t *testing.T) {
 		t.Skip(err)
 	}
 	for _, path := range []string{link, filepath.Join(link, "new")} {
-		t.Setenv("STORY_EVAL_TRACE", path)
+		t.Setenv("MW_EVAL_TRACE", path)
 		if Open() != nil {
 			t.Fatal("followed symlink")
 		}

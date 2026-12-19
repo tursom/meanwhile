@@ -2,14 +2,6 @@
 
 package gen
 
-func StoryQuery(s string) bool {
-	switch s {
-	case "branches", "cast", "diff", "graph", "history", "map", "panel", "player", "scene", "show", "tree", "types", "views":
-		return true
-	}
-	return false
-}
-
 var Queries = map[string]Operation{
 	"km.api.Applicable":                    {Kind: "query", RequiredPerm: "", Params: map[string]string{"created": "int", "observed": "int"}},
 	"km.api.Grounded":                      {Kind: "query", RequiredPerm: "", Params: map[string]string{"created": "int", "text": "str"}},

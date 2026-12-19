@@ -4,11 +4,6 @@ package gen
 
 const PackDigest = "sha256:07c2e7c950d5513479d96898e528f6e68549f28d90960a7abdf739a0b7f78d8c"
 
-var OperationAliases = map[string]string{
-	"building.Prepare": "prepare",
-	"inventory.Give":   "give",
-}
-
 type Operation struct {
 	Kind, RequiredPerm string
 	Params             map[string]string
