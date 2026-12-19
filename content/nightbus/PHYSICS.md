@@ -1,5 +1,7 @@
 # 夜班站实验手册（主持人，含谜底）
 
+> 本文与同目录 `package.yaml` 属于旧引擎。v2 请用 [story.nightbus 主持台](../../examples/orthogonal/v2.md#劳驾开一下门)，仅实现本团教具的标定范围。以下旧动作和命令不适用于 v2。
+
 模型在 [package.yaml](package.yaml) 的 `nightbus.World.rewrites.transforms`，开局后按本档冻结版本执行。无需联网、导入脚本或查询原文。`nightbus.Measurements` 为主持人提供运行时参数表。通用接口见 [本地数值计算](../../engine/TRANSFORMS.md#本地数值计算)。
 
 ## 观测协议

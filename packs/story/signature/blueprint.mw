@@ -1,0 +1,118 @@
+pack story.signature @1
+
+// 《第十三年的签名》。刻带按收讯年排，不按命令或玩家调查的先后排。
+component 裁议卷 on node { 港历: int = 13 }
+component 预言 on node { 原文: str }
+component 刻带 on node { 卷: node, 收讯年: int, 色: str, 令: str, 齿纹: int }
+index 收讯簿 on 刻带 order by (卷, 收讯年, entity_id)
+event 按印(卷: node, 年: int, 格: int, 令: str, 齿纹: int, 紫号: str, 绿号: str, 红号: str)
+on 按印 {
+    create 刻带 as 紫 id event.紫号 {
+        卷: event.卷, 收讯年: event.年 + event.格 / 3, 色: "紫", 令: event.令, 齿纹: event.齿纹,
+    }
+    create 刻带 as 绿 id event.绿号 {
+        卷: event.卷, 收讯年: event.年 + event.格 / 2, 色: "绿", 令: event.令, 齿纹: event.齿纹,
+    }
+    create 刻带 as 红 id event.红号 {
+        卷: event.卷, 收讯年: event.年 + event.格, 色: "红", 令: event.令, 齿纹: event.齿纹,
+    }
+}
+action 开席(卷: node) requires author {
+    guard 卷 lacks 裁议卷
+    patch 卷:裁议卷 {}
+    emit 按印 { 卷, 年: 7, 格: 6, 令: "回", 齿纹: 41, 紫号: "a1", 绿号: "a2", 红号: "a3" }
+    emit 按印 { 卷, 年: 7, 格: 12, 令: "驻", 齿纹: 86, 紫号: "b1", 绿号: "b2", 红号: "b3" }
+}
+view 收讯(卷: node, 含旧带: bool) {
+    scan 收讯簿 prefix (卷) limit 6
+    project where 卷 has 裁议卷 and node:刻带.收讯年 <= 卷:裁议卷.港历
+        and (含旧带 or node:刻带.收讯年 == 卷:裁议卷.港历) {
+        年: node:刻带.收讯年, 色: node:刻带.色, 令: node:刻带.令, 齿纹: node:刻带.齿纹,
+    }
+}
+action 封存(卷: node, 原文: str) requires write {
+    guard 卷 has 裁议卷 and 卷:裁议卷.港历 == 13 and 卷 lacks 预言 and len(原文) > 0
+    patch 卷:预言 { 原文 }
+}
+// 尾声不是成功奖励；未押预言也会收到第七年发出的信。此动作不替船员决定去向。
+action 翻到封底(卷: node) requires write {
+    guard 卷 has 裁议卷 and 卷:裁议卷.港历 == 13
+    set 卷:裁议卷.港历 = 19
+}
+view 拆信(卷: node) {
+    project where 卷 has 裁议卷 and 卷:裁议卷.港历 == 19 and 卷 has 预言 { 当年原文: 卷:预言.原文 }
+}
+
+// 只试玩家提出的年份。用半年作单位：直航每六格港历走 5 格，航钟走 13 格。
+enum 农圃 { "近圃", "远圃" }
+fn 航钟(地点: 农圃, 年: int) -> int {
+    return 2 * 年 + match 地点 { "近圃" => 13 - 5, "远圃" => 26 - 10 }
+}
+view 试印(地点: 农圃, 按印年: int) {
+    project where 2 * 按印年 >= match 地点 { "近圃" => 5, "远圃" => 10 } {
+        航钟年: 航钟(地点, 按印年) / 2,
+        有权: match 地点 { "近圃" => 航钟(地点, 按印年) < 24, "远圃" => 航钟(地点, 按印年) >= 24 },
+    }
+}
+
+// 船坞试算与实航复用同一把尺。停站作业只计一次；抵远圃后装镜另计半年。
+enum 航线 { "接回", "直送", "接人送镜" }
+fn 可排(路线: 航线, 延误半年: int, 近圃加等半年: int, 接走: int) -> bool {
+    return 延误半年 >= 0 and 近圃加等半年 >= 0 and 接走 >= 0 and 接走 <= 24
+        and (路线 != "直送" or (接走 == 0 and 近圃加等半年 == 0))
+}
+fn 可留(路线: 航线, 接走: int) -> int {
+    return match { 路线 == "直送" => 0, _ => (24 - 接走) * 13 }
+}
+fn 抵达(路线: 航线, 延误半年: int) -> int {
+    return 26 + 延误半年 + 10 + match 路线 { "直送" => 0, _ => 1 }
+}
+fn 船龄(路线: 航线, 近圃加等半年: int) -> int {
+    return 26 + 近圃加等半年 + match 路线 { "接人送镜" => 2, _ => 1 }
+}
+fn 完工(路线: 航线, 延误半年: int) -> int {
+    return 抵达(路线, 延误半年) + match 路线 { "接回" => 0, _ => 1 }
+}
+view 航线试算(路线: 航线, 延误半年: int, 近圃加等半年: int, 接走: int) {
+    project where 可排(路线, 延误半年, 近圃加等半年, 接走) {
+        终点: match 路线 { "接回" => "母港", _ => "远圃" },
+        抵达港历半年: 抵达(路线, 延误半年 + 近圃加等半年), 完工港历半年: 完工(路线, 延误半年 + 近圃加等半年),
+        船上半年: 船龄(路线, 近圃加等半年), 船寿余半年: 28 - 船龄(路线, 近圃加等半年),
+        近圃: match { 路线 == "直送" => "未靠港", 26 + 延误半年 + 5 > 34 => "已过库存期", _ => "库存期内抵达" },
+        远圃: match { 路线 == "接回" => "无新镜", 完工(路线, 延误半年 + 近圃加等半年) > 38 => "错过交替", _ => "可无缝交替" },
+        可留客粮人半年: 可留(路线, 接走),
+        远圃安置余位: match { 路线 == "接回" => -1, _ => 110 - 80 - 6 - 接走 },
+    }
+}
+
+// 裁议员只签第一站和条件，不代近圃居民同意。航海日志不投影到母港收讯簿。
+component 航令 on node { 首站: 农圃, 带镜: bool, 延误半年: int, 遇拒时: str, 裁定: str }
+component 航海日志 on node { 路线: 航线, 近圃加等半年: int, 接走: int, 留粮人半年: int, 当事人的话: str }
+action 签发(卷: node, 首站: 农圃, 带镜: bool, 延误半年: int, 遇拒时: str, 裁定: str) requires write {
+    guard 卷 has 裁议卷 and 卷:裁议卷.港历 == 13 and 卷 lacks 航令
+    guard len(遇拒时) > 0 and len(裁定) > 0 and 延误半年 >= 0
+    guard 首站 == "近圃" or 带镜
+    patch 卷:航令 { 首站, 带镜, 延误半年, 遇拒时, 裁定 }
+}
+view 随船副本(卷: node) {
+    project where 卷 has 航令 {
+        首站: 卷:航令.首站, 带镜: 卷:航令.带镜, 延误半年: 卷:航令.延误半年,
+        遇拒时: 卷:航令.遇拒时, 裁定: 卷:航令.裁定,
+    }
+}
+action 写日志(卷: node, 路线: 航线, 近圃加等半年: int, 接走: int, 留粮人半年: int, 当事人的话: str) requires write {
+    guard 卷 has 航令 and 卷 lacks 航海日志 and len(当事人的话) > 0
+    guard (卷:航令.首站 == "远圃") == (路线 == "直送")
+    guard 路线 == "接回" or 卷:航令.带镜
+    guard 可排(路线, 卷:航令.延误半年, 近圃加等半年, 接走)
+    guard 船龄(路线, 近圃加等半年) <= 28 else "超过十四个船上年，不能照此完航"
+    guard 留粮人半年 >= 0 and 留粮人半年 <= 可留(路线, 接走)
+    patch 卷:航海日志 { 路线, 近圃加等半年, 接走, 留粮人半年, 当事人的话 }
+}
+view 船上记录(卷: node) {
+    project where 卷 has 航海日志 {
+        路线: 卷:航海日志.路线, 接走: 卷:航海日志.接走, 留粮人半年: 卷:航海日志.留粮人半年,
+        近圃加等半年: 卷:航海日志.近圃加等半年,
+        完工港历半年: 完工(卷:航海日志.路线, 卷:航令.延误半年 + 卷:航海日志.近圃加等半年), 当事人的话: 卷:航海日志.当事人的话,
+    }
+}

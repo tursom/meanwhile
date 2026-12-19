@@ -1,0 +1,40 @@
+pack rules.investigation @1
+
+// 各团负责选择检定时机、目标和失败代价；档案只记已经发生的检定。
+component 档案 on node {
+    姓名: str, 侦查: int min 0 max 100, 理智: int min 0 max 100, 次数: int min 0 = 0,
+}
+component 检定单 on node {
+    本人: node, 序号: int, 项目: str, 缘由: str,
+    目标: int min 0 max 100, 点数: int min 1 max 100, 扣理智: int min 0 max 100,
+}
+index 逐人查单 on 检定单 order by (本人, 序号, entity_id)
+event 检定(调查员: node, 单号: str, 项目: str, 缘由: str, 目标: int, 点数: int, 失败扣理智: int)
+
+on 检定 {
+    check event.调查员 has 档案 and event.失败扣理智 >= 0
+    let 序号 = event.调查员:档案.次数 + 1
+    let 原值 = event.调查员:档案.理智
+    let 成功 = event.点数 <= event.目标
+    let 扣理智 = match { 成功 => 0, _ => min_non_null(原值, event.失败扣理智) }
+    create 检定单 as 单 id event.单号 {
+        本人: event.调查员, 序号, 项目: event.项目, 缘由: event.缘由,
+        目标: event.目标, 点数: event.点数, 扣理智,
+    }
+    patch event.调查员:档案 { 次数: 序号, 理智: 原值 - 扣理智 }
+    deliver 检定结果 { 单号: event.单号, 序号, 项目: event.项目, 目标: event.目标, 点数: event.点数, 成功, 扣理智 }
+}
+
+view 人物(调查员: node) {
+    project where 调查员 has 档案 {
+        姓名: 调查员:档案.姓名, 侦查: 调查员:档案.侦查, 理智: 调查员:档案.理智, 次数: 调查员:档案.次数,
+    }
+}
+view 记录(调查员: node) {
+    scan 逐人查单 prefix (调查员) limit 256
+    project {
+        单号: node, 序号: node:检定单.序号, 项目: node:检定单.项目, 缘由: node:检定单.缘由,
+        目标: node:检定单.目标, 点数: node:检定单.点数, 成功: node:检定单.点数 <= node:检定单.目标,
+        扣理智: node:检定单.扣理智,
+    }
+}

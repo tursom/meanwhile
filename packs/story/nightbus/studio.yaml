@@ -1,0 +1,69 @@
+format: meanwhile.studio/1
+id: story.nightbus
+match_packs: [story.nightbus]
+variables:
+  actor: { label: 本人节点, type: ref(node), default: passenger }
+  ward: { label: 醒来室, type: ref(node), default: ward }
+actions:
+  build: { op: story.nightbus.建站, label: 建站, defaults: { 醒来室: $ward } }
+  wake: { op: story.nightbus.醒来, label: 登记新乘客, defaults: { 醒来室: $ward, 乘客: $actor } }
+  open: { op: std.spatial.Open, label: 开门, defaults: { door: sliding } }
+  move: { op: std.spatial.Move, label: 移动, defaults: { actor: $actor } }
+  note: { op: story.nightbus.记一笔, label: 记一笔, defaults: { 乘客: $actor } }
+  name: { op: story.nightbus.换词, label: 换词, defaults: { 乘客: $actor } }
+  sign: { op: story.nightbus.登记, label: 接车登记, defaults: { 乘客: $actor } }
+  crop: { op: story.nightbus.观测一轮, label: 观测一轮, defaults: { 乘客: $actor } }
+  flash: { op: story.nightbus.发光, label: 自选缺口, defaults: { 乘客: $actor } }
+  wait: { op: story.nightbus.等到, label: 等到指定刻度, defaults: { 乘客: $actor } }
+  run: { op: story.nightbus.发车, label: 封签发车, defaults: { 乘客: $actor } }
+  unseal: { op: story.nightbus.回站拆封, label: 回站拆封, defaults: { 乘客: $actor } }
+modules:
+  rider:
+    kind: query
+    title: 乘客联 · true 表示直述
+    source: { op: story.nightbus.乘客视角, params: { 乘客: $actor } }
+    viz: { type: kv }
+  journal:
+    kind: query
+    title: 本人值班纸
+    source: { op: story.nightbus.值班纸, params: { 乘客: $actor } }
+    viz: { type: feed, title_field: 类别, text_field: 原文, meta_fields: [序号, 地点, 栏] }
+  choice:
+    kind: query
+    title: 接车存根
+    source: { op: story.nightbus.乘客存根, params: { 乘客: $actor } }
+    viz: { type: kv }
+  tray:
+    kind: query
+    title: 育苗室 · 备用盘
+    source: { op: story.nightbus.苗床, params: { 乘客: $actor } }
+    viz: { type: kv }
+  light:
+    kind: query
+    title: 天窗台 · 每刻六格，-1 未到
+    source: { op: story.nightbus.天窗读数, params: { 乘客: $actor } }
+    viz:
+      type: table
+      columns: [{ field: 灯 }, { field: 现在 }, { field: 距离 }, { field: 发出 }, { field: 紫 }, { field: 绿 }, { field: 红 }, { field: 缺口 }]
+  clocks:
+    kind: query
+    title: 验车场 · -1 未拆封
+    source: { op: story.nightbus.验收单, params: { 乘客: $actor } }
+    viz:
+      type: table
+      columns: [{ field: 单 }, { field: 封签 }, { field: 每程站钟 }, { field: 路程 }, { field: 往返站钟 }, { field: 往返车钟 }]
+workspace:
+  default_tabs: [{ page: night, pinned: true }, { page: instruments }]
+  pages:
+    night:
+      title: 夜班站 · 主持人
+      toolbar: [build, wake, open, move, note, name, sign]
+      layout:
+        type: grid
+        children: [{ module: rider, span: 5 }, { module: journal, span: 7 }, { module: choice, span: 12 }]
+    instruments:
+      title: 现场仪器
+      toolbar: [move, crop, flash, wait, run, unseal, note]
+      layout:
+        type: stack
+        children: [{ module: tray }, { module: light }, { module: clocks }]

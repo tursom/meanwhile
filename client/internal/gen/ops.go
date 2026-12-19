@@ -2,7 +2,7 @@
 
 package gen
 
-const PackDigest = "sha256:cf6f9d0467d37cf2b6b919a328d36847bbbd4caf9d55144f534d33fa20a2e1a4"
+const PackDigest = "sha256:b8815fd3c705da60e8a9a432fa23d43b16142464b42b1c632277b7ef50b158fc"
 
 var OperationAliases = map[string]string{
 	"building.Prepare": "prepare",
@@ -152,4 +152,38 @@ var Actions = map[string]Operation{
 	"std.time_wall.Complete":               {Kind: "action", RequiredPerm: "write", Params: map[string]string{"item": "ref(node)", "now": "int"}},
 	"std.time_wall.Observe":                {Kind: "action", RequiredPerm: "system_sync", Params: map[string]string{"observed": "int", "since": "int", "subject": "ref(node)", "until": "int"}},
 	"std.time_wall.Schedule":               {Kind: "action", RequiredPerm: "write", Params: map[string]string{"at": "int", "item": "ref(node)"}},
+	"story.harbor.剪片":                      {Kind: "action", RequiredPerm: "write", Params: map[string]string{"调查员": "ref(node)"}},
+	"story.harbor.拓号":                      {Kind: "action", RequiredPerm: "write", Params: map[string]string{"调查员": "ref(node)"}},
+	"story.harbor.接人":                      {Kind: "action", RequiredPerm: "write", Params: map[string]string{"窗号": "int", "调查员": "ref(node)"}},
+	"story.harbor.斜照":                      {Kind: "action", RequiredPerm: "write", Params: map[string]string{"单号": "str", "调查员": "ref(node)"}},
+	"story.harbor.晨报":                      {Kind: "action", RequiredPerm: "author", Params: map[string]string{"侦查": "int", "姓名": "str", "调查员": "ref(node)"}},
+	"story.harbor.查信封":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"调查员": "ref(node)"}},
+	"story.harbor.试窗":                      {Kind: "action", RequiredPerm: "write", Params: map[string]string{"用水": "story.harbor.水样", "窗号": "int", "调查员": "ref(node)"}},
+	"story.harbor.起样":                      {Kind: "action", RequiredPerm: "write", Params: map[string]string{"单号": "str", "调查员": "ref(node)"}},
+	"story.nightbus.发光":                    {Kind: "action", RequiredPerm: "write", Params: map[string]string{"乘客": "ref(node)", "灯号": "str", "缺口": "str", "距离": "int"}},
+	"story.nightbus.发车":                    {Kind: "action", RequiredPerm: "write", Params: map[string]string{"乘客": "ref(node)", "单号": "str", "封签": "str", "每程站钟": "int", "路程": "int"}},
+	"story.nightbus.回站拆封":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"乘客": "ref(node)", "单": "ref(node)"}},
+	"story.nightbus.建站":                    {Kind: "action", RequiredPerm: "author", Params: map[string]string{"醒来室": "ref(node)"}},
+	"story.nightbus.换词":                    {Kind: "action", RequiredPerm: "write", Params: map[string]string{"乘客": "ref(node)", "对象": "story.nightbus.称呼", "直述": "bool"}},
+	"story.nightbus.登记":                    {Kind: "action", RequiredPerm: "write", Params: map[string]string{"乘客": "ref(node)", "今晚": "story.nightbus.去向", "明晚找谁": "str"}},
+	"story.nightbus.等到":                    {Kind: "action", RequiredPerm: "write", Params: map[string]string{"乘客": "ref(node)", "六分刻": "int"}},
+	"story.nightbus.观测一轮":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"乘客": "ref(node)", "布置": "story.nightbus.光口"}},
+	"story.nightbus.记一笔":                   {Kind: "action", RequiredPerm: "write", Params: map[string]string{"乘客": "ref(node)", "原文": "str", "栏": "story.nightbus.栏目", "类别": "story.nightbus.记录类别", "纸号": "str"}},
+	"story.nightbus.醒来":                    {Kind: "action", RequiredPerm: "author", Params: map[string]string{"乘客": "ref(node)", "姓名": "str", "手势": "str", "拿手事": "str", "约定": "str", "醒来室": "ref(node)"}},
+	"story.pilbara.复测封印":                   {Kind: "action", RequiredPerm: "write", Params: map[string]string{"依据": "str", "完整度": "int", "调查员": "ref(node)"}},
+	"story.pilbara.定神":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"调查员": "ref(node)"}},
+	"story.pilbara.报到":                     {Kind: "action", RequiredPerm: "author", Params: map[string]string{"侦查": "int", "地质与工程": "int", "姓名": "str", "年龄": "int", "开场": "story.pilbara.起点", "性格": "list(str)", "理智": "int", "聆听": "int", "职业": "story.pilbara.身份", "补充": "str", "调查员": "ref(node)", "迪伦在场": "bool", "额外装备": "list(str)"}},
+	"story.pilbara.接触":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"所遇": "story.pilbara.痕迹", "调查员": "ref(node)"}},
+	"story.pilbara.核验":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"具备": "bool", "调查员": "ref(node)", "项目": "story.pilbara.门槛"}},
+	"story.pilbara.理智检定":                   {Kind: "action", RequiredPerm: "write", Params: map[string]string{"单号": "str", "程度": "story.pilbara.冲击", "缘由": "str", "调查员": "ref(node)"}},
+	"story.pilbara.移动":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"去往": "story.pilbara.场所", "调查员": "ref(node)"}},
+	"story.pilbara.计时":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"分钟": "int", "气温": "int", "调查员": "ref(node)", "躺卧": "bool"}},
+	"story.pilbara.记一笔":                    {Kind: "action", RequiredPerm: "write", Params: map[string]string{"出处": "story.pilbara.来源", "原文": "str", "议题": "str", "调查员": "ref(node)", "页号": "str"}},
+	"story.pilbara.调查":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"单号": "str", "技能项": "story.pilbara.技能", "缘由": "str", "调查员": "ref(node)"}},
+	"story.pilbara.饮水":                     {Kind: "action", RequiredPerm: "write", Params: map[string]string{"调查员": "ref(node)"}},
+	"story.signature.写日志":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"卷": "ref(node)", "当事人的话": "str", "接走": "int", "留粮人半年": "int", "路线": "story.signature.航线", "近圃加等半年": "int"}},
+	"story.signature.封存":                   {Kind: "action", RequiredPerm: "write", Params: map[string]string{"卷": "ref(node)", "原文": "str"}},
+	"story.signature.开席":                   {Kind: "action", RequiredPerm: "author", Params: map[string]string{"卷": "ref(node)"}},
+	"story.signature.签发":                   {Kind: "action", RequiredPerm: "write", Params: map[string]string{"卷": "ref(node)", "带镜": "bool", "延误半年": "int", "裁定": "str", "遇拒时": "str", "首站": "story.signature.农圃"}},
+	"story.signature.翻到封底":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"卷": "ref(node)"}},
 }

@@ -121,6 +121,76 @@ test('看板通过同一执行器初始化、安排与推进时钟，关闭来�
   await expect(page.getByText('5 步', { exact: true })).toBeVisible()
 })
 
+for (const [story, actor, start] of [
+  ['harbor', 'reporter', '晨报开局'], ['pilbara', 'investigator', '报到 · 选开场'],
+]) {
+  test(`${story} 调查检定由系统生成点数，原单显示目标和结果`, async ({ page }) => {
+    await login(page)
+    await button(page, '新建工作区').click()
+    await page.getByLabel('工作区名称').fill(story)
+    await page.getByLabel('初始节点').fill(actor)
+    await page.getByRole('checkbox', { name: new RegExp(`^story\\.${story} `) }).check()
+    await button(page, '创建工作区').click()
+    await button(page, '进入工作台').click()
+    await button(page, start).click()
+    await button(page, '创世预演').click()
+    await page.getByLabel('我已核对预演结果').check()
+    await button(page, '确认应用').click()
+    await expect(page.getByText('已提交 · 版本 2')).toBeVisible()
+    const form = page.getByRole('region', { name: '工作台', exact: true })
+    if (story === 'harbor') {
+      await button(page, '查信封').click()
+      await button(page, '执行行动').click()
+      await expect(page.getByText('已提交 · 版本 3')).toBeVisible()
+      await button(page, '斜照（侦查）').click()
+    } else {
+      await button(page, '调查与质证').click()
+      await button(page, '技能检定').click()
+      await form.getByLabel('单号', { exact: true }).fill('spot')
+      await form.getByLabel('技能项', { exact: true }).selectOption('侦查')
+      await form.getByLabel('缘由', { exact: true }).fill('核实夜班记录')
+    }
+    await expect(form.getByLabel('点数', { exact: true })).toHaveCount(0)
+    await button(page, '执行行动').click()
+    const log = page.getByRole('region', { name: story === 'harbor' ? '检定记录' : '检定原单' })
+    await expect(log).toContainText('侦查')
+    await expect(log).toContainText('55')
+    await expect(log).toContainText(/true|false/)
+  })
+}
+
+test('夜班站预设建站与登记后能读本人视角，换词不改其他项目', async ({ page }) => {
+  await login(page)
+  await button(page, '新建工作区').click()
+  await page.getByLabel('工作区名称').fill('夜班站')
+  await page.getByLabel('初始节点').fill('ward,passenger')
+  await page.getByRole('checkbox', { name: /^story.nightbus / }).check()
+  await button(page, '创建工作区').click()
+  await button(page, '进入工作台').click()
+  const form = page.getByRole('region', { name: '工作台', exact: true })
+  const canvas = page.getByRole('region', { name: '中央工作区' })
+  for (const [i, action] of ['建站', '登记新乘客'].entries()) {
+    await button(page, action).click()
+    if (i === 1) {
+      for (const [key, value] of Object.entries({ 姓名: '小赵', 拿手事: '修门', 约定: '接人', 手势: '敲两下' })) {
+        await form.getByLabel(key, { exact: true }).fill(value)
+      }
+    }
+    await button(page, '创世预演').click()
+    await page.getByLabel('我已核对预演结果').check()
+    await button(page, '确认应用').click()
+    await expect(page.getByText(`已提交 · 版本 ${i + 2}`)).toBeVisible()
+  }
+  await expect(canvas).toContainText('敲两下')
+  await button(page, '换词').click()
+  await form.getByLabel('对象', { exact: true }).selectOption('自己的手')
+  await form.getByLabel('直述', { exact: true }).selectOption('true')
+  await button(page, '执行行动').click()
+  await expect(page.getByText('已提交 · 版本 4')).toBeVisible()
+  await expect(canvas).toContainText('自己的手true')
+  await expect(canvas).toContainText('脸false')
+})
+
 test('中央页参数隔离、去重与刷新恢复，工具窗独立换位，窄屏保留画布', async ({ page }) => {
   await login(page)
   await button(page, '新建工作区').click()

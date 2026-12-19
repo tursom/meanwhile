@@ -1,0 +1,49 @@
+format: meanwhile.studio/1
+id: story.harbor
+match_packs: [story.harbor]
+variables:
+  reporter: { label: 调查员, type: ref(node), default: reporter }
+actions:
+  start: { op: story.harbor.晨报, label: 晨报开局, defaults: { 调查员: $reporter, 姓名: 许砚, 侦查: 55 } }
+  letter: { op: story.harbor.查信封, label: 查信封, defaults: { 调查员: $reporter } }
+  spot: { op: story.harbor.斜照, label: 斜照（侦查）, defaults: { 调查员: $reporter, 单号: spot } }
+  rub: { op: story.harbor.拓号, label: 拓号（耗一纸）, defaults: { 调查员: $reporter } }
+  proof: { op: story.harbor.起样, label: 起样（理智）, defaults: { 调查员: $reporter, 单号: sanity } }
+  test: { op: story.harbor.试窗, label: 试窗（耗一纸）, defaults: { 调查员: $reporter } }
+  open: { op: story.harbor.接人, label: 原片接人, defaults: { 调查员: $reporter } }
+  cut: { op: story.harbor.剪片, label: 剪片收场, defaults: { 调查员: $reporter } }
+modules:
+  sheet:
+    kind: query
+    title: 记者
+    source: { op: rules.investigation.人物, params: { 调查员: $reporter } }
+    viz: { type: kv }
+  desk:
+    kind: query
+    title: 港口照相馆 · 冲印台
+    source: { op: story.harbor.冲印台, params: { 调查员: $reporter } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $reporter } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  strips:
+    kind: query
+    title: 晾纸绳 · 舱牌 0 表示空白
+    source: { op: story.harbor.晾纸, params: { 调查员: $reporter } }
+    viz: { type: table, columns: [{ field: 次 }, { field: 窗号 }, { field: 用水 }, { field: 舱牌 }, { field: 所见 }] }
+  ending:
+    kind: query
+    title: 收场
+    source: { op: story.harbor.收场, params: { 调查员: $reporter } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: harbor, pinned: true }]
+  pages:
+    harbor:
+      title: 雾港来信 · 主持人
+      toolbar: [start, letter, spot, rub, proof, test, open, cut]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: desk, span: 8 }, { module: checks, span: 12 }, { module: strips, span: 12 }, { module: ending, span: 12 }]

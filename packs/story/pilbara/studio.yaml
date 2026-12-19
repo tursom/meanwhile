@@ -1,0 +1,86 @@
+format: meanwhile.studio/1
+id: story.pilbara
+match_packs: [story.pilbara]
+variables:
+  actor: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start:
+    op: story.pilbara.报到
+    label: 报到 · 选开场
+    defaults:
+      调查员: $actor
+      开场: 降落红土
+      姓名: 陆沉
+      年龄: 29
+      职业: 矿业安全审计员
+      理智: 65
+      侦查: 55
+      聆听: 50
+      地质与工程: 45
+      性格: []
+      额外装备: []
+      补充: ""
+      迪伦在场: true
+  go: { op: story.pilbara.移动, label: 移动, defaults: { 调查员: $actor } }
+  tick: { op: story.pilbara.计时, label: 计时, defaults: { 调查员: $actor, 躺卧: false } }
+  drink: { op: story.pilbara.饮水, label: 饮水, defaults: { 调查员: $actor } }
+  rest: { op: story.pilbara.定神, label: 定神, defaults: { 调查员: $actor } }
+  gear: { op: story.pilbara.核验, label: 核验下井条件, defaults: { 调查员: $actor } }
+  seal: { op: story.pilbara.复测封印, label: 复测封印, defaults: { 调查员: $actor } }
+  skill: { op: story.pilbara.调查, label: 技能检定, defaults: { 调查员: $actor } }
+  sanity: { op: story.pilbara.理智检定, label: 理智检定, defaults: { 调查员: $actor } }
+  touch: { op: story.pilbara.接触, label: 记错时接触, defaults: { 调查员: $actor } }
+  note: { op: story.pilbara.记一笔, label: 记一笔, defaults: { 调查员: $actor } }
+modules:
+  sheet:
+    kind: query
+    title: 调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $actor } }
+    viz: { type: kv }
+  brief:
+    kind: query
+    title: 珀斯派遣单
+    source: { op: story.pilbara.简报, params: { 调查员: $actor } }
+    viz: { type: kv }
+  site:
+    kind: query
+    title: 红石 7 号 · 营地钟与随身状态
+    source: { op: story.pilbara.现场, params: { 调查员: $actor } }
+    viz: { type: kv }
+  well:
+    kind: query
+    title: 封印 · 压差 hPa
+    source: { op: story.pilbara.井表, params: { 调查员: $actor } }
+    viz: { type: kv }
+  leads:
+    kind: query
+    title: 本地备忘 · 仅 KP
+    source: { op: story.pilbara.踏勘, params: { 调查员: $actor } }
+    viz: { type: kv }
+  rolls:
+    kind: query
+    title: 检定原单
+    source: { op: rules.investigation.记录, params: { 调查员: $actor } }
+    viz:
+      type: table
+      columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }]
+  log:
+    kind: query
+    title: 口供与物证 · 分列异议
+    source: { op: story.pilbara.口供与物证, params: { 调查员: $actor } }
+    viz: { type: feed, title_field: 议题, text_field: 原文, meta_fields: [序号, 已过分钟, 地点, 出处] }
+workspace:
+  default_tabs: [{ page: camp, pinned: true }, { page: inquiry }]
+  pages:
+    camp:
+      title: 井下无风 · KP
+      toolbar: [start, go, tick, drink, rest, gear, seal, note]
+      layout:
+        type: grid
+        children: [{ module: site, span: 5 }, { module: sheet, span: 3 }, { module: well, span: 4 }, { module: leads, span: 6 }, { module: brief, span: 6 }]
+    inquiry:
+      title: 调查与质证
+      toolbar: [skill, touch, sanity, note, tick, go]
+      layout:
+        type: grid
+        children: [{ module: leads, span: 7 }, { module: sheet, span: 5 }, { module: rolls, span: 12 }, { module: log, span: 12 }]
