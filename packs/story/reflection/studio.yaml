@@ -1,0 +1,46 @@
+format: meanwhile.studio/1
+id: story.reflection
+match_packs: [story.reflection]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.reflection.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 纪雪屏 } }
+  print: { op: story.reflection.比指纹, label: 比指纹（侦查）, defaults: { 调查员: $investigator, 单号: card01 } }
+  send: { op: story.reflection.设盲, label: 设盲（耗一格）, defaults: { 调查员: $investigator } }
+  reveal: { op: story.reflection.开封, label: 开封（鸣钟另耗一格）, defaults: { 调查员: $investigator } }
+  rule: { op: story.reflection.签裁书, label: 签裁书（至少两轮）, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  room:
+    kind: query
+    title: 报潮工房 · 末船需留一格
+    source: { op: story.reflection.工房, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  log:
+    kind: query
+    title: 盲证簿 · 空栏表示交白卷
+    source: { op: story.reflection.盲证簿, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 轮次 }, { field: 收条人 }, { field: 密词 }, { field: 试法 }, { field: 靛袖答 }, { field: 白袖答 }] }
+  ruling:
+    kind: query
+    title: 判后
+    source: { op: story.reflection.判后, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: reflection, pinned: true }]
+  pages:
+    reflection:
+      title: 昨日的指纹 · 主持人
+      toolbar: [start, print, send, reveal, rule]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: room, span: 8 }, { module: checks, span: 12 }, { module: log, span: 12 }, { module: ruling, span: 12 }]

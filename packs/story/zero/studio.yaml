@@ -1,0 +1,48 @@
+format: meanwhile.studio/1
+id: story.zero
+match_packs: [story.zero]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.zero.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 黄映棠 } }
+  read: { op: story.zero.辨字, label: 辨字（侦查）, defaults: { 调查员: $investigator, 单号: vest } }
+  switch: { op: story.zero.切镜, label: 切镜（耗一电）, defaults: { 调查员: $investigator } }
+  film: { op: story.zero.洗片, label: 洗片（封片耗一电）, defaults: { 调查员: $investigator } }
+  stamp: { op: story.zero.压尺, label: 压尺（耗一电）, defaults: { 调查员: $investigator } }
+  tick: { op: story.zero.过拍, label: 过拍（KP）, defaults: { 调查员: $investigator } }
+  end: { op: story.zero.定轨, label: 定轨（不可撤回）, defaults: { 调查员: $investigator } }
+modules:
+  screen:
+    kind: query
+    title: 零号观测室 · 第八拍自动锁井，负一表示空位
+    source: { op: story.zero.监视器, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  desk:
+    kind: query
+    title: 物证台 · 铝尺与暗盒（负一表示空位）
+    source: { op: story.zero.物证台, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  sheet:
+    kind: query
+    title: 调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  log:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  report:
+    kind: query
+    title: 事故卷
+    source: { op: story.zero.事故卷, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: zero, pinned: true }]
+  pages:
+    zero:
+      title: 零号观测室 · 主持台
+      toolbar: [start, read, switch, film, stamp, tick, end]
+      layout:
+        type: grid
+        children: [{ module: screen, span: 4 }, { module: desk, span: 4 }, { module: sheet, span: 4 }, { module: log, span: 12 }, { module: report, span: 12 }]

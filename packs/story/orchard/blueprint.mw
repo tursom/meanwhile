@@ -1,0 +1,87 @@
+pack story.orchard @1
+use rules.investigation @1
+
+enum 访客 { "阮苇", "阮菱" }
+enum 砧木 { "南砧", "北砧" }
+component 梨圃 on node {
+    底册: str = "", 湿布: int min 0 = 0, 轮次: int min 0 = 0,
+    苇枝: 砧木 = "南砧", 菱枝: 砧木 = "南砧",
+    问过南砧: bool = false, 问过北砧: bool = false,
+}
+component 问单 on node { 本人: node, 轮次: int, 受问人: 访客, 接到: 砧木, 口述: str }
+index 问讯簿 on 问单 order by (本人, 轮次, entity_id)
+component 归档 on node { 记录: str, 船班: str, 姐妹: str }
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:梨圃 {}
+}
+fn 在查(人: node) -> bool { return 人 has 梨圃 and 人 lacks 归档 }
+action 验底册(调查员: node, 单号: str) requires write {
+    guard 在查(调查员) and 调查员:梨圃.底册 == "" and len(单号) > 0
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "分辨门簿上两枚被梨汁粘住的票根", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:梨圃 {
+        湿布: match { 点数 <= 目标 => 4, _ => 3 },
+        底册: match {
+            点数 <= 目标 => "对光辨出两枚水印：阮苇领鱼票，阮菱领燕票。两张都只撕了一次。",
+            _ => "耗一条湿布揭开票根。背书：阮苇领鱼票，阮菱领燕票。",
+        },
+    }
+}
+fn 回想(接到: 砧木) -> str {
+    return match 接到 {
+        "南砧" => "娘在床上替我把胸前的纸翅膀折齐。她说，往后夜船你来开。我低头看见她指甲里的一弯白。",
+        "北砧" => "我在泵房扶皮带。胸前的纸尾巴绞进轮子，鳞片飞了一地。等我停了泵，丧钟已经响过了。",
+    }
+}
+action 接问(调查员: node, 受问人: 访客, 接到: 砧木) requires write {
+    guard 在查(调查员) and 调查员:梨圃.湿布 > 0
+    let 轮次 = 调查员:梨圃.轮次 + 1
+    let 编号 = match 轮次 { 1 => "bud1", 2 => "bud2", 3 => "bud3", _ => "bud4" }
+    let 口述 = 回想(接到)
+    create 问单 as 单 id 编号 { 本人: 调查员, 轮次, 受问人, 接到, 口述 }
+    patch 调查员:梨圃 {
+        轮次, 湿布: 调查员:梨圃.湿布 - 1,
+        苇枝: match 受问人 { "阮苇" => 接到, _ => 调查员:梨圃.苇枝 },
+        菱枝: match 受问人 { "阮菱" => 接到, _ => 调查员:梨圃.菱枝 },
+        问过南砧: 调查员:梨圃.问过南砧 or 接到 == "南砧",
+        问过北砧: 调查员:梨圃.问过北砧 or 接到 == "北砧",
+    }
+    deliver 复述 { 轮次, 受问人, 接到, 口述 }
+}
+fn 留忆(人: node) -> str {
+    return match {
+        人:梨圃.苇枝 == "南砧" and 人:梨圃.菱枝 == "南砧" => "两人都记得母亲的临终嘱托，没人记得自己停过泵。",
+        人:梨圃.苇枝 == 人:梨圃.菱枝 => "两人整夜听见皮带打滑，谁也想不起母亲最后的声音。",
+        人:梨圃.苇枝 == "北砧" => "姐妹各自记起那天的事。阮苇终于肯认自己没赶上。",
+        _ => "姐妹带走了对方的那一小时。阮菱问姐姐，娘说话时疼不疼？",
+    }
+}
+action 具名(调查员: node, 床边人: 访客) requires write {
+    guard 在查(调查员) and 调查员:梨圃.问过南砧 and 调查员:梨圃.问过北砧
+    patch 调查员:归档 {
+        记录: match 床边人 { "阮菱" => "床边人：阮菱", _ => "床边人：阮苇" }, 姐妹: 留忆(调查员),
+        船班: match 床边人 { "阮菱" => "渡社照母亲的嘱托把夜班交给阮菱。", _ => "阮苇领走了本该给妹妹的夜班。渡社把错名刻上了交班牌。" },
+    }
+}
+action 存疑(调查员: node) requires write {
+    guard 在查(调查员) and 调查员:梨圃.轮次 >= 2
+    patch 调查员:归档 { 记录: "口述不足采信", 船班: "渡社另招夜班，姐妹都失去了这份工。", 姐妹: 留忆(调查员) }
+}
+
+view 接枝台(调查员: node) {
+    project where 调查员 has 梨圃 {
+        底册: 调查员:梨圃.底册, 湿布: 调查员:梨圃.湿布, 苇枝: 调查员:梨圃.苇枝, 菱枝: 调查员:梨圃.菱枝,
+        问过南砧: 调查员:梨圃.问过南砧, 问过北砧: 调查员:梨圃.问过北砧,
+    }
+}
+view 问讯(调查员: node) {
+    scan 问讯簿 prefix (调查员) limit 4
+    project { 轮次: node:问单.轮次, 受问人: node:问单.受问人, 接到: node:问单.接到, 口述: node:问单.口述 }
+}
+view 交班(调查员: node) {
+    project where 调查员 has 归档 { 记录: 调查员:归档.记录, 船班: 调查员:归档.船班, 姐妹: 调查员:归档.姐妹 }
+}

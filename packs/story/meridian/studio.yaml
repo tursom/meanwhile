@@ -1,0 +1,46 @@
+format: meanwhile.studio/1
+id: story.meridian
+match_packs: [story.meridian]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.meridian.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 郁时澜 } }
+  inspect: { op: story.meridian.勘站, label: 勘站（侦查）, defaults: { 调查员: $investigator } }
+  dial: { op: story.meridian.试拨, label: 试拨（−8 至 8 秒）, defaults: { 调查员: $investigator } }
+  wire: { op: story.meridian.递报, label: 递报并转站, defaults: { 调查员: $investigator } }
+  close: { op: story.meridian.封线, label: 总台封线, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 随船校验员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  dial:
+    kind: query
+    title: 校准台 · 余差归零锁定
+    source: { op: story.meridian.校准台, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  relay:
+    kind: query
+    title: 交接簿 · 林棹（渡盟）与贝娜（量局）
+    source: { op: story.meridian.交接簿, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 勘站记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  ending:
+    kind: query
+    title: 钉雪总台 · 尾声
+    source: { op: story.meridian.尾声, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: meridian, pinned: true }]
+  pages:
+    meridian:
+      title: 逆行子午线 · 主持人
+      toolbar: [start, inspect, dial, wire, close]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: dial, span: 8 }, { module: relay, span: 12 }, { module: checks, span: 12 }, { module: ending, span: 12 }]

@@ -90,6 +90,7 @@ summary::marker { color: var(--accent); }
 .choices { gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); }
 .choice { display: flex; align-items: center; padding: 12px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
 .choice:has(:checked) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--text); }
+.choices .unmatched:not(:has(:checked)) { display: none; }
 .workspace { padding: 20px 16px; font-size: 1rem; justify-content: flex-start; border-radius: 8px; background: var(--bg-elev); border-color: var(--border); }
 .workspace svg { color: var(--accent); }
 .workspace svg:last-child { margin-left: auto; color: var(--muted); }

@@ -1,0 +1,46 @@
+format: meanwhile.studio/1
+id: story.marginalia
+match_packs: [story.marginalia]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.marginalia.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 谷映秋 } }
+  cabinet: { op: story.marginalia.查柜, label: 查柜（侦查）, defaults: { 调查员: $investigator, 单号: cabinet } }
+  slips: { op: story.marginalia.对票, label: 找阿滕对票, defaults: { 调查员: $investigator } }
+  order: { op: story.marginalia.试排, label: 试排借序, defaults: { 调查员: $investigator } }
+  reply: { op: story.marginalia.回话, label: 回话收场, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  cabinet:
+    kind: query
+    title: 距整点余分 · 页边批注
+    source: { op: story.marginalia.柜台, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  reading:
+    kind: query
+    title: 最近一次拼读 · 两缝是否吻合
+    source: { op: story.marginalia.拼读, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  ending:
+    kind: query
+    title: 散场
+    source: { op: story.marginalia.散场, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: marginalia, pinned: true }]
+  pages:
+    marginalia:
+      title: 借书人不在册 · 主持人
+      toolbar: [start, cabinet, slips, order, reply]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: cabinet, span: 8 }, { module: reading, span: 8 }, { module: ending, span: 4 }, { module: checks, span: 12 }]

@@ -52,7 +52,7 @@ meanwhile serve
 
 想跑文字短团，可选 `story.nightbus`《劳驾，开一下门》或 `story.signature`《第十三年的签名》。[《正交》v2 主持台说明](examples/orthogonal/v2.md)含开局节点和谜底。玩家只读[乘客联](examples/orthogonal/automatic-door/players.md)或[裁议员简报](examples/orthogonal/players.md)。
 
-[克系调查团](examples/investigation/README.md)有 `story.harbor`《雾港来信》和 `story.pilbara`《井下无风》。两团在动作中使用[事务随机数](docs/v2/meanwhile_language.md#事务随机数)，无需手填点数。升级源码时请同时重建 `mwc` 和 `meanwhile_v2`，旧版本不识别 `random` 语句。
+[克系调查团选团与开局](examples/investigation/README.md)收录《雾港来信》《井下无风》和 40 个新团（含 7 部四章战役）。新建工作区时可按中文标题搜索新团，每桌选一个根包，初始节点填 `investigator`，进入世界工作台点「开局」。各团使用[事务随机数](docs/v2/meanwhile_language.md#事务随机数)结算检定，无需手填点数。升级源码时请同时重建 `mwc` 和 `meanwhile_v2`，旧版本不识别 `random` 语句。
 
 ### 给已有存档添加或升级蓝图
 

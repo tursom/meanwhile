@@ -1,0 +1,100 @@
+pack story.teacup @1
+use rules.investigation @1
+
+enum 杯纹 { "兔", "鲤", "鹭" }
+enum 缺口 { "北", "东", "南", "西" }
+component 茶座 on node requires rules.investigation::档案 {
+    余刻: int min 0 max 6 = 6, 匣铭: str = "", 孔位: str = "", 已辨: bool = false,
+    试条: str = "", 月面: str = "", 边星: str = "",
+}
+component 灯样 on node {
+    调查员: node, 第几刻: int, 甲杯: 杯纹, 甲向: 缺口, 乙杯: 杯纹, 乙向: 缺口, 月面: str, 边星: str,
+}
+index 样册 on 灯样 order by (调查员, 第几刻, entity_id)
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:茶座 {}
+}
+fn 星图() -> str { return "缺口朝北时，杯底黑边各有一个透孔：兔北、鲤东、鹭西。" }
+action 抽盘(调查员: node, 单号: str) requires write {
+    guard 调查员 has 茶座 and 调查员:茶座.余刻 == 6
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "趁托盘滑出，借红灯找杯底透孔", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:茶座 {
+        余刻: 5, 已辨: 点数 <= 目标,
+        匣铭: "中圆：原图已印，未显影。外圈：馆藏验记，炉边一星。红样同向。零齿轮连着白灯、显影槽、门闩，依次咬合。",
+        孔位: match { 点数 <= 目标 => 星图(), _ => "黑漆反光。盘底有朱肉和三张薄纸，可拓孔。" },
+    }
+}
+fn 在席(人: node) -> bool { return 人 has 茶座 and 人:茶座.余刻 > 0 and 人:茶座.余刻 < 6 }
+action 拓孔(调查员: node) requires write {
+    guard 在席(调查员) and not 调查员:茶座.已辨
+    patch 调查员:茶座 { 余刻: 调查员:茶座.余刻 - 1, 孔位: 星图(), 已辨: true }
+}
+action 试晒(调查员: node) requires write {
+    guard 在席(调查员) and 调查员:茶座.试条 == ""
+    patch 调查员:茶座 {
+        余刻: 调查员:茶座.余刻 - 1,
+        试条: "用茶杓遮住试条一半，在旁槽闪白灯。显影后，杓下的小字清楚，露在光里的半截漆黑，连边上的针眼也印成黑星。",
+    }
+}
+
+// 北东南西依次 0..3。杯转一格，通光半圆和边孔一起转。
+fn 转角(向: 缺口) -> int { return match 向 { "北" => 0, "东" => 1, "南" => 2, _ => 3 } }
+fn 明半(杯: 杯纹, 向: 缺口) -> int {
+    return (转角(向) + match 杯 { "兔" => 1, "鲤" => 0, _ => 3 }) % 4
+}
+fn 星孔(杯: 杯纹, 向: 缺口) -> int {
+    return (转角(向) + match 杯 { "兔" => 0, "鲤" => 1, _ => 3 }) % 4
+}
+fn 交月(甲: int, 乙: int) -> str {
+    return match {
+        甲 == 乙 => match 甲 { 0 => "北半明", 1 => "东半明", 2 => "南半明", _ => "西半明" },
+        (甲 + 2) % 4 == 乙 => "全食",
+        甲 + 乙 == 1 => "东北角明", 甲 + 乙 == 5 => "西南角明",
+        甲 == 0 or 乙 == 0 => "西北角明", _ => "东南角明",
+    }
+}
+fn 交星(甲: int, 乙: int) -> str {
+    return match { 甲 != 乙 => "无", 甲 == 0 => "北", 甲 == 1 => "东", 甲 == 2 => "南", _ => "西" }
+}
+action 叠照(调查员: node, 甲杯: 杯纹, 甲向: 缺口, 乙杯: 杯纹, 乙向: 缺口) requires write {
+    guard 在席(调查员) and 甲杯 != 乙杯
+    let 第几刻 = 7 - 调查员:茶座.余刻
+    let 样号 = match 第几刻 { 2 => "red2", 3 => "red3", 4 => "red4", 5 => "red5", _ => "red6" }
+    let 月面 = 交月(明半(甲杯, 甲向), 明半(乙杯, 乙向))
+    let 边星 = 交星(星孔(甲杯, 甲向), 星孔(乙杯, 乙向))
+    create 灯样 as 样 id 样号 { 调查员, 第几刻, 甲杯, 甲向, 乙杯, 乙向, 月面, 边星 }
+    patch 调查员:茶座 { 余刻: 调查员:茶座.余刻 - 1, 月面, 边星 }
+    deliver 红样 { 第几刻, 甲杯, 甲向, 乙杯, 乙向, 月面, 边星 }
+}
+action 鸣铃(调查员: node) requires write {
+    guard 在席(调查员) and 调查员:茶座.月面 != ""
+    patch 调查员:茶座 { 余刻: 0 }
+}
+
+view 炉边(调查员: node) {
+    project where 调查员 has 茶座 {
+        余刻: 调查员:茶座.余刻, 方位: "北壁龛、东庭、南门、西炉。缺口朝北时：兔东半明、鲤北半明、鹭西半明。",
+        匣铭: 调查员:茶座.匣铭, 孔位: 调查员:茶座.孔位, 试条: 调查员:茶座.试条,
+        月面: 调查员:茶座.月面, 边星: 调查员:茶座.边星,
+    }
+}
+view 红样册(调查员: node) {
+    scan 样册 prefix (调查员) limit 5
+    project { 第几刻: node:灯样.第几刻, 甲杯: node:灯样.甲杯, 甲向: node:灯样.甲向,
+              乙杯: node:灯样.乙杯, 乙向: node:灯样.乙向, 月面: node:灯样.月面, 边星: node:灯样.边星 }
+}
+view 出片(调查员: node) {
+    project where 调查员 has 茶座 and 调查员:茶座.余刻 == 0 {
+        月面: 调查员:茶座.月面, 边星: 调查员:茶座.边星,
+        门开后: match {
+            调查员:茶座.月面 != "全食" => "白灯把相纸烧黑了一块，正切过署名印。馆方沿用旧签。",
+            调查员:茶座.边星 == "西" => "西边一颗黑星。馆方收下原图印相，展签改作：设计 水野叶，磨制 水野敬。",
+            _ => "图心双署清楚，缺炉星，不能入藏。叶拿到了父亲给她留的那份署名。",
+        },
+    }
+}

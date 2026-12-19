@@ -1,0 +1,88 @@
+pack story.falsecity @1
+use rules.investigation @1
+
+component 街照 on node requires rules.investigation::档案 {
+    近端: int min 1 max 3 = 1, 余电: int min 0 max 5 = 5, 移动: int min 0 max 5 = 0,
+    路牌: str = "", 口供: str = "", 东仓: str = "", 所在: int min 0 max 4 = 0,
+}
+component 定本 on node { 留下: str, 抹去: str, 下落: str, 代价: str }
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:街照 {}
+}
+fn 在查(人: node) -> bool { return 人 has 街照 and 人 lacks 定本 }
+fn 清晰(人: node, 站号: int) -> bool {
+    return 站号 == 人:街照.近端 or 站号 == 人:街照.近端 + 1
+}
+fn 街名(站号: int) -> str {
+    return match 站号 { 1 => "榆巷诊所", 2 => "花市", 3 => "东仓夜校", 4 => "西仓安置楼", _ => "未找到" }
+}
+fn 损失(次数: int) -> str {
+    return match 次数 {
+        0 => "尚无", 1 => "简荻的合影失去日期", 2 => "合影上她的脸也消失了",
+        3 => "她发过的语音也只剩底噪", 4 => "连姐姐也认不出她了", _ => "她的户籍也查不到了",
+    }
+}
+action 查路牌(调查员: node, 单号: str) requires write {
+    guard 在查(调查员) and 调查员:街照.路牌 == ""
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "辨认花市路牌下被覆膜的旧站标", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:街照 {
+        路牌: match { 点数 <= 目标 => "膜下旧漆：仓口分两站。三站东仓画圆，四站西仓画三角。",
+                       _ => "耗一格电放大街照：仓口分两站。三站东仓画圆，四站西仓画三角。" },
+        余电: match { 点数 <= 目标 => 5, _ => 4 },
+    }
+}
+action 问司机(调查员: node) requires write {
+    guard 在查(调查员) and 调查员:街照.口供 == ""
+    patch 调查员:街照 { 口供: "她在仓口下的。我刚教她叠伞，她就拿伞尖挨个戳站牌上那三个角。" }
+}
+fn 核过(人: node) -> bool { return 人:街照.路牌 != "" and 人:街照.口供 != "" }
+action 移焦(调查员: node, 新近端: int) requires write {
+    guard 在查(调查员) and 核过(调查员) and 调查员:街照.余电 > 0
+    guard 新近端 >= 1 and 新近端 <= 3 and (新近端 == 调查员:街照.近端 + 1 or 新近端 == 调查员:街照.近端 - 1)
+    let 旧 = 调查员:街照.近端
+    let 消失 = match { 新近端 > 旧 => 旧, _ => 旧 + 1 }
+    let 次 = 调查员:街照.移动 + 1
+    patch 调查员:街照 { 近端: 新近端, 余电: 调查员:街照.余电 - 1, 移动: 次 }
+    deliver 偏移 { 消失: 街名(消失), 新增损失: 损失(次) }
+}
+action 寻访(调查员: node, 站号: int) requires write {
+    guard 在查(调查员) and 清晰(调查员, 站号) and 调查员:街照.所在 == 0
+    guard 站号 == 4 or (站号 == 3 and 调查员:街照.东仓 == "")
+    patch 调查员:街照 {
+        东仓: match 站号 { 3 => "夜校门卫看见简荻隔着车窗朝他挥手。车没停，直开下一站。", _ => 调查员:街照.东仓 },
+        所在: match 站号 { 4 => 4, _ => 0 },
+    }
+}
+action 引路(调查员: node) requires write {
+    guard 在查(调查员) and 调查员:街照.所在 == 调查员:街照.近端 + 1
+    patch 调查员:街照 { 所在: 调查员:街照.近端 }
+}
+action 定影(调查员: node) requires write {
+    guard 在查(调查员) and 核过(调查员)
+    let 近 = 调查员:街照.近端
+    let 站 = 调查员:街照.所在
+    patch 调查员:定本 {
+        留下: match 近 { 1 => "榆巷诊所、花市", 2 => "花市、东仓夜校", _ => "东仓夜校、西仓安置楼" },
+        抹去: match 近 { 1 => "东仓夜校、西仓安置楼", 2 => "榆巷诊所、西仓安置楼", _ => "榆巷诊所、花市" },
+        下落: match { 站 == 0 and 近 == 3 => "西仓恢复通行，简荻还没和你碰面。", 站 == 1 => "简荻从榆巷走出照片，到了姐姐面前。",
+                      清晰(调查员, 站) => "简荻留在取景屏标出的街区。出城的路封了。", _ => "简荻随街区一起消失。" },
+        代价: 损失(调查员:街照.移动),
+    }
+}
+view 取景屏(调查员: node) {
+    project where 调查员 has 街照 {
+        近端: 调查员:街照.近端, 近景: 街名(调查员:街照.近端), 远景: 街名(调查员:街照.近端 + 1),
+        余电: 调查员:街照.余电, 移动: 调查员:街照.移动, 最近损失: 损失(调查员:街照.移动),
+        路牌: 调查员:街照.路牌, 口供: 调查员:街照.口供, 东仓: 调查员:街照.东仓, 简荻: 街名(调查员:街照.所在),
+    }
+}
+view 城市定稿(调查员: node) {
+    project where 调查员 has 定本 {
+        留下: 调查员:定本.留下, 抹去: 调查员:定本.抹去, 下落: 调查员:定本.下落, 代价: 调查员:定本.代价,
+    }
+}

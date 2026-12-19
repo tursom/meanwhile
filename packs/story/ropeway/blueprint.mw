@@ -1,0 +1,88 @@
+pack story.ropeway @1
+use rules.investigation @1
+
+enum 绳色 { "红", "蓝", "黄" }
+component 鞍口 on node requires rules.investigation::档案 {
+    试次: int min 0 max 5 = 0, 绳标: str = "", 听全: bool = false,
+    结数: int = 0, 白结位: str = "", 前伴: 绳色 = "红", 后伴: 绳色 = "黄",
+}
+component 拓印 on node {
+    队员: node, 次: int, 头: 绳色, 中: 绳色, 尾: 绳色, 旁听: 绳色,
+    结数: int, 白结位: str, 记得四人: 绳色, 只记三人: 绳色, 擦掉: str, 回声: str,
+}
+index 按次 on 拓印 order by (队员, 次, entity_id)
+component 回营单 on node { 结果: str, 余波: str }
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:鞍口 {}
+}
+fn 在山上(人: node) -> bool { return 人 has 鞍口 and 人 lacks 回营单 }
+action 辨绳标(调查员: node, 单号: str) requires write {
+    guard 在山上(调查员) and 调查员:鞍口.绳标 == "" and len(单号) > 0
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "分辨旧绳标上重叠的蜡笔印", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:鞍口 { 绳标: match {
+        点数 <= 目标 => "上行第一格红，第二格白。背面：接回来的，永远认不得后伴。",
+        _ => "只辨出上行箭头。红衣人的相机里还有出发照。",
+    } }
+}
+action 试排(调查员: node, 头: 绳色, 中: 绳色, 尾: 绳色, 旁听: 绳色) requires write {
+    guard 在山上(调查员) and 调查员:鞍口.试次 < 5
+    guard 头 != 中 and 中 != 尾 and 头 != 尾
+    let 次 = 调查员:鞍口.试次 + 1
+    let 纸 = match 次 { 1 => "wax1", 2 => "wax2", 3 => "wax3", 4 => "wax4", _ => "wax5" }
+    let 前伴 = match { 头 == 旁听 => 中, _ => 头 }
+    let 后伴 = match { 尾 == 旁听 => 中, _ => 尾 }
+    // 两个搭档各向对方一侧添白结；落在同一段的两个结重合。
+    let 分开 = 中 == 旁听
+    let 结数 = match { 分开 => 5, _ => 4 }
+    let 白结位 = match { 分开 => "二、四", 尾 == 旁听 => "二", _ => "三" }
+    let 回声 = match { 分开 => "前结喊崔，后结喊翎。两边合起来是一个名字。", _ => "结里有人问：我跟在谁后面？" }
+    let 擦掉 = match 次 { 1 => "进山时的合影", 2 => "过索桥的午后", 3 => "大本营的生日宴", 4 => "昨夜帐里的谈心", _ => "今早的告别" }
+    create 拓印 as 印 id 纸 {
+        队员: 调查员, 次, 头, 中, 尾, 旁听, 结数, 白结位, 记得四人: 前伴, 只记三人: 后伴, 擦掉, 回声,
+    }
+    patch 调查员:鞍口 { 试次: 次, 结数, 白结位, 前伴, 后伴, 听全: 调查员:鞍口.听全 or 分开 }
+}
+fn 重逢(色: 绳色) -> str {
+    return match 色 {
+        "黄" => "崔翎对着弟弟卢果说：这位先生，麻烦让一让。此后每次见他都是初见。",
+        _ => "崔翎伸手和你握了握，请你做个自我介绍。此后每次见你都是初见。",
+    }
+}
+action 应名(调查员: node) requires write {
+    guard 在山上(调查员) and 调查员:鞍口.听全 and 调查员:鞍口.结数 == 4
+    let 归位 = 调查员:鞍口.白结位 == "二" and 调查员:鞍口.前伴 == "红"
+    patch 调查员:回营单 {
+        结果: match { 归位 => "四人下山", _ => "错接" },
+        余波: match { 归位 => 重逢(调查员:鞍口.后伴),
+                       _ => "应声的是一件塞满白绳的冲锋衣。崔翎留在山里，绳路再也不响。" },
+    }
+}
+action 撤队(调查员: node) requires write {
+    guard 在山上(调查员) and 调查员:鞍口.试次 > 0
+    patch 调查员:回营单 {
+        结果: "三人下山", 余波: match { 调查员:鞍口.听全 => "搜救站用崔翎的名字立了案。拓印还在，擦掉的事没人能补回。",
+                                     _ => "搜救站只收到一份无名失踪报告。拓印还在，擦掉的事没人能补回。" },
+    }
+}
+view 绳台(调查员: node) {
+    project where 调查员 has 鞍口 {
+        余次: 5 - 调查员:鞍口.试次, 绳标: 调查员:鞍口.绳标, 听全: 调查员:鞍口.听全,
+        结数: 调查员:鞍口.结数, 白结位: 调查员:鞍口.白结位,
+    }
+}
+view 蜡纸(调查员: node) {
+    scan 按次 prefix (调查员) limit 5
+    project {
+        次: node:拓印.次, 头: node:拓印.头, 中: node:拓印.中, 尾: node:拓印.尾, 旁听: node:拓印.旁听,
+        结数: node:拓印.结数, 白结位: node:拓印.白结位, 记得四人: node:拓印.记得四人,
+        只记三人: node:拓印.只记三人, 擦掉: node:拓印.擦掉, 回声: node:拓印.回声,
+    }
+}
+view 山下(调查员: node) {
+    project where 调查员 has 回营单 { 结果: 调查员:回营单.结果, 余波: 调查员:回营单.余波 }
+}

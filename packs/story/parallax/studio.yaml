@@ -1,0 +1,42 @@
+format: meanwhile.studio/1
+id: story.parallax
+match_packs: [story.parallax]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.parallax.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 季闻溪 } }
+  trace: { op: story.parallax.追帧, label: 追帧（侦查一次）, defaults: { 调查员: $investigator, 单号: ridgeTrace } }
+  seal: { op: story.parallax.封存, label: 封存三项预报, defaults: { 调查员: $investigator } }
+  watch: { op: story.parallax.联测, label: 联测（东席在前）, defaults: { 调查员: $investigator } }
+  open: { op: story.parallax.揭盲, label: 揭盲并停止联测, defaults: { 调查员: $investigator } }
+  final: { op: story.parallax.守主星, label: 守主星（终局）, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 联测调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  log:
+    kind: query
+    title: 值夜簿 · 正排苓贺，倒排贺苓，同读双苓或双贺
+    source: { op: story.parallax.值夜簿, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  strips:
+    kind: query
+    title: 月缘掩星 · 两站残差与实测揭盲后可见
+    source: { op: story.parallax.盲表, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序 }, { field: 排席 }, { field: 预报 }, { field: 东毫秒 }, { field: 西毫秒 }, { field: 实测 }] }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+workspace:
+  default_tabs: [{ page: parallax, pinned: true }]
+  pages:
+    parallax:
+      title: 双盲星图 · 主持人
+      toolbar: [start, trace, seal, watch, open, final]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: log, span: 8 }, { module: strips, span: 12 }, { module: checks, span: 12 }]

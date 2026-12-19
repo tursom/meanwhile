@@ -25,10 +25,12 @@ if __name__ == '__main__' and not __package__:
 from pydantic import TypeAdapter
 
 from evaluation import telemetry
+from meanwhile.apps.core.studio_assets import presets
+from meanwhile.apps.core.workspace import digest
 from meanwhile.apps.story.guidance import GuidanceService, Stage
 from meanwhile.contracts import ApplyOutcome, ErrorCode, QueryOutcome, Value
 from meanwhile.contracts.guidance.story import COMMIT_CONSTRAINTS, Envelope, ROOT as GUIDANCE, STORY_QUERIES
-from meanwhile.sdk.mw import compile_packs
+from meanwhile.sdk.mw import compile_packs, read_packs
 from tools import generate_story_operations
 
 
@@ -174,6 +176,24 @@ export const createSDK = (options?: Parameters<typeof createClient<paths>>[0]) =
     yield TS / 'client.ts', client.encode()
 
 
+def desk_titles():
+    """Search shipped single-pack desks by title without mislabelling library overrides."""
+    root = ROOT / 'packs'
+    docs = {doc['pack']['id']: doc for doc in read_packs(root)}
+    warnings = []
+    titles = {}
+    for config in presets(root, set(docs), warnings):
+        match = config.get('match_packs', [])
+        desk = config['workspace']
+        if len(match) == 1 and desk['default_tabs']:
+            page = desk['pages'].get(desk['default_tabs'][0]['page'])
+            if page and page.get('title'):
+                titles[digest(docs[match[0]])] = page['title']
+    if warnings:
+        raise ValueError('; '.join(warnings))
+    return titles
+
+
 def outputs():
     from meanwhile.server import create_app
     with TemporaryDirectory() as tmp:
@@ -185,6 +205,8 @@ def outputs():
     yield ROOT / 'schema/protocols.json', json_file(p)
     yield from sdk(spec)
     yield from go_protocols(p, pack_digest)
+    yield TS / 'deskTitles.ts', (HEADER + 'export const deskTitles: Record<string, string> = '
+                                 + dump(desk_titles(), pretty=True) + '\n').encode()
     yield TS / 'protocols.ts', (HEADER + f'export const packDigest = {dump(pack_digest)}\n'
                                 + 'export const protocols = ' + dump(p, pretty=True) + ' as const\n').encode()
     yield generate_story_operations.TARGET, generate_story_operations.generate()

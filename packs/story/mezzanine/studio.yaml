@@ -1,0 +1,43 @@
+format: meanwhile.studio/1
+id: story.mezzanine
+match_packs: [story.mezzanine]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.mezzanine.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 廖循声 } }
+  wheel: { op: story.mezzanine.察齿, label: 察齿（侦查）, defaults: { 调查员: $investigator } }
+  badge: { op: story.mezzanine.翻胸牌, label: 翻胸牌, defaults: { 调查员: $investigator } }
+  shift: { op: story.mezzanine.换景, label: 换景, defaults: { 调查员: $investigator } }
+  take: { op: story.mezzanine.签领, label: 签领, defaults: { 调查员: $investigator } }
+  pair: { op: story.mezzanine.并座, label: 并座, defaults: { 调查员: $investigator } }
+  exit: { op: story.mezzanine.散场, label: 散场, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  board:
+    kind: query
+    title: 调度盘 · 走道尽头的灯箱
+    source: { op: story.mezzanine.调度盘, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  after:
+    kind: query
+    title: 余响
+    source: { op: story.mezzanine.余响, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: mezzanine, pinned: true }]
+  pages:
+    mezzanine:
+      title: 两层之间的戏院 · 主持人
+      toolbar: [start, wheel, badge, shift, take, pair, exit]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: board, span: 8 }, { module: checks, span: 12 }, { module: after, span: 12 }]

@@ -1,0 +1,47 @@
+format: meanwhile.studio/1
+id: story.snowline
+match_packs: [story.snowline]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.snowline.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 陆葵宁 } }
+  frost: { op: story.snowline.辨霜, label: 废棚辨霜（侦查）, defaults: { 调查员: $investigator } }
+  share: { op: story.snowline.匀氧, label: 匀两格氧并托付, defaults: { 调查员: $investigator } }
+  sled: { op: story.snowline.接橇, label: 三层亲自接橇, defaults: { 调查员: $investigator } }
+  plan: { op: story.snowline.定步, label: 定步与展箔, defaults: { 调查员: $investigator } }
+  tick: { op: story.snowline.过风, label: KP · 实过一阵, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  weather:
+    kind: query
+    title: 风口 · 来风层 5 在峰顶之上，0 已停
+    source: { op: story.snowline.风口, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  teams:
+    kind: query
+    title: 双路 · 0 营地 / 1 废棚 / 2 雪鞍 / 3 救生舱 / 4 峰顶
+    source: { op: story.snowline.双路, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  end:
+    kind: query
+    title: 营地最后一次点名
+    source: { op: story.snowline.点名, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+workspace:
+  default_tabs: [{ page: snowline, pinned: true }]
+  pages:
+    snowline:
+      title: 《雪线以上》· 主持人
+      toolbar: [start, frost, share, sled, plan, tick]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 3 }, { module: weather, span: 4 }, { module: teams, span: 5 }, { module: end, span: 12 }, { module: checks, span: 12 }]

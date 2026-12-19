@@ -1,0 +1,47 @@
+format: meanwhile.studio/1
+id: story.kiln
+match_packs: [story.kiln]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.kiln.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 方雁竹 } }
+  visit: { op: story.kiln.走访, label: 走访离窑方, defaults: { 调查员: $investigator } }
+  watch: { op: story.kiln.跟窑, label: 跟窑（侦查，填新单号）, defaults: { 调查员: $investigator } }
+  sign: { op: story.kiln.邀保, label: 邀保（东撤工，工撤药，药撤东）, defaults: { 调查员: $investigator } }
+  wait: { op: story.kiln.候班, label: 候班, defaults: { 调查员: $investigator } }
+  submit: { op: story.kiln.交卷, label: 交卷, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  shifts:
+    kind: query
+    title: 轮班牌 · 窑东、火班、药号各轮两回
+    source: { op: story.kiln.轮班牌, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  slips:
+    kind: query
+    title: 七号凭据
+    source: { op: story.kiln.七号凭据, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  reply:
+    kind: query
+    title: 回批
+    source: { op: story.kiln.回批, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: kiln, pinned: true }]
+  pages:
+    kiln:
+      title: 窑火镇 · 主持人
+      toolbar: [start, visit, watch, sign, wait, submit]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: shifts, span: 8 }, { module: slips, span: 12 }, { module: checks, span: 12 }, { module: reply, span: 12 }]

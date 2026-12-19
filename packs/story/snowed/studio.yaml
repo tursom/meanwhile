@@ -1,0 +1,48 @@
+format: meanwhile.studio/1
+id: story.snowed
+match_packs: [story.snowed]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.snowed.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 池霁川 } }
+  ask: { op: story.snowed.问话, label: 分开问话（温−1）, defaults: { 调查员: $investigator } }
+  steps: { op: story.snowed.试步, label: 厅内试步（1至4记）, defaults: { 调查员: $investigator } }
+  snow: { op: story.snowed.踏雪, label: 出门验印（填新单号）, defaults: { 调查员: $investigator } }
+  fuel: { op: story.snowed.添炭, label: 添一筐（温+3）, defaults: { 调查员: $investigator } }
+  case: { op: story.snowed.查琴箱, label: 查琴箱（温−1）, defaults: { 调查员: $investigator } }
+  watch: { op: story.snowed.守夜, label: 排座守夜（收场）, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  fire:
+    kind: query
+    title: 夜账 · 炉温不高于三可添炭
+    source: { op: story.snowed.夜账, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  tracks:
+    kind: query
+    title: 白砖与雪 · 试步耗一温，踏雪耗两温，零为无记录
+    source: { op: story.snowed.白砖与雪, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  ending:
+    kind: query
+    title: 天明
+    source: { op: story.snowed.天明, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: snowed, pinned: true }]
+  pages:
+    snowed:
+      title: 白夜客栈 · 主持人
+      toolbar: [start, ask, steps, snow, fuel, case, watch]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: fire, span: 8 }, { module: tracks, span: 12 }, { module: checks, span: 12 }, { module: ending, span: 12 }]

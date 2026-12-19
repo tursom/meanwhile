@@ -1,0 +1,48 @@
+format: meanwhile.studio/1
+id: story.timetable
+match_packs: [story.timetable]
+variables:
+  inspector: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.timetable.开局, label: 开局, defaults: { 调查员: $inspector, 姓名: 黎涟初 } }
+  rub: { op: story.timetable.取拓, label: 每站取拓（新单号）, defaults: { 调查员: $inspector } }
+  test: { op: story.timetable.试孔, label: 试孔（两分，每站两次）, defaults: { 调查员: $inspector } }
+  stamp: { op: story.timetable.出关, label: 一 · 出关, defaults: { 调查员: $inspector } }
+  papers: { op: story.timetable.通关, label: 二 · 逐人通关, defaults: { 调查员: $inspector } }
+  train: { op: story.timetable.换线, label: 三 · 换线, defaults: { 调查员: $inspector } }
+  press: { op: story.timetable.交界, label: 四 · 交界（终局）, defaults: { 调查员: $inspector } }
+modules:
+  sheet:
+    kind: query
+    title: 联票复核员
+    source: { op: rules.investigation.人物, params: { 调查员: $inspector } }
+    viz: { type: kv }
+  clock:
+    kind: query
+    title: 站钟 · 全线用铁路时
+    source: { op: story.timetable.站钟, params: { 调查员: $inspector } }
+    viz: { type: kv }
+  ticket:
+    kind: query
+    title: 票背 · 顺移六格归零
+    source: { op: story.timetable.票背, params: { 调查员: $inspector } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 取拓记录
+    source: { op: rules.investigation.记录, params: { 调查员: $inspector } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  result:
+    kind: query
+    title: 交界公报
+    source: { op: story.timetable.交界公报, params: { 调查员: $inspector } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: timetable, pinned: true }]
+  pages:
+    timetable:
+      title: 车票背面的国境 · 主持人
+      toolbar: [start, rub, test, stamp, papers, train, press]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: clock, span: 8 }, { module: ticket, span: 12 }, { module: checks, span: 12 }, { module: result, span: 12 }]

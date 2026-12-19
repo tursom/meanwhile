@@ -1,0 +1,89 @@
+pack story.wetwall @1
+use rules.investigation @1
+
+component 勘界簿 on node requires rules.investigation::档案 {
+    契文: str = "", 余纸: int = 0, 次数: int = 0, 原契已用: bool = false,
+    二晴: bool = false, 二雨: bool = false, 三晴: bool = false, 三雨: bool = false,
+    四晴: bool = false, 四雨: bool = false,
+}
+component 墙印 on node { 经手: node, 次: int, 巷口: str, 敲格: int, 落格: int, 回音: str }
+index 印谱 on 墙印 order by (经手, 次, entity_id)
+component 界结 on node { 处置: str, 西磨: str, 南田: str, 东井: str, 追诉: str }
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:勘界簿 {}
+}
+action 验契(调查员: node, 单号: str) requires write {
+    guard 调查员 has 勘界簿 and 调查员:勘界簿.契文 == "" and len(单号) > 0
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "揭开骑缝印下的夹纸", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:勘界簿 {
+        契文: "从井往东数，二至四格，含两界。卖格内人予此场雨，得泉三眼。每人晴雨印各一，准退本泉领回。",
+        余纸: match { 点数 <= 目标 => 6, _ => 5 },
+    }
+}
+fn 在勘(人: node) -> bool { return 人 has 勘界簿 and 人:勘界簿.契文 != "" and 人 lacks 界结 }
+fn 天气(次: int) -> str { return match 次 { 2 => "雨", 4 => "雨", 6 => "雨", _ => "晴" } }
+action 敲墙(调查员: node, 敲格: int) requires write {
+    guard 在勘(调查员) and 调查员:勘界簿.余纸 > 0 and 敲格 >= 1 and 敲格 <= 5
+    let 次 = 调查员:勘界簿.次数 + 1
+    let 巷口 = 天气(次)
+    let 落格 = match 巷口 { "晴" => 敲格, _ => 敲格 + 1 }
+    let 回音 = match 落格 {
+        2 => "两响。徐菱的指印。西磨泉。她在一遍遍报案。",
+        3 => "三响。金复的指印。南田泉。他说，别退我的。",
+        4 => "四响。郁冬的指印。东井泉。他说，下面那颗太阳快烫到脚了。",
+        _ => "纸上只有石灰。听得见巷口的麻雀。",
+    }
+    let 纸号 = match 次 { 1 => "wet1", 2 => "wet2", 3 => "wet3", 4 => "wet4", 5 => "wet5", _ => "wet6" }
+    create 墙印 as 印 id 纸号 { 经手: 调查员, 次, 巷口, 敲格, 落格, 回音 }
+    patch 调查员:勘界簿 {
+        次数: 次, 余纸: 调查员:勘界簿.余纸 - 1,
+        二晴: 调查员:勘界簿.二晴 or (落格 == 2 and 巷口 == "晴"),
+        二雨: 调查员:勘界簿.二雨 or (落格 == 2 and 巷口 == "雨"),
+        三晴: 调查员:勘界簿.三晴 or (落格 == 3 and 巷口 == "晴"),
+        三雨: 调查员:勘界簿.三雨 or (落格 == 3 and 巷口 == "雨"),
+        四晴: 调查员:勘界簿.四晴 or (落格 == 4 and 巷口 == "晴"),
+        四雨: 调查员:勘界簿.四雨 or (落格 == 4 and 巷口 == "雨"),
+    }
+    deliver 回敲 { 次, 巷口, 敲格, 落格, 回音 }
+}
+action 拆用原契(调查员: node) requires write {
+    guard 在勘(调查员) and 调查员:勘界簿.次数 == 5 and 调查员:勘界簿.余纸 == 0
+    patch 调查员:勘界簿 { 原契已用: true, 余纸: 1 }
+}
+action 结契(调查员: node, 赎二: bool, 赎三: bool, 赎四: bool) requires write {
+    guard 在勘(调查员) and 调查员:勘界簿.次数 >= 2
+    guard 赎二 == false or (调查员:勘界簿.二晴 and 调查员:勘界簿.二雨)
+    guard 赎三 == false or (调查员:勘界簿.三晴 and 调查员:勘界簿.三雨)
+    guard 赎四 == false or (调查员:勘界簿.四晴 and 调查员:勘界簿.四雨)
+    patch 调查员:界结 {
+        处置: match { 赎二 or 赎三 or 赎四 => "退泉领人", _ => "封存买卖" },
+        西磨: match { 赎二 => "徐菱回家。水磨停转。", _ => "磨轮照转，徐菱仍在报案。" },
+        南田: match { 赎三 => "金复落地。秧田断水。", _ => "稻秧返青，金复继续下落。" },
+        东井: match { 赎四 => "郁冬上岸。全巷须翻山取水。", _ => "井水温热，郁冬的鞋底开始融化。" },
+        追诉: match { 调查员:勘界簿.原契已用 => "骑缝印已化，卖主否认签字。", _ => "原契可送县里验印，卖主被传讯。" },
+    }
+}
+view 勘界(调查员: node) {
+    project where 调查员 has 勘界簿 {
+        契文: 调查员:勘界簿.契文, 余纸: 调查员:勘界簿.余纸, 原契已用: 调查员:勘界簿.原契已用,
+        巷口: match { 调查员 has 界结 => "雨带移走", _ => 天气(调查员:勘界簿.次数 + 1) },
+        二格双印: 调查员:勘界簿.二晴 and 调查员:勘界簿.二雨,
+        三格双印: 调查员:勘界簿.三晴 and 调查员:勘界簿.三雨,
+        四格双印: 调查员:勘界簿.四晴 and 调查员:勘界簿.四雨,
+    }
+}
+view 印纸(调查员: node) {
+    scan 印谱 prefix (调查员) limit 6
+    project { 次: node:墙印.次, 巷口: node:墙印.巷口, 敲格: node:墙印.敲格, 落格: node:墙印.落格, 回音: node:墙印.回音 }
+}
+view 余波(调查员: node) {
+    project where 调查员 has 界结 {
+        处置: 调查员:界结.处置, 西磨: 调查员:界结.西磨, 南田: 调查员:界结.南田,
+        东井: 调查员:界结.东井, 追诉: 调查员:界结.追诉,
+    }
+}

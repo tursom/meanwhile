@@ -1,0 +1,42 @@
+format: meanwhile.studio/1
+id: story.aurora
+match_packs: [story.aurora]
+variables:
+  operator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.aurora.开局, label: 开局, defaults: { 调查员: $operator, 姓名: 何枕川 } }
+  listen: { op: story.aurora.核听, label: 核听（新单号）, defaults: { 调查员: $operator } }
+  send: { op: story.aurora.预警, label: 预警（一拍）, defaults: { 调查员: $operator, 反键: false } }
+  rest: { op: story.aurora.静听, label: 静听（一拍清零）, defaults: { 调查员: $operator } }
+  change: { op: story.aurora.交班, label: 交班去下一站, defaults: { 调查员: $operator } }
+  close: { op: story.aurora.终报, label: 终报（第四章）, defaults: { 调查员: $operator } }
+modules:
+  sheet:
+    kind: query
+    title: 收报人
+    source: { op: rules.investigation.人物, params: { 调查员: $operator } }
+    viz: { type: kv }
+  radio:
+    kind: query
+    title: 收报台 · 各拍显示占台方，甲乙丙最晚分别在一二三拍签收
+    source: { op: story.aurora.收报台, params: { 调查员: $operator } }
+    viz: { type: kv }
+  log:
+    kind: query
+    title: 回执簿 · 各站签收方
+    source: { op: story.aurora.回执簿, params: { 调查员: $operator } }
+    viz: { type: kv }
+  history:
+    kind: query
+    title: 核听记录
+    source: { op: rules.investigation.记录, params: { 调查员: $operator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+workspace:
+  default_tabs: [{ page: aurora, pinned: true }]
+  pages:
+    aurora:
+      title: 极光收报人 · 主持人
+      toolbar: [start, listen, send, rest, change, close]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: radio, span: 8 }, { module: log, span: 12 }, { module: history, span: 12 }]

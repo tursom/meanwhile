@@ -1,0 +1,43 @@
+format: meanwhile.studio/1
+id: story.saltbell
+match_packs: [story.saltbell]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.saltbell.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 郁小满 } }
+  inspect: { op: story.saltbell.查钟座, label: 查钟座（侦查）, defaults: { 调查员: $investigator, 单号: bellbase } }
+  ring: { op: story.saltbell.报时, label: 报时或停敲, defaults: { 调查员: $investigator } }
+  cross: { op: story.saltbell.走礁道, label: 走礁道（≤1）, defaults: { 调查员: $investigator } }
+  call: { op: story.saltbell.报位, label: 报位（耗两听）, defaults: { 调查员: $investigator } }
+  pilot: { op: story.saltbell.引航, label: 引航收场（东≥6，耗两听）, defaults: { 调查员: $investigator } }
+  wait: { op: story.saltbell.守岛, label: 守岛收场（第八刻）, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 随船测量员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  tide:
+    kind: query
+    title: 钟房 · 正潮 5、4、3、2、1、2、3、4、5
+    source: { op: story.saltbell.潮尺, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  ending:
+    kind: query
+    title: 搜救簿
+    source: { op: story.saltbell.搜救簿, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: saltbell, pinned: true }]
+  pages:
+    saltbell:
+      title: 盐钟岛 · 主持人
+      toolbar: [start, inspect, ring, cross, call, pilot, wait]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: tide, span: 8 }, { module: checks, span: 12 }, { module: ending, span: 12 }]

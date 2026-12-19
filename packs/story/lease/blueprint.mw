@@ -1,0 +1,91 @@
+pack story.lease @1
+use rules.investigation @1
+
+enum 我班 { "装便当", "听夜赛", "捏饭团", "留空" }
+enum 律案 { "装便当", "听夜赛" }
+component 饭桌 on node requires rules.investigation::档案 {
+    复写纸: int min 0 = 3, 稿号: int = 0, 压痕: str = "", 提议: str = "",
+    我方: 我班 = "留空", 律方: 律案 = "装便当",
+}
+component 副本 on node {
+    调查员: node, 稿号: int, 我方: 我班, 律方: 律案, 饭锅: str, 热水瓶: str, 收音机: str,
+}
+index 印次 on 副本 order by (调查员, 稿号, entity_id)
+component 去留 on node { 选择: str, 生效稿: int, 明早: str }
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:饭桌 {}
+}
+fn 未落款(人: node) -> bool { return 人 has 饭桌 and 人 lacks 去留 }
+action 侧看垫板(调查员: node, 单号: str) requires write {
+    guard 未落款(调查员) and 调查员:饭桌.压痕 == "" and len(单号) > 0
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "借灶灯侧看公用写字垫板", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:饭桌 {
+        压痕: match { 点数 <= 目标 => "两行都是装便当。锅底和瓶底各有两枚印，机底只刻着室号。背面还粘着一张复写纸。",
+                    _ => "油渍遮住了印子。垫板上沿刻了三对图标，和饭桌上的班牌一样。" },
+        复写纸: 调查员:饭桌.复写纸 + match { 点数 <= 目标 => 1, _ => 0 },
+    }
+}
+action 谈排班(调查员: node) requires write {
+    guard 未落款(调查员) and 调查员:饭桌.提议 == ""
+    patch 调查员:饭桌 { 提议: "律递来两张提案：装便当、听夜赛。只接其中一班，不接清早的捏饭团。你也可以留空。先试印，签前再问一次。" }
+}
+fn 认主(我管: bool, 律管: bool) -> str {
+    return match { 我管 and 律管 => "两人", 我管 => "调查员", 律管 => "律", _ => "二〇三室" }
+}
+fn 锅印(我方: 我班, 律方: 律案) -> str {
+    return 认主(我方 == "装便当" or 我方 == "捏饭团", 律方 == "装便当")
+}
+fn 机印(我方: 我班, 律方: 律案) -> str {
+    return 认主(我方 == "听夜赛" or 我方 == "捏饭团", 律方 == "听夜赛")
+}
+action 试印(调查员: node, 我方: 我班, 律方: 律案) requires write {
+    guard 未落款(调查员) and 调查员:饭桌.提议 != "" and 调查员:饭桌.复写纸 > 0
+    let 稿号 = 调查员:饭桌.稿号 + 1
+    let 纸号 = match 稿号 { 1 => "carbon1", 2 => "carbon2", 3 => "carbon3", _ => "carbon4" }
+    let 饭锅 = 锅印(我方, 律方)
+    let 热水瓶 = 认主(我方 == "装便当" or 我方 == "听夜赛", true)
+    let 收音机 = 机印(我方, 律方)
+    create 副本 as 纸 id 纸号 { 调查员, 稿号, 我方, 律方, 饭锅, 热水瓶, 收音机 }
+    patch 调查员:饭桌 { 复写纸: 调查员:饭桌.复写纸 - 1, 稿号, 我方, 律方 }
+    deliver 底印 { 稿号, 我方, 律方, 饭锅, 热水瓶, 收音机 }
+}
+action 续签(调查员: node, 确认稿号: int) requires write {
+    guard 未落款(调查员) and 确认稿号 > 0 and 确认稿号 == 调查员:饭桌.稿号
+    let 饭锅 = 锅印(调查员:饭桌.我方, 调查员:饭桌.律方)
+    let 收音机 = 机印(调查员:饭桌.我方, 调查员:饭桌.律方)
+    patch 调查员:去留 {
+        选择: "续签一年", 生效稿: 确认稿号,
+        明早: match {
+            收音机 == "二〇三室" => "收音机嵌进墙里。隔着壁纸，播音员正念昨天的比分。",
+            饭锅 == "二〇三室" => "饭锅嵌进墙里。六点整，壁纸鼓出一粒粒白饭。",
+            收音机 == "两人" => "律按下开关，收音机亮了。你那边的调频轮也松开了。墙里静悄悄。",
+            饭锅 == "两人" => "饭锅在两人手边都能开盖。律把饭勺搁在正中。墙里静悄悄。",
+            _ => "热水瓶朝两个人都吐了一口白气。墙里静悄悄。",
+        },
+    }
+}
+action 不续租(调查员: node) requires write {
+    guard 未落款(调查员) and 调查员:饭桌.提议 != ""
+    patch 调查员:去留 { 选择: "到期搬走", 生效稿: 0, 明早: "底印脱成三片蓝屑。三件都能带走；下个月的住处得另找了。" }
+}
+
+view 桌面(调查员: node) {
+    project where 调查员 has 饭桌 {
+        复写纸: 调查员:饭桌.复写纸, 末稿: 调查员:饭桌.稿号, 压痕: 调查员:饭桌.压痕, 提议: 调查员:饭桌.提议,
+    }
+}
+view 试印簿(调查员: node) {
+    scan 印次 prefix (调查员) limit 4
+    project { 稿号: node:副本.稿号, 我方: node:副本.我方, 律方: node:副本.律方,
+              饭锅: node:副本.饭锅, 热水瓶: node:副本.热水瓶, 收音机: node:副本.收音机 }
+}
+view 翌晨(调查员: node) {
+    project where 调查员 has 去留 {
+        选择: 调查员:去留.选择, 生效稿: 调查员:去留.生效稿, 明早: 调查员:去留.明早,
+    }
+}

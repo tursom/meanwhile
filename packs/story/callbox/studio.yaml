@@ -1,0 +1,42 @@
+format: meanwhile.studio/1
+id: story.callbox
+match_packs: [story.callbox]
+variables:
+  operator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.callbox.开局, label: 开局, defaults: { 调查员: $operator, 姓名: 琼·派克 } }
+  trace: { op: story.callbox.查码, label: 查码（侦查）, defaults: { 调查员: $operator } }
+  dial: { op: story.callbox.接线, label: 接线（换一通）, defaults: { 调查员: $operator } }
+  bridge: { op: story.callbox.并线, label: 并线（直插）, defaults: { 调查员: $operator } }
+  cut: { op: story.callbox.切缆, label: 切缆交班, defaults: { 调查员: $operator } }
+  publish: { op: story.callbox.改簿, label: 改簿交班, defaults: { 调查员: $operator } }
+modules:
+  profile:
+    kind: query
+    title: 夜班话务员
+    source: { op: rules.investigation.人物, params: { 调查员: $operator } }
+    viz: { type: kv }
+  board:
+    kind: query
+    title: 21 餐馆 · 34 诊所 · 55 消防 · 43 涵洞（0 为空）
+    source: { op: story.callbox.话务台, params: { 调查员: $operator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定历史
+    source: { op: rules.investigation.记录, params: { 调查员: $operator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  report:
+    kind: query
+    title: 交班簿
+    source: { op: story.callbox.交班簿, params: { 调查员: $operator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: callbox, pinned: true }]
+  pages:
+    callbox:
+      title: 连线小镇 · 主持人
+      toolbar: [start, trace, dial, bridge, cut, publish]
+      layout:
+        type: grid
+        children: [{ module: profile, span: 4 }, { module: board, span: 8 }, { module: checks, span: 12 }, { module: report, span: 12 }]

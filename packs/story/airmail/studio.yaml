@@ -1,0 +1,50 @@
+format: meanwhile.studio/1
+id: story.airmail
+match_packs: [story.airmail]
+variables:
+  pilot: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.airmail.开局, label: 开局, defaults: { 调查员: $pilot, 姓名: 阮晴舸 } }
+  inspect: { op: story.airmail.查轮, label: 一 · 查轮（侦查）, defaults: { 调查员: $pilot } }
+  mail: { op: story.airmail.交邮, label: 一 · 交邮, defaults: { 调查员: $pilot } }
+  switch: { op: story.airmail.倒戈, label: 二或三 · 倒戈, defaults: { 调查员: $pilot } }
+  gorge: { op: story.airmail.穿峡, label: 二 · 穿峡, defaults: { 调查员: $pilot } }
+  dock: { op: story.airmail.突围, label: 三 · 突围, defaults: { 调查员: $pilot } }
+  proof: { op: story.airmail.垫纸, label: 四 · 垫纸试印, defaults: { 调查员: $pilot } }
+  turn: { op: story.airmail.盘旋, label: 四 · 盘旋（耗二油）, defaults: { 调查员: $pilot } }
+  stamp: { op: story.airmail.落戳, label: 四 · 落戳返航, defaults: { 调查员: $pilot } }
+modules:
+  sheet:
+    kind: query
+    title: 空邮飞行员
+    source: { op: rules.investigation.人物, params: { 调查员: $pilot } }
+    viz: { type: kv }
+  log:
+    kind: query
+    title: 缝天号 · 飞行簿（倒戈章 0 为邮署）
+    source: { op: story.airmail.飞行簿, params: { 调查员: $pilot } }
+    viz: { type: kv }
+  ruler:
+    kind: query
+    title: 领航尺 · 本段耗油与机动后的齿位
+    source: { op: story.airmail.领航尺, params: { 调查员: $pilot } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $pilot } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  receipt:
+    kind: query
+    title: 到达联
+    source: { op: story.airmail.到达联, params: { 调查员: $pilot } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: airmail, pinned: true }]
+  pages:
+    airmail:
+      title: 天空的第二枚邮戳 · 主持人
+      toolbar: [start, inspect, mail, switch, gorge, dock, proof, turn, stamp]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: log, span: 8 }, { module: ruler, span: 12 }, { module: checks, span: 12 }, { module: receipt, span: 12 }]

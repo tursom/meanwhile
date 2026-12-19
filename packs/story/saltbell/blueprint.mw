@@ -1,0 +1,88 @@
+pack story.saltbell @1
+use rules.investigation @1
+
+enum 锤头 { "铜锤", "铁锤", "停敲" }
+enum 去处 { "东礁", "西礁" }
+component 钟房 on node requires rules.investigation::档案 {
+    刻: int min 0 max 8 = 0, 钟声: 锤头 = "停敲", 余油: int min 0 = 3,
+    夹层: str = "", 已取油: bool = false, 已接人: bool = false, 已报位: bool = false,
+}
+component 归途 on node { 方式: str, 岛上: str, 东礁: str }
+
+fn 当值(人: node) -> bool { return 人 has 钟房 and 人 lacks 归途 }
+fn 尚早(人: node) -> bool { return 当值(人) and 人:钟房.刻 < 8 }
+fn 正潮(刻: int) -> int { return match { 刻 <= 4 => 5 - 刻, _ => 刻 - 3 } }
+fn 偏差(声: 锤头) -> int { return match 声 { "铜锤" => -2, "铁锤" => 2, "停敲" => 0 } }
+fn 东尺(人: node) -> int { return 正潮(人:钟房.刻) + 偏差(人:钟房.钟声) }
+fn 西尺(人: node) -> int { return 正潮(人:钟房.刻) - 偏差(人:钟房.钟声) }
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:钟房 {}
+}
+action 查钟座(调查员: node, 单号: str) requires write {
+    guard 尚早(调查员) and 调查员:钟房.夹层 == "" and len(单号) > 0
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "循油迹翻查钟座夹层", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:钟房 {
+        刻: 调查员:钟房.刻 + 1, 钟声: "停敲",
+        余油: 调查员:钟房.余油 + match { 点数 <= 目标 => 1, _ => 0 },
+        夹层: match { 点数 <= 目标 => "起出一听油。听底刻着：铜退东二，铁退西二，借一刻即还。",
+                    _ => "油迹断在碎石里。两张潮纸叠在一起，一道凸起正好填平另一道凹痕。" },
+    }
+}
+action 报时(调查员: node, 用锤: 锤头) requires write {
+    guard 尚早(调查员)
+    patch 调查员:钟房 { 刻: 调查员:钟房.刻 + 1, 钟声: 用锤 }
+}
+action 走礁道(调查员: node, 方向: 去处) requires write {
+    guard 尚早(调查员)
+    guard (方向 == "东礁" and 东尺(调查员) <= 1 and not 调查员:钟房.已接人 and 调查员:钟房.余油 >= 1) or
+          (方向 == "西礁" and 西尺(调查员) <= 1 and not 调查员:钟房.已取油)
+    let 东 = 方向 == "东礁"
+    patch 调查员:钟房 {
+        刻: 调查员:钟房.刻 + 1, 钟声: "停敲",
+        已接人: 调查员:钟房.已接人 or 东, 已取油: 调查员:钟房.已取油 or not 东,
+        余油: 调查员:钟房.余油 + match { 东 => -1, _ => 2 },
+    }
+}
+action 报位(调查员: node) requires write {
+    guard 尚早(调查员) and not 调查员:钟房.已报位 and 调查员:钟房.余油 >= 2
+    patch 调查员:钟房 {
+        刻: 调查员:钟房.刻 + 1, 钟声: "停敲", 已报位: true, 余油: 调查员:钟房.余油 - 2,
+    }
+}
+action 引航(调查员: node) requires write {
+    guard 当值(调查员) and 调查员:钟房.已报位 and 调查员:钟房.余油 >= 2 and 东尺(调查员) >= 6
+    patch 调查员:钟房 { 余油: 调查员:钟房.余油 - 2 }
+    patch 调查员:归途 {
+        方式: "引航", 岛上: "电台接通拖轮。船腹擦过钟岛的盐壳，接走了钟房里所有人。",
+        东礁: match { 调查员:钟房.已接人 => "石苇躺在拖轮餐桌上，手里还攥着绞车的销子。",
+                    _ => "船尾浪掀翻了石苇栖身的半截船壳。搜到天亮，只有救生衣。" },
+    }
+}
+action 守岛(调查员: node) requires write {
+    guard 当值(调查员) and 调查员:钟房.刻 == 8
+    patch 调查员:归途 {
+        方式: "守岛",
+        岛上: match { 调查员:钟房.已报位 => "拖轮在外海守了一夜。天亮，船员划小艇来接。",
+                    _ => "拖轮走了。第三天，采盐队在钟房找到了脱水的幸存者。" },
+        东礁: match { 调查员:钟房.已接人 => "石苇熬过了这一夜，伤腿保住了。",
+                    调查员:钟房.已报位 => "小艇从船壳救出石苇，冻坏的左脚没能保住。",
+                    _ => "采盐队在船壳里找到了石苇的遗体。" },
+    }
+}
+view 潮尺(调查员: node) {
+    project where 调查员 has 钟房 {
+        刻: 调查员:钟房.刻, 正潮: 正潮(调查员:钟房.刻), 钟声: 调查员:钟房.钟声,
+        东尺: 东尺(调查员), 西尺: 西尺(调查员), 余油: 调查员:钟房.余油, 夹层: 调查员:钟房.夹层,
+        已接人: 调查员:钟房.已接人, 已取油: 调查员:钟房.已取油, 已报位: 调查员:钟房.已报位,
+    }
+}
+view 搜救簿(调查员: node) {
+    project where 调查员 has 归途 {
+        方式: 调查员:归途.方式, 岛上: 调查员:归途.岛上, 东礁: 调查员:归途.东礁,
+    }
+}

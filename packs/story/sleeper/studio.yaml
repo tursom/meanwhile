@@ -1,0 +1,43 @@
+format: meanwhile.studio/1
+id: story.sleeper
+match_packs: [story.sleeper]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.sleeper.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 闻梨 } }
+  swap: { op: story.sleeper.换铺, label: 换铺, defaults: { 调查员: $investigator } }
+  trace: { op: story.sleeper.跟杯, label: 跟杯（选落钩）, defaults: { 调查员: $investigator } }
+  wake: { op: story.sleeper.叫醒, label: 叫醒（耗一包盐）, defaults: { 调查员: $investigator } }
+  inspect: { op: story.sleeper.验杯, label: 验杯（侦查）, defaults: { 调查员: $investigator } }
+  clip: { op: story.sleeper.设夹, label: 设夹（终到前锁定）, defaults: { 调查员: $investigator } }
+  pass: { op: story.sleeper.过标, label: 过标（KP 按时刻）, defaults: { 调查员: $investigator } }
+modules:
+  person:
+    kind: query
+    title: 随车录音员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  duty:
+    kind: query
+    title: 值夜 · 交杯时定钩，换铺不挪杯
+    source: { op: story.sleeper.值夜, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  roll:
+    kind: query
+    title: 点名簿 · 铃响瞬间的两节车
+    source: { op: story.sleeper.点名簿, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 次 }, { field: 时刻 }, { field: 原定 }, { field: 交杯 }, { field: 六上 }, { field: 六下 }, { field: 七上 }, { field: 七下 }, { field: 响处 }, { field: 清醒 }, { field: 点名 }, { field: 水印 }, { field: 忘声 }] }
+  rolls:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+workspace:
+  default_tabs: [{ page: sleeper, pinned: true }]
+  pages:
+    sleeper:
+      title: 最后一班卧铺车 · 夜班台
+      toolbar: [start, swap, trace, wake, inspect, clip, pass]
+      layout:
+        type: grid
+        children: [{ module: person, span: 4 }, { module: duty, span: 8 }, { module: roll, span: 12 }, { module: rolls, span: 12 }]

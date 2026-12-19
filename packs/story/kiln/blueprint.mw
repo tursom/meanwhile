@@ -1,0 +1,106 @@
+pack story.kiln @1
+use rules.investigation @1
+
+enum 一方 { "窑东", "火班", "药号" }
+enum 交法 { "联保", "散证" }
+component 窑簿 on node requires rules.investigation::档案 {
+    班次: int min 1 max 7 = 1,
+    东柜: str = "", 工棚: str = "", 药铺: str = "",
+    东押: bool = false, 工押: bool = false, 药押: bool = false,
+}
+component 具结 on node { 办法: str, 伤工: str, 镇上: str, 药捐: str }
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:窑簿 {}
+}
+fn 当值(班: int) -> 一方 {
+    return match 班 { 1 => "窑东", 2 => "火班", 4 => "窑东", 5 => "火班", _ => "药号" }
+}
+fn 在镇(人: node) -> bool { return 人 has 窑簿 and 人 lacks 具结 and 人:窑簿.班次 <= 6 }
+fn 有证(人: node, 方: 一方) -> bool {
+    return match 方 { "窑东" => len(人:窑簿.东柜) > 0, "火班" => len(人:窑簿.工棚) > 0, _ => len(人:窑簿.药铺) > 0 }
+}
+event 取证(人: node, 方: 一方, 耗班: int)
+on 取证 {
+    let 人 = event.人
+    patch 人:窑簿 {
+        班次: 人:窑簿.班次 + event.耗班,
+        东柜: match event.方 { "窑东" => "东柜双栏：七号丁寿，柳苇代领十二串；另收坯户药捐八串。", _ => 人:窑簿.东柜 },
+        工棚: match event.方 { "火班" => "分账竹筹：伤夜七号柳苇，实得四串，八串直送药铺。", _ => 人:窑簿.工棚 },
+        药铺: match event.方 { "药号" => "夜诊簿：七号柳苇烫伤。全窑药资仅收丁寿名下扣薪八串。", _ => 人:窑簿.药铺 },
+    }
+}
+action 走访(调查员: node, 去处: 一方) requires write {
+    guard 在镇(调查员) and 当值(调查员:窑簿.班次) != 去处 and not 有证(调查员, 去处)
+    emit 取证 { 人: 调查员, 方: 去处, 耗班: 1 }
+}
+action 跟窑(调查员: node, 单号: str) requires write {
+    guard 在镇(调查员) and len(单号) > 0
+    guard not 有证(调查员, 当值(调查员:窑簿.班次))
+    let 方 = 当值(调查员:窑簿.班次)
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "趁交火钳时看清七号随班凭据", 目标, 点数, 失败扣理智: 0 }
+    emit 取证 { 人: 调查员, 方, 耗班: match { 点数 <= 目标 => 0, _ => 1 } }
+}
+// 新保人可以拒绝一枚在先的押；先签的不能拦后来者。
+action 邀保(调查员: node, 保人: 一方) requires write {
+    guard 在镇(调查员) and 当值(调查员:窑簿.班次) != 保人 and 有证(调查员, 保人)
+    guard match 保人 { "窑东" => not 调查员:窑簿.东押, "火班" => not 调查员:窑簿.工押, _ => not 调查员:窑簿.药押 }
+    patch 调查员:窑簿 {
+        班次: 调查员:窑簿.班次 + 1,
+        东押: match 保人 { "窑东" => true, "药号" => false, _ => 调查员:窑簿.东押 },
+        工押: match 保人 { "火班" => true, "窑东" => false, _ => 调查员:窑簿.工押 },
+        药押: match 保人 { "药号" => true, "火班" => false, _ => 调查员:窑簿.药押 },
+    }
+}
+action 候班(调查员: node) requires write {
+    guard 在镇(调查员)
+    patch 调查员:窑簿 { 班次: 调查员:窑簿.班次 + 1 }
+}
+fn 联名(人: node) -> str {
+    return match {
+        人:窑簿.东押 and 人:窑簿.工押 => "换契", 人:窑簿.工押 and 人:窑簿.药押 => "报官",
+        人:窑簿.药押 and 人:窑簿.东押 => "私恤", _ => "",
+    }
+}
+fn 两证(人: node) -> bool {
+    return (有证(人, "窑东") and 有证(人, "火班")) or (有证(人, "药号") and (有证(人, "窑东") or 有证(人, "火班")))
+}
+action 交卷(调查员: node, 方式: 交法) requires write {
+    guard 调查员 has 窑簿 and 调查员 lacks 具结
+    guard match 方式 { "联保" => len(联名(调查员)) > 0, _ => 两证(调查员) or 调查员:窑簿.班次 == 7 }
+    let 办法 = match 方式 { "散证" => "散证", _ => 联名(调查员) }
+    patch 调查员:具结 {
+        办法,
+        伤工: match 办法 {
+            "换契" => "柳苇入册领足薪，旧伤自费。", "报官" => "县里认工伤，垫付医费。",
+            "私恤" => "东家包医，不认雇工。", _ => match { 两证(调查员) => "代班属实，待传讯。", _ => "凭据不足，退卷。" },
+        },
+        镇上: match 办法 {
+            "换契" => "照常开窑，停扣药钱。", "报官" => "封窑查账，全班停薪。",
+            "私恤" => "药照发，死人照领钱。", _ => "旧章暂行。",
+        },
+        药捐: match {
+            有证(调查员, "窑东") and 有证(调查员, "火班") and 有证(调查员, "药号") => "三账对清，东柜重收的八串拨还药铺。",
+            _ => "捐款去向未核，东柜不退。",
+        },
+    }
+}
+view 轮班牌(调查员: node) {
+    project where 调查员 has 窑簿 {
+        班次: 调查员:窑簿.班次, 当值方: match {
+            调查员 has 具结 => "已交卷", 调查员:窑簿.班次 == 7 => "交卷",
+            _ => match 当值(调查员:窑簿.班次) { "窑东" => "窑东", "火班" => "火班", _ => "药号" },
+        },
+        东押: 调查员:窑簿.东押, 工押: 调查员:窑簿.工押, 药押: 调查员:窑簿.药押,
+    }
+}
+view 七号凭据(调查员: node) {
+    project where 调查员 has 窑簿 { 东柜: 调查员:窑簿.东柜, 工棚: 调查员:窑簿.工棚, 药铺: 调查员:窑簿.药铺 }
+}
+view 回批(调查员: node) {
+    project where 调查员 has 具结 { 办法: 调查员:具结.办法, 伤工: 调查员:具结.伤工, 镇上: 调查员:具结.镇上, 药捐: 调查员:具结.药捐 }
+}

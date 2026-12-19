@@ -1,0 +1,48 @@
+format: meanwhile.studio/1
+id: story.birthmark
+match_packs: [story.birthmark]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.birthmark.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 葛棠声 } }
+  roll: { op: story.birthmark.调底册, label: 调底册（侦查一次）, defaults: { 调查员: $investigator, 单号: birthmark-register } }
+  copy: { op: story.birthmark.核副卷, label: 核副卷（费一签）, defaults: { 调查员: $investigator } }
+  pass: { op: story.birthmark.移联, label: 移联（费一签）, defaults: { 调查员: $investigator } }
+  hear: { op: story.birthmark.传证, label: 传证（费一签）, defaults: { 调查员: $investigator } }
+  ring: { op: story.birthmark.响铃, label: 响铃（KP 按时提交）, defaults: { 调查员: $investigator } }
+  rule: { op: story.birthmark.出具, label: 出具意见（收场）, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 听证调查员
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  file:
+    kind: query
+    title: 七号寄衣柜 · 公私核卷
+    source: { op: story.birthmark.核卷台, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  witnesses:
+    kind: query
+    title: 四席当前证词 · 红蓝两盆
+    source: { op: story.birthmark.四席, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  outcome:
+    kind: query
+    title: 末班 · 身份、公告与交箱
+    source: { op: story.birthmark.末班, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: birthmark, pinned: true }]
+  pages:
+    birthmark:
+      title: 没有出生记录的人 · 澡堂听证室
+      toolbar: [start, roll, copy, pass, hear, ring, rule]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: file, span: 8 }, { module: witnesses, span: 12 }, { module: checks, span: 12 }, { module: outcome, span: 12 }]

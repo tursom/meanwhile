@@ -1,0 +1,90 @@
+pack story.mezzanine @1
+use rules.investigation @1
+
+enum 走道 { "池座", "楼座" }
+enum 退场法 { "验票", "烧底单", "断索" }
+component 幕间 on node requires rules.investigation::档案 {
+    站: int min 0 max 3 = 0, 引座: bool = false, 池长: bool = false,
+    余拍: int min 0 = 9, 行程: int min 0 = 0, 齿痕: str = "",
+    并座销: bool = false, 底单: bool = false, 同行: bool = false,
+}
+component 尾声 on node { 方式: 退场法, 出口: str, 人证: str, 物证: str }
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:幕间 {}
+}
+fn 在场(人: node) -> bool { return 人 has 幕间 and 人 lacks 尾声 }
+fn 可动(人: node) -> bool { return 在场(人) and 人:幕间.余拍 > 0 }
+fn 站名(站: int) -> str {
+    return match 站 { 0 => "票闸", 1 => "吊杆桥", 2 => "空包厢", _ => "提词箱" }
+}
+// 池座和楼座各接一片伸缩台。每走一次，两片交换行程。
+fn 折回(位: int) -> int { return match { 位 < 0 => 位 + 4, 位 >= 4 => 位 - 4, _ => 位 } }
+fn 跨距(人: node, 道: 走道) -> int {
+    return match {
+        (道 == "池座" and 人:幕间.池长) or (道 == "楼座" and not 人:幕间.池长) => 2, _ => 1,
+    }
+}
+fn 落点(人: node, 道: 走道) -> int {
+    return 折回(match { 人:幕间.引座 => 人:幕间.站 - 跨距(人, 道), _ => 人:幕间.站 + 跨距(人, 道) })
+}
+action 察齿(调查员: node, 单号: str) requires write {
+    guard 可动(调查员) and 调查员:幕间.行程 == 0 and 调查员:幕间.齿痕 == "" and len(单号) > 0
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "在第一趟换景前找棘轮的空齿", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:幕间 {
+        齿痕: match { 点数 <= 目标 => "卡住空齿，多留一拍。两条齿条一伸一缩。", _ => "只看见一排油印。闸口有一张换景图。" },
+        余拍: 调查员:幕间.余拍 + match { 点数 <= 目标 => 1, _ => 0 },
+    }
+}
+action 翻胸牌(调查员: node) requires write {
+    guard 可动(调查员) and (调查员:幕间.行程 > 0 or 调查员:幕间.余拍 > 1)
+    patch 调查员:幕间 { 引座: not 调查员:幕间.引座, 余拍: 调查员:幕间.余拍 - 1 }
+}
+action 换景(调查员: node, 通路: 走道) requires write {
+    guard 可动(调查员)
+    let 站 = 落点(调查员, 通路)
+    patch 调查员:幕间 {
+        站, 池长: not 调查员:幕间.池长, 行程: 调查员:幕间.行程 + 1, 余拍: 调查员:幕间.余拍 - 1,
+    }
+}
+action 签领(调查员: node) requires write {
+    guard 可动(调查员) and 调查员:幕间.引座
+    guard (调查员:幕间.站 == 1 and not 调查员:幕间.并座销 and not 调查员:幕间.同行) or (调查员:幕间.站 == 3 and not 调查员:幕间.底单)
+    let 桥 = 调查员:幕间.站 == 1
+    patch 调查员:幕间 {
+        并座销: 桥 or 调查员:幕间.并座销, 底单: not 桥 or 调查员:幕间.底单, 余拍: 调查员:幕间.余拍 - 1,
+    }
+}
+action 并座(调查员: node) requires write {
+    guard 可动(调查员) and 调查员:幕间.站 == 2 and not 调查员:幕间.引座 and 调查员:幕间.并座销
+    patch 调查员:幕间 { 同行: true, 并座销: false, 余拍: 调查员:幕间.余拍 - 1 }
+}
+action 散场(调查员: node, 方式: 退场法) requires write {
+    guard 在场(调查员) and 调查员:幕间.行程 > 0
+    guard 方式 == "断索" or (调查员:幕间.站 == 0 and not 调查员:幕间.引座)
+    guard 方式 != "烧底单" or 调查员:幕间.底单
+    patch 调查员:尾声 {
+        方式,
+        出口: match 方式 { "断索" => "安全网接住了人。配重砸穿空池座，剧院停业。", _ => "票闸吐出半截票根，第二幕准点开演。" },
+        人证: match { 调查员:幕间.同行 => "苇青连人带椅落回人间。", _ => "苇青仍在换景名单上。" },
+        物证: match { 方式 == "烧底单" => "补位指令烧尽，夹台永闭。家属失去追偿凭据。",
+                    调查员:幕间.底单 => "家属拿到了签字底单。下次演出幕间，夹台还会招人。",
+                    _ => "底单留在提词箱。下次演出幕间，夹台还会招人。" },
+    }
+}
+view 调度盘(调查员: node) {
+    project where 调查员 has 幕间 {
+        所在: 站名(调查员:幕间.站), 身份: match { 调查员:幕间.引座 => "引座员", _ => "观众" },
+        余拍: 调查员:幕间.余拍, 行程: 调查员:幕间.行程, 齿痕: 调查员:幕间.齿痕,
+        池座通往: 站名(落点(调查员, "池座")), 楼座通往: 站名(落点(调查员, "楼座")),
+        并座销: 调查员:幕间.并座销, 底单: 调查员:幕间.底单, 同行: 调查员:幕间.同行,
+    }
+}
+view 余响(调查员: node) {
+    project where 调查员 has 尾声 {
+        方式: 调查员:尾声.方式, 出口: 调查员:尾声.出口, 人证: 调查员:尾声.人证, 物证: 调查员:尾声.物证,
+    }
+}

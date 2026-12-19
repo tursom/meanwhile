@@ -1,0 +1,46 @@
+format: meanwhile.studio/1
+id: story.orchard
+match_packs: [story.orchard]
+variables:
+  investigator: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.orchard.开局, label: 开局, defaults: { 调查员: $investigator, 姓名: 秦泊秋 } }
+  ledger: { op: story.orchard.验底册, label: 验底册（侦查）, defaults: { 调查员: $investigator } }
+  graft: { op: story.orchard.接问, label: 接问（耗一条湿布）, defaults: { 调查员: $investigator } }
+  sign: { op: story.orchard.具名, label: 具名交班, defaults: { 调查员: $investigator } }
+  doubt: { op: story.orchard.存疑, label: 存疑结案, defaults: { 调查员: $investigator } }
+modules:
+  sheet:
+    kind: query
+    title: 调查员档案
+    source: { op: rules.investigation.人物, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  orchard:
+    kind: query
+    title: 接枝台 · 湿布余量与接枝位置
+    source: { op: story.orchard.接枝台, params: { 调查员: $investigator } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  statements:
+    kind: query
+    title: 问讯 · 按接问顺序
+    source: { op: story.orchard.问讯, params: { 调查员: $investigator } }
+    viz: { type: table, columns: [{ field: 轮次 }, { field: 受问人 }, { field: 接到 }, { field: 口述 }] }
+  ending:
+    kind: query
+    title: 交班与姐妹的记忆
+    source: { op: story.orchard.交班, params: { 调查员: $investigator } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: orchard, pinned: true }]
+  pages:
+    orchard:
+      title: 梨园休养所 · 主持人
+      toolbar: [start, ledger, graft, sign, doubt]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: orchard, span: 8 }, { module: checks, span: 12 }, { module: statements, span: 12 }, { module: ending, span: 12 }]

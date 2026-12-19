@@ -121,6 +121,29 @@ test('看板通过同一执行器初始化、安排与推进时钟，关闭来�
   await expect(page.getByText('5 步', { exact: true })).toBeVisible()
 })
 
+test('可按中文标题找到新团，切换搜索不丢失已选根包', async ({ page }) => {
+  await login(page)
+  await button(page, '新建工作区').click()
+  await page.getByLabel('工作区名称').fill('公寓调查')
+  await page.getByLabel('初始节点').fill('investigator')
+  const search = page.getByLabel('搜索蓝图包', { exact: true })
+  await search.fill('四楼不存在')
+  const room = page.getByRole('checkbox', { name: /story\.fourthfloor .*四楼不存在/ })
+  await room.check()
+  await search.fill('story.saltbell')
+  await expect(page.getByRole('checkbox', { name: /盐钟岛/ })).toBeVisible()
+  await expect(room).toBeChecked()
+  await button(page, '创建工作区').click()
+  await button(page, '进入工作台').click()
+  await button(page, '开局').click()
+  const form = page.getByRole('region', { name: '工作台', exact: true })
+  await expect(form.getByLabel('调查员', { exact: true })).toHaveValue('investigator')
+  await button(page, '创世预演').click()
+  await page.getByLabel('我已核对预演结果').check()
+  await button(page, '确认应用').click()
+  await expect(page.getByText('已提交 · 版本 2')).toBeVisible()
+})
+
 for (const [story, actor, start] of [
   ['harbor', 'reporter', '晨报开局'], ['pilbara', 'investigator', '报到 · 选开场'],
 ]) {

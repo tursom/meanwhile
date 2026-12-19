@@ -1,0 +1,79 @@
+pack story.chalk @1
+use rules.investigation @1
+
+enum 交法 { "只展报站声", "撤下展项", "原状送审" }
+component 演算台 on node requires rules.investigation::档案 {
+    讲台杯: int min 0 max 6 = 3, 余纸: int min 0 max 4 = 4, 次数: int = 0,
+    压痕: str = "", 空行: bool = false, 母带: bool = false, 更正单: bool = false,
+}
+component 交接单 on node { 方案: 交法, 回执: str }
+
+action 开局(调查员: node, 姓名: str) requires author {
+    guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
+    patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
+    patch 调查员:演算台 {}
+}
+fn 在场(人: node) -> bool { return 人 has 演算台 and 人 lacks 交接单 }
+fn 格位(人: node) -> int {
+    return match { 人:演算台.空行 => 4 + (3 - 人:演算台.讲台杯), _ => 4 }
+}
+fn 格中(人: node) -> str {
+    return match 格位(人) {
+        1 => "算盘架", 2 => match { 人:演算台.母带 => "空格", _ => "末班车录音母带" },
+        3 => "粉笔槽", 4 => "空格", 5 => "挂图钩", 6 => "木尺架",
+        _ => match { 人:演算台.更正单 => "空格", _ => "全班签字的播出更正单" },
+    }
+}
+action 辨压痕(调查员: node, 单号: str) requires write {
+    guard 在场(调查员) and 调查员:演算台.次数 == 0 and 调查员:演算台.压痕 == "" and len(单号) > 0
+    let 目标 = 调查员:rules.investigation::档案.侦查
+    let 点数 = random(1, 100)
+    emit rules.investigation::检定 { 调查员, 单号, 项目: "侦查", 缘由: "侧看复写簿上的旧取件记录", 目标, 点数, 失败扣理智: 0 }
+    patch 调查员:演算台 {
+        压痕: match { 点数 <= 目标 => "讲台添一只，四口见三格。二存原声，七存更正。", _ => "耗一张拓出半句：讲台添一只，四口见三格。" },
+        余纸: match { 点数 <= 目标 => 4, _ => 3 },
+    }
+}
+action 分杯(调查员: node, 讲台杯: int) requires write {
+    guard 在场(调查员) and not 调查员:演算台.空行
+    guard 讲台杯 >= 0 and 讲台杯 <= 6 and 讲台杯 != 调查员:演算台.讲台杯
+    patch 调查员:演算台 { 讲台杯 }
+}
+action 擦行(调查员: node) requires write {
+    guard 在场(调查员) and not 调查员:演算台.空行 and 调查员:演算台.余纸 > 0
+    patch 调查员:演算台 { 空行: true, 余纸: 调查员:演算台.余纸 - 1, 次数: 调查员:演算台.次数 + 1 }
+}
+action 复写(调查员: node, 取件: bool) requires write {
+    guard 在场(调查员) and 调查员:演算台.空行
+    guard not 取件 or (格位(调查员) == 2 and not 调查员:演算台.母带) or (格位(调查员) == 7 and not 调查员:演算台.更正单)
+    let 格 = 格位(调查员)
+    patch 调查员:演算台 {
+        空行: false, 母带: 调查员:演算台.母带 or (取件 and 格 == 2),
+        更正单: 调查员:演算台.更正单 or (取件 and 格 == 7),
+    }
+}
+action 交接(调查员: node, 方案: 交法) requires write {
+    guard 在场(调查员) and 调查员:演算台.次数 > 0 and not 调查员:演算台.空行 and 调查员:演算台.讲台杯 == 3
+    guard 方案 == "原状送审" or (调查员:演算台.更正单 and (方案 == "撤下展项" or 调查员:演算台.母带))
+    patch 调查员:交接单 {
+        方案, 回执: match 方案 {
+            "只展报站声" => "按更正单从母带单取一轨。展厅响起终点站名，点名册那一轨封存。",
+            "撤下展项" => "更正单换来撤展回条。这一站空着，连报站员的声音也没有留下。",
+            "原状送审" => match { 调查员:演算台.更正单 => "审查员凭原件暂停播出，整卷等待逐户复核。",
+                                  _ => "未找到更正凭据。馆方沿用旧授权，混音副本里的住址也播了出来。" },
+        },
+    }
+}
+
+view 粉笔表(调查员: node) {
+    project where 调查员 has 演算台 {
+        讲台杯: 调查员:演算台.讲台杯, 窗台杯: 6 - 调查员:演算台.讲台杯, 八行结余: 3,
+        第九行: match { 调查员:演算台.空行 => "已擦", _ => "讲台增减" },
+        增减: match { 调查员:演算台.空行 => 0, _ => 调查员:演算台.讲台杯 - 3 },
+        柜内格号: 格位(调查员), 所见: 格中(调查员), 余纸: 调查员:演算台.余纸, 擦行次数: 调查员:演算台.次数,
+        压痕: 调查员:演算台.压痕, 已取母带: 调查员:演算台.母带, 已取更正单: 调查员:演算台.更正单,
+    }
+}
+view 展厅(调查员: node) {
+    project where 调查员 has 交接单 { 方案: 调查员:交接单.方案, 回执: 调查员:交接单.回执 }
+}

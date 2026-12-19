@@ -1,0 +1,47 @@
+format: meanwhile.studio/1
+id: story.downbeat
+match_packs: [story.downbeat]
+variables:
+  engineer: { label: 调音师, type: ref(node), default: investigator }
+actions:
+  start: { op: story.downbeat.开局, label: 开局, defaults: { 调查员: $engineer, 姓名: 何沐弦 } }
+  patch: { op: story.downbeat.查跳线, label: 查跳线（侦查）, defaults: { 调查员: $engineer } }
+  talk: { op: story.downbeat.单谈, label: 单谈, defaults: { 调查员: $engineer } }
+  mix: { op: story.downbeat.试混, label: 试混, defaults: { 调查员: $engineer } }
+  trim: { op: story.downbeat.核剪, label: 核剪, defaults: { 调查员: $engineer } }
+  send: { op: story.downbeat.交台, label: 交台（不可撤回）, defaults: { 调查员: $engineer } }
+modules:
+  sheet:
+    kind: query
+    title: 调音师
+    source: { op: rules.investigation.人物, params: { 调查员: $engineer } }
+    viz: { type: kv }
+  clock:
+    kind: query
+    title: 首演倒计时 · 私谈仅供主持人核对
+    source: { op: story.downbeat.倒计时, params: { 调查员: $engineer } }
+    viz: { type: kv }
+  log:
+    kind: query
+    title: 耳机监听 · 灯与话为带符号的相对电平
+    source: { op: story.downbeat.分轨表, params: { 调查员: $engineer } }
+    viz: { type: table, columns: [{ field: 次 }, { field: 唱 }, { field: 键 }, { field: 鼓 }, { field: 灯 }, { field: 话 }, { field: 耳机 }] }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $engineer } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  curtain:
+    kind: query
+    title: 幕启
+    source: { op: story.downbeat.幕启, params: { 调查员: $engineer } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: downbeat, pinned: true }]
+  pages:
+    downbeat:
+      title: 无声的返场 · 主持人
+      toolbar: [start, patch, talk, mix, trim, send]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: clock, span: 8 }, { module: log, span: 12 }, { module: checks, span: 12 }, { module: curtain, span: 12 }]

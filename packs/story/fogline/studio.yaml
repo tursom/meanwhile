@@ -1,0 +1,40 @@
+format: meanwhile.studio/1
+id: story.fogline
+match_packs: [story.fogline]
+variables:
+  ranger: { label: 调查员, type: ref(node), default: investigator }
+actions:
+  start: { op: story.fogline.开局, label: 开局, defaults: { 调查员: $ranger, 姓名: 郁听松 } }
+  tune: { op: story.fogline.校听, label: 校听（侦查一次）, defaults: { 调查员: $ranger, 单号: fogtune } }
+  run: { op: story.fogline.调度, label: 调度（应答 0 静默，1–5 发话）, defaults: { 调查员: $ranger } }
+  leave: { op: story.fogline.撤离, label: 撤离（五站）, defaults: { 调查员: $ranger } }
+modules:
+  sheet:
+    kind: query
+    title: 巡林员档案
+    source: { op: rules.investigation.人物, params: { 调查员: $ranger } }
+    viz: { type: kv }
+  cable:
+    kind: query
+    title: 巡山盘 · 巡检灯 0 为不亮
+    source: { op: story.fogline.巡山盘, params: { 调查员: $ranger } }
+    viz: { type: kv }
+  checks:
+    kind: query
+    title: 检定记录
+    source: { op: rules.investigation.记录, params: { 调查员: $ranger } }
+    viz: { type: table, columns: [{ field: 序号 }, { field: 单号 }, { field: 项目 }, { field: 缘由 }, { field: 目标 }, { field: 点数 }, { field: 成功 }, { field: 扣理智 }] }
+  dawn:
+    kind: query
+    title: 天明 · 与巡山盘的登篮名单合读
+    source: { op: story.fogline.天明, params: { 调查员: $ranger } }
+    viz: { type: kv }
+workspace:
+  default_tabs: [{ page: fogline, pinned: true }]
+  pages:
+    fogline:
+      title: 雾线以北 · 主持人
+      toolbar: [start, tune, run, leave]
+      layout:
+        type: grid
+        children: [{ module: sheet, span: 4 }, { module: cable, span: 8 }, { module: checks, span: 12 }, { module: dawn, span: 12 }]
