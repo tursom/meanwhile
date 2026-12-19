@@ -19,11 +19,14 @@ index 库底 on 分册 order by (主持, 序, entity_id)
 action 开局(调查员: node, 姓名: str) requires author {
     guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
     patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    create 分册 as 东 id "east" { 主持: 调查员, 序: 1, 翼: "东", 人数: 11, 见证人: "谷青", 本职: "病人",
+    create node as 东 id "east"
+    patch 东:分册 { 主持: 调查员, 序: 1, 翼: "东", 人数: 11, 见证人: "谷青", 本职: "病人",
         心愿: "楼下等车的人都看得见橱窗。能不能只送数，不送名字？" }
-    create 分册 as 南 id "south" { 主持: 调查员, 序: 2, 翼: "南", 人数: 12, 见证人: "柳渔", 本职: "护士",
+    create node as 南 id "south"
+    patch 南:分册 { 主持: 调查员, 序: 2, 翼: "南", 人数: 12, 见证人: "柳渔", 本职: "护士",
         心愿: "西楼有人托我让那声音停一停。南册上那块铅，我想把它卸了。" }
-    create 分册 as 西 id "west" { 主持: 调查员, 序: 3, 翼: "西", 人数: 12, 见证人: "程阔", 本职: "医生",
+    create node as 西 id "west"
+    patch 西:分册 { 主持: 调查员, 序: 3, 翼: "西", 人数: 12, 见证人: "程阔", 本职: "医生",
         心愿: "西册得有医生担责。除非你能让我看见，字会落在别处。" }
     patch 调查员:夜班 { 东, 南, 西 }
 }

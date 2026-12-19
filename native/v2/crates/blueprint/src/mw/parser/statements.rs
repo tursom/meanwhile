@@ -155,46 +155,26 @@ impl Parser<'_, '_> {
     }
 
     fn create(&mut self) -> PResult<Object> {
-        // Only a component name (possibly package-qualified) can precede `as`.
-        // Do not parse an edge's source twice or duplicate source roles.
-        let mut i = 1;
-        while self.peek(i).text == "." {
-            i += 2;
-        }
-        if self.peek(i).text == "::" {
-            i += 2;
-        }
-        let (mut stmt, component) = if self.peek(i).text == "as" {
-            let component = self.reference(SourceRole::Component)?;
-            self.expect("as")?;
-            (
-                object([("op", plain("create_node")), ("bind", self.binding_name()?)]),
-                component,
-            )
-        } else {
+        let mut stmt = if self.eat("node") {
+            object([("op", plain("create_node"))])
+        } else if self.eat("edge") {
+            self.expect("from")?;
             let from = self.expr()?;
-            self.expect("-[")?;
-            let bind = self.binding_name()?;
-            self.expect(":")?;
-            let component = self.reference(SourceRole::Component)?;
-            self.expect("]->")?;
-            let to = self.expr()?;
-            (
-                object([
-                    ("op", plain("create_edge")),
-                    ("bind", bind),
-                    ("from", Node::Expr(from)),
-                    ("to", Node::Expr(to)),
-                ]),
-                component,
-            )
+            self.expect("to")?;
+            object([
+                ("op", plain("create_edge")),
+                ("from", Node::Expr(from)),
+                ("to", Node::Expr(self.expr()?)),
+            ])
+        } else {
+            return Err(self.here().span.error(
+                "expected create node or create edge from … to …; attach components with patch",
+            ));
         };
+        self.expect("as")?;
+        stmt.insert("bind".into(), self.binding_name()?);
         self.expect("id")?;
         stmt.insert("id".into(), Node::Expr(self.expr()?));
-        stmt.insert(
-            "components".into(),
-            Node::Object(object([(&component, self.record()?)])),
-        );
         Ok(stmt)
     }
 

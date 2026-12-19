@@ -160,20 +160,23 @@ impl<'a> Context<'a> {
         (self.text(name) != ":").then_some(name)
     }
 
-    // A create's initial component is not necessarily the last component
-    // mentioned: both endpoints and the ID can themselves be selectors.
-    fn initial_component(
-        &self,
-        stmt: usize,
-        end: usize,
-    ) -> Option<(Reference, usize, &'static str)> {
-        if self.has(stmt + 1, Role::Component) {
-            let path = self.path(stmt + 1, Role::Component);
-            return Some((path, path.name + 2, "node"));
+    // `to` and `as` can also be names in an endpoint, e.g. event.to.
+    pub(super) fn create_separator(&self, stmt: usize, end: usize, word: &str) -> Option<usize> {
+        (stmt + 2..end).find(|&i| {
+            self.text(i) == word
+                && !self.has(i, Role::Primary)
+                && !self.has(i, Role::Component)
+                && !matches!(self.before(i), "." | "::" | "-[")
+        })
+    }
+
+    fn create_binding(&self, stmt: usize, end: usize) -> Option<(usize, &'a str)> {
+        let ty = self.text(stmt + 1);
+        if !matches!(ty, "node" | "edge") {
+            return None;
         }
-        let name = (stmt + 1..end).find(|&i| self.text(i) == "-[")? + 1;
-        self.has(name + 2, Role::Component)
-            .then(|| (self.path(name + 2, Role::Component), name, "edge"))
+        let name = self.create_separator(stmt, end, "as")? + 1;
+        (name + 2 < end && self.text(name + 1) == "id").then_some((name, ty))
     }
 
     fn statement_locals(&self, locals: &mut Vec<Binding<'a>>) {
@@ -188,19 +191,29 @@ impl<'a> Context<'a> {
             match self.text(i) {
                 "}" => closed += 1,
                 "{" => closed = closed.saturating_sub(1),
-                "let" | "create" if closed == 0 && self.has(i, Role::Statement) => {
-                    let binding = if self.text(i) == "let" {
-                        Some((i + 1, ""))
-                    } else {
-                        self.initial_component(i, next)
-                            .map(|(_, name, ty)| (name, ty))
+                _ if closed == 0 && self.has(i, Role::Statement) => {
+                    let binding = match self.text(i) {
+                        "let" => Some((i + 1, "")),
+                        "create" => self.create_binding(i, next),
+                        _ => None,
                     };
                     if let Some((name, ty)) = binding.filter(|(name, _)| *name < next) {
-                        locals.push(Cow::Owned(Symbol::local(
+                        let symbol = Cow::Owned(Symbol::local(
                             self.text(name),
                             ty,
                             Some(self.syntax.tokens[name].span),
-                        )));
+                        ));
+                        // The first edge patch is part of creation: its target
+                        // must be this edge, but its fields cannot read it yet.
+                        if ty == "edge" && next == end && self.text(end) == "patch" {
+                            if self.at == end + 1 {
+                                locals.clear();
+                                locals.push(symbol);
+                                return;
+                            }
+                        } else {
+                            locals.push(symbol);
+                        }
                     }
                     next = i;
                 }
@@ -405,9 +418,6 @@ impl<'a> Context<'a> {
 
     pub(super) fn record(&self, open: usize) -> Option<&'a Symbol> {
         let stmt = self.last(open, Role::Statement)?;
-        if self.text(stmt) == "create" {
-            return self.global(self.initial_component(stmt, open)?.0);
-        }
         let path = self.reference(open.checked_sub(1)?)?;
         match (self.text(stmt), path.role) {
             ("patch", Role::Component) | ("emit", Role::Event) => self.global(path),

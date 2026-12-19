@@ -19,11 +19,16 @@ index 签簿 on 夜签 order by (本人, 次, entity_id)
 action 开局(调查员: node, 姓名: str) requires author {
     guard 调查员 lacks rules.investigation::档案 and len(姓名) > 0
     patch 调查员:rules.investigation::档案 { 姓名, 侦查: 55, 理智: 60 }
-    create 夜签 as 首 id "bell1" { 本人: 调查员, 次: 1 }
-    create 夜签 as 二 id "bell2" { 本人: 调查员, 次: 2 }
-    create 夜签 as 三 id "bell3" { 本人: 调查员, 次: 3 }
-    create 夜签 as 四 id "bell4" { 本人: 调查员, 次: 4 }
-    create 夜签 as 末 id "bell5" { 本人: 调查员, 次: 5 }
+    create node as 首 id "bell1"
+    patch 首:夜签 { 本人: 调查员, 次: 1 }
+    create node as 二 id "bell2"
+    patch 二:夜签 { 本人: 调查员, 次: 2 }
+    create node as 三 id "bell3"
+    patch 三:夜签 { 本人: 调查员, 次: 3 }
+    create node as 四 id "bell4"
+    patch 四:夜签 { 本人: 调查员, 次: 4 }
+    create node as 末 id "bell5"
+    patch 末:夜签 { 本人: 调查员, 次: 5 }
     patch 调查员:夜车 { 首, 二, 三, 四, 末 }
 }
 fn 时刻表(次: int) -> str {

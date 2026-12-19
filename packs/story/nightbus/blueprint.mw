@@ -13,22 +13,30 @@ component 验车场 on node {}
 
 event 连通(甲: node, 乙: node, 编号: str, 开着: bool)
 on 连通 {
-    create event.甲 -[门:std.spatial::Passage]-> event.乙 id event.编号 { open: event.开着 }
+    create edge from event.甲 to event.乙 as 门 id event.编号
+    patch 门:std.spatial::Passage { open: event.开着 }
     patch 门:std.spatial::Route { a: event.甲, b: event.乙, bidirectional: true }
 }
 
 action 建站(醒来室: node) requires author {
     guard 醒来室 lacks std.spatial::Scene
     patch 醒来室:std.spatial::Scene { name: "醒来室" }
-    create std.spatial::Scene as 厅 id "hall" { name: "东厅" }
-    create std.spatial::Scene as 圃 id "nursery" { name: "育苗室" }
-    create std.spatial::Scene as 窗 id "skylight" { name: "天窗台" }
-    create std.spatial::Scene as 廊 id "gallery" { name: "传声管廊" }
-    create std.spatial::Scene as 台 id "platform" { name: "西侧车台" }
-    create std.spatial::Scene as 场 id "yard" { name: "验车场" }
+    create node as 厅 id "hall"
+    patch 厅:std.spatial::Scene { name: "东厅" }
+    create node as 圃 id "nursery"
+    patch 圃:std.spatial::Scene { name: "育苗室" }
+    create node as 窗 id "skylight"
+    patch 窗:std.spatial::Scene { name: "天窗台" }
+    create node as 廊 id "gallery"
+    patch 廊:std.spatial::Scene { name: "传声管廊" }
+    create node as 台 id "platform"
+    patch 台:std.spatial::Scene { name: "西侧车台" }
+    create node as 场 id "yard"
+    patch 场:std.spatial::Scene { name: "验车场" }
     patch 圃:备用盘 {}
     patch 窗:接收台 { 六分刻: 26 * 6 }
-    create 脉冲 as 车场灯 id "beacon" { 台: 窗, 发出: 20 * 6, 距离: 18, 缺口: "短、短、长、短" }
+    create node as 车场灯 id "beacon"
+    patch 车场灯:脉冲 { 台: 窗, 发出: 20 * 6, 距离: 18, 缺口: "短、短、长、短" }
     patch 台:车台 {}
     patch 场:验车场 {}
     emit 连通 { 甲: 醒来室, 乙: 厅, 编号: "sliding", 开着: false }
@@ -58,7 +66,8 @@ index 按人翻页 on 笔记 order by (本人, 序号, entity_id)
 action 记一笔(乘客: node, 纸号: str, 栏: 栏目, 类别: 记录类别, 原文: str) requires write {
     guard 乘客 has 乘客联 and len(原文) > 0
     let 序号 = 乘客:乘客联.笔数 + 1
-    create 笔记 as 纸 id 纸号 {
+    create node as 纸 id 纸号
+    patch 纸:笔记 {
         本人: 乘客, 序号, 地点: 乘客:std.spatial::Spatial.scene:std.spatial::Scene.name, 栏, 类别, 原文,
     }
     set 乘客:乘客联.笔数 = 序号
@@ -121,7 +130,8 @@ action 发光(乘客: node, 灯号: str, 距离: int, 缺口: str) requires writ
     let 台 = 乘客:std.spatial::Spatial.scene
     // 即使今天还读不到红带，它的到达刻度也须可表示。
     check 距离 <= (9223372036854775807 - 台:接收台.六分刻) / 6
-    create 脉冲 as 灯 id 灯号 { 台, 发出: 台:接收台.六分刻, 距离, 缺口 }
+    create node as 灯 id 灯号
+    patch 灯:脉冲 { 台, 发出: 台:接收台.六分刻, 距离, 缺口 }
 }
 action 等到(乘客: node, 六分刻: int) requires write {
     guard 在窗边(乘客)
@@ -154,7 +164,8 @@ action 发车(乘客: node, 单号: str, 每程站钟: int, 路程: int, 封签:
     guard 乘客 has 乘客联 and 乘客:std.spatial::Spatial.scene has 验车场 and len(封签) > 0
     guard 每程站钟 > 0 and 每程站钟 <= 13 and 路程 > 0 and 路程 <= 13
     guard 量斜边(每程站钟, 路程) > 0 else "这组条件超出试车尺标定"
-    create 试车单 as 单 id 单号 { 场: 乘客:std.spatial::Spatial.scene, 每程站钟, 路程, 封签 }
+    create node as 单 id 单号
+    patch 单:试车单 { 场: 乘客:std.spatial::Spatial.scene, 每程站钟, 路程, 封签 }
 }
 action 回站拆封(乘客: node, 单: node) requires write {
     guard 乘客 has 乘客联 and 单 has 试车单 and 乘客:std.spatial::Spatial.scene == 单:试车单.场

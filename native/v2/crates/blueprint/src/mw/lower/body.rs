@@ -17,6 +17,10 @@ fn ordered(object: &Object) -> Vec<(&String, &Node)> {
     entries
 }
 
+fn reads_binding(e: &Expr, name: &str) -> bool {
+    (e.kind == "var" && e.name == name) || e.args.iter().any(|arg| reads_binding(arg, name))
+}
+
 // Count large plain values (claim paths, qualified names, graph filters) that
 // can be copied by inlining without passing through the expression budget.
 fn metadata_size(value: &Value) -> usize {
@@ -112,11 +116,6 @@ impl Lower<'_> {
     }
 
     fn writable(&self, stmt: &Object, span: Span) -> Result<()> {
-        if let Some(Node::Object(components)) = stmt.get("components") {
-            for (component, fields) in components {
-                self.writable_fields(component, fields, span)?;
-            }
-        }
         let Some(component) = stmt.get("component").map(text) else {
             return Ok(());
         };
@@ -159,6 +158,47 @@ impl Lower<'_> {
         Ok(())
     }
 
+    // The wire format creates edges atomically. Fold only adjacent attachments
+    // to this binding, never across a read of the new entity or a second write.
+    fn initial_components(
+        &mut self,
+        statements: &mut std::iter::Peekable<std::slice::Iter<'_, (Span, Object)>>,
+        bind: &str,
+        path: &str,
+        scope: &mut Scope<'_>,
+    ) -> Result<Map<String, Value>> {
+        let mut components = Map::new();
+        while let Some((span, patch)) = statements.peek() {
+            if text(&patch["op"]) != "patch" {
+                break;
+            }
+            let target = expression(&patch["target"]);
+            let component = text(&patch["component"]);
+            if target.kind != "var" || target.name != bind || components.contains_key(component) {
+                break;
+            }
+            let Node::Object(fields) = &patch["fields"] else {
+                unreachable!()
+            };
+            // Later expressions (including calls and exists) may observe the
+            // first attachment. Only slots and literals are safe to move up.
+            if fields.values().map(expression).any(|e| {
+                reads_binding(e, bind)
+                    || (!components.is_empty() && !matches!(e.kind, "var" | "literal"))
+            }) {
+                break;
+            }
+            self.charge(*span, 0)?;
+            self.writable(patch, *span)?;
+            let base = format!("{path}.components.{component}");
+            self.location(&base, *span)?;
+            let value = self.value(&patch["fields"], &base, scope)?;
+            components.insert(component.to_owned(), value);
+            statements.next();
+        }
+        Ok(components)
+    }
+
     fn body(
         &mut self,
         body: &Body,
@@ -169,7 +209,8 @@ impl Lower<'_> {
     ) -> Result<()> {
         let mut bindings = outer.bindings.cloned();
         let mut present = outer.present;
-        for (span, stmt) in body {
+        let mut statements = body.iter().peekable();
+        while let Some((span, stmt)) = statements.next() {
             let mut scope = Scope {
                 bindings: bindings.as_ref(),
                 present: std::mem::take(&mut present),
@@ -264,6 +305,16 @@ impl Lower<'_> {
             if draw {
                 result.insert("op".into(), json!("random"));
             }
+            if matches!(op, "create_node" | "create_edge") {
+                let bind = text(&stmt["bind"]);
+                let components = self.initial_components(&mut statements, bind, &p, &mut scope)?;
+                if op == "create_edge" && components.is_empty() {
+                    return Err(span.error(format!(
+                        "create edge must be followed immediately by patch {bind}:Component {{ ... }} without reading {bind}"
+                    )));
+                }
+                result.insert("components".into(), Value::Object(components));
+            }
             if matches!(op, "guard" | "require") {
                 self.assume(expression(&stmt["expr"]), &mut scope)?;
             } else if op != "let" {
@@ -276,7 +327,7 @@ impl Lower<'_> {
                     bindings.as_mut().unwrap().insert(name, local);
                 }
             }
-            if let Some(Node::Object(components)) = stmt.get("components") {
+            if let Some(Value::Object(components)) = result.get("components") {
                 let slot = result["bind"].as_str().unwrap();
                 for component in components.keys() {
                     present.insert((slot.to_owned(), component.clone()));

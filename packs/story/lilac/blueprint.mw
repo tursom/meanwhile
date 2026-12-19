@@ -43,7 +43,8 @@ action 套验(调查员: node, 上页: 页别, 下页: 页别) requires write {
     let 字迹 = 读字(上页, 顺)
     let 片号 = 调查员:专班.片数 + 1
     let 编号 = match 片号 { 1 => "lilac1", 2 => "lilac2", 3 => "lilac3", _ => "lilac4" }
-    create 底片 as 片 id 编号 { 调查员, 片号, 上页, 下页, 层次, 字迹 }
+    create node as 片 id 编号
+    patch 片:底片 { 调查员, 片号, 上页, 下页, 层次, 字迹 }
     patch 调查员:专班 {
         片数: 片号, 余签: 调查员:专班.余签 - 1,
         门页: match 上页 { "门" => 合并(调查员:专班.门页, 层次), _ => 调查员:专班.门页 },

@@ -17,7 +17,8 @@ on 检定 {
     let 原值 = event.调查员:档案.理智
     let 成功 = event.点数 <= event.目标
     let 扣理智 = match { 成功 => 0, _ => min_non_null(原值, event.失败扣理智) }
-    create 检定单 as 单 id event.单号 {
+    create node as 单 id event.单号
+    patch 单:检定单 {
         本人: event.调查员, 序号, 项目: event.项目, 缘由: event.缘由,
         目标: event.目标, 点数: event.点数, 扣理智,
     }

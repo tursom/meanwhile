@@ -7,13 +7,16 @@ component 刻带 on node { 卷: node, 收讯年: int, 色: str, 令: str, 齿纹
 index 收讯簿 on 刻带 order by (卷, 收讯年, entity_id)
 event 按印(卷: node, 年: int, 格: int, 令: str, 齿纹: int, 紫号: str, 绿号: str, 红号: str)
 on 按印 {
-    create 刻带 as 紫 id event.紫号 {
+    create node as 紫 id event.紫号
+    patch 紫:刻带 {
         卷: event.卷, 收讯年: event.年 + event.格 / 3, 色: "紫", 令: event.令, 齿纹: event.齿纹,
     }
-    create 刻带 as 绿 id event.绿号 {
+    create node as 绿 id event.绿号
+    patch 绿:刻带 {
         卷: event.卷, 收讯年: event.年 + event.格 / 2, 色: "绿", 令: event.令, 齿纹: event.齿纹,
     }
-    create 刻带 as 红 id event.红号 {
+    create node as 红 id event.红号
+    patch 红:刻带 {
         卷: event.卷, 收讯年: event.年 + event.格, 色: "红", 令: event.令, 齿纹: event.齿纹,
     }
 }

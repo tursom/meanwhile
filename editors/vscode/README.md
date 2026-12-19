@@ -30,7 +30,17 @@ fn 提示() on 钱包 -> str {
 
 包 ID 保持 ASCII。`mwfn` 插入普通函数，`mwmethod` 插入组件函数。调用使用声明顺序，如 `足够(账户, 金额)`；输入 `账户:钱包.` 可选字段 `余额` 或函数 `提示()`，即便无参也保留括号。`mwmatch` / `mwmatchvalue` 插入条件或值匹配表达式，替代 `choose`。
 
-动作内用 `mwguard` 插入带拒绝原因的守卫，`mwlet` 绑定局部值，`mwcreate` / `mwedge` 分别创建节点或边。`mwexists` 的边变量只在 `where` 中可用。`mwforedge` 逐边遍历，边引用的 `source()` / `target()` 始终按原方向取端点；原有 `for node in …` 仍遍历邻居。
+动作内用 `mwguard` 插入带拒绝原因的守卫，`mwlet` 绑定局部值。`mwexists` 的边变量只在 `where` 中可用。`mwforedge` 逐边遍历，边引用的 `source()` / `target()` 始终按原方向取端点；原有 `for node in …` 仍遍历邻居。
+
+`mwcreate` / `mwedge` 分别插入节点或边的创建语句及配套的 `patch`，编辑 `as` 后的占位符会同步更新 `patch` 目标。节点可省略 `patch`；边的下一条语句必须是对同一变量的 `patch`，且这次挂载的字段值不能读取新边。更多组件用 `mwpatch` 逐个挂载。比如在事件反应中：
+
+```mw
+create node as hall id "hall"
+patch hall:std.spatial::Scene { name: "东厅" }
+create edge from event.a to event.b as door id event.route_id
+patch door:std.spatial::Passage { open: event.open }
+patch door:std.spatial::Route { a: event.a, b: event.b, bidirectional: true }
+```
 
 ## 多根工作区与依赖
 

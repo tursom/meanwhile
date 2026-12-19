@@ -35,7 +35,8 @@ cargo test --locked --manifest-path native/v2/Cargo.toml -p meanwhile-blueprint 
 ## MW 0.2 编辑行为
 
 - 普通 `fn` 与组件 `fn … on 组件` 分开查找。补全插入位置参数或空括号；签名提示按源码顺序计数，忽略嵌套调用、`match` 分支中的逗号。跨包普通函数使用 `包名::函数名`，不从 YAML/JSON 的映射顺序推测签名。
-- 包 ID 仍为 ASCII；中文声明、引用、补全替换和诊断使用同一套 UTF-8 字节范围转 UTF-16 坐标。`let` 和 `create` 后续引用、初始组件字段、`exists … where` 候选边与 `for` 循环变量可跳转。边端点内建函数提供提示，不伪造定义位置。
+- 包 ID 仍为 ASCII；中文声明、引用、补全替换和诊断使用同一套 UTF-8 字节范围转 UTF-16 坐标。`let` 和 `create` 后续引用、`patch` 组件字段、`exists … where` 候选边与 `for` 循环变量可跳转。边端点内建函数提供提示，不伪造定义位置。
+- `create node as hall id "hall"` 可单独使用；`create edge from event.a to event.b as door id event.route_id` 后必须紧接 `patch door:Route { … }`。首次挂载时，补全只推荐 `door` 作为目标，字段值还不能读取 `door`。组件一律通过 `patch` 挂载，不再在 `create` 中指定组件或字段。
 - `guard … else`、`match`、`exists`、节点与边创建及遍历沿用 Rust 前端检查。补全不是类型检查器；无法从源码确定为 `edge` 的表达式不推测端点。旧声明、`choose` 和旧具名调用按前端诊断迁移，不自动改写。
 
 ## 边界

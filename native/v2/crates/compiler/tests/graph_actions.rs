@@ -381,6 +381,74 @@ fn random_is_an_action_binding_not_a_pure_function() {
 }
 
 #[test]
+fn mw_creation_folds_adjacent_attachments_but_preserves_dependent_writes() {
+    use meanwhile_blueprint::mw;
+    let source = r#"pack p @1
+        component Label on node { name: str }
+        component Passage on edge { open: bool }
+        component Route on edge requires Passage { dest: node }
+        component Audit on edge { was_open: bool }
+        action Build(root: node, key: str) requires write {
+            create node as bare id 'bare'
+            create node as hall id key
+            patch hall:Label { name: key }
+            patch hall:Label { name: 'East Hall' }
+            create edge from root to hall as door id 'entry'
+            patch door:Passage { open: false }
+            patch door:Route { dest: hall }
+            patch door:Audit { was_open: door:Passage.open }
+        }
+    "#;
+    let doc = mw::parse(source).unwrap();
+    let route = doc.locate("actions.Build.body.3.components.Route");
+    assert!(source[route.start..].starts_with("patch door:Route"));
+    let plan = meanwhile_compiler::compile_mw(&[doc]).unwrap();
+    let [CreateNode {
+        components: bare, ..
+    }, CreateNode {
+        components: hall, ..
+    }, Patch {
+        component: update, ..
+    }, CreateEdge {
+        components: door, ..
+    }, Patch {
+        component: audit, ..
+    }] = plan.actions["p.Build"].body.as_slice()
+    else {
+        panic!("expected three creates and two ordered patches")
+    };
+    assert!(bare.is_empty());
+    assert!(hall.contains_key(&plan.comp_by_name["p.Label"]));
+    assert_eq!(*update, plan.comp_by_name["p.Label"]);
+    assert_eq!(door.len(), 2);
+    assert!(door.contains_key(&plan.comp_by_name["p.Passage"]));
+    assert!(door.contains_key(&plan.comp_by_name["p.Route"]));
+    assert_eq!(*audit, plan.comp_by_name["p.Audit"]);
+}
+
+#[test]
+fn mw_creation_rejects_inline_components_and_bare_edges() {
+    use meanwhile_blueprint::mw;
+    let parse = |body: &str| {
+        mw::parse(&format!(
+            "pack p @1 action A(n: node) requires write {{ {body} }}"
+        ))
+    };
+    for old in ["create C as x id 'x' {}", "create n -[arc:E]-> n id 'x' {}"] {
+        assert!(parse(old).unwrap_err().message.contains("patch"));
+    }
+    for next in [
+        "",
+        "patch n:C {}",
+        "check true patch arc:E {}",
+        "patch arc:E { dest: arc.target() }",
+    ] {
+        let source = format!("create edge from n to n as arc id 'x' {next}");
+        assert!(parse(&source).unwrap_err().message.contains("patch arc:"));
+    }
+}
+
+#[test]
 fn mw_action_checks_reject_bad_bindings_types_and_unbounded_scans() {
     for stmt in [
         "guard 42 else 'wrong type'",
@@ -389,8 +457,8 @@ fn mw_action_checks_reject_bad_bindings_types_and_unbounded_scans() {
         "let root = 1",
         "let x = 1 let x = 2",
         "let n = 1 set root:C.flag = n",
-        "create C as x id root { flag: true }",
-        "create root -[arc:E]-> 1 id 'bad' {}",
+        "create node as x id root patch x:C { flag: true }",
+        "create edge from root to 1 as arc id 'bad' patch arc:E {}",
         "for root in root -> E scan 2 limit 1 {}",
         "for edge in root -> E scan 2 limit 1 {}",
         "for arc in root -> E scan 2 limit 1 {} check arc has E",

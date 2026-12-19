@@ -492,11 +492,14 @@ fn mw_graph() -> Graph {
         component Counter on node { n: int }
         component Link on edge indexed { weight: int }
         action Build(root: node, key: str) requires write {
-            create Counter as child id key { n: 2 }
+            create node as child id key
+            patch child:Counter { n: 2 }
             let before = child:Counter.n
             set child:Counter.n = 9
-            create root -[first:Link]-> child id "a" { weight: before }
-            create first.source() -[second:Link]-> first.target() id "b" { weight: before + 1 }
+            create edge from root to child as first id "a"
+            patch first:Link { weight: before }
+            create edge from first.source() to first.target() as second id "b"
+            patch second:Link { weight: before + 1 }
             check first:Link.weight == 2 and second:Link.weight == 3
             for arc in root -> Link scan 3 limit 2 {
                 let old = arc:Link.weight

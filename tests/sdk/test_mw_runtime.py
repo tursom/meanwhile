@@ -347,7 +347,8 @@ def test_edge_authorization_does_not_combine_parallel_grants():
     component 授权 on edge indexed { 有效: bool, 额度: int }
     component 归属 on node { 商家: node }
     action 分配(人: node, 店: node, 编号: str, 有效: bool, 额度: int) requires write {
-        create 人 -[边:授权]-> 店 id 编号 { 有效, 额度 }
+        create edge from 人 to 店 as 边 id 编号
+        patch 边:授权 { 有效, 额度 }
         check 边.source() == 人 and 边.target() == 店
     }
     fn 允许(人: node, 单: node, 金额: int) -> bool {

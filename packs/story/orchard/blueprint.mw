@@ -42,7 +42,8 @@ action 接问(调查员: node, 受问人: 访客, 接到: 砧木) requires write
     let 轮次 = 调查员:梨圃.轮次 + 1
     let 编号 = match 轮次 { 1 => "bud1", 2 => "bud2", 3 => "bud3", _ => "bud4" }
     let 口述 = 回想(接到)
-    create 问单 as 单 id 编号 { 本人: 调查员, 轮次, 受问人, 接到, 口述 }
+    create node as 单 id 编号
+    patch 单:问单 { 本人: 调查员, 轮次, 受问人, 接到, 口述 }
     patch 调查员:梨圃 {
         轮次, 湿布: 调查员:梨圃.湿布 - 1,
         苇枝: match 受问人 { "阮苇" => 接到, _ => 调查员:梨圃.苇枝 },

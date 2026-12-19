@@ -186,7 +186,8 @@ action 记一笔(调查员: node, 页号: str, 出处: 来源, 议题: str, 原�
     guard 调查员 has 值班 and len(页号) > 0 and len(议题) > 0 and len(原文) > 0
     guard 出处 != "迪伦" or 调查员:派遣单.迪伦在场
     let 序号 = 调查员:值班.笔数 + 1
-    create 手记 as 页 id 页号 {
+    create node as 页 id 页号
+    patch 页:手记 {
         本人: 调查员, 序号, 已过分钟: 调查员:值班.已过, 地点: 调查员:值班.地点, 出处, 议题, 原文,
     }
     set 调查员:值班.笔数 = 序号

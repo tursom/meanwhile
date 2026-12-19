@@ -136,12 +136,7 @@ impl Context<'_> {
             return;
         }
         if let Some(path) = self.reference(at) {
-            // Until `as` is present `create ...` may also be an edge source.
-            let kinds = if path.role == Role::Primary && self.before(path.start) == "create" {
-                &["component", "fn"][..]
-            } else {
-                path.kinds()
-            };
+            let kinds = path.kinds();
             if at == path.name + 2 {
                 for m in self.members(path) {
                     out.symbol(m, None);
@@ -284,6 +279,23 @@ impl Context<'_> {
         let Some(stmt) = self.last(at - 1, Role::Statement) else {
             return false;
         };
+        if self.text(stmt) == "create" {
+            let words: &[&str] = match self.text(stmt + 1) {
+                _ if at == stmt + 1 => &["node", "edge"],
+                "edge" if at == stmt + 2 => &["from"],
+                "edge" if self.create_separator(stmt, at, "to").is_none() => &["to"],
+                "node" | "edge" => match self.create_separator(stmt, at, "as") {
+                    None => &["as"],
+                    Some(i) if at == i + 1 => &[], // user-defined binding
+                    Some(i) if at == i + 2 => &["id"],
+                    _ if self.text(stmt + 1) == "edge" => &["patch"],
+                    _ => return false,
+                },
+                _ => &[],
+            };
+            out.keywords(words);
+            return true;
+        }
         if self.has(at, Role::Statement) || self.before(at) == "}" {
             return false;
         }
@@ -298,12 +310,6 @@ impl Context<'_> {
                 &["scan"]
             }
             "for" if at > stmt + 3 => &["->", "<-"],
-            "create"
-                if self.before(at - 1) == "as" || (stmt..at).any(|i| self.text(i) == "]->") =>
-            {
-                &["id"]
-            }
-            "create" if at > stmt + 1 => &["as", "-["],
             "let" if at == stmt + 2 => &["="],
             _ => return false,
         };

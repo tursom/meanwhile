@@ -213,9 +213,17 @@ fn mw02_create_let_records_and_guard() {
         ("let 等待 = ", "random"),
         ("", "create"),
         ("guard true ", "else"),
-        ("create 钱", "钱包"),
-        ("create 钱包 ", "as"),
-        ("create 钱包 as 账户 ", "id"),
+        ("create n", "node"),
+        ("create node ", "as"),
+        ("create node as 账户 ", "id"),
+        ("create node as 账户 id ", "编号"),
+        ("create node as 账户 id 编号 ", "check"),
+        ("create edge ", "from"),
+        ("create edge from ", "申请人"),
+        ("create edge from 申请人 ", "to"),
+        ("create edge from 申请人 to ", "商家"),
+        ("create edge from 申请人 to 商家 ", "as"),
+        ("create edge from 申请人 to 商家 as 授权 ", "id"),
         ("guard exists 申请人 -[:审核授权]-> 商家 ", "where"),
         ("for 授权 ", "in"),
         ("for 授权 in 申请人 -> 审核授权 ", "scan"),
@@ -224,17 +232,26 @@ fn mw02_create_let_records_and_guard() {
         let names = labels(&format!("{GRAPH}{tail}|"));
         assert!(names.iter().any(|s| s == word), "{tail}: {names:?}");
     }
-    let start =
-        format!("{GRAPH}guard true else '无权限'\nlet 金额 = 100\ncreate 钱包 as 账户 id 编号 {{ ");
+    assert_eq!(labels(&format!("{GRAPH}create |")), ["node", "edge"]);
+    let node = format!("{GRAPH}guard true else '无权限'\nlet 金额 = 100\ncreate node as 账户 id ");
+    assert!(!labels(&format!("{node}|")).contains(&"账户".into()));
+    assert_eq!(labels(&format!("{node}编号 patch 账|")), ["账户"]);
+    let start = format!("{node}编号 patch 账户:钱包 {{ ");
     assert_eq!(labels(&format!("{start}|")), ["余额"]);
-    assert!(!labels(&format!("{start}余额: |")).contains(&"账户".into()));
-    let edge = format!("{start}余额: 金额 }}\ncreate 申请人 -[授权:审核授权]-> 账户 id 编号 {{ ");
+    assert!(labels(&format!("{start}余额: |")).contains(&"账户".into()));
+    let bind = format!("{start}余额: 金额 }}\ncreate edge from 申请人 to 账户 as 授权 id ");
+    assert!(!labels(&format!("{bind}|")).contains(&"授权".into()));
+    assert_eq!(labels(&format!("{bind}编号 |")), ["patch"]);
+    assert_eq!(labels(&format!("{bind}编号 patch |")), ["授权"]);
+    let edge = format!("{bind}编号 patch 授权:审核授权 {{ ");
     assert_eq!(labels(&format!("{edge}启用: true, |")), ["上限"]);
+    let values = labels(&format!("{edge}上限: |"));
+    assert!(values.contains(&"金额".into()) && !values.contains(&"授权".into()));
     let body = format!("{edge}启用: true, 上限: 金额 }}\ncheck ");
     for (expr, needle, word) in [
         ("金|额", "金额 =", "金额"),
         ("账|户", "账户 id", "账户"),
-        ("授|权", "授权:", "授权"),
+        ("授|权", "授权 id", "授权"),
     ] {
         assert_eq!(
             marked("definition", &format!("{body}{expr}"), &[]),
@@ -247,6 +264,46 @@ fn mw02_create_let_records_and_guard() {
     );
     assert_eq!(labels(&format!("{body}授权.|")), ["source", "target"]);
     assert!(labels(&format!("{body}账户.|")).is_empty());
+}
+
+#[test]
+fn create_reaction_endpoints_and_adjacent_patch() {
+    let head = "pack p @1 component Route on edge { open: bool }\n\
+        event Link(a: node, b: node, route_id: str) on Link {\n\
+        create node as hall id \"hall\"\n";
+    let edge = format!("{head}create edge from event.a to event.b as door id event.route_id\n");
+    let patch = format!("{edge}patch door:Route {{ open: true }}\n");
+    assert!(mw::parse(&format!("{head}}}")).is_ok());
+    assert!(mw::parse(&format!("{patch}}}")).is_ok());
+    for invalid in ["", "check true patch door:Route {}", "patch hall:Route {}"] {
+        assert!(mw::parse(&format!("{edge}{invalid}}}")).is_err());
+    }
+    for field in ["a", "b", "route_id"] {
+        let input = patch.replace(&format!("event.{field}"), "event.|");
+        assert_eq!(labels(&input), ["a", "b", "route_id"]);
+    }
+    assert_eq!(labels(&format!("{edge}p|")), ["patch"]);
+    assert_eq!(labels(&format!("{edge}patch |")), ["door"]);
+    assert_eq!(
+        marked(
+            "definition",
+            &patch.replace("patch door", "patch do|or"),
+            &[]
+        ),
+        location(CURRENT, &edge, "door id", 4)
+    );
+    let targets = labels(&format!("{patch}patch |"));
+    assert!(targets.contains(&"door".into()) && targets.contains(&"hall".into()));
+    assert_eq!(
+        labels(&format!("{patch}check door.|")),
+        ["source", "target"]
+    );
+    assert_eq!(
+        labels(&format!("{head}create edge from event.to |")),
+        ["to"]
+    );
+    let names = edge.replace("event.b", "event.as");
+    assert_eq!(labels(&format!("{names}patch |")), ["door"]);
 }
 
 #[test]
@@ -489,7 +546,7 @@ fn no_code_inside_strings_or_comments_and_truncate_each_token() {
     ] {
         assert!(labels(&format!("{prefix}{bad}")).is_empty());
     }
-    let tail="action T(n: node) requires write { guard owns(n, n) else '无权限' let 标记 = match { true => n, _ => n } create n -[关系:Friend]-> 标记 id 'id' {} for node in n -> Friend via edge has C where node has C scan 2 limit 2 { set node:C.value = n:C.value } }";
+    let tail="action T(n: node) requires write { guard owns(n, n) else '无权限' let 标记 = match { true => n, _ => n } create node as hall id 'hall' create edge from n to 标记 as 关系 id 'id' patch 关系:Friend {} for node in n -> Friend via edge has C where node has C scan 2 limit 2 { set node:C.value = n:C.value } }";
     for t in mw::lex(tail).unwrap() {
         let part = format!("{prefix}{}", &tail[..t.span.start]);
         let outline = request("textDocument/documentSymbol", &part, 0, &[]);

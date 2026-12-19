@@ -115,7 +115,8 @@ action 推进(调查员: node) requires write {
         1 => "rain01", 2 => "rain02", 3 => "rain03", 4 => "rain04", 5 => "rain05",
         6 => "rain06", 7 => "rain07", 8 => "rain08", 9 => "rain09", _ => "rain10",
     }
-    create 雨痕 as 页 id 页号 {
+    create node as 页 id 页号
+    patch 页:雨痕 {
         调查员, 轮, 时刻, 耗电, 厅灯, 场灯, 外播, 排泵, 遮窗, 经手, 报警, 内引, 外引, 逼近, 水位, 杜令落帘, 沟边,
     }
     patch 调查员:雨夜 {
