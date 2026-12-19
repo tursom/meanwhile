@@ -1,10 +1,23 @@
 from dataclasses import dataclass
+import re
 from typing import Any, Literal
 
 from fastapi import FastAPI, Request
 
 from meanwhile.apps.core import MeanwhileError
 from meanwhile.contracts import ErrorCode
+
+
+def studio_session(request: Request) -> str | None:
+    """A cookie alone never authenticates a request, including a form POST."""
+    selector = request.headers.get('x-meanwhile-studio')
+    if selector is None:
+        return None
+    if ('authorization' in request.headers or len(request.headers.getlist('x-meanwhile-studio')) != 1
+            or request.headers.get('sec-fetch-site') not in (None, 'same-origin')
+            or request.headers.get('origin') not in (None, str(request.url.replace(path='', query='')))):
+        raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'invalid Studio origin or credentials')
+    return selector
 
 
 @dataclass(frozen=True)
@@ -64,7 +77,15 @@ def authorize(request: Request):
     request.state.policy = rule
     if rule.scope == 'public':
         return
-    p = state.accounts.authenticate(request.headers.get('authorization', ''))
+    selector = studio_session(request)
+    if selector is None:
+        p = state.accounts.authenticate(request.headers.get('authorization', ''))
+    else:
+        if not re.fullmatch('[0-9a-f]{32}', selector):
+            raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'invalid Studio session')
+        p = state.accounts.authenticate('Bearer ' + request.cookies.get('mw_session_' + selector, ''))
+        if p.kind != 'session' or p.token_id != selector:
+            raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'invalid Studio session')
     allowed = p.kind == rule.scope or (p.kind == 'session' and rule.scope != 'system')
     if not allowed and p.kind not in getattr(request.scope['endpoint'], 'allowed_tokens', ()):
         raise MeanwhileError(ErrorCode.UNAUTHORIZED, 'insufficient scope', context={'forbidden': True})

@@ -9,7 +9,9 @@ python -m uvicorn meanwhile.server:create_app --factory --host 127.0.0.1
 
 `create_app()` 默认从安装包（源码开发时为仓库 `packs/`）读取蓝图，可用 `packs=Path(...)` 或启动器 `--packs` 显式替换。裸工厂默认数据目录是 `~/.meanwhile-server/`，仅在受信任的单用户机器上使用默认配置。未配置用户时，回环地址上的本机请求可向 `/api/v2/auth/login` 提交 `{}` 取得本机会话。多人部署应通过应用工厂传入专用 `root`、`mode='multi'` 和从安全配置读取的 `users` 登录名与密码映射，并在前端提供 TLS。服务端只保存密码和令牌的摘要。用户目录彼此隔离。不要让多个服务进程共用同一目录，续算句柄、模型调用计量和事件订阅均在进程内维护。
 
-用登录返回的 `token` 作为 Bearer 凭据。`GET /api/v2/me/tokens` 返回版本号，创建和撤销令牌都要传 `expected_rev`。工作区管理使用 `manage`，一般执行使用 `game`，创世操作使用 `author`，协作使用 `collab`。HTTP 请求体不能指定 `AuthorityToken`、本地数据库 URI 或归档路径。OpenAPI 位于 `/openapi.json`。
+非浏览器客户端用登录返回的 `token` 作为 Bearer 凭据。Studio 登录时显式发送 `X-Meanwhile-Studio: login`（HTTPS 使用 `login-secure`），响应只通过 `HttpOnly; SameSite=Strict; Path=/api/v2/` 会话 Cookie 交付令牌。后续请求用该头传公开会话 ID，选择同一浏览器中当前标签页的 Cookie；只带 Cookie 不认证，不与 Bearer 混用。反向代理须保留此头、匹配的 `mw_session_<id>` Cookie 和 `Set-Cookie`，在外层校验同源并使用 TLS，不记录认证头、请求体或 Cookie。标签页只在 `sessionStorage` 保存会话 ID、登录名和账号标识，刷新时经 `/api/v2/me` 重新核验，不恢复草稿、审批或续算句柄。
+
+`GET /api/v2/me/tokens` 返回版本号，创建和撤销令牌都要传 `expected_rev`。工作区管理使用 `manage`，一般执行使用 `game`，创世操作使用 `author`，协作使用 `collab`。HTTP 请求体不能指定 `AuthorityToken`、本地数据库 URI 或归档路径。OpenAPI 位于 `/openapi.json`。
 
 工作区创建时提供 `id`、根包名列表 `packs` 和按作用域分组的 `initial_nodes`。服务锁定完整依赖集。`GET /api/v2/stories` 中的短名对应模板包，表单列出编译器给出的操作参数和视图，选角预演在临时内存库执行。创世写入先预演，核对结果并确认后再提交原稿、`approval` 和 `confirm=true`。归档的 `name` 标识该工作区下的一份归档。恢复时 `archive` 选择归档，`name` 指定新工作区，原工作区保留。
 

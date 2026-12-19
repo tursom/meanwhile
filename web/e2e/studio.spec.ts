@@ -146,7 +146,7 @@ test('中央页参数隔离、去重与刷新恢复，工具窗独立换位，�
   const history = page.getByRole('region', { name: '右侧停靠区' }).getByRole('heading', { name: '提交历史' })
   await expect(history).toBeVisible()
   await page.reload()
-  await login(page)
+  await expect(page.getByText('已连接', { exact: true })).toBeVisible()
   await button(page, '多实例').click()
   await button(page, '进入工作台').click()
   await expect(history).toBeVisible()

@@ -1,11 +1,14 @@
 import asyncio
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
 
-from meanwhile.server.accounts import Issue, Login, Revoke
+from meanwhile.server.accounts import Issue, Login, Revoke, denied
 from meanwhile.server.host import tenant, write
-from meanwhile.server.policy import accept_tokens, policy
+from meanwhile.server.policy import accept_tokens, policy, studio_session
+
+
+COOKIE_PATH = '/api/v2/'
 
 
 def register(app: FastAPI):
@@ -13,17 +16,32 @@ def register(app: FastAPI):
 
     @app.post('/api/v2/auth/login')
     @policy(scope='public')
-    def login(request: Request, body: Login):
+    def login(request: Request, body: Login, response: Response):
+        studio = studio_session(request)
+        if studio not in (None, 'login', 'login-secure'):
+            raise denied()
         local = (request.client and request.client.host in ('127.0.0.1', '::1')
                  and request.url.hostname in ('localhost', '127.0.0.1', '::1')
                  and request.headers.get('origin') in (None, str(request.base_url).rstrip('/')))
         p = accounts.verify(body, local=local)
-        return write(request, body, lambda: accounts.change(p, None), principal=p)
+        result = write(request, body, lambda: accounts.change(p, None), principal=p)
+        response.headers['Cache-Control'] = 'no-store'
+        if studio:
+            # Independent tabs may be logged in as different users. The public
+            # session ID selects one HttpOnly cookie, never a different account.
+            response.set_cookie('mw_session_' + result['id'], result.pop('token'), path=COOKIE_PATH,
+                                httponly=True, samesite='strict',
+                                secure=request.url.scheme == 'https' or studio == 'login-secure')
+        return result
 
     @app.post('/api/v2/auth/logout')
     @policy(scope='session')
-    def logout(request: Request):
-        return write(request, None, lambda: accounts.change(request.state.principal, None))
+    def logout(request: Request, response: Response):
+        result = write(request, None, lambda: accounts.change(request.state.principal, None))
+        if 'x-meanwhile-studio' in request.headers:
+            response.delete_cookie('mw_session_' + request.state.principal.token_id, path=COOKIE_PATH,
+                                   httponly=True, samesite='strict', secure=request.url.scheme == 'https')
+        return result
 
     @app.get('/api/v2/me')
     @policy(scope='session')

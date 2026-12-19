@@ -19,6 +19,36 @@ export async function unwrap<T>(response: Promise<Result<T>>): Promise<T> {
 }
 
 interface Session { sdk: SDK; cache: QueryCache; login: string; principal: string }
+const tabKey = 'meanwhile.studio.session.v1'
+const sessionId = /^[a-f0-9]{32}$/
+const expired = '登录已过期，请重新登录。'
+interface Tab { id: string; login: string; principal: string }
+
+// The selector is not a credential. Only the server can read the matching
+// HttpOnly cookie, and /me must confirm the same identity before mounting UI.
+function remember(tab?: Tab) {
+  try {
+    if (tab) sessionStorage.setItem(tabKey, JSON.stringify(tab))
+    else sessionStorage.removeItem(tabKey)
+  } catch { /* Storage disabled: the current page can still run. */ }
+}
+function savedTab(): Tab | undefined {
+  try {
+    const tab = JSON.parse(sessionStorage.getItem(tabKey) ?? 'null')
+    if (typeof tab?.id === 'string' && sessionId.test(tab.id) && typeof tab.login === 'string'
+        && typeof tab.principal === 'string' && tab.principal) return tab
+  } catch { /* Not a usable session selector. */ }
+}
+async function identify(id: string, login: string, signal?: AbortSignal): Promise<Session | undefined> {
+  const sdk = createSDK({ headers: { 'X-Meanwhile-Studio': id }, credentials: 'same-origin', redirect: 'error', cache: 'no-store' })
+  const reply = await sdk.GET(routes.Me, { signal })
+  if (reply.response.status === 401) return undefined
+  const me = await unwrap(Promise.resolve(reply))
+  if (!me || typeof me !== 'object' || !('principal' in me) || typeof me.principal !== 'string' || !me.principal
+      || !('scope' in me) || me.scope !== 'session') throw new Error('服务端没有返回当前会话身份')
+  return { sdk, login, principal: me.principal, cache: new QueryCache() }
+}
+
 const Context = createContext<Session | null>(null)
 export function useSession() {
   const value = useContext(Context)
@@ -41,7 +71,7 @@ function Connection({ session, close }: { session: Session; close: (message?: st
       try {
         const reply = await session.sdk.GET(routes.Events, { signal, parseAs: 'stream' })
         if (signal.aborted) return
-        if (reply.response.status === 401) return close('登录已过期，请重新登录。')
+        if (reply.response.status === 401) return close(expired)
         if (!reply.response.ok || !reply.response.body) throw new Error('事件流不可用')
         setConnected(true)
         session.cache.reconnect()
@@ -58,6 +88,7 @@ function Connection({ session, close }: { session: Session; close: (message?: st
   }, [session, close])
   async function logout() {
     if (!window.confirm('退出会清除本地工作台中的草稿。继续退出？')) return
+    remember()
     try { await unwrap(session.sdk.POST(routes.AuthLogout)); close() }
     catch { close('本地会话已清除。服务端退出未获确认。') }
   }
@@ -70,12 +101,32 @@ function Connection({ session, close }: { session: Session; close: (message?: st
 
 export function SessionGate({ children }: { children: (connection: ReactNode) => ReactNode }) {
   const [session, setSession] = useState<Session>()
+  const [restore, setRestore] = useState(savedTab)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const close = useCallback((message = '') => {
+    remember()
+    setRestore(undefined)
     setSession(undefined)
     setError(message)
   }, [])
+  useEffect(() => {
+    if (!restore) return
+    const controller = new AbortController()
+    const { signal } = controller
+    identify(restore.id, restore.login, signal).then(current => {
+      if (signal.aborted) return
+      if (!current || current.principal !== restore.principal) {
+        clearStudioSession(restore.principal)
+        return close(expired)
+      }
+      setSession(current)
+      setRestore(undefined)
+    }).catch(() => {
+      if (!signal.aborted) setError('暂时无法核验登录状态，请检查网络后重试。')
+    })
+    return () => controller.abort()
+  }, [restore, close])
   useEffect(() => {
     if (!session) return
     const unsubscribe = session.cache.observe(event => {
@@ -90,6 +141,13 @@ export function SessionGate({ children }: { children: (connection: ReactNode) =>
   if (session) return <Context.Provider value={session}>
     {children(<Connection session={session} close={close}/>)}
   </Context.Provider>
+  if (restore) return <main className="welcome"><section>
+    <p role="status">{error || '正在恢复登录…'}</p>
+    {error && <div className="row">
+      <button onClick={() => { setError(''); setRestore({ ...restore }) }}>重试</button>
+      <button onClick={() => { clearStudioSession(restore.principal); close() }}>重新登录</button>
+    </div>}
+  </section></main>
   return <main className="welcome"><section>
     <div className="brand"><span className="brand-badge"><Compass size={16}/></span>多世界故事档案管理台</div>
     <h1>世界工作台</h1><p>管理蓝图与分支，预演行动，查看每一次提交。</p>
@@ -101,16 +159,15 @@ export function SessionGate({ children }: { children: (connection: ReactNode) =>
       const password = String(input.get('password'))
       setError(''); setBusy(true)
       try {
-        const result = await unwrap(createSDK().POST(routes.AuthLogin, { body: { login, password } }))
-        if (!result || typeof result !== 'object' || !('token' in result) || typeof result.token !== 'string' || !result.token) {
-          throw new Error('服务端没有返回会话令牌')
-        }
-        const sdk = createSDK({ headers: { Authorization: `Bearer ${result.token}` }, redirect: 'error', cache: 'no-store' })
-        const me = await unwrap(sdk.GET(routes.Me))
-        if (!me || typeof me !== 'object' || !('principal' in me) || typeof me.principal !== 'string' || !me.principal) {
-          throw new Error('服务端没有返回当前账号标识')
-        }
-        setSession({ sdk, login, principal: me.principal, cache: new QueryCache() })
+        const studio = location.protocol === 'https:' ? 'login-secure' : 'login'
+        const result = await unwrap(createSDK({ redirect: 'error', cache: 'no-store' }).POST(routes.AuthLogin,
+          { headers: { 'X-Meanwhile-Studio': studio }, body: { login, password } }))
+        if (!result || typeof result !== 'object' || !('id' in result) || typeof result.id !== 'string'
+            || !sessionId.test(result.id)) throw new Error('服务端没有返回会话标识')
+        const current = await identify(result.id, login)
+        if (!current) throw new Error('无法建立会话，请检查浏览器是否允许本站 Cookie。')
+        remember({ id: result.id, login, principal: current.principal })
+        setSession(current)
       } catch (e) { setError(String(e)) } finally { setBusy(false) }
     }}>
       <label>账号<input name="login" autoComplete="username" required autoFocus/></label>
