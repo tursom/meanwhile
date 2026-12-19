@@ -411,6 +411,37 @@ mod tests {
     }
 
     #[test]
+    fn guide_maps_are_strict_and_optional_null_is_not_an_absent_default() {
+        let header = "format: meanwhile.blueprint/2\npack: {id: demo, version: 1}\n";
+        let doc = BlueprintDoc::from_yaml(&format!(
+            "{header}guide:\n  focus:\n    x: {{type: optional(int), default: null}}\n    y: {{type: optional(int)}}"
+        )).unwrap();
+        let bytes = doc.canonical_bytes();
+        let restored = BlueprintDoc::from_json(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let focus = restored.guide.unwrap().focus;
+        assert_eq!(focus["x"].default, Some(Json::Null));
+        assert_eq!(focus["y"].default, None);
+        for bad in [
+            "guide: {focus: {x: {type: float, default: .nan}}}",
+            "guide: {lenses: {a: {views: [], typo: true}}}",
+            "guide: {notes: [{text: sample, typo: true}]}",
+            "guide: {components: {C: {fields: {x: a, x: b}}}}",
+            "actions: {A: {required_perm: write, body: [], guide: {hide_empty: true}}}",
+            "views: {V: {body: [], guide: {confirm: true}}}",
+        ] {
+            assert!(
+                BlueprintDoc::from_yaml(&format!("{header}{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(serde_json::from_str::<PackGuide>(
+            r#"{"focus":{"x":{"type":"int"},"x":{"type":"int"}}}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<ViewGuide>(r#"{"bind":{"p":"x","p":"y"}}"#).is_err());
+    }
+
+    #[test]
     fn tagged_float_requires_a_number_but_defaults_allow_finite_text() {
         let wire = r#"{"t":"float","v":1.25}"#;
         assert_eq!(serde_json::to_string(&float(1.25)).unwrap(), wire);

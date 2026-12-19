@@ -34,6 +34,7 @@ cargo test --locked --manifest-path native/v2/Cargo.toml -p meanwhile-blueprint 
 
 ## MW 0.2 编辑行为
 
+- 包级和操作级 `guide` 使用前端语法诊断。`entry`、`views` 和 `from` 只补全或跳转到视图和查询；`components` 及其字段按组件解析。`when` 使用可见包的焦点变量，不借用操作参数；`bind` 左侧是参数、右侧是焦点。支持 `semanticTokens/full` 的编辑器还可高亮 `guide` 块标记、读操作、组件和函数引用。
 - 普通 `fn` 与组件 `fn … on 组件` 分开查找。补全插入位置参数或空括号；签名提示按源码顺序计数，忽略嵌套调用、`match` 分支中的逗号。跨包普通函数使用 `包名::函数名`，不从 YAML/JSON 的映射顺序推测签名。
 - 包 ID 仍为 ASCII；中文声明、引用、补全替换和诊断使用同一套 UTF-8 字节范围转 UTF-16 坐标。`let` 和 `create` 后续引用、`patch` 组件字段、`exists … where` 候选边与 `for` 循环变量可跳转。边端点内建函数提供提示，不伪造定义位置。
 - `create node as hall id "hall"` 可单独使用；`create edge from event.a to event.b as door id event.route_id` 后必须紧接 `patch door:Route { … }`。首次挂载时，补全只推荐 `door` 作为目标，字段值还不能读取 `door`。组件一律通过 `patch` 挂载，不再在 `create` 中指定组件或字段。

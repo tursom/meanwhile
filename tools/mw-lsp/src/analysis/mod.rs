@@ -2,11 +2,13 @@
 //! recovery boundaries; only the caller-supplied visibility closure is indexed.
 mod bindings;
 mod completion;
+mod guide;
 mod symbols;
 #[cfg(test)]
 mod tests;
 
 use crate::position::range;
+pub use guide::TOKEN_TYPES;
 use meanwhile_blueprint::mw::{self, SourceAnalysis, SourceItem, SourceRole as Role, TokenKind};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -14,6 +16,9 @@ use symbols::{Pack, Symbol};
 
 pub fn request(method: &str, source: &str, offset: usize, files: &[(&str, &str)]) -> Value {
     let syntax = mw::analyze_source(source);
+    if method == "textDocument/semanticTokens/full" {
+        return guide::semantic_tokens(source, &syntax);
+    }
     let current = Pack::mw(files.first().map_or("", |f| f.0), source, 0, &syntax);
     if method == "textDocument/documentSymbol" {
         let lines = crate::position::Lines::new(source);
@@ -70,6 +75,7 @@ pub fn request(method: &str, source: &str, offset: usize, files: &[(&str, &str)]
         at,
         editing,
         opens: open_delimiters(&syntax, item, at),
+        guide: guide::block(&syntax, item),
     };
     match method {
         "textDocument/completion" => ctx.complete(offset),
@@ -124,6 +130,7 @@ struct Context<'a> {
     at: usize,
     editing: bool,
     opens: Vec<usize>,
+    guide: Option<std::ops::Range<usize>>,
 }
 
 type Binding<'a> = Cow<'a, Symbol>;

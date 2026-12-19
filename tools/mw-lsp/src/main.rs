@@ -40,6 +40,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "positionEncoding":"utf-16",
                 "textDocumentSync":{"openClose":true, "change":1, "save":{"includeText":false}},
                 "documentSymbolProvider":true,
+                "semanticTokensProvider":{
+                    "legend":{"tokenTypes":analysis::TOKEN_TYPES,"tokenModifiers":[]},
+                    "full":true
+                },
                 "definitionProvider":true,
                 "hoverProvider":true,
                 "completionProvider":{"triggerCharacters":[".", ":", "@"]},

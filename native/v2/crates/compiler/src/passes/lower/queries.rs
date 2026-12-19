@@ -25,6 +25,7 @@ impl Lower<'_, '_> {
                             .map_err(|e| at(e, doc, &p))?,
                     );
                 }
+                let guide = self.view_guide(&path, spec.guide.as_ref())?;
                 let table = if kind == "queries" {
                     &mut self.plan.queries
                 } else {
@@ -33,6 +34,7 @@ impl Lower<'_, '_> {
                 table.insert(
                     format!("{}.{name}", doc.pack.id),
                     QueryPlan {
+                        guide,
                         params: spec.params.clone(),
                         body,
                     },

@@ -79,6 +79,7 @@ pub fn request(req: Request, workspace: &Workspace, data: &Snapshot) -> Response
     if !matches!(
         method,
         "textDocument/documentSymbol"
+            | "textDocument/semanticTokens/full"
             | "textDocument/definition"
             | "textDocument/hover"
             | "textDocument/completion"
@@ -92,7 +93,10 @@ pub fn request(req: Request, workspace: &Workspace, data: &Snapshot) -> Response
     let Some(source) = data.buffers.get(uri).filter(|_| data.roots.contains(uri)) else {
         return Response::new_ok(req.id, Value::Null);
     };
-    let offset = if method == "textDocument/documentSymbol" {
+    let offset = if matches!(
+        method,
+        "textDocument/documentSymbol" | "textDocument/semanticTokens/full"
+    ) {
         0
     } else {
         let Some(offset) = position::offset(source, &req.params["position"]) else {

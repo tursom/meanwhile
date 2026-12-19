@@ -2,6 +2,7 @@ use super::*;
 
 fn section(kind: &str) -> Option<&'static str> {
     Some(match kind {
+        "guide" => "guide",
         "enum" | "open" => "enums",
         "extend" => "extend_enums",
         "component" => "components",
@@ -160,7 +161,228 @@ impl Parser<'_, '_> {
         Ok(spec)
     }
 
-    fn action(&mut self, params: &[(String, String)]) -> PResult<Object> {
+    fn guide_ref(&mut self, role: SourceRole) -> PResult<String> {
+        let span = self.here().span;
+        let name = self.reference(role)?;
+        if name.contains('.') {
+            return Ok(name);
+        }
+        // Recovery may be running without a valid pack header. Bound the
+        // amplification of a long package path repeated by many short names.
+        let package = self.parsed.header["pack"]["id"]
+            .as_str()
+            .unwrap_or_default();
+        self.qualifier_budget = self
+            .qualifier_budget
+            .checked_sub(package.len() + 1)
+            .ok_or_else(|| span.error("guide references exceed blueprint budget"))?;
+        Ok(format!("{package}.{name}"))
+    }
+
+    fn guide_list(&mut self, view_path: Option<&str>) -> PResult<Node> {
+        self.expect("[")?;
+        let mut values = Vec::new();
+        self.items("]", |p, t| {
+            let value = if let Some(path) = view_path {
+                p.mark(format!("{path}.{}", values.len()), t.span)?;
+                p.guide_ref(SourceRole::View)?
+            } else {
+                p.string()?
+            };
+            values.push(value);
+            Ok(())
+        })?;
+        Ok(plain(values))
+    }
+
+    fn focus_spec(&mut self, name: &str) -> PResult<Node> {
+        if self.text() == "[" {
+            return Err(self.here().span.error("expected scalar focus type"));
+        }
+        let mut spec = json!({"type": self.type_name()?});
+        if self.eat("default") {
+            spec["default"] = self.literal(0)?;
+        }
+        if self.eat("from") {
+            self.mark(format!("guide.focus.{name}.from_query"), self.here().span)?;
+            spec["from_query"] = self.guide_ref(SourceRole::View)?.into();
+        }
+        Ok(plain(spec))
+    }
+
+    fn guide_map(&mut self, key: &str) -> PResult<Node> {
+        self.expect("{")?;
+        let mut entries = Object::new();
+        self.items("}", |p, t| {
+            let name = match key {
+                "components" => p.guide_ref(SourceRole::Component)?,
+                "focus" => {
+                    p.note(SourceRole::Parameter);
+                    let name = p.ident()?;
+                    if reserved(name) {
+                        return Err(t.span.error(format!("reserved focus variable {name}")));
+                    }
+                    name.to_owned()
+                }
+                _ => p.ident()?.to_owned(),
+            };
+            if entries.contains_key(&name) {
+                return Err(t.span.error(format!("duplicate {key} entry {name}")));
+            }
+            if matches!(key, "focus" | "lenses" | "components") {
+                p.mark(format!("guide.{key}.{name}"), t.span)?;
+            }
+            p.expect(":")?;
+            let value = match key {
+                "focus" => p.focus_spec(&name)?,
+                "lenses" => p.guide_details(Some(&name))?,
+                "components" => p.guide_details(None)?,
+                "bind" => plain(p.ident()?),
+                "params" | "fields" => plain(p.string()?),
+                _ => unreachable!(),
+            };
+            entries.insert(name, value);
+            Ok(())
+        })?;
+        if key == "focus" && entries.is_empty() {
+            return Err(self.tokens[self.pos - 1].span.error("empty focus"));
+        }
+        Ok(Node::Object(entries))
+    }
+
+    // Unlike the outer guide, these two records have ordered fields.
+    fn guide_details(&mut self, lens: Option<&str>) -> PResult<Node> {
+        self.expect("{")?;
+        let mut fields = Object::new();
+        for key in ["label", "summary"] {
+            if self.eat(key) {
+                self.expect(":")?;
+                fields.insert(key.into(), plain(self.string()?));
+            }
+        }
+        if let Some(lens) = lens {
+            if self.eat("when") {
+                self.expect(":")?;
+                fields.insert("when".into(), Node::Expr(self.expr()?));
+            }
+            self.expect("views")?;
+            self.expect(":")?;
+            let path = format!("guide.lenses.{lens}.views");
+            fields.insert("views".into(), self.guide_list(Some(&path))?);
+        } else if self.eat("fields") {
+            self.expect(":")?;
+            fields.insert("fields".into(), self.guide_map("fields")?);
+        }
+        self.expect("}")?;
+        Ok(Node::Object(fields))
+    }
+
+    fn guide_note(&mut self) -> PResult<Node> {
+        let mut note = Object::new();
+        if self.eat("when") {
+            self.note_condition = true;
+            let when = self.expr();
+            self.note_condition = false;
+            note.insert("when".into(), Node::Expr(when?));
+        }
+        self.expect(":")?;
+        note.insert("text".into(), plain(self.string()?));
+        Ok(Node::Object(note))
+    }
+
+    fn pack_guide(&mut self, span: Span) -> PResult<()> {
+        self.mark("guide".into(), span)?;
+        self.note(SourceRole::Body);
+        self.expect("{")?;
+        let mut spec = Object::new();
+        let mut notes = Vec::new();
+        while !self.eat("}") {
+            let start = self.here().span;
+            let key = self.ident()?;
+            if key == "note" {
+                self.mark(format!("guide.notes.{}", notes.len()), start)?;
+                notes.push(self.guide_note()?);
+                continue;
+            }
+            self.mark(format!("guide.{key}"), start)?;
+            self.expect(":")?;
+            let value = match key {
+                "title" | "role" => plain(self.string()?),
+                "rules" => self.guide_list(None)?,
+                "entry" => self.guide_list(Some("guide.entry"))?,
+                "focus" | "lenses" | "components" => self.guide_map(key)?,
+                _ => return Err(start.error(format!("unknown pack guide field {key}"))),
+            };
+            spec.insert(key.into(), value);
+        }
+        if !notes.is_empty() {
+            spec.insert("notes".into(), Node::List(notes));
+        }
+        if !spec.is_empty() {
+            self.parsed.declarations.push(Declaration {
+                section: "guide".into(),
+                name: String::new(),
+                spec,
+            });
+        }
+        Ok(())
+    }
+
+    fn guide_bool(&mut self) -> PResult<Node> {
+        let span = self.here().span;
+        match self.ident()? {
+            "true" => Ok(plain(true)),
+            "false" => Ok(plain(false)),
+            _ => Err(span.error("expected true or false")),
+        }
+    }
+
+    pub(super) fn operation_guide(&mut self, path: &str, action: bool) -> PResult<Object> {
+        let mut fields = Object::new();
+        if !self.eat("guide") {
+            return Ok(fields);
+        }
+        self.mark(format!("{path}.guide"), self.tokens[self.pos - 1].span)?;
+        self.expect("{")?;
+        while !self.eat("}") {
+            let start = self.here().span;
+            let key = self.ident()?;
+            self.mark(format!("{path}.guide.{key}"), start)?;
+            self.expect(":")?;
+            let value = match key {
+                "alias" | "label" | "summary" => plain(self.string()?),
+                "when_blocked" | "lens" if action => plain(self.string()?),
+                "when" => Node::Expr(self.expr()?),
+                "confirm" if action => self.guide_bool()?,
+                "hide_empty" if !action => self.guide_bool()?,
+                "bind" | "params" => self.guide_map(key)?,
+                "fields" if !action => self.guide_map(key)?,
+                _ => return Err(start.error(format!("unknown guide field {key}"))),
+            };
+            fields.insert(key.into(), value);
+        }
+        if self.text() == "guide" {
+            return Err(self.here().span.error("duplicate guide block"));
+        }
+        Ok(fields)
+    }
+
+    fn query_spec(&mut self, path: &str) -> PResult<Object> {
+        let mut spec = object([("params", params_node(&self.params(false)?))]);
+        if self.text() == "{" && self.peek(1).text == "guide" {
+            self.query_open = Some(path.into());
+        }
+        let body = self.query();
+        // Drain even on error so recovery cannot attach it to a later query.
+        let guide = std::mem::take(&mut self.query_guide);
+        spec.insert("body".into(), Node::Body(body?));
+        if !guide.is_empty() {
+            spec.insert("guide".into(), Node::Object(guide));
+        }
+        Ok(spec)
+    }
+
+    fn action(&mut self, params: &[(String, String)], path: &str, member: bool) -> PResult<Object> {
         self.expect("requires")?;
         if !matches!(
             self.text(),
@@ -174,12 +396,20 @@ impl Parser<'_, '_> {
             .any(|(name, _)| matches!(name.as_str(), "start" | "end" | "checkpoint"));
         self.note(SourceRole::Body);
         self.expect("{")?;
+        // Member actions are inlined statements, not public ActionSpecs.
+        if member && self.text() == "guide" {
+            return Err(self.here().span.error("guide requires a public action"));
+        }
+        let guide = self.operation_guide(path, true)?;
         let (guards, body) = self.action_body(shadows)?;
         let mut spec = object([
             ("params", params_node(params)),
             ("required_perm", plain(permission)),
             ("body", Node::Body(body)),
         ]);
+        if !guide.is_empty() {
+            spec.insert("guide".into(), Node::Object(guide));
+        }
         if !guards.is_empty() {
             spec.insert("guards".into(), Node::List(guards));
         }
@@ -208,6 +438,9 @@ impl Parser<'_, '_> {
     fn declaration(&mut self) -> PResult<()> {
         let span = self.here().span;
         let kind = self.ident()?;
+        if kind == "guide" {
+            return self.pack_guide(span);
+        }
         if kind == "on" {
             return self.reaction(span);
         }
@@ -271,10 +504,7 @@ impl Parser<'_, '_> {
                     ("reducer", plain(self.ident()?)),
                 ])
             }
-            "query" | "view" => object([
-                ("params", params_node(&self.params(false)?)),
-                ("body", Node::Body(self.query()?)),
-            ]),
+            "query" | "view" => self.query_spec(&format!("{section}.{name}"))?,
             "fn" | "action" => {
                 params = self.params(false)?;
                 if self.eat("on") {
@@ -288,7 +518,7 @@ impl Parser<'_, '_> {
                     owner = Some(self.ident()?);
                 }
                 if kind == "action" {
-                    self.action(&params)?
+                    self.action(&params, &format!("{section}.{name}"), owner.is_some())?
                 } else {
                     if owner.is_none()
                         && (reserved(&name)

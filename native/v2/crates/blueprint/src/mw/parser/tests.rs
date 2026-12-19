@@ -119,3 +119,96 @@ fn nested_blocks_do_not_compound_expression_stack_depth() {
     );
     parse(&significant(&source).unwrap()).unwrap();
 }
+
+#[test]
+fn guide_is_contextual_and_references_have_source_roles() {
+    let src = "pack p @1
+        guide {
+            focus: {guide: base::Status? from Current}
+            entry: [base.ui::Home]
+            lenses: {lens: {when: ready(guide) views: [More]}}
+            components: {base::Card: {fields: {label: 'name'}}}
+            note when x:C.visible(): 'ok'
+        }
+        fn guide(title:int) -> int { return title }
+        view guide(guide:int) { guide {when: guide > 0} project {guide:guide} }
+        action note(bind:int) requires write { let focus = guide(bind) }";
+    let syntax = crate::mw::analyze_source(src);
+    assert!(syntax.diagnostics.is_empty(), "{:?}", syntax.diagnostics);
+    assert!(syntax.items.iter().all(|i| i.complete));
+    let names = |role| {
+        syntax.items[1]
+            .roles
+            .iter()
+            .filter(|(_, r)| *r == role)
+            .map(|(i, _)| syntax.tokens[*i].text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(SourceRole::Parameter), ["guide"]);
+    assert_eq!(names(SourceRole::Type), ["base"]);
+    assert_eq!(names(SourceRole::View), ["Current", "base", "More"]);
+    assert_eq!(names(SourceRole::Component), ["base", "C"]);
+    assert_eq!(names(SourceRole::Primary), ["ready", "guide", "x"]);
+    assert_eq!(names(SourceRole::Arguments), ["(", "("]);
+}
+
+#[test]
+fn guide_rejects_duplicate_unknown_misplaced_and_malformed_items() {
+    for decl in [
+        "guide {} guide {}",
+        "guide {title:'a' title:'b'}",
+        "guide {notes:[]}",
+        "guide {rules:[] rules:[]}",
+        "guide {entry:['View']}",
+        "guide {focus:{}}",
+        "guide {focus:{x:int, x:str}}",
+        "guide {focus:{self:node}}",
+        "guide {focus:{x:[int]}}",
+        "guide {focus:{x:int from Q default 2}}",
+        "guide {lenses:{l:{label:'L'}}}",
+        "guide {lenses:{l:{views:[]}, l:{views:[]}}}",
+        "guide {components:{C:{}, p::C:{}}}",
+        "guide {components:{C:{fields:{x:'a', x:'b'}}}}",
+        "guide {components:{C:{when:true}}}",
+        "guide {note when x:C.n > 1: false}",
+        "action A() requires write {guide {confirm:1}}",
+        "action A() requires write {guide {fields:{}}}",
+        "action A() requires write {guide {bind:{x:'a'}}}",
+        "action A() requires write {guard true guide {}}",
+        "view V() {guide {} guide {} project {}}",
+        "view V() {guide {hide_empty:yes} project {}}",
+        "view V() {guide {alias:'a' alias:'b'} project {}}",
+        "view V() {guide {confirm:true} project {}}",
+        "query Q() {guide {bind:{x:a,x:b}} project {}}",
+        "query Q() {guide {when_blocked:'no'} project {}}",
+        "query Q() {scan i limit 1 guide {} project {}}",
+    ] {
+        let source = format!("pack p @1 {decl}");
+        let tokens = significant(&source).unwrap();
+        assert!(parse(&tokens).is_err(), "{decl}");
+        assert!(!recover(&tokens).is_empty(), "{decl}");
+    }
+}
+
+#[test]
+fn broken_guides_do_not_leak_marks_or_expression_context() {
+    let syntax = crate::mw::analyze_source(
+        "pack p @1
+         guide {note when : 'bad'}
+         guide {note when ok: 'good'}
+         view V() {guide {when: } project {}}
+         view V() {guide {when: ok} project {x: 'value'}}",
+    );
+    assert_eq!(
+        syntax
+            .diagnostics
+            .iter()
+            .map(|e| e.span.line)
+            .collect::<Vec<_>>(),
+        [2, 4]
+    );
+    assert_eq!(
+        syntax.items.iter().map(|i| i.complete).collect::<Vec<_>>(),
+        [true, false, true, false, true]
+    );
+}

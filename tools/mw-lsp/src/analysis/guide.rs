@@ -1,0 +1,136 @@
+//! Editor scopes for guide metadata. Only the front end parses expressions,
+//! qualified references and types; guide keywords remain legal identifiers.
+use super::*;
+use std::ops::Range;
+
+// Include the closing brace (or the recovery cursor), but not the following
+// statement. In particular, `guide` in an ordinary record is not a block.
+pub(super) fn block(syntax: &SourceAnalysis<'_>, item: &SourceItem) -> Option<Range<usize>> {
+    let tokens = &syntax.tokens;
+    let start = item.tokens.start;
+    let keyword = match tokens[start].text {
+        "guide" => start,
+        "action" | "view" | "query" => item.roles.iter().find(|(_, r)| *r == Role::Body)?.0 + 1,
+        _ => return None,
+    };
+    let open = keyword + 1;
+    if open >= item.tokens.end || tokens[keyword].text != "guide" || tokens[open].text != "{" {
+        return None;
+    }
+    let mut depth = 0;
+    for (i, token) in tokens[..item.tokens.end].iter().enumerate().skip(open) {
+        match token.text {
+            "{" => depth += 1,
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open..i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(open..item.tokens.end + 1)
+}
+
+impl<'a> Context<'a> {
+    pub(super) fn in_guide(&self) -> bool {
+        self.guide.as_ref().is_some_and(|g| g.contains(&self.at))
+    }
+
+    pub(super) fn focus(&self) -> Vec<&'a Symbol> {
+        let mut focus = Vec::new();
+        let mut local = std::collections::BTreeSet::new();
+        for variable in self
+            .packs
+            .iter()
+            .flat_map(|p| &p.items)
+            .filter(|s| s.kind == "guide" && (s.complete || s.file == 0))
+            .flat_map(|s| &s.children)
+        {
+            // A root may override a dependency. Do not break ties between
+            // dependencies by file order: normal unique resolution still applies.
+            if variable.file == 0 {
+                local.insert(&variable.name);
+            } else if local.contains(&variable.name) {
+                continue;
+            }
+            focus.push(variable);
+        }
+        focus
+    }
+
+    // Keys of bind/params refer to operation parameters, while bind values
+    // refer to the merged focus. Component documentation names stored fields,
+    // never similarly named methods or values from an expression scope.
+    pub(super) fn guide_bindings(&self) -> Option<Vec<&'a Symbol>> {
+        let guide = self.guide.as_ref()?;
+        let &open = self.opens.last()?;
+        if !self.in_guide() || open <= guide.start || self.before(open) != ":" {
+            return None;
+        }
+        let key = self.text(open - 2);
+        let prev = self.before(self.at);
+        if key == "bind" && prev == ":" {
+            return Some(self.focus());
+        }
+        if !matches!(prev, "{" | ",") {
+            return None;
+        }
+        match (self.decl.kind, key) {
+            ("action" | "view" | "query", "params" | "bind") => {
+                Some(self.decl.children.iter().collect())
+            }
+            ("guide", "fields") => {
+                let [_, _, spec, _] = self.opens.as_slice() else {
+                    return None;
+                };
+                let comp = self.global(self.reference(spec - 2)?)?;
+                Some(comp.children.iter().collect())
+            }
+            _ => None,
+        }
+    }
+}
+
+pub const TOKEN_TYPES: [&str; 3] = ["keyword", "type", "function"];
+
+// Overlay only parser-confirmed guide references on the editor's lexical
+// colouring. LSP deltas count UTF-16 code units from the previous token start.
+pub(super) fn semantic_tokens(source: &str, syntax: &SourceAnalysis<'_>) -> Value {
+    let mut data = Vec::new();
+    let mut previous = 0;
+    let mut emit = |index: usize, kind: usize| {
+        let token = syntax.tokens[index];
+        if token.kind != TokenKind::Identifier {
+            return;
+        }
+        let gap = &source[previous..token.span.start];
+        let lines = gap.matches('\n').count();
+        let column = gap.rsplit('\n').next().unwrap().encode_utf16().count();
+        data.extend([lines, column, token.text.encode_utf16().count(), kind, 0]);
+        previous = token.span.start;
+    };
+    for item in &syntax.items {
+        let Some(guide) = block(syntax, item) else {
+            continue;
+        };
+        emit(guide.start - 1, 0);
+        for &(i, role) in &item.roles {
+            if !guide.contains(&i) || i >= item.tokens.end {
+                continue;
+            }
+            match role {
+                Role::View | Role::Component => {
+                    let name = bindings::path_name(syntax, item, i);
+                    if name < item.tokens.end {
+                        emit(name, if role == Role::Component { 1 } else { 2 });
+                    }
+                }
+                Role::Arguments => emit(i - 1, 2),
+                _ => {}
+            }
+        }
+    }
+    json!({"data":data})
+}

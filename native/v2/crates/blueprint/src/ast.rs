@@ -179,6 +179,153 @@ pub struct EnumExtension {
     pub values: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FocusVarSpec {
+    #[serde(rename = "type")]
+    pub ty: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::default_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_query: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "E: Deserialize<'de>"))]
+pub struct LensSpec<E = ExprAst> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<E>,
+    pub views: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "E: Deserialize<'de>"))]
+pub struct NoteSpec<E = ExprAst> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<E>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentGuide {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub fields: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "E: Deserialize<'de>"))]
+pub struct PackGuide<E = ExprAst> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub focus: BTreeMap<String, FocusVarSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub lenses: BTreeMap<String, LensSpec<E>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub components: BTreeMap<CompRef, ComponentGuide>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<NoteSpec<E>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "E: Deserialize<'de>"))]
+pub struct ActionGuide<E = ExprAst> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<E>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_blocked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub bind: BTreeMap<String, String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub params: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "E: Deserialize<'de>"))]
+pub struct ViewGuide<E = ExprAst> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<E>,
+    #[serde(default)]
+    pub hide_empty: bool,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub bind: BTreeMap<String, String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub params: BTreeMap<String, String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub fields: BTreeMap<String, String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlueprintDoc {
@@ -233,6 +380,8 @@ pub struct BlueprintDoc {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub natives: BTreeMap<String, NativeSignature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<PackGuide>,
     #[serde(skip)]
     pub(crate) spans: BTreeMap<String, (u32, u32)>,
 }
@@ -434,6 +583,8 @@ pub struct ActionSpec<E = ExprAst, C = CompRef, G = GraphAst> {
     #[serde(default)]
     pub guards: Vec<E>,
     pub body: Vec<ActionStmt<E, C, G>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<ActionGuide<E>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
@@ -503,5 +654,7 @@ pub struct QuerySpec<E = ExprAst, G = GraphAst> {
     #[serde(default)]
     pub params: Params,
     pub body: Vec<QueryStmt<E, G>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<ViewGuide<E>>,
 }
 pub type ViewSpec<E = ExprAst, G = GraphAst> = QuerySpec<E, G>;

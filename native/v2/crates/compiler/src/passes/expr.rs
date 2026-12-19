@@ -34,6 +34,7 @@ pub(super) struct Env {
     bindings: BTreeMap<String, (Ty, Reg)>,
     pub index: Option<CompTypeId>,
     pub acc: Option<Ty>,
+    pub focus_only: bool,
     params: usize,
 }
 
@@ -430,6 +431,8 @@ impl<'a> Parser<'a, '_> {
         }
         let (ty, slot) = if let Some(pair) = self.env.slots.get(name) {
             pair.clone()
+        } else if self.env.focus_only {
+            return Err(bad(format!("unknown guide focus variable {name}")));
         } else {
             match name {
                 "node" => (Ty::Ref(TargetKind::Node), CurrentNode),
@@ -608,6 +611,9 @@ impl<'a> Parser<'a, '_> {
             .unwrap_or_else(|| &doc.capabilities[key]);
         let mut env = Env {
             acc: self.env.acc.clone(),
+            // Inlining cannot introduce implicit node/edge/self/acc slots
+            // into a condition that only has the focus frame at runtime.
+            focus_only: self.env.focus_only,
             ..Env::default()
         };
         if capability && pred.params.is_empty() && types.len() == 1 {

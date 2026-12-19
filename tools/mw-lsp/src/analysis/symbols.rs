@@ -53,6 +53,7 @@ impl Symbol {
         let name = self.selection?;
         let kind = match self.kind {
             "pack" => 4,
+            "guide" => 19,
             "use" => 2,
             "component" => 5,
             "facet" => 23,
@@ -140,6 +141,8 @@ impl<'a> Pack<'a> {
             ("occurrences", "event", "fields"),
             ("indexes", "index", ""),
             ("extension_points", "hook", "params"),
+            ("views", "view", "params"),
+            ("queries", "query", "params"),
             ("enums", "enum", ""),
         ] {
             let Some(decls) = doc.doc[section].as_object() else {
@@ -151,29 +154,10 @@ impl<'a> Pack<'a> {
                     kind,
                     name: name.clone(),
                     signature: format!("{kind} {name}"),
+                    children: mapped_children(file, &spec[keys], keys == "params"),
                     complete: true,
                     ..Symbol::default()
                 };
-                if let Some(params) = spec[keys].as_object() {
-                    for (key, p) in params {
-                        let Some(ty) = p.as_str().or_else(|| p["type"].as_str()) else {
-                            continue;
-                        };
-                        symbol.children.push(Symbol {
-                            file,
-                            kind: if keys == "params" {
-                                "parameter"
-                            } else {
-                                "field"
-                            },
-                            name: key.clone(),
-                            ty: mw_type(ty),
-                            signature: format!("{key}: {}", mw_type(ty)),
-                            complete: true,
-                            ..Symbol::default()
-                        });
-                    }
-                }
                 if matches!(kind, "event" | "hook") {
                     let labels: Vec<_> = symbol
                         .children
@@ -187,8 +171,39 @@ impl<'a> Pack<'a> {
                 pack.items.push(symbol);
             }
         }
+        if let Some(focus) = doc.doc["guide"].get("focus") {
+            pack.items.push(Symbol {
+                file,
+                kind: "guide",
+                children: mapped_children(file, focus, true),
+                complete: true,
+                ..Symbol::default()
+            });
+        }
         pack
     }
+}
+
+fn mapped_children(file: usize, map: &Value, params: bool) -> Vec<Symbol> {
+    let mut children = Vec::new();
+    if let Some(entries) = map.as_object() {
+        for (name, spec) in entries {
+            let Some(ty) = spec.as_str().or_else(|| spec["type"].as_str()) else {
+                continue;
+            };
+            let ty = mw_type(ty);
+            children.push(Symbol {
+                file,
+                kind: if params { "parameter" } else { "field" },
+                name: name.clone(),
+                signature: format!("{name}: {ty}"),
+                ty,
+                complete: true,
+                ..Symbol::default()
+            });
+        }
+    }
+    children
 }
 
 fn mw_type(ty: &str) -> String {
@@ -247,13 +262,14 @@ fn declaration(syntax: &SourceAnalysis<'_>, item: &SourceItem, file: usize) -> S
         "on" => "on",
         "view" => "view",
         "query" => "query",
+        "guide" => "guide",
         _ => return Symbol::default(),
     };
     let first = start
-        + if matches!(text(start), "extend" | "open" | "native") {
-            2
-        } else {
-            1
+        + match text(start) {
+            "guide" => 0,
+            "extend" | "open" | "native" => 2,
+            _ => 1,
         };
     let mut sym = Symbol {
         file,

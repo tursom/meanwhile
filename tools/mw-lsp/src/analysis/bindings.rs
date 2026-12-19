@@ -12,6 +12,7 @@ pub(super) struct Reference {
 impl Reference {
     pub fn kinds(self) -> &'static [&'static str] {
         match self.role {
+            Role::View => &["view", "query"],
             Role::Component | Role::Owner => &["component"],
             Role::Type => &["enum"],
             Role::Event => &["event"],
@@ -20,6 +21,21 @@ impl Reference {
             Role::Primary => &["fn"],
             _ => &[],
         }
+    }
+}
+
+pub(super) fn path_name(syntax: &SourceAnalysis<'_>, item: &SourceItem, start: usize) -> usize {
+    let mut end = start;
+    while end + 2 < item.tokens.end
+        && syntax.tokens[end + 1].text == "."
+        && syntax.tokens[end + 2].kind == TokenKind::Identifier
+    {
+        end += 2;
+    }
+    if end + 1 < item.tokens.end && syntax.tokens[end + 1].text == "::" {
+        end + 2
+    } else {
+        start
     }
 }
 
@@ -53,21 +69,15 @@ impl<'a> Context<'a> {
     // Only dots before `::` belong to a package path. A bare name always
     // refers to file zero, never to an unqualified dependency declaration.
     fn path(&self, start: usize, role: Role) -> Reference {
-        let mut end = start;
-        while end + 2 < self.item.tokens.end
-            && self.text(end + 1) == "."
-            && self.syntax.tokens[end + 2].kind == TokenKind::Identifier
-        {
-            end += 2;
-        }
-        if end + 1 < self.item.tokens.end && self.text(end + 1) == "::" {
-            let id: String = self.syntax.tokens[start..=end]
+        let name = path_name(self.syntax, self.item, start);
+        if name != start {
+            let id: String = self.syntax.tokens[start..name - 1]
                 .iter()
                 .map(|t| t.text)
                 .collect();
             Reference {
                 start,
-                name: end + 2,
+                name,
                 file: self.package(&id).filter(|i| *i != 0),
                 role,
             }
@@ -82,11 +92,23 @@ impl<'a> Context<'a> {
     }
 
     pub(super) fn reference(&self, i: usize) -> Option<Reference> {
+        // Empty and trailing-comma lists have no role at the closing token.
+        if i == self.at && self.in_guide() && matches!(self.before(i), "[" | "{" | ",") {
+            let open = *self.opens.last()?;
+            if open >= 2 && self.before(open) == ":" {
+                match (self.text(open - 2), self.text(open)) {
+                    ("entry" | "views", "[") => return Some(self.path(i, Role::View)),
+                    ("components", "{") => return Some(self.path(i, Role::Component)),
+                    _ => {}
+                }
+            }
+        }
         let &(start, role) = self.item.roles.iter().rev().find(|(j, r)| {
             *j <= i
                 && matches!(
                     r,
                     Role::Component
+                        | Role::View
                         | Role::Owner
                         | Role::Primary
                         | Role::Type
@@ -99,7 +121,7 @@ impl<'a> Context<'a> {
         (i <= path.name || (i == path.name + 2 && self.text(i - 1) == ".")).then_some(path)
     }
 
-    fn global(&self, path: Reference) -> Option<&'a Symbol> {
+    pub(super) fn global(&self, path: Reference) -> Option<&'a Symbol> {
         unique(
             self.globals(path.file?, path.kinds())
                 .filter(|s| s.name == self.text(path.name)),
@@ -150,6 +172,12 @@ impl<'a> Context<'a> {
                 "(" | "{" | "[" | "-[" => depth += 1,
                 ")" | "}" | "]" | "]->" => depth = depth.checked_sub(1)?,
                 "," | "=>" | "else" | "guard" if depth == 0 => return None,
+                ":" if depth == 0
+                    && self.in_guide()
+                    && self.syntax.tokens[i + 1].kind == TokenKind::String =>
+                {
+                    return None
+                }
                 _ => {}
             }
         }
@@ -243,6 +271,7 @@ impl<'a> Context<'a> {
             return vec![implicit(name, name, pos)];
         }
         match self.decl.kind {
+            _ if self.in_guide() => locals.extend(self.focus().into_iter().map(Cow::Borrowed)),
             "index" => {
                 if let Some(target) = self
                     .last(self.at, Role::Component)
@@ -443,6 +472,9 @@ impl<'a> Context<'a> {
         }
         if let Some(child) = self.decl.children.iter().find(|p| selected(p)) {
             return Some(Cow::Borrowed(child));
+        }
+        if let Some(bindings) = self.guide_bindings() {
+            return unique(bindings.into_iter().filter(|s| s.name == name)).map(Cow::Borrowed);
         }
         if self.has(at, Role::RecordKey) {
             let &open = self.opens.last()?;

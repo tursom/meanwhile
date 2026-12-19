@@ -1140,3 +1140,13 @@ class EventBusPort(Protocol):
 | **S7** | `apps` → 外部依赖 | 仅通过 `EnginePort` / `InferencePort` / `SearchPort` / `OverlayAdapterPort` / `QuotaPort` / `EventBusPort` | 禁止 `apps` 导入 `fastapi`/`argparse`/`http.client` 或 monkey-patch |
 | **S8** | `server` / `cli` → `apps` | 强类型 DTO 调用 `apps/{core,story,collab}`，写入口统一走 `WorkspaceUnitOfWork` | 禁止 `argparse.Namespace` 传参或绕过 `QuotaPort`/锁写库 |
 | **S9** | `web` / `client` → `server` | 消费 `tools/codegen.py` 生成的 `web/src/gen/*` 与 `client/internal/gen/*` | 禁止手写 API 路径、禁止 `request<any>()`、禁止 Playwright mock 掉真实路由 |
+
+## 启发式提示词元数据增补
+
+本节仅增补 §3 的 `meanwhile.blueprint/2` 和编译产物，适用 [WP-H1](heuristic_client_design.md#7-分阶段任务卡wp-h1--wp-h5可直接交付-gpt-执行)。不改变依赖白名单、既有字段与序列化标签、编译入口、VM 指令、图算子、错误码、PyO3 六入口或 HTTP 信封。引导元数据不是授权或执行条件的替代品。
+
+- [AST](../../native/v2/crates/blueprint/src/ast.rs) 中 `BlueprintDoc`、`ActionSpec<E,C,G>`、`QuerySpec<E,G>`（含 `ViewSpec`）分别增加可选 `guide: Option<PackGuide>`、`guide: Option<ActionGuide<E>>`、`guide: Option<ViewGuide<E>>`。缺省为 `None` 且省略序列化。新增结构拒绝未知字段，映射拒绝重复键。`.mw` 使用上下文关键字，包级至多一个块；操作级块只能位于动作、查询或视图体开头。组件说明放在包级 `components`，不改变组件声明。
+- `PackGuide<E>` 的字段为 `title`、`role`、`focus`、`rules`、`entry`、`lenses`、`components`、`notes`。焦点使用 `type`、可选 `default` 和 `from_query`；`.mw` 的 `node`、`edge` 与 `T?` 分别降为 `ref(node)`、`ref(edge)` 与 `optional(T)`。`entry`、视角 `views`、`from_query` 指向查询或视图，组件键指向组件。`.mw` 短名限定到本包，跨包引用遵守依赖闭包。`note` 按声明顺序保留。
+- 操作共用 `alias`、`label`、`summary`、`when`、`bind`、`params`。动作另有 `when_blocked`、`confirm`、`lens`，查询和视图另有 `hide_empty`、`fields`。动作使用一张别名表，查询与视图共用另一张；各表内别名区分大小写、全局唯一且不得占用对应全名。别名匹配 `^[a-zA-Z0-9_\p{Han}][a-zA-Z0-9_.\-\p{Han}]{0,63}$`。`bind` 从参数名映射到焦点名；未显式映射的同名兼容参数自动绑定。可选焦点仅在值非空时可绑定到必填参数。入口和视角引用的必填参数须能绑定，候选查询不得要求正在解析的焦点自身。
+- [编译产物](../../native/v2/crates/blueprint/src/plan.rs) `CompiledPackSet` 增加可选 `guide: Option<CompiledGuide>`，含 `packs`、`focus_order`、`focus`、`action_aliases`、`query_aliases`。包按拓扑序合并焦点，拒绝不兼容的同名类型，后包可覆盖默认值或候选来源。所有 `when`（含提示、视角）只使用合并后的焦点参数帧，按 `focus_order` 对应 `SlotRef::Param`，结果必须为 `bool`。编译后 `E = ExprPlanId`，沿用既有计划表、源码定位和资源计量。
+- 文本与规范化的条件表达式参与 `pack_digest`；空引导块不改变旧摘要。无引导的文档保持原规范字节和编译摘要。`compiled_summary` 仅在有引导时增加 `guide`，只投影 `titles`（按包 ID）、`focus`、`action_aliases`、`query_aliases` 及 `labels`（`actions`、`queries`、`components`、`lenses`），不输出条件、动态提示或求值结果。

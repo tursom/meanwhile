@@ -52,6 +52,14 @@ pub(super) fn inherited(docs: Hash32, layout: &BTreeMap<String, CompTypeId>) -> 
 // Only ExprAst slots are rewritten. Default strings, slot names, enum values,
 // permissions, claim paths and the order of effects are ordinary document data.
 fn normalize_doc(doc: &mut BlueprintDoc) -> Check<()> {
+    if let Some(guide) = nonempty(&mut doc.guide) {
+        for note in &mut guide.notes {
+            note.when.iter_mut().try_for_each(normalize)?;
+        }
+        for lens in guide.lenses.values_mut() {
+            lens.when.iter_mut().try_for_each(normalize)?;
+        }
+    }
     for pred in doc
         .capabilities
         .values_mut()
@@ -66,6 +74,9 @@ fn normalize_doc(doc: &mut BlueprintDoc) -> Check<()> {
         point.hooks.values_mut().try_for_each(normalize)?;
     }
     for action in doc.actions.values_mut() {
+        if let Some(guide) = nonempty(&mut action.guide) {
+            guide.when.iter_mut().try_for_each(normalize)?;
+        }
         action.guards.iter_mut().try_for_each(normalize)?;
         body(&mut action.body)?;
     }
@@ -74,6 +85,9 @@ fn normalize_doc(doc: &mut BlueprintDoc) -> Check<()> {
         body(&mut rule.body)?;
     }
     for query in doc.queries.values_mut().chain(doc.views.values_mut()) {
+        if let Some(guide) = nonempty(&mut query.guide) {
+            guide.when.iter_mut().try_for_each(normalize)?;
+        }
         for stmt in &mut query.body {
             use QueryStmt::*;
             match stmt {
@@ -122,6 +136,14 @@ fn normalize_doc(doc: &mut BlueprintDoc) -> Check<()> {
         }
     }
     Ok(())
+}
+
+// Empty guide blocks have the same program identity as absent blocks.
+fn nonempty<T: Default + PartialEq>(guide: &mut Option<T>) -> Option<&mut T> {
+    if guide.as_ref().is_some_and(|g| *g == T::default()) {
+        *guide = None;
+    }
+    guide.as_mut()
 }
 
 fn body(stmts: &mut [ActionStmt]) -> Check<()> {
@@ -245,4 +267,79 @@ fn graph_op(graph: &mut GraphAst) -> Check<()> {
         }
     };
     guard.iter_mut().try_for_each(normalize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile_pack_set;
+
+    #[test]
+    fn legacy_mw_and_yaml_have_the_original_guide_free_identity() {
+        let source =
+            "pack demo @1\naction A() requires write {}\nview V() { project { title: 1 } }";
+        let mw = mw::parse(source).unwrap().blueprint().unwrap();
+        let yaml = BlueprintDoc::from_yaml(
+            "format: meanwhile.blueprint/2\npack: {id: demo, version: 1}\n\
+             actions: {A: {required_perm: write, body: []}}\n\
+             views: {V: {body: [{op: project, fields: {title: '1'}}]}}",
+        )
+        .unwrap();
+        assert_eq!(mw.canonical_bytes(), yaml.canonical_bytes());
+        let mut empty = yaml.clone();
+        empty.guide = Some(PackGuide::default());
+        empty.actions.get_mut("A").unwrap().guide = Some(ActionGuide::default());
+        empty.views.get_mut("V").unwrap().guide = Some(ViewGuide::default());
+        for doc in [mw, yaml, empty] {
+            let plan = compile_pack_set(&[doc]).unwrap();
+            // Recorded with the pre-guide compiler, including the legacy field order.
+            assert_eq!(
+                plan.pack_digest.0,
+                [
+                    165, 165, 203, 173, 10, 131, 74, 162, 61, 168, 180, 163, 231, 147, 26, 241,
+                    205, 206, 219, 30, 94, 59, 69, 109, 180, 98, 78, 64, 91, 242, 71, 255,
+                ]
+            );
+            assert!(compiled_summary(&plan).get("guide").is_none());
+        }
+    }
+
+    #[test]
+    fn guide_conditions_are_normalized_but_text_is_literal() {
+        let source = r#"format: meanwhile.blueprint/2
+pack: {id: demo, version: 1}
+guide:
+  title: Example
+  focus: {x: {type: int}}
+  notes: [{text: 'x + y', when: 'x > 0'}]
+  lenses: {detail: {label: Detail, views: [demo.V], when: 'x > 1'}}
+actions:
+  A: {required_perm: write, body: [], guide: {label: Run, alias: run, when: 'x > 2'}}
+views:
+  V: {body: [{op: project, fields: {title: '1'}}], guide: {alias: read, when: 'x > 3'}}
+queries:
+  Q: {body: [{op: project, fields: {title: '1'}}], guide: {label: List, when: 'x > 4'}}
+"#;
+        let compile =
+            |src: &str| compile_pack_set(&[BlueprintDoc::from_yaml(src).unwrap()]).unwrap();
+        let plan = compile(source);
+        for n in 0..5 {
+            let change =
+                |expr: &str| compile(&source.replace(&format!("x > {n}"), expr)).pack_digest;
+            assert_eq!(plan.pack_digest, change(&format!("((x)>{n})")));
+            assert_ne!(plan.pack_digest, change(&format!("x >= {n}")));
+        }
+        assert_ne!(
+            plan.pack_digest,
+            compile(&source.replace("x + y", "x+y")).pack_digest
+        );
+        let summary = compiled_summary(&plan);
+        let guide = &summary["guide"];
+        assert_eq!(guide["titles"]["demo"], "Example");
+        assert_eq!(guide["action_aliases"]["run"], "demo.A");
+        assert_eq!(guide["query_aliases"]["read"], "demo.V");
+        assert_eq!(guide["labels"]["queries"]["demo.Q"], "List");
+        assert!(!guide.to_string().contains("x + y"));
+        assert!(!guide.to_string().contains("when"));
+    }
 }

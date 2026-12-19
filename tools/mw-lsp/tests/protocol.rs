@@ -143,6 +143,51 @@ impl Client {
 }
 
 #[test]
+fn guide_diagnostics_navigation_and_utf16_highlighting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::start(dir.path());
+    let file = "untitled:Guide.mw";
+    let source = "pack demo @1\r\nguide { title: '🙂' entry: [列表] components: {Card: {}}\r\n\
+        note when ready(): 'ok' }\n\
+        component Card on node { title: str }\n\
+        fn ready() -> bool { return true }\n\
+        view 列表() { guide { hide_empty: true } project { n: 1 } }\n\
+        query Q() { guide { when: ready() } project { n: 1 } }\n\
+        action A() requires write { guide { confirm: true } check true }";
+    c.open(file, source);
+    let status = c.check(file);
+    assert!(status.contains("检查通过"), "{status}");
+    assert_eq!(c.diagnostics(file)["diagnostics"], json!([]));
+    let prefix = &source[..source.find("列表").unwrap()];
+    let def = c.feature("definition", file, prefix);
+    assert_eq!(def["range"]["start"], json!({"line":5,"character":5}));
+    let tokens = c.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument":{"uri":file}}),
+    );
+    let data = tokens["data"].as_array().unwrap();
+    let column = prefix.rsplit('\n').next().unwrap().encode_utf16().count();
+    let card_delta = "列表] components: {".encode_utf16().count();
+    let (spans, rest) = data.as_chunks::<5>();
+    assert!(rest.is_empty());
+    assert_eq!(spans[0], [1, 0, 5, 0, 0]); // guide
+    assert_eq!(spans[1], [0, column, 2, 2, 0]); // 列表
+    assert_eq!(spans[2], [0, card_delta, 4, 1, 0]); // Card
+    assert_eq!(spans[3], [1, 10, 5, 2, 0]); // ready
+    c.edit(
+        file,
+        2,
+        &source.replace("confirm: true", "hide_empty: true"),
+    );
+    assert!(c.check(file).contains("未通过"));
+    assert_eq!(
+        c.diagnostics(file)["diagnostics"][0]["range"]["start"]["line"],
+        7
+    );
+    c.shutdown();
+}
+
+#[test]
 fn dependency_edits_recheck_the_unchanged_root_and_close_restores_disk() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("含 空格 🦀");

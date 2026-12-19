@@ -57,11 +57,15 @@ pub(super) fn bind(packs: &Packages, plan: &mut CompiledPackSet) -> Check<Vec<Bl
         .order
         .iter()
         .map(|doc| {
-            plan.resolve_types_with(doc, |name| {
+            let mut bound = plan.resolve_types_with(doc, |name| {
                 packs
                     .resolve(doc, name, |d, n| d.enums.contains_key(n))
                     .map(|_| ())
-            })
+            })?;
+            if let Some(guide) = &mut bound.guide {
+                guide::resolve(packs, doc, guide)?;
+            }
+            Ok(bound)
         })
         .collect()
 }

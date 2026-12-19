@@ -1,5 +1,6 @@
 mod actions;
 mod graph;
+mod guides;
 mod queries;
 
 use super::{
@@ -20,11 +21,13 @@ pub(super) fn lower_with_diagnostics(
     let mut meter = BudgetMeter::new(BudgetLimit::default());
     let mut ordinal = 0x8000_0000;
     let mut routes = BTreeMap::new();
+    let (mut compiled, focus) = guide::collect(packs, &plan.enums)?;
     for &doc in &packs.order {
         let mut cx = Lower {
             packs,
             doc,
             plan,
+            focus: &focus,
             meter: &mut meter,
             ordinal: &mut ordinal,
             on: None,
@@ -32,10 +35,12 @@ pub(super) fn lower_with_diagnostics(
             diagnostics: diagnostics.as_deref_mut(),
         };
         cx.declarations()?;
+        cx.pack_guide(&mut compiled)?;
         cx.actions()?;
         cx.queries()?;
     }
     actions::check_cycles(&routes)?;
+    guide::finish(packs, plan, compiled)?;
     for hooks in plan.extension_hooks.values_mut() {
         hooks.sort_by(|a, b| (&a.pack_id, &a.hook_name).cmp(&(&b.pack_id, &b.hook_name)));
     }
@@ -46,6 +51,7 @@ struct Lower<'a, 'p> {
     packs: &'a Packages<'a>,
     doc: &'a BlueprintDoc,
     plan: &'p mut CompiledPackSet,
+    focus: &'p Env,
     meter: &'p mut BudgetMeter,
     ordinal: &'p mut u32,
     on: Option<String>,

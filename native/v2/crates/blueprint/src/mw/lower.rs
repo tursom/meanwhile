@@ -40,7 +40,14 @@ struct Lower<'a> {
     metadata: usize,
 }
 
-const SECTIONS: [&str; 5] = ["indexes", "actions", "queries", "views", "reactions"];
+const SECTIONS: [&str; 6] = [
+    "guide",
+    "indexes",
+    "actions",
+    "queries",
+    "views",
+    "reactions",
+];
 
 pub(super) fn lower(parsed: Parsed) -> Result<Document, Diagnostic> {
     let mut lower = Lower {
@@ -67,7 +74,11 @@ pub(super) fn lower(parsed: Parsed) -> Result<Document, Diagnostic> {
     lower.declare_members(&parsed.members)?;
     for section in SECTIONS {
         for d in parsed.declarations.iter().filter(|d| d.section == section) {
-            lower.declaration(d)?;
+            if section == "guide" {
+                lower.doc.doc["guide"] = lower.guide_fields(&d.spec, "guide")?;
+            } else {
+                lower.declaration(d)?;
+            }
         }
     }
     for m in &parsed.members {
@@ -125,6 +136,37 @@ fn first_read(mut e: &Expr, owner: &str, fields: &Value) -> bool {
 }
 
 impl<'a> Lower<'a> {
+    // The pack guide is a singleton, not a map of named declarations. Each
+    // when is independent: no guard, parameter or presence facts carry over.
+    fn guide_fields(&mut self, fields: &Object, path: &str) -> Result<Value> {
+        let mut result = Map::new();
+        for (key, node) in fields {
+            let value = match node {
+                Node::Json(value) => value.clone(),
+                Node::Object(fields) => self.guide_fields(fields, &format!("{path}.{key}"))?,
+                Node::List(notes) => {
+                    let mut values = Vec::with_capacity(notes.len());
+                    for (i, note) in notes.iter().enumerate() {
+                        let Node::Object(note) = note else {
+                            unreachable!()
+                        };
+                        values.push(self.guide_fields(note, &format!("{path}.{key}.{i}"))?);
+                    }
+                    Value::Array(values)
+                }
+                Node::Expr(e) => {
+                    self.doc.locations.insert(format!("{path}.{key}"), e.span);
+                    let expr = self.render(e, &mut Scope::default())?;
+                    self.charge(e.span, expr.chars().count())?;
+                    Value::String(expr)
+                }
+                Node::Body(_) => unreachable!(),
+            };
+            result.insert(key.clone(), value);
+        }
+        Ok(Value::Object(result))
+    }
+
     fn charge(&mut self, span: Span, chars: usize) -> Result<()> {
         if self.remaining == 0 || chars > self.output {
             return Err(span.error("member expansion exceeds blueprint budget"));

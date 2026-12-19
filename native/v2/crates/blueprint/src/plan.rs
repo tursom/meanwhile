@@ -193,6 +193,17 @@ pub struct CompiledEnum {
     pub values: std::collections::BTreeSet<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledGuide {
+    pub packs: BTreeMap<String, PackGuide<ExprPlanId>>,
+    /// The slot layout used by every guide condition, across all packages.
+    pub focus_order: Vec<String>,
+    pub focus: BTreeMap<String, FocusVarSpec>,
+    pub action_aliases: BTreeMap<String, String>,
+    pub query_aliases: BTreeMap<String, String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompiledPackSet {
@@ -212,6 +223,8 @@ pub struct CompiledPackSet {
     pub queries: BTreeMap<String, QueryPlan>,
     pub views: BTreeMap<String, ViewPlan>,
     pub source_map: BTreeMap<u32, SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<CompiledGuide>,
 }
 impl Default for CompiledPackSet {
     fn default() -> Self {
@@ -231,6 +244,7 @@ impl Default for CompiledPackSet {
             queries: BTreeMap::new(),
             views: BTreeMap::new(),
             source_map: BTreeMap::new(),
+            guide: None,
         }
     }
 }

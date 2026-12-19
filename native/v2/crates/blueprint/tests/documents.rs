@@ -88,6 +88,7 @@ fn creation_fields_and_compiled_component_keys_roundtrip() {
     }
 
     let plan = ActionPlan {
+        guide: None,
         params: Default::default(),
         required_perm: ActionPerm::Write,
         guards: vec![],

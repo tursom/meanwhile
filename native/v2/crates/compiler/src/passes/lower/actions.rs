@@ -34,9 +34,11 @@ impl<'a> Lower<'a, '_> {
                 .map(|(i, src)| self.typed(&env, &format!("{path}.guards.{i}"), src, Ty::Bool))
                 .collect::<Check<_>>()?;
             let body = self.body(env, &path, &spec.body)?;
+            let guide = self.action_guide(&path, spec.guide.as_ref())?;
             self.plan.actions.insert(
                 format!("{}.{name}", doc.pack.id),
                 ActionPlan {
+                    guide,
                     params: spec.params.clone(),
                     required_perm: spec.required_perm,
                     guards,

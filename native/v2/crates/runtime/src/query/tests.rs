@@ -77,6 +77,7 @@ impl Fixture {
         packs.queries.insert(
             "p.q".into(),
             QueryPlan {
+                guide: None,
                 params: BTreeMap::new(),
                 body,
             },
@@ -608,6 +609,7 @@ fn empty_rows_never_create_a_parameter_projection_or_overlay_request() {
     f.packs.views.insert(
         "p.v".into(),
         QueryPlan {
+            guide: None,
             params: BTreeMap::from([("x".into(), "int".into())]),
             body: vec![project],
         },

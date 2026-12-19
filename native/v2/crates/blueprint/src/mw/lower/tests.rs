@@ -197,3 +197,124 @@ fn repeated_calls_share_one_expansion_budget() {
         "member expansion exceeds blueprint budget"
     );
 }
+
+#[test]
+fn pack_guide_qualifies_references_and_resolves_forward_functions() {
+    let src = "pack demo.ui @1 use base.data @1
+         guide {
+             title:'面板' role:'浏览'
+             focus:{x:node from Current, y:edge? from base.data::Link,
+                    n:int default -1, s:base.data::Status? default null,}
+             entry:[Home, base.data::All,] rules:['one', 'two',]
+             lenses:{main:{label:'主' summary:'详情'
+                 when: ready(x) and x has C and x:C.ok() views:[Home, base.data::All,]},}
+             components:{C:{label:'本地' summary:'详情' fields:{n:'数量',}}, base.data::D:{},}
+             note:'first'
+             note when x:C.n > n: 'second'
+             note when base.data::test(x): 'third'
+         }
+         fn ready(x:node) -> bool { return x has C }
+         fn ok() on C -> bool { return true }
+         component C on node {n:int}";
+    let doc = parse(src).unwrap();
+    assert_eq!(
+        doc.doc["guide"],
+        json!({
+            "title":"面板", "role":"浏览",
+            "focus":{
+                "x":{"type":"ref(node)","from_query":"demo.ui.Current"},
+                "y":{"type":"optional(ref(edge))","from_query":"base.data.Link"},
+                "n":{"type":"int","default":-1},
+                "s":{"type":"optional(base.data.Status)","default":null}
+            },
+            "rules":["one","two"], "entry":["demo.ui.Home","base.data.All"],
+            "lenses":{"main":{
+                "label":"主", "summary":"详情",
+                "when":"ready(x) and has(x, C) and __mw_1_C_ok(x)",
+                "views":["demo.ui.Home","base.data.All"]
+            }},
+            "components":{
+                "demo.ui.C":{"label":"本地","summary":"详情","fields":{"n":"数量"}},
+                "base.data.D":{}
+            },
+            "notes":[{"text":"first"}, {"when":"get(x, C.n) > n","text":"second"},
+                     {"when":"base.data.test(x)","text":"third"}]
+        })
+    );
+    for (path, reference) in [
+        ("guide.focus.x.from_query", "Current"),
+        ("guide.entry[1]", "base"),
+        ("guide.lenses.main.views.0", "Home"),
+        ("guide.components.demo.ui.C", "C"),
+    ] {
+        let span = doc.locate(path);
+        assert_eq!(&src[span.start..span.end], reference, "{path}");
+    }
+    assert_eq!(doc.locate("guide.lenses.main.when").line, 8);
+    assert_eq!(doc.locate("guide.notes[1].when").line, 11);
+    assert_eq!(doc.external_calls[0].name, "base.data.test");
+    assert_eq!(
+        doc.blueprint().unwrap().guide.unwrap().focus["s"].default,
+        Some(json!(null))
+    );
+}
+
+#[test]
+fn operation_guides_are_metadata_not_guards_or_query_steps() {
+    let doc = parse(
+        "pack p @1
+         action A(a:int) requires write {
+             guide {alias:'a' label:'A' summary:'go' when: ready(x) when_blocked:'no'
+                    confirm:false lens:'main' bind:{a:x,} params:{a:'value'}}
+             guard a > 0 let b = a
+         }
+         query Q(a:int) {
+             guide {alias:'q' label:'Q' summary:'read' when: x > 0 hide_empty:true
+                    params:{a:'value'} fields:{result:'result'} bind:{a:x}}
+             scan idx prefix (a) limit 1 project {result:a}
+         }
+         view V() {guide {when: ready(x)} project {n:1}}
+         fn ready(x:int) -> bool {return x > 0}",
+    )
+    .unwrap();
+    let action = &doc.doc["actions"]["A"];
+    assert_eq!(
+        action["guide"],
+        json!({
+            "alias":"a", "label":"A", "summary":"go", "when":"ready(x)", "when_blocked":"no",
+            "confirm":false, "lens":"main", "bind":{"a":"x"}, "params":{"a":"value"}
+        })
+    );
+    assert_eq!(action["guards"], json!(["a > 0"]));
+    assert_eq!(action["body"], json!([{"op":"let","name":"b","value":"a"}]));
+    let query = &doc.doc["queries"]["Q"];
+    assert_eq!(
+        query["guide"],
+        json!({
+            "alias":"q", "label":"Q", "summary":"read", "when":"x > 0", "hide_empty":true,
+            "params":{"a":"value"}, "fields":{"result":"result"}, "bind":{"a":"x"}
+        })
+    );
+    assert_eq!(query["body"][0]["op"], "index_range");
+    assert_eq!(query["body"][1]["op"], "project");
+    assert_eq!(doc.locate("queries.Q.guide.when").line, 8);
+    assert_eq!(doc.locate("views.V.body.0").line, 12);
+    let ast = doc.blueprint().unwrap();
+    assert_eq!(
+        ast.views["V"].guide.as_ref().unwrap().when.as_deref(),
+        Some("ready(x)")
+    );
+}
+
+#[test]
+fn empty_guide_blocks_preserve_unguided_json() {
+    let src = "pack p @1 guide {} action A() requires read {guide {}}
+               view V() {guide {} project {}} query Q() {guide {} project {}}";
+    let legacy = parse(&src.replace("guide {}", "")).unwrap();
+    let guided = parse(src).unwrap();
+    assert_eq!(guided.json(), legacy.json());
+    assert_eq!(
+        serde_json::to_vec(&guided.blueprint().unwrap()).unwrap(),
+        serde_json::to_vec(&legacy.blueprint().unwrap()).unwrap()
+    );
+}

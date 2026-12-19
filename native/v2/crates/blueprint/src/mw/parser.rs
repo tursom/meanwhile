@@ -64,6 +64,12 @@ struct Parser<'t, 'a> {
     eof: Token<'a>,
     parsed: Parsed,
     reactions: usize,
+    // query() consumes its own opening brace. Only that brace can
+    // introduce a guide, not a record or match later in the query.
+    query_open: Option<String>,
+    query_guide: Object,
+    note_condition: bool,
+    qualifier_budget: usize,
     // A malformed declaration must not reserve field names during recovery.
     pending: BTreeMap<String, Span>,
     source_items: Option<&'t mut Vec<SourceItem>>,
@@ -92,6 +98,10 @@ impl<'t, 'a> Parser<'t, 'a> {
                 members: Vec::new(),
             },
             reactions: 0,
+            query_open: None,
+            query_guide: Object::new(),
+            note_condition: false,
+            qualifier_budget: 8 << 20,
             pending: BTreeMap::new(),
             source_items: None,
         })
@@ -156,12 +166,22 @@ impl<'t, 'a> Parser<'t, 'a> {
         if self.text() != text {
             return false;
         }
+        // A selector requires an identifier. In `note when expr: STRING`
+        // leave the final colon for the enclosing note production.
+        if self.note_condition && text == ":" && self.peek(1).kind == super::TokenKind::String {
+            return false;
+        }
         self.pos += 1;
         true
     }
 
     fn expect(&mut self, text: &str) -> PResult<()> {
         if self.eat(text) {
+            if text == "{" {
+                if let Some(path) = self.query_open.take() {
+                    self.query_guide = self.operation_guide(&path, false)?;
+                }
+            }
             return Ok(());
         }
         let got = match self.text() {

@@ -80,6 +80,13 @@ impl Context<'_> {
             return;
         }
         if at == self.item.tokens.start || (at >= self.item.tokens.end && self.item.complete) {
+            if !self.packs[0]
+                .items
+                .iter()
+                .any(|s| s.kind == "guide" && s.complete)
+            {
+                out.keywords(&["guide"]);
+            }
             if matches!(self.decl.kind, "pack" | "use") {
                 out.keywords(&["use"]);
             }
@@ -101,6 +108,12 @@ impl Context<'_> {
             return;
         }
         if let Some(&open) = self.opens.last() {
+            if let Some(bindings) = self.guide_bindings() {
+                for symbol in bindings {
+                    out.symbol(symbol, None);
+                }
+                return;
+            }
             if (at == open + 1 || prev == ",") && self.labels(open, out) {
                 return;
             }
@@ -169,9 +182,10 @@ impl Context<'_> {
                 }
                 if path.role == Role::Type && path.start == path.name && self.decl.kind != "extend"
                 {
-                    out.keywords(&[
-                        "node", "edge", "ref", "int", "float", "bool", "str", "decimal", "rational",
-                    ]);
+                    out.keywords(&["node", "edge", "ref", "int", "float", "bool", "str"]);
+                    if !self.in_guide() {
+                        out.keywords(&["decimal", "rational"]);
+                    }
                 }
                 for (file, p) in self.packs.iter().enumerate() {
                     if path.start != path.name {
@@ -208,9 +222,22 @@ impl Context<'_> {
                 }
                 return;
             }
+            if self.in_guide() {
+                self.guide_keywords(open, out);
+                return;
+            }
             if self.text(open) == "{"
                 && (self.has(open, Role::Body) || self.has(open, Role::LoopBody))
             {
+                let first = at == open + 1;
+                let after_guide = self.guide.as_ref().is_some_and(|g| g.end == at);
+                if first
+                    && self.has(open, Role::Body)
+                    && self.decl.owner.is_none()
+                    && matches!(self.decl.kind, "action" | "query" | "view")
+                {
+                    out.keywords(&["guide"]);
+                }
                 match self.decl.kind {
                     "action" | "on" => {
                         if at > open + 1 && self.statement_keywords(out) {
@@ -220,7 +247,7 @@ impl Context<'_> {
                             && self.last(at.saturating_sub(1), Role::Statement).is_none()
                         {
                             out.keywords(&["guard"]);
-                            if at > open + 1 && self.before(at - 1) != "else" {
+                            if !first && !after_guide && self.before(at - 1) != "else" {
                                 out.add("else", 14, "守卫拒绝原因", "else \"${1:拒绝原因}\"", true);
                             }
                         }
@@ -230,7 +257,7 @@ impl Context<'_> {
                         ]);
                     }
                     "query" | "view" => {
-                        if open + 1 == at {
+                        if first || after_guide {
                             out.keywords(&["first", "scan"]);
                         }
                         out.keywords(&["project"]);
@@ -257,6 +284,58 @@ impl Context<'_> {
             ("fn", ")") => out.keywords(&["on", "->"]),
             ("component" | "index", _) => out.keywords(&["on"]),
             _ => {}
+        }
+    }
+
+    fn guide_keywords(&self, open: usize, out: &mut Suggestions<'_>) {
+        let guide = self.guide.as_ref().unwrap();
+        let prev = self.before(self.at);
+        if open == guide.start {
+            if prev == ":" {
+                if matches!(self.before(self.at - 1), "confirm" | "hide_empty") {
+                    out.keywords(&["true", "false"]);
+                }
+                return;
+            }
+            match self.decl.kind {
+                "guide" => {
+                    if prev == "note" {
+                        out.keywords(&["when"]);
+                    } else {
+                        out.keywords(&[
+                            "title",
+                            "role",
+                            "focus",
+                            "rules",
+                            "entry",
+                            "lenses",
+                            "components",
+                            "note",
+                        ]);
+                    }
+                }
+                _ => {
+                    out.keywords(&["alias", "label", "summary", "when", "bind", "params"]);
+                    if self.decl.kind == "action" {
+                        out.keywords(&["when_blocked", "confirm", "lens"]);
+                    } else {
+                        out.keywords(&["hide_empty", "fields"]);
+                    }
+                }
+            }
+        } else if self.decl.kind == "guide" && self.text(open) == "{" {
+            match self.opens.as_slice() {
+                [_, _] if self.text(open - 2) == "focus" && !matches!(prev, "{" | ",") => {
+                    out.keywords(&["default", "from"]);
+                }
+                [_, map, _] if self.text(map - 2) == "lenses" => {
+                    out.keywords(&["label", "summary", "when", "views"]);
+                }
+                [_, map, _] if self.text(map - 2) == "components" => {
+                    out.keywords(&["label", "summary", "fields"]);
+                }
+                _ => {}
+            }
         }
     }
 

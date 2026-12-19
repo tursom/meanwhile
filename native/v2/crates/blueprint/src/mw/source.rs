@@ -29,6 +29,8 @@ pub enum SourceRole {
     TypeEnd,
     Owner,
     Component,
+    /// A view or query reference (guide entry, lens views, or focus source).
+    View,
     Event,
     Index,
     Hook,

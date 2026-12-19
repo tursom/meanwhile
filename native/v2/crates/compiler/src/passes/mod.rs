@@ -4,6 +4,7 @@ mod digest;
 mod enums;
 pub mod evolution;
 mod expr;
+mod guide;
 mod lower;
 pub mod migration;
 mod schema;

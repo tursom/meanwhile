@@ -26,6 +26,132 @@ fn location(uri: &str, source: &str, needle: &str, len: usize) -> Value {
 }
 
 #[test]
+fn guide_read_references_use_the_declared_namespace_and_dependency() {
+    let lib = "pack lib.ui @1\ncomponent Card on node { title: str }\n\
+               view Card() { project { title: 'hi' } }\n\
+               fn Card() -> bool { return true }\n\
+               query Current() { project { n: 1 } }\n\
+               guide { focus: { active: bool default true } }";
+    let deps = [(DEP, lib)];
+    let head = "pack p @1 use lib.ui @1\nview Local() { project { n: 1 } }\nguide { ";
+    for (body, needle, name) in [
+        ("entry: [lib.ui::Ca|rd]", "Card() {", "Card"),
+        (
+            "focus: { n: int from lib.ui::Cur|rent }",
+            "Current()",
+            "Current",
+        ),
+        (
+            "lenses: { one: { views: [lib.ui::Car|d] } }",
+            "Card() {",
+            "Card",
+        ),
+        ("components: { lib.ui::Car|d: {} }", "Card on", "Card"),
+        (
+            "components: { lib.ui::Card: { fields: { ti|tle: '标题' } } }",
+            "title: str",
+            "title",
+        ),
+        ("note when lib.ui::Ca|rd(): 'ok'", "Card() ->", "Card"),
+        ("note when act|ive: 'ok'", "active: bool", "active"),
+    ] {
+        assert_eq!(
+            marked("definition", &format!("{head}{body} }}"), &deps),
+            location(DEP, lib, needle, name.len()),
+            "{body}"
+        );
+    }
+    let local = format!("{head}entry: [Loc|al] }}");
+    assert_eq!(
+        marked("definition", &local, &deps),
+        location(CURRENT, head, "Local()", 5)
+    );
+    assert!(marked("definition", &format!("{head}entry: [Ca|rd] }}"), &deps).is_null());
+    let items = marked("completion", &format!("{head}entry: [Local, |] }}"), &deps);
+    let names: Vec<_> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| &v["textEdit"]["newText"])
+        .collect();
+    assert_eq!(names, ["Local", "lib.ui::Card", "lib.ui::Current"]);
+    let items = marked(
+        "completion",
+        &format!("{head}focus: {{ n: int from lib.ui::Cu|"),
+        &deps,
+    );
+    assert_eq!(items[0]["textEdit"]["newText"], "Current");
+}
+
+#[test]
+fn guide_yaml_focus_and_view_have_no_synthetic_location() {
+    let yaml = "pack: {id: lib, version: 1}\nguide: {focus: {active: {type: bool}}}\n\
+                views: {Overview: {params: {}, body: []}}";
+    let deps = [("file:///lib.yaml", yaml)];
+    let head = "pack p @1 use lib @1 guide { ";
+    for (body, signature) in [
+        ("note when act|ive: 'ok'", "active: bool"),
+        ("entry: [lib::Over|view]", "view Overview"),
+    ] {
+        let src = format!("{head}{body} }}");
+        assert!(marked("definition", &src, &deps).is_null());
+        assert!(marked("hover", &src, &deps)["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains(signature));
+    }
+    let src = format!("{head}focus: {{ active: bool default true }} note when act|ive: 'ok' }}");
+    assert_eq!(
+        marked("definition", &src, &deps),
+        location(CURRENT, &src, "active: bool", 6)
+    );
+}
+
+#[test]
+fn guide_focus_is_not_an_operation_parameter_or_a_body_local() {
+    let head = "pack p @1\nguide { focus: { who: node, guide: bool } }\n\
+                component C on node { ok: bool }\n\
+                fn ready() on C -> bool { return self:C.ok }\n";
+    let action = format!("{head}action Do(who: node, other: int) requires write {{ guide {{ ");
+    for (tail, needle, name) in [
+        ("when: wh|o:C.ready()", "who: node, guide", "who"),
+        ("when: who:C.re|ady()", "ready() on", "ready"),
+        ("when: gu|ide", "guide: bool", "guide"),
+        ("bind: { wh|o: who }", "who: node, other", "who"),
+        ("bind: { who: wh|o }", "who: node, guide", "who"),
+        ("params: { ot|her: '说明' }", "other: int", "other"),
+        ("} guard wh|o has C", "who: node, other", "who"),
+    ] {
+        let source = format!("{action}{tail}");
+        assert_eq!(
+            marked("definition", &source, &[]),
+            location(CURRENT, &action, needle, name.len()),
+            "{tail}"
+        );
+    }
+    assert_eq!(
+        labels(&format!("{action}bind: {{ who: |")),
+        ["who", "guide"]
+    );
+    assert!(marked("definition", &format!("{action}when: ot|her"), &[]).is_null());
+    assert!(marked("definition", &format!("{action}}} guard gu|ide"), &[]).is_null());
+    for kind in ["query", "view"] {
+        let prefix = format!("{head}{kind} Q(other: int) {{ guide {{ ");
+        let names = labels(&format!("{prefix}when: |"));
+        assert!(names.iter().any(|n| n == "who") && !names.iter().any(|n| n == "other"));
+        let body = labels(&format!("{prefix}}} |"));
+        assert!(body.iter().any(|n| n == "scan") && !body.iter().any(|n| n == "guide"));
+        assert_eq!(labels(&format!("{prefix}hi|")), ["hide_empty"]);
+    }
+    assert_eq!(labels("pack p @1 gui|"), ["guide"]);
+    assert_eq!(labels("pack p @1 guide { ent|"), ["entry"]);
+    assert_eq!(labels(&format!("{action}con|")), ["confirm"]);
+    let outline = request("textDocument/documentSymbol", head, 0, &[]);
+    assert_eq!(outline[1]["name"], "guide");
+    assert_eq!(outline[1]["children"][1]["detail"], "guide: bool");
+}
+
+#[test]
 fn native_math_signature_and_completion() {
     let math = include_str!("../../../../packs/std/math/blueprint.mw");
     let deps = [("file:///math.mw", math)];
