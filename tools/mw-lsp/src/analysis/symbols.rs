@@ -1,0 +1,316 @@
+//! Index source declarations, not expanded/compiled actions. A symbol is owned
+//! by a snapshot; a missing span is distinct from a definition at byte zero.
+use super::*;
+use meanwhile_blueprint::mw::{Document, Span};
+
+#[derive(Clone, Default)]
+pub(super) struct Symbol {
+    pub file: usize,
+    pub kind: &'static str,
+    pub name: String,
+    pub owner: Option<String>,
+    pub signature: String,
+    pub children: Vec<Symbol>,
+    pub selection: Option<Span>,
+    whole: Option<Span>,
+    pub complete: bool,
+}
+
+impl Symbol {
+    pub fn local(name: &str, ty: &str, selection: Option<Span>) -> Self {
+        Self {
+            kind: "value",
+            name: name.into(),
+            signature: format!("{name}: {ty}"),
+            selection,
+            ..Self::default()
+        }
+    }
+
+    pub fn outline(&self, lines: &crate::position::Lines<'_>) -> Option<Value> {
+        let span = self.whole?;
+        let name = self.selection?;
+        let kind = match self.kind {
+            "pack" => 4,
+            "use" => 2,
+            "component" => 5,
+            "facet" => 23,
+            "event" | "on" => 24,
+            "enum" | "extend" => 10,
+            "property" => 7,
+            "field" => 8,
+            "parameter" => 13,
+            "index" => 20,
+            _ if self.owner.is_some() => 6,
+            _ => 12,
+        };
+        let title = match self.kind {
+            "on" => format!("on {}", self.name),
+            "extend" => format!("extend enum {}", self.name),
+            _ => self.name.clone(),
+        };
+        let children: Vec<_> = self
+            .children
+            .iter()
+            .filter_map(|s| s.outline(lines))
+            .collect();
+        Some(json!({"name":title, "detail":self.signature,"kind":kind,
+            "range":lines.range(span.start,span.end), "selectionRange":lines.range(name.start,name.end),
+            "children":children}))
+    }
+}
+
+pub(super) struct Pack<'a> {
+    pub uri: &'a str,
+    pub source: &'a str,
+    pub id: String,
+    pub version: String,
+    // In MW files this is parallel to SourceAnalysis.items, even for errors.
+    pub items: Vec<Symbol>,
+}
+
+impl<'a> Pack<'a> {
+    pub fn mw(uri: &'a str, source: &'a str, file: usize, syntax: &SourceAnalysis<'_>) -> Self {
+        let mut pack = Self {
+            uri,
+            source,
+            id: String::new(),
+            version: String::new(),
+            items: Vec::new(),
+        };
+        for item in &syntax.items {
+            let sym = declaration(syntax, item, file);
+            if sym.kind == "pack" && item.complete {
+                pack.id.clone_from(&sym.name);
+                pack.version = syntax.tokens[item.tokens.end - 1].text.into();
+            }
+            pack.items.push(sym);
+        }
+        pack
+    }
+
+    pub fn dependency(uri: &'a str, source: &'a str, file: usize) -> Self {
+        let format = uri
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !matches!(format.as_str(), "yaml" | "yml" | "json") {
+            return Self::mw(uri, source, file, &mw::analyze_source(source));
+        }
+        let mut pack = Self {
+            uri,
+            source,
+            id: String::new(),
+            version: String::new(),
+            items: Vec::new(),
+        };
+        let Ok(doc) = Document::from_source(source, &format) else {
+            return pack;
+        };
+        let Some(version) = doc.doc["pack"]["version"].as_u64() else {
+            return pack;
+        };
+        pack.id = doc.id().into();
+        pack.version = version.to_string();
+        for (section, kind, keys) in [
+            ("components", "component", "fields"),
+            ("occurrences", "event", "fields"),
+            ("predicates", "predicate", "params"),
+            ("capabilities", "capability", ""),
+            ("indexes", "index", ""),
+            ("extension_points", "hook", "params"),
+            ("enums", "enum", ""),
+        ] {
+            let Some(decls) = doc.doc[section].as_object() else {
+                continue;
+            };
+            for (name, spec) in decls {
+                let mut symbol = Symbol {
+                    file,
+                    kind,
+                    name: name.clone(),
+                    signature: format!("{kind} {name}"),
+                    complete: true,
+                    ..Symbol::default()
+                };
+                if let Some(params) = spec[keys].as_object() {
+                    for (key, p) in params {
+                        let Some(ty) = p.as_str().or_else(|| p["type"].as_str()) else {
+                            continue;
+                        };
+                        symbol.children.push(Symbol {
+                            file,
+                            kind: if keys == "params" {
+                                "parameter"
+                            } else {
+                                "field"
+                            },
+                            name: key.clone(),
+                            signature: format!("{key}: {}", mw_type(ty)),
+                            complete: true,
+                            ..Symbol::default()
+                        });
+                    }
+                }
+                if matches!(kind, "predicate" | "event" | "hook") {
+                    let labels: Vec<_> = symbol
+                        .children
+                        .iter()
+                        .map(|s| s.signature.as_str())
+                        .collect();
+                    symbol
+                        .signature
+                        .push_str(&format!("({})", labels.join(", ")));
+                }
+                pack.items.push(symbol);
+            }
+        }
+        pack
+    }
+}
+
+fn mw_type(ty: &str) -> String {
+    let mut ty = ty;
+    let mut suffix = Vec::new();
+    while let Some(inner) = ty.strip_suffix(')') {
+        if let Some(list) = inner.strip_prefix("list(") {
+            suffix.push(']');
+            ty = list;
+        } else if let Some(opt) = inner.strip_prefix("optional(") {
+            suffix.push('?');
+            ty = opt;
+        } else {
+            break;
+        }
+    }
+    let mut name = "[".repeat(suffix.iter().filter(|c| **c == ']').count());
+    match ty {
+        "ref(node)" => name.push_str("node"),
+        "ref(edge)" => name.push_str("edge"),
+        _ => {
+            if let Some((pack, id)) = ty.rsplit_once('.') {
+                name.push_str(&format!("{pack}::{id}"))
+            } else {
+                name.push_str(ty)
+            }
+        }
+    }
+    name.extend(suffix.into_iter().rev());
+    name
+}
+
+fn declaration(syntax: &SourceAnalysis<'_>, item: &SourceItem, file: usize) -> Symbol {
+    let tokens = &syntax.tokens;
+    let start = item.tokens.start;
+    let end = item.tokens.end;
+    let text = |i: usize| tokens.get(i).map_or("", |t| t.text);
+    let span = |i: usize, j: usize| Span {
+        end: tokens[j - 1].span.end,
+        ..tokens[i].span
+    };
+    let joined = |i: usize, j: usize| tokens[i..j].iter().map(|t| t.text).collect::<String>();
+    let at = |role| item.roles.iter().find(|(_, r)| *r == role).map(|(i, _)| *i);
+    let kind = match text(start) {
+        "pack" => "pack",
+        "use" => "use",
+        "component" => "component",
+        "facet" => "facet",
+        "index" => "index",
+        "enum" | "open" => "enum",
+        "extend" => "extend",
+        "predicate" => "predicate",
+        "capability" => "capability",
+        "event" => "event",
+        "hook" => "hook",
+        "action" => "action",
+        "property" => "property",
+        "fn" => "fn",
+        "on" => "on",
+        "view" => "view",
+        "query" => "query",
+        _ => return Symbol::default(),
+    };
+    let first = start
+        + if matches!(text(start), "extend" | "open") {
+            2
+        } else {
+            1
+        };
+    let mut sym = Symbol {
+        file,
+        kind,
+        complete: item.complete,
+        ..Symbol::default()
+    };
+    if first >= end || tokens[first].kind != TokenKind::Identifier {
+        return sym;
+    }
+    let mut last = first;
+    if matches!(kind, "pack" | "use" | "extend" | "on") {
+        while last + 2 < end
+            && matches!(text(last + 1), "." | "::")
+            && tokens[last + 2].kind == TokenKind::Identifier
+        {
+            last += 2;
+        }
+    }
+    sym.name = joined(first, last + 1);
+    sym.selection = Some(span(first, last + 1));
+    sym.whole = Some(span(start, end));
+    sym.owner = at(Role::Owner)
+        .filter(|i| *i < end)
+        .map(|i| text(i).to_owned());
+    let mut header = at(Role::Body).unwrap_or(end).min(end);
+    if matches!(kind, "predicate" | "capability") {
+        header = (first..header).find(|&i| text(i) == "=").unwrap_or(header);
+    }
+    // Render significant source tokens only: never interpret a comment as markup.
+    for i in start..header {
+        if i > start
+            && !matches!(text(i), "(" | ")" | ":" | "," | "." | "::" | "]" | "?")
+            && !matches!(text(i - 1), "(" | "." | "::" | "[" | "@")
+        {
+            sym.signature.push(' ');
+        }
+        sym.signature.push_str(text(i));
+    }
+    let mut pending = None;
+    for &(i, role) in &item.roles {
+        match role {
+            Role::Field | Role::Parameter => pending = Some((i, role)),
+            Role::FieldEnd if i <= end => {
+                if let Some(field) = sym.children.last_mut() {
+                    if let Some(whole) = field.whole.as_mut() {
+                        whole.end = tokens[i - 1].span.end;
+                    }
+                }
+            }
+            Role::TypeEnd => {
+                let Some((key, r)) = pending.take() else {
+                    continue;
+                };
+                if i > end || i <= key + 2 {
+                    continue;
+                }
+                let name = text(key);
+                sym.children.push(Symbol {
+                    file,
+                    kind: if r == Role::Field || kind == "event" {
+                        "field"
+                    } else {
+                        "parameter"
+                    },
+                    name: name.into(),
+                    signature: format!("{name}: {}", joined(key + 2, i)),
+                    whole: Some(span(key, i)),
+                    selection: Some(tokens[key].span),
+                    complete: true,
+                    ..Symbol::default()
+                });
+            }
+            _ => {}
+        }
+    }
+    sym
+}

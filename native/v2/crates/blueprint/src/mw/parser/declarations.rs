@@ -53,6 +53,7 @@ impl Parser<'_, '_> {
         let mut seen = BTreeSet::new();
         let mut params = Vec::new();
         self.items(")", |p, t| {
+            p.note(SourceRole::Parameter);
             let name = p.ident()?;
             if !seen.insert(name) || (!event && reserved(name)) {
                 return Err(t
@@ -70,9 +71,11 @@ impl Parser<'_, '_> {
     }
 
     fn fields(&mut self, owner: &str) -> PResult<Map<String, Value>> {
+        self.note(SourceRole::Body);
         self.expect("{")?;
         let mut fields = Map::new();
         self.items("}", |p, t| {
+            p.note(SourceRole::Field);
             let field = p.ident()?;
             p.mark(format!("{owner}.fields.{field}"), t.span)?;
             p.expect(":")?;
@@ -85,6 +88,7 @@ impl Parser<'_, '_> {
             if p.eat("=") {
                 schema["default"] = p.literal(0)?;
             }
+            p.note(SourceRole::FieldEnd);
             fields.insert(field.to_owned(), schema);
             Ok(())
         })?;
@@ -101,9 +105,9 @@ impl Parser<'_, '_> {
             spec.insert("edge_index".into(), plain(true));
         }
         if self.eat("requires") {
-            let mut requires = vec![self.name()?];
+            let mut requires = vec![self.reference(SourceRole::Component)?];
             while self.eat(",") && self.text() != "{" {
-                requires.push(self.name()?);
+                requires.push(self.reference(SourceRole::Component)?);
             }
             spec.insert("requires".into(), plain(requires));
         }
@@ -115,6 +119,7 @@ impl Parser<'_, '_> {
     }
 
     fn enumeration(&mut self, span: Span, open: bool) -> PResult<Object> {
+        self.note(SourceRole::Body);
         self.expect("{")?;
         let mut values = Vec::new();
         self.items("}", |p, _| {
@@ -133,7 +138,7 @@ impl Parser<'_, '_> {
 
     fn index(&mut self, span: Span) -> PResult<Object> {
         self.expect("on")?;
-        let mut spec = object([("target", plain(self.name()?))]);
+        let mut spec = object([("target", plain(self.reference(SourceRole::Component)?))]);
         if self.eat("where") {
             spec.insert("where".into(), Node::Expr(self.expr()?));
         }
@@ -142,6 +147,7 @@ impl Parser<'_, '_> {
         self.expect("(")?;
         let mut order = Vec::new();
         self.items(")", |p, _| {
+            p.note(SourceRole::OrderField);
             order.push(p.ident()?);
             Ok(())
         })?;
@@ -164,6 +170,7 @@ impl Parser<'_, '_> {
         let shadows = params
             .iter()
             .any(|(name, _)| matches!(name.as_str(), "start" | "end" | "checkpoint"));
+        self.note(SourceRole::Body);
         self.expect("{")?;
         let mut guards = Vec::new();
         while self.eat("guard") {
@@ -184,10 +191,11 @@ impl Parser<'_, '_> {
     fn reaction(&mut self, span: Span) -> PResult<()> {
         let name = self.reactions.to_string();
         self.mark(format!("reactions.{name}"), span)?;
-        let mut spec = object([("on", plain(self.name()?))]);
+        let mut spec = object([("on", plain(self.reference(SourceRole::Event)?))]);
         if self.eat("when") {
             spec.insert("where".into(), Node::Expr(self.expr()?));
         }
+        self.note(SourceRole::Body);
         self.expect("{")?;
         spec.insert("body".into(), Node::Body(self.body(false)?));
         self.parsed.declarations.push(Declaration {
@@ -211,7 +219,7 @@ impl Parser<'_, '_> {
             self.expect("enum")?;
         }
         let name = if kind == "extend" {
-            self.name()?
+            self.reference(SourceRole::Type)?
         } else {
             self.ident()?.to_owned()
         };
@@ -266,9 +274,11 @@ impl Parser<'_, '_> {
                     params = self.params(false, None)?;
                 }
                 self.expect("on")?;
+                self.note(SourceRole::Owner);
                 owner = Some(self.ident()?);
                 self.expect("->")?;
                 let returns = self.type_name()?;
+                self.note(SourceRole::Body);
                 self.expect("{")?;
                 self.expect("return")?;
                 let expr = self.expr()?;
@@ -278,6 +288,7 @@ impl Parser<'_, '_> {
             "action" => {
                 params = self.params(false, None)?;
                 if self.eat("on") {
+                    self.note(SourceRole::Owner);
                     owner = Some(self.ident()?);
                 }
                 self.action(&params)?
@@ -323,14 +334,19 @@ impl Parser<'_, '_> {
     }
 
     pub(super) fn document(mut self, mut errors: Option<&mut Vec<Diagnostic>>) -> PResult<Parsed> {
+        self.begin_item();
         match self.expect("pack").and_then(|_| self.header()) {
-            Ok((id, version)) => self.parsed.header["pack"] = json!({"id": id, "version": version}),
+            Ok((id, version)) => {
+                self.parsed.header["pack"] = json!({"id": id, "version": version});
+                self.end_item(true);
+            }
             Err(e) => self.synchronize(0, e, errors.as_deref_mut())?,
         }
         let mut seen = BTreeSet::new();
         let mut deps = Vec::new();
         let mut imports = true;
         while !self.text().is_empty() {
+            self.begin_item();
             let start = self.pos;
             let result = if imports && self.eat("use") {
                 self.dependency(&mut seen, &mut deps)
@@ -339,10 +355,12 @@ impl Parser<'_, '_> {
                 self.declaration()
             };
             match result {
-                Ok(()) => self
-                    .parsed
-                    .locations
-                    .extend(std::mem::take(&mut self.pending)),
+                Ok(()) => {
+                    self.end_item(true);
+                    self.parsed
+                        .locations
+                        .extend(std::mem::take(&mut self.pending));
+                }
                 Err(e) => self.synchronize(start + 1, e, errors.as_deref_mut())?,
             }
         }
@@ -361,6 +379,7 @@ impl Parser<'_, '_> {
         let Some(errors) = errors else {
             return Err(error);
         };
+        self.end_item(false);
         if errors.len() + 1 >= MAX_DIAGNOSTICS {
             return Err(error);
         }
@@ -374,7 +393,14 @@ impl Parser<'_, '_> {
         let mut line = 0;
         while !self.text().is_empty() {
             let t = self.here();
-            if self.pos >= failed_at
+            // In a source snapshot a dangling comma can make the parser
+            // consume the next declaration keyword as a field or expression.
+            // Reconsider that one token only, not the entire damaged body.
+            let consumed_keyword = self.source_items.is_some()
+                && self.pos + 1 == failed_at
+                && t.span.line > line
+                && is_ident(self.peek(1).text);
+            if (self.pos >= failed_at || consumed_keyword)
                 && (braces == 0 || t.span.line > line)
                 && (section(t.text).is_some() || t.text == "use")
                 && !(t.text == "event" && self.peek(1).text == ".")
@@ -389,6 +415,7 @@ impl Parser<'_, '_> {
             }
             self.pos += 1;
         }
+        self.end_item(false);
         Ok(())
     }
 }

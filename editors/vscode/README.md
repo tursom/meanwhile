@@ -1,0 +1,62 @@
+# Meanwhile Language Tools
+
+为 Meanwhile 蓝图 `.mw` 提供 VS Code 支持。首个目标为 **Linux x64 的工作区扩展宿主**（含在 Linux x64 上运行的 Remote SSH / WSL）。需要 VS Code 1.96 或更新版本。此版内置的 `mw-lsp` 需要 glibc 2.34 或更新版本和 `libgcc_s.so.1`。VSIX 已包含客户端运行依赖；安装、编辑和检查不需要 npm、Rust、Python、`mwc`、联网或启动 Meanwhile 服务。
+
+## 安装与使用
+
+在扩展视图选择 **从 VSIX 安装…**，或在目标宿主执行：
+
+```sh
+code --install-extension ./meanwhile-language-tools-linux-x64-0.1.0.vsix
+```
+
+打开工作区文件夹中的 `.mw`，或给未命名草稿选择 **Meanwhile** (`meanwhile-mw`)。仅在信任工作区内容时授予信任。
+
+- **静态功能**：TextMate 着色、`//` 注释、括号与引号、缩进、按缩进及 `// #region` / `// #endregion` 折叠。输入 `mwpack`、`mwuse`、`mwcomponent`、`mwaction`、`mwevent`、`mwon` 或 `mwquery` 插入片段。
+- **检查**：受信任时启动一份内置服务。打开、编辑、保存或候选依赖变化后查看问题面板。状态栏 `MW` 显示当前文件状态，悬停查看详细结果。单击或执行 **Meanwhile: 检查当前蓝图**，对当前内存快照和依赖闭包执行完整检查，不必保存。
+- **编辑**：按服务端能力启用大纲、悬浮、F12、补全和签名提示。跨包使用 `包名::声明`；`use` 不导入短名。缺少精确位置时不保证能跳转。不会运行蓝图、改写源码或访问存档。
+- **降级**：未受信任的工作区仅有静态功能。服务缺失、不兼容、启动失败或退出时状态为“未检查”，不自动循环重启。查看状态提示及输出面板 **Meanwhile**（扩展版本、打包时的 Git HEAD 和服务版本），排除问题后执行 **Meanwhile: 重启语言服务**。不从工作区选择可执行文件，也不会联网下载服务。
+
+## 多根工作区与依赖
+
+设置按工作区文件夹读取，嵌套时使用最深根。设置或根列表改变会重启服务并同步已打开的文档。路径是相对该文件夹的字面路径，使用 `/`，不使用绝对路径、`..`、URI 或通配符。
+
+```json
+{
+  "meanwhile.packRoots": ["packs", "extra"],
+  "meanwhile.dependencyFiles": ["lib/shared.mw", "lib/types.yml", "lib/data.json"]
+}
+```
+
+`packRoots` 默认 `["packs"]`；空列表也回退到 `packs`。每个目录只发现 `分组/包名/blueprint.mw` 和 `分组/包名/blueprint.yaml`。`dependencyFiles` 默认 `[]`，可显式列举 `.mw`、`.yaml`、`.yml`、`.json`。这些只是候选来源，仍需在蓝图内 `use` 对应的包和版本。没有工作区的文件和无路径草稿只能做单文件分析。
+
+客户端通过 stdio 发送 `initializationOptions: { folders: [{ uri, packRoots, dependencyFiles }] }`。非 MW 文档仅同步上述候选 YAML/JSON 的打开、全文变更、保存和关闭，不为它们注册 MW provider。磁盘新增、修改和删除通过 `workspace/didChangeWatchedFiles` 转发。命令 `meanwhile.checkCurrent` 默认使用活动文档，也可传入已打开 MW 的 URI 字符串；LSP 请求为 `workspace/executeCommand`，`arguments: [uri]`，返回字符串。`meanwhile/status` 通知按 `{uri,state,message}` 分文件显示。
+
+## 从仓库构建
+
+构建机需要 Git、稳定版 Rust、Node.js 22+ 和 npm。请在**同一份干净检出**中构建服务和扩展。以下命令从仓库根目录开始；Cargo 使用独立清单和锁文件，保持默认 target 路径。
+
+```sh
+cargo build --locked --release --manifest-path tools/mw-lsp/Cargo.toml
+cd editors/vscode
+npm ci --ignore-scripts --registry=https://registry.npmjs.org
+npm test
+npm run package
+```
+
+`npm run package` 使用本地 `vsce package --target linux-x64`，预发布步骤重新编译 TS，检查 `../../tools/mw-lsp/target/release/mw-lsp` 为 x86-64 ELF 并复制到 `bin/mw-lsp`，记录提交，打包生产依赖及许可证。服务缺失时打包失败，不回退到旧副本。调试时可只执行 `npm run compile && npm run stage`，以本目录为扩展开发路径。`npm test` 不需要 Rust 服务或图形环境。
+
+## 真实扩展宿主测试
+
+从 `editors/vscode/` 运行。默认首次使用 `@vscode/test-electron` 下载 VS Code 1.96.4；已有离线安装可设置 `VSCODE_EXECUTABLE_PATH` 指向 **Electron 可执行文件**（例如解压目录的 `code`，而不是 `bin/code` 脚本）。桌面环境可省略 `xvfb-run -a`。
+
+```sh
+xvfb-run -a npm run test:host -- --static  # 刻意不提供二进制
+xvfb-run -a npm run test:host -- --untrusted  # 有内置服务，受限模式不启动
+xvfb-run -a npm run test:host                 # 重新暂存真实 release，使用开发扩展
+xvfb-run -a npm run test:host -- --vsix ./meanwhile-language-tools-linux-x64-0.1.0.vsix
+```
+
+每次创建隔离的用户数据、扩展目录及多根合成工作区，结束后清理。VSIX 模式用本地 CLI 安装指定文件并验证加载的是生产扩展。宿主测试调用实际命令与 provider，不使用模拟服务；`--untrusted` 使用真实受限模式，其余测试关闭工作区信任提示。手工验收受限模式时，用新配置打开未受信任的文件夹，确认着色及片段可用、状态为未检查；授予信任后应无需重开文件即可检查。
+
+在仓库中可只读打开 `packs/rpg/clothing/blueprint.mw`，在 `item:std.inventory::Placement.worn` 的 `worn` 上按 F12，应到 `packs/rpg/inventory/blueprint.mw` 的字段声明。打开 `tests/sdk/fixtures/battle.mw`，分别从 `Warrior.Attack` 和 `Mage.Attack` 跳转，应定位到不同实现。

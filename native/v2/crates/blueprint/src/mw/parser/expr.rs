@@ -55,12 +55,14 @@ impl Parser<'_, '_> {
     }
 
     fn arguments(&mut self, call: &mut Tree, positional: bool, depth: usize) -> PResult<()> {
+        self.note(SourceRole::Arguments);
         self.expect("(")?;
         let mut seen = BTreeSet::new();
         let mut last = self.here().span;
         self.items(")", |p, t| {
             last = t.span;
             if !positional && p.named_argument() {
+                p.note(SourceRole::ArgumentLabel);
                 let key = p.ident()?;
                 p.expect(":")?;
                 if !seen.insert(key) {
@@ -77,6 +79,7 @@ impl Parser<'_, '_> {
     }
 
     fn primary(&mut self, depth: usize) -> PResult<Tree> {
+        self.note(SourceRole::Primary);
         let t = self.here();
         match t.text {
             "(" => {
@@ -124,7 +127,7 @@ impl Parser<'_, '_> {
     fn selectors(&mut self, mut lhs: Tree, depth: usize) -> PResult<Tree> {
         while self.eat(":") {
             let component = self.here().span;
-            let mut name = self.name()?;
+            let mut name = self.reference(SourceRole::Component)?;
             if self.text() == "{" {
                 let mut path = Tree::new(component, "component", name);
                 path.push(lhs)?;
@@ -170,8 +173,8 @@ impl Parser<'_, '_> {
             }
             compared |= prec == 4;
             let mut tree = match op.text {
-                "has" => Tree::new(op.span, "has", self.name()?),
-                "lacks" => Tree::new(op.span, "lacks", self.name()?),
+                "has" => Tree::new(op.span, "has", self.reference(SourceRole::Component)?),
+                "lacks" => Tree::new(op.span, "lacks", self.reference(SourceRole::Component)?),
                 _ => Tree::new(op.span, "binary", op.text),
             };
             tree.push(lhs)?;
@@ -184,7 +187,9 @@ impl Parser<'_, '_> {
 
     pub(super) fn atom(&mut self) -> PResult<Expr> {
         let primary = self.primary(0)?;
-        Ok(self.selectors(primary, 0)?.expr)
+        let atom = self.selectors(primary, 0)?.expr;
+        self.note(SourceRole::TargetEnd);
+        Ok(atom)
     }
 
     pub(super) fn expr(&mut self) -> PResult<Expr> {
@@ -192,9 +197,11 @@ impl Parser<'_, '_> {
     }
 
     pub(super) fn record(&mut self) -> PResult<Node> {
+        self.note(SourceRole::Record);
         self.expect("{")?;
         let mut fields = Object::new();
         self.items("}", |p, t| {
+            p.note(SourceRole::RecordKey);
             let key = p.ident()?;
             if fields.contains_key(key) {
                 return Err(t.span.error(format!("duplicate field {key}")));

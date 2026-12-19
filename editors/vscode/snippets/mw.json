@@ -1,0 +1,30 @@
+{
+  "蓝图包": {
+    "prefix": "mwpack",
+    "body": ["pack ${1:demo.example} @${2:1}", "", "$0"]
+  },
+  "精确依赖": {
+    "prefix": "mwuse",
+    "body": "use ${1:std.inventory} @${2:1}$0"
+  },
+  "组件": {
+    "prefix": "mwcomponent",
+    "body": ["component ${1:Health} on ${2|node,edge,any|} {", "\t${3:hp}: ${4:int},", "\t$0", "}"]
+  },
+  "动作": {
+    "prefix": "mwaction",
+    "body": ["action ${1:Act}(${2:actor}: ${3:node}) requires ${4:write} {", "\t$0", "}"]
+  },
+  "事件": {
+    "prefix": "mwevent",
+    "body": "event ${1:Changed}(${2:actor}: ${3:node})$0"
+  },
+  "事件反应": {
+    "prefix": "mwon",
+    "body": ["on ${1:Changed} {", "\t$0", "}"]
+  },
+  "查询": {
+    "prefix": "mwquery",
+    "body": ["query ${1:Status}(${2:actor}: node) {", "\tproject { ${3:hp}: ${2}:${4:Health}.${3} }", "\t$0", "}"]
+  }
+}

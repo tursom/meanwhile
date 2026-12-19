@@ -1,0 +1,22 @@
+[package]
+name = "mw-lsp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+meanwhile-blueprint = { path = "../../native/v2/crates/blueprint" }
+meanwhile-compiler = { path = "../../native/v2/crates/compiler" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+lsp-server = "0.7.9"
+crossbeam-channel = "0.5"
+url = "2.5"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

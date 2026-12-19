@@ -4,6 +4,7 @@ mod ir;
 mod lexer;
 mod lower;
 mod parser;
+mod source;
 
 use crate::BlueprintDoc;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub use lexer::{lex, Token, TokenKind};
+pub use source::{analyze_source, SourceAnalysis, SourceItem, SourceRole};
 
 /// Half-open UTF-8 byte range, with a one-based Unicode scalar position for display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

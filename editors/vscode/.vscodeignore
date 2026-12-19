@@ -1,0 +1,14 @@
+**
+!package.json
+!README.md
+!LICENSE
+!language-configuration.json
+!syntaxes/*.json
+!snippets/*.json
+!out/*.js
+!bin/mw-lsp
+!bin/commit
+!node_modules/**/*.js
+!node_modules/**/package.json
+!node_modules/**/LICENSE*
+!node_modules/**/License.txt

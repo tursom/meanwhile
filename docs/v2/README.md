@@ -8,6 +8,8 @@
 
 [Meanwhile 蓝图语言](meanwhile_language.md)用背包和步进时钟演示 `.mw` 源码写法。[组件成员与静态调用](meanwhile_domain_language.md)说明计算属性、纯函数和显式 `call` 的实现边界。命令行用法见[蓝图开发](../../README.md#用-mw-编写蓝图)。
 
+[Meanwhile 语言工具设计](mw_language_tools_design.md)说明 [VS Code 插件](../../editors/vscode/README.md)与 [Rust 语言服务](../../tools/mw-lsp/README.md)如何复用 `mwc` 的前端和编译器，处理未完成源码、跨包导航及未保存的依赖。
+
 [存档蓝图管理设计](blueprint_evolution.md)说明修订级蓝图锁、依赖解析、数据迁移、初始化、分支撤销和验收方案。使用方法见[宿主说明](../../meanwhile/server/README.md#存档蓝图管理)，单锁旧库见[离线转换](blueprint_conversion.md)。
 
 [团队知识管理设计稿](team_knowledge_design.md)接续团队沟通与 API 协作场景，记录金额变更回放、现有蓝图边界和多人试点方案。

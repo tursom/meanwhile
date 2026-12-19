@@ -1,7 +1,7 @@
 //! MW syntax only. Keep member calls, expressions and statement spans intact
 //! until all declarations are available to the resolver.
 use super::ir::*;
-use super::{builtin, precedence, Diagnostic, Span, Token};
+use super::{builtin, precedence, Diagnostic, SourceItem, SourceRole, Span, Token};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,6 +26,19 @@ pub(super) fn recover(tokens: &[Token<'_>]) -> Vec<Diagnostic> {
         errors.push(error);
     }
     errors
+}
+
+pub(super) fn trace(
+    tokens: &[Token<'_>],
+    items: &mut Vec<SourceItem>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if let Err(e) = Parser::new(tokens).and_then(|mut p| {
+        p.source_items = Some(items);
+        p.document(Some(errors))
+    }) {
+        errors.push(e);
+    }
 }
 
 fn plain(value: impl Into<Value>) -> Node {
@@ -57,6 +70,7 @@ struct Parser<'t, 'a> {
     reactions: usize,
     // A malformed declaration must not reserve field names during recovery.
     pending: BTreeMap<String, Span>,
+    source_items: Option<&'t mut Vec<SourceItem>>,
 }
 
 impl<'t, 'a> Parser<'t, 'a> {
@@ -83,7 +97,48 @@ impl<'t, 'a> Parser<'t, 'a> {
             },
             reactions: 0,
             pending: BTreeMap::new(),
+            source_items: None,
         })
+    }
+
+    fn begin_item(&mut self) {
+        if let Some(items) = &mut self.source_items {
+            items.push(SourceItem {
+                tokens: self.pos..self.pos,
+                complete: false,
+                roles: Vec::new(),
+            });
+        }
+    }
+
+    fn end_item(&mut self, complete: bool) {
+        if let Some(item) = self
+            .source_items
+            .as_mut()
+            .and_then(|items| items.last_mut())
+        {
+            item.tokens.end = self.pos;
+            item.complete = complete;
+            if !complete {
+                item.roles
+                    .truncate(item.roles.partition_point(|(at, _)| *at <= self.pos));
+            }
+        }
+    }
+
+    fn note(&mut self, role: SourceRole) {
+        if let Some(item) = self
+            .source_items
+            .as_mut()
+            .and_then(|items| items.last_mut())
+        {
+            item.roles.push((self.pos, role));
+        }
+    }
+
+    fn reference(&mut self, role: SourceRole) -> PResult<String> {
+        self.note(role);
+        self.name()
     }
 
     fn peek(&self, offset: usize) -> Token<'a> {
@@ -253,7 +308,7 @@ impl<'t, 'a> Parser<'t, 'a> {
             self.pos += 1;
             lists += 1;
         }
-        let mut name = self.name()?;
+        let mut name = self.reference(SourceRole::Type)?;
         if matches!(name.as_str(), "node" | "edge") {
             name = format!("ref({name})");
         }
@@ -262,6 +317,7 @@ impl<'t, 'a> Parser<'t, 'a> {
                 name = format!("optional({name})");
             }
             if lists == 0 {
+                self.note(SourceRole::TypeEnd);
                 return Ok(name);
             }
             self.expect("]")?;

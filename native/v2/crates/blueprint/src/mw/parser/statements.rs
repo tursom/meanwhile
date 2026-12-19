@@ -17,11 +17,13 @@ impl Parser<'_, '_> {
                 continue;
             }
             let t = self.here();
+            self.note(SourceRole::Statement);
             let statement = self.statement(shadows_step)?;
             if matches!(t.text, "step" | "for") {
                 if loops.len() + 1 >= MAX_DEPTH {
                     return Err(self.here().span.error("source nesting limit exceeded"));
                 }
+                self.note(SourceRole::LoopBody);
                 self.expect("{")?;
                 loops.push((std::mem::take(&mut body), t.span, statement));
             } else {
@@ -60,7 +62,7 @@ impl Parser<'_, '_> {
             "transfer" => self.transfer(),
             "emit" => Ok(object([
                 ("op", plain(op)),
-                ("occurrence", plain(self.name()?)),
+                ("occurrence", plain(self.reference(SourceRole::Event)?)),
                 ("fields", self.record()?),
             ])),
             "deliver" => Ok(object([
@@ -131,10 +133,10 @@ impl Parser<'_, '_> {
             ("component", plain(component)),
             ("field", plain(field)),
             ("target", Node::Expr(target)),
-            ("index", plain(self.name()?)),
+            ("index", plain(self.reference(SourceRole::Index)?)),
         ]);
         if self.eat("hook") {
-            step.insert("hook".into(), plain(self.name()?));
+            step.insert("hook".into(), plain(self.reference(SourceRole::Hook)?));
         }
         self.expect("limit")?;
         step.insert("max_steps".into(), plain(self.count()?));
@@ -148,7 +150,7 @@ impl Parser<'_, '_> {
         self.expect("to")?;
         let dest = self.expr()?;
         self.expect("field")?;
-        let component = self.name()?;
+        let component = self.reference(SourceRole::Component)?;
         self.expect(".")?;
         Ok(object([
             ("op", plain("transfer")),
@@ -173,12 +175,17 @@ impl Parser<'_, '_> {
         self.pos += 1;
         let mut graph = object([
             ("direction", plain(direction)),
-            ("edge_filter", plain(json!({"primary_comp": self.name()?}))),
+            (
+                "edge_filter",
+                plain(json!({"primary_comp": self.reference(SourceRole::Component)?})),
+            ),
         ]);
         if self.eat("via") {
+            self.note(SourceRole::EdgeFilter);
             graph.insert("edge_guard".into(), Node::Expr(self.expr()?));
         }
         if self.eat("where") {
+            self.note(SourceRole::NodeFilter);
             graph.insert("node_filter".into(), Node::Expr(self.expr()?));
         }
         if self.eat("depth") {
@@ -199,6 +206,7 @@ impl Parser<'_, '_> {
     }
 
     pub(super) fn query(&mut self) -> PResult<Body> {
+        self.note(SourceRole::Body);
         self.expect("{")?;
         let mut body = Vec::new();
         let t = self.here();
@@ -209,7 +217,10 @@ impl Parser<'_, '_> {
             } else {
                 "index_range"
             };
-            let mut source = object([("op", plain(op)), ("index", plain(self.name()?))]);
+            let mut source = object([
+                ("op", plain(op)),
+                ("index", plain(self.reference(SourceRole::Index)?)),
+            ]);
             if self.eat("prefix") {
                 self.expect("(")?;
                 let mut prefix = Vec::new();
@@ -234,6 +245,7 @@ impl Parser<'_, '_> {
             body.push((t.span, source));
         }
         let project_span = self.here().span;
+        self.note(SourceRole::Project);
         self.expect("project")?;
         let mut project = object([("op", plain("project"))]);
         if self.eat("where") {

@@ -1,0 +1,98 @@
+{
+  "name": "meanwhile-language-tools",
+  "displayName": "Meanwhile Language Tools",
+  "description": "Meanwhile 蓝图 (.mw) 着色、检查、导航与补全",
+  "publisher": "tursom",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tursom/meanwhile.git",
+    "directory": "editors/vscode"
+  },
+  "engines": { "vscode": "^1.96.0" },
+  "categories": ["Programming Languages", "Linters", "Snippets"],
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "未受信任时只提供静态语言功能，不启动 mw-lsp。"
+    }
+  },
+  "main": "./out/extension.js",
+  "activationEvents": ["onLanguage:meanwhile-mw"],
+  "contributes": {
+    "languages": [{
+      "id": "meanwhile-mw",
+      "aliases": ["Meanwhile", "meanwhile-mw"],
+      "extensions": [".mw"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "meanwhile-mw",
+      "scopeName": "source.meanwhile-mw",
+      "path": "./syntaxes/mw.tmLanguage.json"
+    }],
+    "snippets": [{ "language": "meanwhile-mw", "path": "./snippets/mw.json" }],
+    "commands": [
+      {
+        "command": "meanwhile.checkCurrent",
+        "category": "Meanwhile",
+        "title": "检查当前蓝图",
+        "enablement": "editorLangId == meanwhile-mw && isWorkspaceTrusted"
+      },
+      {
+        "command": "meanwhile.restartServer",
+        "category": "Meanwhile",
+        "title": "重启语言服务",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "editor/context": [{ "command": "meanwhile.checkCurrent", "when": "editorLangId == meanwhile-mw && isWorkspaceTrusted" }]
+    },
+    "configuration": {
+      "title": "Meanwhile",
+      "properties": {
+        "meanwhile.packRoots": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": ["packs"],
+          "scope": "resource",
+          "description": "工作区文件夹内的相对目录。发现其下两级目录中的 blueprint.mw 和 blueprint.yaml。更改后重启服务。"
+        },
+        "meanwhile.dependencyFiles": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "\\.(mw|yaml|yml|json)$" },
+          "default": [],
+          "scope": "resource",
+          "description": "工作区文件夹内显式依赖的相对路径（不是 glob）。更改后重启服务。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "test": "npm run compile && node --test test/*.test.cjs",
+    "test:host": "npm run compile && node test/run-host.cjs",
+    "stage": "node scripts/stage.cjs",
+    "vscode:prepublish": "npm run compile && npm run stage",
+    "package": "vsce package --target linux-x64"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "overrides": {
+    "@vscode/vsce": { "minimatch": "11.0.18" }
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.96.0",
+    "@vscode/test-electron": "2.5.2",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "5.9.3",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.1"
+  }
+}
