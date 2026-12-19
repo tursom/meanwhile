@@ -141,6 +141,8 @@ pub struct Decimal40 {
 
 mod canonical;
 mod decimal;
+mod float;
+pub use float::FiniteF64;
 
 mod value_serde;
 pub use value_serde::Value;

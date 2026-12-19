@@ -235,6 +235,9 @@ impl TransactionPipeline {
         }
         let debit = match &amount {
             Value::Int(n) if *n >= 0 => Value::Int(-n),
+            Value::Float(n) if n.get() >= 0.0 => {
+                Value::Float(FiniteF64::new(-n.get()).ok_or_else(bad)?)
+            }
             Value::Rational(n) if n >= &Default::default() => Value::Rational(-n),
             Value::Decimal(n) if n.coeff >= Default::default() => Value::Decimal(Decimal40 {
                 coeff: -&n.coeff,
@@ -247,6 +250,19 @@ impl TransactionPipeline {
         // Reject transfers that would silently lose precision on either leg.
         if meanwhile_vm::add(&from, &amount)? != src || meanwhile_vm::add(&to, &debit)? != dst {
             return Err(bad());
+        }
+        // A tiny amount can round away on both the forward and reverse add.
+        if let (
+            Value::Float(src),
+            Value::Float(dst),
+            Value::Float(n),
+            Value::Float(from),
+            Value::Float(to),
+        ) = (&src, &dst, &amount, &from, &to)
+        {
+            if src.get() - from.get() != n.get() || to.get() - dst.get() != n.get() {
+                return Err(bad());
+            }
         }
         self.patch(cx, b, &a, comp, Fields::from([(field.clone(), from)]))?;
         self.patch(cx, b, &z, comp, Fields::from([(field, to)]))

@@ -6,6 +6,7 @@ use super::*;
 struct Coverage {
     strings: BTreeSet<String>,
     numbers: BTreeSet<i64>,
+    floats: BTreeSet<FiniteF64>,
     booleans: [bool; 2],
     null: bool,
 }
@@ -54,6 +55,18 @@ impl Coverage {
                 }
                 let fresh = self.strings.insert(text.clone());
                 (Value::Str(text), fresh)
+            }
+            _ if *ty.required() == Ty::Float => {
+                let text = if token == "-" { parser.take()? } else { token };
+                if !text.as_bytes()[0].is_ascii_digit() || !text.contains(['.', 'e', 'E']) {
+                    return Err(bad("expected float match pattern"));
+                }
+                let n = if token == "-" {
+                    float_literal(&format!("-{text}"))?
+                } else {
+                    float_literal(text)?
+                };
+                (Value::Float(n), self.floats.insert(n))
             }
             _ if *ty.required() == Ty::Int => {
                 let text = if token == "-" {

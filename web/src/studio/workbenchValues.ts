@@ -61,6 +61,7 @@ export function isValue(x: unknown): x is Value {
     case 'null': return v == null
     case 'bool': return typeof v === 'boolean'
     case 'int': return Number.isSafeInteger(v)
+    case 'float': return Object.keys(x).length === 2 && Number.isFinite(v)
     case 'str': return typeof v === 'string'
     case 'ref': return isRef(v)
     case 'list': return Array.isArray(v) && v.every(isValue)
@@ -104,6 +105,13 @@ function typed(type: string, raw: unknown, scope: string, enums: Enums): Value {
       origin: 'persistent', scope, id: { id, kind: fixed ?? (edge ? 'edge' : 'node') },
     }
     return { t: 'ref', v: ref }
+  }
+  if (type === 'float') {
+    // Forms supply decimal text; tagged payloads must already be JSON numbers.
+    let n = tagged && raw.t === type ? raw.v : raw
+    if (typeof n === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(n.trim())) n = Number(n)
+    if (typeof n !== 'number' || !Number.isFinite(n)) throw new Error('请输入有限浮点数')
+    return { t: type, v: n === 0 ? 0 : n }
   }
   if (tagged && raw.t === type) return raw
   if (type === 'str' && typeof raw === 'string') return { t: type, v: raw }

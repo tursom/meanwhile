@@ -13,6 +13,8 @@ import yaml
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
+from meanwhile.contracts.protocol import finite_float
+
 from .testing import RunningServer, ephemeral_server
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,6 +50,8 @@ def node(name):
 def value(x):
     if isinstance(x, dict):
         return x
+    if type(x) is float:
+        return dict(t='float', v=finite_float(x))
     return dict(t={str: 'str', int: 'int', bool: 'bool'}[type(x)], v=x)
 
 

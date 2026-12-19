@@ -59,6 +59,12 @@ impl<'a> Tree<'a> {
                 self.node('u', token);
             }
             _ if token.starts_with(['\'', '"']) => self.node('s', &string(token)?),
+            _ if token.as_bytes()[0].is_ascii_digit() && token.contains(['.', 'e', 'E']) => {
+                self.node(
+                    'd',
+                    &format!("{:016x}", float_literal(token)?.get().to_bits()),
+                );
+            }
             _ if token.as_bytes()[0].is_ascii_digit() => {
                 let n = token.trim_start_matches('0');
                 self.node('i', if n.is_empty() { "0" } else { n });

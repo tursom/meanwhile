@@ -65,6 +65,9 @@ impl Parser<'_, '_> {
             s if digits(s) || (s == "-" && digits(self.peek(1).text)) => {
                 Ok(Tree::new(t.span, "literal", self.integer()?.to_string()))
             }
+            _ if t.kind == crate::mw::TokenKind::Float => {
+                Ok(Tree::new(t.span, "literal", self.literal(0)?.to_string()))
+            }
             "not" | "-" => {
                 self.pos += 1;
                 let mut unary = Tree::new(t.span, "unary", t.text);
@@ -88,6 +91,11 @@ impl Parser<'_, '_> {
                     let mut call = Tree::new(t.span, "call", name);
                     self.arguments(&mut call, depth)?;
                     Ok(call)
+                } else if name
+                    .strip_prefix("std.math.")
+                    .is_some_and(crate::math_constant)
+                {
+                    Ok(Tree::new(t.span, "call", name))
                 } else if name.contains('.') {
                     Err(t.span.error("expected a qualified call"))
                 } else {

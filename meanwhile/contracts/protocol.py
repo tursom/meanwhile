@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from math import isfinite
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
@@ -98,9 +99,22 @@ class Ephemeral(DTO):
 EntityRef = Annotated[Persistent | Ephemeral, Field(discriminator='origin')]
 
 
+def finite_float(value: Any) -> float:
+    """JSON numbers include integer tokens; booleans and numeric strings are not numbers."""
+    if type(value) not in (int, float):
+        raise ValueError('expected numeric float payload')
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError('float out of range') from None
+    if not isfinite(number):
+        raise ValueError('expected finite float')
+    return 0.0 if number == 0.0 else number
+
+
 class Value(DTO):
     """Externally tagged model values, including num-bigint's sign and u32 limbs."""
-    t: Literal['null', 'bool', 'int', 'str', 'decimal', 'rational', 'ref', 'list', 'map']
+    t: Literal['null', 'bool', 'int', 'float', 'str', 'decimal', 'rational', 'ref', 'list', 'map']
     v: Any = None
 
     @model_validator(mode='after')
@@ -108,6 +122,8 @@ class Value(DTO):
         if self.t == 'null':
             if self.v is not None:
                 raise ValueError('null cannot carry a payload')
+        elif self.t == 'float':
+            self.v = finite_float(self.v)
         elif self.t in ('decimal', 'rational'):
             def bigint(value: Any) -> int:
                 if not isinstance(value, list) or len(value) != 2:

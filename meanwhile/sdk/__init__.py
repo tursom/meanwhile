@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import Any, Self
 
 from meanwhile.contracts import CompiledSummary
+from meanwhile.contracts.protocol import finite_float
 
 from .mw import MwError, check_calls, compile_mw, parse_mw
 
@@ -19,12 +20,18 @@ def _enum_values(values: Sequence[str]) -> list[str]:
     return list(values)
 
 
+def _field_default(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_field_default(item) for item in value]
+    return finite_float(value) if type(value) is float else value
+
+
 def field(type_name: str, *, default: Any = _UNSET, min: int | None = None,
           max: int | None = None) -> Document:
-    """An omitted default and an explicit null are distinct on the wire."""
+    """Float defaults use finite binary64. Omitted and explicit null defaults are distinct."""
     spec: Document = {'type': type_name}
     if default is not _UNSET:
-        spec['default'] = default
+        spec['default'] = _field_default(default)
     if min is not None:
         spec['min'] = min
     if max is not None:

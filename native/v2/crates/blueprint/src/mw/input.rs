@@ -10,7 +10,8 @@ impl Document {
             "mw" => return parse(source),
             "json" => serde_json::from_str(source).map_err(|e| Span::START.error(e.to_string()))?,
             "yaml" | "yml" => {
-                serde_yaml::from_str(source).map_err(|e| Span::START.error(e.to_string()))?
+                crate::BlueprintDoc::deserialize_raw(serde_yaml::Deserializer::from_str(source))
+                    .map_err(|e| Span::START.error(e.to_string()))?
             }
             _ => return Err(Span::START.error(format!("unknown source format: {format}"))),
         };
@@ -49,4 +50,12 @@ impl Diagnostic {
     pub fn json(&self) -> String {
         serde_json::to_string(self).expect("serializable diagnostic")
     }
+}
+
+#[test]
+fn yaml_nonfinite_default_is_not_silently_exported_as_null() {
+    let source = "pack: {id: p, version: 1}\ncomponents:\n  C: {fields: {n: {type: 'optional(float)', default: .nan}}}";
+    assert!(Document::from_source(source, "yaml").is_err());
+    let doc = Document::from_source(&source.replace(".nan", "1.25"), "yaml").unwrap();
+    assert_eq!(doc.doc["components"]["C"]["fields"]["n"]["default"], 1.25);
 }

@@ -145,8 +145,10 @@ fn import_range(source: &str, offset: usize) -> Option<(usize, usize)> {
     }
     let mut start = offset;
     for token in &syntax.tokens[item.tokens.start + 1..syntax.tokens.len() - 1] {
-        if !matches!(token.kind, TokenKind::Identifier | TokenKind::Integer)
-            && !matches!(token.text, "." | "@")
+        if !matches!(
+            token.kind,
+            TokenKind::Identifier | TokenKind::Integer | TokenKind::Float
+        ) && !matches!(token.text, "." | "@")
         {
             return None;
         }

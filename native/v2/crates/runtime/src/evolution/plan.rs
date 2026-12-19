@@ -40,6 +40,12 @@ fn parameters(
                 .unwrap_or(&spec.ty);
             let value = match input.and_then(|m| m.get(key)) {
                 None => spec.default_literal()?.ok_or_else(bad)?,
+                Some(Scalar::Int(n)) if ty == "float" => {
+                    Value::Float(FiniteF64::new(*n as f64).ok_or_else(bad)?)
+                }
+                Some(Scalar::Str(s)) if ty == "float" => {
+                    Value::Float(s.parse().ok().and_then(FiniteF64::new).ok_or_else(bad)?)
+                }
                 Some(Scalar::Int(n)) if ty == "decimal" => {
                     Value::Decimal(n.to_string().parse().map_err(|_| bad())?)
                 }
@@ -55,6 +61,7 @@ fn parameters(
                 Some(Scalar::Null) => Value::Null,
                 Some(Scalar::Bool(b)) => Value::Bool(*b),
                 Some(Scalar::Int(n)) => Value::Int(*n),
+                Some(Scalar::Float(n)) => Value::Float(*n),
                 Some(Scalar::Str(s)) => Value::Str(s.clone()),
             };
             charge_value(budget, &value)?;
@@ -65,6 +72,39 @@ fn parameters(
             Ok(value)
         })
         .collect()
+}
+
+#[test]
+fn finite_float_parameters_are_typed_and_bounded() {
+    use serde::de::value::{Error, F64Deserializer, U64Deserializer};
+    let decode = |n| Scalar::deserialize(F64Deserializer::<Error>::new(n));
+    assert!(decode(f64::INFINITY).is_err());
+    assert!(Scalar::deserialize(U64Deserializer::<Error>::new(u64::MAX)).is_err());
+    let schema = BTreeMap::from([(
+        "gain".into(),
+        FieldSchema {
+            ty: "optional(float)".into(),
+            min: Some(0),
+            max: Some(2),
+            default: None,
+        },
+    )]);
+    let params = |gain| {
+        parameters(
+            &schema,
+            &EnumTable::new(),
+            Some(&BTreeMap::from([("gain".into(), gain)])),
+            &mut BudgetMeter::new(Default::default()),
+        )
+    };
+    for input in [decode(1.25).unwrap(), Scalar::Str("1.25".into())] {
+        assert_eq!(
+            params(input).unwrap(),
+            [Value::Float(FiniteF64::new(1.25).unwrap())]
+        );
+    }
+    assert!(params(decode(2.25).unwrap()).is_err());
+    assert!(params(Scalar::Str("NaN".into())).is_err());
 }
 
 // The resolved type name can stay unchanged while its allowed values shrink.

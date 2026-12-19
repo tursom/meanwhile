@@ -535,6 +535,9 @@
                           },
                           {
                             "type": "string"
+                          },
+                          {
+                            "type": "number"
                           }
                         ]
                       }
@@ -799,6 +802,9 @@
                   },
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "number"
                   }
                 ]
               }
@@ -4340,6 +4346,7 @@
               "null",
               "bool",
               "int",
+              "float",
               "str",
               "decimal",
               "rational",
@@ -4372,6 +4379,9 @@
                 "type": "integer"
               },
               {
+                "type": "number"
+              },
+              {
                 "type": "boolean"
               }
             ],
@@ -4393,6 +4403,7 @@
               "ref(node)",
               "ref(edge)",
               "int",
+              "float",
               "str",
               "bool"
             ],

@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 
-pub use lexer::{lex, Token, TokenKind};
+pub use lexer::{lex, number_len, Token, TokenKind};
 pub use source::{analyze_source, SourceAnalysis, SourceItem, SourceRole};
 
 /// Half-open UTF-8 byte range, with a one-based Unicode scalar position for display.
@@ -170,10 +170,15 @@ pub fn check_calls(docs: &[Document]) -> Result<(), (usize, Diagnostic)> {
             if !call.keys.is_empty() {
                 return Err(fail(format!("{} expects positional arguments", call.name)));
             }
-            let Some(pred) = packs
-                .get(package)
-                .and_then(|d| d.doc["predicates"].get(local))
-            else {
+            let dep = packs.get(package);
+            if let Some(native) = dep.and_then(|d| d.doc["natives"].get(local)) {
+                let arity = native["params"].as_array().map(Vec::len);
+                if arity != Some(call.arity) {
+                    return Err(fail(format!("wrong arity for {}", call.name)));
+                }
+                continue;
+            }
+            let Some(pred) = dep.and_then(|d| d.doc["predicates"].get(local)) else {
                 return Err(fail(format!("unknown function {}", call.name)));
             };
             let params = pred["params"].as_object();
@@ -220,6 +225,7 @@ fn builtin(name: &str) -> bool {
             | "min_non_null"
             | "max_non_null"
             | "decimal"
+            | "float"
             | "rational"
     )
 }

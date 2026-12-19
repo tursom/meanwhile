@@ -1,6 +1,7 @@
 import json
 
 from fastapi import Depends, FastAPI, Request
+from pydantic import field_validator
 
 from meanwhile.apps.core import MeanwhileError
 from meanwhile.apps.core.local import Create, Delete, NamedPosition, Position, RestorePosition
@@ -15,6 +16,13 @@ from meanwhile.server.policy import policy
 class EditPack(DTO):
     expected_revision: str
     document: dict
+
+    @field_validator('document')
+    @classmethod
+    def finite_defaults(cls, document):
+        # Blueprint defaults are untyped here. Reject non-finite numbers before quota accounting.
+        json.dumps(document, allow_nan=False)
+        return document
 
 
 class RemovePack(DTO):

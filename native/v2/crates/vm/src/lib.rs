@@ -6,6 +6,7 @@
 mod builtin;
 mod decimal;
 mod draw;
+mod math;
 mod numeric;
 
 use meanwhile_blueprint::{ExprOp, ExprPlan, Reg, SlotRef};
@@ -283,10 +284,7 @@ impl ScalarVm {
                 }
                 Lt(d, a, b) | Le(d, a, b) | Gt(d, a, b) | Ge(d, a, b) => {
                     let left = read(a)?;
-                    if !matches!(
-                        left,
-                        Value::Int(_) | Value::Decimal(_) | Value::Rational(_) | Value::Str(_)
-                    ) {
+                    if !numeric::is_numeric(left) && !matches!(left, Value::Str(_)) {
                         return Err(invalid("expected ordered scalar operands"));
                     }
                     let order = compare(left, read(b)?)?;

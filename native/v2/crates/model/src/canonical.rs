@@ -118,6 +118,10 @@ impl Value {
                     item.encode_into(out);
                 }
             }
+            Self::Float(v) => {
+                out.push(9);
+                out.extend_from_slice(&v.get().to_be_bytes());
+            }
         }
     }
 }

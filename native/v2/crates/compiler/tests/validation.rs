@@ -65,7 +65,7 @@ fn component_cycles_targets_and_defaults() {
         "C: {target: node, edge_index: true}",
         "C: {target: edge, requires: [N]}\n  N: {target: node}",
         "C: {target: node, requires: [E]}\n  E: {target: node, ephemeral: true}",
-        "C: {target: node, fields: {x: {type: float}}}",
+        "C: {target: node, fields: {x: {type: float32}}}",
         "C: {target: node, fields: {x: {type: int, default: 1.2}}}",
         "C: {target: node, fields: {x: {type: int, min: 1, default: 0}}}",
         "C: {target: node, fields: {x: {type: int, default: null}}}",

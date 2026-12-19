@@ -41,8 +41,10 @@ function object(value: unknown, field: string) {
 }
 function params(value: unknown, field: string) {
   return Object.fromEntries(object(value, field).map(([key, v]) => {
-    if (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isSafeInteger(v))) return [key, v]
-    throw new Error(`${field} · ${key} 只能填写文本、布尔值或安全整数`)
+    if (typeof v === 'string' || typeof v === 'boolean') return [key, v]
+    // These scalars are untagged: don't silently round an integer before approval.
+    if (typeof v === 'number' && Math.abs(v) < 2 ** 53) return [key, v === 0 ? 0 : v]
+    throw new Error(`${field} · ${key} 只能填写文本、布尔值、安全整数或有限小数，大数请用字符串`)
   }))
 }
 

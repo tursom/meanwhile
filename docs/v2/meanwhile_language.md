@@ -81,7 +81,7 @@ query Inventory(actor: node) {
 
 - UTF-8，`//` 到行末为注释。缩进仅用于排版。块用 `{}`；参数、字段、集合元素用逗号分隔，允许尾逗号。语句由起始关键字和各自的语法定界，不用分号；换行等价于空格。表达式可以跨行。
 - 标识符区分大小写，允许 ASCII 字母、下划线、汉字（统一汉字及扩展 A、B），非首位还允许 ASCII 数字。单个名称最多 128 个 UTF-8 字节。包名用点分段且仍限 ASCII。关键字按上下文识别，`at`、`end` 等可以是字段名。禁止参数遮蔽隐式绑定及布尔、空值和逻辑运算关键字。
-- 字符串可用单引号或双引号，支持转义当前引号以及 `\\`、`\n`、`\r`、`\t`。`true`、`false`、`null` 是字面量。整数为有符号 64 位十进制，精确数用 `decimal("1.25")`、`rational("1/3")`，不接受裸浮点数。
+- 字符串可用单引号或双引号，支持转义当前引号以及 `\\`、`\n`、`\r`、`\t`。`true`、`false`、`null` 是字面量。整数为有符号 64 位十进制，`1.25`、`-2e-3`、`1E+6` 为 `float`，精确数用 `decimal("1.25")`、`rational("1/3")`。
 - 表达式直接跨行书写，不支持用行尾反斜杠续行。输出时按字符串的实际值重新转义，统一使用双引号。例如 `'it\'s "ok"'` 和 `"it's \"ok\""` 都输出为 `"it's \"ok\""`。
 - 同一命名空间内重复声明、重复字段、重复形参均报错，不取最后一个。允许前向引用；保留各反应的源码顺序，不按名称重排。
 
@@ -109,7 +109,7 @@ fn Wearable(item: node) -> bool { return item has Garment }
 | 源码 | 标准表示或约束 |
 | --- | --- |
 | `node`、`edge`、`ref` 作为值类型 | `ref(node)`、`ref(edge)`、`ref`；是实体引用，不是 ID 字符串 |
-| `int`、`bool`、`str`、`decimal`、`rational` | 保持原类型，不隐式转型 |
+| `int`、`float`、`bool`、`str`、`decimal`、`rational` | 保持原类型，不隐式转型 |
 | `T?`、`[T]`、`[T?]` | `optional(T)`、`list(T)`、`list(optional(T))`；拒绝 `T??` |
 | `enum`、`open enum` | 封闭或开放的具名枚举；值写字符串，由目标类型校验 |
 | `extend enum demo.wardrobe::Slot { "hat" }` | 扩展已依赖包中的开放枚举；不得重复成员 |
@@ -140,6 +140,41 @@ fn Wearable(item: node) -> bool { return item has Garment }
 运算符从高到低：字段访问、调用及括号；一元 `-`；`* / %`；`+ -`；`== != < <= > >= has lacks`；`not`；`and`；`or`。算术同级左结合，比较不连写，`has/lacks` 右侧是组件名。`and/or` 短路。前端按解析树、优先级和结合性输出必要的括号。例如 `((a * b) + c)` 输出为 `a * b + c`，而 `(a + b) * c`、`a - (b - c)` 和 `(a < b) == (b < c)` 保留括号。
 
 普通函数和成员函数均使用位置参数。前端以 `p00000`、`p00001` 等内部参数名保留声明顺序，避免底层有序映射改变参数含义。跨包普通函数用 `包名::函数名(...)`；多参依赖若没有明确的位置签名则拒绝调用。不支持递归。
+
+### 数学标准库
+
+```mw
+pack example.trajectory @1
+use std.math @1
+
+view Measure(x: float, y: float, samples: int) {
+    project {
+        distance: std.math::hypot(x, y),
+        area: std.math::PI * x * x,
+        root: std.math::isqrt(samples),
+        ratio: float(samples) / 1e3,
+        near: std.math::is_close(x, y, 1e-9, 1e-12),
+    }
+}
+```
+
+`float` 是有限 IEEE 754 binary64，适合近似计算。小数点两侧均须有数字；没有小数点和指数的 `1` 仍是整数。`float(n)` 显式转换 `int`，超过 2⁵³ 的整数可能舍入。表达式不隐式混合数值类型，`==` 和 `match` 按实际值比较。字段 `min` / `max` 仍用整数界。协议示例：`{"t":"float","v":1.25}`；负零归一为正零，非有限数、除零、越界转换和产生非有限结果的运算报错。低于表示范围的极小数可能舍入为零。
+
+完整签名见 [std.math @1](../../packs/std/math/blueprint.mw)。使用 `mwc check file.mw --dep packs/std/math/blueprint.mw` 检查上述示例。
+
+| 函数 | 语义 |
+| --- | --- |
+| `abs`、`min`、`max`、`clamp`、`sign` | 同域数值，`sign` 返回 `int`；原有裸 `abs`、`clamp` 仍可用 |
+| `isqrt`、`gcd`、`lcm` | 非负整数平方根向下取整、最大公约数、最小公倍数 |
+| `floor_div`、`ceil_div`、`round_div`、`mul_div(a,b,d)` | 整数商向下、向上、最近舍入；最后一项以 i128 计算 `a*b/d`，向零截断 |
+| `floor`、`ceil`、`round`、`trunc` | 返回 `float`；加 `_int` 后缀则检查范围并返回 `int`。显式 `round` 系列恰好一半时远离零 |
+| `sqrt`、`cbrt`、`pow`、`hypot` | 浮点平方根、立方根、幂、二元欧氏长度 |
+| `exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p` | `log` 为自然对数；`expm1(x)` 和 `log1p(x)` 适合接近零的输入 |
+| `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2(y,x)`、`sinh`、`cosh`、`tanh` | 三角函数以弧度为单位；另有双曲函数 |
+| `is_close(a,b,rel,abs)` | 两容差非负，判断 `\|a-b\| ≤ max(abs, rel * max(\|a\|, \|b\|))` |
+| `PI`、`E`、`TAU`、`SQRT_2`、`LN_2`、`LN_10` | 零参数 `float` 常量，限定名后可省略 `()` |
+
+`native fn` 没有函数体。只有注册包能声明匹配的函数，`number` 只在这些签名中代表同一个数值域。标准文档以 `natives` 存储位置类型数组和返回类型；编译器检查完整签名和依赖可见性，直接生成 VM 内建调用，不查找外部代码。使用新语法需同步升级 `mwc`、`meanwhile_v2` 和客户端。
 
 ### 组件成员与静态解析
 
@@ -359,7 +394,8 @@ type      = ( name | "[" type "]" ) [ "?" ] ;
 params    = "(" [ list(id ":" type) ] ")" ;
 record    = "{" [ list(id [ ":" expr ]) ] "}" ;
 decl      = component | facet | enum | index | hook | event
-          | function | action | reaction | query ;
+          | function | native | action | reaction | query ;
+native    = "native" "fn" id params "->" type ;
 component = "component" id "on" ("node" | "edge" | "any") [ "indexed" ]
             [ "requires" list(name) ] "{" [ list(field) ] "}" ;
 facet     = "facet" id ("ordinary" | "privileged") "{" [ list(field) ] "}" ;

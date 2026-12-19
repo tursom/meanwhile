@@ -98,6 +98,44 @@ def test_sdk_compiles_exact_fixture_and_surface():
     assert field('optional(str)', default=None) != field('optional(str)')
 
 
+def test_float_payload_is_numeric_finite_and_normalizes_zero():
+    doc = Blueprint('measure').view('Echo', params={'x': 'float'}, body=[
+        op('project', fields={'x': 'x'})])
+    store = native.open_store('memory:', wire(StoreOptions(docs=[doc.document()])))
+    req = QueryRequest(token=token(), query='measure.Echo', params={'x': Value(t='float', v=1.25)})
+    raw = req.model_dump(by_alias=True)
+
+    def echo(n):
+        raw['params']['x']['v'] = n
+        reply = native.query(store, msgpack.packb(raw, use_bin_type=True))
+        return msgpack.unpackb(reply)['data']['v'][0]['v']['x']
+
+    assert echo(1.25) == {'t': 'float', 'v': 1.25}
+    assert msgpack.packb(echo(-0.0)['v']) == msgpack.packb(0.0)
+    for invalid in ['1.25', float('nan'), float('inf'), -float('inf')]:
+        with pytest.raises(native.MeanwhileNativeError):
+            echo(invalid)
+
+
+def test_nonfinite_blueprint_default_cannot_turn_into_optional_null():
+    doc = Blueprint('measure').component('Data', target='node', fields={
+        'reading': field('optional(float)', default=None)}).document()
+    opts = StoreOptions(docs=[doc], roots=['measure'])
+    store = native.open_store('memory:', wire(opts))
+
+    def manage(cmd, **kwargs):
+        return msgpack.unpackb(native.manage(store, msgpack.packb(dict(cmd=cmd, branch='main', **kwargs))))
+
+    state = manage('blueprint_state')
+    args = dict(docs=[doc], roots=opts.roots, expected_rev=state['revision'], source_lock_id=state['lock_id'])
+    assert manage('blueprint_resolve', **args)['target_lock_id']
+    doc['components']['Data']['fields']['reading']['default'] = float('nan')
+    with pytest.raises(native.MeanwhileNativeError):
+        native.compile_blueprint(msgpack.packb([doc]))
+    with pytest.raises(native.MeanwhileNativeError):
+        manage('blueprint_resolve', **args)
+
+
 def test_enum_declarations():
     values = ['pending', 'done']
     doc = Blueprint('tasks').enum('Status', values)

@@ -27,7 +27,7 @@ pub(super) fn tokens(mut input: &str) -> Parsed<Vec<&str>> {
                 }
                 end.ok_or_else(|| bad("unterminated string"))?
             }
-            b'0'..=b'9' => input.bytes().take_while(u8::is_ascii_digit).count(),
+            b'0'..=b'9' => mw::number_len(input),
             _ if input.starts_with(identifier_start) => input
                 .chars()
                 .take_while(|&c| c == '.' || identifier_continue(c))
@@ -44,6 +44,14 @@ pub(super) fn tokens(mut input: &str) -> Parsed<Vec<&str>> {
         input = &input[len..];
     }
     Ok(result)
+}
+
+pub(super) fn float_literal(token: &str) -> Parsed<FiniteF64> {
+    token
+        .parse()
+        .ok()
+        .and_then(FiniteF64::new)
+        .ok_or_else(|| bad("expected a finite float"))
 }
 
 pub(super) fn string(token: &str) -> Parsed<String> {
@@ -157,6 +165,29 @@ pub(super) fn join(a: &Ty, b: &Ty, enums: &EnumTable) -> Parsed<Ty> {
     }
 }
 
+pub(super) fn native_type(name: &str, sig: &NativeSignature, args: &[Ty]) -> Parsed<Ty> {
+    if args.len() != sig.params.len() {
+        return Err(bad(format!(
+            "{name} expects {} arguments",
+            sig.params.len()
+        )));
+    }
+    let number = args.first().filter(|ty| ty.numeric());
+    let resolve = |ty: &str| -> Parsed<Ty> {
+        if ty == "number" {
+            number
+                .cloned()
+                .ok_or_else(|| bad(format!("{name} expects numeric arguments")))
+        } else {
+            Ok(Ty::parse(ty)?)
+        }
+    };
+    for (expected, arg) in sig.params.iter().zip(args) {
+        resolve(expected)?.expect(arg)?;
+    }
+    resolve(&sig.returns)
+}
+
 pub(super) fn builtin(
     name: &str,
     args: &[Ty],
@@ -178,6 +209,8 @@ pub(super) fn builtin(
         }
     }
     Ok(Some(match (name, args) {
+        ("float", [Int | UnboundOld]) => (Math(MathFn::Float), Float),
+        ("float", _) => return Err(bad("float expects one int")),
         ("clamp", [a, b, c]) if a.numeric() && a == b && b == c => (Clamp, a.clone()),
         ("abs", [x]) if x.numeric() => (Abs, x.clone()),
         ("len", [Str | Literals(_) | List(_)]) => (Len, Int),

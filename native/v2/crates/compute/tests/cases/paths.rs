@@ -75,7 +75,11 @@ fn dijkstra_relaxes_ties_and_traverses_non_targets_with_an_inclusive_cap() {
 fn nonnegative_costs_require_one_numeric_domain_and_checked_addition() {
     let mut g = Graph::new(&[("1", "a", "b", 0, 0), ("2", "b", "c", 0, 0)]);
     let seeds = [(node("a"), None)];
+    let float = |v| Float(meanwhile_model::FiniteF64::new(v).unwrap());
     for (x, y) in [
+        (float(1.0), Int(0)),
+        (float(1.0), float(-0.25)),
+        (float(f64::MAX), float(f64::MAX)),
         (Int(0), Int(-1)),
         (Int(i64::MAX), Int(1)),
         (Int(1), Bool(true)),
@@ -99,6 +103,12 @@ fn nonnegative_costs_require_one_numeric_domain_and_checked_addition() {
     assert_eq!(
         at(&g.run(&shortest(), &seeds), "c").score,
         Some(Decimal("0.3".parse().unwrap()))
+    );
+    g.set("1", "cost", float(0.25));
+    g.set("2", "cost", float(0.5));
+    assert_eq!(
+        at(&g.run(&shortest(), &seeds), "c").score,
+        Some(float(0.75))
     );
 }
 

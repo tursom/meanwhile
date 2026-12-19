@@ -2163,7 +2163,7 @@ export interface components {
              * T
              * @enum {string}
              */
-            t: "null" | "bool" | "int" | "str" | "decimal" | "rational" | "ref" | "list" | "map";
+            t: "null" | "bool" | "int" | "float" | "str" | "decimal" | "rational" | "ref" | "list" | "map";
             /** V */
             v?: unknown;
         };
@@ -2180,7 +2180,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "ref(node)" | "ref(edge)" | "int" | "str" | "bool";
+            type: "ref(node)" | "ref(edge)" | "int" | "float" | "str" | "bool";
         };
         /** WorldGraphDisplay */
         WorldGraphDisplay: {

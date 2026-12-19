@@ -6,6 +6,7 @@ function describe(type: string) {
     case 'ref(edge)': return '边 ID'
     case 'ref': case 'ref(any)': return '节点 ID 或 edge:边 ID'
     case 'int': return '整数'
+    case 'float': return '有限浮点数，如 1.25 或 1e-3'
     case 'str': return '文本'
     case 'bool': return '布尔值'
     case 'decimal': return '十进制数，如 -0.25'
@@ -73,7 +74,8 @@ function Field({ name, type, value, change, enums, scope, label }: {
           <option value="true">是 · true</option><option value="false">否 · false</option>
         </select> : inner.startsWith('list(') ?
           <textarea {...props} rows={3} spellCheck={false} onChange={e => change(e.target.value)}/> :
-          <input {...props} type={inner === 'int' ? 'number' : 'text'} required={inner !== 'str'}
+          <input {...props} type={inner === 'int' || inner === 'float' ? 'number' : 'text'}
+            step={inner === 'float' ? 'any' : undefined} required={inner !== 'str'}
             placeholder={describe(inner)} onChange={e => change(e.target.value)}/>}
     </label>
     {text === undefined && <small className="muted">保留原始值，请在高级 JSON 中修改。</small>}

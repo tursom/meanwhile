@@ -2,7 +2,7 @@
 
 package gen
 
-const PackDigest = "sha256:9cfbe21ea198d91f74dd4ed5b0ca7afd4cb8402f0dd20d78904021bd62ffba98"
+const PackDigest = "sha256:07c2e7c950d5513479d96898e528f6e68549f28d90960a7abdf739a0b7f78d8c"
 
 var OperationAliases = map[string]string{
 	"building.Prepare": "prepare",

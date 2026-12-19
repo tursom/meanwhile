@@ -31,6 +31,15 @@ test('draft pins the branch, source, linked versions, paths and typed parameters
   assert.deepEqual(makeDraft('main', lock, [{ ...install, mode: 'matching' }]).installation[0].entities, [])
 })
 
+test('migration and installation accept finite fractions and normalize negative zero', () => {
+  const migration = { ...choose(upgrade), migrations: '{"step":{"scale":1.25,"offset":-0.0}}' }
+  const install = { ...choose(add), mode: 'matching', params: '{"temperature_c":-5e-3}' }
+  const draft = makeDraft('main', lock, [migration, install])
+  assert.deepEqual(draft.migration_params[upgrade.id].step, { scale: 1.25, offset: 0 })
+  assert.deepEqual(draft.installation[0].params, { temperature_c: -0.005 })
+  assert.throws(() => makeDraft('main', lock, [{ ...install, params: '{"x":1e999}' }]))
+})
+
 test('malformed advanced values and duplicate package changes cannot reach a review', () => {
   for (const patch of [{ path: '[]' }, { path: '[1]' }, { migrations: 'null' }, { migrations: '{"x":{"n":9007199254740993}}' },
     { migrations: '{"x":{"n":[]}}' }, { mode: 'matching', params: '{' }, { mode: 'selected' },

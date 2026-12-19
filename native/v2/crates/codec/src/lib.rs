@@ -1,6 +1,5 @@
-//! MWBL v1 blocks for the integer-only v2 data model. All integers are little endian.
-//! Exact decimals and rationals travel as structured data. The legacy floating
-//! point tag is reserved and rejected on both input and output.
+//! MWBL v1 blocks. Integers and finite binary64 numbers are little endian.
+//! Exact decimals and rationals travel as structured data.
 //!
 //! Offset 0: `MWBL`, format, kind, value codec, compression (one byte each).
 //! Offset 8: schema, dictionary, raw length, stored length (four u32s).

@@ -5,6 +5,7 @@ import re
 from pydantic import ValidationError
 
 from meanwhile.contracts import CompiledSummary, ErrorCode, Value
+from meanwhile.contracts.protocol import finite_float
 from meanwhile.contracts.studio import StudioConfig
 
 from .workspace import MeanwhileError
@@ -60,6 +61,16 @@ def _literal(value, kind, enums):
         if isinstance(value, str) and re.fullmatch(r'[+-]?[0-9]+', value):
             return abs(float(value)) < 2**53
         return type(value) is int
+    if kind == 'float':
+        if isinstance(value, str):
+            if not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', value.strip(), re.ASCII):
+                return False
+            value = float(value)
+        try:
+            finite_float(value)
+            return True
+        except ValueError:
+            return False
     if kind == 'decimal':
         return isinstance(value, str) and re.fullmatch(r'[+-]?[0-9]+(?:\.[0-9]+)?', value.strip())
     if kind == 'rational':

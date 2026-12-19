@@ -183,6 +183,7 @@ pub fn validate_value_in(
             }
         }
         Value::Int(_) if ty == "int" => {}
+        Value::Float(_) if ty == "float" => {}
         Value::Bool(_) if ty == "bool" => {}
         // `open` permits other packs to add members, not arbitrary wire values.
         Value::Str(s) if ty == "str" || enums.get(ty).is_some_and(|e| e.values.contains(s)) => {}

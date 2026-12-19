@@ -13,6 +13,7 @@ const NEGATIVE: u8 = 4;
 const STRING: u8 = 6;
 const ARRAY: u8 = 7;
 const OBJECT: u8 = 8;
+const FLOAT: u8 = 9;
 
 const MAX_DEPTH: usize = 128;
 const MAX_VALUES: usize = 262_144;
@@ -77,7 +78,11 @@ impl Writer {
                 } else if let Some(v) = n.as_i64() {
                     (NEGATIVE, v.to_le_bytes())
                 } else {
-                    return Err("expected a 64-bit integer".into());
+                    let v = n
+                        .as_f64()
+                        .filter(|v| v.is_finite())
+                        .ok_or("invalid float")?;
+                    (FLOAT, if v == 0.0 { 0.0 } else { v }.to_le_bytes())
                 };
                 self.put(&[tag])?;
                 self.put(&bytes)
@@ -157,6 +162,13 @@ impl<'a> Reader<'a> {
             NULL => Ok(Value::Null),
             FALSE | TRUE => Ok(Value::Bool(tag == TRUE)),
             UINT => Ok(u64::from_le_bytes(self.take()?).into()),
+            FLOAT => {
+                let v = f64::from_le_bytes(self.take()?);
+                if !v.is_finite() || v.to_bits() == (-0.0f64).to_bits() {
+                    return Err("noncanonical float".into());
+                }
+                Ok(v.into())
+            }
             NEGATIVE => {
                 let n = i64::from_le_bytes(self.take()?);
                 if n >= 0 {

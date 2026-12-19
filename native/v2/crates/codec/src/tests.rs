@@ -25,7 +25,7 @@ fn v1_fixture() {
 }
 
 #[test]
-fn keeps_integer_range_and_rejects_inexact_numbers() {
+fn keeps_integer_range_and_distinguishes_finite_floats() {
     round_trip(&json!([
         i64::MIN,
         -1,
@@ -34,9 +34,17 @@ fn keeps_integer_range_and_rejects_inexact_numbers() {
         (i64::MAX as u64) + 1,
         u64::MAX
     ]));
-    for text in ["-0.0", "1.0", "0.1", "1e10", "18446744073709551616"] {
-        let number = serde_json::from_str(text).unwrap();
-        assert!(encode(0, &number).is_err());
+    round_trip(&json!([1.0, 0.1, -1e10, f64::MAX, f64::from_bits(1)]));
+    assert_ne!(encode(0, &json!(1)), encode(0, &json!(1.0)));
+    assert_eq!(encode(0, &json!(-0.0)), encode(0, &json!(0.0)));
+    assert_eq!(
+        value::encode(&json!(1.25)).unwrap(),
+        [9, 0, 0, 0, 0, 0, 0, 244, 63]
+    );
+    for v in [-0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut raw = vec![9];
+        raw.extend_from_slice(&v.to_le_bytes());
+        assert!(decode(1, &uncompressed(&raw)).is_err());
     }
     assert!(decode(1, &uncompressed(&[5, 0, 0, 0, 0, 0, 0, 0, 0])).is_err());
 }

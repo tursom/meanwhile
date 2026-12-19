@@ -170,7 +170,7 @@ impl Context<'_> {
                 if path.role == Role::Type && path.start == path.name && self.decl.kind != "extend"
                 {
                     out.keywords(&[
-                        "node", "edge", "ref", "int", "bool", "str", "decimal", "rational",
+                        "node", "edge", "ref", "int", "float", "bool", "str", "decimal", "rational",
                     ]);
                 }
                 for (file, p) in self.packs.iter().enumerate() {
@@ -346,6 +346,7 @@ impl Context<'_> {
                 "min_non_null",
                 "max_non_null",
                 "decimal",
+                "float",
                 "rational",
             ]);
         }

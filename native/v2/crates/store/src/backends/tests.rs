@@ -19,6 +19,27 @@ fn compact_values_round_trip() {
 }
 
 #[test]
+fn floats_use_numeric_messagepack_in_named_and_compact_values() {
+    use meanwhile_model::FiniteF64;
+    let value = Value::Float(FiniteF64::new(1.25).unwrap());
+    assert_eq!(
+        encode(&value).unwrap(),
+        encode(&("float", 1.25f64)).unwrap()
+    );
+    let named = rmp_serde::to_vec_named(&value).unwrap();
+    assert_eq!(rmp_serde::from_slice::<Value>(&named).unwrap(), value);
+    let nested = Value::List(vec![value, Value::Null]);
+    assert_eq!(decode::<Value>(&encode(&nested).unwrap()).unwrap(), nested);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(decode::<Value>(&encode(&("float", bad)).unwrap()).is_err());
+    }
+    assert_eq!(
+        decode::<Value>(&encode(&("float", -0.0f64)).unwrap()).unwrap(),
+        Value::Float(FiniteF64::default())
+    );
+}
+
+#[test]
 fn packed_records_and_shared_receipt_ranges_round_trip() {
     for n in [4095, 4096, 4097, 65536] {
         let bytes: Vec<_> = (0..n).map(|i| (i % 16) as u8).collect();

@@ -26,7 +26,7 @@ export interface StudioConfig {
 
 export interface VariableSpec {
   label: string
-  type: 'ref(node)' | 'ref(edge)' | 'str' | 'int' | 'bool'
+  type: 'ref(node)' | 'ref(edge)' | 'str' | 'int' | 'float' | 'bool'
   default?: string | number | boolean
   placeholder?: string
   options_from?: { op: string; params?: Bindings; value_field: string; label_field?: string }
@@ -219,7 +219,7 @@ function choices(...options: string[]): Check {
 }
 const text: Check = (v, p) => { if (typeof v !== 'string') fail(p, '需要字符串') }
 const bool: Check = (v, p) => { if (typeof v !== 'boolean') fail(p, '需要布尔值') }
-const number: Check = (v, p) => { if (typeof v !== 'number') fail(p, '需要数字') }
+const number: Check = (v, p) => { if (!Number.isFinite(v)) fail(p, '需要有限数字') }
 const positive: Check = (v, p) => { if (!Number.isSafeInteger(v) || Number(v) <= 0) fail(p, '需要正整数') }
 function name(v: unknown, p: string): asserts v is string {
   if (typeof v !== 'string' || !v.trim() || [...v].length > 128 || v === '__proto__') fail(p, '名称无效')
@@ -254,11 +254,12 @@ const variables = record(variable, (v, p) => {
   const kind = spec.type
   const initial: Check = (value, path) => {
     if (kind === 'int') { if (!Number.isSafeInteger(value)) fail(path, '需要整数') }
+    else if (kind === 'float') number(value, path)
     else if (kind === 'bool') bool(value, path)
     else if (kind === 'str') text(value, path)
     else if (typeof value !== 'string' || !value.trim()) fail(path, '引用不能为空')
   }
-  shape({ label: text, type: choices('ref(node)', 'ref(edge)', 'int', 'str', 'bool') }, {
+  shape({ label: text, type: choices('ref(node)', 'ref(edge)', 'int', 'float', 'str', 'bool') }, {
     default: initial, placeholder: text,
     options_from: shape({ op: name, value_field: name }, { params: bindings(), label_field: text }),
   })(v, p)
@@ -388,7 +389,7 @@ const source = shape({
 export function parseStudioConfig(raw: unknown): StudioConfig {
   // Same bounds as the host, including arbitrary literal/Tagged Value subtrees.
   let count = 0
-  function visit(value: unknown, depth: number) {
+  function visit(value: unknown, depth: number, binary64 = false) {
     if (++count > 20000 || depth > 32) fail('studio', '配置过大或嵌套过深')
     if (Array.isArray(value)) {
       for (const child of value) visit(child, depth + 1)
@@ -397,10 +398,12 @@ export function parseStudioConfig(raw: unknown): StudioConfig {
       if (proto !== null && proto !== Object.prototype) fail('studio', '需要普通 JSON 对象')
       for (const [key, child] of Object.entries(value)) {
         visit(key, depth + 1)
-        visit(child, depth + 1)
+        visit(child, depth + 1, (key === 'v' && value.t === 'float') || (key === 'default' && value.type === 'float'))
       }
     } else if (value !== null && typeof value !== 'boolean' && typeof value !== 'string' &&
-        !(typeof value === 'number' && Math.abs(value) < 2 ** 53)) fail('studio', '不是安全的 JSON 值')
+        !(typeof value === 'number' && (binary64 ? Number.isFinite(value) : Math.abs(value) < 2 ** 53))) {
+      fail('studio', '不是安全的 JSON 值')
+    }
   }
   visit(raw, 0)
   source(raw, 'studio')

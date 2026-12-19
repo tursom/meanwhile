@@ -40,6 +40,27 @@ test('高级输入接受自然值和带类型的值，保留跨作用域引用�
   assert.throws(() => buildArgs({ clock: 'ref(edge)' }, { clock }, 's'), /clock/)
 })
 
+test('浮点参数接受有限数值和十进制表单输入，规范化零并保留类型', () => {
+  const params = { x: 'list(optional(float))' }
+  const raw = ['1.25', '-.5e+2', null, '-0', { t: 'float', v: -0 }, Number.MIN_VALUE, Number.MAX_VALUE]
+  const args = buildArgs(params, { x: raw }, 's')
+  assert.deepEqual(args.x.v, [1.25, -50, null, 0, 0, Number.MIN_VALUE, Number.MAX_VALUE].map(v =>
+    v === null ? { t: 'null' } : { t: 'float', v }))
+  assert.deepEqual(buildArgs(params, args, 's'), args)
+  const view_data = { t: 'map', v: args }
+  assert.equal(readPreview(request, { preview: { ...preview, view_data }, approval: 'ok' }).approval, 'ok')
+  assert.equal(isValue({ t: 'float', v: 1.25, extra: true }), false)
+  for (const v of [NaN, Infinity, -Infinity, true, null, '1.25', {}, []]) {
+    const x = { t: 'float', v }
+    assert.equal(isValue(x), false)
+    assert.throws(() => buildArgs({ x: 'float' }, { x }, 's'), /x/)
+  }
+  for (const x of [NaN, Infinity, true, '', ' ', '0x10', 'NaN', 'Infinity', '1e999', { t: 'int', v: 1 }]) {
+    assert.throws(() => buildArgs({ x: 'float' }, { x }, 's'), /x/)
+  }
+  assert.throws(() => buildArgs({ x: 'int' }, { x: { t: 'float', v: 1 } }, 's'), /x/)
+})
+
 test('精确数值使用有符号小端整数和十进制指数', () => {
   const params = { x: 'decimal', y: 'rational' }
   const args = buildArgs(params, { x: '-42949672.97', y: '0/5' }, 's')

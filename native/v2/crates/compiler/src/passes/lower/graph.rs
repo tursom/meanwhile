@@ -3,6 +3,7 @@ use super::*;
 fn score(value: &Value) -> Check<Ty> {
     match value {
         Value::Int(_) => Ok(Ty::Int),
+        Value::Float(_) => Ok(Ty::Float),
         Value::Decimal(_) => Ok(Ty::Decimal),
         Value::Rational(_) => Ok(Ty::Rational),
         _ => Err(invalid("graph score must be numeric")),

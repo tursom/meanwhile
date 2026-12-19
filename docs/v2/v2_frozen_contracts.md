@@ -66,6 +66,12 @@ extend_enums:
 - `meanwhile-index` 独占 Tantivy 与 Jieba 依赖。`cjk_ngram` 使用 Jieba 搜索模式并补充低权重单字和双字，`token_bm25` 处理非 CJK 词及标识符，`fuzzy_trigram` 处理非 CJK 拼写容错。仅在授权快照文档上建立内存段，禁止使用未授权分区或历史删除行的统计量。扫描预算每个可见文档计一次；查询与文档按 UTF-8 输入字节计费。预算不足不返回部分语料的排名。
 - 仅检索内部允许使用 Tantivy 的浮点得分及换算，输出前乘一百万并四舍五入为 `i64`，同分按 `EntityRef` 升序。世界值、PyO3 和 HTTP 不引入浮点分数。
 
+### 增补：有限 binary64 与 `std.math @1`
+
+§1、§3、§4.1 允许 `float`（`Value::Float(FiniteF64)`，标签 `float`，载荷为数值），不开放 `f32`、非有限值或混合数值域算术。零统一为正零。保持已有标签、规范编码及六入口 ABI。VM 独占固定版本 `libm =0.2.16`（`force-soft-floats`）；禁止 fast-math、隐式融合和动态装载宿主代码。跨平台一致性需在支持的目标上验证。
+
+标准文档增加可选 `natives` 表，空表不参与旧文档编码。按包、版本、名称、位置类型及返回类型静态校验，只允许 `std.math @1` 的注册签名。`PureBuiltin` 追加 `Math(MathFn)`，复用 `CallBuiltin` 和 VM 预算，具体语义见[语言说明](meanwhile_language.md#数学标准库)。改变已发布函数的计算语义须升级包版本。
+
 ## §1 冻结的 Workspace 布局与依赖白名单
 
 ### 1.1 `native/v2/Cargo.toml`（与现有仓库锁版本对齐）
@@ -107,6 +113,7 @@ miniz_oxide = "0.8.9"
 num-bigint = "0.4"
 num-rational = "0.4"
 num-traits = "0.2"
+libm = { version = "=0.2.16", features = ["force-soft-floats"] }
 petgraph = { version = "0.8.3", default-features = false, features = ["std", "stable_graph"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime"] }
@@ -124,7 +131,7 @@ proptest = "1"
 | `meanwhile-model` | 无 | `serde`, `thiserror`, `num-bigint`, `num-rational`, `num-traits`, `sha2`, `hex` | **强制** |
 | `meanwhile-blueprint` | `model` | `serde`, `serde_json`, `serde_yaml` | **强制** |
 | `meanwhile-compiler` | `model`, `blueprint` | `serde`, `sha2`, `hex` | **强制** |
-| `meanwhile-vm` | `model`, `blueprint` | `num-bigint`, `num-rational`, `num-traits`, `sha2` | **强制** |
+| `meanwhile-vm` | `model`, `blueprint` | `num-bigint`, `num-rational`, `num-traits`, `sha2`, `libm` | **强制** |
 | `meanwhile-index` | `model`, `blueprint` | `serde`, `sha2`, `tantivy`, `jieba-rs` | **强制** |
 | `meanwhile-compute` | `model`, `blueprint`, `vm` | `petgraph` | **强制** |
 | `meanwhile-store` | `codec`, `model`, `blueprint` | `serde`, `rmp-serde`, `sha2`, `hex`, `rusqlite`(opt), `rocksdb`(opt), `fjall`(opt) | **强制** |
@@ -238,7 +245,7 @@ impl CompBitset {
     pub fn intersects(&self, mask: CompBitset) -> bool { (self.lo & mask.lo) != 0 || (self.hi & mask.hi) != 0 }
 }
 
-// === 3. 确定性精确值系统（严禁使用 f32/f64！）===
+// === 3. 确定性值系统（浮点仅限上述 FiniteF64）===
 /// 40 位有效数字精确十进制（系数 * 10^scale，规范化去尾零，提供严格全序 Ord）
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Decimal40 {
@@ -258,6 +265,7 @@ pub enum Value {
     Ref(EntityRef),
     List(Vec<Value>),
     Map(BTreeMap<String, Value>),
+    Float(FiniteF64),
 }
 
 // === 4. 结构化错误与 SourceMap ===
@@ -440,7 +448,7 @@ views: { ... }                 # ViewSpec：只读结构化投影
   - `JumpIfFalse(Reg, u16)` | `JumpIfTrue(Reg, u16)` | `Jump(u16)`（仅允许**前向跳转** `target > pc`，从字节码层根绝表达式死循环！）
   - `CallBuiltin(Reg, PureBuiltin, SmallArgs)` | `Return(Reg)`
 - **冻结的 `PureBuiltin` 白名单**（禁止随意扩展）：
-  `Clamp`, `MinNonNull`, `MaxNonNull`, `Abs`, `Coalesce`, `Len`, `Contains`, `StartsWith`, `MergeRankRrf`。
+  `Clamp`, `MinNonNull`, `MaxNonNull`, `Abs`, `Coalesce`, `Len`, `Contains`, `StartsWith`, `MergeRankRrf`, `Math(MathFn)`。
 - **编译入口与跨层产物（`meanwhile-compiler` → `vm`/`index`/`compute`/`runtime` 协作接口）**：
   ```rust
   pub type ExprPlanId = u32;

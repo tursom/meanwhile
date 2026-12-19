@@ -223,6 +223,55 @@ actions:
         );
     }
 }
+
+#[test]
+fn float_transfers_check_type_bounds_and_precision_and_persist_ordered_keys() {
+    let c = Case::new(&["format: meanwhile.blueprint/2
+pack: { id: bank, version: 1 }
+components:
+  Balance:
+    target: node
+    fields: { units: { type: float, min: 0, max: 10 } }
+indexes:
+  balances: { target: Balance, order_by: [units, entity_id] }
+actions:
+  Move:
+    params: { a: 'ref(node)', b: 'ref(node)', n: float }
+    required_perm: write
+    body:
+      - { op: transfer, from: a, to: b, component: Balance, field: units, amount: n }"]);
+    let float = |v| Value::Float(FiniteF64::new(v).unwrap());
+    let balance = |v| map([("units", float(v))]);
+    c.seed(vec![
+        c.put("a", [("bank.Balance", balance(9.5))]),
+        c.put("b", [("bank.Balance", balance(1.0))]),
+    ]);
+    let transfer = |n| call("bank.Move", [("a", node("a")), ("b", node("b")), ("n", n)]);
+    for bad in [Int(1), float(-0.5), float(9.25), float(1e-30)] {
+        let req = c.batch("invalid", vec![transfer(bad)]);
+        assert!(c.rt.apply(&c.store, &c.packs, req).is_err());
+    }
+    c.apply(c.batch("move", vec![transfer(float(0.25))]));
+    let c = reopen(c);
+    let rows = c
+        .snapshot()
+        .read_ordered_entries(&scope(), "bank.balances", &[])
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            IndexHit {
+                entity: node_ref("b"),
+                sort_key: vec![float(1.25)]
+            },
+            IndexHit {
+                entity: node_ref("a"),
+                sort_key: vec![float(9.25)]
+            },
+        ]
+    );
+}
+
 fn restricted(c: &Case, hidden: &ScopeId) -> (Value, Hash32, bool, Value) {
     let q = query("km.collab.Coverage", [("group", node("group"))]);
     let QueryOutcome::Done {

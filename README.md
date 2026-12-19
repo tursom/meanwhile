@@ -106,6 +106,8 @@ mwc diagram docs/v2/examples/withdrawal.mw --field 提现单.状态
 
 `mwc` 是独立的 Rust 程序，不需要 Python、原生扩展或存档服务。`export` 输出可导入的 `meanwhile.blueprint/2` JSON；`check` 做语义检查，成功时默认静默，加 `--summary` 输出编译摘要。若 `item.mw` 声明了 `use demo.label @1`，可运行 `mwc check item.mw --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。`mwc syntax -` 可直接从标准输入检查未保存的文本。
 
+**[数学标准库](docs/v2/meanwhile_language.md#数学标准库)**：`.mw` 支持有限双精度 `float`（如 `1.5e-3`）。声明 `use std.math @1` 后可调用 `std.math::isqrt(15)`、`std.math::sqrt(2.0)`、`std.math::hypot(x, y)` 等原生函数。整数显式用 `float(n)` 转换。示例见 [nightbus 的光讯与对表公式](packs/story/nightbus/blueprint.mw)。
+
 Python SDK、宿主、离线 CLI 和 `tools/codegen.py` 使用同版本 `mwc`，先查找 Python 环境的脚本目录，再查 `PATH`。修改 Rust 后执行 `python -m pip install ./native/v2/crates/py ./native/v2/crates/compiler` 更新两者。`python -m meanwhile.sdk.mw label.mw --check` 等旧命令仍可使用。
 
 服务端和离线 CLI 按路径排序读取 `packs/<分组>/<包名>/blueprint.mw` 或同级 `blueprint.yaml`。不同包可以混用两种格式，同一包目录同时存在这两个文件会报错。

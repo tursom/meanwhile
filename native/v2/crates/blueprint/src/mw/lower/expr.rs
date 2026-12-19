@@ -70,7 +70,7 @@ impl Lower<'_> {
                 keys: Vec::new(),
                 arity: e.args.len(),
             });
-        } else if !builtin(name) {
+        } else if !builtin(name) && self.doc.doc["natives"].get(name).is_none() {
             let Some(symbol) = self.symbols.get(name) else {
                 return Err(e.span.error(format!(
                     "unknown local function {name}; qualify dependency names with ::"

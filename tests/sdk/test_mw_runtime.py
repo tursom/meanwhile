@@ -72,6 +72,40 @@ def query(service, rev, name, **params):
     return unpack_value(result['data'])
 
 
+def test_math_v1_binary64_vectors_and_rollback():
+    math = parse_mw((ROOT / 'packs/std/math/blueprint.mw').read_text(encoding='utf-8'))
+    source = '''pack demo @1
+    use std.math @1
+    component Data on node { x: float }
+    action Set(item: node, value: float) requires write {
+        patch item:Data { x: value }
+        set item:Data.x = std.math::sqrt(value)
+    }
+    view Read(item: node) {
+        project {
+            root: item:Data.x, sine: std.math::sin(1.0), log: std.math::log1p(1e-10),
+            power: std.math::pow(2.5, -1.125), tiny: 5e-324,
+            floor: std.math::isqrt(9223372036854775807),
+            close: std.math::is_close(std.math::cos(std.math::PI / 2.0), 0.0, 0.0, 1e-15),
+        }
+    }'''
+    compile_mw(source, dependencies=[math])
+    service = workspace(parse_mw(source), math, initial_nodes={'s': ['item']})
+    item = node('item')
+    commit(service, 1, 'demo.Set', item=item, value=dict(t='float', v=2.0))
+    with pytest.raises(MeanwhileError) as bad:
+        apply(service, 2, 'demo.Set', item=item, value=dict(t='float', v=-1.0))
+    assert bad.value.code == ErrorCode.SCHEMA_INVALID
+    row, = query(service, 2, 'demo.Read', item=item)
+    assert row.pop('floor') == 3037000499 and row.pop('close') is True
+    # Exact replay fixtures, not tolerances or host libm reference calls.
+    assert {k: x.hex() for k, x in row.items()} == {
+        'root': '0x1.6a09e667f3bcdp+0', 'sine': '0x1.aed548f090ceep-1',
+        'log': '0x1.b7cdfd9d1d693p-34', 'power': '0x1.6d45dc754ec68p-2',
+        'tiny': '0x0.0000000000001p-1022',
+    }
+
+
 def run_clock(doc):
     link = dict(src='clock', dst='alarm', components={CLOCK + 'Wakes': {}})
     service = workspace(doc, initial_nodes={'s': ['clock', 'cancelled', 'task', 'alarm']},

@@ -1,10 +1,20 @@
 use crate::{decimal, invalid};
-use meanwhile_model::{Decimal40, KernelError, Value};
+use meanwhile_model::{Decimal40, FiniteF64, KernelError, Value};
 use num_traits::{Signed, Zero};
-use Value::{Decimal, Int, Rational};
+use Value::{Decimal, Float, Int, Rational};
 
-fn integer(n: Option<i64>) -> Result<Value, KernelError> {
+pub(super) fn is_numeric(value: &Value) -> bool {
+    matches!(value, Int(_) | Float(_) | Decimal(_) | Rational(_))
+}
+
+pub(super) fn integer(n: Option<i64>) -> Result<Value, KernelError> {
     n.map(Int).ok_or_else(|| invalid("i64 arithmetic overflow"))
+}
+
+pub(super) fn float(n: f64) -> Result<Value, KernelError> {
+    FiniteF64::new(n)
+        .map(Float)
+        .ok_or_else(|| invalid("float domain error or overflow"))
 }
 
 fn mismatch() -> KernelError {
@@ -23,6 +33,7 @@ pub(super) fn validate(value: &Value) -> Result<(), KernelError> {
 pub fn add(a: &Value, b: &Value) -> Result<Value, KernelError> {
     match (a, b) {
         (Int(x), Int(y)) => integer(x.checked_add(*y)),
+        (Float(x), Float(y)) => float(x.get() + y.get()),
         (Decimal(x), Decimal(y)) => decimal::add(x, y).map(Decimal),
         (Rational(x), Rational(y)) => {
             validate(a)?;
@@ -36,6 +47,7 @@ pub fn add(a: &Value, b: &Value) -> Result<Value, KernelError> {
 pub(super) fn sub(a: &Value, b: &Value) -> Result<Value, KernelError> {
     match (a, b) {
         (Int(x), Int(y)) => integer(x.checked_sub(*y)),
+        (Float(x), Float(y)) => float(x.get() - y.get()),
         (Decimal(x), Decimal(y)) => decimal::add(
             x,
             &Decimal40 {
@@ -52,6 +64,7 @@ pub(super) fn sub(a: &Value, b: &Value) -> Result<Value, KernelError> {
 pub(super) fn mul(a: &Value, b: &Value) -> Result<Value, KernelError> {
     match (a, b) {
         (Int(x), Int(y)) => integer(x.checked_mul(*y)),
+        (Float(x), Float(y)) => float(x.get() * y.get()),
         (Decimal(x), Decimal(y)) => decimal::mul(x, y).map(Decimal),
         (Rational(x), Rational(y)) => Ok(Rational(x * y)),
         _ => Err(mismatch()),
@@ -62,6 +75,8 @@ pub(super) fn div(a: &Value, b: &Value) -> Result<Value, KernelError> {
     match (a, b) {
         (Int(_), Int(0)) => Err(invalid("division by zero")),
         (Int(x), Int(y)) => integer(x.checked_div(*y)),
+        (Float(_), Float(y)) if y.get() == 0.0 => Err(invalid("division by zero")),
+        (Float(x), Float(y)) => float(x.get() / y.get()),
         (Decimal(x), Decimal(y)) => decimal::div(x, y).map(Decimal),
         (Rational(_), Rational(y)) if y.is_zero() => Err(invalid("division by zero")),
         (Rational(x), Rational(y)) => Ok(Rational(x / y)),
@@ -73,6 +88,8 @@ pub(super) fn rem(a: &Value, b: &Value) -> Result<Value, KernelError> {
     match (a, b) {
         (Int(_), Int(0)) => Err(invalid("remainder by zero")),
         (Int(x), Int(y)) => integer(x.checked_rem(*y)),
+        (Float(_), Float(y)) if y.get() == 0.0 => Err(invalid("remainder by zero")),
+        (Float(x), Float(y)) => float(libm::fmod(x.get(), y.get())),
         (Decimal(x), Decimal(y)) => decimal::rem(x, y).map(Decimal),
         (Rational(_), Rational(y)) if y.is_zero() => Err(invalid("remainder by zero")),
         (Rational(x), Rational(y)) => Ok(Rational(x % y)),
@@ -83,6 +100,7 @@ pub(super) fn rem(a: &Value, b: &Value) -> Result<Value, KernelError> {
 pub(super) fn neg(a: &Value) -> Result<Value, KernelError> {
     match a {
         Int(x) => integer(x.checked_neg()),
+        Float(x) => float(-x.get()),
         Decimal(x) => Ok(Decimal(Decimal40 {
             coeff: -&x.coeff,
             scale: x.scale,
@@ -95,6 +113,7 @@ pub(super) fn neg(a: &Value) -> Result<Value, KernelError> {
 pub(super) fn abs(a: &Value) -> Result<Value, KernelError> {
     match a {
         Int(x) => integer(x.checked_abs()),
+        Float(x) => float(x.get().abs()),
         Decimal(x) => Ok(Decimal(Decimal40 {
             coeff: x.coeff.abs(),
             scale: x.scale,

@@ -111,6 +111,23 @@ func TestExecution(t *testing.T) {
 	}
 }
 
+func TestWorkspaceFloatWire(t *testing.T) {
+	const params = `{"x":{"t":"float","v":1.2500000000000002},"y":{"t":"float","v":5e-324},"n":{"t":"int","v":9007199254740993}}`
+	const receipt = `{"status":"done","data":{"t":"map","v":` + params + `}}`
+	serveRaw(t, func(w http.ResponseWriter, r *http.Request) {
+		var body object
+		if json.NewDecoder(r.Body).Decode(&body) != nil || string(body["params"]) != params {
+			t.Errorf("changed numeric parameters: %s", body["params"])
+		}
+		io.WriteString(w, receipt)
+	})
+	t.Setenv(gameToken, "game-secret")
+	input := `{"query":"demo.Read","params":` + params + `}`
+	if got := workspaceRun(t, false, input, "--json", "--workspace", "demo", "query", "-"); got != receipt {
+		t.Fatalf("changed numeric receipt: %s", got)
+	}
+}
+
 func TestV2RejectsConflictsBeforeIO(t *testing.T) {
 	serveRaw(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected network request") })
 	t.Setenv("STORY_TOKEN", "game-secret")

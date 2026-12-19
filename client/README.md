@@ -26,6 +26,8 @@ client/story show
 client/story studio
 ```
 
+`studio` 中类型为 `float` 的参数用 `{"t":"float","v":1.25}`，`v` 必须是 JSON 数字，不能加引号。服务按有限 binary64 处理，`-0` 统一为 `0`。即使数值是整数也保留 `float` 标签，不与 `int`、`decimal` 或 `rational` 混用。
+
 下面的对象可保存为一个私有文件。每个新请求使用新的 `request_id`。节点和边引用都要显式写出作用域和种类。
 
 ```json

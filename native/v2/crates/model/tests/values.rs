@@ -50,8 +50,33 @@ fn variants() -> Vec<Value> {
         Value::List(vec![Value::Null]),
         Value::Map(BTreeMap::new()),
         Value::Map(BTreeMap::from([("k".into(), Value::Null)])),
+        Value::Float(FiniteF64::new(-f64::MAX).unwrap()),
+        Value::Float(FiniteF64::new(-0.0).unwrap()),
+        Value::Float(FiniteF64::new(f64::from_bits(1)).unwrap()),
+        Value::Float(FiniteF64::new(f64::MAX).unwrap()),
     ]);
     values
+}
+
+#[test]
+fn finite_float_has_one_zero_and_stable_binary64_bytes() {
+    use std::collections::HashSet;
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(FiniteF64::new(bad), None);
+    }
+    let zero = FiniteF64::new(0.0).unwrap();
+    let negative = FiniteF64::new(-0.0).unwrap();
+    assert_eq!(negative.get().to_bits(), 0);
+    assert_eq!(negative.cmp(&zero), std::cmp::Ordering::Equal);
+    assert_eq!(HashSet::from([negative, zero]).len(), 1);
+    assert_eq!(
+        Value::Float(negative).canonical_bytes(),
+        Value::Float(zero).canonical_bytes()
+    );
+    assert_eq!(
+        Value::Float(FiniteF64::new(1.25).unwrap()).canonical_bytes(),
+        [9, 63, 244, 0, 0, 0, 0, 0, 0]
+    );
 }
 
 #[test]
@@ -193,6 +218,7 @@ fn decode(data: &mut &[u8]) -> Value {
                 .map(|_| (string(data), decode(data)))
                 .collect(),
         ),
+        [9] => Value::Float(FiniteF64::new(f64::from_be_bytes(read(data))).unwrap()),
         _ => panic!("invalid tag"),
     }
 }

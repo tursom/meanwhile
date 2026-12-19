@@ -11,7 +11,7 @@ pub fn format<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     }
 }
 pub fn default_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Json>, D::Error> {
-    Json::deserialize(d).map(Some)
+    BlueprintDoc::deserialize_raw(d).map(Some)
 }
 macro_rules! named_map {
     ($fn:ident,$ty:ident) => {
@@ -111,6 +111,16 @@ impl FieldSchema {
         if *value == Value::Null {
             return true;
         }
+        if let Value::Float(f) = value {
+            // Don't round an i64 bound to binary64. Saturation to i128 is
+            // safe here because both endpoints lie outside the i64 range.
+            return self
+                .min
+                .is_none_or(|lo| f.get().floor() as i128 >= i128::from(lo))
+                && self
+                    .max
+                    .is_none_or(|hi| f.get().ceil() as i128 <= i128::from(hi));
+        }
         let bound = |n: i64| -> Option<Value> {
             match value {
                 Value::Int(_) => Some(Value::Int(n)),
@@ -156,6 +166,12 @@ impl FieldSchema {
             };
             Ok(match ty {
                 "int" => Value::Int(v.as_i64().ok_or_else(bad)?),
+                "float" => Value::Float(
+                    v.as_f64()
+                        .or_else(|| v.as_str()?.parse().ok())
+                        .and_then(FiniteF64::new)
+                        .ok_or_else(bad)?,
+                ),
                 "str" => Value::Str(v.as_str().ok_or_else(bad)?.into()),
                 // Compiled enum types are qualified names. The compiler checks
                 // membership against the merged table before using a default.
@@ -173,6 +189,29 @@ impl FieldSchema {
     }
 }
 impl BlueprintDoc {
+    /// Decode untyped blueprint data (defaults or raw documents for a lock).
+    /// Direct Json decoding would silently turn YAML/MessagePack non-finite
+    /// numbers into null, which is valid for optional fields.
+    pub fn deserialize_raw<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
+        d: D,
+    ) -> Result<T, D::Error> {
+        use serde_yaml::Value as Raw;
+        fn finite(value: &Raw) -> bool {
+            match value {
+                Raw::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+                Raw::Sequence(items) => items.iter().all(finite),
+                Raw::Mapping(items) => items.values().all(finite),
+                Raw::Tagged(item) => finite(&item.value),
+                _ => true,
+            }
+        }
+        let raw = Raw::deserialize(d)?;
+        if !finite(&raw) {
+            return Err(D::Error::custom("non-finite blueprint number"));
+        }
+        T::deserialize(raw).map_err(D::Error::custom)
+    }
+
     pub fn from_yaml(source: &str) -> Result<Self, KernelError> {
         let mut doc: Self = serde_yaml::from_str(source).map_err(|e| {
             let mut err = invalid(e.to_string());
@@ -330,7 +369,104 @@ impl<'a> Cbor<'a> {
             7 if head == 244 => false.into(),
             7 if head == 245 => true.into(),
             7 if head == 246 => Json::Null,
+            7 if matches!(head, 0xf9..=0xfb) => {
+                let value = match head {
+                    0xf9 => half(arg as u16)?,
+                    0xfa => f64::from(f32::from_bits(arg as u32)),
+                    _ => f64::from_bits(arg),
+                };
+                FiniteF64::new(value)
+                    .ok_or_else(|| invalid("non-finite CBOR float"))?
+                    .get()
+                    .into()
+            }
             _ => return Err(invalid("unsupported CBOR type")),
         })
+    }
+}
+
+// RFC 8949 allows binary16 as the shortest encoding of an exact value.
+fn half(bits: u16) -> Result<f64, KernelError> {
+    let exponent = (bits >> 10) & 31;
+    let fraction = f64::from(bits & 1023) / 1024.0;
+    let magnitude = match exponent {
+        31 => return Err(invalid("non-finite CBOR float")),
+        0 => fraction / 16384.0,
+        _ => (1.0 + fraction) * 2.0f64.powi(i32::from(exponent) - 15),
+    };
+    Ok(if bits >> 15 == 0 {
+        magnitude
+    } else {
+        -magnitude
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn float(n: f64) -> Value {
+        Value::Float(FiniteF64::new(n).unwrap())
+    }
+
+    #[test]
+    fn tagged_float_requires_a_number_but_defaults_allow_finite_text() {
+        let wire = r#"{"t":"float","v":1.25}"#;
+        assert_eq!(serde_json::to_string(&float(1.25)).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<Value>(wire).unwrap(), float(1.25));
+        assert!(serde_json::from_value::<Value>(json!({"t":"float", "v":"1.25"})).is_err());
+        let field: FieldSchema = serde_json::from_value(json!({
+            "type":"list(optional(float))", "default":[1.25, "-2e-1", 2, null]
+        }))
+        .unwrap();
+        assert_eq!(
+            field.default_literal().unwrap(),
+            Some(Value::List(vec![
+                float(1.25),
+                float(-0.2),
+                float(2.0),
+                Value::Null,
+            ]))
+        );
+        for bad in ["NaN", "inf", "-inf", "1e999"] {
+            let field: FieldSchema =
+                serde_json::from_value(json!({"type":"float", "default":bad})).unwrap();
+            assert!(field.default_literal().is_err());
+        }
+        assert!(serde_yaml::from_str::<FieldSchema>(
+            "type: list(optional(float))\ndefault: [.nan]"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn float_bounds_do_not_round_large_integers() {
+        let mut field = FieldSchema {
+            ty: "float".into(),
+            min: Some(-1),
+            max: Some(2),
+            default: None,
+        };
+        assert!(field.in_bounds(&float(-1.0)) && field.in_bounds(&float(2.0)));
+        assert!(!field.in_bounds(&float(-1.25)) && !field.in_bounds(&float(2.25)));
+        field.min = Some((1 << 53) + 1);
+        field.max = Some(i64::MAX);
+        assert!(!field.in_bounds(&float((1u64 << 53) as f64)));
+        assert!(!field.in_bounds(&float((1u64 << 63) as f64)));
+        assert!(field.in_bounds(&float((1u64 << 54) as f64)));
+    }
+
+    #[test]
+    fn cbor_float_widths_are_finite_and_exact() {
+        for raw in [
+            &[0xf9, 0x3d, 0][..],
+            &[0xfa, 0x3f, 0xa0, 0, 0],
+            &[0xfb, 0x3f, 0xf4, 0, 0, 0, 0, 0, 0],
+        ] {
+            assert_eq!(Cbor(raw).read(0).unwrap(), json!(1.25));
+        }
+        assert!(Cbor(&[0xf9, 0x7c, 0]).read(0).is_err());
+        assert!(Cbor(&[0xfa, 0x7f, 0xc0, 0, 0]).read(0).is_err());
     }
 }

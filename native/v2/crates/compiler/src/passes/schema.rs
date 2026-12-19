@@ -21,6 +21,7 @@ pub(super) enum Ty {
     Null,
     Bool,
     Int,
+    Float,
     Decimal,
     Rational,
     Str,
@@ -39,6 +40,7 @@ impl Ty {
         let wrapped = |prefix| s.strip_prefix(prefix).and_then(|r| r.strip_suffix(')'));
         Ok(match s {
             "int" => Int,
+            "float" => Float,
             "bool" => Bool,
             "str" => Str,
             "decimal" => Decimal,
@@ -70,7 +72,10 @@ impl Ty {
     }
 
     pub fn numeric(&self) -> bool {
-        matches!(self, Self::Int | Self::Decimal | Self::Rational)
+        matches!(
+            self,
+            Self::Int | Self::Float | Self::Decimal | Self::Rational
+        )
     }
 
     pub fn mark_source(&mut self) {
@@ -281,6 +286,20 @@ pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()
                         &format!("{path}.{name}"),
                     ));
                 }
+            }
+        }
+        for (name, native) in &doc.natives {
+            if native.resolve(&doc.pack, name).is_none()
+                || doc.predicates.contains_key(name)
+                || doc.capabilities.contains_key(name)
+            {
+                return Err(at(
+                    invalid(format!(
+                        "unregistered or conflicting native signature: {name}"
+                    )),
+                    doc,
+                    &format!("natives.{name}"),
+                ));
             }
         }
         for (name, facet) in &doc.scope_facets {

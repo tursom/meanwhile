@@ -367,6 +367,9 @@ impl<'a> Parser<'a, '_> {
                 };
                 (Value::Str(text), ty)
             }
+            _ if name.as_bytes()[0].is_ascii_digit() && name.contains(['.', 'e', 'E']) => {
+                (Value::Float(float_literal(name)?), Ty::Float)
+            }
             _ if name.as_bytes()[0].is_ascii_digit() => (
                 Value::Int(name.parse().map_err(|_| bad("integer out of range"))?),
                 Ty::Int,
@@ -538,6 +541,20 @@ impl<'a> Parser<'a, '_> {
                 self.expect(",")?;
             }
         }
+        // Before binary64, a standard blueprint could already call a predicate
+        // named `float`. Never silently reinterpret a locked call as a cast.
+        if name == "float" {
+            if let Scope::Rules(packs) = self.out.scope {
+                if packs
+                    .resolve(self.doc, name, |d, n| {
+                        d.predicates.contains_key(n) || d.capabilities.contains_key(n)
+                    })
+                    .is_ok()
+                {
+                    return self.inline(name, dst, depth, types, regs);
+                }
+            }
+        }
         let enums =
             self.comparison_enums(name == "contains" && types.first().is_some_and(Ty::source_enum));
         if let Some((builtin, ty)) = builtin(name, &types, enums)? {
@@ -564,16 +581,26 @@ impl<'a> Parser<'a, '_> {
             return Err(bad(format!("forbidden evolution function {name}")));
         };
         let full = packs.resolve(self.doc, name, |d, n| {
-            d.predicates.contains_key(n) || d.capabilities.contains_key(n)
+            d.predicates.contains_key(n)
+                || d.capabilities.contains_key(n)
+                || d.natives.contains_key(n)
         })?;
+        let (owner, key) = full.rsplit_once('.').unwrap();
+        let doc = packs.docs[owner];
+        if let Some(signature) = doc.natives.get(key) {
+            let op = signature
+                .resolve(&doc.pack, key)
+                .ok_or_else(|| bad("unregistered native"))?;
+            let ty = syntax::native_type(name, signature, &types)?;
+            self.out.emit(CallBuiltin(dst, op, regs))?;
+            return Ok(ty);
+        }
         if !self.out.calls.insert(full.clone()) {
             return Err(Box::new(error(
                 ErrorCode::CycleDetected,
                 format!("recursive predicate {name}"),
             )));
         }
-        let (owner, key) = full.rsplit_once('.').unwrap();
-        let doc = packs.docs[owner];
         let capability = doc.capabilities.contains_key(key);
         let pred = doc
             .predicates

@@ -16,6 +16,7 @@ pub(crate) type Result<T> = std::result::Result<T, KernelError>;
 pub(crate) fn zero(value: &Value) -> Result<Value> {
     match value {
         Value::Int(_) => Ok(Value::Int(0)),
+        Value::Float(_) => Ok(Value::Float(Default::default())),
         Value::Decimal(_) => Ok(Value::Decimal(Decimal40 {
             coeff: 0.into(),
             scale: 0,

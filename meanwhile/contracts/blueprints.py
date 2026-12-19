@@ -1,16 +1,25 @@
 """Public revision-scoped blueprint contracts. Native commands are never request bodies."""
 from typing import Annotated, Literal, Self
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 
-from .protocol import DTO, I64, U32, U64
+from .protocol import DTO, I64, U32, U64, finite_float
 
 
 Name = Annotated[str, Field(min_length=1, max_length=128, pattern=r'\S')]
 Digest = Annotated[str, Field(pattern=r'^sha256:[0-9a-f]{64}$')]
 Proof = Annotated[str, Field(min_length=1, max_length=8192)]
 Operation = Literal['add', 'upgrade', 'replace_same_version']
-Parameters = dict[Name, I64 | bool | str]
+
+
+def _float_parameter(value):
+    # Untagged integers must still pass I64, not fall back to a rounded float.
+    if type(value) is not float:
+        raise ValueError('expected floating-point parameter')
+    return finite_float(value)
+
+
+Parameters = dict[Name, I64 | bool | str | Annotated[float, BeforeValidator(_float_parameter)]]
 
 
 class BlueprintDependency(DTO):

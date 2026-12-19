@@ -6,6 +6,7 @@ pub enum TokenKind {
     Comment,
     Identifier,
     Integer,
+    Float,
     String,
     Punctuation,
     Eof,
@@ -55,10 +56,15 @@ fn scan(source: &str, trivia: bool) -> Result<Vec<Token<'_>>, Diagnostic> {
                     .map(char::len_utf8)
                     .sum(),
             ),
-            '0'..='9' => (
-                TokenKind::Integer,
-                rest.bytes().take_while(u8::is_ascii_digit).count(),
-            ),
+            '0'..='9' => {
+                let n = number_len(rest);
+                let kind = if rest[..n].contains(['.', 'e', 'E']) {
+                    TokenKind::Float
+                } else {
+                    TokenKind::Integer
+                };
+                (kind, n)
+            }
             '"' | '\'' => (
                 TokenKind::String,
                 quoted(rest, ch as u8)
@@ -112,6 +118,29 @@ fn scan(source: &str, trivia: bool) -> Result<Vec<Token<'_>>, Diagnostic> {
         kind: TokenKind::Eof,
     });
     Ok(tokens)
+}
+
+/// Shared with the scalar compiler. Input starts with a decimal digit. Each
+/// optional suffix must contain digits; leave malformed suffixes for diagnostics.
+pub fn number_len(source: &str) -> usize {
+    let bytes = source.as_bytes();
+    let digits = |at: usize| {
+        bytes[at..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count()
+    };
+    let mut n = digits(0);
+    if bytes.get(n) == Some(&b'.') && bytes.get(n + 1).is_some_and(u8::is_ascii_digit) {
+        n += 1 + digits(n + 1);
+    }
+    if matches!(bytes.get(n), Some(b'e' | b'E')) {
+        let start = n + 1 + usize::from(matches!(bytes.get(n + 1), Some(b'+' | b'-')));
+        if bytes.get(start).is_some_and(u8::is_ascii_digit) {
+            n = start + digits(start);
+        }
+    }
+    n
 }
 
 fn quoted(source: &str, quote: u8) -> Option<usize> {

@@ -8,6 +8,7 @@ fn section(kind: &str) -> Option<&'static str> {
         "facet" => "scope_facets",
         "index" => "indexes",
         "fn" => "predicates",
+        "native" => "natives",
         "hook" => "extension_points",
         "event" => "occurrences",
         "query" => "queries",
@@ -83,7 +84,11 @@ impl Parser<'_, '_> {
                 }
             }
             if p.eat("=") {
+                let start = p.here().span;
                 schema["default"] = p.literal(0)?;
+                if schema["type"] == "int" && schema["default"].is_f64() {
+                    return Err(start.error("expected integer default"));
+                }
             }
             p.note(SourceRole::FieldEnd);
             fields.insert(field.to_owned(), schema);
@@ -216,6 +221,9 @@ impl Parser<'_, '_> {
         if matches!(kind, "open" | "extend") {
             self.expect("enum")?;
         }
+        if kind == "native" {
+            self.expect("fn")?;
+        }
         let name = if kind == "extend" {
             self.reference(SourceRole::Type)?
         } else {
@@ -240,6 +248,18 @@ impl Parser<'_, '_> {
             "enum" | "open" | "extend" => self.enumeration(span, kind == "open")?,
             "index" => self.index(span)?,
             "event" => object([("fields", params_node(&self.params(true)?))]),
+            "native" => {
+                let types = self
+                    .params(false)?
+                    .into_iter()
+                    .map(|(_, ty)| ty)
+                    .collect::<Vec<_>>();
+                self.expect("->")?;
+                object([
+                    ("params", plain(types)),
+                    ("returns", plain(self.type_name()?)),
+                ])
+            }
             "hook" => {
                 let params = self.params(false)?;
                 self.expect("->")?;

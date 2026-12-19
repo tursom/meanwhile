@@ -36,6 +36,7 @@ fn grouping_and_delimiters_do_not_replace_syntax_or_literal_content() {
         ("x + y*z", " ( (x) + \n ( y * (z) ) ) "),
         ("x-y-z", "((x-y)-z)"),
         ("-x + 1", "(-(x))+001"),
+        ("0.125", "125E-3"),
         ("not x < y and y < z", "(not (x<y)) and (y<z)"),
         (
             r#"choose(x>0,'a\nb', '()')"#,
@@ -49,6 +50,8 @@ fn grouping_and_delimiters_do_not_replace_syntax_or_literal_content() {
         ("(x+y)*z", "x+y*z"),
         ("x+y", "y+x"),
         ("-x", "x"),
+        ("1", "1.0"),
+        ("1.0", "1.0000000000000002"),
         ("'x'", "x"),
         ("'a b'", "'ab'"),
         ("'a\\nb'", "'a\\\\nb'"),

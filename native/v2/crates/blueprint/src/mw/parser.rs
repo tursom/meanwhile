@@ -294,6 +294,18 @@ impl<'t, 'a> Parser<'t, 'a> {
                     Value::Bool(s == "true")
                 })
             }
+            _ if self.peek(usize::from(self.text() == "-")).kind == super::TokenKind::Float => {
+                let negative = self.eat("-");
+                let t = self.here();
+                self.pos += 1;
+                let x = t
+                    .text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(|| t.span.error("expected finite float"))?;
+                Ok(if negative && x != 0.0 { -x } else { x }.into())
+            }
             _ => Ok(self.integer()?.into()),
         }
     }

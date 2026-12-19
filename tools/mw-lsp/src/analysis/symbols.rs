@@ -243,14 +243,14 @@ fn declaration(syntax: &SourceAnalysis<'_>, item: &SourceItem, file: usize) -> S
         "event" => "event",
         "hook" => "hook",
         "action" => "action",
-        "fn" => "fn",
+        "fn" | "native" => "fn",
         "on" => "on",
         "view" => "view",
         "query" => "query",
         _ => return Symbol::default(),
     };
     let first = start
-        + if matches!(text(start), "extend" | "open") {
+        + if matches!(text(start), "extend" | "open" | "native") {
             2
         } else {
             1

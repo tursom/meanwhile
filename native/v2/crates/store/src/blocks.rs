@@ -405,7 +405,7 @@ impl Content for Value {
     fn heap_bytes(&self) -> usize {
         use meanwhile_model::EntityRef;
         match self {
-            Self::Null | Self::Bool(_) | Self::Int(_) => 0,
+            Self::Null | Self::Bool(_) | Self::Int(_) | Self::Float(_) => 0,
             Self::Decimal(d) => d.coeff.bits().div_ceil(8) as usize,
             Self::Rational(r) => {
                 (r.numer().bits().div_ceil(8) + r.denom().bits().div_ceil(8)) as usize

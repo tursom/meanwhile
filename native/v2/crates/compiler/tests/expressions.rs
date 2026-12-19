@@ -42,6 +42,8 @@ fn type_domains_optional_promotion_and_pure_builtins() {
         "choose(b, n, null) == a",
         "choose(b, 'a', 'b') < z",
         "acc + 1",
+        "1.2 + 2e2 - 3.4E-2 * float(n)",
+        "clamp(1.0, -1e+3, 1.5)",
     ] {
         expression(source).unwrap_or_else(|e| panic!("{source}: {e}"));
     }
@@ -51,8 +53,12 @@ fn type_domains_optional_promotion_and_pure_builtins() {
         "d + n",
         "d < r",
         "1 == true",
-        "1.2",
-        "2e2",
+        "1.2 + 1",
+        "2e2 == d",
+        "float(1.0)",
+        "1e999",
+        "1e-",
+        "1.",
         "-9223372036854775809",
         "9223372036854775808",
         "rational('1/0')",

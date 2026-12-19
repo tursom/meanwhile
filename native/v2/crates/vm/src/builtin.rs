@@ -8,7 +8,8 @@ pub(super) fn call(f: PureBuiltin, args: &[&Value]) -> Result<Value, KernelError
     use PureBuiltin::*;
     use Value::*;
     match (f, args) {
-        (Clamp, [x, lo, hi]) if matches!(x, Int(_) | Decimal(_) | Rational(_)) => {
+        (Math(func), args) => crate::math::call(func, args),
+        (Clamp, [x, lo, hi]) if numeric::is_numeric(x) => {
             if compare(lo, hi)?.is_gt() {
                 return Err(invalid("inverted clamp bounds"));
             }

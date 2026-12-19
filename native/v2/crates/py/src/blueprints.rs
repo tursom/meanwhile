@@ -63,7 +63,7 @@ impl Programs {
     pub fn new(bytes: &[u8], options: &Options, packs: &CompiledPackSet) -> ResultOf<Self> {
         #[derive(Deserialize)]
         struct Raw {
-            #[serde(default)]
+            #[serde(default, deserialize_with = "BlueprintDoc::deserialize_raw")]
             docs: Vec<Json>,
         }
         let raw: Raw = decode(bytes)?;
@@ -120,9 +120,9 @@ pub(super) struct Request {
     plan_digest: String,
     #[serde(default)]
     undo: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "BlueprintDoc::deserialize_raw")]
     docs: Vec<Json>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "BlueprintDoc::deserialize_raw")]
     stages: Vec<Vec<Json>>,
     #[serde(default)]
     stage_ids: Vec<BTreeMap<String, String>>,

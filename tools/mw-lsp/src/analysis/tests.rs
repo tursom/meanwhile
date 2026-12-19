@@ -26,6 +26,21 @@ fn location(uri: &str, source: &str, needle: &str, len: usize) -> Value {
 }
 
 #[test]
+fn native_math_signature_and_completion() {
+    let math = include_str!("../../../../packs/std/math/blueprint.mw");
+    let deps = [("file:///math.mw", math)];
+    let head = "pack demo @1 use std.math @1 fn f(x: float) -> float { return std.math::";
+    let items = marked("completion", &format!("{head}hyp|"), &deps);
+    assert_eq!(items[0]["textEdit"]["newText"], "hypot(${1:x}, ${2:y})");
+    let args = marked("signatureHelp", &format!("{head}hypot(1.5e-2, |"), &deps);
+    assert_eq!(args["activeParameter"], 1);
+    assert_eq!(
+        args["signatures"][0]["label"],
+        "native fn hypot(x: float, y: float) -> float"
+    );
+}
+
+#[test]
 fn cross_pack_real_sources_and_unsaved_signature() {
     let visible = [(DEP, INVENTORY)];
     let wear = CLOTHING.replacen("Placement.worn", "Placement.wo|rn", 1);

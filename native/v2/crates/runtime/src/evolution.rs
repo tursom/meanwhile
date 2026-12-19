@@ -32,8 +32,27 @@ pub struct Options {
 pub enum Scalar {
     Bool(bool),
     Int(i64),
+    Float(#[serde(deserialize_with = "float_parameter")] FiniteF64),
     Str(String),
     Null,
+}
+
+// Unlike a tagged Value::Float, an untagged integer must fit the Int variant,
+// not fall through to a rounded float if it exceeds i64::MAX.
+fn float_parameter<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FiniteF64, D::Error> {
+    struct Float;
+    impl serde::de::Visitor<'_> for Float {
+        type Value = FiniteF64;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a finite floating-point parameter")
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+            FiniteF64::new(v).ok_or_else(|| E::custom("non-finite parameter"))
+        }
+    }
+    d.deserialize_any(Float)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

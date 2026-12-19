@@ -139,7 +139,8 @@ export function VariableInput(props: InputProps) {
     <label>{spec.label}{spec.type === 'bool' ?
       <select {...common} onChange={e => onChange(e.target.value === '' ? undefined : e.target.value === 'true')}>
         <option value="">请选择</option><option value="true">是</option><option value="false">否</option>
-      </select> : <input {...common} type={spec.type === 'int' ? 'number' : 'text'}
+      </select> : <input {...common} type={spec.type === 'int' || spec.type === 'float' ? 'number' : 'text'}
+        step={spec.type === 'float' ? 'any' : undefined}
         placeholder={spec.placeholder ?? `${name} · ${spec.type}`} onChange={e => onChange(e.target.value || undefined)}/>}
     </label>
     {spec.options_from && <Candidates {...props}/>}

@@ -34,6 +34,8 @@ const done = (revision: number): S['Done'] => ({ status: 'done', revision, data:
 test('canonical preserves wire identity and display decodes exact signed little-endian values', () => {
   const { x, y, small } = buildArgs({ x: 'decimal', y: 'rational', small: 'decimal' },
     { x: '-9007199254740993.23', y: '-4294967297/11', small: '0.00001' }, '')
+  const rate = variableValue('rate', { label: 'Rate', type: 'float' }, '1.25', '')
+  assert.deepEqual(toRows(map({ rate }))[0].rate, { raw: { t: 'float', v: 1.25 }, display: '1.25' })
   assert.equal(display(x), '-9007199254740993.23')
   assert.equal(display(y), '-4294967297/11')
   assert.equal(display(small), '0.00001')

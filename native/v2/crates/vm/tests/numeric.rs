@@ -7,7 +7,7 @@ use meanwhile_blueprint::{
     Reg,
 };
 use meanwhile_model::{
-    Decimal40, ErrorCode, KernelError,
+    Decimal40, ErrorCode, FiniteF64, KernelError,
     Value::{self, *},
 };
 use meanwhile_vm::add;
@@ -32,6 +32,9 @@ fn dec(n: &str) -> Value {
 }
 fn ratio(n: i64, d: i64) -> Value {
     Rational(BigRational::new(n.into(), d.into()))
+}
+fn float(n: f64) -> Value {
+    Float(FiniteF64::new(n).unwrap())
 }
 
 #[test]
@@ -71,7 +74,7 @@ fn zero_divisor_and_domain_errors_are_structured() {
     let malformed = Rational(BigRational::new_raw(1.into(), 0.into()));
     assert!(add(&malformed, &ratio(1, 1)).is_err());
     assert!(eval(Mul, malformed, ratio(1, 1)).is_err());
-    for zero in [Int(0), dec("0"), ratio(0, 1)] {
+    for zero in [Int(0), dec("0"), ratio(0, 1), float(-0.0)] {
         for op in [Div as Op, Mod] {
             assert_eq!(
                 eval(op, zero.clone(), zero.clone()).unwrap_err().code,
@@ -83,9 +86,43 @@ fn zero_divisor_and_domain_errors_are_structured() {
         assert!(eval(op, Int(1), dec("1")).is_err());
         assert!(eval(op, ratio(1, 1), Int(1)).is_err());
         assert!(eval(op, dec("1"), ratio(1, 1)).is_err());
+        assert!(eval(op, float(1.0), Int(1)).is_err());
+        assert!(eval(op, dec("1"), float(1.0)).is_err());
+        assert!(eval(op, float(1.0), ratio(1, 1)).is_err());
     }
     assert!(add(&Null, &Null).is_err());
     assert!(eval(Neg, Bool(false), Null).is_err());
+}
+
+#[test]
+fn float_arithmetic_preserves_domain_and_rejects_overflow() {
+    for (op, expected) in [
+        (Add as Op, -3.5),
+        (Sub, -7.5),
+        (Mul, -11.0),
+        (Div, -2.75),
+        (Mod, -1.5),
+        (Neg, 5.5),
+    ] {
+        assert_eq!(eval(op, float(-5.5), float(2.0)), Ok(float(expected)));
+    }
+    assert_eq!(eval(Mod, float(5.5), float(-2.0)), Ok(float(1.5)));
+    let Float(zero) = eval(Neg, float(0.0), Null).unwrap() else {
+        panic!("expected float");
+    };
+    assert_eq!(zero.get().to_bits(), 0);
+    assert_eq!(add(&float(0.5), &float(0.25)), Ok(float(0.75)));
+    for (op, rhs) in [
+        (Add as Op, f64::MAX),
+        (Sub, -f64::MAX),
+        (Mul, 2.0),
+        (Div, 0.5),
+    ] {
+        assert_eq!(
+            eval(op, float(f64::MAX), float(rhs)).unwrap_err().code,
+            ErrorCode::SchemaInvalid
+        );
+    }
 }
 
 #[test]
@@ -187,6 +224,9 @@ fn comparison_table_handles_equal_values_and_optional_nulls() {
         assert_eq!(eval(op, dec("-1.5"), dec("0")), Ok(Bool(lt)));
         assert_eq!(eval(op, ratio(2, 4), ratio(1, 2)), Ok(Bool(eq)));
         assert_eq!(eval(op, Str("b".into()), Str("a".into())), Ok(Bool(gt)));
+        assert_eq!(eval(op, float(-2.0), float(-1.0)), Ok(Bool(lt)));
+        assert_eq!(eval(op, float(0.0), float(-0.0)), Ok(Bool(eq)));
+        assert_eq!(eval(op, float(2.0), float(1.0)), Ok(Bool(gt)));
     }
     assert_eq!(eval(Eq, Null, Null), Ok(Bool(true)));
     assert_eq!(eval(Ne, Null, Int(0)), Ok(Bool(true)));

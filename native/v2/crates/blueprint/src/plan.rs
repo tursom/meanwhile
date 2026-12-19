@@ -27,6 +27,7 @@ pub enum PureBuiltin {
     Contains,
     StartsWith,
     MergeRankRrf,
+    Math(MathFn),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ExprOp {

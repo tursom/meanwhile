@@ -227,6 +227,12 @@ pub struct BlueprintDoc {
     pub migrations: Vec<Migration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation: Option<Installation>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub natives: BTreeMap<String, NativeSignature>,
     #[serde(skip)]
     pub(crate) spans: BTreeMap<String, (u32, u32)>,
 }

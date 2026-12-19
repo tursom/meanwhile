@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from pydantic import AfterValidator, ConfigDict, Field, model_validator, with_config
 
-from .protocol import DTO, U64
+from .protocol import DTO, U64, finite_float
 
 MAX_SOURCE_BYTES = 512 * 1024
 MAX_VIEW_MANIFEST_BYTES = 32 * 1024
@@ -91,8 +91,8 @@ class ModuleSource(QuerySource):
 
 class VariableSpec(TypedDict):
     label: str
-    type: Literal['ref(node)', 'ref(edge)', 'int', 'str', 'bool']
-    default: NotRequired[str | int | bool]
+    type: Literal['ref(node)', 'ref(edge)', 'int', 'float', 'str', 'bool']
+    default: NotRequired[str | int | float | bool]
     placeholder: NotRequired[str]
     options_from: NotRequired[OptionsSource]
 
@@ -101,7 +101,9 @@ class VariableSpec(TypedDict):
         kind = self['type']
         if 'default' in self:
             value = self['default']
-            if type(value) is not {'int': int, 'bool': bool}.get(kind, str) or (
+            if kind == 'float':
+                self['default'] = finite_float(value)
+            elif type(value) is not {'int': int, 'bool': bool}.get(kind, str) or (
                     kind.startswith('ref(') and not value.strip()):
                 raise ValueError('variable default type mismatch')
         return self
@@ -382,20 +384,28 @@ class StudioLabels(TypedDict, total=False):
     params: dict[Name, str]
 
 
-def _json_tree(value, depth=0):
+def _json_tree(value, depth=0, *, binary64=False):
     """Bound arbitrary literal bindings too; never coerce YAML objects or lossy JS numbers."""
     if depth > MAX_SOURCE_DEPTH:
         raise ValueError('source too deep')
     if isinstance(value, dict):
         if any(not isinstance(key, str) for key in value):
             raise ValueError('invalid JSON key')
-        return 1 + sum(_json_tree(k, depth + 1) + _json_tree(v, depth + 1) for k, v in value.items())
+        # Only explicitly typed floats may exceed the portable integer range.
+        count = 1
+        for key, child in value.items():
+            as_float = ((key == 'v' and value.get('t') == 'float') or
+                        (key == 'default' and value.get('type') == 'float'))
+            count += _json_tree(key, depth + 1) + _json_tree(child, depth + 1, binary64=as_float)
+        return count
     if isinstance(value, list):
         return 1 + sum(_json_tree(v, depth + 1) for v in value)
     if isinstance(value, str):
         value.encode('utf8')
     elif isinstance(value, (float, int)):
-        if not -(2**53) < value < 2**53 or not isfinite(value):
+        if binary64:
+            finite_float(value)
+        elif not -(2**53) < value < 2**53 or not isfinite(value):
             raise ValueError('unsafe number')
     elif value is not None:
         raise ValueError('not JSON')

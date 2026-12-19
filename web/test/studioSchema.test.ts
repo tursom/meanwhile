@@ -60,6 +60,19 @@ test('源校验拒绝未知字段、越界、非法联合分支、重绑内置�
   assert.throws(() => parseStudioConfig({ ...input, modules: { m: raw('Find', cycle) } }))
 })
 
+test('float 变量、带标签的字面量和表单文本可绑定到 float，不放宽整数校验', () => {
+  const variables = { x: { label: '系数', type: 'float' as const, default: 1e100 } }
+  const pack = source('ui', { variables, modules: { m: raw('Scale', {
+    factor: '$x', samples: [1.25, '-2e-3', { t: 'float', v: 1e100 }],
+  }) } })
+  const ops = { ...summary.ops, queries: { Scale: { factor: 'float', samples: 'list(float)' } } }
+  assert.deepEqual(composeStudio([parseStudioConfig(pack)], { ...summary, ops }).warnings, [])
+  for (const value of [true, '1.25', NaN, Infinity]) {
+    assert.throws(() => parseStudioConfig({ ...pack, variables: { x: { ...variables.x, default: value } } }))
+  }
+  assert.throws(() => parseStudioConfig({ ...pack, order: 2 ** 53 }))
+})
+
 test('容器深度按容器而非叶子计数；装饰只属于对应父容器', () => {
   const stack: LayoutNode = { type: 'stack', children: [{ module: 'data' }] }
   const grid: LayoutNode = { type: 'grid', columns: 2, children: [{ ...stack, span: 2 }] }

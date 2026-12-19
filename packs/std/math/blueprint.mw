@@ -1,0 +1,57 @@
+pack std.math @1
+
+// number 只用于原生签名：同一次调用中的所有 number 必须属于同一数值域。
+native fn abs(x: number) -> number
+native fn min(x: number, y: number) -> number
+native fn max(x: number, y: number) -> number
+native fn clamp(x: number, low: number, high: number) -> number
+native fn sign(x: number) -> int
+
+native fn isqrt(n: int) -> int
+native fn gcd(a: int, b: int) -> int
+native fn lcm(a: int, b: int) -> int
+native fn floor_div(a: int, b: int) -> int
+native fn ceil_div(a: int, b: int) -> int
+native fn round_div(a: int, b: int) -> int
+native fn mul_div(a: int, b: int, divisor: int) -> int
+
+native fn floor_int(x: float) -> int
+native fn ceil_int(x: float) -> int
+native fn round_int(x: float) -> int
+native fn trunc_int(x: float) -> int
+native fn floor(x: float) -> float
+native fn ceil(x: float) -> float
+native fn round(x: float) -> float
+native fn trunc(x: float) -> float
+native fn is_close(a: float, b: float, relative_tol: float, absolute_tol: float) -> bool
+
+native fn sqrt(x: float) -> float
+native fn cbrt(x: float) -> float
+native fn pow(x: float, y: float) -> float
+native fn exp(x: float) -> float
+native fn exp2(x: float) -> float
+native fn expm1(x: float) -> float
+native fn log(x: float) -> float
+native fn log2(x: float) -> float
+native fn log10(x: float) -> float
+native fn log1p(x: float) -> float
+native fn hypot(x: float, y: float) -> float
+
+// 角度使用弧度。
+native fn sin(x: float) -> float
+native fn cos(x: float) -> float
+native fn tan(x: float) -> float
+native fn asin(x: float) -> float
+native fn acos(x: float) -> float
+native fn atan(x: float) -> float
+native fn atan2(y: float, x: float) -> float
+native fn sinh(x: float) -> float
+native fn cosh(x: float) -> float
+native fn tanh(x: float) -> float
+
+native fn PI() -> float
+native fn E() -> float
+native fn TAU() -> float
+native fn SQRT_2() -> float
+native fn LN_2() -> float
+native fn LN_10() -> float

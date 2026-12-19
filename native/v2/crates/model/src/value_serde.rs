@@ -1,4 +1,4 @@
-use super::{canonical, BTreeMap, BigRational, Decimal40, EntityRef};
+use super::{canonical, BTreeMap, BigRational, Decimal40, EntityRef, FiniteF64};
 use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
 use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -26,6 +26,7 @@ value_type! {
     Ref(EntityRef),
     List(Vec<Value>),
     Map(BTreeMap<String, Value>),
+    Float(FiniteF64),
 }
 
 struct Compact;
