@@ -2,6 +2,7 @@ name: Meanwhile v2 platforms
 
 on:
   push:
+    branches: ['**']
     tags-ignore: ['v*.*.*'] # publish.yml invokes this workflow for release tags
   pull_request:
   workflow_dispatch:

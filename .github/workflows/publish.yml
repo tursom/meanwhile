@@ -129,10 +129,22 @@ jobs:
           verify/bin/python -m pip install twine
           verify/bin/python -m twine check --strict dist/*.whl
       - run: sha256sum dist/*.whl >> "$GITHUB_STEP_SUMMARY"
+      # Each pending PyPI publisher needs a distinct OIDC identity. Give each
+      # upload job only its own verified files, not the other two projects.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: checked-distributions
-          path: dist/*.whl
+          name: checked-v2
+          path: dist/meanwhile_v2-*.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: checked-mwc
+          path: dist/meanwhile_mwc-*.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: checked-server
+          path: dist/meanwhile_server-*.whl
           if-no-files-found: error
 
   clients:
@@ -159,20 +171,23 @@ jobs:
   testpypi:
     needs: [tests, smoke, verify, clients]
     if: github.event_name == 'push' && vars.PUBLISH_TESTPYPI == 'true'
+    strategy:
+      matrix:
+        package: [v2, mwc, server]
     runs-on: ubuntu-latest
-    environment: testpypi
+    environment: testpypi-${{ matrix.package }}
     permissions:
       id-token: write
     steps:
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: checked-distributions
+          name: checked-${{ matrix.package }}
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
 
-  publish:
+  publish-native:
     needs: [tests, smoke, verify, clients, testpypi]
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
@@ -180,6 +195,24 @@ jobs:
       needs.tests.result == 'success' && needs.smoke.result == 'success' &&
       needs.verify.result == 'success' && needs.clients.result == 'success' &&
       (needs.testpypi.result == 'success' || vars.PUBLISH_TESTPYPI != 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [v2, mwc]
+    runs-on: ubuntu-latest
+    environment: pypi-${{ matrix.package }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: checked-${{ matrix.package }}
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+
+  publish:
+    needs: publish-native
+    if: ${{ !cancelled() && needs.publish-native.result == 'success' }}
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -187,7 +220,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: checked-distributions
+          name: checked-server
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
@@ -200,7 +233,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: checked-distributions
+          pattern: checked-*
+          merge-multiple: true
           path: assets
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
