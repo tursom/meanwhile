@@ -16,7 +16,7 @@ Meanwhile 用同一套图运行时主持文字角色扮演，也能记录团队�
 
 ## 安装发行版
 
-PyPI 发行名为 **`meanwhile-server`**，不是 `meanwhile`（同名多线程库，不能混装）。首版发布后，使用标准 CPython 3.13 或 3.14，在独立虚拟环境运行：
+PyPI 发行名为 **`meanwhile-server`**，不是 `meanwhile`（同名多线程库，不能混装）。[0.2.0](docs/release-notes.md) 是早期开发版本，存档格式和 API 仍可能变化。使用标准 CPython 3.13 或 3.14，在独立虚拟环境运行：
 
 ```sh
 python -m pip install meanwhile-server

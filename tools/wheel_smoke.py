@@ -1,5 +1,6 @@
 """Run with `python -I` inside a clean virtualenv containing the built wheels."""
 from contextlib import chdir
+from hashlib import sha256
 from importlib.metadata import version
 import json
 import os
@@ -39,6 +40,15 @@ def check_studio(app, **options):
         batch = dict(request_id='smoke', commands=[command])
         applied = client.call('/api/v2/workspaces/web/apply', dict(expected_rev=1, batch=batch), login['token'])
         assert applied['revision'] == 2
+        client.call('/api/v2/workspaces', dict(id='km', packs=['km.api']), login['token'])
+        config = client.call('/api/v2/workspaces/km/studio-config', token=login['token'])
+        view_id = 'api-commit-bridge'
+        assert any(module.get('view') == view_id for preset in config['configs']
+                   for module in preset['modules'].values()), config['warnings']
+        summary = next(view for view in config['views'] if view['id'] == view_id)
+        bundle = client.call(f'/api/v2/workspaces/km/studio-views/{view_id}', token=login['token'])
+        assert bundle['manifest'] == summary and bundle['html']
+        assert sha256(bundle['html'].encode()).hexdigest() == summary['sha256']
 
 
 def smoke():

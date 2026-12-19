@@ -17,10 +17,26 @@ def check_versions(tag):
     cargo = tomllib.loads(Path('native/v2/Cargo.toml').read_text('utf8'))
     version = project['version']
     require(tag is None or tag == 'v' + version, f'Expected tag v{version}, got {tag}')
+    notes = Path('docs/release-notes.md').read_text('utf8')
+    require(f'meanwhile-server=={version}' in notes, 'Update the installation command in the release notes')
     require(cargo['workspace']['package']['version'] == version, 'Rust and Python versions differ')
     for name in ('meanwhile-mwc', 'meanwhile-v2'):
         require(f'{name}=={version}' in project['dependencies'], f'Pin {name} to {version}')
     return version
+
+
+def check_pack_resources(wheel):
+    prefix = 'meanwhile/resources/packs/'
+    root = Path('packs')
+    sources = {path for pattern in ('*/*/blueprint.mw', '*/*/blueprint.yaml', '*/*/studio.yaml')
+               for path in root.glob(pattern)}
+    for manifest in root.glob('*/*/views/*/manifest.json'):
+        sources.update((manifest, manifest.with_name('index.html')))
+    expected = {prefix + path.relative_to(root).as_posix(): path for path in sources}
+    actual = {name for name in wheel.namelist() if name.startswith(prefix)}
+    require(actual == expected.keys(), f'Unexpected or missing pack files: {sorted(actual ^ expected.keys())}')
+    for name, source in expected.items():
+        require(wheel.read(name) == source.read_bytes(), f'Unexpected resource: {source}')
 
 
 def check_wheels(directory, version):
@@ -46,10 +62,7 @@ def check_wheels(directory, version):
                     require(file.startswith((info, 'meanwhile/')) and '/tests/' not in file
                             and not file.endswith(('vectors.yaml', '.pyc', '.map', '.env', '.sqlite')),
                             f'Unexpected server file: {file}')
-                for pattern in ('*/*/blueprint.mw', '*/*/blueprint.yaml', '*/*/studio.yaml'):
-                    for source in Path('packs').glob(pattern):
-                        data = wheel.read('meanwhile/resources/' + source.as_posix())
-                        require(data == source.read_bytes(), f'Unexpected resource: {source}')
+                check_pack_resources(wheel)
         print(path.name)
     require(not expected, f'Missing wheels: {expected}')
 

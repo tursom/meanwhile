@@ -13,7 +13,8 @@ class BuildWithResources(build_py):
             return  # Editable installs use the source directories directly.
         resources = Path(self.build_lib) / 'meanwhile' / 'resources'
         for name, root, patterns in (
-            ('packs', Path('packs'), ('*/*/blueprint.mw', '*/*/blueprint.yaml', '*/*/studio.yaml')),
+            ('packs', Path('packs'), ('*/*/blueprint.mw', '*/*/blueprint.yaml', '*/*/studio.yaml',
+                                      '*/*/views/*/manifest.json', '*/*/views/*/index.html')),
             ('studio', Path('web/dist'), ('index.html', 'assets/*.js', 'assets/*.css')),
         ):
             # Never carry a previous build's hashed JS or removed blueprints forward.

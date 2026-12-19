@@ -18,7 +18,7 @@ Pending Publisher 不保留名称，提交后检查列表。已存在且归自�
 
 ## 发版清单
 
-1. 在根 `pyproject.toml` 同步修改 `version` 和两个 `==` 原生依赖；在 `native/v2/Cargo.toml` 更新 `workspace.package.version`，原生 wheel 版本继承自这里。同步更新 Rust 工作区及依赖它的 Cargo.lock，保留 `--locked` 校验。完成测试并提交全部配套代码、资源与锁文件。
+1. 在根 `pyproject.toml` 同步修改 `version` 和两个 `==` 原生依赖；在 `native/v2/Cargo.toml` 更新 `workspace.package.version`，原生 wheel 版本继承自这里。同步更新 Rust 工作区及依赖它的 Cargo.lock，保留 `--locked` 校验。更新 `README.md`、`docs/pypi.md` 和用作 GitHub Release 正文的 `docs/release-notes.md`。完成测试并提交全部配套代码、资源与锁文件。
 2. 从干净检出检查 `python tools/check_release.py --tag v0.2.0`（换成目标版本），在 Actions 手动运行 **Build and publish Meanwhile**，核对七个 wheel 及三个 `story` 客户端。支持标准 CPython 3.13、3.14，Linux x86_64（manylinux_2_28）、Windows x64、macOS arm64。暂不发布 sdist 或自由线程版扩展。
 3. 确认目标提交已在默认分支后，显式执行 `git tag -a v0.2.0 -m 'Meanwhile 0.2.0' <已验证的提交>`，再执行 `git push origin refs/tags/v0.2.0`。此步骤会触发发布流程，请勿推送无关标签。
 4. 标签流程重新构建，运行 `platforms.yml`、`twine check --strict`、文件清单校验及 3 平台 × 2 Python 版本的全新环境测试。检查本次任务摘要中的 SHA256、制品及标签指向，再在 Actions 审批 `pypi-v2` 和 `pypi-mwc`。两个依赖包均发布成功后再审批主包 `pypi`。各 job 只下载本项目已核验的制品，用 OIDC 上传，不检出或运行仓库代码；随后创建 GitHub Release，附 wheel、Go 客户端和 `SHA256SUMS`。
@@ -46,4 +46,4 @@ python -m venv "$out/venv"
 "$out/venv/bin/python" -I tools/wheel_smoke.py
 ```
 
-`setup.py` 只复制 `packs/*/*/{blueprint.mw,blueprint.yaml,studio.yaml}`、`web/dist/index.html` 和打包的 JS/CSS。源码的 editable 安装直接使用仓库中的资源。没有前端构建产物时仍可安装 API 开发环境，但 Studio 启动及发行测试会报错。测试在空目录、临时数据和受限 PATH 下运行，覆盖登录、静态资源、创建工作区、离线 CLI、两种存储后端的归档、恢复和复制。
+`setup.py` 只复制 `packs/*/*/{blueprint.mw,blueprint.yaml,studio.yaml}`、`packs/*/*/views/*/{manifest.json,index.html}`、`web/dist/index.html` 和打包的 JS/CSS。源码的 editable 安装直接使用仓库中的资源。没有前端构建产物时仍可安装 API 开发环境，但 Studio 启动及发行测试会报错。测试在空目录、临时数据和受限 PATH 下运行，覆盖登录、静态资源、创建工作区、`km.api` 自定义视图发现与内容校验、离线 CLI、两种存储后端的归档、恢复和复制。

@@ -2,6 +2,8 @@
 
 Meanwhile 是一个由蓝图定义规则的图运行时，包含本机 Web 工作台、HTTP 服务、离线 CLI 和 Python SDK。
 
+**0.2.0 是早期开发版本**，暂不保证跨版本的存档和 API 兼容性。建议从新工作区开始，参阅[发行说明](https://github.com/tursom/meanwhile/blob/v0.2.0/docs/release-notes.md)。
+
 使用标准 CPython 3.13 或 3.14，在独立环境中安装（不要与 PyPI 上无关的 `meanwhile` 多线程库混装）：
 
 ```sh

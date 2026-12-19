@@ -165,7 +165,9 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: story-clients
-          path: story-*
+          path: |
+            story-*
+            docs/release-notes.md
           if-no-files-found: error
 
   testpypi:
@@ -245,4 +247,4 @@ jobs:
         run: |
           cd assets
           sha256sum story-* *.whl > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes story-* *.whl SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file docs/release-notes.md story-* *.whl SHA256SUMS
