@@ -8,6 +8,8 @@
 
 [Meanwhile 蓝图语言](meanwhile_language.md)用背包和步进时钟演示 `.mw` 源码写法。[组件成员与静态调用](meanwhile_domain_language.md)说明纯函数和显式 `call` 的实现边界。命令行用法见[蓝图开发](../../README.md#用-mw-编写蓝图)。
 
+[MW 目录包设计](mw_package_design.md)说明如何用 `pack.toml` 管理包名、版本与依赖，让同目录多个 `.mw` 共同编译为一份蓝图，以及旧包的迁移与验收方式。参见[距离测量示例](examples/survey)。
+
 [语言 0.2](meanwhile_language.md#8-02用-ecs-表达业务用-match-做选择)说明[普通函数、组件函数与内建成员](meanwhile_domain_language.md#02-函数归属与迁移)、单跳关系与边遍历，并以[提现与审核打款](meanwhile_withdrawal.md)演示 ECS 建模、`match` 分支和单向生成候选状态图。
 
 [Meanwhile 语言工具设计](mw_language_tools_design.md)说明 [VS Code 插件](../../editors/vscode/README.md)与 [Rust 语言服务](../../tools/mw-lsp/README.md)如何复用 `mwc` 的前端和编译器，处理未完成源码、跨包导航及未保存的依赖。

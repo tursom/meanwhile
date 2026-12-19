@@ -44,7 +44,7 @@ fn recovery_discards_partial_marks_and_resumes_at_declarations() {
     )
     .unwrap();
     let first = parse(&tokens).err().unwrap();
-    let errors = recover(&tokens);
+    let errors = recover(&tokens, Mode::Standalone);
     assert_eq!(first.span, errors[0].span);
     assert_eq!(
         errors.iter().map(|d| d.span.line).collect::<Vec<_>>(),
@@ -87,7 +87,10 @@ fn truncated_argument_lookahead_is_safe() {
     let tokens = significant("pack p @1 fn p() -> int { return f(x:a.b::C.value) }").unwrap();
     for end in 0..tokens.len() - 1 {
         let prefix = &tokens[..end];
-        assert_eq!(parse(prefix).is_err(), !recover(prefix).is_empty());
+        assert_eq!(
+            parse(prefix).is_err(),
+            !recover(prefix, Mode::Standalone).is_empty()
+        );
     }
 }
 
@@ -186,7 +189,7 @@ fn guide_rejects_duplicate_unknown_misplaced_and_malformed_items() {
         let source = format!("pack p @1 {decl}");
         let tokens = significant(&source).unwrap();
         assert!(parse(&tokens).is_err(), "{decl}");
-        assert!(!recover(&tokens).is_empty(), "{decl}");
+        assert!(!recover(&tokens, Mode::Standalone).is_empty(), "{decl}");
     }
 }
 

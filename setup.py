@@ -13,7 +13,7 @@ class BuildWithResources(build_py):
             return  # Editable installs use the source directories directly.
         resources = Path(self.build_lib) / 'meanwhile' / 'resources'
         for name, root, patterns in (
-            ('packs', Path('packs'), ('*/*/blueprint.mw', '*/*/blueprint.yaml', '*/*/studio.yaml',
+            ('packs', Path('packs'), ('*/*/pack.toml', '*/*/*.mw', '*/*/blueprint.yaml', '*/*/studio.yaml',
                                       '*/*/views/*/manifest.json', '*/*/views/*/index.html')),
             ('studio', Path('web/dist'), ('index.html', 'assets/*.js', 'assets/*.css')),
         ):
@@ -23,6 +23,12 @@ class BuildWithResources(build_py):
                 shutil.rmtree(dest)
             for pattern in patterns:
                 for path in root.glob(pattern):
+                    if name == 'packs':
+                        if (path.name.endswith('.mw') and path.name != 'blueprint.mw'
+                                and not (path.parent / 'pack.toml').is_file(follow_symlinks=False)):
+                            continue  # Legacy package siblings are not published sources.
+                        if path.is_symlink() or any(p.is_symlink() for p in path.parents):
+                            raise ValueError(f'symlink in pack assets: {path}')
                     path.resolve().relative_to(root.resolve())
                     target = dest / path.relative_to(root)
                     target.parent.mkdir(parents=True, exist_ok=True)

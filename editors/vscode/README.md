@@ -10,14 +10,42 @@
 code --install-extension ./meanwhile-language-tools-linux-x64-0.1.0.vsix
 ```
 
-打开工作区文件夹中的 `.mw`，或给未命名草稿选择 **Meanwhile** (`meanwhile-mw`)。仅在信任工作区内容时授予信任。
+打开工作区文件夹中的 `.mw` 或 `pack.toml`，或给未命名草稿选择 **Meanwhile** (`meanwhile-mw`)。仅在信任工作区内容时授予信任。
 
-- **静态功能**：TextMate 着色、中文标识符、`//` 注释、括号与引号、缩进、按缩进及 `// #region` / `// #endregion` 折叠。输入 `mwpack`、`mwuse`、`mwcomponent`、`mwaction`、`mwevent`、`mwon` 或 `mwquery` 插入片段。
+- **静态功能**：TextMate 着色、中文标识符、`//` 注释、括号与引号、缩进、按缩进及 `// #region` / `// #endregion` 折叠。输入 `mwcomponent`、`mwaction`、`mwevent`、`mwon` 或 `mwquery` 插入片段；`mwpack`、`mwuse` 只用于旧单文件。
 - **检查**：受信任时启动一份内置服务。打开、编辑、保存或候选依赖变化后查看问题面板。状态栏 `MW` 显示当前文件状态，悬停查看详细结果。单击或执行 **Meanwhile: 检查当前蓝图**，对当前内存快照和依赖闭包执行完整检查，不必保存。
 - **编辑**：按服务端能力启用大纲、悬浮、F12、补全和签名提示。跨包使用 `包名::声明`；`use` 不导入短名。缺少精确位置时不保证能跳转。不会运行蓝图、改写源码或访问存档。
 - **降级**：未受信任的工作区仅有静态功能。服务缺失、不兼容、启动失败或退出时状态为“未检查”，不自动循环重启。查看状态提示及输出面板 **Meanwhile**（扩展版本、打包时的 Git HEAD 和服务版本），排除问题后执行 **Meanwhile: 重启语言服务**。不从工作区选择可执行文件，也不会联网下载服务。
 
-## MW 0.2 试写
+## 新建目录包
+
+同一个目录中创建 `pack.toml` 和任意数量的 `.mw` 成员，例如：
+
+```toml
+[package]
+name = "demo.wallet"
+version = 1
+
+[dependencies]
+"std.math" = 1
+```
+
+```mw
+// model.mw
+component 钱包 on node { 余额: int }
+```
+
+```mw
+// read.mw
+fn 余额开方(账户: node) -> int { return std.math::isqrt(账户:钱包.余额) }
+```
+
+`std.math` 需在工作区依赖目录中。成员不写 `pack`、`use`。所有直属 `.mw` 都参与检查，按 UTF-8 文件名排序；草稿放子目录。不要混放 `blueprint.yaml` 或使用链接。`blueprint.mw` 也只是普通成员。没有清单时仍可用旧单文件格式。
+
+- 打开清单或成员即可执行 **Meanwhile: 检查当前蓝图**。清单保留原有 TOML 文件关联。未保存的清单和成员一起参与检查；关闭未保存的文档后恢复磁盘内容。增删、重命名和清单变化会刷新检查并清除过期诊断。
+- 在 `read.mw` 中输入 `账户:钱包.` 可以补全 `余额`，按 F12 跳到 `model.mw`。大纲仍只列当前文件。在依赖键或包限定名上按 F12 可跳到依赖包的清单或旧 MW 包头。
+
+## MW 0.2 试写（旧单文件入口）
 
 ```mw
 pack demo.wallet @1
@@ -49,13 +77,13 @@ patch door:std.spatial::Route { a: event.a, b: event.b, bidirectional: true }
 ```json
 {
   "meanwhile.packRoots": ["packs", "extra"],
-  "meanwhile.dependencyFiles": ["lib/shared.mw", "lib/types.yml", "lib/data.json"]
+  "meanwhile.dependencyFiles": ["lib/math/pack.toml", "lib/shared.mw", "lib/types.yml", "lib/data.json"]
 }
 ```
 
-`packRoots` 默认 `["packs"]`；空列表也回退到 `packs`。每个目录只发现 `分组/包名/blueprint.mw` 和 `分组/包名/blueprint.yaml`。`dependencyFiles` 默认 `[]`，可显式列举 `.mw`、`.yaml`、`.yml`、`.json`。这些只是候选来源，仍需在蓝图内 `use` 对应的包和版本。没有工作区的文件和无路径草稿只能做单文件分析。
+`packRoots` 默认 `["packs"]`；空列表也回退到 `packs`。每个根只发现 `分组/包目录/` 下的清单包或旧 `blueprint.mw`、`blueprint.yaml` 入口。`dependencyFiles` 默认 `[]`，可显式列举 `pack.toml`、`.mw`、`.yaml`、`.yml`、`.json`；清单或任一成员都指向整个包。仍需通过 `[dependencies]` 或旧 `use` 声明精确版本。工作区外的本地文件也会检查同目录的清单与成员，但不会发现外部依赖。无路径草稿只做单文件分析。
 
-客户端通过 stdio 发送 `initializationOptions: { folders: [{ uri, packRoots, dependencyFiles }] }`。非 MW 文档仅同步上述候选 YAML/JSON 的打开、全文变更、保存和关闭，不为它们注册 MW provider。磁盘新增、修改和删除通过 `workspace/didChangeWatchedFiles` 转发。命令 `meanwhile.checkCurrent` 默认使用活动文档，也可传入已打开 MW 的 URI 字符串；LSP 请求为 `workspace/executeCommand`，`arguments: [uri]`，返回字符串。`meanwhile/status` 通知按 `{uri,state,message}` 分文件显示。
+客户端通过 stdio 发送 `initializationOptions: { folders: [{ uri, packRoots, dependencyFiles }] }`。除了 `.mw` 和 `pack.toml`，仅同步上述候选 YAML/JSON 的打开、全文变更、保存和关闭，不为它们注册 MW provider。磁盘新增、修改和删除通过 `workspace/didChangeWatchedFiles` 转发。命令 `meanwhile.checkCurrent` 默认使用活动文档，也可传入已打开成员、清单或旧 MW 的 URI 字符串；LSP 请求为 `workspace/executeCommand`，`arguments: [uri]`，返回字符串。`meanwhile/status` 通知按 `{uri,state,message}` 分文件显示。
 
 ## 从仓库构建
 

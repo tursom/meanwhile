@@ -1,14 +1,16 @@
 //! A refresh starts a new snapshot. Resolve each folder on first use, never
-//! while receiving edits to another folder. No directory is a compilation unit.
+//! while receiving edits to another folder. An entry and its direct members
+//! share one compilation unit, but never a source coordinate system.
 mod catalog;
 mod closure;
 mod header;
 #[cfg(test)]
 mod tests;
 
-use crate::uri;
+use crate::{analysis, uri};
 use catalog::{Catalog, Folder};
 use header::Header;
+use meanwhile_blueprint::{mw, package};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,55 +22,103 @@ type Files = BTreeMap<PathBuf, Arc<Source>>;
 
 const MAX_FILE: usize = 4 << 20; // up to 1 Mi Unicode scalars in MW
 const TOO_LARGE: &str = "source exceeds workspace file size limit";
+const MANIFEST: &str = "pack.toml";
 
 struct Source {
     uri: String,
+    name: String,
     format: &'static str,
     text: Result<String, &'static str>,
+    manifest: Option<Result<package::Header, mw::Diagnostic>>,
     header: OnceLock<Option<Header>>,
 }
 
 impl Source {
     fn new(path: &Path, uri: String, text: Result<String, &'static str>) -> Self {
+        let format = format(path).unwrap_or("mw");
+        let manifest = text
+            .as_deref()
+            .ok()
+            .filter(|_| format == "toml")
+            .map(package::parse_header);
         Self {
             uri,
-            format: format(path).unwrap_or("mw"),
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            format,
             text,
+            manifest,
             header: OnceLock::new(),
         }
     }
 
     fn header(&self) -> Option<&Header> {
         self.header
-            .get_or_init(|| Header::read(self.text.as_ref().ok()?, self.format))
+            .get_or_init(|| {
+                if let Some(result) = &self.manifest {
+                    let h = result.as_ref().ok()?;
+                    return Some(Header {
+                        key: (h.name.clone(), h.version.into()),
+                        imports: h
+                            .dependencies
+                            .iter()
+                            .map(|(name, version, span)| ((name.clone(), (*version).into()), *span))
+                            .collect(),
+                    });
+                }
+                Header::read(self.text.as_ref().ok()?, self.format)
+            })
             .as_ref()
     }
 }
 
+struct Unit {
+    entry: Arc<Source>,
+    // In the exact order passed to parse_package: Span.file starts at 1.
+    members: Vec<Arc<Source>>,
+    issue: Option<String>,
+}
+
+impl Unit {
+    fn source(&self, file: usize) -> &Source {
+        file.checked_sub(1)
+            .and_then(|i| self.members.get(i))
+            .unwrap_or(&self.entry)
+    }
+
+    fn sources(&self) -> impl Iterator<Item = &Source> {
+        std::iter::once(self.entry.as_ref()).chain(self.members.iter().map(Arc::as_ref))
+    }
+}
+
 fn format(path: &Path) -> Option<&'static str> {
+    if path.ends_with(MANIFEST) {
+        return Some("toml");
+    }
+    if path.file_name()?.as_encoded_bytes().ends_with(b".mw") {
+        return Some("mw");
+    }
     match path.extension()?.to_str()? {
-        "mw" => Some("mw"),
         "yaml" | "yml" => Some("yaml"),
         "json" => Some("json"),
         _ => None,
     }
 }
 
-// Non-file buffers have a private, relative key and never participate in discovery.
+// Use lexical paths, never canonicalize a symlink into another source's overlay.
+// Non-file buffers have private, relative keys and never participate in discovery.
 fn buffer_path(uri: &str) -> PathBuf {
-    uri::to_path(uri)
-        .map(|p| catalog::canonical(&p).unwrap_or(p))
-        .unwrap_or_else(|| PathBuf::from(format!("buffer:{uri}")))
+    uri::to_path(uri).unwrap_or_else(|| PathBuf::from(format!("buffer:{uri}")))
 }
 
 #[derive(Default)]
 pub struct Workspace {
     folders: Vec<Folder>,
     buffers: Files,
-    // Keep an open URI bound to the same file for the entire snapshot, even
-    // if its link is retargeted while a check is running.
-    paths: BTreeMap<String, PathBuf>,
-    standalone: Catalog,
+    standalone: Folder,
 }
 
 impl Workspace {
@@ -87,11 +137,10 @@ impl Workspace {
     }
 
     pub fn refresh(&mut self, buffers: &BTreeMap<String, String>) {
-        for folder in &mut self.folders {
+        for folder in self.folders.iter_mut().chain([&mut self.standalone]) {
             folder.invalidate();
         }
         let mut old = std::mem::take(&mut self.buffers);
-        self.paths.clear();
         for (uri, text) in buffers {
             let path = buffer_path(uri);
             let source = old
@@ -103,52 +152,92 @@ impl Workspace {
                         .ok_or(TOO_LARGE);
                     Arc::new(Source::new(&path, uri.clone(), text))
                 });
-            self.paths.insert(uri.clone(), path.clone());
             self.buffers.insert(path, source);
         }
     }
 
-    fn owner(&self, path: &Path) -> Option<&Folder> {
-        self.folders.iter().find(|f| path.starts_with(&f.root))
+    fn owner(&self, path: &Path) -> &Folder {
+        self.folders
+            .iter()
+            .find(|f| path.starts_with(&f.root))
+            .unwrap_or(&self.standalone)
     }
 
     fn catalog(&self, path: &Path) -> &Catalog {
-        self.owner(path)
-            .map_or(&self.standalone, |f| f.catalog(self))
+        self.owner(path).catalog(self)
     }
 
-    fn path(&self, uri: &str) -> PathBuf {
-        self.paths
-            .get(uri)
-            .cloned()
-            .unwrap_or_else(|| buffer_path(uri))
-    }
-
-    fn input(&self, uri: &str) -> Option<(&Source, &Catalog)> {
-        let path = self.path(uri);
+    fn input(&self, uri: &str) -> Option<(&Unit, &Catalog)> {
+        let path = buffer_path(uri);
         let catalog = self.catalog(&path);
-        let source = self
-            .buffers
-            .get(&path)
-            .or_else(|| catalog.files.get(&path))?;
-        Some((source, catalog))
+        Some((catalog.units.get(&path)?, catalog))
+    }
+
+    pub fn entry<'a>(&'a self, uri: &'a str) -> &'a str {
+        self.input(uri).map_or(uri, |(unit, _)| &unit.entry.uri)
+    }
+
+    pub fn text(&self, uri: &str) -> Option<&str> {
+        let path = buffer_path(uri);
+        self.catalog(&path).files.get(&path)?.text.as_deref().ok()
     }
 
     pub fn visible(&self, uri: &str) -> Vec<(&str, &str)> {
-        let Some((source, catalog)) = self.input(uri) else {
+        let Some((unit, catalog)) = self.input(uri) else {
             return vec![];
         };
-        closure::visible(source, catalog)
+        closure::visible(unit, catalog)
+            .into_iter()
+            .flat_map(Unit::sources)
+            .filter_map(|s| Some((s.uri.as_str(), s.text.as_deref().ok()?)))
+            .collect()
     }
 
-    pub fn packages(&self, uri: &str) -> Vec<(String, u64)> {
-        self.catalog(&self.path(uri)).packages()
-    }
-
-    pub fn check(&self, uri: &str) -> Vec<(String, usize, usize, String)> {
-        let Some((source, catalog)) = self.input(uri) else {
-            return vec![(uri.into(), 0, 0, "source not in workspace snapshot".into())];
+    pub fn analysis_files(&self, uri: &str) -> Vec<analysis::File<'_>> {
+        let Some((unit, catalog)) = self.input(uri) else {
+            return vec![];
         };
-        closure::check(source, catalog)
+        let mut files = Vec::new();
+        for (group, unit) in closure::visible(unit, catalog).into_iter().enumerate() {
+            let manifest = unit.entry.manifest.as_ref().and_then(|h| h.as_ref().ok());
+            for (file, s) in unit.sources().enumerate() {
+                if let Ok(text) = &s.text {
+                    let kind = match (file, s.format) {
+                        (0, "toml") => analysis::Kind::Manifest(manifest),
+                        (0, _) => analysis::Kind::Standalone,
+                        (n, _) => analysis::Kind::Member(n),
+                    };
+                    files.push(analysis::File {
+                        uri: &s.uri,
+                        text,
+                        group,
+                        kind,
+                    });
+                }
+            }
+        }
+        if let Some(at) = files.iter().position(|s| s.group == 0 && s.uri == uri) {
+            files[..=at].rotate_right(1);
+            files
+        } else {
+            vec![]
+        }
+    }
+
+    pub fn packages(&self, uri: &str) -> Vec<Key> {
+        self.catalog(&buffer_path(uri)).packages()
+    }
+
+    pub fn check(&self, uri: &str) -> Vec<Problem> {
+        let path = buffer_path(uri);
+        let catalog = self.catalog(&path);
+        let Some(unit) = catalog.units.get(&path) else {
+            let issue = catalog
+                .issue
+                .as_deref()
+                .unwrap_or("source not in workspace snapshot");
+            return vec![(uri.into(), 0, 0, issue.into())];
+        };
+        closure::check(unit, catalog)
     }
 }

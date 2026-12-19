@@ -77,8 +77,11 @@ def metadata(run_id, text, model, fault):
     native = Path(meanwhile_v2.__file__)
     if native.suffix == '.py':
         native = Path(meanwhile_v2.meanwhile_v2.__file__)
-    runtime = digest(*root.joinpath('packs').glob('*/*/blueprint.yaml'),
-                     *root.joinpath('packs').glob('*/*/blueprint.mw'),
+    sources = {p for pattern in ('*/*/blueprint.yaml', '*/*/blueprint.mw', '*/*/pack.toml')
+               for p in root.joinpath('packs').glob(pattern)}
+    for manifest in root.joinpath('packs').glob('*/*/pack.toml'):
+        sources.update(manifest.parent.glob('*.mw'))
+    runtime = digest(*sources,
                      *(p for p in root.joinpath('meanwhile').rglob('*.py') if 'tests' not in p.parts))
     return dict(run_id=run_id, requested_model=model, scenario_yaml=text,
                 scenario_digest=sha256(text.encode()).hexdigest(), client_digest=sha256(client().read_bytes()).hexdigest(),

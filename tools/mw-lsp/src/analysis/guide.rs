@@ -41,16 +41,15 @@ impl<'a> Context<'a> {
     pub(super) fn focus(&self) -> Vec<&'a Symbol> {
         let mut focus = Vec::new();
         let mut local = std::collections::BTreeSet::new();
-        for variable in self
-            .packs
-            .iter()
-            .flat_map(|p| &p.items)
-            .filter(|s| s.kind == "guide" && (s.complete || s.file == 0))
-            .flat_map(|s| &s.children)
-        {
+        for (group, variable) in self.packs.iter().enumerate().flat_map(|(group, p)| {
+            p.items
+                .iter()
+                .filter(|s| s.kind == "guide" && (s.complete || s.file == 0))
+                .flat_map(move |s| s.children.iter().map(move |child| (group, child)))
+        }) {
             // A root may override a dependency. Do not break ties between
             // dependencies by file order: normal unique resolution still applies.
-            if variable.file == 0 {
+            if group == 0 {
                 local.insert(&variable.name);
             } else if local.contains(&variable.name) {
                 continue;

@@ -169,10 +169,11 @@ impl Parser<'_, '_> {
         }
         // Recovery may be running without a valid pack header. Bound the
         // amplification of a long package path repeated by many short names.
-        let package = self.parsed.header["pack"]["id"]
+        let package = self.unit.parsed.header["pack"]["id"]
             .as_str()
             .unwrap_or_default();
-        self.qualifier_budget = self
+        self.unit.qualifier_budget = self
+            .unit
             .qualifier_budget
             .checked_sub(package.len() + 1)
             .ok_or_else(|| span.error("guide references exceed blueprint budget"))?;
@@ -319,7 +320,7 @@ impl Parser<'_, '_> {
             spec.insert("notes".into(), Node::List(notes));
         }
         if !spec.is_empty() {
-            self.parsed.declarations.push(Declaration {
+            self.unit.parsed.declarations.push(Declaration {
                 section: "guide".into(),
                 name: String::new(),
                 spec,
@@ -417,7 +418,7 @@ impl Parser<'_, '_> {
     }
 
     fn reaction(&mut self, span: Span) -> PResult<()> {
-        let name = self.reactions.to_string();
+        let name = self.unit.reactions.to_string();
         self.mark(format!("reactions.{name}"), span)?;
         let mut spec = object([("on", plain(self.reference(SourceRole::Event)?))]);
         if self.eat("when") {
@@ -426,12 +427,12 @@ impl Parser<'_, '_> {
         self.note(SourceRole::Body);
         self.expect("{")?;
         spec.insert("body".into(), Node::Body(self.body(false)?));
-        self.parsed.declarations.push(Declaration {
+        self.unit.parsed.declarations.push(Declaration {
             section: "reactions".into(),
             name,
             spec,
         });
-        self.reactions += 1;
+        self.unit.reactions += 1;
         Ok(())
     }
 
@@ -464,6 +465,11 @@ impl Parser<'_, '_> {
         };
         let mut owner = None;
         let mut params = Vec::new();
+        // Reserve the declaration before any subordinate fields/guide marks,
+        // so a repeated declaration points at both declarations, not a field.
+        if !matches!(kind, "fn" | "action") {
+            self.mark_declaration(section, &name, span)?;
+        }
         let spec = match kind {
             "component" => self.component(&name)?,
             "facet" => {
@@ -517,6 +523,11 @@ impl Parser<'_, '_> {
                     }
                     owner = Some(self.ident()?);
                 }
+                if let Some(component) = owner {
+                    self.mark(format!("members.{component}.{name}"), span)?;
+                } else {
+                    self.mark_declaration(section, &name, span)?;
+                }
                 if kind == "action" {
                     self.action(&params, &format!("{section}.{name}"), owner.is_some())?
                 } else {
@@ -539,15 +550,10 @@ impl Parser<'_, '_> {
             }
             _ => return Err(span.error(format!("unknown declaration {kind}"))),
         };
-        let path = match owner {
-            Some(component) => format!("members.{component}.{name}"),
-            None => format!("{section}.{name}"),
-        };
-        self.mark(path, span)?;
         if kind == "fn" || owner.is_some() {
             // Use the same ordered signature IR for all functions. An empty
             // component denotes an ordinary fn and never binds a receiver.
-            self.parsed.members.push(Member {
+            self.unit.parsed.members.push(Member {
                 span,
                 kind: kind.into(),
                 component: owner.unwrap_or_default().into(),
@@ -556,7 +562,7 @@ impl Parser<'_, '_> {
                 spec,
             });
         } else {
-            self.parsed.declarations.push(Declaration {
+            self.unit.parsed.declarations.push(Declaration {
                 section: section.into(),
                 name,
                 spec,
@@ -586,31 +592,40 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn document(mut self, mut errors: Option<&mut Vec<Diagnostic>>) -> PResult<Parsed> {
-        self.begin_item();
-        match self.expect("pack").and_then(|_| self.header()) {
-            Ok((id, version)) => {
-                self.parsed.header["pack"] = json!({"id": id, "version": version});
-                self.end_item(true);
+    pub(super) fn document(mut self, mut errors: Option<&mut Vec<Diagnostic>>) -> PResult<()> {
+        let mut imports = matches!(self.mode, Mode::Standalone);
+        if imports {
+            self.begin_item();
+            match self.expect("pack").and_then(|_| self.header()) {
+                Ok((id, version)) => {
+                    self.unit.parsed.header["pack"] = json!({"id": id, "version": version});
+                    self.end_item(true);
+                }
+                Err(e) => self.synchronize(0, e, errors.as_deref_mut())?,
             }
-            Err(e) => self.synchronize(0, e, errors.as_deref_mut())?,
         }
         let mut seen = BTreeSet::new();
         let mut deps = Vec::new();
-        let mut imports = true;
         while !self.text().is_empty() {
             self.begin_item();
             let start = self.pos;
-            let result = if imports && self.eat("use") {
-                self.dependency(&mut seen, &mut deps)
-            } else {
-                imports = false;
-                self.declaration()
-            };
+            let result =
+                if matches!(self.mode, Mode::Member(_)) && matches!(self.text(), "pack" | "use") {
+                    Err(self.here().span.error(format!(
+                        "'{}' is not allowed in a package member; move metadata to pack.toml",
+                        self.text()
+                    )))
+                } else if imports && self.eat("use") {
+                    self.dependency(&mut seen, &mut deps)
+                } else {
+                    imports = false;
+                    self.declaration()
+                };
             match result {
                 Ok(()) => {
                     self.end_item(true);
-                    self.parsed
+                    self.unit
+                        .parsed
                         .locations
                         .extend(std::mem::take(&mut self.pending));
                 }
@@ -618,9 +633,9 @@ impl Parser<'_, '_> {
             }
         }
         if !deps.is_empty() {
-            self.parsed.header["requires"] = Value::Array(deps);
+            self.unit.parsed.header["requires"] = Value::Array(deps);
         }
-        Ok(self.parsed)
+        Ok(())
     }
 
     fn synchronize(
@@ -655,7 +670,9 @@ impl Parser<'_, '_> {
                 && is_ident(self.peek(1).text);
             if (self.pos >= failed_at || consumed_keyword)
                 && (braces == 0 || t.span.line > line)
-                && (section(t.text).is_some() || t.text == "use")
+                && (section(t.text).is_some()
+                    || t.text == "use"
+                    || matches!(self.mode, Mode::Member(_)) && t.text == "pack")
                 && !(t.text == "event" && self.peek(1).text == ".")
             {
                 break;

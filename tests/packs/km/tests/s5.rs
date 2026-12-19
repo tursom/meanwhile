@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use meanwhile_blueprint::{mw, BlueprintDoc, CompiledPackSet};
+#[path = "../../mw_fixture.rs"]
+mod mw_fixture;
+
+use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
 use meanwhile_compiler::PlanCache;
 use meanwhile_compute::OperatorRegistry;
 use meanwhile_model::*;
@@ -22,9 +25,9 @@ macro_rules! pack {
 }
 
 fn slice_docs() -> [BlueprintDoc; 3] {
-    let wall = include_str!("../../../../packs/std/time_wall/blueprint.mw");
+    let wall = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/std/time_wall");
     [
-        mw::parse(wall).unwrap().blueprint().unwrap(),
+        mw_fixture::load(&wall),
         pack!("km/api"),
         pack!("km/collab"),
     ]

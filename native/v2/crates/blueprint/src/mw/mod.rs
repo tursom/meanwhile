@@ -3,6 +3,8 @@ mod input;
 mod ir;
 mod lexer;
 mod lower;
+#[cfg(test)]
+mod package_tests;
 mod parser;
 mod source;
 
@@ -13,11 +15,21 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub use lexer::{lex, number_len, Token, TokenKind};
-pub use source::{analyze_source, SourceAnalysis, SourceItem, SourceRole};
+pub use source::{
+    analyze_member, analyze_member_at, analyze_source, SourceAnalysis, SourceItem, SourceRole,
+};
+
+fn is_zero(file: &usize) -> bool {
+    *file == 0
+}
 
 /// Half-open UTF-8 byte range, with a one-based Unicode scalar position for display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
+    /// 0 for a manifest or a standalone source, otherwise the one-based
+    /// index in the package's filename-sorted member list.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub file: usize,
     pub start: usize,
     pub end: usize,
     pub line: usize,
@@ -26,11 +38,20 @@ pub struct Span {
 
 impl Span {
     const START: Self = Self {
+        file: 0,
         start: 0,
         end: 0,
         line: 1,
         col: 1,
     };
+
+    fn label(self, files: &[(&str, &str)]) -> String {
+        let pos = format!("{}:{}", self.line, self.col);
+        match self.file.checked_sub(1).and_then(|i| files.get(i)) {
+            Some((name, _)) => format!("{name}:{pos}"),
+            None => pos,
+        }
+    }
 
     pub fn error(self, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
@@ -107,18 +128,40 @@ impl Document {
     }
 
     pub fn locate(&self, rule: &str) -> Span {
-        let mut path = rule
-            .strip_prefix(&format!("{}.", self.id()))
-            .unwrap_or(rule)
-            .replace('[', ".")
-            .replace(']', "");
-        while !path.is_empty() {
-            if let Some(&span) = self.locations.get(&path) {
-                return span;
+        // A pack named `actions` (or `requires`, etc.) must not hide the
+        // corresponding unqualified rules emitted by the compiler.
+        let path = rule.replace('[', ".").replace(']', "");
+        let local = path.strip_prefix(&format!("{}.", self.id()));
+        for mut key in local.into_iter().chain([path.as_str()]) {
+            while !key.is_empty() {
+                if let Some(&span) = self.locations.get(key) {
+                    return span;
+                }
+                key = key.rsplit_once('.').map_or("", |(parent, _)| parent);
             }
-            path.truncate(path.rfind('.').unwrap_or_default());
         }
         self.locations.get("").copied().unwrap_or(Span::START)
+    }
+
+    // Call checking runs before the compiler's DAG pass. Don't blame a call
+    // for a missing/wrong direct dependency when no valid signature was available.
+    fn manifest_call_error(
+        &self,
+        package: &str,
+        supplied: Option<&Document>,
+    ) -> Option<Diagnostic> {
+        let (i, required) = self.doc["requires"]
+            .as_array()?
+            .iter()
+            .enumerate()
+            .find(|(_, dep)| dep["id"] == package)?;
+        let version = required["version"].as_u64()?;
+        if supplied.is_some_and(|d| d.doc["pack"]["version"] == version) {
+            return None;
+        }
+        Some(self.locate(&format!("requires.{i}")).error(format!(
+            "missing or mismatched dependency {package}/{version}"
+        )))
     }
 
     pub fn json(&self) -> String {
@@ -166,11 +209,18 @@ pub fn check_calls(docs: &[Document]) -> Result<(), (usize, Diagnostic)> {
             let Some((package, local)) = call.name.rsplit_once('.') else {
                 continue;
             };
-            let fail = |message: String| (index, call.span.error(message));
+            let dep = packs.get(package).copied();
+            let fail = |message: String| {
+                if call.span.file != 0 {
+                    if let Some(error) = doc.manifest_call_error(package, dep) {
+                        return (index, error);
+                    }
+                }
+                (index, call.span.error(message))
+            };
             if !call.keys.is_empty() {
                 return Err(fail(format!("{} expects positional arguments", call.name)));
             }
-            let dep = packs.get(package);
             if let Some(native) = dep.and_then(|d| d.doc["natives"].get(local)) {
                 let arity = native["params"].as_array().map(Vec::len);
                 if arity != Some(call.arity) {
@@ -233,13 +283,42 @@ fn builtin(name: &str) -> bool {
 /// Strict compilation front end. A recovered tree is never used to generate a blueprint.
 pub fn parse(source: &str) -> Result<Document, Diagnostic> {
     let tokens = lexer::significant(source)?;
-    lower::lower(parser::parse(&tokens)?)
+    lower::lower(parser::parse(&tokens)?, &[])
+}
+
+/// Compile a validated manifest and (relative filename, source) snapshots.
+/// Member IDs and declaration order follow UTF-8 filename order, not read order.
+pub fn parse_package(
+    header: &crate::package::Header,
+    files: &[(&str, &str)],
+) -> Result<Document, Diagnostic> {
+    if files.is_empty() {
+        return Err(header
+            .name_span
+            .error("package requires at least one .mw file"));
+    }
+    let mut files = files.to_vec();
+    files.sort_unstable_by_key(|&(name, _)| name);
+    if let Some(pair) = files.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(header
+            .name_span
+            .error(format!("duplicate member file {}", pair[0].0)));
+    }
+    lower::lower(parser::package(header, &files)?, &files)
 }
 
 /// Syntax only; recover at declaration boundaries for unfinished editor buffers.
 pub fn syntax_diagnostics(source: &str) -> Vec<Diagnostic> {
     match lexer::significant(source) {
-        Ok(tokens) => parser::recover(&tokens),
+        Ok(tokens) => parser::recover(&tokens, parser::Mode::Standalone),
+        Err(error) => vec![error],
+    }
+}
+
+/// Syntax only for one headerless member. No other sources are consulted.
+pub fn syntax_member(source: &str) -> Vec<Diagnostic> {
+    match lexer::scan(source, false, 1) {
+        Ok(tokens) => parser::recover(&tokens, parser::Mode::Member(&[])),
         Err(error) => vec![error],
     }
 }

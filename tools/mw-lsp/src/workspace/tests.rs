@@ -369,3 +369,162 @@ fn count_unsaved_files_against_the_discovery_limit() {
     ws.refresh(&buffers);
     assert!(ws.check(&current)[0].3.contains("file count limit"));
 }
+
+const HEADER: &str = "[package]\nname = 'demo.split'\nversion = 1\n";
+
+#[test]
+fn direct_members_share_one_candidate_in_utf8_order_and_do_not_absorb_subdirectories() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let package = root.join("packs/demo/other_name");
+    let header = file(&package, "pack.toml", HEADER);
+    let last = file(
+        &package,
+        "模型.mw",
+        "component Sample on node { value: int }",
+    );
+    let middle = file(
+        &package,
+        "blueprint.mw",
+        "fn read(n: node) -> int { return n:Sample.value }",
+    );
+    let first = file(
+        &package,
+        "A.mw",
+        "fn forward(n: node) -> int { return read(n) }",
+    );
+    file(&package, "drafts/bad.mw", "pack broken @1");
+    file(&package, "studio.yaml", "not a blueprint");
+    let top = file(root, "main.mw", "");
+    let source = "pack top @1 use demo.split @1";
+    let mut ws = Workspace::new(
+        &json!([{"uri":uri::from_path(root),"dependencyFiles":[header,middle,last]}]),
+    );
+    open(&mut ws, &[(&top, source)]);
+    for path in [&header, &first, &middle, &last, &top] {
+        passes(&ws, path);
+    }
+    assert_eq!(ws.packages(&top), [("demo.split".into(), 1)]);
+    assert_eq!(
+        ws.visible(&top).iter().map(|x| x.0).collect::<Vec<_>>(),
+        [&top, &header, &first, &middle, &last]
+    );
+
+    let duplicate = "// 😺\ncomponent Sample on node { value: int }";
+    open(&mut ws, &[(&top, source), (&first, duplicate)]);
+    let errors = ws.check(&top);
+    assert_eq!(errors[0].0, last);
+    assert!(errors[0].3.contains("A.mw:2:"), "{errors:?}");
+    assert_eq!(errors[1].0, top);
+    assert_eq!(errors[1].1, source.find("demo.split").unwrap());
+}
+
+#[test]
+fn new_manifest_overlay_is_authoritative_but_does_not_export_arbitrary_open_packages() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let header = uri::from_path(&root.join("lib/pack.toml"));
+    let member = uri::from_path(&root.join("lib/new.mw"));
+    let top = uri::from_path(&root.join("main.mw"));
+    let source = "pack top @1 use demo.split @1";
+    let body = "fn answer() -> int { return 42 }";
+    let buffers = [(&*top, source), (&*header, HEADER), (&*member, body)];
+    for mut ws in [workspace(root), Workspace::default()] {
+        open(&mut ws, &buffers);
+        passes(&ws, &member);
+        assert!(ws.check(&top)[0].3.contains("missing dependency"));
+    }
+    for path in ["lib/pack.toml", "lib/new.mw"] {
+        let mut ws =
+            Workspace::new(&json!([{"uri":uri::from_path(root),"dependencyFiles":[path]}]));
+        open(&mut ws, &buffers);
+        passes(&ws, &top);
+        open(&mut ws, &[(&top, source), (&member, body)]);
+        assert!(!ws.check(&member).is_empty()); // no manifest, requires old header
+    }
+}
+
+#[test]
+fn invalid_inputs_never_fall_back_to_blueprint_mw() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let package = root.join("packs/g/example");
+    let header = file(&package, "pack.toml", HEADER);
+    let mut ws = workspace(root);
+    assert!(ws.check(&header)[0].3.contains("at least one"));
+    let legacy = file(&package, "blueprint.mw", "pack old @1");
+    open(&mut ws, &[]);
+    assert_eq!(ws.packages(&legacy), [("demo.split".into(), 1)]);
+    let errors = ws.check(&header);
+    assert_eq!(errors[0].0, legacy);
+    assert!(errors[0].3.contains("pack.toml"));
+    open(
+        &mut ws,
+        &[(&header, "[package]\nname = 'bad'\nversion = '1'")],
+    );
+    assert_eq!(ws.check(&legacy)[0].0, header);
+    assert!(ws.packages(&legacy).is_empty());
+    let yaml = uri::from_path(&package.join("blueprint.yaml"));
+    open(&mut ws, &[(&yaml, ""), (&legacy, "")]);
+    assert!(ws.check(&legacy)[0].3.contains("cannot contain both"));
+    let bad = file(&package, "bad.mw", "");
+    fs::write(package.join("bad.mw"), [0xff]).unwrap();
+    open(&mut ws, &[(&legacy, "")]);
+    let errors = ws.check(&header);
+    assert_eq!(errors[0].0, bad);
+    assert!(errors[0].3.contains("UTF-8"));
+    fs::remove_file(package.join("bad.mw")).unwrap();
+    fs::create_dir(package.join("bad.mw")).unwrap();
+    open(&mut ws, &[(&legacy, "")]);
+    assert_eq!(ws.check(&header)[0].0, bad);
+    fs::remove_file(package.join("pack.toml")).unwrap();
+    open(&mut ws, &[]);
+    passes(&ws, &legacy); // unlisted siblings are ignored without a manifest
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_manifest_or_member_is_not_an_overlay_even_for_in_folder_targets() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let package = root.join("packs/g/example");
+    let header = file(&package, "pack.toml", HEADER);
+    let a = file(&package, "a.mw", "component Data on node {}");
+    let b = uri::from_path(&package.join("b.mw"));
+    symlink("a.mw", package.join("b.mw")).unwrap();
+    let mut ws = workspace(root);
+    open(&mut ws, &[(&b, "")]);
+    assert_eq!(ws.check(&a)[0].0, b);
+    fs::remove_file(package.join("b.mw")).unwrap();
+    fs::rename(package.join("pack.toml"), package.join("target")).unwrap();
+    symlink("target", package.join("pack.toml")).unwrap();
+    open(&mut ws, &[(&header, HEADER)]);
+    assert_eq!(ws.check(&a)[0].0, header);
+    assert!(ws.packages(&a).is_empty());
+}
+
+#[test]
+fn manifest_cycles_version_mismatch_and_transitive_errors_follow_key_spans() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let header = format!("{HEADER}[dependencies]\n'lib' = 2\n");
+    let main = file(root, "pack.toml", &header);
+    let member = file(root, "local.mw", "component C on node {}");
+    let dep = file(root, "packs/g/lib/blueprint.mw", "pack lib @1");
+    let mut ws = workspace(root);
+    open(&mut ws, &[(&main, &header)]);
+    let errors = ws.check(&member);
+    assert_eq!(errors[0].0, main);
+    assert!(errors[0].3.contains("version mismatch"));
+    assert_eq!(&header[errors[0].1..errors[0].2], "'lib'");
+    open(
+        &mut ws,
+        &[(&main, &header), (&dep, "pack lib @2 use demo.split @1")],
+    );
+    let errors = ws.check(&member);
+    assert_eq!(errors[0].0, dep);
+    assert!(errors[0].3.contains("cyclic dependency"));
+    assert_eq!(errors[1].0, main);
+    assert_eq!(&header[errors[1].1..errors[1].2], "'lib'");
+}

@@ -112,3 +112,21 @@ test('reject ambiguous paths and non-dependencies, including escaped symlinks', 
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('watch manifest and direct siblings, including an explicit member outside packRoots', () => {
+  const config = folder('x', ['packs'], ['lib/pack.toml', 'other/call.mw', 'old/lib.json']);
+  for (const dir of ['packs/story/sample', 'lib', 'other']) {
+    for (const file of ['pack.toml', '模型.mw', 'blueprint.mw', 'blueprint.yaml']) {
+      assert.ok(candidate(config, `${dir}/${file}`), `${dir}/${file}`);
+    }
+    for (const file of ['test/pack.toml', 'test/a.mw', 'not-pack.toml', 'studio.yaml', 'file.MW']) {
+      assert.ok(!candidate(config, `${dir}/${file}`), `${dir}/${file}`);
+    }
+  }
+  assert.ok(!candidate(config, 'old/pack.toml'));
+  assert.ok(!candidate(config, 'packs/group/pack.toml'));
+  assert.throws(() => folder('x', [], ['lib/custom.toml']));
+  const pattern = new RegExp(manifest.contributes.configuration.properties['meanwhile.dependencyFiles'].items.pattern);
+  assert.ok(pattern.test('pack.toml') && pattern.test('lib/pack.toml') && !pattern.test('lib/not-pack.toml'));
+  assert.ok(manifest.activationEvents.includes('workspaceContains:**/pack.toml'));
+});

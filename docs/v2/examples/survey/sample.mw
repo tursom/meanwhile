@@ -1,0 +1,5 @@
+component Sample on node { squared: int min 0 }
+
+fn distance(n: int) -> int {
+    return std.math::isqrt(n)
+}

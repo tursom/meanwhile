@@ -1,0 +1,8 @@
+[package]
+name = "demo.survey"
+version = 1
+title = "距离测量"
+description = "根据采样值计算整数距离"
+
+[dependencies]
+"std.math" = 1

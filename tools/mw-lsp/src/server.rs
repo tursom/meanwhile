@@ -34,7 +34,9 @@ impl Snapshot {
         let version = doc["version"].as_i64().unwrap_or(0);
         match note.method.as_str() {
             "textDocument/didOpen" if !uri.is_empty() => {
-                let mw = doc["languageId"] == "meanwhile-mw" || uri.ends_with(".mw");
+                let mw = doc["languageId"] == "meanwhile-mw"
+                    || uri.ends_with(".mw")
+                    || crate::uri::to_path(&uri).is_some_and(|p| p.ends_with("pack.toml"));
                 let Value::String(source) = params["textDocument"]["text"].take() else {
                     return false;
                 };
@@ -240,7 +242,7 @@ pub fn run(conn: &Connection, folders: Value) -> Result<()> {
                     if req.method == "workspace/executeCommand" {
                         let uri = req.params["arguments"][0].as_str().unwrap_or_default();
                         if req.params["command"] != "meanwhile.checkCurrent" || !session.data.roots.contains(uri) {
-                            conn.sender.send(Response::new_err(req.id, ErrorCode::InvalidParams as i32, "expected an open MW document URI".into()).into())?;
+                            conn.sender.send(Response::new_err(req.id, ErrorCode::InvalidParams as i32, "expected an open MW or pack.toml document URI".into()).into())?;
                         } else {
                             session.checks.insert(req.id, uri.to_owned());
                             if session.checking.is_none() { timer = after(Duration::ZERO); }

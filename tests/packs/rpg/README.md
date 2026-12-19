@@ -1,6 +1,6 @@
 # 标准与 RPG 蓝图验收
 
-在仓库根目录运行。两个命令都直接解析 `packs/{std,rpg}/*/blueprint.mw`，调用 Rust 编译器、内存存储和事务运行时。修改蓝图后可直接运行测试，无需先生成 JSON。第二条命令不需要 `packs/rpg/intimacy` 和 `packs/rpg/building` 目录。
+在仓库根目录运行。两个命令都直接解析 `packs/{std,rpg}/*/` 的目录包或旧 `blueprint.mw`，调用 Rust 编译器、内存存储和事务运行时。修改蓝图后可直接运行测试，无需先生成 JSON。第二条命令不需要 `packs/rpg/intimacy` 和 `packs/rpg/building` 目录。
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/native/v2/target"

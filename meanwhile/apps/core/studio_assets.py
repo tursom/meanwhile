@@ -63,12 +63,17 @@ def _load(path: Path) -> StudioConfig:
     return _source.validate_python(yaml.load(raw.decode('utf8'), Loader=_StudioLoader))
 
 
+def _is_pack(directory: Path) -> bool:
+    if directory.is_symlink() or directory.parent.is_symlink():
+        return False
+    return any((directory / name).is_file(follow_symlinks=False)
+               for name in ('pack.toml', 'blueprint.mw', 'blueprint.yaml'))
+
+
 def presets(root: Path, packages: set[str], warnings: list[str]) -> list[StudioConfig]:
     selected = []
     for path in sorted(root.glob('*/*/studio.yaml')):
-        directory = path.parent
-        if directory.is_symlink() or directory.parent.is_symlink() or not any(
-                (directory / name).is_file(follow_symlinks=False) for name in ('blueprint.mw', 'blueprint.yaml')):
+        if not _is_pack(path.parent):
             continue
         try:
             source = _load(path)
@@ -106,11 +111,7 @@ def _discover_views(root: Path, packages: set[str], warnings: list[str]) -> list
     for manifest_path in sorted(root.glob('*/*/views/*/manifest.json')):
         view_dir = manifest_path.parent
         views_dir = view_dir.parent
-        pack_dir = views_dir.parent
-        group_dir = pack_dir.parent
-        if any(p.is_symlink() for p in (group_dir, pack_dir, views_dir, view_dir)):
-            continue
-        if not any((pack_dir / name).is_file(follow_symlinks=False) for name in ('blueprint.mw', 'blueprint.yaml')):
+        if view_dir.is_symlink() or views_dir.is_symlink() or not _is_pack(views_dir.parent):
             continue
         html_path = view_dir / 'index.html'
         try:

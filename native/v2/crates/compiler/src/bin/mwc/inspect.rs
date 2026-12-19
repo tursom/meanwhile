@@ -7,6 +7,7 @@ use guards::{binding, literal, Field};
 use meanwhile_blueprint::{mw::Document, ActionStmt, CompiledPackSet, ExprPlan};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::path::PathBuf;
 
 struct WriteSite {
     path: String,
@@ -173,6 +174,7 @@ pub(super) fn render(
     packs: &CompiledPackSet,
     selector: &str,
     diagram: bool,
+    files: &[PathBuf],
 ) -> Result<String, String> {
     let (component, name) = selector
         .split_once('.')
@@ -248,7 +250,10 @@ pub(super) fn render(
         analysis.body(&mut entry, &path, &reaction.body, false);
         entries.push(entry);
     }
-    entries.sort_by_key(|e| doc.locate(&e.path).start);
+    entries.sort_by_key(|e| {
+        let span = doc.locate(&e.path);
+        (span.file, span.start)
+    });
     let mut edges = Vec::new();
     let mut unknowns = Vec::new();
     let mut finals: BTreeSet<_> = states.iter().map(String::as_str).collect();
@@ -292,13 +297,19 @@ pub(super) fn render(
         unknowns,
     };
     Ok(if diagram {
-        mermaid(doc, &graph)
+        mermaid(doc, &graph, files)
     } else {
-        report(doc, &analysis, &entries, &graph)
+        report(doc, &analysis, &entries, &graph, files)
     })
 }
 
-fn report(doc: &Document, analysis: &Analysis, entries: &[Entry], graph: &Graph) -> String {
+fn report(
+    doc: &Document,
+    analysis: &Analysis,
+    entries: &[Entry],
+    graph: &Graph,
+    files: &[PathBuf],
+) -> String {
     // Build the same JSON value type as Document without adding a CLI dependency.
     fn blank<T: Default>(_: &T) -> T {
         T::default()
@@ -312,6 +323,14 @@ fn report(doc: &Document, analysis: &Analysis, entries: &[Entry], graph: &Graph)
         item["span"]["col"] = span.col.into();
         item["span"]["start"] = span.start.into();
         item["span"]["end"] = span.end.into();
+        if files.len() > 1 {
+            item["span"]["file"] = files[span.file]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .as_ref()
+                .into();
+        }
         item
     };
     // Only declaration and statement paths (not qualified map keys) are
@@ -451,7 +470,19 @@ fn label(text: &str) -> String {
     out
 }
 
-fn mermaid(doc: &Document, graph: &Graph) -> String {
+fn mermaid(doc: &Document, graph: &Graph, files: &[PathBuf]) -> String {
+    let position = |path: &str| {
+        let span = doc.locate(path);
+        if files.len() > 1 {
+            format!(
+                "{}:L{}",
+                label(&files[span.file].file_name().unwrap().to_string_lossy()),
+                span.line
+            )
+        } else {
+            format!("L{}", span.line)
+        }
+    };
     let mut out = format!(
         "flowchart LR\n    %% {}.{}: local candidates only; guards may reject\n",
         doc.id(),
@@ -472,20 +503,20 @@ fn mermaid(doc: &Document, graph: &Graph) -> String {
     }
     for edge in &graph.edges {
         let src = edge.from.map_or("initial", |s| ids[s].as_str());
-        let line = doc.locate(&edge.site.path).line;
+        let line = position(&edge.site.path);
         writeln!(
             out,
-            "    {src} -->|\"{} · L{line}\"| {}",
+            "    {src} -->|\"{} · {line}\"| {}",
             label(&edge.entry.name),
             ids[edge.to]
         )
         .unwrap();
     }
     for (i, u) in graph.unknowns.iter().enumerate() {
-        let line = doc.locate(&u.path).line;
+        let line = position(&u.path);
         writeln!(
             out,
-            "    u{i}[\"Unresolved: {} · {} · L{line}\"]",
+            "    u{i}[\"Unresolved: {} · {} · {line}\"]",
             label(u.name),
             u.reason
         )

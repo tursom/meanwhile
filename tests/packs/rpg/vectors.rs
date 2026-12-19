@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use meanwhile_blueprint::{mw, BlueprintDoc, CompiledPackSet};
+use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
 use meanwhile_compiler::PlanCache;
 use meanwhile_compute::OperatorRegistry;
 use meanwhile_model::*;
@@ -20,6 +20,8 @@ const CORE: &[&str] = &[
     "narrative",
 ];
 
+#[path = "../mw_fixture.rs"]
+mod mw_fixture;
 mod scenarios;
 
 fn directory(name: &str) -> std::path::PathBuf {
@@ -37,12 +39,7 @@ fn load(name: &str, docs: &mut BTreeMap<String, BlueprintDoc>) {
     if docs.contains_key(name) {
         return;
     }
-    let path = directory(name).join("blueprint.mw");
-    let src = fs::read_to_string(path).unwrap_or_else(|err| panic!("{name}: {err}"));
-    let doc = mw::parse(&src)
-        .unwrap_or_else(|err| panic!("{name}: {err}"))
-        .blueprint()
-        .unwrap_or_else(|err| panic!("{name}: {err}"));
+    let doc = mw_fixture::load(&directory(name));
     assert_eq!(doc.pack.id, format!("std.{name}"));
     let deps = doc.requires.clone();
     docs.insert(name.to_owned(), doc);

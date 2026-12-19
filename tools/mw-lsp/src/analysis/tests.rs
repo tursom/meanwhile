@@ -5,6 +5,28 @@ const CLOTHING: &str = include_str!("../../../../packs/rpg/clothing/blueprint.mw
 const CURRENT: &str = "file:///current.mw";
 const DEP: &str = "file:///inventory.mw";
 
+fn request(method: &str, source: &str, offset: usize, inputs: &[(&str, &str)]) -> Value {
+    let mut files: Vec<_> = inputs
+        .iter()
+        .enumerate()
+        .map(|(group, &(uri, text))| File {
+            uri,
+            text,
+            group,
+            kind: Kind::Standalone,
+        })
+        .collect();
+    if files.is_empty() {
+        files.push(File {
+            uri: CURRENT,
+            text: source,
+            group: 0,
+            kind: Kind::Standalone,
+        });
+    }
+    super::request(method, offset, &files)
+}
+
 fn marked(method: &str, input: &str, deps: &[(&str, &str)]) -> Value {
     let offset = input.find('|').unwrap();
     let source = input.replacen('|', "", 1);

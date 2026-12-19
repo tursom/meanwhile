@@ -475,7 +475,7 @@ def open_preview(opening):
     """Compile and initialize a fresh in-memory store. No draft-supplied file paths."""
     paths = ('inventory', 'spatial', 'building', 'clothing')
     requires = {r['id'] for r in opening['blueprint']['requires']}
-    docs = read_documents([ROOT / 'packs/rpg' / name / 'blueprint.mw'
+    docs = read_documents([ROOT / 'packs/rpg' / name
                            for name in paths if 'std.' + name in requires])
     options = StoreOptions(docs=[*docs, opening['blueprint']], initial_nodes=opening['initial_nodes'])
     token = AuthorityToken(principal='preview', purpose='user_write', auth_epoch=1,

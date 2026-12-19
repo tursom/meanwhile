@@ -96,7 +96,15 @@ impl Client {
     }
 
     fn open(&mut self, file: &str, text: &str) {
-        self.notify("textDocument/didOpen",json!({"textDocument":{"uri":file,"version":1,"languageId":"meanwhile-mw","text":text}}));
+        let language = if file.ends_with("/pack.toml") {
+            "toml"
+        } else {
+            "meanwhile-mw"
+        };
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument":{"uri":file,"version":1,"languageId":language,"text":text}}),
+        );
     }
 
     fn edit(&mut self, file: &str, version: i32, text: &str) {
@@ -140,6 +148,218 @@ impl Client {
         self.notify("exit", Value::Null);
         assert!(self.child.wait().unwrap().success());
     }
+}
+
+#[test]
+fn manifest_members_navigate_local_and_external_packages_without_merging_outlines() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lib = root.join("packs/tools/lib");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(
+        lib.join("pack.toml"),
+        "[package]\nname='demo.math'\nversion=2",
+    )
+    .unwrap();
+    fs::write(lib.join("a.mw"), "fn other() -> int { return 0 }").unwrap();
+    fs::write(
+        lib.join("运算.mw"),
+        "// 😺\nfn double(n: int) -> int { return n + n }",
+    )
+    .unwrap();
+    let manifest = uri(&root.join("pack.toml"));
+    let header = "[package]\nname='app'\nversion=1\n[dependencies]\n\"demo.math\" = 2";
+    let member = uri(&root.join("a.mw"));
+    let models = uri(&root.join("模型.mw"));
+    let methods = uri(&root.join("methods.mw"));
+    let model = "// 😺 中文\r\ncomponent 钱包 on node { 余额: int }";
+    let method =
+        "fn amount() on 钱包 -> int { return self:钱包.余额 }\nfn 本地(v: int) -> int { return v }";
+    let body = "fn 读取(n: node) -> int { return 本地(demo.math::double(n:钱包.amount())) }";
+    let mut c = Client::start(root);
+    c.open(&manifest, header);
+    c.open(&member, body);
+    c.open(&models, model);
+    c.open(&methods, method);
+    let status = c.check(&member);
+    assert!(
+        status.contains("检查通过") && status.contains("7 个文件"),
+        "{status}"
+    );
+    assert_eq!(c.check(&manifest), status);
+    let symbols = c.feature("documentSymbol", &member, "");
+    assert_eq!(symbols.as_array().unwrap().len(), 1);
+    assert_eq!(symbols[0]["name"], "读取");
+    for (name, target, line) in [
+        ("钱包", models.clone(), 1),
+        ("amount", methods.clone(), 0),
+        ("本地", methods.clone(), 1),
+        ("double", uri(&lib.join("运算.mw")), 1),
+        ("math", uri(&lib.join("pack.toml")), 1),
+    ] {
+        let def = c.feature("definition", &member, &body[..body.find(name).unwrap()]);
+        assert_eq!(def["uri"], target, "{name}: {def}");
+        assert_eq!(def["range"]["start"]["line"], line);
+    }
+    let def = c.feature(
+        "definition",
+        &manifest,
+        &header[..header.find("math").unwrap()],
+    );
+    assert_eq!(def["uri"], uri(&lib.join("pack.toml")));
+    let hover = c.feature("hover", &member, &body[..body.find("本地").unwrap()]);
+    assert!(hover["contents"]["value"]
+        .as_str()
+        .unwrap()
+        .contains("app @1"));
+    let sig = c.feature(
+        "signatureHelp",
+        &member,
+        &body[..body.find("demo").unwrap()],
+    );
+    assert_eq!(sig["signatures"][0]["parameters"][0]["label"], "v: int");
+    for (i, (suffix, expected, forbidden)) in [
+        ("", "fn", "pack"),
+        (
+            "fn test(n: node) -> int { return n:钱包.",
+            "amount",
+            "double",
+        ),
+        ("fn test() -> int { return ", "本地", "other"),
+        ("fn test() -> int { return demo.math::", "double", "本地"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.edit(&member, i as i32 + 2, suffix);
+        let result = c.feature("completion", &member, suffix);
+        let labels: Vec<_> = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["label"].as_str().unwrap())
+            .collect();
+        assert!(
+            labels.contains(&expected) && !labels.contains(&forbidden),
+            "{suffix}: {labels:?}"
+        );
+    }
+    c.edit(&member, 10, body);
+    // A compiler error in a call (not a parser error) must use the caller's
+    // coordinates, not the header, callee or current command target.
+    let math = uri(&lib.join("运算.mw"));
+    c.open(&math, "fn double(n: int, y: int) -> int { return n + y }");
+    assert!(c.check(&models).contains("expects 2 arguments"));
+    assert_eq!(c.diagnostics(&manifest)["diagnostics"], json!([]));
+    let call = &c.diagnostics(&member)["diagnostics"][0];
+    assert_eq!(
+        call["range"]["start"]["character"],
+        body[..body.find("demo").unwrap()].encode_utf16().count()
+    );
+    c.notify(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":math}}),
+    );
+    c.edit(&manifest, 2, header.split("[dependencies]").next().unwrap());
+    assert!(c
+        .feature("definition", &member, &body[..body.find("double").unwrap()])
+        .is_null());
+    c.edit(&manifest, 3, &header.replace("demo.math", "demo.gone"));
+    let status = c.check(&models);
+    assert!(
+        status.contains("未保存") && status.contains("missing dependency"),
+        "{status}"
+    );
+    assert_eq!(c.diagnostics(&manifest)["version"], 3);
+    assert_eq!(
+        c.diagnostics(&manifest)["diagnostics"][0]["range"]["start"],
+        json!({"line":4,"character":0})
+    );
+    assert_eq!(c.diagnostics(&member)["diagnostics"], json!([]));
+    c.edit(&manifest, 4, header);
+    assert!(c.check(&manifest).contains("检查通过"));
+    assert_eq!(c.diagnostics(&manifest)["diagnostics"], json!([]));
+    c.edit(&models, 2, "// 😺\nuse forbidden @1");
+    c.edit(&methods, 2, "pack old @1");
+    assert!(c.check(&member).contains("未通过"));
+    for (uri, line) in [(&models, 1), (&methods, 0)] {
+        let diagnostic = &c.diagnostics(uri)["diagnostics"][0];
+        assert_eq!(diagnostic["range"]["start"]["line"], line);
+        assert!(diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("pack.toml"));
+    }
+    c.shutdown();
+}
+
+#[test]
+fn member_edits_and_disk_rename_route_and_clear_closed_file_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let dep = root.join("packs/g/lib");
+    fs::create_dir_all(&dep).unwrap();
+    let manifest = uri(&dep.join("pack.toml"));
+    let header = "[package]\nname='lib'\nversion=1";
+    fs::write(dep.join("pack.toml"), header).unwrap();
+    let model = "fn f(x: int) -> int { return x }";
+    fs::write(dep.join("模型.mw"), model).unwrap();
+    let member = uri(&dep.join("模型.mw"));
+    let main = uri(&root.join("main.mw"));
+    let body = "pack main @1\nuse lib @1\nfn test() -> int { return lib::f(1) }";
+    let mut c = Client::start(root);
+    c.open(&main, body);
+    assert!(c.check(&main).contains("检查通过"));
+    let def = c.feature("definition", &main, "pack main @1\nuse li");
+    assert_eq!(def["uri"], manifest);
+    c.open(&manifest, header);
+    c.edit(&manifest, 2, &header.replace("version=1", "version=2"));
+    assert!(c.check(&main).contains("version mismatch"));
+    c.notify(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":manifest}}),
+    );
+    c.open(&member, model);
+    c.edit(&member, 2, &model.replace("x: int", "x: int, y: int"));
+    assert!(c.check(&main).contains("expects 2 arguments"));
+    c.notify(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":member}}),
+    );
+    assert!(c.check(&main).contains("检查通过"));
+
+    let bad = uri(&dep.join("b.mw"));
+    let renamed = uri(&dep.join("末尾.mw"));
+    let prefix = "component 消息 on node { 标题: str = '🦀' } ";
+    fs::write(dep.join("b.mw"), format!("// test\r\n{prefix}~")).unwrap();
+    c.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes":[{"uri":bad,"type":1}]}),
+    );
+    assert!(c.check(&main).contains("未通过"));
+    assert_eq!(
+        c.diagnostics(&bad)["diagnostics"][0]["range"]["start"],
+        json!({"line":1,"character":prefix.encode_utf16().count()})
+    );
+    fs::rename(dep.join("b.mw"), dep.join("末尾.mw")).unwrap();
+    c.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes":[{"uri":bad,"type":3},{"uri":renamed,"type":1}]}),
+    );
+    assert!(c.check(&main).contains("未通过"));
+    assert_eq!(c.diagnostics(&bad)["diagnostics"], json!([]));
+    assert_eq!(
+        c.diagnostics(&renamed)["diagnostics"][0]["range"]["start"]["line"],
+        1
+    );
+    fs::remove_file(dep.join("末尾.mw")).unwrap();
+    c.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes":[{"uri":renamed,"type":3}]}),
+    );
+    assert!(c.check(&main).contains("检查通过"));
+    assert_eq!(c.diagnostics(&renamed)["diagnostics"], json!([]));
+    c.shutdown();
 }
 
 #[test]

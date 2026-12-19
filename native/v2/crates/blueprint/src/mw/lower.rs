@@ -49,7 +49,7 @@ const SECTIONS: [&str; 6] = [
     "reactions",
 ];
 
-pub(super) fn lower(parsed: Parsed) -> Result<Document, Diagnostic> {
+pub(super) fn lower(parsed: Parsed, files: &[(&str, &str)]) -> Result<Document, Diagnostic> {
     let mut lower = Lower {
         doc: Document {
             doc: parsed.header,
@@ -71,7 +71,7 @@ pub(super) fn lower(parsed: Parsed) -> Result<Document, Diagnostic> {
             lower.declaration(d)?;
         }
     }
-    lower.declare_members(&parsed.members)?;
+    lower.declare_members(&parsed.members, files)?;
     for section in SECTIONS {
         for d in parsed.declarations.iter().filter(|d| d.section == section) {
             if section == "guide" {
@@ -190,7 +190,7 @@ impl<'a> Lower<'a> {
         self.doc.doc["predicates"][name] = json!({"params": params, "expr": expr});
     }
 
-    fn declare_members(&mut self, members: &'a [Member]) -> Result<()> {
+    fn declare_members(&mut self, members: &'a [Member], files: &[(&str, &str)]) -> Result<()> {
         for m in members {
             let key = member_key(m);
             let component = &m.component;
@@ -210,12 +210,18 @@ impl<'a> Lower<'a> {
             };
             let fields = &comp["fields"];
             if fields.get(&m.name).is_some() {
-                let first = self
+                let field = self
                     .doc
                     .locate(&format!("components.{component}.fields.{}", m.name));
+                if field.file != 0 && (field.file, field.start) > (m.span.file, m.span.start) {
+                    return Err(field.error(format!(
+                        "field {key} conflicts with member at {}",
+                        m.span.label(files)
+                    )));
+                }
                 return Err(m.span.error(format!(
-                    "member {key} conflicts with field at {}:{}",
-                    first.line, first.col
+                    "member {key} conflicts with field at {}",
+                    field.label(files)
                 )));
             }
             // Length disambiguates (A_B, C) from (A, B_C) without numbering declarations.

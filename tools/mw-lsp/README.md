@@ -1,6 +1,6 @@
 # mw-lsp
 
-`.mw` 的独立 Rust 语言服务器。直接调用仓库内的 `meanwhile-blueprint` 和 `meanwhile-compiler`，不启动世界、不连接网络，也不执行用户脚本。VS Code 的安装包和用法见[插件说明](../../editors/vscode/README.md)。
+`.mw` 和 `pack.toml` 的独立 Rust 语言服务器。直接调用仓库内的 `meanwhile-blueprint` 和 `meanwhile-compiler`，不启动世界、不连接网络，也不执行用户脚本。VS Code 的安装包和用法见[插件说明](../../editors/vscode/README.md)。
 
 ## 构建与测试
 
@@ -18,19 +18,27 @@ cargo test --locked --manifest-path native/v2/Cargo.toml -p meanwhile-blueprint 
 
 - 使用 LSP `initialize` → `initialized`，位置编码 UTF-16，文档同步方式 Full。发送 `didOpen`、`didChange`、`didSave`、`didClose`，对候选文件的磁盘变化发送 `workspace/didChangeWatchedFiles`。关闭时发送 `shutdown`、`exit`。
 - 对 `.mw` 使用 `languageId: "meanwhile-mw"`；untitled 草稿也可用此语言 ID。服务通过 `textDocument/publishDiagnostics` 推送诊断，支持 `documentSymbol`、`definition`、`hover`、`completion` 和 `signatureHelp`。只为可定位的声明返回定义。
-- 默认从 `workspaceFolders` 或 `rootUri` 下的 `packs/*/*/blueprint.{mw,yaml}` 建立目录。只有当前文件与显式 `use` 的传递闭包参与校验。独立文件无法发现工作区依赖时，请传入工作区根。自定义目录时在 `initialize` 中传入下面的 `initializationOptions`（其中 `uri` 为根的绝对文件 URI），配置改变后重启服务：
+- 对文件名为 `pack.toml` 的本地文件也发送全文同步，保留原有的语言 ID。清单可直接检查，依赖键支持悬浮和跳转到有源码位置的包名。无需同步其他 TOML 文件。
+- 默认从 `workspaceFolders` 或 `rootUri` 下的 `packs/*/*/` 发现包。只有当前包与清单或旧 `use` 声明的传递闭包参与校验。自定义目录时在 `initialize` 中传入下面的 `initializationOptions`（其中 `uri` 为根的绝对文件 URI），配置改变后重启服务：
 
 ```json
 {
   "folders": [{
     "uri": "file:///home/me/project",
     "packRoots": ["packs"],
-    "dependencyFiles": ["lib/shared.mw", "lib/data.yaml", "lib/types.json"]
+    "dependencyFiles": ["lib/shared.mw", "lib/math/pack.toml", "lib/data.yaml", "lib/types.json"]
   }]
 }
 ```
 
 配置路径相对各自的工作区根。依赖的打开缓冲区覆盖磁盘内容；若想检查未保存的 YAML/JSON 依赖，也需同步相应文件，不需要为它们注册 MW 语言功能。执行 `workspace/executeCommand`，参数 `{"command":"meanwhile.checkCurrent","arguments":["file:///home/me/project/demo.mw"]}`，检查一个已打开的蓝图并返回状态文本。`meanwhile/status` 是补充的状态通知，含 `uri`、`state`、`message`。
+
+## 清单包与快照
+
+- 打开 `pack.toml` 或同级任意 `.mw` 都检查整个包。成员不写 `pack`、`use`。所有直属 `.mw` 普通文件按 UTF-8 文件名升序解析，`blueprint.mw` 也只是成员。无成员、混入 `blueprint.yaml`、链接、非普通文件或无效 UTF-8 均不能通过检查。没有清单时，资源树仍只认单个旧入口，独立 `.mw` 不吸收旁边的文件。
+- `dependencyFiles` 指定清单或成员都索引同一个包；和 `packRoots` 重叠也只登记一次。仅打开文件不会把它变成别的包的候选依赖。即使没有工作区根，本地文件也会检查直接父目录的清单和成员，但不搜索上级或其他依赖目录。无文件路径的草稿保持单文件语法。
+- 未保存的清单和成员覆盖磁盘，包括新文件。关闭缓冲区后恢复磁盘快照。请监听清单、直属 `.mw`、`blueprint.yaml` 以及其他显式依赖；改名同时通知旧路径删除和新路径创建。变更会取消旧检查、清理旧诊断并重新验证。每个快照内，同包打开的文档共用一次检查和状态。依赖出错时，除原始位置外还标记根包的依赖键。
+- 同包跨文件使用短名；跨包使用 `包名::声明`。补全、定义、悬浮与签名使用包级符号，大纲和语义着色只看当前文件。编译器的文档序号选择包，`Span.file` 选择清单或原始成员，再用该文件的内容转换为 UTF-16。
 
 ## MW 0.2 编辑行为
 
@@ -42,6 +50,6 @@ cargo test --locked --manifest-path native/v2/Cargo.toml -p meanwhile-blueprint 
 
 ## 边界
 
-语法恢复由 `mw::analyze_source` 记录声明范围和语法角色，不会把残缺声明导出为可执行蓝图。严格检查使用 `Document::from_source` 与 `compile_mw`；语法诊断可以有多条，语义检查与 `mwc` 一样报告首个错误。编辑缓存只存在于进程内。检查如果遇到依赖缺失、同版本多来源、循环、包目录扫描超限等情况不会报告成功。
+语法恢复由 `mw::analyze_source` 或 `mw::analyze_member_at` 记录声明范围和语法角色，不会把残缺声明导出为可执行蓝图。严格检查使用 `Document::from_source` 或 `package::parse_header` + `mw::parse_package`，再调用 `compile_mw`。成员语法错误可通过 `mw::syntax_member` 一次报告多处，语义检查与 `mwc` 一样报告首个错误。编辑缓存只存在于进程内。检查如果遇到依赖缺失、同版本多来源、循环、包目录扫描超限等情况不会报告成功。
 
-测试中的 [stdio 回放](tests/protocol.rs)直接启动真实二进制，覆盖 UTF-16 位置、编辑防抖、未保存依赖、关闭恢复、迁移诊断、跨包字段与函数。前端或编译器改动后请重新构建服务并重打 VSIX；单独更新 `mwc` 不会更新已安装的插件。
+测试中的 [stdio 回放](tests/protocol.rs)直接启动真实二进制，覆盖 UTF-16 位置、编辑防抖、未保存清单与成员、关闭恢复、跨文件导航、旧新包互相引用和改名后的诊断清理。[目录测试](src/workspace/tests.rs)使用临时目录验证顺序、候选去重、冲突、链接和依赖边界。前端或编译器改动后请重新构建服务并重打 VSIX；单独更新 `mwc` 不会更新已安装的插件。

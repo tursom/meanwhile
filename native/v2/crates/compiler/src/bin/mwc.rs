@@ -2,10 +2,14 @@
 //! Standalone MW authoring CLI. Does not link a Python interpreter or a world store.
 #[path = "mwc/inspect.rs"]
 mod inspect;
+#[path = "mwc/source.rs"]
+mod source;
+use source::{discover, Source};
 
 use meanwhile_blueprint::{
     compiled_summary,
-    mw::{self, Diagnostic, Document},
+    mw::{self, Diagnostic, Document, Span},
+    package::SourcePaths,
 };
 use meanwhile_compiler::compile_mw;
 use std::{
@@ -26,7 +30,9 @@ const USAGE: &str = "Usage: mwc export FILE
        mwc check --packs DIR [--summary]
        mwc FILE [--check] [--dep FILE ...]
 
-Use - for an MW buffer on stdin. Dependencies may be MW, YAML or JSON.
+FILE may be a package directory, pack.toml, a member .mw or a standalone MW file.
+Use - for a standalone MW buffer on stdin. Dependencies may be packages, MW, YAML or JSON.
+syntax checks just one member. Other operations resolve its whole package.
 inspect prints JSON facts; diagram prints a candidate Mermaid flowchart.
 Select a local closed enum field (also accepted positionally after FILE).";
 
@@ -40,56 +46,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
-    let result = if path == Path::new("-") {
+fn read(path: &Path) -> io::Result<String> {
+    if path == Path::new("-") {
         let mut source = String::new();
         io::stdin().read_to_string(&mut source).map(|_| source)
     } else {
         fs::read_to_string(path)
-    };
-    result.map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn directories(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut dirs = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            dirs.push(path);
-        }
     }
-    dirs.sort();
-    Ok(dirs)
 }
 
-// Resolve the entire tree before parsing, so a duplicate source cannot silently
-// win by extension, path order or an error in some unrelated package.
-fn discover(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let dirs = |path: &Path| directories(path).map_err(|e| format!("{}: {e}", path.display()));
-    let mut paths = Vec::new();
-    for group in dirs(root)? {
-        for package in dirs(&group)? {
-            let mw = package.join("blueprint.mw");
-            let yaml = package.join("blueprint.yaml");
-            match (mw.is_file(), yaml.is_file()) {
-                (true, true) => {
-                    return Err(format!(
-                        "{}: cannot contain both blueprint.yaml and blueprint.mw",
-                        package.display()
-                    ))
-                }
-                (true, false) => paths.push(mw),
-                (false, true) => paths.push(yaml),
-                _ => {}
-            }
-        }
-    }
-    Ok(paths)
-}
-
-fn load(path: &Path) -> Result<Document, String> {
-    let format = path.extension().and_then(|s| s.to_str()).unwrap_or("yaml");
-    Document::from_source(&read(path)?, format).map_err(|e| format!("{}:{e}", path.display()))
+fn load(source: &Source) -> Result<Document, String> {
+    source.load().map_err(|e| source.report(e))
 }
 
 fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -160,11 +127,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             return Err(USAGE.into());
         }
         let paths = discover(&file)?;
-        let docs = paths
-            .iter()
-            .map(|p| load(p))
-            .collect::<Result<Vec<_>, _>>()?;
-        let report = |(i, e): (usize, Diagnostic)| format!("{}:{e}", paths[i].display());
+        let docs = paths.iter().map(load).collect::<Result<Vec<_>, _>>()?;
+        let report = |(i, e): (usize, Diagnostic)| paths[i].report(e);
         if command == "export" {
             mw::check_calls(&docs).map_err(report)?;
             println!(
@@ -185,9 +149,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         }
         return Ok(());
     }
-    let source = read(&file)?;
     if command == "syntax" {
-        let errors = mw::syntax_diagnostics(&source);
+        let errors = source::syntax(&file)?;
         if errors.is_empty() {
             return Ok(());
         }
@@ -197,21 +160,23 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             .collect::<Vec<_>>()
             .join("\n"));
     }
-    let main = mw::parse(&source).map_err(|e| format!("{}:{e}", file.display()))?;
+    let source = Source::select(&file)?;
+    let main = load(&source)?;
     if command == "export" {
         println!("{:#}", main.doc);
         return Ok(());
     }
-    let mut docs = deps
+    let deps = deps
         .iter()
-        .map(|p| load(p))
+        .map(|p| Source::select(p))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut docs = deps.iter().map(load).collect::<Result<Vec<_>, _>>()?;
     docs.push(main);
-    let packs = compile_mw(&docs)
-        .map_err(|(index, e)| format!("{}:{e}", deps.get(index).unwrap_or(&file).display()))?;
+    let packs =
+        compile_mw(&docs).map_err(|(index, e)| deps.get(index).unwrap_or(&source).report(e))?;
     if let Some(field) = field {
         let main = &docs[deps.len()];
-        let output = inspect::render(main, &packs, &field, command == "diagram")
+        let output = inspect::render(main, &packs, &field, command == "diagram", &source.0)
             .map_err(|e| format!("{}: {e}", file.display()))?;
         println!("{output}");
     } else if summary {
@@ -220,19 +185,53 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     Ok(())
 }
 
-// Private, batched JSON-lines adapter for the SDK. Only the SDK sees side tables;
-// source paths stay with the caller, and no file names or code are executed here.
+// Only explicit package_path requests in the private parse operation read files.
+// Ordinary source buffers and the compile/calls side tables remain inert.
 fn sdk(op: &str) -> Result<(), String> {
-    let report = |(i, error): (usize, Diagnostic)| format!("[{i},{}]", error.json());
     let mut docs = Vec::new();
+    let mut files = Vec::new();
     for (i, line) in io::stdin().lock().lines().enumerate() {
         let line = line.map_err(|e| e.to_string())?;
-        docs.push(Document::from_authoring_json(&line).map_err(|e| report((i, e)))?);
+        let invalid = |message| {
+            SourcePaths::error(
+                i,
+                Span {
+                    file: 0,
+                    start: 0,
+                    end: 0,
+                    line: 1,
+                    col: 1,
+                }
+                .error(message),
+                &[],
+            )
+        };
+        let meta = SourcePaths::decode(&line).map_err(invalid)?;
+        if let Some(path) = meta.package_path {
+            if op != "parse" || !path.is_absolute() {
+                return Err(invalid(
+                    "package_path requires parse and an absolute path".to_owned(),
+                ));
+            }
+            let source = Source::select(&path).map_err(invalid)?;
+            docs.push(
+                source
+                    .load()
+                    .map_err(|e| SourcePaths::error(i, e, &source.0))?,
+            );
+            files.push(source.0);
+        } else {
+            docs.push(
+                Document::from_authoring_json(&line).map_err(|e| SourcePaths::error(i, e, &[]))?,
+            );
+            files.push(meta.source_files);
+        }
     }
+    let report = |(i, error): (usize, Diagnostic)| SourcePaths::error(i, error, &files[i]);
     match op {
         "parse" => {
-            for doc in docs {
-                println!("{}", doc.authoring_json());
+            for (doc, paths) in docs.iter().zip(files) {
+                println!("{}", SourcePaths::output(doc, &paths));
             }
         }
         "compile" => {

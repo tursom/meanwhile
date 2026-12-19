@@ -86,6 +86,48 @@ async function providers(root, main) {
   console.log('PASS: completion, cross-package definition, hover, outline, signature and scoped Attack');
 }
 
+async function directoryPackage(root) {
+  const dir = `${root}/local`;
+  const header = "[package]\nname='local'\nversion=1\n[dependencies]\n'demo.library'=1";
+  await write(`${dir}/pack.toml`, header);
+  await write(`${dir}/model.mw`, 'component Wallet on node { amount: int }');
+  await write(`${dir}/read.mw`, 'fn read(a: node) -> int { return a:Wallet.amount }');
+  const manifest = await workspace.openTextDocument(`${dir}/pack.toml`);
+  const read = await workspace.openTextDocument(`${dir}/read.mw`);
+  await window.showTextDocument(manifest, { preview: false });
+  assert.notEqual(manifest.languageId, 'meanwhile-mw');
+  assert.match(await check(), /检查通过/);
+  const target = await definition(read, 'Wallet.am');
+  assert.equal(target.uri.fsPath, `${dir}/model.mw`);
+  const dependency = await definition(manifest, "'demo.li");
+  assert.equal(dependency.uri.fsPath, `${root}/packs/demo/lib/blueprint.mw`);
+  await edit(manifest, header.replace('demo.library', 'demo.missing'));
+  assert.match(await check(read.uri), /未保存.*missing dependency/);
+  await eventually('diagnostic on dependency key', () => languages.getDiagnostics(manifest.uri)
+    .some(d => d.source === 'mw' && d.range.start.line === 4));
+  await edit(manifest, header);
+  assert.match(await check(read.uri), /检查通过/);
+  const bad = vscode.Uri.file(`${dir}/bad.mw`);
+  await write(bad.fsPath, 'pack old @1');
+  await eventually('new direct member invalidates package', () => languages.getDiagnostics(bad).some(d => d.source === 'mw'));
+  await fs.rename(bad.fsPath, `${dir}/bad.txt`);
+  await eventually('renamed member clears diagnostic', () => !languages.getDiagnostics(bad).some(d => d.source === 'mw'));
+  // Outside workspace folders there is no dependency catalog, but selecting
+  // the member should still watch for its own package boundary changing.
+  const external = `${path.dirname(root)}/standalone`;
+  await write(`${external}/one.mw`, 'fn one() -> int { return 1 }');
+  const standalone = await workspace.openTextDocument(`${external}/one.mw`);
+  assert.match(await check(standalone.uri), /未通过/);
+  await eventually('initial standalone diagnostic', () => languages.getDiagnostics(standalone.uri).some(d => d.source === 'mw'));
+  // VS Code installs a RelativePattern watch asynchronously on first open.
+  await sleep(500);
+  await write(`${external}/pack.toml`, "[package]\nname='external'\nversion=1");
+  await eventually('new external manifest', () => !languages.getDiagnostics(standalone.uri).some(d => d.source === 'mw'));
+  await fs.unlink(`${external}/pack.toml`);
+  await eventually('removed external manifest', () => languages.getDiagnostics(standalone.uri).some(d => d.source === 'mw'));
+  console.log('PASS: manifest synchronization, package definition, local and external sibling changes');
+}
+
 async function dependencies(root, main) {
   const json = '{"format":"meanwhile.blueprint/2","pack":{"id":"base","version":1}}';
   const yaml = 'format: meanwhile.blueprint/2\npack: {id: lib, version: 1}\nrequires: [{id: base, version: 1}]';
@@ -177,6 +219,8 @@ exports.run = async () => {
   await fs.unlink(later);
   await eventually('file delete notification', () => languages.getDiagnostics(main.uri).length);
   console.log('PASS: save, watched file create/delete');
+  await directoryPackage(root);
+  await window.showTextDocument(main);
   await dependencies(root, main);
   const draft = await workspace.openTextDocument({ language: 'meanwhile-mw', content: 'pack draft @1' });
   assert.match(await check(draft.uri.toString()), /检查通过/);

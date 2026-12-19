@@ -1,11 +1,12 @@
-use super::{Catalog, Header, Key, Problem, Source};
-use meanwhile_blueprint::mw::{Diagnostic, Document, Span};
+use super::{Catalog, Header, Key, Problem, Unit};
+use meanwhile_blueprint::mw::{self, Diagnostic, Document, Span};
 use meanwhile_compiler::compile_mw;
 use std::collections::BTreeMap;
 
 const MAX_DEPTH: usize = 64;
 const MAX_IMPORTS: usize = 8192;
 const FILE: Span = Span {
+    file: 0,
     start: 0,
     end: 0,
     line: 1,
@@ -14,27 +15,27 @@ const FILE: Span = Span {
 
 #[derive(Clone, Copy)]
 struct Input<'a> {
-    source: &'a Source,
+    unit: &'a Unit,
     // The first edge of the path from the current document, including for
     // errors several levels down. A diamond uses the first path in source order.
     via: Option<Span>,
 }
 
 struct Closure<'a> {
-    root: &'a Source,
+    root: &'a Unit,
     catalog: &'a Catalog,
     active: Vec<Key>,
     versions: BTreeMap<String, u64>,
     remaining: usize,
-    // Editing consumers need the current file first. Compiler indices refer
-    // to the postorder inputs instead, with the current file last.
-    visible: Vec<&'a Source>,
+    // Editing consumers need the current package first. Compiler indices
+    // refer to the postorder inputs instead, with the current package last.
+    visible: Vec<&'a Unit>,
     inputs: Vec<Input<'a>>,
     docs: Vec<Document>,
 }
 
 impl<'a> Closure<'a> {
-    fn new(root: &'a Source, catalog: &'a Catalog) -> Self {
+    fn new(root: &'a Unit, catalog: &'a Catalog) -> Self {
         Self {
             root,
             catalog,
@@ -48,8 +49,8 @@ impl<'a> Closure<'a> {
     }
 
     fn report(&self, input: Input, error: Diagnostic) -> Vec<Problem> {
-        let uri = &input.source.uri;
         let span = error.span;
+        let uri = &input.unit.source(span.file).uri;
         let message = if span == FILE {
             format!("{} (file-level diagnostic)", error.message)
         } else {
@@ -58,7 +59,7 @@ impl<'a> Closure<'a> {
         let mut errors = vec![(uri.clone(), span.start, span.end, message)];
         if let Some(via) = input.via {
             errors.push((
-                self.root.uri.clone(),
+                self.root.source(via.file).uri.clone(),
                 via.start,
                 via.end,
                 format!("dependency {uri}: {}", errors[0].3),
@@ -67,26 +68,74 @@ impl<'a> Closure<'a> {
         errors
     }
 
-    fn visit(&mut self, input: Input<'a>, strict: bool) -> Result<(), Vec<Problem>> {
-        let source = input.source;
-        self.visible.push(source);
-        if let Some(issue) = self
-            .catalog
-            .issue
-            .as_deref()
-            .or_else(|| self.catalog.conflict(source))
-        {
-            return Err(self.report(input, FILE.error(issue)));
-        }
+    fn document(&self, input: Input) -> Result<Document, Vec<Problem>> {
+        let unit = input.unit;
+        let source = &unit.entry;
         let text = source
             .text
             .as_deref()
             .map_err(|e| self.report(input, FILE.error(*e)))?;
-        let doc = if strict {
-            Some(Document::from_source(text, source.format).map_err(|e| self.report(input, e))?)
+        let result = if let Some(manifest) = &source.manifest {
+            let header = manifest
+                .as_ref()
+                .map_err(|e| self.report(input, e.span.error(&e.message)))?;
+            let mut files = Vec::with_capacity(unit.members.len());
+            for (i, member) in unit.members.iter().enumerate() {
+                let span = Span {
+                    file: i + 1,
+                    ..FILE
+                };
+                let body = member
+                    .text
+                    .as_deref()
+                    .map_err(|e| self.report(input, span.error(*e)))?;
+                files.push((member.name.as_str(), body));
+            }
+            mw::parse_package(header, &files)
         } else {
-            None
+            Document::from_source(text, source.format)
         };
+        result.map_err(|error| {
+            // Only recover after strict parsing fails. Never compile a partial
+            // tree. Isolated member recovery numbers each input as file 1.
+            let mut issues = Vec::new();
+            if input.via.is_none() {
+                for (file, source) in unit.sources().enumerate() {
+                    if source.format != "mw" {
+                        continue;
+                    }
+                    let Ok(text) = &source.text else { continue };
+                    let diagnostics = if file == 0 {
+                        mw::syntax_diagnostics(text)
+                    } else {
+                        mw::syntax_member(text)
+                    };
+                    for mut diagnostic in diagnostics {
+                        diagnostic.span.file = file;
+                        issues.extend(self.report(input, diagnostic));
+                    }
+                }
+            }
+            if issues.is_empty() {
+                self.report(input, error)
+            } else {
+                issues
+            }
+        })
+    }
+
+    fn visit(&mut self, input: Input<'a>, strict: bool) -> Result<(), Vec<Problem>> {
+        let source = &input.unit.entry;
+        self.visible.push(input.unit);
+        if let Some(issue) = self
+            .catalog
+            .issue
+            .as_deref()
+            .or(input.unit.issue.as_deref())
+        {
+            return Err(self.report(input, FILE.error(issue)));
+        }
+        let doc = strict.then(|| self.document(input)).transpose()?;
         // For a strict walk only the actual Document decides which edges to
         // follow. A malformed YAML/JSON schema is diagnosed by compile_mw.
         let parsed = doc.as_ref().and_then(Header::from_document);
@@ -145,19 +194,25 @@ impl<'a> Closure<'a> {
             }
             return Ok(());
         }
-        let source = match self.catalog.lookup(key) {
-            Ok(Some(source)) => source,
+        let unit = match self.catalog.lookup(key) {
+            Ok(Some(unit)) => unit,
             // An unresolved import must not hide a different, well-formed
             // import during completion. Never pick an ambiguous candidate.
             _ if !strict => return Ok(()),
-            Ok(None) => return Err(fail(
-                "missing dependency (configure meanwhile.packRoots or meanwhile.dependencyFiles)",
-            )),
+            Ok(None) => {
+                if let Some(version) = self.catalog.other_version(&key.0) {
+                    return Err(fail(&format!(
+                        "dependency version mismatch (found {}@{version})",
+                        key.0
+                    )));
+                }
+                return Err(fail("missing dependency (configure meanwhile.packRoots or meanwhile.dependencyFiles)"));
+            }
             Err(error) => return Err(fail(&error)),
         };
         self.visit(
             Input {
-                source,
+                unit,
                 via: input.via.or(Some(span)),
             },
             strict,
@@ -165,12 +220,12 @@ impl<'a> Closure<'a> {
     }
 }
 
-pub(super) fn visible<'a>(root: &'a Source, catalog: &'a Catalog) -> Vec<(&'a str, &'a str)> {
+pub(super) fn visible<'a>(root: &'a Unit, catalog: &'a Catalog) -> Vec<&'a Unit> {
     let mut closure = Closure::new(root, catalog);
     if closure
         .visit(
             Input {
-                source: root,
+                unit: root,
                 via: None,
             },
             false,
@@ -181,18 +236,14 @@ pub(super) fn visible<'a>(root: &'a Source, catalog: &'a Catalog) -> Vec<(&'a st
         // establish a unique cross-file binding.
         closure.visible.truncate(1);
     }
-    closure
-        .visible
-        .into_iter()
-        .filter_map(|s| Some((s.uri.as_str(), s.text.as_deref().ok()?)))
-        .collect()
+    closure.visible
 }
 
-pub(super) fn check(root: &Source, catalog: &Catalog) -> Vec<Problem> {
+pub(super) fn check(root: &Unit, catalog: &Catalog) -> Vec<Problem> {
     let mut closure = Closure::new(root, catalog);
     if let Err(errors) = closure.visit(
         Input {
-            source: root,
+            unit: root,
             via: None,
         },
         true,

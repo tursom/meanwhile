@@ -1,7 +1,7 @@
 //! MW syntax only. Keep member calls, expressions and statement spans intact
 //! until all declarations are available to the resolver.
 use super::ir::*;
-use super::{builtin, precedence, Diagnostic, SourceItem, SourceRole, Span, Token};
+use super::{builtin, lexer, precedence, Diagnostic, SourceItem, SourceRole, Span, Token};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,26 +15,80 @@ const MAX_DEPTH: usize = 96;
 const MAX_DIAGNOSTICS: usize = 100;
 type PResult<T> = Result<T, Diagnostic>;
 
+#[derive(Clone, Copy)]
+pub(super) enum Mode<'a> {
+    Standalone,
+    // Sorted snapshots for related locations; empty during isolated recovery.
+    Member(&'a [(&'a str, &'a str)]),
+}
+
+/// Only committed declarations and package-wide counters survive EOF. A new
+/// parser owns the cursor, lookahead and pending marks for each source.
+struct Unit {
+    parsed: Parsed,
+    reactions: usize,
+    qualifier_budget: usize,
+}
+
+impl Unit {
+    fn new(origin: Span) -> Self {
+        Self {
+            parsed: Parsed {
+                header: json!({"format": "meanwhile.blueprint/2"}),
+                locations: BTreeMap::from([(String::new(), origin)]),
+                declarations: Vec::new(),
+                members: Vec::new(),
+            },
+            reactions: 0,
+            qualifier_budget: 8 << 20,
+        }
+    }
+}
+
 pub(super) fn parse(tokens: &[Token<'_>]) -> Result<Parsed, Diagnostic> {
-    Parser::new(tokens)?.document(None)
+    let mut unit = Unit::new(tokens.first().map_or(Span::START, |t| t.span));
+    Parser::new(tokens, &mut unit, Mode::Standalone)?.document(None)?;
+    Ok(unit.parsed)
+}
+
+pub(super) fn package(header: &crate::package::Header, files: &[(&str, &str)]) -> PResult<Parsed> {
+    let mut unit = Unit::new(header.name_span);
+    let parsed = &mut unit.parsed;
+    parsed.header["pack"] = json!({"id": header.name, "version": header.version});
+    parsed.locations.insert("pack".into(), header.name_span);
+    let mut deps = Vec::new();
+    for (name, version, span) in &header.dependencies {
+        parsed
+            .locations
+            .insert(format!("requires.{}", deps.len()), *span);
+        deps.push(json!({"id": name, "version": version}));
+    }
+    if !deps.is_empty() {
+        parsed.header["requires"] = Value::Array(deps);
+    }
+    for (index, &(_, source)) in files.iter().enumerate() {
+        let tokens = lexer::scan(source, false, index + 1)?;
+        Parser::new(&tokens, &mut unit, Mode::Member(files))?.document(None)?;
+    }
+    Ok(unit.parsed)
 }
 
 /// Editor mode only: never publish a partial document as a successful parse.
-pub(super) fn recover(tokens: &[Token<'_>]) -> Vec<Diagnostic> {
+pub(super) fn recover(tokens: &[Token<'_>], mode: Mode<'_>) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
-    if let Err(error) = Parser::new(tokens).and_then(|p| p.document(Some(&mut errors))) {
-        errors.push(error);
-    }
+    trace(tokens, mode, None, &mut errors);
     errors
 }
 
 pub(super) fn trace(
     tokens: &[Token<'_>],
-    items: &mut Vec<SourceItem>,
+    mode: Mode<'_>,
+    items: Option<&mut Vec<SourceItem>>,
     errors: &mut Vec<Diagnostic>,
 ) {
-    if let Err(e) = Parser::new(tokens).and_then(|mut p| {
-        p.source_items = Some(items);
+    let mut unit = Unit::new(tokens.first().map_or(Span::START, |t| t.span));
+    if let Err(e) = Parser::new(tokens, &mut unit, mode).and_then(|mut p| {
+        p.source_items = items;
         p.document(Some(errors))
     }) {
         errors.push(e);
@@ -62,46 +116,33 @@ struct Parser<'t, 'a> {
     tokens: &'t [Token<'a>],
     pos: usize,
     eof: Token<'a>,
-    parsed: Parsed,
-    reactions: usize,
+    unit: &'t mut Unit,
+    mode: Mode<'t>,
     // query() consumes its own opening brace. Only that brace can
     // introduce a guide, not a record or match later in the query.
     query_open: Option<String>,
     query_guide: Object,
     note_condition: bool,
-    qualifier_budget: usize,
     // A malformed declaration must not reserve field names during recovery.
     pending: BTreeMap<String, Span>,
     source_items: Option<&'t mut Vec<SourceItem>>,
 }
 
 impl<'t, 'a> Parser<'t, 'a> {
-    fn new(tokens: &'t [Token<'a>]) -> PResult<Self> {
+    fn new(tokens: &'t [Token<'a>], unit: &'t mut Unit, mode: Mode<'t>) -> PResult<Self> {
         let Some(mut eof) = tokens.last().copied() else {
-            let origin = Span {
-                line: 1,
-                col: 1,
-                start: 0,
-                end: 0,
-            };
-            return Err(origin.error("expected 'pack', got 'end of file'"));
+            return Err(Span::START.error("expected 'pack', got 'end of file'"));
         };
         eof.text = "";
         Ok(Self {
             tokens,
             pos: 0,
             eof,
-            parsed: Parsed {
-                header: json!({"format": "meanwhile.blueprint/2"}),
-                locations: BTreeMap::from([(String::new(), tokens[0].span)]),
-                declarations: Vec::new(),
-                members: Vec::new(),
-            },
-            reactions: 0,
+            unit,
+            mode,
             query_open: None,
             query_guide: Object::new(),
             note_condition: false,
-            qualifier_budget: 8 << 20,
             pending: BTreeMap::new(),
             source_items: None,
         })
@@ -357,18 +398,46 @@ impl<'t, 'a> Parser<'t, 'a> {
         }
     }
 
-    fn mark(&mut self, path: String, span: Span) -> PResult<()> {
+    fn mark_declaration(&mut self, section: &str, name: &str, span: Span) -> PResult<()> {
+        // These pairs share a namespace in the compiler, even though they
+        // have distinct blueprint paths. Keep legacy checks in the compiler.
+        if let Mode::Member(_) = self.mode {
+            let other = match section {
+                "views" => Some("queries"),
+                "queries" => Some("views"),
+                "predicates" => Some("natives"),
+                "natives" => Some("predicates"),
+                _ => None,
+            };
+            if let Some(other) = other {
+                self.check_unique(&format!("{other}.{name}"), span)?;
+            }
+        }
+        self.mark(format!("{section}.{name}"), span)
+    }
+
+    fn check_unique(&self, path: &str, span: Span) -> PResult<()> {
         if let Some(first) = self
+            .unit
             .parsed
             .locations
-            .get(&path)
-            .or_else(|| self.pending.get(&path))
+            .get(path)
+            .or_else(|| self.pending.get(path))
         {
+            let files = match self.mode {
+                Mode::Standalone => &[][..],
+                Mode::Member(files) => files,
+            };
             return Err(span.error(format!(
-                "duplicate {path} (first at {}:{})",
-                first.line, first.col
+                "duplicate {path} (first at {})",
+                first.label(files)
             )));
         }
+        Ok(())
+    }
+
+    fn mark(&mut self, path: String, span: Span) -> PResult<()> {
+        self.check_unique(&path, span)?;
         self.pending.insert(path, span);
         Ok(())
     }

@@ -8,6 +8,7 @@ mod ast;
 mod enums;
 mod math;
 pub mod mw;
+pub mod package;
 mod plan;
 mod summary;
 mod wire;

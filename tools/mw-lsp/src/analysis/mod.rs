@@ -10,16 +10,79 @@ mod tests;
 use crate::position::range;
 pub use guide::TOKEN_TYPES;
 use meanwhile_blueprint::mw::{self, SourceAnalysis, SourceItem, SourceRole as Role, TokenKind};
+use meanwhile_blueprint::package::Header;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use symbols::{Pack, Symbol};
 
-pub fn request(method: &str, source: &str, offset: usize, files: &[(&str, &str)]) -> Value {
-    let syntax = mw::analyze_source(source);
+#[derive(Clone, Copy)]
+pub enum Kind<'a> {
+    Standalone,
+    Manifest(Option<&'a Header>),
+    Member(usize),
+}
+
+pub struct File<'a> {
+    pub uri: &'a str,
+    pub text: &'a str,
+    pub group: usize,
+    pub kind: Kind<'a>,
+}
+
+fn location(files: &[File], symbol: &Symbol) -> Value {
+    let Some(span) = symbol.selection else {
+        return Value::Null;
+    };
+    let file = &files[symbol.file];
+    json!({"uri":file.uri,"range":range(file.text,span.start,span.end)})
+}
+
+fn manifest_request(method: &str, offset: usize, files: &[File], header: Option<&Header>) -> Value {
+    let Some(header) = header else {
+        return Value::Null;
+    };
+    let Some((id, version, span)) = header
+        .dependencies
+        .iter()
+        .find(|(_, _, s)| s.start <= offset && offset <= s.end)
+    else {
+        return Value::Null;
+    };
+    if method == "textDocument/hover" {
+        return json!({"contents":{"kind":"plaintext","value":format!("{id} @{version}")},
+            "range":range(files[0].text,span.start,span.end)});
+    }
+    if method == "textDocument/definition" {
+        for (i, file) in files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.group != 0 && !matches!(f.kind, Kind::Member(_)))
+        {
+            let pack = Pack::dependency(file, i);
+            if &pack.id == id && pack.version == version.to_string() {
+                if let Some(symbol) = pack.items.iter().find(|s| s.kind == "pack") {
+                    return location(files, symbol);
+                }
+            }
+        }
+    }
+    Value::Null
+}
+
+pub fn request(method: &str, offset: usize, files: &[File]) -> Value {
+    let Some(first) = files.first() else {
+        return Value::Null;
+    };
+    let source = first.text;
+    let syntax = match first.kind {
+        Kind::Manifest(header) => return manifest_request(method, offset, files, header),
+        Kind::Member(n) => mw::analyze_member_at(source, n),
+        Kind::Standalone => mw::analyze_source(source),
+    };
     if method == "textDocument/semanticTokens/full" {
         return guide::semantic_tokens(source, &syntax);
     }
-    let current = Pack::mw(files.first().map_or("", |f| f.0), source, 0, &syntax);
+    let current = Pack::mw(source, 0, &syntax);
     if method == "textDocument/documentSymbol" {
         let lines = crate::position::Lines::new(source);
         return Value::Array(
@@ -56,23 +119,36 @@ pub fn request(method: &str, source: &str, offset: usize, files: &[(&str, &str)]
         .items
         .partition_point(|item| tokens[item.tokens.start].span.start <= offset)
         .saturating_sub(1);
+    // Keep the current declaration list first (parallel to syntax.items).
+    // Symbol.file indexes the physical snapshots; bindings index packages.
+    let mut packs = vec![current];
+    for (i, file) in files.iter().enumerate().skip(1) {
+        let other = Pack::dependency(file, i);
+        if file.group != files[i - 1].group {
+            packs.push(other);
+        } else {
+            let pack = packs.last_mut().unwrap();
+            if matches!(file.kind, Kind::Manifest(_)) {
+                pack.id = other.id;
+                pack.version = other.version;
+            }
+            pack.items.extend(other.items);
+        }
+    }
+    let member = matches!(first.kind, Kind::Member(_));
+    if member && completion && at == 0 {
+        return completion::member_start(source, &packs[0], offset, editing.then_some(t.span));
+    }
     let Some(item) = syntax.items.get(index) else {
         return empty;
     };
-    let mut packs = vec![current];
-    packs.extend(
-        files
-            .iter()
-            .enumerate()
-            .skip(1)
-            .map(|(i, (uri, text))| Pack::dependency(uri, text, i)),
-    );
     let ctx = Context {
         syntax: &syntax,
         packs: &packs,
         item,
         decl: &packs[0].items[index],
         at,
+        member,
         editing,
         opens: open_delimiters(&syntax, item, at),
         guide: guide::block(&syntax, item),
@@ -84,13 +160,10 @@ pub fn request(method: &str, source: &str, offset: usize, files: &[(&str, &str)]
             let Some(symbol) = ctx.resolve() else {
                 return Value::Null;
             };
-            let pack = &packs[symbol.file];
             if method == "textDocument/definition" {
-                let Some(span) = symbol.selection else {
-                    return Value::Null;
-                };
-                json!({"uri":pack.uri,"range":range(pack.source,span.start,span.end)})
+                location(files, &symbol)
             } else {
+                let pack = &packs[files[symbol.file].group];
                 let mut description = symbol.signature.clone();
                 if !pack.id.is_empty() {
                     description.push_str(&format!("\n{} @{}", pack.id, pack.version));
@@ -128,6 +201,7 @@ struct Context<'a> {
     item: &'a SourceItem,
     decl: &'a Symbol,
     at: usize,
+    member: bool,
     editing: bool,
     opens: Vec<usize>,
     guide: Option<std::ops::Range<usize>>,

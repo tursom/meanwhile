@@ -30,6 +30,9 @@ def check_pack_resources(wheel):
     root = Path('packs')
     sources = {path for pattern in ('*/*/blueprint.mw', '*/*/blueprint.yaml', '*/*/studio.yaml')
                for path in root.glob(pattern)}
+    for manifest in root.glob('*/*/pack.toml'):
+        sources.add(manifest)
+        sources.update(manifest.parent.glob('*.mw'))
     for manifest in root.glob('*/*/views/*/manifest.json'):
         sources.update((manifest, manifest.with_name('index.html')))
     expected = {prefix + path.relative_to(root).as_posix(): path for path in sources}

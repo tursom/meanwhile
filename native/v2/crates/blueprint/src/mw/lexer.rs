@@ -21,20 +21,23 @@ pub struct Token<'a> {
 
 /// Lossless token stream, including trivia and the zero-width end marker.
 pub fn lex(source: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
-    scan(source, true)
+    scan(source, true, 0)
 }
 
 pub(super) fn significant(source: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
-    scan(source, false)
+    scan(source, false, 0)
 }
 
-fn scan(source: &str, trivia: bool) -> Result<Vec<Token<'_>>, Diagnostic> {
+pub(super) fn scan(source: &str, trivia: bool, file: usize) -> Result<Vec<Token<'_>>, Diagnostic> {
     const LIMIT: usize = 1 << 20;
+    let mut cursor = Span {
+        file,
+        ..Span::START
+    };
     if source.len() > LIMIT && source.chars().count() > LIMIT {
-        return Err(Span::START.error("source exceeds 1 Mi characters"));
+        return Err(cursor.error("source exceeds 1 Mi characters"));
     }
     let mut tokens = Vec::new();
-    let mut cursor = Span::START;
     let mut count = 0;
     let mut depth = 0usize;
     while cursor.start < source.len() {

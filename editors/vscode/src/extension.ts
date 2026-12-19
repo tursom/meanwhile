@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import {
   CloseAction, ErrorAction, ExecuteCommandRequest, LanguageClient, RevealOutputChannelOn, State,
 } from 'vscode-languageclient/node';
-import { change, dependencyRoot, readFolders, selector, syncDependencies } from './sync';
+import { change, dependencyRoot, readFolders, selector, syncDependencies, watchStandalone } from './sync';
 
 const check = 'meanwhile.checkCurrent';
 const restart = 'meanwhile.restartServer';
@@ -121,7 +121,7 @@ class Service {
     const commit = await readFile(this.context.asAbsolutePath('bin/commit'), 'utf8').catch(() => 'dev');
     this.output.appendLine(`Meanwhile ${this.context.extension.packageJSON.version} (${commit.trim()})`);
     const folders = readFolders();
-    const watcher = vscode.workspace.createFileSystemWatcher('**/*.{mw,yaml,yml,json}');
+    const watcher = vscode.workspace.createFileSystemWatcher('**/{*.mw,pack.toml,*.yaml,*.yml,*.json}');
     this.resources.push(watcher);
     const client: Client = new Client('meanwhile', name, async () => {
       const child = spawn(executable, [], { cwd: this.context.extensionPath, stdio: 'pipe' });
@@ -170,7 +170,7 @@ class Service {
       clearTimeout(timeout);
     }
     this.output.appendLine(`mw-lsp ${client.initializeResult?.serverInfo?.version ?? 'unknown'}`);
-    this.resources.push(syncDependencies(client, folders));
+    this.resources.push(syncDependencies(client, folders), watchStandalone(client));
   }
 
   private clearSession(): void {

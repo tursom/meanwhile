@@ -1,6 +1,6 @@
 # Meanwhile 蓝图语言 `.mw` · 0.2
 
-**状态：首版作者前端。** 一个文件声明一个包，生成现有 [BlueprintDoc](../../native/v2/crates/blueprint/src/ast.rs)，不经过 YAML，不引入第二套执行器。下文的 `@1` 是包版本，不是语言版本。宿主可直接扫描 `packs/<分组>/<包名>/blueprint.mw`。资源库和工作区仍使用标准文档，不会自动替换已有锁。
+目录包和独立文件都生成一个 [BlueprintDoc](../../native/v2/crates/blueprint/src/ast.rs)，不经过 YAML，不引入第二套执行器。下文独立文件的 `@1` 是包版本，不是语言版本。资源库和工作区仍使用标准文档，不会自动替换已有锁。
 
 0.2 用 `fn` 统一纯计算，用 `match` 表达分支，优先用 ECS 建模业务。第 8 节以[提现与审核打款](meanwhile_withdrawal.md)说明关系、状态和工具边界。旧源码见[迁移说明](meanwhile_domain_language.md#从-01-迁移源码)。
 
@@ -12,6 +12,7 @@ mwc syntax tests/sdk/fixtures/battle.mw
 mwc check tests/sdk/fixtures/battle.mw
 mwc export tests/sdk/fixtures/battle.mw > battle.json
 mwc check --packs packs --summary
+mwc check docs/v2/examples/survey/reading.mw --dep packs/std/math/blueprint.mw
 mwc check docs/v2/examples/withdrawal.mw
 mwc inspect docs/v2/examples/withdrawal.mw --field 提现单.状态
 mwc diagram docs/v2/examples/withdrawal.mw --field 提现单.状态
@@ -22,6 +23,12 @@ mwc diagram docs/v2/examples/withdrawal.mw --field 提现单.状态
 Rust 入口 `meanwhile_blueprint::mw::{lex, syntax_diagnostics, parse}` 和 `meanwhile_compiler::compile_mw` 可直接在进程内调用。词法流保留注释和空白；源码范围为 UTF-8 字节半开区间，显示行列从 1 开始，列按 Unicode 标量计数。编辑器接入时应按协商的编码转换位置。容错检查不生成可执行文档。
 
 Python 兼容入口 `from meanwhile.sdk import parse_mw, compile_mw, MwError` 调用同一 `mwc`。`parse_mw(source, filename=...)` 返回可序列化文档，不代表已通过语义检查。`compile_mw(source, filename=..., dependencies=[...])` 校验完整包集并返回编译摘要。
+
+### 用 `pack.toml` 组织多个文件
+
+看[距离测量示例](examples/survey)：[清单](examples/survey/pack.toml)声明 `demo.survey` 和依赖版本，[reading.mw](examples/survey/reading.mw) 直接用 [sample.mw](examples/survey/sample.mw) 的组件和函数。创建同目录 `.mw` 就会加入编译，草稿请放子目录。成员只写完整声明，不写下文独立文件示例中的 `pack`、`use` 头。跨包仍写 `std.math::isqrt`。文件名按 UTF-8 字节升序排列，前向引用不受影响；多个文件的 `on` 按此顺序追加，顺序敏感的反应建议保留在同一文件。
+
+`check`、`export`、`inspect`、`diagram` 对包目录、`pack.toml` 或任意成员检查或导出整包。`syntax` 只检查指定文件。Rust 用 `package::parse_header` 和 `mw::parse_package` 解析具名快照；Python 用 `meanwhile.sdk.mw.read_documents([Path('docs/v2/examples/survey')])` 按路径读取。纯文本入口不会通过 `filename` 查找磁盘依赖。详见[目录包与迁移](mw_package_design.md)。
 
 ## 1. 从一次拾取开始
 

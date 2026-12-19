@@ -1,5 +1,5 @@
 //! Read-only syntax facts. No lowered document or executable partial tree.
-use super::{lex, parser, Diagnostic, Token, TokenKind};
+use super::{lexer, parser, Diagnostic, Token, TokenKind};
 use std::ops::Range;
 
 pub struct SourceAnalysis<'a> {
@@ -53,11 +53,25 @@ pub enum SourceRole {
 /// Run the ordinary parser with declaration recovery, retaining only source
 /// coordinates. Never resume lexing inside an invalid string.
 pub fn analyze_source(source: &str) -> SourceAnalysis<'_> {
+    analyze(source, 0, parser::Mode::Standalone)
+}
+
+/// Analyze a headerless member in isolation, with file ID 1.
+pub fn analyze_member(source: &str) -> SourceAnalysis<'_> {
+    analyze_member_at(source, 1)
+}
+
+/// Retain the caller's package member ID on tokens, comments and diagnostics.
+pub fn analyze_member_at(source: &str, file: usize) -> SourceAnalysis<'_> {
+    analyze(source, file, parser::Mode::Member(&[]))
+}
+
+fn analyze<'a>(source: &'a str, file: usize, mode: parser::Mode<'_>) -> SourceAnalysis<'a> {
     let mut diagnostics = Vec::new();
-    let mut tokens = lex(source).unwrap_or_else(|error| {
+    let mut tokens = lexer::scan(source, true, file).unwrap_or_else(|error| {
         let prefix = &source[..error.span.start];
         diagnostics.push(error);
-        lex(prefix).expect("lexer failure is at a token boundary")
+        lexer::scan(prefix, true, file).expect("lexer failure is at a token boundary")
     });
     let mut comments = Vec::new();
     tokens.retain(|t| {
@@ -67,7 +81,7 @@ pub fn analyze_source(source: &str) -> SourceAnalysis<'_> {
         !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)
     });
     let mut items = Vec::new();
-    parser::trace(&tokens, &mut items, &mut diagnostics);
+    parser::trace(&tokens, mode, Some(&mut items), &mut diagnostics);
     SourceAnalysis {
         tokens,
         comments,

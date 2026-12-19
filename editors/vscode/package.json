@@ -21,7 +21,7 @@
     }
   },
   "main": "./out/extension.js",
-  "activationEvents": ["onLanguage:meanwhile-mw"],
+  "activationEvents": ["onLanguage:meanwhile-mw", "workspaceContains:**/pack.toml"],
   "contributes": {
     "languages": [{
       "id": "meanwhile-mw",
@@ -40,7 +40,7 @@
         "command": "meanwhile.checkCurrent",
         "category": "Meanwhile",
         "title": "检查当前蓝图",
-        "enablement": "editorLangId == meanwhile-mw && isWorkspaceTrusted"
+        "enablement": "(editorLangId == meanwhile-mw || resourceFilename == pack.toml) && isWorkspaceTrusted"
       },
       {
         "command": "meanwhile.restartServer",
@@ -50,7 +50,7 @@
       }
     ],
     "menus": {
-      "editor/context": [{ "command": "meanwhile.checkCurrent", "when": "editorLangId == meanwhile-mw && isWorkspaceTrusted" }]
+      "editor/context": [{ "command": "meanwhile.checkCurrent", "when": "(editorLangId == meanwhile-mw || resourceFilename == pack.toml) && isWorkspaceTrusted" }]
     },
     "configuration": {
       "title": "Meanwhile",
@@ -60,14 +60,14 @@
           "items": { "type": "string", "minLength": 1 },
           "default": ["packs"],
           "scope": "resource",
-          "description": "工作区文件夹内的相对目录。发现其下两级目录中的 blueprint.mw 和 blueprint.yaml。更改后重启服务。"
+          "description": "工作区文件夹内的相对目录。发现其下两级目录中的 pack.toml 包或旧 blueprint.mw、blueprint.yaml。更改后重启服务。"
         },
         "meanwhile.dependencyFiles": {
           "type": "array",
-          "items": { "type": "string", "pattern": "\\.(mw|yaml|yml|json)$" },
+          "items": { "type": "string", "pattern": "(\\.(mw|yaml|yml|json)|(^|/)pack\\.toml)$" },
           "default": [],
           "scope": "resource",
-          "description": "工作区文件夹内显式依赖的相对路径（不是 glob）。更改后重启服务。"
+          "description": "工作区内显式依赖的文件相对路径（非 glob）。pack.toml 或任一 .mw 成员均指向整个清单包。更改后重启服务。"
         }
       }
     }

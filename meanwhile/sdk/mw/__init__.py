@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sysconfig
 from typing import TYPE_CHECKING
@@ -32,6 +33,7 @@ class Document(dict):
     def __init__(self, filename: str, data: dict):
         super().__init__(data['doc'])
         self.filename = filename
+        self.source_files = data.get('source_files')
         self.locations = data['locations']
         self.external_calls = data['external_calls']
         self.validation_actions = data['validation_actions']
@@ -56,16 +58,26 @@ def _invoke(op: str, inputs: list[tuple[str, dict]]) -> list[dict]:
     if result.returncode:
         try:
             index, diagnostic = json.loads(result.stderr)
-            raise MwError(inputs[index][0], **diagnostic)
-        except (json.JSONDecodeError, IndexError, TypeError) as exc:
+            filename, data = inputs[index]
+            span = diagnostic['span']
+            files = data.get('source_files', [])
+            # mwc omits file zero (the manifest or a standalone source).
+            file_id = span.get('file', 0)
+            if 0 <= file_id < len(files):
+                filename = files[file_id]
+            raise MwError(diagnostic.get('filename') or filename, span, diagnostic['message'])
+        except (json.JSONDecodeError, IndexError, KeyError, TypeError) as exc:
             raise RuntimeError(f'mwc failed ({result.returncode}): {result.stderr.decode(errors="replace")}') from exc
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
 def _dependency(doc: dict) -> tuple[str, dict]:
     if isinstance(doc, Document):
-        return doc.filename, dict(doc=doc, locations=doc.locations, external_calls=doc.external_calls,
-                                  validation_actions=doc.validation_actions)
+        data = dict(doc=doc, locations=doc.locations, external_calls=doc.external_calls,
+                    validation_actions=doc.validation_actions)
+        if doc.source_files is not None:
+            data['source_files'] = doc.source_files
+        return doc.filename, data
     return '<blueprint>', {'doc': doc}
 
 
@@ -85,13 +97,35 @@ def read_packs(root: Path) -> list[dict]:
     return _packs(root, 'export') if root.exists() else []
 
 
+def _path_input(path: Path, packages: dict[str, Path]) -> dict:
+    # Only identify package boundaries here. mwc validates and snapshots all members.
+    mode = path.lstat().st_mode
+    if stat.S_ISDIR(mode):
+        directory = path
+    elif path.name == 'pack.toml' or (
+            (path.suffix == '.mw' or path.name == 'blueprint.yaml')
+            and (path.parent / 'pack.toml').exists(follow_symlinks=False)):
+        directory = path.parent
+    else:
+        if not stat.S_ISREG(mode):
+            raise ValueError(f'{path}: not a regular file')
+        return dict(source=path.read_text(encoding='utf8'), format=path.suffix[1:])
+
+    key = os.path.abspath(directory)
+    if key in packages:
+        raise ValueError(f'{path} and {packages[key]} refer to the same package; pass each package only once')
+    packages[key] = path
+    return dict(package_path=str(path.absolute()))
+
+
 def read_documents(paths: Sequence[Path]) -> list[dict]:
-    """Parse selected files together while retaining MW metadata for later checking."""
+    """Read one document per explicit package path or standalone file, in input order."""
     if not paths:
         return []
-    inputs = [(str(p), dict(source=p.read_text(encoding='utf8'), format=p.suffix[1:])) for p in paths]
-    return [Document(str(p), data) if p.suffix == '.mw' else data['doc']
-            for p, data in zip(paths, _invoke('parse', inputs), strict=True)]
+    packages = {}
+    inputs = [(str(p), _path_input(p, packages)) for p in paths]
+    return [Document(name, data) if 'package_path' in request or request['format'] == 'mw' else data['doc']
+            for (name, request), data in zip(inputs, _invoke('parse', inputs), strict=True)]
 
 
 def compile_packs(root: Path) -> CompiledSummary:

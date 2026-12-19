@@ -1,13 +1,16 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
-  DidChangeTextDocumentNotification, DidCloseTextDocumentNotification,
+  DidChangeTextDocumentNotification, DidChangeWatchedFilesNotification, DidCloseTextDocumentNotification,
+  FileChangeType,
   DidOpenTextDocumentNotification, DidSaveTextDocumentNotification, LanguageClient,
 } from 'vscode-languageclient/node';
-import { candidate, contained, folder, Folder } from './folders';
+import { candidate, contained, folder, Folder, packageInput } from './folders';
 
 export const language = 'meanwhile-mw';
-export const selector = ['file', 'untitled'].map(scheme => ({ scheme, language }));
+// Match the exact manifest filename without taking over TOML associations.
+export const selector = [{ scheme: 'file', language }, { scheme: 'untitled', language },
+  { scheme: 'file', pattern: '**/pack.toml' }];
 
 export function readFolders(): Folder[] {
   return (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === 'file').map(f => {
@@ -24,6 +27,10 @@ export function dependencyRoot(folders: Folder[], uri: vscode.Uri): string | und
   if (!root) return;
   const config = folders.find(f => f.uri === root.toString());
   if (config && candidate(config, path.relative(root.fsPath, uri.fsPath))) return root.fsPath;
+  // Standalone file entries can also have a local manifest and siblings.
+  if ((packageInput(uri.fsPath) || path.basename(uri.fsPath) === 'blueprint.yaml') &&
+      vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'file' && packageInput(doc.uri.fsPath)
+        && path.dirname(doc.uri.fsPath) === path.dirname(uri.fsPath))) return root.fsPath;
 }
 
 // Full sync is already debounced by mw-lsp. Do not add the client's 250 ms
@@ -33,7 +40,41 @@ export function change(client: LanguageClient, doc: vscode.TextDocument): Promis
     client.code2ProtocolConverter.asChangeTextDocumentParams(doc));
 }
 
-// Keep the LSP document selector MW-only: YAML/JSON are overlays, never
+// String glob watchers only cover workspace folders. For files opened outside
+// them, watch just the direct siblings while there is a local package entry.
+export function watchStandalone(client: LanguageClient): vscode.Disposable {
+  const watchers = new Map<string, vscode.FileSystemWatcher>();
+  function refresh() {
+    const directories = new Set(vscode.workspace.textDocuments
+      .filter(doc => doc.uri.scheme === 'file' && packageInput(doc.uri.fsPath)
+        && !vscode.workspace.getWorkspaceFolder(doc.uri))
+      .map(doc => path.dirname(doc.uri.fsPath)));
+    for (const [dir, watcher] of watchers) {
+      if (directories.has(dir)) continue;
+      watcher.dispose();
+      watchers.delete(dir);
+    }
+    for (const dir of directories) {
+      if (watchers.has(dir)) continue;
+      const pattern = new vscode.RelativePattern(dir, '{pack.toml,*.mw,blueprint.yaml}');
+      const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+      const notify = (type: FileChangeType) => (uri: vscode.Uri) => {
+        void client.sendNotification(DidChangeWatchedFilesNotification.type,
+          { changes: [{ type, uri: uri.toString() }] }).catch(error => client.error('同步包目录失败', error));
+      };
+      watcher.onDidCreate(notify(FileChangeType.Created));
+      watcher.onDidChange(notify(FileChangeType.Changed));
+      watcher.onDidDelete(notify(FileChangeType.Deleted));
+      watchers.set(dir, watcher);
+    }
+  }
+  refresh();
+  return vscode.Disposable.from(vscode.workspace.onDidOpenTextDocument(refresh),
+    vscode.workspace.onDidCloseTextDocument(refresh),
+    new vscode.Disposable(() => { for (const watcher of watchers.values()) watcher.dispose(); }));
+}
+
+// Keep YAML/JSON outside the document selector: they are overlays, never
 // targets for our completion, hover, signature, symbol or definition providers.
 export function syncDependencies(client: LanguageClient, folders: Folder[]): vscode.Disposable {
   const open = new Set<vscode.TextDocument>();

@@ -82,7 +82,6 @@ impl Symbol {
 }
 
 pub(super) struct Pack<'a> {
-    pub uri: &'a str,
     pub source: &'a str,
     pub id: String,
     pub version: String,
@@ -91,9 +90,8 @@ pub(super) struct Pack<'a> {
 }
 
 impl<'a> Pack<'a> {
-    pub fn mw(uri: &'a str, source: &'a str, file: usize, syntax: &SourceAnalysis<'_>) -> Self {
+    pub fn mw(source: &'a str, file: usize, syntax: &SourceAnalysis<'_>) -> Self {
         let mut pack = Self {
-            uri,
             source,
             id: String::new(),
             version: String::new(),
@@ -110,22 +108,43 @@ impl<'a> Pack<'a> {
         pack
     }
 
-    pub fn dependency(uri: &'a str, source: &'a str, file: usize) -> Self {
-        let format = uri
-            .rsplit('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if !matches!(format.as_str(), "yaml" | "yml" | "json") {
-            return Self::mw(uri, source, file, &mw::analyze_source(source));
-        }
+    pub fn dependency(input: &File<'a>, file: usize) -> Self {
+        let source = input.text;
         let mut pack = Self {
-            uri,
             source,
             id: String::new(),
             version: String::new(),
             items: Vec::new(),
         };
+        match input.kind {
+            Kind::Manifest(header) => {
+                if let Some(header) = header {
+                    pack.id.clone_from(&header.name);
+                    pack.version = header.version.to_string();
+                    pack.items.push(Symbol {
+                        file,
+                        kind: "pack",
+                        name: pack.id.clone(),
+                        signature: format!("{} @{}", pack.id, pack.version),
+                        selection: Some(header.name_span),
+                        complete: true,
+                        ..Symbol::default()
+                    });
+                }
+                return pack;
+            }
+            Kind::Member(n) => return Self::mw(source, file, &mw::analyze_member_at(source, n)),
+            Kind::Standalone => (),
+        }
+        let format = input
+            .uri
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !matches!(format.as_str(), "yaml" | "yml" | "json") {
+            return Self::mw(source, file, &mw::analyze_source(source));
+        }
         let Ok(doc) = Document::from_source(source, &format) else {
             return pack;
         };

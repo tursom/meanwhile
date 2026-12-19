@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Reference {
     pub start: usize,
     pub name: usize,
-    pub file: Option<usize>,
+    pub group: Option<usize>,
     pub role: Role,
 }
 
@@ -55,10 +55,10 @@ impl<'a> Context<'a> {
 
     pub(super) fn globals(
         &self,
-        file: usize,
+        group: usize,
         kinds: &'static [&'static str],
     ) -> impl Iterator<Item = &'a Symbol> {
-        self.packs[file].items.iter().filter(move |s| {
+        self.packs[group].items.iter().filter(move |s| {
             s.complete
                 && s.owner.is_none()
                 && kinds.contains(&s.kind)
@@ -67,7 +67,7 @@ impl<'a> Context<'a> {
     }
 
     // Only dots before `::` belong to a package path. A bare name always
-    // refers to file zero, never to an unqualified dependency declaration.
+    // refers to package zero, never to an unqualified dependency declaration.
     fn path(&self, start: usize, role: Role) -> Reference {
         let name = path_name(self.syntax, self.item, start);
         if name != start {
@@ -78,14 +78,14 @@ impl<'a> Context<'a> {
             Reference {
                 start,
                 name,
-                file: self.package(&id).filter(|i| *i != 0),
+                group: self.package(&id).filter(|i| *i != 0),
                 role,
             }
         } else {
             Reference {
                 start,
                 name: start,
-                file: Some(0),
+                group: Some(0),
                 role,
             }
         }
@@ -123,7 +123,7 @@ impl<'a> Context<'a> {
 
     pub(super) fn global(&self, path: Reference) -> Option<&'a Symbol> {
         unique(
-            self.globals(path.file?, path.kinds())
+            self.globals(path.group?, path.kinds())
                 .filter(|s| s.name == self.text(path.name)),
         )
     }
@@ -382,7 +382,7 @@ impl<'a> Context<'a> {
             return vec![];
         };
         let mut members: Vec<_> = comp.children.iter().collect();
-        if comp.file == 0 {
+        if path.group == Some(0) {
             members.extend(
                 self.packs[0]
                     .items
@@ -461,8 +461,8 @@ impl<'a> Context<'a> {
         let selected = |s: &Symbol| s.selection.is_some_and(|r| r.start <= pos && pos < r.end);
         if selected(self.decl) && !matches!(self.decl.kind, "on" | "extend") {
             if self.decl.kind == "use" {
-                let file = self.package(&self.decl.name)?;
-                return self.packs[file]
+                let group = self.package(&self.decl.name)?;
+                return self.packs[group]
                     .items
                     .iter()
                     .find(|s| s.kind == "pack")
@@ -494,7 +494,7 @@ impl<'a> Context<'a> {
         }
         let path = self.reference(at)?;
         if at < path.name {
-            return self.packs[path.file?]
+            return self.packs[path.group?]
                 .items
                 .iter()
                 .find(|s| s.kind == "pack")

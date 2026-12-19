@@ -15,7 +15,7 @@ export function folder(uri: string, roots: unknown, files: unknown): Folder {
     return [...new Set(value.map(item => {
       if (typeof item !== 'string' || !item || /[:\\\0]/.test(item) || path.isAbsolute(item)
         || item.split('/').includes('..')
-        || (key === 'dependencyFiles' && !/\.(mw|yaml|yml|json)$/.test(item))) {
+        || (key === 'dependencyFiles' && !/\.(mw|yaml|yml|json)$/.test(item) && path.basename(item) !== 'pack.toml')) {
         throw new Error(`请检查 ${uri} 的 meanwhile.${key}，仅支持根内相对路径`);
       }
       return path.normalize(item).replace(/\/$/, '');
@@ -29,11 +29,19 @@ export function folder(uri: string, roots: unknown, files: unknown): Folder {
   };
 }
 
+export function packageInput(file: string): boolean {
+  return file.endsWith('.mw') || path.basename(file) === 'pack.toml';
+}
+
+// Watch possible members even before pack.toml exists. Only the server decides
+// whether a directory is a package and whether a file is importable.
 export function candidate(config: Folder, relative: string): boolean {
   if (path.isAbsolute(relative) || relative.split('/').includes('..')) return false;
   if (config.dependencyFiles.includes(relative)) return true;
+  if (!packageInput(relative) && path.basename(relative) !== 'blueprint.yaml') return false;
+  if (config.dependencyFiles.some(file => packageInput(file) && path.dirname(file) === path.dirname(relative))) return true;
   const parts = relative.split('/');
-  if (parts.length < 3 || !/^blueprint\.(mw|yaml)$/.test(parts.at(-1)!)) return false;
+  if (parts.length < 3) return false;
   return config.packRoots.includes(parts.slice(0, -3).join('/') || '.');
 }
 

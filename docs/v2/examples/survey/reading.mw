@@ -1,0 +1,5 @@
+view Reading() {
+    project where node has Sample {
+        distance: distance(node:Sample.squared),
+    }
+}

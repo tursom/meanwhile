@@ -21,6 +21,26 @@ impl Suggestions<'_> {
             self.add(word, 14, word, word, false);
         }
     }
+    fn declarations(&mut self, pack: &Pack) {
+        if !pack.items.iter().any(|s| s.kind == "guide" && s.complete) {
+            self.keywords(&["guide"]);
+        }
+        self.keywords(&[
+            "component",
+            "facet",
+            "enum",
+            "open",
+            "extend",
+            "event",
+            "index",
+            "action",
+            "fn",
+            "on",
+            "query",
+            "view",
+            "hook",
+        ]);
+    }
     fn symbol(&mut self, s: &Symbol, qualify: Option<&str>) {
         let label = qualify.map_or_else(|| s.name.clone(), |id| format!("{id}::{}", s.name));
         let kind = match s.kind {
@@ -53,6 +73,24 @@ impl Suggestions<'_> {
     }
 }
 
+// An empty member need not have a SourceItem yet.
+pub(super) fn member_start(
+    source: &str,
+    pack: &Pack,
+    offset: usize,
+    token: Option<mw::Span>,
+) -> Value {
+    let (start, end) = token.map_or((offset, offset), |s| (s.start, s.end));
+    let mut out = Suggestions {
+        prefix: &source[start..offset],
+        replace: range(source, start, end),
+        next: "",
+        items: vec![],
+    };
+    out.declarations(pack);
+    Value::Array(out.items)
+}
+
 impl Context<'_> {
     pub(super) fn complete(&self, offset: usize) -> Value {
         let t = self.syntax.tokens[self.at];
@@ -80,31 +118,10 @@ impl Context<'_> {
             return;
         }
         if at == self.item.tokens.start || (at >= self.item.tokens.end && self.item.complete) {
-            if !self.packs[0]
-                .items
-                .iter()
-                .any(|s| s.kind == "guide" && s.complete)
-            {
-                out.keywords(&["guide"]);
-            }
-            if matches!(self.decl.kind, "pack" | "use") {
+            if !self.member && matches!(self.decl.kind, "pack" | "use") {
                 out.keywords(&["use"]);
             }
-            out.keywords(&[
-                "component",
-                "facet",
-                "enum",
-                "open",
-                "extend",
-                "event",
-                "index",
-                "action",
-                "fn",
-                "on",
-                "query",
-                "view",
-                "hook",
-            ]);
+            out.declarations(&self.packs[0]);
             return;
         }
         if let Some(&open) = self.opens.last() {
@@ -159,10 +176,10 @@ impl Context<'_> {
                 // never infer that a bare dependency name is a local symbol.
                 if out.items.is_empty() && path.start == path.name && path.role != Role::Owner {
                     let prefix = format!("{}.", self.text(path.start));
-                    for (file, p) in self.packs.iter().enumerate().skip(1) {
+                    for (group, p) in self.packs.iter().enumerate().skip(1) {
                         if let Some(tail) = p.id.strip_prefix(&prefix) {
-                            if self.package(&p.id) == Some(file) {
-                                for s in self.globals(file, kinds) {
+                            if self.package(&p.id) == Some(group) {
+                                for s in self.globals(group, kinds) {
                                     out.symbol(s, Some(tail));
                                 }
                             }
@@ -187,18 +204,18 @@ impl Context<'_> {
                         out.keywords(&["decimal", "rational"]);
                     }
                 }
-                for (file, p) in self.packs.iter().enumerate() {
+                for (group, p) in self.packs.iter().enumerate() {
                     if path.start != path.name {
-                        if path.file != Some(file) {
+                        if path.group != Some(group) {
                             continue;
                         }
-                    } else if file != 0
-                        && (path.role == Role::Owner || self.package(&p.id) != Some(file))
+                    } else if group != 0
+                        && (path.role == Role::Owner || self.package(&p.id) != Some(group))
                     {
                         continue;
                     }
-                    let qualify = (file != 0 && path.start == path.name).then_some(p.id.as_str());
-                    for s in self.globals(file, kinds) {
+                    let qualify = (group != 0 && path.start == path.name).then_some(p.id.as_str());
+                    for s in self.globals(group, kinds) {
                         out.symbol(s, qualify);
                     }
                 }
@@ -213,10 +230,10 @@ impl Context<'_> {
         if let Some(&open) = self.opens.last() {
             if self.has(open, Role::Arguments) && (at == open + 1 || prev == ",") {
                 self.values(out);
-                for (file, p) in self.packs.iter().enumerate() {
-                    if file == 0 || self.package(&p.id) == Some(file) {
-                        for s in self.globals(file, &["fn"]) {
-                            out.symbol(s, (file != 0).then_some(p.id.as_str()));
+                for (group, p) in self.packs.iter().enumerate() {
+                    if group == 0 || self.package(&p.id) == Some(group) {
+                        for s in self.globals(group, &["fn"]) {
+                            out.symbol(s, (group != 0).then_some(p.id.as_str()));
                         }
                     }
                 }

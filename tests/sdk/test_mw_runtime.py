@@ -12,7 +12,7 @@ from meanwhile.apps.core.native import NativeEngine, unpack_value
 from meanwhile.contracts import (ApplyRequest, AuthorityToken, ErrorCode, QueryRequest,
                                  ResumeRequest, ScopeGrant, StoreOptions)
 from meanwhile.sdk import compile_blueprint
-from meanwhile.sdk.mw import compile_mw, compile_packs, parse_mw
+from meanwhile.sdk.mw import compile_mw, compile_packs, parse_mw, read_documents
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +23,9 @@ BATTLE = 'demo.battle.'
 def test_builtin_mw_identifiers_are_ascii():
     # A convention for shipped scripts, not a restriction on the MW language.
     text = re.compile(r"""//[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'""")
-    for path in sorted((ROOT / 'packs').glob('*/*/blueprint.mw')):
+    for path in sorted((ROOT / 'packs').glob('*/*/*.mw')):
+        if path.name != 'blueprint.mw' and not (path.parent / 'pack.toml').is_file():
+            continue
         code = text.sub('', path.read_text(encoding='utf-8'))
         for lineno, line in enumerate(code.splitlines(), 1):
             assert line.isascii(), f'{path}:{lineno}: {line.strip()}'
@@ -154,11 +156,11 @@ def run_clock(doc):
 
 
 def test_standard_library_matches_native_batch_and_binding():
-    sources = sorted((ROOT / 'packs').glob('*/*/blueprint.mw'))
+    sources = sorted(p for group in ('std', 'rpg') for p in (ROOT / 'packs' / group).iterdir()
+                     if (p / 'pack.toml').is_file() or (p / 'blueprint.mw').is_file())
     docs = read_packs(ROOT / 'packs')
     standard = {d['pack']['id']: d for d in docs if d['pack']['id'].startswith('std.')}
-    assert standard == {f'std.{p.parent.name}': parse_mw(p.read_text(encoding='utf8'))
-                        for p in sources if p.parent.parent.name in ('std', 'rpg')}
+    assert standard == {f'std.{p.name}': doc for p, doc in zip(sources, read_documents(sources), strict=True)}
     assert compile_packs(ROOT / 'packs') == compile_blueprint(docs)
 
 

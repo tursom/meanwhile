@@ -87,7 +87,14 @@ JSON
 
 在 VS Code 中可以安装 [Meanwhile Language Tools](editors/vscode/README.md)。用 VS Code 打开仓库根目录，进入 `packs/rpg/clothing/blueprint.mw`，在 `std.inventory::owns` 上按 F12 可跳到背包蓝图；运行 **Meanwhile: 检查当前蓝图** 会一起检查未保存的依赖。Linux x64 的 VSIX 内置 [Rust 语言服务器](tools/mw-lsp/README.md)，不要求另外安装 `mwc`。
 
-每个 UTF-8 源文件声明一个包。参阅[语言说明](docs/v2/meanwhile_language.md)和[组件成员示例](tests/sdk/fixtures/battle.mw)。例如将以下内容保存为 `label.mw`：
+**目录包**用 `pack.toml` 声明包名、版本和依赖，同目录所有 `.mw` 共用一个命名空间，不写 `pack` 或 `use`，也不需要主文件。参见[可运行的多文件示例](docs/v2/examples/survey)和[目录包规则](docs/v2/mw_package_design.md)：
+
+```sh
+mwc check docs/v2/examples/survey --dep packs/std/math/blueprint.mw
+mwc export docs/v2/examples/survey/reading.mw  # 导出整个包
+```
+
+**独立文件**仍可在文件头声明一个包。参阅[语言说明](docs/v2/meanwhile_language.md)和[组件成员示例](tests/sdk/fixtures/battle.mw)。例如将以下内容保存为 `label.mw`：
 
 ```mw
 pack demo.label @1
@@ -110,7 +117,7 @@ mwc diagram docs/v2/examples/withdrawal.mw --field 提现单.状态
 
 Python SDK、宿主、离线 CLI 和 `tools/codegen.py` 使用同版本 `mwc`，先查找 Python 环境的脚本目录，再查 `PATH`。修改 Rust 后执行 `python -m pip install ./native/v2/crates/py ./native/v2/crates/compiler` 更新两者。`python -m meanwhile.sdk.mw label.mw --check` 等旧命令仍可使用。
 
-服务端和离线 CLI 按路径排序读取 `packs/<分组>/<包名>/blueprint.mw` 或同级 `blueprint.yaml`。不同包可以混用两种格式，同一包目录同时存在这两个文件会报错。
+服务端和离线 CLI 按路径排序读取 `packs/<分组>/<包目录>/`。有 `pack.toml` 时只收集直属 `.mw`，包括名为 `blueprint.mw` 的普通成员；无清单时只识别原有 `blueprint.mw` 或 `blueprint.yaml` 入口。`blueprint.yaml` 不能与清单或旧 MW 入口共存。
 
 `std.*` 标准库的 12 个包以 `packs/std` 和 `packs/rpg` 中的 `blueprint.mw` 为唯一源码，`km.*` 可继续使用 YAML。可从[步进时钟](packs/std/time_stepped/blueprint.mw)、[背包](packs/rpg/inventory/blueprint.mw)和[声音传播](packs/rpg/speech/blueprint.mw)开始阅读。Rust 测试直接读取 `.mw`，不需要先生成 JSON；`vectors.yaml` 仍是行为测试数据。
 

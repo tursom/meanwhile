@@ -16,22 +16,18 @@ pub struct Report {
 
 pub fn validate(workspace: &Workspace, data: &Snapshot, cancelled: &AtomicBool) -> Report {
     let mut result = Report::default();
+    let mut checked = BTreeMap::new();
     for root in &data.roots {
         if cancelled.load(Ordering::Relaxed) {
             break;
         }
-        let source = &data.buffers[root];
-        let syntax = mw::syntax_diagnostics(source);
-        // Parser recovery can report more than the strict compiler's first
-        // error. Never lower or compile a partially recovered document.
-        let issues = if syntax.is_empty() {
-            workspace.check(root)
-        } else {
-            syntax
-                .into_iter()
-                .map(|d| (root.clone(), d.span.start, d.span.end, d.message))
-                .collect()
-        };
+        // A manifest and every open member share both the check and status.
+        let entry = workspace.entry(root);
+        if let Some(status) = checked.get(entry) {
+            result.status.insert(root.clone(), Clone::clone(status));
+            continue;
+        }
+        let issues = workspace.check(root);
         let inputs = workspace.visible(root);
         let unsaved = inputs.iter().any(|(uri, _)| data.dirty.contains(*uri));
         let context = format!(
@@ -44,6 +40,7 @@ pub fn validate(workspace: &Workspace, data: &Snapshot, cancelled: &AtomicBool) 
         } else {
             ("error", format!("检查未通过（{context}）：{}", issues[0].3))
         };
+        checked.insert(entry, status.clone());
         result.status.insert(root.clone(), status);
         let mut lines = BTreeMap::new();
         for (uri, start, end, message) in issues {
@@ -52,12 +49,7 @@ pub fn validate(workspace: &Workspace, data: &Snapshot, cancelled: &AtomicBool) 
                     .buffers
                     .get(&uri)
                     .map(String::as_str)
-                    .or_else(|| {
-                        inputs
-                            .iter()
-                            .find(|(file, _)| *file == uri)
-                            .map(|(_, text)| *text)
-                    })
+                    .or_else(|| workspace.text(&uri))
                     .unwrap_or("");
                 position::Lines::new(text)
             });
@@ -108,7 +100,12 @@ pub fn request(req: Request, workspace: &Workspace, data: &Snapshot) -> Response
         };
         offset
     };
-    if method == "textDocument/completion" {
+    let files = workspace.analysis_files(uri);
+    if method == "textDocument/completion"
+        && files
+            .first()
+            .is_some_and(|f| matches!(f.kind, analysis::Kind::Standalone))
+    {
         if let Some((start, end)) = import_range(source, offset) {
             let range = position::range(source, start, end);
             let items: Vec<_> = workspace
@@ -122,11 +119,7 @@ pub fn request(req: Request, workspace: &Workspace, data: &Snapshot) -> Response
             return Response::new_ok(req.id, items);
         }
     }
-    let files = workspace.visible(uri);
-    if files.first().map(|(id, _)| *id) != Some(uri) {
-        return Response::new_ok(req.id, Value::Null);
-    }
-    Response::new_ok(req.id, analysis::request(method, source, offset, &files))
+    Response::new_ok(req.id, analysis::request(method, offset, &files))
 }
 
 // Offer package names only in a `use` header. `textEdit` replaces the whole
