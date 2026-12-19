@@ -27,25 +27,40 @@ def test_nightbus_individual_choices_and_instruments():
         assert d.read('SeedBed', passenger=a) == [dict(cycles=3, nutrient=24)] and d.read('SeedBed', passenger=b) == []
         d.move(a, 'steps', 'skylight')
         assert d.read('SignalReadings', passenger=b) == []
-        first, = d.read('SignalReadings', passenger=a)
-        assert (first['violet'], first['green'], first['red']) == (156, -1, -1)
-        d.act('EmitSignal', passenger=a, signal_id='blind', distance=9, pattern='自选')
-        assert d.read('SignalReadings', passenger=a)[1]['pattern'] == ''
-        d.act('WaitUntil', passenger=a, sixth_tick=174)
-        old, new = d.read('SignalReadings', passenger=a)
-        assert (old['green'], old['red'], new['violet'], new['green'], new['pattern']) == (174, -1, 174, -1, '自选')
-        d.act('WaitUntil', passenger=a, sixth_tick=173, reject=True)
-        d.act('WaitUntil', passenger=a, sixth_tick=228)
-        old, new = d.read('SignalReadings', passenger=a)
-        assert (old['red'], new['green'], new['red']) == (228, 183, 210)
+        # 开局 1.500 s：300,000 km 外高空信标于 0 ns 同时发出的紫/绿/红三带中，紫(0.753s)与绿(1.114s)已到，红(1.888s)在途
+        rows = {r['band']: r for r in d.read('SignalReadings', passenger=a)}
+        assert rows['紫带']['arrival_ns'] == 752565707 and rows['紫带']['vg_milli'] == 1328
+        assert rows['绿带']['arrival_ns'] == 1113922155 and rows['绿带']['vg_milli'] == 897
+        assert rows['红带']['arrival_ns'] == -1 and rows['红带']['pattern'] == ''
+        assert rows['红带']['travel_ns'] == 1888247863 and rows['红带']['vg_milli'] == 529
+        # 可调波数连续色散：紫外快波 k=980‰ (vg≈4.927c0) 与长波慢讯 k=100‰ (vg≈0.100c0)
+        d.act('EmitSignal', passenger=a, signal_id='uv_fast', dist_m=300000000, k_milli=980, band='紫外', pattern='急报')
+        d.act('EmitSignal', passenger=a, signal_id='lw_slow', dist_m=300000000, k_milli=100, band='长波', pattern='慢讯')
+        d.act('EmitSignal', passenger=a, signal_id='bad_k', dist_m=3000, k_milli=1000, band='越界', pattern='x', reject=True)
+        d.act('WaitUntil', passenger=a, clock_ns=1800000000)
+        rows = {r['band']: r for r in d.read('SignalReadings', passenger=a)}
+        assert rows['紫外']['arrival_ns'] == 1702959183 and rows['紫外']['pattern'] == '急报' and rows['紫外']['vg_milli'] == 4927
+        assert rows['红带']['arrival_ns'] == -1
+        assert rows['长波']['arrival_ns'] == -1 and rows['长波']['pattern'] == ''
+        d.act('WaitUntil', passenger=a, clock_ns=1799999999, reject=True)
+        d.act('WaitUntil', passenger=a, clock_ns=12000000000)
+        rows = {r['band']: r for r in d.read('SignalReadings', passenger=a)}
+        assert rows['红带']['arrival_ns'] == 1888247863 and rows['红带']['pattern'] == '短、短、长、短'
+        assert rows['长波']['arrival_ns'] == 11449000000 and rows['长波']['pattern'] == '慢讯'
+        # 普通小站修车棚不预挂精密对表台，未挂载时拒绝 DispatchRun
         d.move(a, 'overlook', 'platform')
         d.move(a, 'inspection', 'yard')
-        d.act('DispatchRun', passenger=a, run_id='car', station_leg=8, distance=6, seal='一角折起')
-        assert d.read('RunLog', passenger=a)[0]['round_vehicle'] == -1
-        d.act('UnsealRun', passenger=b, run=ref('car'), reject=True)
-        d.act('UnsealRun', passenger=a, run=ref('car'))
-        slip, = d.read('RunLog', passenger=a)
-        assert (slip['round_station'], slip['round_vehicle']) == (16, 20)
+        d.act('DispatchRun', passenger=a, run_id='bus', speed_mps=20, round_s=3600, seal='接驳单', reject=True)
+        # 山外光学钟楼/总站通过 InstallFacility 挂载后才能进行精密皮秒对表
+        d.act('InstallFacility', place=ref('yard'), kind='clock_bench', initial_clock_ns=0)
+        d.act('DispatchRun', passenger=a, run_id='bus', speed_mps=20, round_s=3600, seal='接驳单')
+        d.act('DispatchRun', passenger=a, run_id='pod', speed_mps=200, round_s=3600, seal='快舱单')
+        assert d.read('RunLog', passenger=a)[0]['delta_ps'] == -1
+        d.act('UnsealRun', passenger=b, run=ref('bus'), reject=True)
+        d.act('UnsealRun', passenger=a, run=ref('bus'))
+        d.act('UnsealRun', passenger=a, run=ref('pod'))
+        slips = {r['seal']: r for r in d.read('RunLog', passenger=a)}
+        assert slips['接驳单']['delta_ps'] == 8 and slips['快舱单']['delta_ps'] == 800
         d.act('RegisterDestination', passenger=a, destination='留站', contact_tomorrow='司机')
         assert d.read('PassengerStub', passenger=a) == [dict(destination='留站', contact_tomorrow='司机')]
         assert not d.read('PassengerStub', passenger=b)
@@ -67,13 +82,13 @@ def test_nightbus_sandbox_expansion_chronicle_and_long_haul():
         assert len(d.read('WorldMap', ward=w)) == 10
 
         # 自由挂设正交物理设施，拒绝重复挂设
-        d.act('InstallFacility', place=ref('terrace'), kind='seed_tray', initial_sixth_tick=0)
-        d.act('InstallFacility', place=ref('terrace'), kind='seed_tray', initial_sixth_tick=0, reject=True)
-        d.act('InstallFacility', place=ref('bellhouse'), kind='signal_desk', initial_sixth_tick=300)
-        d.act('InstallFacility', place=ref('bellhouse'), kind='repair_yard', initial_sixth_tick=0)
+        d.act('InstallFacility', place=ref('terrace'), kind='seed_tray', initial_clock_ns=0)
+        d.act('InstallFacility', place=ref('terrace'), kind='seed_tray', initial_clock_ns=0, reject=True)
+        d.act('InstallFacility', place=ref('bellhouse'), kind='signal_desk', initial_clock_ns=2000000000)
+        d.act('InstallFacility', place=ref('bellhouse'), kind='clock_bench', initial_clock_ns=0)
 
-        # 载入远山提前发出的紫红家书
-        d.act('SeedSignal', place=ref('bellhouse'), signal_id='letter1', sent_at=120, distance=30, pattern='冬衣补好了')
+        # 载入远山/外空提前发出的 300,000 km 慢波家书 (k=468‰ 红带，耗时 1.888 s)
+        d.act('SeedSignal', place=ref('bellhouse'), signal_id='letter1', sent_at_ns=0, dist_m=300000000, k_milli=468, band='红带', pattern='冬衣补好了')
 
         # 乘客一路移动到新地点，视角、记一笔、行程登记与物理设施全部无缝衔接
         d.act('std.spatial.Open', door=ref('sliding', 'edge'))
@@ -91,14 +106,20 @@ def test_nightbus_sandbox_expansion_chronicle_and_long_haul():
 
         d.move(a, 'bell_lane', 'bellhouse')
         letter, = d.read('SignalReadings', passenger=a)
-        assert (letter['violet'], letter['green'], letter['red'], letter['pattern']) == (180, 210, 300, '冬衣补好了')
+        assert (letter['arrival_ns'], letter['pattern'], letter['vg_milli']) == (1888247863, '冬衣补好了', 529)
 
-        # 长途勾股标定 (15, 20) -> 斜边 25（往返站钟 30，往返车钟 50）
-        d.act('DispatchRun', passenger=a, run_id='bad_run', station_leg=5, distance=5, seal='无效', reject=True)
-        d.act('DispatchRun', passenger=a, run_id='long_run', station_leg=15, distance=20, seal='红蜡')
-        d.act('UnsealRun', passenger=a, run=ref('long_run'))
-        slip, = d.read('RunLog', passenger=a)
-        assert (slip['round_station'], slip['round_vehicle']) == (30, 50)
+        # 累计车队与相对论远航对表校验（含量程拒绝）
+        d.act('DispatchRun', passenger=a, run_id='bad_run', speed_mps=0, round_s=10, seal='无效', reject=True)
+        d.act('DispatchRun', passenger=a, run_id='fleet_100h', speed_mps=20, round_s=360000, seal='百小时')
+        d.act('DispatchRun', passenger=a, run_id='rel_half_c', speed_mps=150000000, round_s=10, seal='半光速')
+        d.act('DispatchRun', passenger=a, run_id='boundary', speed_mps=300001, round_s=1, seal='原分段边界')
+        d.act('UnsealRun', passenger=a, run=ref('boundary'))
+        d.act('UnsealRun', passenger=a, run=ref('fleet_100h'))
+        d.act('UnsealRun', passenger=a, run=ref('rel_half_c'))
+        slips = {r['seal']: r for r in d.read('RunLog', passenger=a)}
+        assert slips['百小时']['delta_ps'] == 800
+        assert slips['半光速']['delta_ps'] == 1180339887499
+        assert slips['原分段边界']['delta_ps'] == 500003
 
         # 山脊风物志持久记录并支持更新
         d.act('RecordLore', entry_id='npc_sui', place=ref('terrace'), category='person', title='阿穗', summary='合住圃管田人，弥安旧识')

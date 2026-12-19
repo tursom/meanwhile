@@ -29,6 +29,8 @@ class Desk:
         for action in config['actions'].values():
             assert action.get('defaults', {}).keys() <= schema['ops']['actions'][action['op']]['params'].keys()
         for module in config['modules'].values():
+            if module.get('kind') == 'world_graph':
+                continue
             source = module['source']
             assert source['params'].keys() == schema['views'][source['op']].keys()
 

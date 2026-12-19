@@ -1,9 +1,16 @@
 pack story.nightbus @1
 use std.spatial @1
+use std.math @1
 
-// 《劳驾，开一下门》正交宇宙长线沙盒蓝图。
-// 蓝图只管客观硬事实：空间连通、三类正交物理读数、个人笔记、风物志与行程记录；
+// 《劳驾，开一下门》正交宇宙长线沙盒蓝图（物理严谨版）。
+// 蓝图只管客观硬事实：空间连通、三类正交物理精确读数、个人笔记、风物志与行程记录；
 // 角色主观认知与叙事语调完全交由主持人自然把握，不设开关或心理数值。
+//
+// 核心单位说明（以基准光速参数 c0 = 300,000,000 m/s = 0.3 m/ns 为自然标尺）：
+// 1. 真空色散光讯：满足 ν² + κ² = ν_max²，群速度 vg = κ/ν、相速度 vp = ν/κ；
+//    距离以米 (dist_m)、精密接收台时钟以纳秒 (clock_ns) 计。
+// 2. 正定度规钟差：单程 τ = t * sqrt(1 + (v/c0)²)，往返差值 Δτ = τ - t 恒为正（与地球符号相反）；
+//    车速以 m/s (speed_mps)、往返站钟以秒 (round_s)、比对残差以皮秒 (delta_ps) 计。
 
 // 乘客联与个人记事计数
 component PassengerCard on node requires std.spatial::Spatial {
@@ -21,10 +28,10 @@ component Landmark on node requires std.spatial::Scene {
 }
 index all_landmarks on Landmark order by (root, entity_id)
 
-// 三类正交站务物理设施：发光蓄能菜盘、色散光讯接收台、正定车表修车棚
+// 三类正交物理设施：发光蓄能菜盘、色散光讯接收台、正定度规精密对表台（钟楼/总站/发射场）
 component SeedTray on node { nutrient: int min 0 = 20, cycles: int min 0 = 0 }
-component SignalDesk on node { sixth_tick: int min 0 }
-component RepairYard on node {}
+component SignalDesk on node { clock_ns: int min 0 }
+component ClockBench on node {}
 
 // 建立双向可通行路线
 event LinkScenes(a: node, b: node, route_id: str, open: bool)
@@ -54,19 +61,29 @@ action InitStation(ward: node) requires author {
     patch ward:Landmark { root: ward, note: "驿站值班宿舍，门闩槽里有干灰" }
     patch hall:Landmark { root: ward, note: "过路客歇脚厅，桌上有温汤与空白便笺" }
     patch nursery:Landmark { root: ward, note: "驿站自种口粮菜的夜圃" }
-    patch skylight:Landmark { root: ward, note: "山脊光讯报班台" }
+    patch skylight:Landmark { root: ward, note: "山脊远讯与观天窗（接高空/远距光讯，普通纸带记秒）" }
     patch gallery:Landmark { root: ward, note: "墙内传声管走廊" }
     patch platform:Landmark { root: ward, note: "山脊接驳车停靠台" }
-    patch yard:Landmark { root: ward, note: "班车夜跑保养棚" }
+    patch yard:Landmark { root: ward, note: "班车日常保养棚（扳手、机油、普通挂钟，无精密对表设备）" }
 
     patch nursery:SeedTray {}
-    patch skylight:SignalDesk { sixth_tick: 26 * 6 }
-    // 车场固定报班灯：第 20 刻发出，距 18；开局第 26 刻时紫带刚到
-    create node as beacon id "beacon"
-    patch beacon:SignalPulse {
-        desk: skylight, sent_at: 20 * 6, distance: 18, pattern: "短、短、长、短",
+    // 开局观天信号房时钟停在 1.500 s (1,500,000,000 ns)：300,000 km 外高空/远距信标于 0 ns
+    // 同时发出的三色报班脉冲中，紫带 (0.753 s) 与绿带 (1.114 s) 已到，红带 (1.888 s) 仍在途中，
+    // 普通挂钟与纸带机即可分辨秒级先后；精密测距与正定度规对表台留给山外总站/钟楼挂载。
+    patch skylight:SignalDesk { clock_ns: 1500000000 }
+    create node as beacon_violet id "beacon_violet"
+    patch beacon_violet:SignalPulse {
+        desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 799, band: "紫带", pattern: "短、短、长、短",
     }
-    patch yard:RepairYard {}
+    create node as beacon_green id "beacon_green"
+    patch beacon_green:SignalPulse {
+        desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 668, band: "绿带", pattern: "短、短、长、短",
+    }
+    create node as beacon_red id "beacon_red"
+    patch beacon_red:SignalPulse {
+        desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 468, band: "红带", pattern: "短、短、长、短",
+    }
+    // 普通小站修车棚不预挂 ClockBench；走出驿站去到光学钟楼/高速邮轨总站/测绘发射场时再用 InstallFacility 挂载。
 
     emit LinkScenes { a: ward, b: hall, route_id: "sliding", open: false }
     emit LinkScenes { a: hall, b: nursery, route_id: "greenhouse", open: true }
@@ -122,27 +139,27 @@ view WorldMap(ward: node) {
     }
 }
 
-// 在任意新地点挂接正交物理设施（菜盘、信号台、修车棚）
-enum FacilityKind { "seed_tray", "signal_desk", "repair_yard" }
-event MountFacility(place: node, kind: FacilityKind, initial_sixth_tick: int)
+// 在任意新地点挂接正交物理设施（菜盘、信号台、精密对表台）
+enum FacilityKind { "seed_tray", "signal_desk", "clock_bench" }
+event MountFacility(place: node, kind: FacilityKind, initial_clock_ns: int)
 on MountFacility when event.kind == "seed_tray" and event.place lacks SeedTray {
     patch event.place:SeedTray {}
 }
 on MountFacility when event.kind == "signal_desk" and event.place lacks SignalDesk {
-    patch event.place:SignalDesk { sixth_tick: event.initial_sixth_tick }
+    patch event.place:SignalDesk { clock_ns: event.initial_clock_ns }
 }
-on MountFacility when event.kind == "repair_yard" and event.place lacks RepairYard {
-    patch event.place:RepairYard {}
+on MountFacility when event.kind == "clock_bench" and event.place lacks ClockBench {
+    patch event.place:ClockBench {}
 }
 
-action InstallFacility(place: node, kind: FacilityKind, initial_sixth_tick: int) requires write {
-    guard place has std.spatial::Scene and initial_sixth_tick >= 0
+action InstallFacility(place: node, kind: FacilityKind, initial_clock_ns: int) requires write {
+    guard place has std.spatial::Scene and initial_clock_ns >= 0
     guard match kind {
         "seed_tray" => place lacks SeedTray,
         "signal_desk" => place lacks SignalDesk,
-        "repair_yard" => place lacks RepairYard,
-    } else "这里已有这项站务设施"
-    emit MountFacility { place, kind, initial_sixth_tick }
+        "clock_bench" => place lacks ClockBench,
+    } else "这里已有这项设施"
+    emit MountFacility { place, kind, initial_clock_ns }
 }
 
 // 个人值班纸：个人实感不随讨论共享；猜想、观察、复验、转述、旧档与留言各自留痕
@@ -270,57 +287,87 @@ view SeedBed(passenger: node) {
     }
 }
 
-// 真空色散光讯：以六分之一刻为整数单位；紫/绿/红每格耗时分别为 2/3/6 六分刻（速度 3/2/1）
+// 真空色散光讯：连续波数 k_milli ∈ [1, 999]（千分之 ν_max）
+// 满足 ν² + κ² = ν_max²，群速度 vg = κ/ν、相速度 vp = ν/κ；
+// 内部放大 10 倍计算以保证靠近紫外端仍有充足整数精度。
+// 常见参考波段：超长慢波 10 (vg≈0.01c0)、长波 100 (0.10c0)、红光 468 (0.53c0)、
+// 绿光 668 (0.90c0)、蓝光 707 (1.00c0)、紫光 799 (1.33c0)、高能紫外 980 (4.95c0)。
 component SignalPulse on node {
     desk: node,
-    sent_at: int,
-    distance: int min 1,
+    sent_at_ns: int,
+    dist_m: int min 1,
+    k_milli: int min 1,
+    band: str,
     pattern: str,
 }
-index pulses_by_desk on SignalPulse order by (desk, sent_at, entity_id)
+index pulses_by_desk on SignalPulse order by (desk, sent_at_ns, entity_id)
 
 fn at_signal_desk(actor: node) -> bool {
     return actor has PassengerCard and actor:std.spatial::Spatial.scene has SignalDesk
 }
 
-action EmitSignal(passenger: node, signal_id: str, distance: int, pattern: str) requires write {
-    guard at_signal_desk(passenger) and distance > 0 and len(pattern) > 0
-    let desk = passenger:std.spatial::Spatial.scene
-    // 确保最慢的红带到达刻度也不溢出
-    check distance <= (9223372036854775807 - desk:SignalDesk.sixth_tick) / 6
-    create node as pulse id signal_id
-    patch pulse:SignalPulse {
-        desk, sent_at: desk:SignalDesk.sixth_tick, distance, pattern,
+fn pulse_nu10(k_milli: int) -> int {
+    return std.math::isqrt(100000000 - (k_milli * 10) * (k_milli * 10))
+}
+
+fn pulse_travel_ns(dist_m: int, k_milli: int) -> int {
+    return (dist_m * 10 * pulse_nu10(k_milli)) / (3 * k_milli * 10)
+}
+
+fn pulse_arrival_ns() on SignalPulse -> int {
+    return match {
+        self:SignalPulse.sent_at_ns + pulse_travel_ns(self:SignalPulse.dist_m, self:SignalPulse.k_milli) <= self:SignalPulse.desk:SignalDesk.clock_ns
+            => self:SignalPulse.sent_at_ns + pulse_travel_ns(self:SignalPulse.dist_m, self:SignalPulse.k_milli),
+        _ => -1,
     }
 }
 
-// 载入远山提前发出的在途光讯（如紫带先到、红带后到的远方家书）
+action EmitSignal(
+    passenger: node,
+    signal_id: str,
+    dist_m: int,
+    k_milli: int,
+    band: str,
+    pattern: str,
+) requires write {
+    guard at_signal_desk(passenger) and dist_m > 0 and dist_m <= 1000000000000
+    guard k_milli >= 1 and k_milli <= 999 else "波数 κ/ν_max 须在 1 到 999 ‰ 之间"
+    guard len(signal_id) > 0 and len(band) > 0 and len(pattern) > 0
+    let desk = passenger:std.spatial::Spatial.scene
+    let travel = pulse_travel_ns(dist_m, k_milli)
+    check travel <= 9223372036854775807 - desk:SignalDesk.clock_ns
+    create node as pulse id signal_id
+    patch pulse:SignalPulse {
+        desk, sent_at_ns: desk:SignalDesk.clock_ns, dist_m, k_milli, band, pattern,
+    }
+}
+
+// 载入远山或外空提前发出的在途光讯（任意距离、任意频率波段）
 action SeedSignal(
     place: node,
     signal_id: str,
-    sent_at: int,
-    distance: int,
+    sent_at_ns: int,
+    dist_m: int,
+    k_milli: int,
+    band: str,
     pattern: str,
 ) requires write {
-    guard place has SignalDesk and sent_at >= 0 and distance > 0 and len(signal_id) > 0 and len(pattern) > 0
-    check distance <= (9223372036854775807 - sent_at) / 6
+    guard place has SignalDesk and sent_at_ns >= 0 and dist_m > 0 and dist_m <= 1000000000000
+    guard k_milli >= 1 and k_milli <= 999 else "波数 κ/ν_max 须在 1 到 999 ‰ 之间"
+    guard len(signal_id) > 0 and len(band) > 0 and len(pattern) > 0
+    let travel = pulse_travel_ns(dist_m, k_milli)
+    check travel <= 9223372036854775807 - sent_at_ns
     create node as pulse id signal_id
-    patch pulse:SignalPulse { desk: place, sent_at, distance, pattern }
+    patch pulse:SignalPulse {
+        desk: place, sent_at_ns, dist_m, k_milli, band, pattern,
+    }
 }
 
-action WaitUntil(passenger: node, sixth_tick: int) requires write {
+action WaitUntil(passenger: node, clock_ns: int) requires write {
     guard at_signal_desk(passenger)
     let desk = passenger:std.spatial::Spatial.scene
-    check sixth_tick > desk:SignalDesk.sixth_tick
-    set desk:SignalDesk.sixth_tick = sixth_tick
-}
-
-fn arrival_tick(step_cost: int) on SignalPulse -> int {
-    return match {
-        self:SignalPulse.sent_at + step_cost * self:SignalPulse.distance <= self:SignalPulse.desk:SignalDesk.sixth_tick
-            => self:SignalPulse.sent_at + step_cost * self:SignalPulse.distance,
-        _ => -1,
-    }
+    check clock_ns > desk:SignalDesk.clock_ns
+    set desk:SignalDesk.clock_ns = clock_ns
 }
 
 view SignalReadings(passenger: node) {
@@ -330,73 +377,81 @@ view SignalReadings(passenger: node) {
     }) limit 128
     project where at_signal_desk(passenger) and node has SignalPulse {
         signal: node,
-        now: node:SignalPulse.desk:SignalDesk.sixth_tick,
-        sent_at: node:SignalPulse.sent_at,
-        distance: node:SignalPulse.distance,
-        violet: node:SignalPulse.arrival_tick(2),
-        green: node:SignalPulse.arrival_tick(3),
-        red: node:SignalPulse.arrival_tick(6),
-        pattern: match { node:SignalPulse.arrival_tick(2) >= 0 => node:SignalPulse.pattern, _ => "" },
+        band: node:SignalPulse.band,
+        now_ns: node:SignalPulse.desk:SignalDesk.clock_ns,
+        sent_at_ns: node:SignalPulse.sent_at_ns,
+        dist_m: node:SignalPulse.dist_m,
+        k_milli: node:SignalPulse.k_milli,
+        nu_milli: pulse_nu10(node:SignalPulse.k_milli) / 10,
+        vg_milli: (node:SignalPulse.k_milli * 10000) / pulse_nu10(node:SignalPulse.k_milli),
+        vp_milli: (pulse_nu10(node:SignalPulse.k_milli) * 1000) / (node:SignalPulse.k_milli * 10),
+        travel_ns: pulse_travel_ns(node:SignalPulse.dist_m, node:SignalPulse.k_milli),
+        arrival_ns: node:SignalPulse.pulse_arrival_ns(),
+        pattern: match { node:SignalPulse.pulse_arrival_ns() >= 0 => node:SignalPulse.pattern, _ => "" },
     }
 }
 
-// 正定时空车表：支持常见整格勾股标定（斜边 5 至 50），去回分段计时
+// 正定度规精密对表台（用于光学钟楼/邮轨总站/测绘发射场）：输入真实速度 speed_mps (m/s) 与往返站钟 round_s (s)。
+// 令 x = (v/c0)²，将 sqrt(1 + x) - 1 有理化，避免低速时两数相减丢失精度。
+// 最后一次性舍入到整数皮秒，不足半皮秒的正偏显示为 0。
 component ClockRun on node {
-    yard: node,
-    distance: int,
-    station_leg: int,
+    bench: node,
+    speed_mps: int min 1,
+    round_s: int min 1,
     seal: str,
     unsealed: bool = false,
 }
-index runs_by_yard on ClockRun order by (yard, entity_id)
+index runs_by_bench on ClockRun order by (bench, entity_id)
 
-fn measure_hypotenuse(time_leg: int, dist_leg: int) -> int {
-    return match (time_leg * time_leg + dist_leg * dist_leg) {
-        25 => 5, 100 => 10, 169 => 13, 225 => 15, 289 => 17, 400 => 20,
-        625 => 25, 676 => 26, 841 => 29, 900 => 30, 1156 => 34, 1225 => 35,
-        1369 => 37, 1521 => 39, 1600 => 40, 1681 => 41, 2025 => 45, 2500 => 50,
-        _ => 0,
-    }
+fn ortho_delta_ps_from_ratio(x: float, round_s: int) -> int {
+    return std.math::round_int(float(round_s) * 1e12 * x / (std.math::sqrt(1.0 + x) + 1.0))
+}
+
+fn ortho_delta_ps(speed_mps: int, round_s: int) -> int {
+    return ortho_delta_ps_from_ratio(float(speed_mps * speed_mps) / 9e16, round_s)
 }
 
 action DispatchRun(
     passenger: node,
     run_id: str,
-    station_leg: int,
-    distance: int,
+    speed_mps: int,
+    round_s: int,
     seal: str,
 ) requires write {
-    guard passenger has PassengerCard and passenger:std.spatial::Spatial.scene has RepairYard and len(seal) > 0
-    guard station_leg > 0 and station_leg <= 48 and distance > 0 and distance <= 48
-    guard measure_hypotenuse(station_leg, distance) > 0 else "这组条件超出车表整格标定"
+    guard passenger has PassengerCard and passenger:std.spatial::Spatial.scene has ClockBench
+    guard len(run_id) > 0 and len(seal) > 0
+    guard speed_mps >= 1 and speed_mps <= 1000000000 else "速度须在 1 到 10^9 m/s 之间"
+    guard round_s >= 1 and match {
+        speed_mps <= 300000 => round_s <= 10000000,
+        _ => round_s <= 1000000,
+    } else "运行时长超出比对台量程"
     create node as run id run_id
     patch run:ClockRun {
-        yard: passenger:std.spatial::Spatial.scene,
-        station_leg,
-        distance,
+        bench: passenger:std.spatial::Spatial.scene,
+        speed_mps,
+        round_s,
         seal,
     }
 }
 
 action UnsealRun(passenger: node, run: node) requires write {
-    guard passenger has PassengerCard and run has ClockRun and passenger:std.spatial::Spatial.scene == run:ClockRun.yard
+    guard passenger has PassengerCard and run has ClockRun and passenger:std.spatial::Spatial.scene == run:ClockRun.bench
     guard not run:ClockRun.unsealed
     set run:ClockRun.unsealed = true
 }
 
 view RunLog(passenger: node) {
-    scan runs_by_yard prefix (match {
+    scan runs_by_bench prefix (match {
         passenger has PassengerCard => passenger:std.spatial::Spatial.scene,
         _ => passenger,
     }) limit 128
-    project where passenger has PassengerCard and passenger:std.spatial::Spatial.scene == node:ClockRun.yard {
+    project where passenger has PassengerCard and passenger:std.spatial::Spatial.scene == node:ClockRun.bench {
         run: node,
         seal: node:ClockRun.seal,
-        station_leg: node:ClockRun.station_leg,
-        distance: node:ClockRun.distance,
-        round_station: 2 * node:ClockRun.station_leg,
-        round_vehicle: match {
-            node:ClockRun.unsealed => 2 * measure_hypotenuse(node:ClockRun.station_leg, node:ClockRun.distance),
+        speed_mps: node:ClockRun.speed_mps,
+        round_s: node:ClockRun.round_s,
+        delta_ps: match {
+            node:ClockRun.unsealed => ortho_delta_ps(node:ClockRun.speed_mps, node:ClockRun.round_s),
             _ => -1,
         },
     }

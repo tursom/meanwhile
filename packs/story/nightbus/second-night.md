@@ -101,5 +101,5 @@
 
 `story.nightbus@1` 已原生支持走出驿站后的**开放长线沙盒**（在 Studio 对应「山脊沙盒」标签页）：
 - **自由扩图**：用 `story.nightbus.ExpandPlace` 在任意已有地点旁生长新场景并建通路，用 `ConnectPlaces` 接出环路或捷径；移动后 `PassengerView` 与 `Journal` 会自动记录新地名，用 `WorldMap` 随时核对当前全图。
-- **随处挂接正交物理**：用 `story.nightbus.InstallFacility` 为新地点（如敞天露台田、旧钟亭、远山信号架、货运修车营）挂上 `seed_tray / signal_desk / repair_yard`；用 `SeedSignal` 在信号台载入远山提前发出的紫红家书；修车棚支持斜边 `5` 至 `50` 的长途勾股钟差标定。
+- **随处挂接正交物理**：用 `story.nightbus.InstallFacility` 为新地点（如敞天露台田、光学钟楼、州级邮轨总站、高空测绘发射场、色灯工坊）按需挂上 `seed_tray / signal_desk / clock_bench`；**普通小驿站的修车棚不预挂 `clock_bench`**，等玩家真正走到具备精密对表设备的总站/钟楼时再挂载。用 `SeedSignal` 在信号台载入任意距离与波数 `k_milli`（`1..999‰`）的在途光讯（符合 $\nu^2 + \kappa^2 = \nu_{\max}^2$、$v_g = \kappa/\nu$）；`clock_bench` 支持输入真实速度 `speed_mps`（`1..10⁹ m/s`）与往返站钟 `round_s`，精确计算皮秒级正偏残差 `delta_ps`。
 - **持久记忆与开放记录**：用 `story.nightbus.RecordLore / UpdateLore`（视图 `WorldLore`）持久保存 AI 现场创造的当地人、前代来客痕迹、风俗、旧物与留言，跨场次或上下文压缩也不丢失；乘客个人用 `RecordNote`（含 `people` 栏与 `archive / message` 类别）与随时随地可更新的行程登记 `RegisterDestination`（自由文本目的地）。

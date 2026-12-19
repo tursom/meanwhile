@@ -2,7 +2,7 @@
 
 package gen
 
-const PackDigest = "sha256:61f76adffcd43e3cd6cab978d11ee4fc4325244d164613906d66787987f88251"
+const PackDigest = "sha256:9cfbe21ea198d91f74dd4ed5b0ca7afd4cb8402f0dd20d78904021bd62ffba98"
 
 var OperationAliases = map[string]string{
 	"building.Prepare": "prepare",
@@ -313,19 +313,19 @@ var Actions = map[string]Operation{
 	"story.mezzanine.SignForItem":               {Kind: "action", RequiredPerm: "write", Params: map[string]string{"investigator": "ref(node)"}},
 	"story.mezzanine.Start":                     {Kind: "action", RequiredPerm: "author", Params: map[string]string{"investigator": "ref(node)", "name": "str"}},
 	"story.nightbus.ConnectPlaces":              {Kind: "action", RequiredPerm: "write", Params: map[string]string{"a": "ref(node)", "b": "ref(node)", "open": "bool", "route_id": "str"}},
-	"story.nightbus.DispatchRun":                {Kind: "action", RequiredPerm: "write", Params: map[string]string{"distance": "int", "passenger": "ref(node)", "run_id": "str", "seal": "str", "station_leg": "int"}},
-	"story.nightbus.EmitSignal":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"distance": "int", "passenger": "ref(node)", "pattern": "str", "signal_id": "str"}},
+	"story.nightbus.DispatchRun":                {Kind: "action", RequiredPerm: "write", Params: map[string]string{"passenger": "ref(node)", "round_s": "int", "run_id": "str", "seal": "str", "speed_mps": "int"}},
+	"story.nightbus.EmitSignal":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"band": "str", "dist_m": "int", "k_milli": "int", "passenger": "ref(node)", "pattern": "str", "signal_id": "str"}},
 	"story.nightbus.ExpandPlace":                {Kind: "action", RequiredPerm: "write", Params: map[string]string{"name": "str", "note": "str", "open": "bool", "origin": "ref(node)", "place_id": "str", "route_id": "str"}},
 	"story.nightbus.InitStation":                {Kind: "action", RequiredPerm: "author", Params: map[string]string{"ward": "ref(node)"}},
-	"story.nightbus.InstallFacility":            {Kind: "action", RequiredPerm: "write", Params: map[string]string{"initial_sixth_tick": "int", "kind": "story.nightbus.FacilityKind", "place": "ref(node)"}},
+	"story.nightbus.InstallFacility":            {Kind: "action", RequiredPerm: "write", Params: map[string]string{"initial_clock_ns": "int", "kind": "story.nightbus.FacilityKind", "place": "ref(node)"}},
 	"story.nightbus.ObserveCycle":               {Kind: "action", RequiredPerm: "write", Params: map[string]string{"passenger": "ref(node)", "setup": "story.nightbus.LightSetup"}},
 	"story.nightbus.RecordLore":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"category": "story.nightbus.LoreCategory", "entry_id": "str", "place": "ref(node)", "summary": "str", "title": "str"}},
 	"story.nightbus.RecordNote":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"kind": "story.nightbus.NoteKind", "note_id": "str", "passenger": "ref(node)", "section": "story.nightbus.JournalSection", "text": "str"}},
 	"story.nightbus.RegisterDestination":        {Kind: "action", RequiredPerm: "write", Params: map[string]string{"contact_tomorrow": "str", "destination": "str", "passenger": "ref(node)"}},
-	"story.nightbus.SeedSignal":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"distance": "int", "pattern": "str", "place": "ref(node)", "sent_at": "int", "signal_id": "str"}},
+	"story.nightbus.SeedSignal":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"band": "str", "dist_m": "int", "k_milli": "int", "pattern": "str", "place": "ref(node)", "sent_at_ns": "int", "signal_id": "str"}},
 	"story.nightbus.UnsealRun":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"passenger": "ref(node)", "run": "ref(node)"}},
 	"story.nightbus.UpdateLore":                 {Kind: "action", RequiredPerm: "write", Params: map[string]string{"entry": "ref(node)", "summary": "str"}},
-	"story.nightbus.WaitUntil":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"passenger": "ref(node)", "sixth_tick": "int"}},
+	"story.nightbus.WaitUntil":                  {Kind: "action", RequiredPerm: "write", Params: map[string]string{"clock_ns": "int", "passenger": "ref(node)"}},
 	"story.nightbus.WakePassenger":              {Kind: "action", RequiredPerm: "author", Params: map[string]string{"gesture": "str", "name": "str", "passenger": "ref(node)", "promise": "str", "skill": "str", "ward": "ref(node)"}},
 	"story.orchard.GraftAndInterview":           {Kind: "action", RequiredPerm: "write", Params: map[string]string{"grafted_to": "story.orchard.Rootstock", "interviewee": "story.orchard.Visitor", "investigator": "ref(node)"}},
 	"story.orchard.InspectRegister":             {Kind: "action", RequiredPerm: "write", Params: map[string]string{"check_id": "str", "investigator": "ref(node)"}},

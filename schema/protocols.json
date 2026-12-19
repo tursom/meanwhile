@@ -2684,18 +2684,20 @@
     {
       "name": "story.nightbus.DispatchRun",
       "params": {
-        "distance": "int",
         "passenger": "ref(node)",
+        "round_s": "int",
         "run_id": "str",
         "seal": "str",
-        "station_leg": "int"
+        "speed_mps": "int"
       },
       "required_perm": "write"
     },
     {
       "name": "story.nightbus.EmitSignal",
       "params": {
-        "distance": "int",
+        "band": "str",
+        "dist_m": "int",
+        "k_milli": "int",
         "passenger": "ref(node)",
         "pattern": "str",
         "signal_id": "str"
@@ -2724,7 +2726,7 @@
     {
       "name": "story.nightbus.InstallFacility",
       "params": {
-        "initial_sixth_tick": "int",
+        "initial_clock_ns": "int",
         "kind": "story.nightbus.FacilityKind",
         "place": "ref(node)"
       },
@@ -2772,10 +2774,12 @@
     {
       "name": "story.nightbus.SeedSignal",
       "params": {
-        "distance": "int",
+        "band": "str",
+        "dist_m": "int",
+        "k_milli": "int",
         "pattern": "str",
         "place": "ref(node)",
-        "sent_at": "int",
+        "sent_at_ns": "int",
         "signal_id": "str"
       },
       "required_perm": "write"
@@ -2799,8 +2803,8 @@
     {
       "name": "story.nightbus.WaitUntil",
       "params": {
-        "passenger": "ref(node)",
-        "sixth_tick": "int"
+        "clock_ns": "int",
+        "passenger": "ref(node)"
       },
       "required_perm": "write"
     },

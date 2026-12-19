@@ -12,10 +12,10 @@ actions:
   note: { op: story.nightbus.RecordNote, label: 记一笔, defaults: { passenger: $actor } }
   sign: { op: story.nightbus.RegisterDestination, label: 行程登记, defaults: { passenger: $actor } }
   crop: { op: story.nightbus.ObserveCycle, label: 观测一轮, defaults: { passenger: $actor } }
-  flash: { op: story.nightbus.EmitSignal, label: 自选缺口, defaults: { passenger: $actor } }
+  flash: { op: story.nightbus.EmitSignal, label: 发测波段信号, defaults: { passenger: $actor } }
   old_signal: { op: story.nightbus.SeedSignal, label: 载入旧讯 }
-  wait: { op: story.nightbus.WaitUntil, label: 等到指定刻度, defaults: { passenger: $actor } }
-  run: { op: story.nightbus.DispatchRun, label: 封签发车, defaults: { passenger: $actor } }
+  wait: { op: story.nightbus.WaitUntil, label: 推进精密钟, defaults: { passenger: $actor } }
+  run: { op: story.nightbus.DispatchRun, label: 封签对表, defaults: { passenger: $actor } }
   unseal: { op: story.nightbus.UnsealRun, label: 回站拆封, defaults: { passenger: $actor } }
   expand: { op: story.nightbus.ExpandPlace, label: 拓新地点 }
   link: { op: story.nightbus.ConnectPlaces, label: 连新通路 }
@@ -60,32 +60,32 @@ modules:
         - { field: nutrient, label: 养分 }
   light:
     kind: query
-    title: 报班信号房 · 每刻六格，-1 未到
+    title: 观天信号房 · 连续色散（远讯可按秒计，内部单位 ns，-1 未到）
     source: { op: story.nightbus.SignalReadings, params: { passenger: $actor } }
     viz:
       type: table
       columns:
-        - { field: signal, label: 灯 }
-        - { field: now, label: 现在 }
-        - { field: distance, label: 距离 }
-        - { field: sent_at, label: 发出 }
-        - { field: violet, label: 紫 }
-        - { field: green, label: 绿 }
-        - { field: red, label: 红 }
+        - { field: signal, label: 脉冲 }
+        - { field: band, label: 波段 }
+        - { field: k_milli, label: 波数‰ }
+        - { field: nu_milli, label: 频率‰ }
+        - { field: vg_milli, label: 群速‰ }
+        - { field: dist_m, label: 距离m }
+        - { field: travel_ns, label: 耗时ns }
+        - { field: arrival_ns, label: 到达ns }
         - { field: pattern, label: 缺口 }
   clocks:
     kind: query
-    title: 修车棚 · -1 未拆封
+    title: 精密对表台 · 需在钟楼/邮轨总站/发射场挂载（ps 正偏，-1 未拆封）
     source: { op: story.nightbus.RunLog, params: { passenger: $actor } }
     viz:
       type: table
       columns:
         - { field: run, label: 单 }
         - { field: seal, label: 封签 }
-        - { field: station_leg, label: 每程站钟 }
-        - { field: distance, label: 路程 }
-        - { field: round_station, label: 往返站钟 }
-        - { field: round_vehicle, label: 往返车钟 }
+        - { field: speed_mps, label: 车速m/s }
+        - { field: round_s, label: 往返s }
+        - { field: delta_ps, label: 钟差ps }
   station_graph:
     kind: world_graph
     title: 驿站路网图（裁剪视图）
