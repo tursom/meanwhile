@@ -8,7 +8,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from pydantic import TypeAdapter, ValidationError
 import pytest
 
-from meanwhile.apps.core.studio_assets import presets
+from meanwhile.apps.core.studio_assets import presets, read_view, views
 from meanwhile.contracts import ErrorEnvelope
 from meanwhile.contracts.studio import MAX_SOURCE_BYTES, StudioConfig
 from meanwhile.sdk.mw import read_packs
@@ -157,7 +157,7 @@ def test_sparse_roundtrip_sse_cross_branch_cas_and_quota(server):
     s.call(W + '/fork', dict(name='other', expected_rev=1), 'manage')
     initial = _get(s)
     before = s.call(W, token='manage')
-    assert initial.keys() == {'instance_id', 'branch', 'at', 'lock_id', 'config_revision', 'source', 'configs', 'warnings'}
+    assert initial.keys() == {'instance_id', 'branch', 'at', 'lock_id', 'config_revision', 'source', 'configs', 'views', 'warnings'}
     assert before['instance_id'] == initial['instance_id']
     req = Request(s.url + '/api/v2/events', headers={'Authorization': 'Bearer ' + s.tokens['manage']})
     with build_opener(ProxyHandler({})).open(req, timeout=5) as stream:
@@ -318,3 +318,70 @@ def test_layout_and_strict_source_vectors():
                                               viz=dict(type='raw'))})]:
         with pytest.raises(ValidationError):
             adapter.validate_python(bad)
+
+
+def test_pack_views_discovery_isolation_and_http_endpoint(tmp_path):
+    pack = _pack(tmp_path, 'api', DOC)
+    good_dir = pack / 'views' / 'bridge'
+    good_dir.mkdir(parents=True)
+    manifest = dict(format='meanwhile.studio.view/1', id='bridge', title='Bridge',
+                    match_packs=['bench'], allowed_actions=['bench.Tell'], height=400)
+    (good_dir / 'manifest.json').write_text(json.dumps(manifest))
+    (good_dir / 'index.html').write_text('<!doctype html><html><body>ok</body></html>')
+
+    # Directory/id mismatch and duplicate IDs must be rejected or isolated.
+    bad_dir = pack / 'views' / 'mismatch'
+    bad_dir.mkdir(parents=True)
+    (bad_dir / 'manifest.json').write_text(json.dumps(dict(manifest, id='other')))
+    (bad_dir / 'index.html').write_text('<html></html>')
+
+    warnings = []
+    discovered = views(tmp_path, {'bench'}, warnings)
+    assert [v.id for v in discovered] == ['bridge']
+    assert len(discovered[0].sha256) == 64
+    assert len(warnings) == 1
+    assert not views(tmp_path, set(), [])
+    bundle = read_view(tmp_path, {'bench'}, 'bridge')
+    assert bundle is not None and '<body>ok</body>' in bundle.html
+    assert read_view(tmp_path, set(), 'bridge') is None
+
+    # Shipped km.api view is exposed only when km.api is locked.
+    with ephemeral_server(store_backend='sqlite') as s:
+        s.call(ROOT, dict(id='km', packs=['km.api']), 'manage')
+        cfg = s.call(f'{ROOT}/km/studio-config?branch=main&at=0', token='manage')
+        assert any(v['id'] == 'api-commit-bridge' for v in cfg['views'])
+        fetched = s.call(f'{ROOT}/km/studio-views/api-commit-bridge?branch=main&at=0', token='manage')
+        assert fetched['manifest']['id'] == 'api-commit-bridge'
+        assert 'api-pay' in fetched['html']
+        s.call(ROOT, dict(id='plain', packs=['std.time_stepped']), 'manage')
+        plain_cfg = s.call(f'{ROOT}/plain/studio-config?branch=main&at=0', token='manage')
+        assert plain_cfg['views'] == []
+        s.call(f'{ROOT}/plain/studio-views/api-commit-bridge?branch=main&at=0', token='manage', expected=404)
+
+
+def test_graph_dag_and_custom_module_validation(server):
+    s = server
+    current = _get(s)
+    extended = dict(
+        EMPTY, id='ext',
+        variables=dict(page=dict(label='页', type='ref(node)', default='page')),
+        actions=dict(tell=dict(op='bench.Tell')),
+        modules=dict(
+            g=dict(kind='query', title='关系图', source=dict(op='bench.Read', params=dict(page='$page')),
+                   viz=dict(type='graph', source_field='a', target_field='b', label_field='r', click_set_var='page')),
+            d=dict(kind='query', title='轨道', source=dict(op='bench.Read', params=dict(page='$page')),
+                   viz=dict(type='dag', id_field='id', parent_field='parent', chips_field='apis', click_set_var='page')),
+            c=dict(kind='custom', title='自定义', view='bridge',
+                   sources=dict(main=dict(op='bench.Read', params=dict(page='$page'))),
+                   params=dict(page='$page'), actions=dict(tell='tell')),
+        ),
+        workspace=dict(default_tabs=[dict(page='home')],
+                       pages=dict(home=dict(title='主页', layout=dict(
+                           type='stack', children=[dict(module='g'), dict(module='d'), dict(module='c')])))),
+    )
+    saved = _put(s, current, extended)
+    assert saved['source'] == 'custom'
+    bad_custom = deepcopy(extended)
+    bad_custom['modules']['c']['sources']['main'] = dict(op='bench.Tell')
+    err = ErrorEnvelope.model_validate(_put(s, saved, bad_custom, 422)).error
+    assert err.code == 'SCHEMA_INVALID' and err.written is False

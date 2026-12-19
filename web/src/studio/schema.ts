@@ -64,21 +64,58 @@ export type LayoutNode =
   | { type: 'stack'; gap?: 'sm' | 'md'; children: LayoutChild[] }
   | { type: 'tabs'; children: Array<{ title: string } & LayoutChild> }
 export type LayoutChild = LayoutNode | { module: string | ModuleSpec }
+export interface ModuleSource { op: string; params?: Bindings; auto_run?: boolean }
 export type ModuleSpec = { title: string; size?: 'auto' | 'sm' | 'md' | 'lg' } & (
-  | { kind: 'query'; source: { op: string; params?: Bindings; auto_run?: boolean }; viz: VizSpec; action?: never }
-  | { kind: 'form'; action: string | ActionPreset; source?: never; viz?: never }
+  | { kind: 'query'; source: ModuleSource; viz: VizSpec; action?: never; view?: never; sources?: never; params?: never; actions?: never }
+  | { kind: 'form'; action: string | ActionPreset; source?: never; viz?: never; view?: never; sources?: never; params?: never; actions?: never }
+  | {
+      kind: 'custom'
+      view: string
+      sources?: Record<string, ModuleSource>
+      params?: Bindings
+      actions?: Record<string, string | ActionPreset>
+      source?: never
+      viz?: never
+      action?: never
+    }
 )
 export type FieldSpec = { field: string; label?: string } & (
   | { click_set_var?: string; click_open_page?: never }
   | { click_set_var?: never; click_open_page: OpenPageAction }
 )
 export interface RowAction { label: string; action: string | ActionPreset; bind?: Bindings }
+export type GraphViz = {
+  type: 'graph'
+  source_field: string
+  target_field: string
+  label_field?: string
+  group_field?: string
+  empty_text?: string
+} & (
+  | { click_set_var?: string; click_open_page?: never }
+  | { click_set_var?: never; click_open_page: OpenPageAction }
+)
+export type DagViz = {
+  type: 'dag'
+  id_field: string
+  parent_field: string
+  label_field?: string
+  branch_field?: string
+  chips_field?: string
+  meta_fields?: string[]
+  empty_text?: string
+} & (
+  | { click_set_var?: string; click_open_page?: never }
+  | { click_set_var?: never; click_open_page: OpenPageAction }
+)
 export type VizSpec =
   | { type: 'stat'; field: string; unit?: string; empty_text?: string }
   | { type: 'kv'; fields?: FieldSpec[] }
   | { type: 'table'; columns: FieldSpec[]; row_actions?: RowAction[]; empty_text?: string }
   | { type: 'feed'; text_field: string; title_field?: string; meta_fields?: string[] }
   | { type: 'raw' }
+  | GraphViz
+  | DagViz
 
 export interface TabInstance {
   id: string
@@ -189,12 +226,16 @@ const variables = record(variable, (v, p) => {
     options_from: shape({ op: name, value_field: name }, { params: bindings(), label_field: text }),
   })(v, p)
 })
+const viewId: Check = (v, p) => {
+  if (typeof v !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v) || v.includes('..')) fail(p, '视图 ID 无效')
+}
+const clickOpen = shape({ page: reference }, { bind: bindings('row') })
+const querySource = shape({ op: name }, { params: bindings(), auto_run: bool })
 const action = shape({ op: name }, { label: text, defaults: bindings(), hidden_params: list(name) })
 const field: Check = (v, p) => {
   const item = object(v, p)
   if ('click_set_var' in item && 'click_open_page' in item) fail(p, '点击事件不能同时设置变量和打开页面')
-  shape({ field: name }, { label: text, click_set_var: variable,
-    click_open_page: shape({ page: reference }, { bind: bindings('row') }) })(item, p)
+  shape({ field: name }, { label: text, click_set_var: variable, click_open_page: clickOpen })(item, p)
 }
 const viz: Check = (v, p) => {
   const item = object(v, p)
@@ -206,14 +247,28 @@ const viz: Check = (v, p) => {
     })(v, p)
     case 'feed': return shape({ type: text, text_field: name }, { title_field: name, meta_fields: list(name) })(v, p)
     case 'raw': return shape({ type: text })(v, p)
+    case 'graph':
+      if ('click_set_var' in item && 'click_open_page' in item) fail(p, '点击事件不能同时设置变量和打开页面')
+      return shape({ type: text, source_field: name, target_field: name }, {
+        label_field: name, group_field: name, click_set_var: variable, click_open_page: clickOpen, empty_text: text,
+      })(v, p)
+    case 'dag':
+      if ('click_set_var' in item && 'click_open_page' in item) fail(p, '点击事件不能同时设置变量和打开页面')
+      return shape({ type: text, id_field: name, parent_field: name }, {
+        label_field: name, branch_field: name, chips_field: name, meta_fields: list(name),
+        click_set_var: variable, click_open_page: clickOpen, empty_text: text,
+      })(v, p)
     default: fail(p, '未知展示类型')
   }
 }
 const moduleSpec: Check = (v, p) => {
   const optional = { size: choices('auto', 'sm', 'md', 'lg') }
-  if (object(v, p).kind === 'form') return shape({ title: text, kind: text, action: inline(action) }, optional)(v, p)
-  shape({ title: text, kind: choices('query'), viz,
-    source: shape({ op: name }, { params: bindings(), auto_run: bool }) }, optional)(v, p)
+  const kind = object(v, p).kind
+  if (kind === 'form') return shape({ title: text, kind: text, action: inline(action) }, optional)(v, p)
+  if (kind === 'custom') return shape({ title: text, kind: text, view: viewId }, {
+    ...optional, sources: record(local, querySource), params: bindings(), actions: record(local, inline(action)),
+  })(v, p)
+  shape({ title: text, kind: choices('query'), viz, source: querySource }, optional)(v, p)
 }
 function layout(depth = 1, parent?: Bindings): Check {
   return (v, p) => {
@@ -317,9 +372,20 @@ function rewrite(config: StudioConfig, rename: (key: string) => string) {
       if (typeof spec.action === 'string') spec.action = rename(spec.action)
       return
     }
+    if (spec.kind === 'custom') {
+      if (spec.actions) {
+        for (const [key, item] of Object.entries(spec.actions)) {
+          if (typeof item === 'string') spec.actions[key] = rename(item)
+        }
+      }
+      return
+    }
     for (const field of fields(spec.viz)) {
       const open = field.click_open_page
       if (open) open.page = rename(open.page)
+    }
+    if ((spec.viz.type === 'graph' || spec.viz.type === 'dag') && spec.viz.click_open_page) {
+      spec.viz.click_open_page.page = rename(spec.viz.click_open_page.page)
     }
     if (spec.viz.type === 'table') for (const row of spec.viz.row_actions ?? []) {
       if (typeof row.action === 'string') row.action = rename(row.action)
@@ -516,15 +582,32 @@ function validate(config: StudioConfig, schema: S['CompiledSummary'], warnings: 
     const spec = typeof ref === 'string' ? get(modules, ref) : ref
     if (!spec) { diagnostics.add(`${path}：未知模块`); return }
     if (spec.kind === 'form') return check(path, () => preset(spec.action, env))
+    if (spec.kind === 'custom') {
+      for (const [key, src] of Object.entries(spec.sources ?? {})) check(`${path}.sources.${key}`, () => query(src, env))
+      for (const [key, value] of Object.entries(spec.params ?? {})) {
+        check(`${path}.params.${key}`, () => {
+          if (typeof value === 'string' && value.startsWith('$')) {
+            if (value.startsWith('$row.') || !get(env, value.slice(1))) fail(key, `未声明变量 ${value}`)
+          }
+        })
+      }
+      for (const [key, act] of Object.entries(spec.actions ?? {})) check(`${path}.actions.${key}`, () => preset(act, env))
+      return
+    }
     check(path, () => query(spec.source, env))
-    for (const field of fields(spec.viz)) check(`${path}.${field.field}`, () => {
-      if (field.click_set_var && !get(variables, field.click_set_var)) fail(field.click_set_var, '未知全局变量')
-      const open = field.click_open_page
-      if (!open) return
-      const target = get(workspace.pages, open.page)
-      if (!target) fail(open.page, '未知目标页面')
-      argumentsOf(open.page, types(target.params), open.bind ?? {}, env)
-    })
+    function checkClick(clickPath: string, clickSetVar?: string, clickOpenPage?: OpenPageAction) {
+      check(clickPath, () => {
+        if (clickSetVar && !get(variables, clickSetVar)) fail(clickSetVar, '未知全局变量')
+        if (!clickOpenPage) return
+        const target = get(workspace.pages, clickOpenPage.page)
+        if (!target) fail(clickOpenPage.page, '未知目标页面')
+        argumentsOf(clickOpenPage.page, types(target.params), clickOpenPage.bind ?? {}, env)
+      })
+    }
+    for (const field of fields(spec.viz)) checkClick(`${path}.${field.field}`, field.click_set_var, field.click_open_page)
+    if (spec.viz.type === 'graph' || spec.viz.type === 'dag') {
+      checkClick(path, spec.viz.click_set_var, spec.viz.click_open_page)
+    }
     if (spec.viz.type === 'table') for (const row of spec.viz.row_actions ?? []) {
       check(`${path}.${row.label}`, () => preset(row.action, env, row.bind))
     }

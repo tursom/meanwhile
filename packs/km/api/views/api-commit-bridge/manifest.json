@@ -1,0 +1,10 @@
+{
+  "format": "meanwhile.studio.view/1",
+  "id": "api-commit-bridge",
+  "title": "提交与接口桥接图",
+  "description": "随 km.api 资源包分发的隔离沙箱视图：左栏展示提交轨道，右栏展示接口与调用方，悬停或选中时动态点亮跨栏贝塞尔桥接连线。",
+  "match_packs": ["km.api"],
+  "allowed_queries": ["km.api.BindingCheck", "km.api.Readers"],
+  "allowed_actions": ["km.api.Confirm"],
+  "height": 390
+}

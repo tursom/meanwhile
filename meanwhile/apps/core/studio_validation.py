@@ -149,6 +149,16 @@ def validate_override(config: StudioConfig, schema: CompiledSummary):
         if item['kind'] == 'form':
             action(item['action'], env)
             return
+        if item['kind'] == 'custom':
+            for source in item.get('sources', {}).values():
+                query(source, env)
+            for value in item.get('params', {}).values():
+                if isinstance(value, str) and value.startswith('$'):
+                    if value.startswith('$row.') or value[1:] not in env:
+                        _invalid(f'incompatible Studio binding: custom param got {value}')
+            for preset in item.get('actions', {}).values():
+                action(preset, env)
+            return
         query(item['source'], env)
         viz = item['viz']
         for field in viz.get('columns', viz.get('fields', [])):
@@ -156,6 +166,11 @@ def validate_override(config: StudioConfig, schema: CompiledSummary):
                 _invalid('click target is not a global variable')
             if 'click_open_page' in field:
                 open_page(field['click_open_page'], env)
+        if viz['type'] in ('graph', 'dag'):
+            if 'click_set_var' in viz and viz['click_set_var'] not in variables:
+                _invalid('click target is not a global variable')
+            if 'click_open_page' in viz:
+                open_page(viz['click_open_page'], env)
         for row in viz.get('row_actions', []):
             action(row['action'], env, row.get('bind'))
 

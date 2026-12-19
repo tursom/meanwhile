@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react'
 import type { ReadQueries } from './studioData'
 import type { components } from '../gen/api'
-import type { StudioClient } from './client'
+import type { StudioClient, StudioViewSummary } from './client'
 import type { StudioConfig } from './schema'
 import type { Value } from './workbenchValues'
 
@@ -15,6 +15,8 @@ export interface StudioState {
   lock: string
   schema: components['schemas']['CompiledSummary']
   config: StudioConfig
+  principal?: string
+  views?: StudioViewSummary[]
   variables: Record<string, unknown>
   setVariable(name: string, value: unknown): void
   selection?: Value

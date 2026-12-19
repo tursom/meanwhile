@@ -52,6 +52,15 @@ modules:
     title: 历史经验
     source: { op: km.api.Lessons, params: { text: $text, current: $current } }
     viz: { type: feed, text_field: outcome, title_field: source, meta_fields: [validation, historical, current] }
+  commit_bridge:
+    kind: custom
+    title: 提交与接口桥接图
+    view: api-commit-bridge
+    sources:
+      bindings: { op: km.api.BindingCheck, params: { link: $link, target: $target } }
+      readers: { op: km.api.Readers, params: { definition: $definition } }
+    actions:
+      confirm: confirm
 workspace:
   default_tabs: [{ page: api_overview, pinned: true }]
   pages:
@@ -71,3 +80,7 @@ workspace:
       params:
         definition: { label: 接口定义, type: ref(node) }
       layout: { type: stack, children: [{ module: readers }] }
+    api_bridge:
+      title: 提交与接口桥接
+      toolbar: [confirm]
+      layout: { type: stack, children: [{ module: commit_bridge }] }

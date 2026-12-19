@@ -3,8 +3,11 @@ import {
   useState, useSyncExternalStore, type ReactNode,
 } from 'react'
 import type { components } from '../gen/api'
-import { Activity, AlertCircle, Braces, FileText, List, Play, RefreshCw, Search, SlidersHorizontal, Table as TableIcon, TriangleAlert, X } from 'lucide-react'
+import { Activity, AlertCircle, Braces, FileText, GitCommitHorizontal, List, Network, Play, Puzzle, RefreshCw, Search, SlidersHorizontal, Table as TableIcon, TriangleAlert, X } from 'lucide-react'
 import { useStudio, type StudioState } from './context'
+import { CustomViewHost } from './CustomViewHost'
+import { DagViz } from './DagViz'
+import { GraphViz } from './GraphViz'
 import type {
   ActionPreset, FieldSpec, LayoutChild, LayoutNode, ModuleSpec, TabInstance, VariableSpec, VizSpec,
 } from './schema'
@@ -262,7 +265,7 @@ function Table({ viz, rows, path }: { viz: Extract<VizSpec, { type: 'table' }>; 
   </div>
 }
 
-function visualize(viz: VizSpec, data: Value, path: string) {
+function visualize(viz: VizSpec, data: Value, path: string, studio: StudioState, tab?: TabInstance) {
   if (viz.type === 'raw') return <pre>{JSON.stringify(data, null, 2)}</pre>
   const rows = toRows(data), row = rows[0]
   if (!row) return <p className="sw-hint">{('empty_text' in viz && viz.empty_text) || '暂无数据'}</p>
@@ -277,23 +280,30 @@ function visualize(viz: VizSpec, data: Value, path: string) {
       {!!viz.meta_fields?.length && <div className="sw-feed-meta">{viz.meta_fields.map(field =>
         <small key={field}><span>{field}</span><CellValue row={record} spec={{ field }}/></small>)}</div>}
     </article>)}</div>
+    case 'graph': return <GraphViz viz={viz} rows={rows} studio={studio} tab={tab}/>
+    case 'dag': return <DagViz viz={viz} rows={rows} studio={studio} tab={tab}/>
   }
 }
 
 export function Widget({ module, path }: { module: string | ModuleSpec; path: string }) {
-  const { config } = useStudio(), tab = useContext(Page)
+  const studio = useStudio(), tab = useContext(Page)
+  const { config } = studio
   const spec = typeof module === 'string' ? own(config.modules, module) : module
   const scroll = useScroll(path)
-  const Icon = spec?.kind === 'query' ? { stat: Activity, table: TableIcon, kv: List, feed: FileText, raw: Braces }[spec.viz.type] : SlidersHorizontal
+  const Icon = spec?.kind === 'query'
+    ? { stat: Activity, table: TableIcon, kv: List, feed: FileText, raw: Braces, graph: Network, dag: GitCommitHorizontal }[spec.viz.type]
+    : spec?.kind === 'custom' ? Puzzle : SlidersHorizontal
   return <div className="sw-widget" role="region" aria-label={spec?.title} data-size={spec?.size} data-kind={spec?.kind}>
     {!spec ? <div className="sw-widget-body"><Problem error={`未知模块 ${module}`}/></div> : <>
       <div className="sw-widget-head">
         <h3><Icon size={14}/><span>{spec.title}</span></h3>
         {spec.kind === 'query' && <small className="sw-widget-op" title={spec.source.op}>{spec.source.op.split('.').at(-1)}</small>}
+        {spec.kind === 'custom' && <small className="sw-widget-op" title={`随包视图 ${spec.view}`}>{spec.view}</small>}
       </div>
       <div className="sw-widget-body" ref={scroll}>
         {spec.kind === 'form' ? <InlineForm action={spec.action} path={path}/> :
-          <Query source={spec.source} path={path} tab={tab}>{done => visualize(spec.viz, done.data, path)}</Query>}
+          spec.kind === 'custom' ? <CustomViewHost spec={spec} studio={studio} tab={tab}/> :
+          <Query source={spec.source} path={path} tab={tab}>{done => visualize(spec.viz, done.data, path, studio, tab)}</Query>}
       </div>
     </>}
   </div>

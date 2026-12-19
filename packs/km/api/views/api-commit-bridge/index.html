@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>提交与接口桥接图</title>
+  <style>
+    :root {
+      --bg: #0f1115; --bg-elev: #161920; --bg-card: #1c2029; --bg-input: #11141b;
+      --border: #2b313f; --border-strong: #3e475c; --text: #e7eaf0; --muted: #9aa3b2;
+      --dim: #6e7787; --accent: #d4a36a; --accent-soft: rgb(212 163 106 / 14%);
+      --accent-line: rgb(212 163 106 / 35%); --ok: #52c48c; --danger: #e58084;
+      --info: #6ea8fe; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; }
+    body {
+      font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
+      color: var(--text); background: var(--bg-input); padding: 10px;
+    }
+    .bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--border);
+    }
+    .bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 4px;
+      font: 11px/1.3 var(--mono); background: var(--bg-card); border: 1px solid var(--border); color: var(--muted);
+    }
+    .pill-accent { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+    button {
+      font: inherit; font-size: 11.5px; color: var(--text); background: var(--bg-card);
+      border: 1px solid var(--border-strong); border-radius: 5px; padding: 3px 8px; cursor: pointer;
+    }
+    button:hover { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); }
+    button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+    .stage {
+      position: relative; display: grid; grid-template-columns: minmax(0, 1.05fr) 72px minmax(0, 1fr);
+      gap: 0; align-items: start;
+    }
+    .col {
+      display: flex; flex-direction: column; gap: 5px; position: relative; z-index: 2; min-width: 0;
+    }
+    .col-title {
+      font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .03em;
+      padding: 0 2px 4px; border-bottom: 1px solid var(--border);
+    }
+    .item {
+      display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 6px;
+      background: var(--bg-card); border: 1px solid var(--border); cursor: pointer;
+      transition: border-color .12s, background-color .12s, opacity .12s; min-width: 0;
+    }
+    .item:hover, .item.active { border-color: var(--accent); background: var(--accent-soft); }
+    .item.dim { opacity: .34; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--accent); }
+    .dot-info { background: var(--info); }
+    .dot-danger { background: var(--danger); }
+    .item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .item-title { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .item-sub { font: 11px/1.2 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tag {
+      font: 10.5px/1.2 var(--mono); padding: 1px 5px; border-radius: 4px; flex: none;
+      background: var(--bg-elev); border: 1px solid var(--border); color: var(--muted);
+    }
+    .tag-danger { color: var(--danger); border-color: rgb(229 128 132 / 40%); }
+    .tag-ok { color: var(--ok); border-color: rgb(82 196 140 / 35%); }
+    .bridge-svg {
+      position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; overflow: visible;
+    }
+    .bridge-path { fill: none; stroke: var(--accent); stroke-width: 1.8; opacity: .88; }
+    .bridge-path.conflict { stroke: var(--danger); stroke-dasharray: 4 3; }
+    .bridge-path.subtle { stroke: var(--border-strong); stroke-width: 1.1; opacity: .38; }
+    .empty {
+      padding: 18px 12px; text-align: center; color: var(--muted);
+      border: 1px dashed var(--border-strong); border-radius: 6px; display: grid; gap: 8px; justify-items: center;
+    }
+    @media (max-width: 520px) {
+      .stage { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+      .bridge-svg { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <div class="bar-left">
+      <span class="pill" id="ctx">等待宿主同步…</span>
+      <span class="pill pill-accent" id="mode-badge" hidden>演示预览（非当前工作区真实数据）</span>
+    </div>
+    <div class="bar-left">
+      <button type="button" id="demo-btn" aria-pressed="false">切换演示数据</button>
+      <button type="button" id="confirm-btn" hidden>预填确认映射</button>
+    </div>
+  </div>
+  <div id="root"></div>
+  <script>
+    (function () {
+      var state = { context: null, sources: {}, actions: [], demo: false, focus: null };
+      var DEMO = {
+        commits: [
+          { id: 'rev-c91a2f', branch: 'main', title: '修复支付字段传输类型', tone: 'danger' },
+          { id: 'rev-b40e11', branch: 'feat-v2', title: '新增收货地址拆分字段', tone: 'info' },
+          { id: 'rev-a82c04', branch: 'main', title: '订单服务升级调用点', tone: 'accent' },
+          { id: 'rev-7f19d0', branch: 'main', title: '首次定义支付与订单接口', tone: 'accent' }
+        ],
+        apis: [
+          { id: 'api-pay', title: 'POST /pay', sub: '调用方：订单服务 · checkout.ts', conflict: true },
+          { id: 'api-order', title: 'POST /order', sub: '调用方：结算页 · cart.ts', conflict: false },
+          { id: 'api-addr', title: 'GET /address', sub: '调用方：物流服务 · ship.ts', conflict: false }
+        ],
+        links: [
+          { commit: 'rev-c91a2f', api: 'api-pay', conflict: true },
+          { commit: 'rev-b40e11', api: 'api-order', conflict: false },
+          { commit: 'rev-b40e11', api: 'api-addr', conflict: false },
+          { commit: 'rev-a82c04', api: 'api-pay', conflict: false },
+          { commit: 'rev-7f19d0', api: 'api-pay', conflict: false },
+          { commit: 'rev-7f19d0', api: 'api-order', conflict: false }
+        ]
+      };
+
+      function unwrapText(val) {
+        if (val == null) return '';
+        if (typeof val !== 'object') return String(val);
+        if (val.t === 'null') return '';
+        if (val.t === 'ref' && val.v && val.v.id) return String(val.v.id.id);
+        if ('v' in val) return typeof val.v === 'object' ? JSON.stringify(val.v) : String(val.v);
+        return JSON.stringify(val);
+      }
+
+      function rowsOf(src) {
+        if (!src || src.status !== 'done' || !src.data) return [];
+        var d = src.data;
+        if (d.t === 'list' && Array.isArray(d.v)) return d.v.map(function (x) { return x && x.t === 'map' ? x.v : { value: x }; });
+        if (d.t === 'map' && d.v) return [d.v];
+        return [];
+      }
+
+      function buildModel() {
+        if (state.demo) return DEMO;
+        var commits = new Map(), apis = new Map(), links = [];
+        var bindingRows = rowsOf(state.sources.bindings);
+        var readerRows = rowsOf(state.sources.readers);
+        var ctxRev = state.context ? 'rev-' + state.context.revision : 'rev-head';
+        bindingRows.forEach(function (r, idx) {
+          var defText = unwrapText(r.definition) || ('definition-' + idx);
+          var callText = unwrapText(r.call) || 'call';
+          var conflict = r.wireConflict && r.wireConflict.v === true;
+          var cid = ctxRev;
+          if (!commits.has(cid)) commits.set(cid, { id: cid, branch: (state.context && state.context.branch) || 'main', title: '当前绑定核对快照', tone: conflict ? 'danger' : 'accent' });
+          if (!apis.has(defText)) apis.set(defText, { id: defText, title: defText, sub: '调用：' + callText, conflict: conflict, raw: r.definition });
+          links.push({ commit: cid, api: defText, conflict: conflict });
+        });
+        readerRows.forEach(function (r, idx) {
+          var rev = unwrapText(r.revision) || ctxRev;
+          var app = unwrapText(r.application) || ('app-' + idx);
+          var site = unwrapText(r.site) || '';
+          var aid = 'reader:' + app + ':' + site;
+          if (!commits.has(rev)) commits.set(rev, { id: rev, branch: (state.context && state.context.branch) || 'main', title: '调用方版本 ' + rev, tone: 'info' });
+          if (!apis.has(aid)) apis.set(aid, { id: aid, title: app, sub: site || '调用位置', conflict: false, raw: r.application });
+          links.push({ commit: rev, api: aid, conflict: false });
+        });
+        return { commits: Array.from(commits.values()), apis: Array.from(apis.values()), links: links };
+      }
+
+      function drawBridges(stage, svg, links) {
+        svg.innerHTML = '';
+        var rect = stage.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        svg.setAttribute('viewBox', '0 0 ' + rect.width + ' ' + rect.height);
+        links.forEach(function (link) {
+          var left = stage.querySelector('[data-commit="' + CSS.escape(link.commit) + '"]');
+          var right = stage.querySelector('[data-api="' + CSS.escape(link.api) + '"]');
+          if (!left || !right) return;
+          var active = !state.focus || (state.focus.kind === 'commit' && state.focus.id === link.commit) || (state.focus.kind === 'api' && state.focus.id === link.api);
+          if (state.focus && !active) return;
+          var lr = left.getBoundingClientRect(), rr = right.getBoundingClientRect();
+          var x1 = lr.right - rect.left, y1 = lr.top + lr.height / 2 - rect.top;
+          var x2 = rr.left - rect.left, y2 = rr.top + rr.height / 2 - rect.top;
+          var dx = Math.max(24, (x2 - x1) * 0.55);
+          var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2);
+          path.setAttribute('class', 'bridge-path' + (link.conflict ? ' conflict' : '') + (!state.focus ? ' subtle' : ''));
+          svg.appendChild(path);
+        });
+      }
+
+      function render() {
+        var root = document.getElementById('root');
+        var ctxEl = document.getElementById('ctx');
+        var modeBadge = document.getElementById('mode-badge');
+        var demoBtn = document.getElementById('demo-btn');
+        var confirmBtn = document.getElementById('confirm-btn');
+        if (state.context) {
+          ctxEl.textContent = state.context.workspace + ' / ' + state.context.branch + ' · 修订 ' + state.context.revision;
+        }
+        modeBadge.hidden = !state.demo;
+        demoBtn.setAttribute('aria-pressed', String(state.demo));
+        confirmBtn.hidden = !state.actions.some(function (a) { return a.alias === 'confirm'; });
+
+        var model = buildModel();
+        if (!model.commits.length && !model.apis.length) {
+          root.innerHTML = '<div class="empty"><strong>暂无绑定或调用方数据</strong><span>请在左侧变量栏填写绑定边、目标定义或接口定义，或点击右上角「切换演示数据」预览桥接交互。</span></div>';
+          reportHeight();
+          return;
+        }
+
+        var connectedCommits = new Set(), connectedApis = new Set();
+        if (state.focus) {
+          model.links.forEach(function (l) {
+            if (state.focus.kind === 'commit' && l.commit === state.focus.id) { connectedCommits.add(l.commit); connectedApis.add(l.api); }
+            if (state.focus.kind === 'api' && l.api === state.focus.id) { connectedCommits.add(l.commit); connectedApis.add(l.api); }
+          });
+        }
+
+        var stage = document.createElement('div');
+        stage.className = 'stage';
+        var leftCol = document.createElement('div');
+        leftCol.className = 'col';
+        leftCol.innerHTML = '<div class="col-title">提交轨道 (' + model.commits.length + ')</div>';
+        model.commits.forEach(function (c) {
+          var el = document.createElement('div');
+          var isActive = state.focus && state.focus.kind === 'commit' && state.focus.id === c.id;
+          var isDim = state.focus && !connectedCommits.has(c.id);
+          el.className = 'item' + (isActive ? ' active' : '') + (isDim ? ' dim' : '');
+          el.setAttribute('data-commit', c.id);
+          el.innerHTML = '<span class="dot dot-' + (c.tone || 'accent') + '"></span>' +
+            '<div class="item-main"><span class="item-title"></span><span class="item-sub"></span></div>' +
+            '<span class="tag"></span>';
+          el.querySelector('.item-title').textContent = c.title;
+          el.querySelector('.item-sub').textContent = c.id;
+          el.querySelector('.tag').textContent = c.branch;
+          el.addEventListener('mouseenter', function () { state.focus = { kind: 'commit', id: c.id }; render(); });
+          el.addEventListener('click', function () {
+            state.focus = (state.focus && state.focus.id === c.id) ? null : { kind: 'commit', id: c.id };
+            render();
+          });
+          leftCol.appendChild(el);
+        });
+
+        var spacer = document.createElement('div');
+        var rightCol = document.createElement('div');
+        rightCol.className = 'col';
+        rightCol.innerHTML = '<div class="col-title">关联接口与调用方 (' + model.apis.length + ')</div>';
+        model.apis.forEach(function (a) {
+          var el = document.createElement('div');
+          var isActive = state.focus && state.focus.kind === 'api' && state.focus.id === a.id;
+          var isDim = state.focus && !connectedApis.has(a.id);
+          el.className = 'item' + (isActive ? ' active' : '') + (isDim ? ' dim' : '');
+          el.setAttribute('data-api', a.id);
+          el.innerHTML = '<div class="item-main"><span class="item-title"></span><span class="item-sub"></span></div>' +
+            '<span class="tag ' + (a.conflict ? 'tag-danger' : 'tag-ok') + '"></span>';
+          el.querySelector('.item-title').textContent = a.title;
+          el.querySelector('.item-sub').textContent = a.sub;
+          el.querySelector('.tag').textContent = a.conflict ? '冲突' : '正常';
+          el.addEventListener('mouseenter', function () { state.focus = { kind: 'api', id: a.id }; render(); });
+          el.addEventListener('click', function () {
+            state.focus = (state.focus && state.focus.id === a.id) ? null : { kind: 'api', id: a.id };
+            if (a.raw && window.meanwhileView) window.meanwhileView.send('select', { value: a.raw });
+            render();
+          });
+          rightCol.appendChild(el);
+        });
+
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'bridge-svg');
+        stage.appendChild(leftCol);
+        stage.appendChild(spacer);
+        stage.appendChild(rightCol);
+        stage.appendChild(svg);
+        stage.addEventListener('mouseleave', function () { if (state.focus) { state.focus = null; render(); } });
+
+        root.innerHTML = '';
+        root.appendChild(stage);
+        requestAnimationFrame(function () {
+          drawBridges(stage, svg, model.links);
+          reportHeight();
+        });
+      }
+
+      function reportHeight() {
+        if (!window.meanwhileView) return;
+        var h = Math.max(240, Math.min(820, document.documentElement.scrollHeight + 4));
+        window.meanwhileView.send('resize', { height: h });
+      }
+
+      document.getElementById('demo-btn').addEventListener('click', function () {
+        state.demo = !state.demo;
+        state.focus = null;
+        render();
+      });
+      document.getElementById('confirm-btn').addEventListener('click', function () {
+        if (window.meanwhileView) window.meanwhileView.send('open_action', { action: 'confirm', args: {} });
+      });
+
+      if (window.meanwhileView) {
+        window.meanwhileView.onSync(function (msg) {
+          state.context = msg.context || null;
+          state.sources = msg.sources || {};
+          state.actions = msg.actions || [];
+          render();
+        });
+      }
+      render();
+    })();
+  </script>
+</body>
+</html>

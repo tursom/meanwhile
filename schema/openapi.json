@@ -1586,6 +1586,152 @@
         "title": "Create",
         "type": "object"
       },
+      "CustomModule": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/ActionPreset"
+                }
+              ]
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Actions",
+            "type": "object"
+          },
+          "kind": {
+            "const": "custom",
+            "title": "Kind",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "size": {
+            "enum": [
+              "auto",
+              "sm",
+              "md",
+              "lg"
+            ],
+            "title": "Size",
+            "type": "string"
+          },
+          "sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ModuleSource"
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Sources",
+            "type": "object"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "view": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "View",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "kind",
+          "view"
+        ],
+        "title": "CustomModule",
+        "type": "object"
+      },
+      "DagViz": {
+        "additionalProperties": false,
+        "properties": {
+          "branch_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Branch Field",
+            "type": "string"
+          },
+          "chips_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Chips Field",
+            "type": "string"
+          },
+          "click_open_page": {
+            "$ref": "#/components/schemas/OpenPageAction"
+          },
+          "click_set_var": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Click Set Var",
+            "type": "string"
+          },
+          "empty_text": {
+            "title": "Empty Text",
+            "type": "string"
+          },
+          "id_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id Field",
+            "type": "string"
+          },
+          "label_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Label Field",
+            "type": "string"
+          },
+          "meta_fields": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Meta Fields",
+            "type": "array"
+          },
+          "parent_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Parent Field",
+            "type": "string"
+          },
+          "type": {
+            "const": "dag",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id_field",
+          "parent_field"
+        ],
+        "title": "DagViz",
+        "type": "object"
+      },
       "DefaultTabSpec": {
         "additionalProperties": false,
         "properties": {
@@ -2115,6 +2261,60 @@
         "title": "FormModule",
         "type": "object"
       },
+      "GraphViz": {
+        "additionalProperties": false,
+        "properties": {
+          "click_open_page": {
+            "$ref": "#/components/schemas/OpenPageAction"
+          },
+          "click_set_var": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Click Set Var",
+            "type": "string"
+          },
+          "empty_text": {
+            "title": "Empty Text",
+            "type": "string"
+          },
+          "group_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Group Field",
+            "type": "string"
+          },
+          "label_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Label Field",
+            "type": "string"
+          },
+          "source_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Source Field",
+            "type": "string"
+          },
+          "target_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Target Field",
+            "type": "string"
+          },
+          "type": {
+            "const": "graph",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "source_field",
+          "target_field"
+        ],
+        "title": "GraphViz",
+        "type": "object"
+      },
       "Grid": {
         "additionalProperties": false,
         "properties": {
@@ -2488,6 +2688,7 @@
               {
                 "discriminator": {
                   "mapping": {
+                    "custom": "#/components/schemas/CustomModule",
                     "form": "#/components/schemas/FormModule",
                     "query": "#/components/schemas/QueryModule"
                   },
@@ -2499,6 +2700,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/FormModule"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CustomModule"
                   }
                 ]
               }
@@ -2583,6 +2787,7 @@
               {
                 "discriminator": {
                   "mapping": {
+                    "custom": "#/components/schemas/CustomModule",
                     "form": "#/components/schemas/FormModule",
                     "query": "#/components/schemas/QueryModule"
                   },
@@ -2594,6 +2799,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/FormModule"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CustomModule"
                   }
                 ]
               }
@@ -3029,7 +3237,9 @@
           "viz": {
             "discriminator": {
               "mapping": {
+                "dag": "#/components/schemas/DagViz",
                 "feed": "#/components/schemas/FeedViz",
+                "graph": "#/components/schemas/GraphViz",
                 "kv": "#/components/schemas/KvViz",
                 "raw": "#/components/schemas/RawViz",
                 "stat": "#/components/schemas/StatViz",
@@ -3052,6 +3262,12 @@
               },
               {
                 "$ref": "#/components/schemas/RawViz"
+              },
+              {
+                "$ref": "#/components/schemas/GraphViz"
+              },
+              {
+                "$ref": "#/components/schemas/DagViz"
               }
             ],
             "title": "Viz"
@@ -3615,6 +3831,7 @@
             "additionalProperties": {
               "discriminator": {
                 "mapping": {
+                  "custom": "#/components/schemas/CustomModule",
                   "form": "#/components/schemas/FormModule",
                   "query": "#/components/schemas/QueryModule"
                 },
@@ -3626,6 +3843,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/FormModule"
+                },
+                {
+                  "$ref": "#/components/schemas/CustomModule"
                 }
               ]
             },
@@ -3736,6 +3956,13 @@
             "title": "Source",
             "type": "string"
           },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/StudioViewSummary"
+            },
+            "title": "Views",
+            "type": "array"
+          },
           "warnings": {
             "items": {
               "type": "string"
@@ -3825,6 +4052,95 @@
           }
         },
         "title": "StudioLabels",
+        "type": "object"
+      },
+      "StudioViewBundle": {
+        "additionalProperties": false,
+        "properties": {
+          "html": {
+            "title": "Html",
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/StudioViewSummary"
+          }
+        },
+        "required": [
+          "manifest",
+          "html"
+        ],
+        "title": "StudioViewBundle",
+        "type": "object"
+      },
+      "StudioViewSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_actions": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Allowed Actions",
+            "type": "array"
+          },
+          "allowed_queries": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Allowed Queries",
+            "type": "array"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "height": {
+            "title": "Height",
+            "type": "integer"
+          },
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "match_packs": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Match Packs",
+            "type": "array"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "description",
+          "match_packs",
+          "allowed_queries",
+          "allowed_actions",
+          "height",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "StudioViewSummary",
         "type": "object"
       },
       "StudioWorkspace": {
@@ -6221,6 +6537,84 @@
           }
         },
         "summary": "Put Studio Config"
+      }
+    },
+    "/api/v2/workspaces/{id}/studio-views/{view_id}": {
+      "get": {
+        "operationId": "studio_view_api_v2_workspaces__id__studio_views__view_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "view_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "View Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "default": "main",
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 18446744073709551616,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "At"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioViewBundle"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Studio View"
       }
     },
     "/api/v2/workspaces/{id}/tag": {

@@ -8,6 +8,8 @@ from pydantic import AfterValidator, ConfigDict, Field, model_validator, with_co
 from .protocol import DTO, U64
 
 MAX_SOURCE_BYTES = 512 * 1024
+MAX_VIEW_MANIFEST_BYTES = 32 * 1024
+MAX_VIEW_HTML_BYTES = 512 * 1024
 MAX_SOURCE_NODES = 20000
 MAX_SOURCE_DEPTH = 32
 RESERVED = {'scope', 'branch', 'revision', 'selection', 'row'}
@@ -55,12 +57,19 @@ def _binding(mode):
     return AfterValidator(check)
 
 
+def _view_id(value: str) -> str:
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}', value) or '..' in value:
+        raise ValueError('invalid view identifier')
+    return value
+
+
 # A pattern on the key type would emit patternProperties instead of a typed
 # additionalProperties map in the generated HTTP client.
 Name = Annotated[str, Field(min_length=1, max_length=128), AfterValidator(_name)]
 Reference = Annotated[Name, AfterValidator(_reference)]
 Local = Annotated[Name, AfterValidator(_local)]
 Variable = Annotated[Name, AfterValidator(_variable)]
+ViewId = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_view_id)]
 Bindings = dict[Name, Annotated[Any, _binding('normal')]]
 RowBindings = dict[Name, Annotated[Any, _binding('row')]]
 Positive = Annotated[int, Field(gt=0)]
@@ -159,6 +168,42 @@ class RawViz(TypedDict):
     type: Literal['raw']
 
 
+class GraphViz(TypedDict):
+    type: Literal['graph']
+    source_field: Name
+    target_field: Name
+    label_field: NotRequired[Name]
+    group_field: NotRequired[Name]
+    click_set_var: NotRequired[Variable]
+    click_open_page: NotRequired[OpenPageAction]
+    empty_text: NotRequired[str]
+
+    @model_validator(mode='after')
+    def exclusive(self):
+        if 'click_set_var' in self and 'click_open_page' in self:
+            raise ValueError('ambiguous click action')
+        return self
+
+
+class DagViz(TypedDict):
+    type: Literal['dag']
+    id_field: Name
+    parent_field: Name
+    label_field: NotRequired[Name]
+    branch_field: NotRequired[Name]
+    chips_field: NotRequired[Name]
+    meta_fields: NotRequired[list[Name]]
+    click_set_var: NotRequired[Variable]
+    click_open_page: NotRequired[OpenPageAction]
+    empty_text: NotRequired[str]
+
+    @model_validator(mode='after')
+    def exclusive(self):
+        if 'click_set_var' in self and 'click_open_page' in self:
+            raise ValueError('ambiguous click action')
+        return self
+
+
 class ModuleBase(TypedDict):
     title: str
     size: NotRequired[Literal['auto', 'sm', 'md', 'lg']]
@@ -167,7 +212,7 @@ class ModuleBase(TypedDict):
 class QueryModule(ModuleBase):
     kind: Literal['query']
     source: ModuleSource
-    viz: Annotated[StatViz | KvViz | TableViz | FeedViz | RawViz, Field(discriminator='type')]
+    viz: Annotated[StatViz | KvViz | TableViz | FeedViz | RawViz | GraphViz | DagViz, Field(discriminator='type')]
 
 
 class FormModule(ModuleBase):
@@ -175,7 +220,15 @@ class FormModule(ModuleBase):
     action: Reference | ActionPreset
 
 
-ModuleSpec = Annotated[QueryModule | FormModule, Field(discriminator='kind')]
+class CustomModule(ModuleBase):
+    kind: Literal['custom']
+    view: ViewId
+    sources: NotRequired[dict[Local, ModuleSource]]
+    params: NotRequired[Bindings]
+    actions: NotRequired[dict[Local, Reference | ActionPreset]]
+
+
+ModuleSpec = Annotated[QueryModule | FormModule | CustomModule, Field(discriminator='kind')]
 
 
 class LayoutItem(TypedDict):
@@ -349,6 +402,34 @@ class StudioConfigUpdate(DTO):
     config: StudioConfig | None
 
 
+class StudioViewManifest(DTO):
+    format: Literal['meanwhile.studio.view/1']
+    id: ViewId
+    title: str = Field(min_length=1, max_length=128)
+    description: str = Field(default='', max_length=512)
+    match_packs: list[Name] = Field(min_length=1, max_length=32)
+    allowed_queries: list[Name] = Field(default_factory=list, max_length=64)
+    allowed_actions: list[Name] = Field(default_factory=list, max_length=64)
+    height: int = Field(default=380, ge=120, le=1200)
+
+
+class StudioViewSummary(DTO):
+    id: ViewId
+    title: str
+    description: str
+    match_packs: list[Name]
+    allowed_queries: list[Name]
+    allowed_actions: list[Name]
+    height: int
+    sha256: str
+    size_bytes: int
+
+
+class StudioViewBundle(DTO):
+    manifest: StudioViewSummary
+    html: str
+
+
 class StudioConfigResult(DTO):
     instance_id: str | None
     branch: str
@@ -357,4 +438,5 @@ class StudioConfigResult(DTO):
     config_revision: str
     source: Literal['custom', 'composed', 'fallback']
     configs: list[StudioConfig]
+    views: list[StudioViewSummary] = Field(default_factory=list)
     warnings: list[str]

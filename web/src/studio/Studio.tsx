@@ -127,6 +127,7 @@ function Desktop(props: Bound & {
   const studio: StudioState = {
     client, reads: runner.reads, showTasks: () => docks.reveal('builtin.resume'),
     branch, scope, revision: lock.revision, lock: lock.lock_id, config, schema,
+    principal: props.principal, views: settings?.views ?? [],
     variables, setVariable: (key, value) => setVariables(previous => ({ ...previous, [key]: value })),
     selection, select(value) { setSelection(value); docks.reveal('builtin.inspector') },
     openAction(op, defaults, source) {

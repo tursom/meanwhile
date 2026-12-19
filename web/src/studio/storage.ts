@@ -9,6 +9,11 @@ export function canvasKey(principal: string, id: string, instance: string | null
   return prefix + JSON.stringify([principal, id, instance, branch, scope])
 }
 
+const trustPrefix = 'studio.view-trust.1:'
+export function viewTrustKey(principal: string, id: string, viewId: string) {
+  return trustPrefix + JSON.stringify([principal, id, viewId])
+}
+
 export function clearStudioSession(principal: string, id?: string) {
   try {
     for (const key of Object.keys(sessionStorage)) {
@@ -17,6 +22,14 @@ export function clearStudioSession(principal: string, id?: string) {
       try { parts = JSON.parse(key.slice(prefix.length)) } catch { continue }
       if (Array.isArray(parts) && parts[0] === principal && (id === undefined || parts[1] === id)) {
         sessionStorage.removeItem(key)
+      }
+    }
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(trustPrefix)) continue
+      let parts: unknown
+      try { parts = JSON.parse(key.slice(trustPrefix.length)) } catch { continue }
+      if (Array.isArray(parts) && parts[0] === principal && (id === undefined || parts[1] === id)) {
+        localStorage.removeItem(key)
       }
     }
     if (id !== undefined) localStorage.removeItem(layoutKey(principal, id))

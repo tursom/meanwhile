@@ -40,6 +40,7 @@ const (
 	WorkspacesIdStoryTurnsVerifyPath   = "/api/v2/workspaces/{id}/story/turns/verify"
 	WorkspacesIdStudioPath             = "/api/v2/workspaces/{id}/studio"
 	WorkspacesIdStudioConfigPath       = "/api/v2/workspaces/{id}/studio-config"
+	WorkspacesIdStudioViewsViewIdPath  = "/api/v2/workspaces/{id}/studio-views/{view_id}"
 	WorkspacesIdTagPath                = "/api/v2/workspaces/{id}/tag"
 	WorkspacesIdTimelinePath           = "/api/v2/workspaces/{id}/timeline"
 	WorkspacesIdUndoPath               = "/api/v2/workspaces/{id}/undo"

@@ -8,6 +8,21 @@ export type ApplyOutcome = S['Committed'] | S['Suspended']
 export interface StudioCapabilities { readonly author: boolean; readonly timeline: boolean }
 export interface StudioTarget { branch: string; lock: S['Blueprints']; scopes: string[] }
 export interface StudioSnapshot extends StudioTarget { schema: S['CompiledSummary'] }
+export interface StudioViewSummary {
+  id: string
+  title: string
+  description: string
+  match_packs: string[]
+  allowed_queries: string[]
+  allowed_actions: string[]
+  height: number
+  sha256: string
+  size_bytes: number
+}
+export interface StudioViewBundle {
+  manifest: StudioViewSummary
+  html: string
+}
 export interface StudioSettings {
   instance_id?: string | null
   branch: string
@@ -16,6 +31,7 @@ export interface StudioSettings {
   config_revision: string
   source: 'custom' | 'composed' | 'fallback'
   configs: StudioConfig[]
+  views?: StudioViewSummary[]
   warnings: string[]
 }
 export interface SaveSettings {
@@ -43,6 +59,7 @@ export interface StudioClient {
   subscribe(listener: (event: Scope | null) => void): () => void
   settings(branch: string, at: number, signal?: AbortSignal): Promise<StudioSettings>
   saveSettings(body: SaveSettings): Promise<StudioSettings>
+  view?(branch: string, at: number, viewId: string, signal?: AbortSignal): Promise<StudioViewBundle>
 }
 
 export class StudioError extends Error {

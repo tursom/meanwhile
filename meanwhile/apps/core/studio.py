@@ -9,10 +9,10 @@ from pydantic import ValidationError
 
 from meanwhile.contracts import ErrorCode
 from meanwhile.contracts.protocol import DTO
-from meanwhile.contracts.studio import StudioConfig, StudioConfigResult, StudioConfigUpdate
+from meanwhile.contracts.studio import StudioConfig, StudioConfigResult, StudioConfigUpdate, StudioViewBundle
 
 from .local import LocalWorkspaces, publish, usage
-from .studio_assets import presets
+from .studio_assets import presets, read_view, views
 from .studio_validation import validate_override
 from .workspace import MeanwhileError, digest
 
@@ -52,21 +52,30 @@ class StudioConfigurations:
         return info.get('instance_id'), state
 
     def _result(self, branch, instance, state, saved, warnings):
+        packages = {doc['pack']['id'] for doc in state['docs']}
+        available_views = views(self.packs, packages, warnings)
         if saved.config is not None:
             configs, source = [saved.config], 'custom'
         else:
-            packages = {doc['pack']['id'] for doc in state['docs']}
             configs = presets(self.packs, packages, warnings)
             source = 'composed' if configs else 'fallback'
         return StudioConfigResult(instance_id=instance, branch=branch, at=state['revision'], lock_id=state['lock_id'],
                                   config_revision=self._revision(instance, saved.version), source=source,
-                                  configs=configs, warnings=warnings)
+                                  configs=configs, views=available_views, warnings=warnings)
 
     def get(self, branch: str, at: int | None) -> StudioConfigResult:
         instance, state = self._snapshot(branch, at)
         warnings = []
         saved = self._load(warnings)
         return self._result(branch, instance, state, saved, warnings)
+
+    def view(self, branch: str, at: int | None, view_id: str) -> StudioViewBundle:
+        _, state = self._snapshot(branch, at)
+        packages = {doc['pack']['id'] for doc in state['docs']}
+        bundle = read_view(self.packs, packages, view_id)
+        if bundle is None:
+            raise MeanwhileError(ErrorCode.NOT_FOUND, f'studio view not available: {view_id}')
+        return bundle
 
     def put(self, body: StudioConfigUpdate) -> StudioConfigResult:
         """Called inside the owner's WorkspaceUnitOfWork writer and quota reservation."""

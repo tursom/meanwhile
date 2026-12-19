@@ -635,6 +635,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/workspaces/{id}/studio-views/{view_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Studio View */
+        get: operations["studio_view_api_v2_workspaces__id__studio_views__view_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/workspaces/{id}/tag": {
         parameters: {
             query?: never;
@@ -1215,6 +1232,60 @@ export interface components {
             /** Revision */
             revision?: string | null;
         };
+        /** CustomModule */
+        CustomModule: {
+            /** Actions */
+            actions?: {
+                [key: string]: string | components["schemas"]["ActionPreset"];
+            };
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "custom";
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Size
+             * @enum {string}
+             */
+            size?: "auto" | "sm" | "md" | "lg";
+            /** Sources */
+            sources?: {
+                [key: string]: components["schemas"]["ModuleSource"];
+            };
+            /** Title */
+            title: string;
+            /** View */
+            view: string;
+        };
+        /** DagViz */
+        DagViz: {
+            /** Branch Field */
+            branch_field?: string;
+            /** Chips Field */
+            chips_field?: string;
+            click_open_page?: components["schemas"]["OpenPageAction"];
+            /** Click Set Var */
+            click_set_var?: string;
+            /** Empty Text */
+            empty_text?: string;
+            /** Id Field */
+            id_field: string;
+            /** Label Field */
+            label_field?: string;
+            /** Meta Fields */
+            meta_fields?: string[];
+            /** Parent Field */
+            parent_field: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "dag";
+        };
         /** DefaultTabSpec */
         DefaultTabSpec: {
             /** Page */
@@ -1401,6 +1472,27 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** GraphViz */
+        GraphViz: {
+            click_open_page?: components["schemas"]["OpenPageAction"];
+            /** Click Set Var */
+            click_set_var?: string;
+            /** Empty Text */
+            empty_text?: string;
+            /** Group Field */
+            group_field?: string;
+            /** Label Field */
+            label_field?: string;
+            /** Source Field */
+            source_field: string;
+            /** Target Field */
+            target_field: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "graph";
+        };
         /** Grid */
         Grid: {
             /** Children */
@@ -1541,7 +1633,7 @@ export interface components {
         /** ModuleItem */
         ModuleItem: {
             /** Module */
-            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"]);
+            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"]);
             /** Span */
             span?: number;
             /** Title */
@@ -1570,7 +1662,7 @@ export interface components {
             /** Id */
             id: string;
             /** Module */
-            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"]);
+            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"]);
             /** Title */
             title?: string;
         };
@@ -1735,7 +1827,7 @@ export interface components {
             /** Title */
             title: string;
             /** Viz */
-            viz: components["schemas"]["StatViz"] | components["schemas"]["KvViz"] | components["schemas"]["TableViz"] | components["schemas"]["FeedViz"] | components["schemas"]["RawViz"];
+            viz: components["schemas"]["StatViz"] | components["schemas"]["KvViz"] | components["schemas"]["TableViz"] | components["schemas"]["FeedViz"] | components["schemas"]["RawViz"] | components["schemas"]["GraphViz"] | components["schemas"]["DagViz"];
         };
         /** RawViz */
         RawViz: {
@@ -1906,7 +1998,7 @@ export interface components {
             match_packs?: string[];
             /** Modules */
             modules?: {
-                [key: string]: components["schemas"]["QueryModule"] | components["schemas"]["FormModule"];
+                [key: string]: components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"];
             };
             /** Order */
             order?: number;
@@ -1939,6 +2031,8 @@ export interface components {
              * @enum {string}
              */
             source: "custom" | "composed" | "fallback";
+            /** Views */
+            views?: components["schemas"]["StudioViewSummary"][];
             /** Warnings */
             warnings: string[];
         };
@@ -1962,6 +2056,33 @@ export interface components {
             params?: {
                 [key: string]: string;
             };
+        };
+        /** StudioViewBundle */
+        StudioViewBundle: {
+            /** Html */
+            html: string;
+            manifest: components["schemas"]["StudioViewSummary"];
+        };
+        /** StudioViewSummary */
+        StudioViewSummary: {
+            /** Allowed Actions */
+            allowed_actions: string[];
+            /** Allowed Queries */
+            allowed_queries: string[];
+            /** Description */
+            description: string;
+            /** Height */
+            height: number;
+            /** Id */
+            id: string;
+            /** Match Packs */
+            match_packs: string[];
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Title */
+            title: string;
         };
         /** StudioWorkspace */
         StudioWorkspace: {
@@ -3480,6 +3601,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StudioConfigResult"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    studio_view_api_v2_workspaces__id__studio_views__view_id__get: {
+        parameters: {
+            query?: {
+                branch?: string;
+                at?: number | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+                view_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudioViewBundle"];
                 };
             };
             /** @description Default Response */

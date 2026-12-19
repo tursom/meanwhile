@@ -2,7 +2,7 @@ import type { QueryCache } from '../cache'
 import { createSDK, routes } from '../gen/client'
 import { count, list, record, text } from '../resources'
 import { unwrap } from '../session'
-import type { StudioClient, StudioSettings } from './client'
+import type { StudioClient, StudioSettings, StudioViewBundle, StudioViewSummary } from './client'
 import { parseStudioConfig } from './schema'
 
 type SDK = ReturnType<typeof createSDK>
@@ -23,6 +23,26 @@ export async function readTimeline(sdk: SDK, id: string, branch: string, cursor?
   return { rows, next }
 }
 
+function readViewSummary(raw: unknown): StudioViewSummary {
+  const item = record(raw)
+  return {
+    id: text(item.id),
+    title: text(item.title),
+    description: item.description == null ? '' : text(item.description),
+    match_packs: list(item.match_packs).map(text),
+    allowed_queries: list(item.allowed_queries ?? []).map(text),
+    allowed_actions: list(item.allowed_actions ?? []).map(text),
+    height: count(item.height),
+    sha256: text(item.sha256),
+    size_bytes: count(item.size_bytes),
+  }
+}
+
+function readViewBundle(raw: unknown): StudioViewBundle {
+  const item = record(raw)
+  return { manifest: readViewSummary(item.manifest), html: text(item.html) }
+}
+
 function readSettings(raw: unknown): StudioSettings {
   const result = record(raw)
   const source = text(result.source)
@@ -31,10 +51,13 @@ function readSettings(raw: unknown): StudioSettings {
   const configs = list(result.configs).flatMap(item => {
     try { return [parseStudioConfig(item)] } catch (error) { warnings.push(String(error)); return [] }
   })
+  const views = list(result.views ?? []).flatMap(item => {
+    try { return [readViewSummary(item)] } catch (error) { warnings.push(String(error)); return [] }
+  })
   return {
     instance_id: result.instance_id == null ? null : text(result.instance_id),
     branch: text(result.branch), at: count(result.at), lock_id: text(result.lock_id),
-    config_revision: text(result.config_revision), source, configs, warnings,
+    config_revision: text(result.config_revision), source, configs, views, warnings,
   }
 }
 
@@ -68,6 +91,11 @@ export function httpStudioClient(id: string, sdk: SDK, cache: QueryCache): Studi
     },
     async saveSettings(body) {
       return readSettings(await unwrap(sdk.PUT(routes.WorkspacesIdStudioConfig, { params, body })))
+    },
+    async view(branch, at, viewId, signal) {
+      return readViewBundle(await unwrap(sdk.GET(routes.WorkspacesIdStudioViewsViewId, {
+        signal, params: { path: { id, view_id: viewId }, query: { branch, at } },
+      })))
     },
   }
 }

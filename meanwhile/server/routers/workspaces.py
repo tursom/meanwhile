@@ -7,7 +7,7 @@ from meanwhile.apps.core.local import Create, Delete, NamedPosition, Position, R
 from meanwhile.apps.core.studio import StudioConfigurations
 from meanwhile.contracts import CompiledSummary, ErrorCode
 from meanwhile.contracts.protocol import DTO, Timeline, U64
-from meanwhile.contracts.studio import MAX_SOURCE_BYTES, StudioConfigResult, StudioConfigUpdate
+from meanwhile.contracts.studio import MAX_SOURCE_BYTES, StudioConfigResult, StudioConfigUpdate, StudioViewBundle, ViewId
 from meanwhile.server.host import tenant, workspace, write
 from meanwhile.server.policy import policy
 
@@ -133,6 +133,12 @@ def register(app: FastAPI):
     def studio_config(request: Request, id: str, branch: str = 'main', at: U64 | None = None) -> StudioConfigResult:
         with workspace(request, id) as owner:
             return StudioConfigurations(owner.host, id, request.app.state.deployment.packs).get(branch, at)
+
+    @app.get(item + '/studio-views/{view_id}')
+    @policy(scope='manage')
+    def studio_view(request: Request, id: str, view_id: ViewId, branch: str = 'main', at: U64 | None = None) -> StudioViewBundle:
+        with workspace(request, id) as owner:
+            return StudioConfigurations(owner.host, id, request.app.state.deployment.packs).view(branch, at, view_id)
 
     @app.put(item + '/studio-config', dependencies=[Depends(_check_studio_json)])
     @policy(scope='manage', change_topic='workspace.studio')
