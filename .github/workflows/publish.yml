@@ -1,0 +1,214 @@
+name: Build and publish Meanwhile
+
+on:
+  workflow_dispatch: # Build and test only, even if a tag is selected.
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    uses: ./.github/workflows/platforms.yml
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - if: github.event_name == 'push'
+        run: python tools/check_release.py --tag "$GITHUB_REF_NAME"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
+      - run: python -m pip install build
+      - run: python -m build --wheel
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: wheels-server
+          path: dist/*.whl
+          if-no-files-found: error
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - shell: bash
+        run: |
+          cp LICENSE native/v2/crates/py/
+          cp LICENSE native/v2/crates/compiler/
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: "'LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin' >> $env:GITHUB_ENV"
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          maturin-version: v1.16.0
+          manylinux: '2_28'
+          args: --release --locked -m native/v2/crates/compiler/Cargo.toml --out dist
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          maturin-version: v1.16.0
+          manylinux: '2_28'
+          before-script-linux: |
+            python3.13 -m pip install libclang==18.1.1
+            export LIBCLANG_PATH=$(python3.13 -c 'import clang,os; print(os.path.dirname(clang.__file__))')/native
+            export BINDGEN_EXTRA_CLANG_ARGS="-isystem $(gcc -print-file-name=include)"
+          args: --release --locked -i ${{ runner.os == 'Linux' && 'python3.13' || 'python' }} -m native/v2/crates/py/Cargo.toml --out dist
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  smoke:
+    needs: [server, native]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.13', '3.14']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: wheels-server
+          path: dist
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist
+      - shell: bash
+        run: |
+          python -m venv smoke
+          if [[ "$RUNNER_OS" == Windows ]]; then py=smoke/Scripts/python.exe; else py=smoke/bin/python; fi
+          "$py" -m pip install --only-binary=:all: dist/*.whl
+          "$py" -m pip check
+          "$py" -I tools/wheel_smoke.py
+
+  verify:
+    needs: [server, native]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - run: python3 tools/check_release.py --dist dist
+      - run: |
+          python3 -m venv verify
+          verify/bin/python -m pip install twine
+          verify/bin/python -m twine check --strict dist/*.whl
+      - run: sha256sum dist/*.whl >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: checked-distributions
+          path: dist/*.whl
+          if-no-files-found: error
+
+  clients:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: stable
+          cache: false
+      - run: |
+          export CGO_ENABLED=0
+          GOOS=linux GOARCH=amd64 go -C client build -trimpath -o ../story-linux-amd64 .
+          GOOS=windows GOARCH=amd64 go -C client build -trimpath -o ../story-windows-amd64.exe .
+          GOOS=darwin GOARCH=arm64 go -C client build -trimpath -o ../story-darwin-arm64 .
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: story-clients
+          path: story-*
+          if-no-files-found: error
+
+  testpypi:
+    needs: [tests, smoke, verify, clients]
+    if: github.event_name == 'push' && vars.PUBLISH_TESTPYPI == 'true'
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: checked-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish:
+    needs: [tests, smoke, verify, clients, testpypi]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.repository == 'tursom/meanwhile' &&
+      needs.tests.result == 'success' && needs.smoke.result == 'success' &&
+      needs.verify.result == 'success' && needs.clients.result == 'success' &&
+      (needs.testpypi.result == 'success' || vars.PUBLISH_TESTPYPI != 'true')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: checked-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+
+  release:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: checked-distributions
+          path: assets
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: story-clients
+          path: assets
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd assets
+          sha256sum story-* *.whl > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes story-* *.whl SHA256SUMS

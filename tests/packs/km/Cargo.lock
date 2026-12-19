@@ -841,6 +841,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "sha2",
+ "zstd",
 ]
 
 [[package]]

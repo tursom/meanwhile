@@ -1,10 +1,9 @@
 # `meanwhile_v2` 的 Python 接口
 
-在仓库根目录、已激活的 Python 虚拟环境中执行以下命令。工作区 Python 包要求 Python 3.13 及以上。RocksDB 的构建需要 C++ 工具链和 libclang。只有归档与恢复需要 PATH 上的 `zstd` 命令。
+在仓库根目录、已激活的 Python 虚拟环境中执行以下命令。工作区 Python 包要求 Python 3.13 及以上。RocksDB 的构建需要 C++ 工具链和 libclang。归档与恢复使用内嵌的 zstd。
 
 ```sh
-python -m pip install -e '.[test]' 'maturin>=1.9,<2'
-(cd native/v2/crates/py && maturin develop --locked)
+python -m pip install -e '.[test]' ./native/v2/crates/py ./native/v2/crates/compiler 'maturin>=1.9,<2'
 python -m pytest -q native/v2/crates/py/tests
 ```
 

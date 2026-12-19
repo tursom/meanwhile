@@ -33,7 +33,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8041/v1/info'
 
 ## 本机 SQLite 演示
 
-建议使用 Linux、Python 3.13+、Rust、C++ 工具链和 libclang。`registry/requirements.txt` 从仓库根目录安装主项目和 `./native/v2/crates/py`。发布校验使用 `python -I` 隔离进程，必须在运行服务的同一虚拟环境中安装两者。升级契约、SDK 或原生代码后重新安装。
+建议使用 Linux、Python 3.13+、Rust、C++ 工具链和 libclang。`registry/requirements.txt` 从仓库根目录安装主项目、`./native/v2/crates/py` 和 `./native/v2/crates/compiler`。发布校验使用 `python -I` 隔离进程，必须在运行服务的同一虚拟环境中安装三者。升级契约、SDK 或原生代码后重新安装。
 
 ```bash
 python3 -m venv registry/.venv

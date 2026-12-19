@@ -1,5 +1,6 @@
 use super::*;
 use crate::PatchOp;
+mod archives;
 mod evolution;
 mod locality;
 

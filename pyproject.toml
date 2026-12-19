@@ -3,21 +3,39 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "meanwhile"
+name = "meanwhile-server"
 version = "0.2.0"
+description = "Meanwhile blueprint-driven graph runtime, local Studio and HTTP server"
+readme = "docs/pypi.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
+    "meanwhile-v2==0.2.0",
+    "meanwhile-mwc==0.2.0",
     "cryptography>=46,<52",
     "pydantic>=2.14,<3",
     "PyYAML>=6.0.3,<7",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.32,<1",
+    "argon2-cffi>=25.1,<26",
+    "portalocker>=3.2,<4",
+    "msgpack>=1,<2",
 ]
 
+[project.urls]
+Repository = "https://github.com/tursom/meanwhile"
+Documentation = "https://github.com/tursom/meanwhile#readme"
+
 [project.optional-dependencies]
-host = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1", "argon2-cffi>=25.1,<26", "portalocker>=3.2,<4", "msgpack>=1,<2"]
+host = []  # Backwards-compatible extra; now included by default.
 test = ["import-linter>=2.3,<3", "pytest>=8,<10"]
 
 [project.scripts]
 meanwhile = "meanwhile.cli.main:main"
+
+[tool.setuptools]
+include-package-data = false
 
 [tool.setuptools.packages.find]
 include = ["meanwhile", "meanwhile.*"]

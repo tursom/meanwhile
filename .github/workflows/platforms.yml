@@ -1,6 +1,11 @@
 name: Meanwhile v2 platforms
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    tags-ignore: ['v*.*.*'] # publish.yml invokes this workflow for release tags
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -26,7 +31,6 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: sudo apt-get update && sudo apt-get install -y libclang-dev zstd
-      - run: cargo install --locked --path native/v2/crates/compiler --bin mwc
       - run: python -m pip install '.[test,host]' -r registry/requirements-test.txt playwright==1.66.0
       - run: npm --prefix web ci
       - run: python3 tools/codegen.py --check
@@ -71,7 +75,6 @@ jobs:
           echo "TMPDIR=$(pwd -P)" >> "$GITHUB_ENV"
       - run: go -C client test ./...
       - run: go -C client build -trimpath .
-      - run: cargo install --locked --path native/v2/crates/compiler --bin mwc
       - run: cargo test --locked --workspace --manifest-path native/v2/Cargo.toml
-      - run: python -m pip install '.[test,host]' ./native/v2/crates/py
+      - run: python -m pip install '.[test,host]' ./native/v2/crates/py ./native/v2/crates/compiler
       - run: python -m pytest -q tests/apps tests/guidance native/v2/crates/py/tests meanwhile/server/tests tools/test_generate_story_operations.py workshop

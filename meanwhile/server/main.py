@@ -14,6 +14,7 @@ from meanwhile.apps.core import MeanwhileError, MeteredInferenceAdapter, Orchest
 from meanwhile.apps.core.local import DEFAULT_BACKEND
 from meanwhile.apps.ports import InferencePort, OverlayAdapterPort, SearchPort
 from meanwhile.contracts import ErrorCode, ErrorEnvelope
+from meanwhile.resources import packs_dir
 
 from .account_secrets import AccountError
 from .accounts import Accounts
@@ -73,7 +74,7 @@ def create_app(*, root: Path | None = None, mode: Literal['single', 'multi'] = '
                   dependencies=[Depends(authorize)], responses={'default': {'model': ErrorEnvelope}})
     root = (root or Path.home() / '.meanwhile-server').resolve()
     app.state.accounts = Accounts(root, mode, users or {})
-    app.state.deployment = Deployment(root, packs or Path('packs'), disk_quota, store_backend,
+    app.state.deployment = Deployment(root, packs if packs is not None else packs_dir(), disk_quota, store_backend,
                                       max_idle_workspaces=max_idle_workspaces,
                                       workspace_idle_seconds=workspace_idle_seconds)
     app.state.jobs = TrustedJobs(app.state.deployment, app.state.accounts)

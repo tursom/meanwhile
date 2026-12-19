@@ -1,11 +1,11 @@
-//! Stream a consistent, length-framed KV snapshot through the system zstd
-//! executable. Publish by no-clobber link only after fsync and successful exit.
+//! Stream a consistent, length-framed KV snapshot into a checksummed zstd frame.
+//! Publish by no-clobber link only after finishing the frame and syncing the file.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use zstd::stream::{Decoder, Encoder};
 
 const MAGIC: &[u8] = b"meanwhile.store/2\0";
 fn io(err: std::io::Error) -> KernelError {
@@ -35,7 +35,7 @@ fn read(input: &mut impl Read, hash: &mut Sha256) -> Result<Vec<u8>> {
     input.read_exact(&mut len).map_err(|_| corrupt())?;
     let mut buf = Vec::new();
     let n = u32::from_be_bytes(len) as u64;
-    if input.take(n).read_to_end(&mut buf).map_err(io)? as u64 != n {
+    if input.take(n).read_to_end(&mut buf).map_err(|_| corrupt())? as u64 != n {
         return Err(corrupt());
     }
     hash.update(len);
@@ -59,15 +59,10 @@ pub(super) fn archive(store: &PersistentBackend, path: &str) -> Result<Value> {
     ));
     let file = File::create_new(&tmp).map_err(io)?;
     let tmp = Temp(tmp);
-    let mut child = Command::new("zstd")
-        .args(["-q", "-c", "--check"])
-        .stdin(Stdio::piped())
-        .stdout(file.try_clone().map_err(io)?)
-        .spawn()
-        .map_err(io)?;
-    let stream = child.stdin.take().ok_or_else(corrupt)?;
-    let written = store.0.db.transaction(false, |kv| {
-        let mut out = BufWriter::new(stream);
+    let mut encoder = Encoder::new(&file, 0).map_err(io)?;
+    encoder.include_checksum(true).map_err(io)?;
+    let mut out = BufWriter::new(encoder);
+    store.0.db.transaction(false, |kv| {
         out.write_all(MAGIC).map_err(io)?;
         let mut hash = Sha256::new();
         kv.scan(b"", &mut |k, v| {
@@ -75,18 +70,13 @@ pub(super) fn archive(store: &PersistentBackend, path: &str) -> Result<Value> {
             frame(&mut out, &mut hash, v)
         })?;
         frame(&mut out, &mut hash, &[])?;
-        out.write_all(&hash.finalize())
-            .and_then(|_| out.flush())
-            .map_err(io)
-    });
-    let status = child.wait().map_err(io)?;
-    written?;
-    if !status.success() {
-        return Err(error(
-            ErrorCode::InternalError,
-            "archive compression failed",
-        ));
-    }
+        out.write_all(&hash.finalize()).map_err(io)
+    })?;
+    // The compressed size includes the last block and the frame checksum.
+    out.into_inner()
+        .map_err(|e| io(e.into_error()))?
+        .finish()
+        .map_err(io)?;
     if let Some(limit) = store.1 {
         if file.metadata().map_err(io)?.len() > limit {
             return Err(error(ErrorCode::BudgetExceeded, "insufficient disk quota"));
@@ -153,74 +143,56 @@ pub(super) fn restore_locked(
     let mut file = File::open(path).map_err(io)?;
     // Reject corrupt or mismatched archives before creating a destination.
     // Keep the same file open and verify again during the atomic import.
-    unpack(
-        file.try_clone().map_err(io)?,
-        config,
-        formats,
-        &mut |_, _| Ok(()),
-    )?;
+    unpack(&file, config, formats, &mut |_, _| Ok(()))?;
     file.rewind().map_err(io)?;
     destination(uri, |kv| {
-        unpack(file, config, formats, &mut |k, v| kv.put(k, v))
+        unpack(&file, config, formats, &mut |k, v| kv.put(k, v))
     })
 }
-fn unpack(file: File, config: &[u8], formats: &[&[u8]], visit: &mut Visit<'_>) -> Result<()> {
-    let mut child = Command::new("zstd")
-        .args(["-q", "-d", "-c"])
-        .stdin(file)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(io)?;
-    let stream = child.stdout.take().ok_or_else(corrupt)?;
-    let loaded = (|| {
-        let mut input = BufReader::new(stream);
-        let mut magic = [0; MAGIC.len()];
-        input.read_exact(&mut magic).map_err(|_| corrupt())?;
-        if magic != MAGIC {
+fn unpack(file: &File, config: &[u8], formats: &[&[u8]], visit: &mut Visit<'_>) -> Result<()> {
+    let mut input = BufReader::new(Decoder::new(file).map_err(io)?);
+    let mut magic = [0; MAGIC.len()];
+    input.read_exact(&mut magic).map_err(|_| corrupt())?;
+    if magic != MAGIC {
+        return Err(corrupt());
+    }
+    let mut hash = Sha256::new();
+    let mut prev = Vec::new();
+    let (mut head, mut lock) = (false, false);
+    loop {
+        let k = read(&mut input, &mut hash)?;
+        if k.is_empty() {
+            break;
+        }
+        if k <= prev {
             return Err(corrupt());
         }
-        let mut hash = Sha256::new();
-        let mut prev = Vec::new();
-        let (mut head, mut lock) = (false, false);
-        loop {
-            let k = read(&mut input, &mut hash)?;
-            if k.is_empty() {
-                break;
+        let v = read(&mut input, &mut hash)?;
+        if k.starts_with(b"config/") {
+            if lock || !formats.contains(&k.as_slice()) || v != config {
+                return Err(error(
+                    ErrorCode::VersionConflict,
+                    "archive format, pack or bridge mismatch",
+                ));
             }
-            if k <= prev {
-                return Err(corrupt());
-            }
-            let v = read(&mut input, &mut hash)?;
-            if k.starts_with(b"config/") {
-                if lock || !formats.contains(&k.as_slice()) || v != config {
-                    return Err(error(
-                        ErrorCode::VersionConflict,
-                        "archive format, pack or bridge mismatch",
-                    ));
-                }
-                lock = true;
-            }
-            if k == HEAD {
-                decode::<Catalog>(&v)?;
-                head = true;
-            }
-            visit(&k, &v)?;
-            prev = k;
+            lock = true;
         }
-        let mut expected = [0; 32];
-        input.read_exact(&mut expected).map_err(|_| corrupt())?;
-        if !head
-            || !lock
-            || hash.finalize()[..] != expected
-            || input.read(&mut [0]).map_err(io)? != 0
-        {
-            return Err(corrupt());
+        if k == HEAD {
+            decode::<Catalog>(&v)?;
+            head = true;
         }
-        Ok(())
-    })();
-    let status = child.wait().map_err(io)?;
-    loaded?;
-    if !status.success() {
+        visit(&k, &v)?;
+        prev = k;
+    }
+    let mut expected = [0; 32];
+    input.read_exact(&mut expected).map_err(|_| corrupt())?;
+    // Read through EOF so a bad or missing zstd trailer cannot pass just
+    // because all the uncompressed bytes (including the digest) arrived.
+    if !head
+        || !lock
+        || hash.finalize()[..] != expected
+        || input.read(&mut [0]).map_err(|_| corrupt())? != 0
+    {
         return Err(corrupt());
     }
     Ok(())

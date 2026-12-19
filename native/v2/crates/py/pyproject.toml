@@ -4,10 +4,18 @@ build-backend = "maturin"
 
 [project]
 name = "meanwhile-v2"
+description = "Native graph runtime for Meanwhile Server"
+readme = {text = "PyO3 bindings to the Meanwhile graph runtime. Install `meanwhile-server` for the matching Python SDK, compiler and Studio.", content-type = "text/markdown"}
+license = "MIT"
 dynamic = ["version"]
 requires-python = ">=3.10"
 dependencies = ["msgpack>=1.0,<2"]
 
+[project.urls]
+Repository = "https://github.com/tursom/meanwhile"
+
 [tool.maturin]
 module-name = "meanwhile_v2"
 bindings = "pyo3"
+strip = true
+locked = true

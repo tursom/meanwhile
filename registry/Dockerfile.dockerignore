@@ -1,11 +1,15 @@
 **
 !pyproject.toml
+!LICENSE
+!docs/pypi.md
+!setup.py
 !meanwhile/**/*.py
 !native/v2/Cargo.toml
 !native/v2/Cargo.lock
 !native/v2/crates/*/Cargo.toml
 !native/v2/crates/*/src/**/*.rs
 !native/v2/crates/py/pyproject.toml
+!native/v2/crates/compiler/pyproject.toml
 !native/v2/crates/py/meanwhile_v2.pyi
 !registry/__init__.py
 !registry/requirements.txt

@@ -1,5 +1,6 @@
-"""Offline JSON host. Use a private local root, separate from server deployments."""
+"""Local server launcher and offline JSON host."""
 import argparse
+from importlib import metadata
 import json
 from pathlib import Path
 import sys
@@ -21,6 +22,7 @@ from meanwhile.apps.core.workspace import canonical
 from meanwhile.apps.story import AuthorService, CastingService, PlayService
 from meanwhile.contracts import ApplyRequest, ErrorCode, QueryRequest, ResumeRequest
 from meanwhile.contracts.protocol import DTO, U64, Timeline
+from meanwhile.resources import packs_dir
 
 
 BLUEPRINT_OPS = ('blueprints', 'blueprint-updates', 'blueprint-history',
@@ -143,10 +145,33 @@ def execute(root: Path, packs: Path, op: str, key: str, body: dict, quota: int, 
         op = 'resume'
 
 
+def _version() -> str:
+    try:
+        return metadata.version('meanwhile-server')
+    except metadata.PackageNotFoundError:
+        # A checkout can be run directly without installing the distribution.
+        import tomllib
+        project = Path(__file__).resolve().parents[2] / 'pyproject.toml'
+        if project.is_file():
+            return tomllib.loads(project.read_text(encoding='utf8'))['project']['version']
+        return 'unknown'
+
+
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog='meanwhile')
-    parser.add_argument('--root', type=Path, default=Path.home() / '.meanwhile')
-    parser.add_argument('--packs', type=Path, default=Path('packs'))
+    argv = sys.argv[1:] if argv is None else list(argv)
+    # Keep the offline positional arguments and options in their original order.
+    if argv[:1] == ['serve']:
+        from .serve import main as serve
+        return serve(argv[1:])
+
+    parser = argparse.ArgumentParser(
+        prog='meanwhile', usage='%(prog)s serve [options]\n       %(prog)s [options] op [workspace] [json]',
+        description='Run "meanwhile serve" for the password-protected local Studio and API '
+                    '(see "meanwhile serve --help"). The operations below run offline.')
+    parser.add_argument('--version', action='version', version=f'meanwhile-server {_version()}')
+    parser.add_argument('--root', type=Path, default=Path.home() / '.meanwhile',
+                        help='private offline data directory, separate from the server (default: ~/.meanwhile)')
+    parser.add_argument('--packs', type=Path, help='use this directory instead of the built-in blueprints')
     parser.add_argument('--quota', type=int, default=1 << 30)
     parser.add_argument('--backend', choices=('blobdb', 'sqlite'), default=DEFAULT_BACKEND,
                         help='store for new, copied and restored workspaces (default: %(default)s)')
@@ -165,7 +190,7 @@ def main(argv=None) -> int:
                           if args.json == '-' else args.json)
         if not isinstance(body, dict) or 'token' in body:
             raise ValueError('expected a request without credentials')
-        print(json.dumps(execute(args.root, args.packs, args.op, args.workspace, body, args.quota,
+        print(json.dumps(execute(args.root, args.packs or packs_dir(), args.op, args.workspace, body, args.quota,
                                  follow=args.follow, backend=args.backend),
                          ensure_ascii=False))
         return 0

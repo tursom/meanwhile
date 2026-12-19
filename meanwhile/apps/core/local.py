@@ -1,4 +1,6 @@
 """Per-owner file adapter. Only the native store opens world databases."""
+from __future__ import annotations
+
 from contextlib import contextmanager
 from functools import partial
 import hmac

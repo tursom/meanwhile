@@ -14,20 +14,29 @@ Meanwhile 用同一套图运行时主持文字角色扮演，也能记录团队�
 
 **从早期 v2 升级**时，请先停服备份。`config/2`、旧编号或不兼容的蓝图声明先按[索引兼容性检查与副本迁移](docs/v2/index_migration.md)处理。已有 `config/3` 工作区请用[离线转换工具](docs/v2/blueprint_conversion.md)检查并生成 `config/4` 副本，旧索引将在核验后重建。新工作区默认采用 `config/4`。请在新目录完成验证后再切换服务。
 
-## 本机启动
+## 安装发行版
 
-在仓库根目录准备 Python 3.13+、Rust、C++ 工具链、libclang、Go、Node.js 24+、npm 和 `zstd`。以下命令使用 Linux/macOS shell。Windows 可用 `py -m venv .venv` 后在 PowerShell 执行 `.\.venv\Scripts\Activate.ps1`，构建 Go 时输出 `story.exe`。
+PyPI 发行名为 **`meanwhile-server`**，不是 `meanwhile`（同名多线程库，不能混装）。首版发布后，使用标准 CPython 3.13 或 3.14，在独立虚拟环境运行：
+
+```sh
+python -m pip install meanwhile-server
+meanwhile serve
+```
+
+也可以用 `uv tool install meanwhile-server` 或直接 `uvx --from meanwhile-server meanwhile serve`。安装包包含配套的原生运行时、`mwc`、内置蓝图和 Studio。打开 <http://127.0.0.1:8766>，用 `local` 和启动时设置的密码登录。`meanwhile serve --api-only` 仅启动 API；`meanwhile serve --help` 查看目录和端口选项。`story` 是单独的 Go 客户端。支持平台、本地构建测试和 Trusted Publishing 见[发布说明](docs/releasing.md)。
+
+## 从源码启动
+
+在仓库根目录准备 Python 3.13+、Rust、C++ 工具链、libclang、Go、Node.js 24+ 和 npm。以下命令使用 Linux/macOS shell。Windows 可用 `py -m venv .venv` 后在 PowerShell 执行 `.\.venv\Scripts\Activate.ps1`，构建 Go 时输出 `story.exe`。
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -e '.[host,test]' 'maturin>=1.9,<2'
-maturin develop --locked -m native/v2/crates/py/Cargo.toml
-cargo install --locked --path native/v2/crates/compiler --bin mwc
+python -m pip install -e '.[test]' ./native/v2/crates/py ./native/v2/crates/compiler 'maturin>=1.9,<2'
 npm --prefix web ci
 npm --prefix web run build
 go -C client build -trimpath -o story .
-python -m web.serve
+meanwhile serve
 ```
 
 打开 <http://127.0.0.1:8766>，使用账号 `local` 和启动时输入的密码登录。这个启动器只供受信本机使用，密码由每次启动时指定，默认数据目录为 `~/.meanwhile-studio/`。同一目录只运行一个服务进程。多人部署、安全配置和单独启动 API 见 [宿主说明](meanwhile/server/README.md)。
@@ -82,7 +91,7 @@ mwc check label.mw
 
 `mwc` 是独立的 Rust 程序，不需要 Python、原生扩展或存档服务。`export` 输出可导入的 `meanwhile.blueprint/2` JSON；`check` 做语义检查，成功时默认静默，加 `--summary` 输出编译摘要。若 `item.mw` 声明了 `use demo.label @1`，可运行 `mwc check item.mw --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。`mwc syntax -` 可直接从标准输入检查未保存的文本。
 
-Python SDK、宿主、离线 CLI 和 `tools/codegen.py` 使用同版本 `mwc`，先查找 Python 环境的脚本目录，再查 `PATH`。修改 Rust 前端或编译器后重新运行安装命令。`python -m meanwhile.sdk.mw label.mw --check` 等旧命令仍可使用。
+Python SDK、宿主、离线 CLI 和 `tools/codegen.py` 使用同版本 `mwc`，先查找 Python 环境的脚本目录，再查 `PATH`。修改 Rust 后执行 `python -m pip install ./native/v2/crates/py ./native/v2/crates/compiler` 更新两者。`python -m meanwhile.sdk.mw label.mw --check` 等旧命令仍可使用。
 
 服务端和离线 CLI 按路径排序读取 `packs/<分组>/<包名>/blueprint.mw` 或同级 `blueprint.yaml`。不同包可以混用两种格式，同一包目录同时存在这两个文件会报错。
 
@@ -90,7 +99,7 @@ Python SDK、宿主、离线 CLI 和 `tools/codegen.py` 使用同版本 `mwc`，
 
 ## 开发与验证
 
-修改接口、共享协议或蓝图后，在已安装 `meanwhile_v2` 且执行过 `npm --prefix web ci` 的环境运行 `python3 tools/codegen.py --write`。提交 `schema/`、`client/internal/gen/` 和 `web/src/gen/` 下的对应变更。完整 Python 套件还需要 Registry 测试依赖。
+修改接口、共享协议或蓝图后，在已安装 `meanwhile_v2` 且执行过 `npm --prefix web ci` 的环境运行 `python3 tools/codegen.py --write`。提交 `schema/`、`client/internal/gen/` 和 `web/src/gen/` 下的对应变更。完整 Python 套件还需要 Registry 测试依赖和 `zstd` 命令（离线转换工具与互操作测试使用，正常启动和归档不需要）。
 
 ```sh
 python -m pip install -r registry/requirements-test.txt

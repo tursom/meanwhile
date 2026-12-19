@@ -1,15 +1,13 @@
 # Meanwhile v2 宿主
 
-在仓库根目录使用 Python 3.13 或更高版本的虚拟环境。Linux 还需安装 `zstd` 命令以支持归档、恢复和整库复制。
+使用 Python 3.13 或更高版本的独立虚拟环境。安装 `meanwhile-server` 发行版后用 `meanwhile serve` 启动本机工作台，或用 `meanwhile serve --api-only` 启动同样需要密码的 API。两者默认监听 `127.0.0.1:8766`，使用 `~/.meanwhile-studio/`。归档和恢复已内置 zstd。以下为仓库根目录的源码开发和裸应用工厂示例：
 
 ```sh
-python -m pip install -e '.[test]' -r meanwhile/server/requirements.txt 'maturin>=1.9,<2'
-maturin develop -m native/v2/crates/py/Cargo.toml
-cargo install --locked --path native/v2/crates/compiler --bin mwc
+python -m pip install -e '.[test]' ./native/v2/crates/py ./native/v2/crates/compiler
 python -m uvicorn meanwhile.server:create_app --factory --host 127.0.0.1
 ```
 
-默认配置从当前工作目录的 `packs/` 读取蓝图，把用户数据放在 `~/.meanwhile-server/`。仅在受信任的单用户机器上使用默认配置。未配置用户时，回环地址上的本机请求可向 `/api/v2/auth/login` 提交 `{}` 取得本机会话。多人部署应通过应用工厂传入专用 `root`、`mode='multi'` 和从安全配置读取的 `users` 登录名与密码映射，并在前端提供 TLS。服务端只保存密码和令牌的摘要。用户目录彼此隔离。不要让多个服务进程共用同一目录，续算句柄、模型调用计量和事件订阅均在进程内维护。
+`create_app()` 默认从安装包（源码开发时为仓库 `packs/`）读取蓝图，可用 `packs=Path(...)` 或启动器 `--packs` 显式替换。裸工厂默认数据目录是 `~/.meanwhile-server/`，仅在受信任的单用户机器上使用默认配置。未配置用户时，回环地址上的本机请求可向 `/api/v2/auth/login` 提交 `{}` 取得本机会话。多人部署应通过应用工厂传入专用 `root`、`mode='multi'` 和从安全配置读取的 `users` 登录名与密码映射，并在前端提供 TLS。服务端只保存密码和令牌的摘要。用户目录彼此隔离。不要让多个服务进程共用同一目录，续算句柄、模型调用计量和事件订阅均在进程内维护。
 
 用登录返回的 `token` 作为 Bearer 凭据。`GET /api/v2/me/tokens` 返回版本号，创建和撤销令牌都要传 `expected_rev`。工作区管理使用 `manage`，一般执行使用 `game`，创世操作使用 `author`，协作使用 `collab`。HTTP 请求体不能指定 `AuthorityToken`、本地数据库 URI 或归档路径。OpenAPI 位于 `/openapi.json`。
 

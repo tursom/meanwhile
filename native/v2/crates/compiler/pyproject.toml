@@ -1,0 +1,19 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "meanwhile-mwc"
+dynamic = ["version"]
+requires-python = ">=3.10"
+description = "Standalone Meanwhile blueprint compiler (mwc)"
+readme = {text = "Install with `pip install meanwhile-mwc`, then run `mwc check example.mw` or `mwc export example.mw`. For the complete Studio, install `meanwhile-server` instead.", content-type = "text/markdown"}
+license = "MIT"
+
+[project.urls]
+Repository = "https://github.com/tursom/meanwhile"
+
+[tool.maturin]
+bindings = "bin"
+strip = true
+locked = true
