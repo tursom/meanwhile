@@ -5,7 +5,7 @@ import type { StudioConfig } from './schema'
 type S = components['schemas']
 export type QueryOutcome = S['Done'] | S['NeedsOverlay'] | S['NeedsSearch']
 export type ApplyOutcome = S['Committed'] | S['Suspended']
-export interface StudioCapabilities { readonly author: boolean; readonly timeline: boolean }
+export interface StudioCapabilities { readonly author: boolean; readonly timeline: boolean; readonly graph?: boolean }
 export interface StudioTarget { branch: string; lock: S['Blueprints']; scopes: string[] }
 export interface StudioSnapshot extends StudioTarget { schema: S['CompiledSummary'] }
 export interface StudioViewSummary {
@@ -60,6 +60,7 @@ export interface StudioClient {
   settings(branch: string, at: number, signal?: AbortSignal): Promise<StudioSettings>
   saveSettings(body: SaveSettings): Promise<StudioSettings>
   view?(branch: string, at: number, viewId: string, signal?: AbortSignal): Promise<StudioViewBundle>
+  graph?(body: S['WorldGraphQuery'], signal?: AbortSignal): Promise<S['WorldGraphResult']>
 }
 
 export class StudioError extends Error {

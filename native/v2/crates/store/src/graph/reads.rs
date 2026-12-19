@@ -19,6 +19,36 @@ impl Root {
     ) -> Result<Vec<Arc<Edge>>, KernelError> {
         loader.load(&self.scopes[scope])?.edges.values_at(loader)
     }
+    pub fn visit_scope_with(
+        &self,
+        scope: &ScopeId,
+        nodes: impl Fn(&ScopeId) -> Result<Vec<Arc<Node>>, KernelError>,
+        edges: impl Fn(&ScopeId) -> Result<Vec<Arc<Edge>>, KernelError>,
+        visit: &mut crate::EntityVisitor<'_>,
+    ) -> Result<(), KernelError> {
+        if !self.scopes.contains_key(scope) {
+            return Ok(());
+        }
+        let mut nodes = nodes(scope)?;
+        nodes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        for node in nodes {
+            let entity = EntityRef::Persistent {
+                scope: scope.clone(),
+                id: EntityId::Node(node.id.clone()),
+            };
+            visit(&entity, &node.components, node.generation.0)?;
+        }
+        let mut edges = edges(scope)?;
+        edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        for edge in edges {
+            let entity = EntityRef::Persistent {
+                scope: scope.clone(),
+                id: EntityId::Edge(edge.id.clone()),
+            };
+            visit(&entity, &edge.components, edge.generation.0)?;
+        }
+        Ok(())
+    }
     pub fn visit_with(
         &self,
         nodes: impl Fn(&ScopeId) -> Result<Vec<Arc<Node>>, KernelError>,
@@ -26,24 +56,7 @@ impl Root {
         visit: &mut crate::EntityVisitor<'_>,
     ) -> Result<(), KernelError> {
         for scope in self.scope_ids() {
-            let mut nodes = nodes(scope)?;
-            nodes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-            for node in nodes {
-                let entity = EntityRef::Persistent {
-                    scope: scope.clone(),
-                    id: EntityId::Node(node.id.clone()),
-                };
-                visit(&entity, &node.components, node.generation.0)?;
-            }
-            let mut edges = edges(scope)?;
-            edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-            for edge in edges {
-                let entity = EntityRef::Persistent {
-                    scope: scope.clone(),
-                    id: EntityId::Edge(edge.id.clone()),
-                };
-                visit(&entity, &edge.components, edge.generation.0)?;
-            }
+            self.visit_scope_with(scope, &nodes, &edges, visit)?;
         }
         Ok(())
     }
@@ -149,6 +162,18 @@ impl Snapshot for Block<Root> {
         self.visit_with(
             |scope| self.nodes_at(scope, &mut Resident),
             |scope| self.edges_at(scope, &mut Resident),
+            visit,
+        )
+    }
+    fn visit_scope_entities(
+        &self,
+        scope: &ScopeId,
+        visit: &mut crate::EntityVisitor<'_>,
+    ) -> Result<(), KernelError> {
+        self.visit_scope_with(
+            scope,
+            |s| self.nodes_at(s, &mut Resident),
+            |s| self.edges_at(s, &mut Resident),
             visit,
         )
     }

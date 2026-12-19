@@ -30,6 +30,7 @@ const (
 	WorkspacesIdCollabSearchPath       = "/api/v2/workspaces/{id}/collab/search"
 	WorkspacesIdCopyPath               = "/api/v2/workspaces/{id}/copy"
 	WorkspacesIdForkPath               = "/api/v2/workspaces/{id}/fork"
+	WorkspacesIdGraphPath              = "/api/v2/workspaces/{id}/graph"
 	WorkspacesIdQueryPath              = "/api/v2/workspaces/{id}/query"
 	WorkspacesIdRestorePath            = "/api/v2/workspaces/{id}/restore"
 	WorkspacesIdResumePath             = "/api/v2/workspaces/{id}/resume"

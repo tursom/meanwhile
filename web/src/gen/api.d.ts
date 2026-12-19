@@ -464,6 +464,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/workspaces/{id}/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** World Graph */
+        post: operations["world_graph_api_v2_workspaces__id__graph_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/workspaces/{id}/query": {
         parameters: {
             query?: never;
@@ -1118,7 +1135,7 @@ export interface components {
              * Builtin
              * @enum {string}
              */
-            builtin: "builtin.atlas" | "builtin.raw_workbench";
+            builtin: "builtin.atlas" | "builtin.raw_workbench" | "builtin.world_graph";
             /** Title */
             title: string;
         };
@@ -1633,7 +1650,7 @@ export interface components {
         /** ModuleItem */
         ModuleItem: {
             /** Module */
-            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"]);
+            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"] | components["schemas"]["WorldGraphModule"]);
             /** Span */
             span?: number;
             /** Title */
@@ -1662,7 +1679,7 @@ export interface components {
             /** Id */
             id: string;
             /** Module */
-            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"]);
+            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"] | components["schemas"]["WorldGraphModule"]);
             /** Title */
             title?: string;
         };
@@ -1998,7 +2015,7 @@ export interface components {
             match_packs?: string[];
             /** Modules */
             modules?: {
-                [key: string]: components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"];
+                [key: string]: components["schemas"]["QueryModule"] | components["schemas"]["FormModule"] | components["schemas"]["CustomModule"] | components["schemas"]["WorldGraphModule"];
             };
             /** Order */
             order?: number;
@@ -2164,6 +2181,174 @@ export interface components {
              * @enum {string}
              */
             type: "ref(node)" | "ref(edge)" | "int" | "str" | "bool";
+        };
+        /** WorldGraphDisplay */
+        WorldGraphDisplay: {
+            /** Edge Label Field */
+            edge_label_field?: string;
+            /** Group By */
+            group_by?: string;
+            /** Label Fields */
+            label_fields?: string[];
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout?: "force" | "layered";
+            /** Lock Filters */
+            lock_filters?: boolean;
+            /** Show Controls */
+            show_controls?: boolean;
+        };
+        /** WorldGraphEdge */
+        WorldGraphEdge: {
+            /** Comps */
+            comps: string[];
+            /** Dst */
+            dst: components["schemas"]["Persistent"] | components["schemas"]["Ephemeral"];
+            /** Id */
+            id: components["schemas"]["Persistent"] | components["schemas"]["Ephemeral"];
+            /** Props */
+            props: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["Value"];
+                };
+            };
+            /** Src */
+            src: components["schemas"]["Persistent"] | components["schemas"]["Ephemeral"];
+        };
+        /** WorldGraphFilter */
+        WorldGraphFilter: {
+            /** Edge Comps */
+            edge_comps?: string[];
+            /** Exclude Edge Comps */
+            exclude_edge_comps?: string[];
+            /** Exclude Node Comps */
+            exclude_node_comps?: string[];
+            /** Hops */
+            hops?: number;
+            /** Include Isolated */
+            include_isolated?: boolean;
+            /** Max Edges */
+            max_edges?: number;
+            /** Max Nodes */
+            max_nodes?: number;
+            /** Node Comps */
+            node_comps?: string[];
+            /** Search */
+            search?: string;
+            /** Seed */
+            seed?: unknown;
+        };
+        /** WorldGraphModule */
+        WorldGraphModule: {
+            click_open_page?: components["schemas"]["OpenPageAction"];
+            /** Click Set Var */
+            click_set_var?: string;
+            display?: components["schemas"]["WorldGraphDisplay"];
+            filter?: components["schemas"]["WorldGraphFilter"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "world_graph";
+            /**
+             * Size
+             * @enum {string}
+             */
+            size?: "auto" | "sm" | "md" | "lg";
+            /** Title */
+            title: string;
+        };
+        /** WorldGraphNode */
+        WorldGraphNode: {
+            /** Comps */
+            comps: string[];
+            /** Degree */
+            degree: number;
+            /** Id */
+            id: components["schemas"]["Persistent"] | components["schemas"]["Ephemeral"];
+            /** Props */
+            props: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["Value"];
+                };
+            };
+        };
+        /** WorldGraphQuery */
+        WorldGraphQuery: {
+            /** At */
+            at?: number | null;
+            /**
+             * Branch
+             * @default main
+             */
+            branch?: string;
+            /** Edge Comps */
+            edge_comps?: string[];
+            /** Exclude Edge Comps */
+            exclude_edge_comps?: string[];
+            /** Exclude Node Comps */
+            exclude_node_comps?: string[];
+            /** Expected Lock Id */
+            expected_lock_id?: string | null;
+            /**
+             * Hops
+             * @default 0
+             */
+            hops?: number;
+            /**
+             * Include Isolated
+             * @default true
+             */
+            include_isolated?: boolean;
+            /**
+             * Max Edges
+             * @default 500
+             */
+            max_edges?: number;
+            /**
+             * Max Nodes
+             * @default 200
+             */
+            max_nodes?: number;
+            /** Node Comps */
+            node_comps?: string[];
+            /** Scope */
+            scope?: string | null;
+            /** Search */
+            search?: string | null;
+            /** Seeds */
+            seeds?: (components["schemas"]["Persistent"] | components["schemas"]["Ephemeral"])[];
+        };
+        /** WorldGraphResult */
+        WorldGraphResult: {
+            /** Branch */
+            branch: string;
+            /** Edge Comps */
+            edge_comps: string[];
+            /** Edges */
+            edges: components["schemas"]["WorldGraphEdge"][];
+            /** Lock Id */
+            lock_id?: string | null;
+            /** Node Comps */
+            node_comps: string[];
+            /** Nodes */
+            nodes: components["schemas"]["WorldGraphNode"][];
+            /**
+             * Omitted Edges
+             * @default 0
+             */
+            omitted_edges?: number;
+            /**
+             * Omitted Nodes
+             * @default 0
+             */
+            omitted_nodes?: number;
+            /** Revision */
+            revision: number;
+            /** Truncated */
+            truncated: boolean;
         };
     };
     responses: never;
@@ -3218,6 +3403,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    world_graph_api_v2_workspaces__id__graph_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorldGraphQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldGraphResult"];
                 };
             };
             /** @description Default Response */

@@ -66,7 +66,7 @@ export function httpStudioClient(id: string, sdk: SDK, cache: QueryCache): Studi
   const path = { id }
   const params = { path }
   return {
-    id, capabilities: { author: true, timeline: true },
+    id, capabilities: { author: true, timeline: true, graph: true },
     async snapshot(target, signal) {
       const schema = await unwrap(sdk.GET(routes.WorkspacesIdStudio, {
         signal, params: { path, query: { branch: target.branch, at: target.lock.revision } },
@@ -97,5 +97,6 @@ export function httpStudioClient(id: string, sdk: SDK, cache: QueryCache): Studi
         signal, params: { path: { id, view_id: viewId }, query: { branch, at } },
       })))
     },
+    graph: (body, signal) => unwrap(sdk.POST(routes.WorkspacesIdGraph, { params, body, signal })).then(required),
   }
 }

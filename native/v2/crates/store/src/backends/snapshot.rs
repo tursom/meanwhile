@@ -83,6 +83,18 @@ impl Snapshot for ColdSnapshot {
             visit,
         )
     }
+    fn visit_scope_entities(
+        &self,
+        scope: &ScopeId,
+        visit: &mut crate::EntityVisitor<'_>,
+    ) -> Result<()> {
+        self.root.visit_scope_with(
+            scope,
+            |s| self.read(|l| self.root.nodes_at(s, l)),
+            |s| self.read(|l| self.root.edges_at(s, l)),
+            visit,
+        )
+    }
     fn revision(&self) -> Revision {
         self.root.revision
     }

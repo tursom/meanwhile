@@ -1,0 +1,295 @@
+.wg-root {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  min-height: 360px;
+  height: 100%;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.wg-root-fill {
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+.wg-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+.wg-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.wg-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  min-width: 180px;
+  flex: 1 1 200px;
+  max-width: 300px;
+}
+.wg-search input {
+  border: 0;
+  background: transparent;
+  padding: 5px 0;
+  width: 100%;
+  font-size: 12.5px;
+}
+.wg-search input:focus { outline: none; }
+.wg-search svg { color: var(--dim); flex: none; }
+.wg-clear {
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.wg-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wg-hops {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.wg-hops select {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.wg-seed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+}
+.wg-tools-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.wg-tools-right button {
+  padding: 4px 7px;
+  font-size: 12px;
+}
+.wg-zoom {
+  min-width: 38px;
+  text-align: center;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.wg-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.wg-chip-label {
+  font-size: 11px;
+  color: var(--dim);
+  margin-right: 2px;
+}
+.wg-chip {
+  padding: 2px 8px;
+  font-size: 11.5px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.wg-chip-inc {
+  background: var(--info-soft);
+  border-color: rgb(110 168 254 / 50%);
+  color: var(--info);
+}
+.wg-chip-exc {
+  background: var(--danger-soft);
+  border-color: rgb(229 128 132 / 50%);
+  color: var(--danger);
+  text-decoration: line-through;
+}
+.wg-chip-static {
+  cursor: default;
+}
+.wg-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.wg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.wg-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.wg-legend-item i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.wg-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: rgb(212 163 106 / 12%);
+  border-bottom: 1px solid var(--accent-line);
+  color: var(--accent);
+  font-size: 12px;
+}
+.wg-stage {
+  position: relative;
+  min-height: 280px;
+  height: 100%;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 1px 1px, rgb(62 71 92 / 28%) 1px, transparent 0) 0 0 / 24px 24px,
+    var(--bg-input);
+}
+.wg-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.wg-svg:active { cursor: grabbing; }
+.wg-edge path {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+  color: var(--border-strong);
+  transition: opacity .12s, stroke .12s;
+  cursor: pointer;
+}
+.wg-edge.wg-edge-hit path {
+  stroke: transparent;
+  stroke-width: 12;
+  fill: none;
+  cursor: pointer;
+}
+.wg-edge.wg-active path {
+  stroke: var(--accent);
+  color: var(--accent);
+  stroke-width: 2;
+}
+.wg-edge.wg-dim { opacity: .18; }
+.wg-edge text {
+  fill: var(--muted);
+  font-size: 11px;
+  paint-order: stroke;
+  stroke: var(--bg-input);
+  stroke-width: 3.5px;
+  pointer-events: none;
+}
+.wg-node {
+  cursor: pointer;
+  transition: opacity .12s;
+}
+.wg-node.wg-dim { opacity: .22; }
+.wg-node rect {
+  fill: var(--bg-card);
+  stroke-width: 1.75;
+}
+.wg-node.wg-seed rect {
+  stroke-width: 2.6;
+  fill: #24211b;
+}
+.wg-node.wg-selected rect {
+  stroke: var(--accent);
+  stroke-width: 2.6;
+  filter: drop-shadow(0 0 6px rgb(212 163 106 / 45%));
+}
+.wg-node text {
+  fill: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.wg-node .wg-node-sub {
+  fill: var(--dim);
+  font-size: 10px;
+  font-weight: 400;
+}
+.wg-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 20px;
+}
+.wg-inspector-comps {
+  display: grid;
+  gap: 8px;
+}
+.wg-comp-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  padding: 8px 10px;
+  display: grid;
+  gap: 4px;
+}
+.wg-comp-card strong {
+  font-size: 12px;
+  color: var(--accent);
+  word-break: break-all;
+}
+.wg-comp-fields {
+  display: grid;
+  gap: 3px;
+}
+.wg-comp-row {
+  display: grid;
+  grid-template-columns: minmax(64px, auto) 1fr;
+  gap: 8px;
+  font-size: 12px;
+}
+.wg-comp-row span:first-child { color: var(--muted); }
+.wg-comp-row code {
+  font-size: 12px;
+  word-break: break-word;
+}

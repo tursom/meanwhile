@@ -90,6 +90,7 @@ pub(super) enum Command {
 enum Op {
     BlueprintState,
     BlueprintStudio,
+    BlueprintGraph,
     BlueprintReceipt,
     BlueprintResolve,
     BlueprintPreview,
@@ -129,6 +130,7 @@ pub(super) struct Request {
     roots: Vec<String>,
     #[serde(default)]
     options: evolution::Options,
+    graph: Option<meanwhile_runtime::graph_inspect::GraphInspectRequest>,
     token: Option<AuthorityToken>,
 }
 
@@ -183,6 +185,18 @@ impl StoreHandle {
         };
         match req.cmd {
             Op::BlueprintReceipt => return receipt(db, &req.request_id),
+            Op::BlueprintGraph => {
+                let snap = db.open_snapshot(&req.branch, req.at)?;
+                let packs = self.program(snap.as_ref())?;
+                let graph_req = req
+                    .graph
+                    .ok_or_else(|| invalid("missing graph request"))?;
+                return encode(&meanwhile_runtime::graph_inspect::inspect_graph(
+                    snap.as_ref(),
+                    &packs,
+                    graph_req,
+                )?);
+            }
             Op::BlueprintState | Op::BlueprintStudio => {
                 let snap = db.open_snapshot(&req.branch, req.at)?;
                 let packs = self.program(snap.as_ref())?;

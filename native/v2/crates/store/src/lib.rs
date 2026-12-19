@@ -90,6 +90,15 @@ pub trait Snapshot: Send + Sync {
     fn visit_entities(&self, _visit: &mut EntityVisitor<'_>) -> Result<(), KernelError> {
         Err(unsupported())
     }
+    /// Scope-bounded read traversal so unreadable scopes are never loaded.
+    /// Visits nodes before edges in entity ID order.
+    fn visit_scope_entities(
+        &self,
+        _scope: &ScopeId,
+        _visit: &mut EntityVisitor<'_>,
+    ) -> Result<(), KernelError> {
+        Err(unsupported())
+    }
     fn revision(&self) -> Revision;
     fn locked_packs(&self) -> &[(String, u32, Hash32)];
     fn bridges(&self) -> &[BridgeSpec];

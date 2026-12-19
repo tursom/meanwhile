@@ -3,11 +3,12 @@ import {
   useState, useSyncExternalStore, type ReactNode,
 } from 'react'
 import type { components } from '../gen/api'
-import { Activity, AlertCircle, Braces, FileText, GitCommitHorizontal, List, Network, Play, Puzzle, RefreshCw, Search, SlidersHorizontal, Table as TableIcon, TriangleAlert, X } from 'lucide-react'
+import { Activity, AlertCircle, Braces, FileText, GitCommitHorizontal, List, Network, Play, Puzzle, RefreshCw, Search, Share2, SlidersHorizontal, Table as TableIcon, TriangleAlert, X } from 'lucide-react'
 import { useStudio, type StudioState } from './context'
 import { CustomViewHost } from './CustomViewHost'
 import { DagViz } from './DagViz'
 import { GraphViz } from './GraphViz'
+import { WorldGraphView } from './WorldGraphView'
 import type {
   ActionPreset, FieldSpec, LayoutChild, LayoutNode, ModuleSpec, TabInstance, VariableSpec, VizSpec,
 } from './schema'
@@ -292,17 +293,20 @@ export function Widget({ module, path }: { module: string | ModuleSpec; path: st
   const scroll = useScroll(path)
   const Icon = spec?.kind === 'query'
     ? { stat: Activity, table: TableIcon, kv: List, feed: FileText, raw: Braces, graph: Network, dag: GitCommitHorizontal }[spec.viz.type]
-    : spec?.kind === 'custom' ? Puzzle : SlidersHorizontal
+    : spec?.kind === 'custom' ? Puzzle : spec?.kind === 'world_graph' ? Share2 : SlidersHorizontal
   return <div className="sw-widget" role="region" aria-label={spec?.title} data-size={spec?.size} data-kind={spec?.kind}>
     {!spec ? <div className="sw-widget-body"><Problem error={`未知模块 ${module}`}/></div> : <>
       <div className="sw-widget-head">
         <h3><Icon size={14}/><span>{spec.title}</span></h3>
         {spec.kind === 'query' && <small className="sw-widget-op" title={spec.source.op}>{spec.source.op.split('.').at(-1)}</small>}
         {spec.kind === 'custom' && <small className="sw-widget-op" title={`随包视图 ${spec.view}`}>{spec.view}</small>}
+        {spec.kind === 'world_graph' && <small className="sw-widget-op">{spec.display?.lock_filters ? '裁剪视图' : '世界图'}</small>}
       </div>
       <div className="sw-widget-body" ref={scroll}>
         {spec.kind === 'form' ? <InlineForm action={spec.action} path={path}/> :
           spec.kind === 'custom' ? <CustomViewHost spec={spec} studio={studio} tab={tab}/> :
+          spec.kind === 'world_graph' ? <WorldGraphView presetFilter={spec.filter} presetDisplay={spec.display}
+            clickSetVar={spec.click_set_var} clickOpenPage={spec.click_open_page}/> :
           <Query source={spec.source} path={path} tab={tab}>{done => visualize(spec.viz, done.data, path, studio, tab)}</Query>}
       </div>
     </>}

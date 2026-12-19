@@ -37,7 +37,7 @@ def _name(name: str) -> str:
 
 
 def _reference(value: str) -> str:
-    if value not in ('builtin.atlas', 'builtin.raw_workbench'):
+    if value not in ('builtin.atlas', 'builtin.raw_workbench', 'builtin.world_graph'):
         parts = value.split(':')
         if len(parts) > 2 or any(not part.strip() for part in parts):
             raise ValueError('invalid qualified reference')
@@ -228,7 +228,43 @@ class CustomModule(ModuleBase):
     actions: NotRequired[dict[Local, Reference | ActionPreset]]
 
 
-ModuleSpec = Annotated[QueryModule | FormModule | CustomModule, Field(discriminator='kind')]
+class WorldGraphFilter(TypedDict, total=False):
+    node_comps: list[Name]
+    exclude_node_comps: list[Name]
+    edge_comps: list[Name]
+    exclude_edge_comps: list[Name]
+    include_isolated: bool
+    hops: Annotated[int, Field(ge=0, le=4)]
+    seed: Annotated[Any, _binding('normal')]
+    search: str
+    max_nodes: Annotated[int, Field(ge=1, le=1000)]
+    max_edges: Annotated[int, Field(ge=1, le=2000)]
+
+
+class WorldGraphDisplay(TypedDict, total=False):
+    label_fields: list[Name]
+    group_by: Name
+    edge_label_field: Name
+    layout: Literal['force', 'layered']
+    show_controls: bool
+    lock_filters: bool
+
+
+class WorldGraphModule(ModuleBase):
+    kind: Literal['world_graph']
+    filter: NotRequired[WorldGraphFilter]
+    display: NotRequired[WorldGraphDisplay]
+    click_set_var: NotRequired[Variable]
+    click_open_page: NotRequired[OpenPageAction]
+
+    @model_validator(mode='after')
+    def exclusive(self):
+        if 'click_set_var' in self and 'click_open_page' in self:
+            raise ValueError('ambiguous click action')
+        return self
+
+
+ModuleSpec = Annotated[QueryModule | FormModule | CustomModule | WorldGraphModule, Field(discriminator='kind')]
 
 
 class LayoutItem(TypedDict):
@@ -287,7 +323,7 @@ def _layout(item, parent=None, depth=0):
 
 class BuiltinPage(TypedDict):
     title: str
-    builtin: Literal['builtin.atlas', 'builtin.raw_workbench']
+    builtin: Literal['builtin.atlas', 'builtin.raw_workbench', 'builtin.world_graph']
 
 
 class LayoutPage(TypedDict):

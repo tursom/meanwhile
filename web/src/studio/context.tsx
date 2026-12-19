@@ -5,6 +5,15 @@ import type { StudioClient, StudioViewSummary } from './client'
 import type { StudioConfig } from './schema'
 import type { Value } from './workbenchValues'
 
+export interface InspectedEntity {
+  kind: 'node' | 'edge'
+  id: Value
+  comps: string[]
+  props: Record<string, Record<string, Value>>
+  src?: Value
+  dst?: Value
+}
+
 export interface StudioState {
   client: StudioClient
   reads: ReadQueries
@@ -20,7 +29,8 @@ export interface StudioState {
   variables: Record<string, unknown>
   setVariable(name: string, value: unknown): void
   selection?: Value
-  select(value: Value): void
+  inspected?: InspectedEntity
+  select(value: Value, details?: InspectedEntity): void
   openPage(page: string, params?: Record<string, unknown>): void
   openAction(op: string, defaults: Record<string, unknown>, source?: string): void
   memory: Map<string, unknown>

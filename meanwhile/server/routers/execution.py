@@ -11,6 +11,7 @@ from meanwhile.contracts import (
     ApplyOutcome, ApplyRequest, AuthorityToken, BudgetLimit, CommandBatch, ErrorCode, QueryOutcome,
     QueryRequest, ResumeRequest, Value,
 )
+from meanwhile.contracts.graph import WorldGraphQuery, WorldGraphResult
 from meanwhile.contracts.protocol import BarrierReplies, DTO, EphemeralBatch, Overlays, Search, Suspended, U64
 from meanwhile.server.host import tenant, workspace, write
 from meanwhile.server.policy import accept_tokens, policy
@@ -200,6 +201,29 @@ def register(app: FastAPI):
     @policy(scope='game')
     def query(request: Request, id: str, body: Query) -> QueryOutcome:
         return read(request, id, body, 'query')
+
+    @app.post(item + '/graph')
+    @policy(scope='game')
+    def world_graph(request: Request, id: str, body: WorldGraphQuery) -> WorldGraphResult:
+        with workspace(request, id) as owner:
+            owner.host.open(id)
+            token = authority(request, id)
+            state = owner.host.engine.blueprint(id, {'cmd': 'blueprint_state', 'branch': body.branch, 'at': body.at})
+            if body.expected_lock_id is not None and body.expected_lock_id != state['lock_id']:
+                raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'blueprint lock changed')
+            graph_req = body.model_dump(exclude={'branch', 'at', 'expected_lock_id'})
+            graph_req['token'] = token.model_dump()
+            raw = owner.host.engine.blueprint(id, {
+                'cmd': 'blueprint_graph',
+                'branch': body.branch,
+                'at': state['revision'],
+                'graph': graph_req,
+            })
+            return WorldGraphResult.model_validate({
+                **raw,
+                'branch': body.branch,
+                'lock_id': state['lock_id'],
+            })
 
     @app.post(item + '/resume')
     @policy(scope='game', change_topic='workspace.commit')

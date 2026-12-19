@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 mod continuation_tests;
 mod eval;
 pub mod evolution;
+pub mod graph_inspect;
 pub mod transitions;
 pub use eval::{validate_value, validate_value_in};
 mod pipeline;

@@ -1,18 +1,20 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react'
-import { Check, ChevronDown, Copy, FileText, Globe2, Layers3, Network, Search, Settings2, SlidersHorizontal, Terminal, TimerReset, TriangleAlert, X } from 'lucide-react'
+import { Check, ChevronDown, Copy, FileText, Globe2, Layers3, Network, Search, Settings2, Share2, SlidersHorizontal, Terminal, TimerReset, TriangleAlert, X } from 'lucide-react'
 import { QueryCache } from '../cache'
+import type { components } from '../gen/api'
 import { HistoryView } from '../components/Timeline'
 import { useActionRunner } from './ActionRunner'
 import { useAtlas } from './Atlas'
 import { Canvas, Dialog, useCanvas } from './Canvas'
 import type { StudioClient, StudioSettings, StudioSnapshot, StudioTarget } from './client'
-import { StudioContext, useStudio, type StudioState } from './context'
+import { StudioContext, useStudio, type InspectedEntity, type StudioState } from './context'
 import { IdeShell, useDocks, type WindowBadges } from './IdeShell'
 import { composeStudio, type StudioConfig, type ToolWindowSpec } from './schema'
 import { layoutKey, canvasKey } from './storage'
 import { display } from './studioData'
 import { tabTitle } from './tabs'
 import { VariableInput, Widget } from './widgets'
+import { WorldGraphView } from './WorldGraphView'
 import type { Value } from './workbenchValues'
 import './studio.css'
 
@@ -109,8 +111,11 @@ function Desktop(props: Bound & {
   const [previous, setPrevious] = useState(config)
   const [variables, setVariables] = useState<Record<string, unknown>>(initialVariables)
   const [selection, setSelection] = useState<Value>()
+  const [inspected, setInspected] = useState<InspectedEntity>()
+  const [graphSeed, setGraphSeed] = useState<components['schemas']['WorldGraphNode']['id']>()
   const atlas = useAtlas(schema, () => {
     setSelection(undefined)
+    setInspected(undefined)
     canvas.openPage('builtin.atlas')
     docks.reveal('builtin.inspector')
   })
@@ -118,6 +123,7 @@ function Desktop(props: Bound & {
     setPrevious(config)
     setVariables(initialVariables)
     setSelection(undefined)
+    setInspected(undefined)
   }
   const [popup, show] = useState<'settings' | 'warnings'>()
   const page = canvas.active && config.workspace.pages[canvas.active.page]
@@ -129,7 +135,7 @@ function Desktop(props: Bound & {
     branch, scope, revision: lock.revision, lock: lock.lock_id, config, schema,
     principal: props.principal, views: settings?.views ?? [],
     variables, setVariable: (key, value) => setVariables(previous => ({ ...previous, [key]: value })),
-    selection, select(value) { setSelection(value); docks.reveal('builtin.inspector') },
+    selection, inspected, select(value, details) { setSelection(value); setInspected(details); docks.reveal('builtin.inspector') },
     openAction(op, defaults, source) {
       const origin = source && canvas.active && page ? tabTitle(canvas.active, page) : undefined
       runner.openAction(op, defaults, origin)
@@ -168,14 +174,36 @@ function Desktop(props: Bound & {
       case 'builtin.atlas_dir': return atlas.directory
       case 'builtin.inspector': return selection ? <div className="sc-entity-inspector stack">
         <div className="between">
-          <h3>实体引用 · {display(selection)}</h3>
+          <h3>{inspected?.kind === 'edge' ? '边引用' : '实体引用'} · {display(selection)}</h3>
           <button type="button" className="sc-mini-btn" title="复制 JSON" onClick={() => {
             navigator.clipboard?.writeText(JSON.stringify(selection, null, 2))
             setCopied(true); setTimeout(() => setCopied(false), 1500)
           }}>{copied ? <Check size={13}/> : <Copy size={13}/>}{copied ? '已复制' : '复制'}</button>
         </div>
-        <pre>{JSON.stringify(selection, null, 2)}</pre>
-        <button type="button" onClick={() => setSelection(undefined)}>返回定义检查器</button>
+        {inspected?.src && inspected?.dst && <small>{display(inspected.src)} → {display(inspected.dst)}</small>}
+        {inspected && inspected.comps.length > 0 && <div className="wg-inspector-comps">
+          {inspected.comps.map(comp => {
+            const fields = inspected.props[comp] ?? {}
+            const entries = Object.entries(fields)
+            return <div className="wg-comp-card" key={comp}>
+              <strong>{comp}</strong>
+              {entries.length > 0 ? <div className="wg-comp-fields">
+                {entries.map(([k, v]) => <div className="wg-comp-row" key={k}>
+                  <span>{k}</span><code>{display(v)}</code>
+                </div>)}
+              </div> : <small>标记组件（无字段）</small>}
+            </div>
+          })}
+        </div>}
+        {inspected?.kind === 'node' && selection.t === 'ref' && <button type="button" onClick={() => {
+          setGraphSeed(selection.v as components['schemas']['WorldGraphNode']['id'])
+          openPage('builtin.world_graph')
+        }}><Share2 size={13}/>在世界图中以此为种子展开</button>}
+        <details open={!inspected}>
+          <summary><small>原始引用 JSON</small></summary>
+          <pre>{JSON.stringify(selection, null, 2)}</pre>
+        </details>
+        <button type="button" onClick={() => { setSelection(undefined); setInspected(undefined) }}>返回定义检查器</button>
       </div> :
         atlas.inspector ?? <p className="sc-empty-hint">尚未选中定义或实体。点击看板中的实体芯片或在蓝图图谱中选择定义即可检查。</p>
       case 'builtin.timeline': return client.capabilities.timeline ? <HistoryView key={lock.revision} id={client.id} branch={branch}
@@ -213,7 +241,9 @@ function Desktop(props: Bound & {
     <IdeShell docks={docks} header={header} renderWindow={renderWindow} badges={badges}>
       <Canvas canvas={canvas} builtins={{ atlas: <div className="sc-graph">
         <div className="row">{!docks.visible('builtin.atlas_dir') && <button onClick={() => docks.reveal('builtin.atlas_dir')}>蓝图目录</button>}
-          {!docks.visible('builtin.inspector') && <button onClick={() => docks.reveal('builtin.inspector')}>检查定义</button>}</div>{atlas.graph}</div>, raw: runner.editor }}/>
+          {!docks.visible('builtin.inspector') && <button onClick={() => docks.reveal('builtin.inspector')}>检查定义</button>}</div>{atlas.graph}</div>,
+        worldGraph: <WorldGraphView full initialSeed={graphSeed} initialHops={graphSeed ? 1 : 0}/>,
+        raw: runner.editor }}/>
     </IdeShell>
     {popup === 'settings' && settings && <Suspense fallback={<p role="status">正在加载配置编辑器…</p>}>
       <ConfigEditor settings={settings} close={() => show(undefined)} saved={refresh}/>
@@ -249,7 +279,10 @@ function Outline({ active, packages, open }: {
       <div className="sc-outline-list">
         {pages.map(([key, spec]) => <button type="button" key={key} aria-label={`打开 ${spec.title}`} aria-pressed={key === active}
           onClick={() => open(key)}>
-          {spec.builtin === 'builtin.raw_workbench' ? <Terminal/> : spec.builtin === 'builtin.atlas' ? <Network/> : <FileText/>}
+          {spec.builtin === 'builtin.raw_workbench' ? <Terminal/>
+            : spec.builtin === 'builtin.atlas' ? <Network/>
+            : spec.builtin === 'builtin.world_graph' ? <Share2/>
+            : <FileText/>}
           <span>{spec.title}</span>
           {spec.params && Object.keys(spec.params).length > 0 && <small className="sc-param-dot" title="需要参数">参数</small>}
         </button>)}

@@ -134,7 +134,7 @@ def validate_override(config: StudioConfig, schema: CompiledSummary):
 
     def open_page(ref, env, *, initial=False):
         key = ref['page']
-        page = {} if key in ('builtin.atlas', 'builtin.raw_workbench') else pages[resolve(pages, key)]
+        page = {} if key in ('builtin.atlas', 'builtin.raw_workbench', 'builtin.world_graph') else pages[resolve(pages, key)]
         specs = page.get('params', {})
         params = ref.get('params' if initial else 'bind', {})
         if initial and any(name not in params and 'default' not in spec for name, spec in specs.items()):
@@ -158,6 +158,19 @@ def validate_override(config: StudioConfig, schema: CompiledSummary):
                         _invalid(f'incompatible Studio binding: custom param got {value}')
             for preset in item.get('actions', {}).values():
                 action(preset, env)
+            return
+        if item['kind'] == 'world_graph':
+            flt = item.get('filter', {})
+            for key in ('node_comps', 'exclude_node_comps', 'edge_comps', 'exclude_edge_comps'):
+                for comp in flt.get(key, ()):
+                    if comp not in schema.schemas:
+                        _invalid(f'unknown component in world_graph filter: {comp}')
+            if 'seed' in flt:
+                check({'seed': 'ref(node)'}, {'seed': flt['seed']}, env)
+            if 'click_set_var' in item and item['click_set_var'] not in variables:
+                _invalid('click target is not a global variable')
+            if 'click_open_page' in item:
+                open_page(item['click_open_page'], env)
             return
         query(item['source'], env)
         viz = item['viz']

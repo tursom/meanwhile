@@ -86,6 +86,21 @@ modules:
         - { field: distance, label: 路程 }
         - { field: round_station, label: 往返站钟 }
         - { field: round_vehicle, label: 往返车钟 }
+  station_graph:
+    kind: world_graph
+    title: 驿站路网图（裁剪视图）
+    size: lg
+    filter:
+      node_comps: [std.spatial.Scene]
+      edge_comps: [std.spatial.Route]
+      include_isolated: true
+    display:
+      label_fields: [name]
+      group_by: comp
+      edge_label_field: open
+      layout: force
+      show_controls: true
+      lock_filters: true
   places:
     kind: query
     title: 山脊地图 · 已落盘地点
@@ -128,4 +143,4 @@ workspace:
       toolbar: [expand, link, equip, lore, update_lore, old_signal, move]
       layout:
         type: stack
-        children: [{ module: places }, { module: chronicle }]
+        children: [{ module: station_graph }, { module: places }, { module: chronicle }]

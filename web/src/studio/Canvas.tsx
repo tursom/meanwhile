@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, FileText, Network, PanelsTopLeft, Pin, Plus, Search, Terminal, X } from 'lucide-react'
+import { ChevronDown, FileText, Network, PanelsTopLeft, Pin, Plus, Search, Share2, Terminal, X } from 'lucide-react'
 import { useStudio } from './context'
 import { PageView, VariableInput } from './widgets'
 import { activate, closeTab, initialParams, instance, reconcileCanvas, restoreCanvas, serializeCanvas, tabTitle, togglePin } from './tabs'
@@ -113,6 +113,7 @@ function Viewport({ tab, full, children }: { tab: TabInstance; full?: boolean; c
 function PageIcon({ spec }: { spec?: PageSpec }) {
   if (spec?.builtin === 'builtin.raw_workbench') return <Terminal size={13}/>
   if (spec?.builtin === 'builtin.atlas') return <Network size={13}/>
+  if (spec?.builtin === 'builtin.world_graph') return <Share2 size={13}/>
   return <FileText size={13}/>
 }
 
@@ -160,7 +161,7 @@ function MenuDialog({ mode, canvas, pages, select, title }: {
   </Dialog>
 }
 
-export function Canvas({ canvas, builtins }: { canvas: Controller; builtins: { atlas: ReactNode; raw: ReactNode } }) {
+export function Canvas({ canvas, builtins }: { canvas: Controller; builtins: { atlas: ReactNode; raw: ReactNode; worldGraph: ReactNode } }) {
   const { config } = useStudio()
   const { state, active, menu, showMenu, set, openPage } = canvas
   const pages = config.workspace.pages
@@ -170,7 +171,7 @@ export function Canvas({ canvas, builtins }: { canvas: Controller; builtins: { a
   useLayoutEffect(() => { current.current?.scrollIntoView({ inline: 'nearest', block: 'nearest' }) }, [active])
   const title = (tab: TabInstance) => tabTitle(tab, pages[tab.page])
   function select(tab: TabInstance) { set(s => activate(s, tab)); showMenu(undefined) }
-  const full = !!spec && (spec.builtin === 'builtin.atlas' || (!spec.builtin && spec.fit === 'fill'))
+  const full = !!spec && (spec.builtin === 'builtin.atlas' || spec.builtin === 'builtin.world_graph' || (!spec.builtin && spec.fit === 'fill'))
   return <section className="sc-canvas" aria-label="中央工作区">
     <div className="sc-strip">
       <div role="group" aria-label="打开的页面" className="sc-tabs" ref={tabList}>
@@ -206,9 +207,12 @@ export function Canvas({ canvas, builtins }: { canvas: Controller; builtins: { a
       </div>)}
     </div>}
     {active && spec ? <Viewport key={active.id} tab={active} full={full}>
-      {spec.builtin === 'builtin.atlas' ? builtins.atlas : spec.builtin === 'builtin.raw_workbench' ? builtins.raw : <PageView tab={active}/>}
+      {spec.builtin === 'builtin.atlas' ? builtins.atlas
+        : spec.builtin === 'builtin.world_graph' ? builtins.worldGraph
+        : spec.builtin === 'builtin.raw_workbench' ? builtins.raw
+        : <PageView tab={active}/>}
     </Viewport> : <div className="sc-empty"><PanelsTopLeft size={28}/><h2>没有打开的页面</h2>
-      <p>从左侧大纲或点击下方按钮打开看板、蓝图图谱或原始执行台。</p>
+      <p>从左侧大纲或点击下方按钮打开看板、世界图、蓝图图谱或原始执行台。</p>
       <button type="button" className="primary" onClick={() => showMenu('new')}><Plus size={15}/>新建页面</button></div>}
     {menu && <MenuDialog mode={menu} canvas={canvas} pages={pages} select={select} title={title}/>}
     {canvas.prompt && <Parameters canvas={canvas} prompt={canvas.prompt}/>}

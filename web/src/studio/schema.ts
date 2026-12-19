@@ -8,7 +8,7 @@ type Bindings = Record<string, unknown>
 export type DockPosition = 'left' | 'right' | 'bottom' | 'hidden'
 export type BuiltinToolWindowId = 'builtin.variables' | 'builtin.atlas_dir' | 'builtin.inspector' |
   'builtin.action_runner' | 'builtin.resume' | 'builtin.receipts' | 'builtin.timeline' | 'builtin.raw_workbench'
-export type BuiltinPageId = 'builtin.atlas' | 'builtin.raw_workbench'
+export type BuiltinPageId = 'builtin.atlas' | 'builtin.raw_workbench' | 'builtin.world_graph'
 
 export interface StudioConfig {
   format: 'meanwhile.studio/1'
@@ -65,9 +65,29 @@ export type LayoutNode =
   | { type: 'tabs'; children: Array<{ title: string } & LayoutChild> }
 export type LayoutChild = LayoutNode | { module: string | ModuleSpec }
 export interface ModuleSource { op: string; params?: Bindings; auto_run?: boolean }
+export interface WorldGraphFilter {
+  node_comps?: string[]
+  exclude_node_comps?: string[]
+  edge_comps?: string[]
+  exclude_edge_comps?: string[]
+  include_isolated?: boolean
+  hops?: number
+  seed?: unknown
+  search?: string
+  max_nodes?: number
+  max_edges?: number
+}
+export interface WorldGraphDisplay {
+  label_fields?: string[]
+  group_by?: string
+  edge_label_field?: string
+  layout?: 'force' | 'layered'
+  show_controls?: boolean
+  lock_filters?: boolean
+}
 export type ModuleSpec = { title: string; size?: 'auto' | 'sm' | 'md' | 'lg' } & (
-  | { kind: 'query'; source: ModuleSource; viz: VizSpec; action?: never; view?: never; sources?: never; params?: never; actions?: never }
-  | { kind: 'form'; action: string | ActionPreset; source?: never; viz?: never; view?: never; sources?: never; params?: never; actions?: never }
+  | { kind: 'query'; source: ModuleSource; viz: VizSpec; action?: never; view?: never; sources?: never; params?: never; actions?: never; filter?: never; display?: never }
+  | { kind: 'form'; action: string | ActionPreset; source?: never; viz?: never; view?: never; sources?: never; params?: never; actions?: never; filter?: never; display?: never }
   | {
       kind: 'custom'
       view: string
@@ -77,6 +97,22 @@ export type ModuleSpec = { title: string; size?: 'auto' | 'sm' | 'md' | 'lg' } &
       source?: never
       viz?: never
       action?: never
+      filter?: never
+      display?: never
+    }
+  | {
+      kind: 'world_graph'
+      filter?: WorldGraphFilter
+      display?: WorldGraphDisplay
+      click_set_var?: string
+      click_open_page?: OpenPageAction
+      source?: never
+      viz?: never
+      action?: never
+      view?: never
+      sources?: never
+      params?: never
+      actions?: never
     }
 )
 export type FieldSpec = { field: string; label?: string } & (
@@ -134,6 +170,7 @@ export interface LayoutPrefs {
 const pages: Record<BuiltinPageId, PageSpec> = {
   'builtin.raw_workbench': { title: '原始执行台', builtin: 'builtin.raw_workbench' },
   'builtin.atlas': { title: '蓝图图谱', builtin: 'builtin.atlas' },
+  'builtin.world_graph': { title: '世界图', builtin: 'builtin.world_graph' },
 }
 const docks: Record<BuiltinToolWindowId, [DockPosition, string]> = {
   'builtin.variables': ['left', '变量与上下文'], 'builtin.atlas_dir': ['left', '蓝图目录'],
@@ -261,13 +298,35 @@ const viz: Check = (v, p) => {
     default: fail(p, '未知展示类型')
   }
 }
+const range = (min: number, max: number): Check => (v, p) => {
+  if (!Number.isSafeInteger(v) || Number(v) < min || Number(v) > max) fail(p, `应为 ${min}–${max} 之间的整数`)
+}
+const worldGraphFilter = shape({}, {
+  node_comps: list(name), exclude_node_comps: list(name),
+  edge_comps: list(name), exclude_edge_comps: list(name),
+  include_isolated: bool, hops: range(0, 4), seed: (v, p) => {
+    if (typeof v === 'string' && v.includes('$') && (!/^\$[A-Za-z_]\w*$/.test(v) || v === '$row')) fail(p, `无效引用 ${v}`)
+  }, search: text, max_nodes: range(1, 1000), max_edges: range(1, 2000),
+})
+const worldGraphDisplay = shape({}, {
+  label_fields: list(name), group_by: name, edge_label_field: name,
+  layout: choices('force', 'layered'), show_controls: bool, lock_filters: bool,
+})
 const moduleSpec: Check = (v, p) => {
   const optional = { size: choices('auto', 'sm', 'md', 'lg') }
-  const kind = object(v, p).kind
+  const item = object(v, p)
+  const kind = item.kind
   if (kind === 'form') return shape({ title: text, kind: text, action: inline(action) }, optional)(v, p)
   if (kind === 'custom') return shape({ title: text, kind: text, view: viewId }, {
     ...optional, sources: record(local, querySource), params: bindings(), actions: record(local, inline(action)),
   })(v, p)
+  if (kind === 'world_graph') {
+    if ('click_set_var' in item && 'click_open_page' in item) fail(p, '点击事件不能同时设置变量和打开页面')
+    return shape({ title: text, kind: text }, {
+      ...optional, filter: worldGraphFilter, display: worldGraphDisplay,
+      click_set_var: variable, click_open_page: clickOpen,
+    })(v, p)
+  }
   shape({ title: text, kind: choices('query'), viz, source: querySource }, optional)(v, p)
 }
 function layout(depth = 1, parent?: Bindings): Check {
@@ -378,6 +437,10 @@ function rewrite(config: StudioConfig, rename: (key: string) => string) {
           if (typeof item === 'string') spec.actions[key] = rename(item)
         }
       }
+      return
+    }
+    if (spec.kind === 'world_graph') {
+      if (spec.click_open_page) spec.click_open_page.page = rename(spec.click_open_page.page)
       return
     }
     for (const field of fields(spec.viz)) {
@@ -493,7 +556,7 @@ export function composeStudio(configs: StudioConfig[], schema: S['CompiledSummar
     tools.push(...(source.tool_windows ?? []).filter(t => !t.builtin))
   }
   Object.assign(workspace.pages, structuredClone(pages))
-  if (!sources.length) workspace.default_tabs = Object.keys(pages).map(page => ({ page }))
+  if (!sources.length) workspace.default_tabs = [{ page: 'builtin.raw_workbench' }, { page: 'builtin.atlas' }]
   const overrides = shared(sources, s => Object.fromEntries((s.tool_windows ?? [])
     .filter(t => t.builtin).map(t => [t.id, t.default_dock])), 'tool_windows', warnings)
   for (const id of Object.keys(docks) as BuiltinToolWindowId[]) {
@@ -592,6 +655,25 @@ function validate(config: StudioConfig, schema: S['CompiledSummary'], warnings: 
         })
       }
       for (const [key, act] of Object.entries(spec.actions ?? {})) check(`${path}.actions.${key}`, () => preset(act, env))
+      return
+    }
+    if (spec.kind === 'world_graph') {
+      const flt = spec.filter ?? {}
+      for (const listKey of ['node_comps', 'exclude_node_comps', 'edge_comps', 'exclude_edge_comps'] as const) {
+        for (const comp of flt[listKey] ?? []) {
+          check(`${path}.filter.${listKey}`, () => {
+            if (!get(schema.schemas, comp)) fail(comp, '未知组件')
+          })
+        }
+      }
+      if (flt.seed !== undefined) check(`${path}.filter.seed`, () => argumentsOf(path, { seed: 'ref(node)' }, { seed: flt.seed }, env))
+      check(path, () => {
+        if (spec.click_set_var && !get(variables, spec.click_set_var)) fail(spec.click_set_var, '未知全局变量')
+        if (!spec.click_open_page) return
+        const target = get(workspace.pages, spec.click_open_page.page)
+        if (!target) fail(spec.click_open_page.page, '未知目标页面')
+        argumentsOf(spec.click_open_page.page, types(target.params), spec.click_open_page.bind ?? {}, env)
+      })
       return
     }
     check(path, () => query(spec.source, env))

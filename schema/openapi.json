@@ -1251,7 +1251,8 @@
           "builtin": {
             "enum": [
               "builtin.atlas",
-              "builtin.raw_workbench"
+              "builtin.raw_workbench",
+              "builtin.world_graph"
             ],
             "title": "Builtin",
             "type": "string"
@@ -2690,7 +2691,8 @@
                   "mapping": {
                     "custom": "#/components/schemas/CustomModule",
                     "form": "#/components/schemas/FormModule",
-                    "query": "#/components/schemas/QueryModule"
+                    "query": "#/components/schemas/QueryModule",
+                    "world_graph": "#/components/schemas/WorldGraphModule"
                   },
                   "propertyName": "kind"
                 },
@@ -2703,6 +2705,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/CustomModule"
+                  },
+                  {
+                    "$ref": "#/components/schemas/WorldGraphModule"
                   }
                 ]
               }
@@ -2789,7 +2794,8 @@
                   "mapping": {
                     "custom": "#/components/schemas/CustomModule",
                     "form": "#/components/schemas/FormModule",
-                    "query": "#/components/schemas/QueryModule"
+                    "query": "#/components/schemas/QueryModule",
+                    "world_graph": "#/components/schemas/WorldGraphModule"
                   },
                   "propertyName": "kind"
                 },
@@ -2802,6 +2808,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/CustomModule"
+                  },
+                  {
+                    "$ref": "#/components/schemas/WorldGraphModule"
                   }
                 ]
               }
@@ -3833,7 +3842,8 @@
                 "mapping": {
                   "custom": "#/components/schemas/CustomModule",
                   "form": "#/components/schemas/FormModule",
-                  "query": "#/components/schemas/QueryModule"
+                  "query": "#/components/schemas/QueryModule",
+                  "world_graph": "#/components/schemas/WorldGraphModule"
                 },
                 "propertyName": "kind"
               },
@@ -3846,6 +3856,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/CustomModule"
+                },
+                {
+                  "$ref": "#/components/schemas/WorldGraphModule"
                 }
               ]
             },
@@ -4392,6 +4405,519 @@
           "type"
         ],
         "title": "VariableSpec",
+        "type": "object"
+      },
+      "WorldGraphDisplay": {
+        "additionalProperties": false,
+        "properties": {
+          "edge_label_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Edge Label Field",
+            "type": "string"
+          },
+          "group_by": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Group By",
+            "type": "string"
+          },
+          "label_fields": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Label Fields",
+            "type": "array"
+          },
+          "layout": {
+            "enum": [
+              "force",
+              "layered"
+            ],
+            "title": "Layout",
+            "type": "string"
+          },
+          "lock_filters": {
+            "title": "Lock Filters",
+            "type": "boolean"
+          },
+          "show_controls": {
+            "title": "Show Controls",
+            "type": "boolean"
+          }
+        },
+        "title": "WorldGraphDisplay",
+        "type": "object"
+      },
+      "WorldGraphEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Comps",
+            "type": "array"
+          },
+          "dst": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Dst"
+          },
+          "id": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Id"
+          },
+          "props": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/Value"
+              },
+              "type": "object"
+            },
+            "title": "Props",
+            "type": "object"
+          },
+          "src": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Src"
+          }
+        },
+        "required": [
+          "id",
+          "src",
+          "dst",
+          "comps",
+          "props"
+        ],
+        "title": "WorldGraphEdge",
+        "type": "object"
+      },
+      "WorldGraphFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "edge_comps": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Edge Comps",
+            "type": "array"
+          },
+          "exclude_edge_comps": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Exclude Edge Comps",
+            "type": "array"
+          },
+          "exclude_node_comps": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Exclude Node Comps",
+            "type": "array"
+          },
+          "hops": {
+            "maximum": 4.0,
+            "minimum": 0.0,
+            "title": "Hops",
+            "type": "integer"
+          },
+          "include_isolated": {
+            "title": "Include Isolated",
+            "type": "boolean"
+          },
+          "max_edges": {
+            "maximum": 2000.0,
+            "minimum": 1.0,
+            "title": "Max Edges",
+            "type": "integer"
+          },
+          "max_nodes": {
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Max Nodes",
+            "type": "integer"
+          },
+          "node_comps": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Node Comps",
+            "type": "array"
+          },
+          "search": {
+            "title": "Search",
+            "type": "string"
+          },
+          "seed": {
+            "title": "Seed"
+          }
+        },
+        "title": "WorldGraphFilter",
+        "type": "object"
+      },
+      "WorldGraphModule": {
+        "additionalProperties": false,
+        "properties": {
+          "click_open_page": {
+            "$ref": "#/components/schemas/OpenPageAction"
+          },
+          "click_set_var": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Click Set Var",
+            "type": "string"
+          },
+          "display": {
+            "$ref": "#/components/schemas/WorldGraphDisplay"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/WorldGraphFilter"
+          },
+          "kind": {
+            "const": "world_graph",
+            "title": "Kind",
+            "type": "string"
+          },
+          "size": {
+            "enum": [
+              "auto",
+              "sm",
+              "md",
+              "lg"
+            ],
+            "title": "Size",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "kind"
+        ],
+        "title": "WorldGraphModule",
+        "type": "object"
+      },
+      "WorldGraphNode": {
+        "additionalProperties": false,
+        "properties": {
+          "comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Comps",
+            "type": "array"
+          },
+          "degree": {
+            "minimum": 0.0,
+            "title": "Degree",
+            "type": "integer"
+          },
+          "id": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Id"
+          },
+          "props": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/Value"
+              },
+              "type": "object"
+            },
+            "title": "Props",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "comps",
+          "props",
+          "degree"
+        ],
+        "title": "WorldGraphNode",
+        "type": "object"
+      },
+      "WorldGraphQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "branch": {
+            "default": "main",
+            "title": "Branch",
+            "type": "string"
+          },
+          "edge_comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Edge Comps",
+            "type": "array"
+          },
+          "exclude_edge_comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Exclude Edge Comps",
+            "type": "array"
+          },
+          "exclude_node_comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Exclude Node Comps",
+            "type": "array"
+          },
+          "expected_lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Lock Id"
+          },
+          "hops": {
+            "default": 0,
+            "maximum": 4.0,
+            "minimum": 0.0,
+            "title": "Hops",
+            "type": "integer"
+          },
+          "include_isolated": {
+            "default": true,
+            "title": "Include Isolated",
+            "type": "boolean"
+          },
+          "max_edges": {
+            "default": 500,
+            "maximum": 2000.0,
+            "minimum": 1.0,
+            "title": "Max Edges",
+            "type": "integer"
+          },
+          "max_nodes": {
+            "default": 200,
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Max Nodes",
+            "type": "integer"
+          },
+          "node_comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Node Comps",
+            "type": "array"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          },
+          "seeds": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "ephemeral": "#/components/schemas/Ephemeral",
+                  "persistent": "#/components/schemas/Persistent"
+                },
+                "propertyName": "origin"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/Persistent"
+                },
+                {
+                  "$ref": "#/components/schemas/Ephemeral"
+                }
+              ]
+            },
+            "title": "Seeds",
+            "type": "array"
+          }
+        },
+        "title": "WorldGraphQuery",
+        "type": "object"
+      },
+      "WorldGraphResult": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "edge_comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Edge Comps",
+            "type": "array"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/WorldGraphEdge"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lock Id"
+          },
+          "node_comps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Node Comps",
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/WorldGraphNode"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "omitted_edges": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Omitted Edges",
+            "type": "integer"
+          },
+          "omitted_nodes": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Omitted Nodes",
+            "type": "integer"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "branch",
+          "revision",
+          "nodes",
+          "edges",
+          "node_comps",
+          "edge_comps",
+          "truncated"
+        ],
+        "title": "WorldGraphResult",
         "type": "object"
       }
     }
@@ -5845,6 +6371,55 @@
           }
         },
         "summary": "Fork"
+      }
+    },
+    "/api/v2/workspaces/{id}/graph": {
+      "post": {
+        "operationId": "world_graph_api_v2_workspaces__id__graph_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorldGraphQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldGraphResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "World Graph"
       }
     },
     "/api/v2/workspaces/{id}/query": {
