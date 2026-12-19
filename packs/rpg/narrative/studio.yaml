@@ -1,0 +1,40 @@
+format: meanwhile.studio/1
+id: rpg.dashboard
+match_packs: [std.narrative, std.spatial, std.inventory]
+order: 0
+variables:
+  turn: { label: 回合, type: ref(node) }
+modules:
+  turn_feed:
+    kind: query
+    title: 叙事
+    source: { op: std.narrative.TurnView, params: { reader: $actor, turn: $turn } }
+    viz: { type: feed, text_field: text, title_field: speaker }
+  position_card:
+    kind: query
+    title: 位置
+    source: { op: std.spatial.Position, params: { actor: $actor } }
+    viz: { type: kv, fields: [{ field: scene, label: 场景 }, { field: anchor, label: 位置 }] }
+  move_form:
+    kind: form
+    title: 移动
+    action: { op: std.spatial.Move, label: 移动, defaults: { actor: $actor } }
+workspace:
+  default_tabs: [{ page: narrative, pinned: true }]
+  pages:
+    narrative:
+      title: 叙事与场景
+      fit: fill
+      layout:
+        type: split
+        direction: horizontal
+        ratios: [8, 4]
+        children:
+          - module: turn_feed
+          - type: stack
+            children:
+              - module: position_card
+              - type: tabs
+                children:
+                  - { title: 移动, module: move_form }
+                  - { title: 背包, module: 'rpg.inventory:inventory_table' }

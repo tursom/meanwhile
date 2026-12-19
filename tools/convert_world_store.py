@@ -284,7 +284,7 @@ def read_options(path):
         return StoreOptions()
     data = json.loads(path.read_bytes())
     if isinstance(data, dict) and {'docs', 'id', 'scopes'} <= data.keys():
-        data = {k: v for k, v in data.items() if k not in ('id', 'scopes', 'storage', 'source', 'roots_origin')}
+        data = {k: v for k, v in data.items() if k not in ('id', 'instance_id', 'scopes', 'storage', 'source', 'roots_origin')}
     return StoreOptions.model_validate(data)
 
 

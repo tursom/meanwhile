@@ -148,6 +148,7 @@ export function readPreview(request: Apply, result: unknown): Review {
   const { continuation, ...preview } = result.preview
   if (preview.status === 'suspended') return { request, preview }
   if (preview.status !== 'committed' || continuation !== undefined || preview.replayed === true ||
+      preview.complete === false || preview.degraded || !Array.isArray(preview.view_version) ||
       !isValue(preview.view_data) || !Array.isArray(preview.deliveries)) {
     throw new Error('预演回执不完整，无法确认。')
   }

@@ -1,0 +1,73 @@
+format: meanwhile.studio/1
+id: km.dashboard
+match_packs: [km.api]
+order: 20
+variables:
+  link: { label: 绑定边, type: ref(edge) }
+  target: { label: 目标定义, type: ref(node) }
+  definition: { label: 接口定义, type: ref(node) }
+  termScope: { label: 业务范围, type: str }
+  created: { label: 创建时间, type: int }
+  observed: { label: 观察时间, type: int }
+  text: { label: 检索文本, type: str }
+  current: { label: 当前条款, type: ref(node) }
+actions:
+  confirm: { op: km.api.Confirm, label: 确认映射 }
+modules:
+  bindings:
+    kind: query
+    title: 绑定核对
+    source: { op: km.api.BindingCheck, params: { link: $link, target: $target } }
+    viz:
+      type: table
+      columns:
+        - field: definition
+          label: 接口定义
+          click_open_page: { page: api_detail, bind: { definition: $row.definition } }
+        - { field: call, label: 调用 }
+        - { field: wireConflict, label: 传输冲突 }
+  readers:
+    kind: query
+    title: 调用方
+    source: { op: km.api.Readers, params: { definition: $definition } }
+    viz:
+      type: table
+      columns:
+        - { field: application, label: 应用 }
+        - { field: site, label: 调用位置 }
+        - { field: revision, label: 版本 }
+  terms:
+    kind: query
+    title: 有效条款
+    source: { op: km.api.Terms, params: { scope: $termScope, created: $created, observed: $observed } }
+    viz:
+      type: table
+      columns:
+        - { field: days, label: 天数 }
+        - { field: source, label: 来源 }
+        - { field: basis, label: 依据 }
+        - { field: effective, label: 生效时间 }
+  lessons:
+    kind: query
+    title: 历史经验
+    source: { op: km.api.Lessons, params: { text: $text, current: $current } }
+    viz: { type: feed, text_field: outcome, title_field: source, meta_fields: [validation, historical, current] }
+workspace:
+  default_tabs: [{ page: api_overview, pinned: true }]
+  pages:
+    api_overview:
+      title: 接口总览
+      toolbar: [confirm]
+      layout:
+        type: stack
+        children:
+          - module: bindings
+          - module: readers
+          - module: terms
+          - module: lessons
+    api_detail:
+      title: 接口详情
+      title_template: 接口 · $definition
+      params:
+        definition: { label: 接口定义, type: ref(node) }
+      layout: { type: stack, children: [{ module: readers }] }

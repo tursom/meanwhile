@@ -27,6 +27,14 @@ python -m meanwhile.cli studio demo
 python -m meanwhile.cli timeline demo
 ```
 
+## 工作台配置
+
+使用 `manage` 凭据调用 `GET /api/v2/workspaces/{id}/studio-config?branch=main&at=1`。`at` 省略时取目标分支头。`source` 为 `custom`（工作区完整覆写）、`composed`（按目标修订的锁定包选取 `studio.yaml`）、`fallback`（使用内置工作台）。`configs` 给出源配置列表，由客户端解析局部名和跨包引用。历史修订只决定匹配的包集合，不提供过去的布局快照。
+
+保存前读取目标分支头配置，向相同路径 `PUT` 发送 `branch`、原 `lock_id` 作为 `expected_lock_id`、原 `config_revision` 作为 `expected_config_revision` 和单份完整 `config`。将 `config` 设为 `null` 可恢复预设。配置由整个工作区共享，不写入世界图、不推进世界修订。版本冲突需重读并人工合并，不能用新版本号直接覆盖。订阅方收到 `workspace.studio` 时应刷新同一工作区所有已打开分支的配置。
+
+浏览器的窗口位置与打开的页面不属于共享配置。没有 `instance_id` 的旧工作区仍可使用工作台，但不会跨刷新恢复实体绑定。参见 [Studio 配置契约](../../docs/v2/studio_workbench_design.md)。
+
 ## 存档蓝图管理
 
 新建工作区和受信导入使用 `config/4`。清单记录创世版本，当前规则取自所选修订。`GET /api/v2/workspaces/{id}/blueprints?branch=main` 返回修订、`lock_id`、已安装包和根包。旧 `config/3` 及受信导入的工作区在普通管理页显示 `supported=false`。旧库要先[离线转换副本](../../docs/v2/blueprint_conversion.md)。原始 `StoreOptions` 不提供 `roots` 时仍使用单锁格式，空列表表示启用修订锁的空世界。

@@ -3,20 +3,13 @@ import { Compass, LogOut, RefreshCw } from 'lucide-react'
 import { createSDK, routes } from './gen/client'
 import type { components } from './gen/api'
 import { consumeEvents, QueryCache, type Key } from './cache'
+import { StudioError as ApiError } from './studio/client'
+import { clearStudioSession } from './studio/storage'
+export { ApiError }
 
 type SDK = ReturnType<typeof createSDK>
 type Failure = components['schemas']['ErrorEnvelope']
 type Result<T> = { response: Response } & ({ data: T; error?: never } | { data?: never; error: Failure })
-export class ApiError extends Error {
-  readonly detail: Failure['error']
-  constructor(error: Failure['error']) {
-    const span = error.span
-    const where = span ? ` · ${span.pack_id} ${span.rule} (${span.line}, ${span.col})` : ''
-    const warning = error.written === false ? '' : ' 请核对工作区状态，勿重复提交。'
-    super(`${error.code} · ${error.detail}${where}${warning}`)
-    this.detail = error
-  }
-}
 export async function unwrap<T>(response: Promise<Result<T>>): Promise<T> {
   const result = await response
   if ('data' in result && result.response.ok) return result.data as T
@@ -25,7 +18,7 @@ export async function unwrap<T>(response: Promise<Result<T>>): Promise<T> {
   throw new ApiError(error)
 }
 
-interface Session { sdk: SDK; cache: QueryCache; login: string }
+interface Session { sdk: SDK; cache: QueryCache; login: string; principal: string }
 const Context = createContext<Session | null>(null)
 export function useSession() {
   const value = useContext(Context)
@@ -75,7 +68,7 @@ function Connection({ session, close }: { session: Session; close: (message?: st
   </div>
 }
 
-export function SessionGate({ children }: { children: ReactNode }) {
+export function SessionGate({ children }: { children: (connection: ReactNode) => ReactNode }) {
   const [session, setSession] = useState<Session>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -83,13 +76,22 @@ export function SessionGate({ children }: { children: ReactNode }) {
     setSession(undefined)
     setError(message)
   }, [])
-  useEffect(() => () => session?.cache.clear(), [session])
+  useEffect(() => {
+    if (!session) return
+    const unsubscribe = session.cache.observe(event => {
+      if (event?.topic === 'workspace.deleted') clearStudioSession(session.principal, event.workspace_id)
+    })
+    return () => {
+      unsubscribe()
+      session.cache.clear()
+      clearStudioSession(session.principal)
+    }
+  }, [session])
   if (session) return <Context.Provider value={session}>
-    <header className="mast"><div className="brand"><Compass/>Meanwhile <small>Studio</small></div>
-      <Connection session={session} close={close}/></header>{children}
+    {children(<Connection session={session} close={close}/>)}
   </Context.Provider>
   return <main className="welcome"><section>
-    <div className="brand"><Compass/>Meanwhile <small>Studio</small></div>
+    <div className="brand"><span className="brand-badge"><Compass size={16}/></span>多世界故事档案管理台</div>
     <h1>世界工作台</h1><p>管理蓝图与分支，预演行动，查看每一次提交。</p>
     <form className="panel stack" onSubmit={async e => {
       e.preventDefault()
@@ -104,7 +106,11 @@ export function SessionGate({ children }: { children: ReactNode }) {
           throw new Error('服务端没有返回会话令牌')
         }
         const sdk = createSDK({ headers: { Authorization: `Bearer ${result.token}` }, redirect: 'error', cache: 'no-store' })
-        setSession({ sdk, login, cache: new QueryCache() })
+        const me = await unwrap(sdk.GET(routes.Me))
+        if (!me || typeof me !== 'object' || !('principal' in me) || typeof me.principal !== 'string' || !me.principal) {
+          throw new Error('服务端没有返回当前账号标识')
+        }
+        setSession({ sdk, login, principal: me.principal, cache: new QueryCache() })
       } catch (e) { setError(String(e)) } finally { setBusy(false) }
     }}>
       <label>账号<input name="login" autoComplete="username" required autoFocus/></label>

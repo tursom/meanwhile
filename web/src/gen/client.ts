@@ -39,6 +39,7 @@ export const routes = {
   "WorkspacesIdStoryTurns": "/api/v2/workspaces/{id}/story/turns",
   "WorkspacesIdStoryTurnsVerify": "/api/v2/workspaces/{id}/story/turns/verify",
   "WorkspacesIdStudio": "/api/v2/workspaces/{id}/studio",
+  "WorkspacesIdStudioConfig": "/api/v2/workspaces/{id}/studio-config",
   "WorkspacesIdTag": "/api/v2/workspaces/{id}/tag",
   "WorkspacesIdTimeline": "/api/v2/workspaces/{id}/timeline",
   "WorkspacesIdUndo": "/api/v2/workspaces/{id}/undo"

@@ -72,6 +72,11 @@ export class Entry<T> {
 // Construct once per authenticated session. Keep inactive pages for back navigation.
 export class QueryCache {
   private entries = new Map<string, Entry<unknown>>()
+  private observers = new Set<(change: Scope | null) => void>()
+  observe(listener: (change: Scope | null) => void) {
+    this.observers.add(listener)
+    return () => { this.observers.delete(listener) }
+  }
   entry<T>(key: Key, load: (signal: AbortSignal) => Promise<T>): Entry<T> {
     const id = JSON.stringify(key)
     const cached = this.entries.get(id)
@@ -87,10 +92,14 @@ export class QueryCache {
   }
   invalidate(change: Scope) {
     for (const entry of this.entries.values()) if (matches(entry.key, change)) entry.refresh()
+    this.observers.forEach(fn => fn(change))
   }
   // The server has no replay log. Events may have been missed while disconnected.
-  reconnect() { this.entries.forEach(entry => entry.refresh()) }
-  clear() { this.entries.forEach(entry => entry.dispose()); this.entries.clear() }
+  reconnect() {
+    this.entries.forEach(entry => entry.refresh())
+    this.observers.forEach(fn => fn(null))
+  }
+  clear() { this.entries.forEach(entry => entry.dispose()); this.entries.clear(); this.observers.clear() }
 }
 
 export async function consumeEvents(body: ReadableStream<Uint8Array>, receive: (event: Change) => void) {

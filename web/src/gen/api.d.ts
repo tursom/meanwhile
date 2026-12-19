@@ -617,6 +617,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/workspaces/{id}/studio-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Studio Config */
+        get: operations["studio_config_api_v2_workspaces__id__studio_config_get"];
+        /** Put Studio Config */
+        put: operations["put_studio_config_api_v2_workspaces__id__studio_config_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/workspaces/{id}/tag": {
         parameters: {
             query?: never;
@@ -683,6 +701,19 @@ export interface components {
              * @enum {string}
              */
             required_perm: "read" | "write" | "approve" | "author" | "export" | "system_sync";
+        };
+        /** ActionPreset */
+        ActionPreset: {
+            /** Defaults */
+            defaults?: {
+                [key: string]: unknown;
+            };
+            /** Hidden Params */
+            hidden_params?: string[];
+            /** Label */
+            label?: string;
+            /** Op */
+            op: string;
         };
         /** AnchorEdge */
         AnchorEdge: {
@@ -1064,6 +1095,31 @@ export interface components {
              */
             max_vm_ops?: number;
         };
+        /** BuiltinPage */
+        BuiltinPage: {
+            /**
+             * Builtin
+             * @enum {string}
+             */
+            builtin: "builtin.atlas" | "builtin.raw_workbench";
+            /** Title */
+            title: string;
+        };
+        /** BuiltinWindow */
+        BuiltinWindow: {
+            /**
+             * Builtin
+             * @enum {string}
+             */
+            builtin: "builtin.variables" | "builtin.atlas_dir" | "builtin.inspector" | "builtin.action_runner" | "builtin.resume" | "builtin.receipts" | "builtin.timeline" | "builtin.raw_workbench";
+            /**
+             * Default Dock
+             * @enum {string}
+             */
+            default_dock: "left" | "right" | "bottom" | "hidden";
+            /** Id */
+            id: string;
+        };
         /** Casting */
         Casting: {
             batch: components["schemas"]["CommandBatch"];
@@ -1158,6 +1214,17 @@ export interface components {
             packs: string[];
             /** Revision */
             revision?: string | null;
+        };
+        /** DefaultTabSpec */
+        DefaultTabSpec: {
+            /** Page */
+            page: string;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            };
+            /** Pinned */
+            pinned?: boolean;
         };
         /** Delete */
         Delete: {
@@ -1293,6 +1360,63 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
         };
+        /** FeedViz */
+        FeedViz: {
+            /** Meta Fields */
+            meta_fields?: string[];
+            /** Text Field */
+            text_field: string;
+            /** Title Field */
+            title_field?: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "feed";
+        };
+        /** FieldSpec */
+        FieldSpec: {
+            click_open_page?: components["schemas"]["OpenPageAction"];
+            /** Click Set Var */
+            click_set_var?: string;
+            /** Field */
+            field: string;
+            /** Label */
+            label?: string;
+        };
+        /** FormModule */
+        FormModule: {
+            /** Action */
+            action: string | components["schemas"]["ActionPreset"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "form";
+            /**
+             * Size
+             * @enum {string}
+             */
+            size?: "auto" | "sm" | "md" | "lg";
+            /** Title */
+            title: string;
+        };
+        /** Grid */
+        Grid: {
+            /** Children */
+            children: ((components["schemas"]["Grid"] | components["schemas"]["Split"] | components["schemas"]["Stack"] | components["schemas"]["Tabs"]) | components["schemas"]["ModuleItem"])[];
+            /** Columns */
+            columns?: number;
+            /** Span */
+            span?: number;
+            /** Title */
+            title?: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "grid";
+        };
         /** InstallationEntity */
         InstallationEntity: {
             /** Generation */
@@ -1321,6 +1445,36 @@ export interface components {
              * @default
              */
             label?: string;
+        };
+        /** KvViz */
+        KvViz: {
+            /** Fields */
+            fields?: components["schemas"]["FieldSpec"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "kv";
+        };
+        /** LayoutPage */
+        LayoutPage: {
+            /**
+             * Fit
+             * @enum {string}
+             */
+            fit?: "scroll" | "fill";
+            /** Layout */
+            layout: components["schemas"]["Grid"] | components["schemas"]["Split"] | components["schemas"]["Stack"] | components["schemas"]["Tabs"];
+            /** Params */
+            params?: {
+                [key: string]: components["schemas"]["VariableSpec"];
+            };
+            /** Title */
+            title: string;
+            /** Title Template */
+            title_template?: string;
+            /** Toolbar */
+            toolbar?: string[];
         };
         /** LoadedOverlay */
         LoadedOverlay: {
@@ -1384,6 +1538,42 @@ export interface components {
             /** Search Index */
             search_index: string;
         };
+        /** ModuleItem */
+        ModuleItem: {
+            /** Module */
+            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"]);
+            /** Span */
+            span?: number;
+            /** Title */
+            title?: string;
+        };
+        /** ModuleSource */
+        ModuleSource: {
+            /** Auto Run */
+            auto_run?: boolean;
+            /** Op */
+            op: string;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            };
+        };
+        /** ModuleWindow */
+        ModuleWindow: {
+            /**
+             * Default Dock
+             * @enum {string}
+             */
+            default_dock: "left" | "right" | "bottom" | "hidden";
+            /** Icon */
+            icon?: string;
+            /** Id */
+            id: string;
+            /** Module */
+            module: string | (components["schemas"]["QueryModule"] | components["schemas"]["FormModule"]);
+            /** Title */
+            title?: string;
+        };
         /** NamedPosition */
         NamedPosition: {
             /** At */
@@ -1433,6 +1623,15 @@ export interface components {
             /** Id */
             id: string;
         };
+        /** OpenPageAction */
+        OpenPageAction: {
+            /** Bind */
+            bind?: {
+                [key: string]: unknown;
+            };
+            /** Page */
+            page: string;
+        };
         /** Operations */
         Operations: {
             /** Actions */
@@ -1445,6 +1644,19 @@ export interface components {
                     [key: string]: string;
                 };
             };
+        };
+        /** OptionsSource */
+        OptionsSource: {
+            /** Label Field */
+            label_field?: string;
+            /** Op */
+            op: string;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            };
+            /** Value Field */
+            value_field: string;
         };
         /** OverlayRequest */
         OverlayRequest: {
@@ -1507,6 +1719,32 @@ export interface components {
             /** Query */
             query: string;
         };
+        /** QueryModule */
+        QueryModule: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "query";
+            /**
+             * Size
+             * @enum {string}
+             */
+            size?: "auto" | "sm" | "md" | "lg";
+            source: components["schemas"]["ModuleSource"];
+            /** Title */
+            title: string;
+            /** Viz */
+            viz: components["schemas"]["StatViz"] | components["schemas"]["KvViz"] | components["schemas"]["TableViz"] | components["schemas"]["FeedViz"] | components["schemas"]["RawViz"];
+        };
+        /** RawViz */
+        RawViz: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "raw";
+        };
         /** RemovePack */
         RemovePack: {
             /** Expected Revision */
@@ -1541,6 +1779,17 @@ export interface components {
             expected_rev: number;
             /** Id */
             id: string;
+        };
+        /** RowAction */
+        RowAction: {
+            /** Action */
+            action: string | components["schemas"]["ActionPreset"];
+            /** Bind */
+            bind?: {
+                [key: string]: unknown;
+            };
+            /** Label */
+            label: string;
         };
         /** Search */
         Search: {
@@ -1583,6 +1832,146 @@ export interface components {
             /** Rule */
             rule: string;
         };
+        /** Split */
+        Split: {
+            /** Children */
+            children: ((components["schemas"]["Grid"] | components["schemas"]["Split"] | components["schemas"]["Stack"] | components["schemas"]["Tabs"]) | components["schemas"]["ModuleItem"])[];
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "horizontal" | "vertical";
+            /** Ratios */
+            ratios?: (number)[];
+            /** Resizable */
+            resizable?: boolean;
+            /** Span */
+            span?: number;
+            /** Title */
+            title?: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "split";
+        };
+        /** Stack */
+        Stack: {
+            /** Children */
+            children: ((components["schemas"]["Grid"] | components["schemas"]["Split"] | components["schemas"]["Stack"] | components["schemas"]["Tabs"]) | components["schemas"]["ModuleItem"])[];
+            /**
+             * Gap
+             * @enum {string}
+             */
+            gap?: "sm" | "md";
+            /** Span */
+            span?: number;
+            /** Title */
+            title?: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "stack";
+        };
+        /** StatViz */
+        StatViz: {
+            /** Empty Text */
+            empty_text?: string;
+            /** Field */
+            field: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "stat";
+            /** Unit */
+            unit?: string;
+        };
+        /** StudioConfig */
+        StudioConfig: {
+            /** Actions */
+            actions?: {
+                [key: string]: components["schemas"]["ActionPreset"];
+            };
+            /**
+             * Format
+             * @constant
+             */
+            format: "meanwhile.studio/1";
+            /** Id */
+            id: string;
+            labels?: components["schemas"]["StudioLabels"];
+            /** Match Packs */
+            match_packs?: string[];
+            /** Modules */
+            modules?: {
+                [key: string]: components["schemas"]["QueryModule"] | components["schemas"]["FormModule"];
+            };
+            /** Order */
+            order?: number;
+            /** Title */
+            title?: string;
+            /** Tool Windows */
+            tool_windows?: (components["schemas"]["BuiltinWindow"] | components["schemas"]["ModuleWindow"])[];
+            /** Variables */
+            variables?: {
+                [key: string]: components["schemas"]["VariableSpec"];
+            };
+            workspace: components["schemas"]["StudioWorkspace"];
+        };
+        /** StudioConfigResult */
+        StudioConfigResult: {
+            /** At */
+            at: number;
+            /** Branch */
+            branch: string;
+            /** Config Revision */
+            config_revision: string;
+            /** Configs */
+            configs: components["schemas"]["StudioConfig"][];
+            /** Instance Id */
+            instance_id: string | null;
+            /** Lock Id */
+            lock_id: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "custom" | "composed" | "fallback";
+            /** Warnings */
+            warnings: string[];
+        };
+        /** StudioConfigUpdate */
+        StudioConfigUpdate: {
+            /** Branch */
+            branch: string;
+            config: components["schemas"]["StudioConfig"] | null;
+            /** Expected Config Revision */
+            expected_config_revision: string;
+            /** Expected Lock Id */
+            expected_lock_id: string;
+        };
+        /** StudioLabels */
+        StudioLabels: {
+            /** Ops */
+            ops?: {
+                [key: string]: string;
+            };
+            /** Params */
+            params?: {
+                [key: string]: string;
+            };
+        };
+        /** StudioWorkspace */
+        StudioWorkspace: {
+            /** Default Tabs */
+            default_tabs: components["schemas"]["DefaultTabSpec"][];
+            /** Pages */
+            pages: {
+                [key: string]: components["schemas"]["BuiltinPage"] | components["schemas"]["LayoutPage"];
+            };
+        };
         /** Suspended */
         Suspended: {
             /** Barriers */
@@ -1599,6 +1988,34 @@ export interface components {
              */
             status: "suspended";
         };
+        /** TableViz */
+        TableViz: {
+            /** Columns */
+            columns: components["schemas"]["FieldSpec"][];
+            /** Empty Text */
+            empty_text?: string;
+            /** Row Actions */
+            row_actions?: components["schemas"]["RowAction"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "table";
+        };
+        /** Tabs */
+        Tabs: {
+            /** Children */
+            children: ((components["schemas"]["Grid"] | components["schemas"]["Split"] | components["schemas"]["Stack"] | components["schemas"]["Tabs"]) | components["schemas"]["ModuleItem"])[];
+            /** Span */
+            span?: number;
+            /** Title */
+            title?: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "tabs";
+        };
         /**
          * Value
          * @description Externally tagged model values, including num-bigint's sign and u32 limbs.
@@ -1611,6 +2028,21 @@ export interface components {
             t: "null" | "bool" | "int" | "str" | "decimal" | "rational" | "ref" | "list" | "map";
             /** V */
             v?: unknown;
+        };
+        /** VariableSpec */
+        VariableSpec: {
+            /** Default */
+            default?: string | number | boolean;
+            /** Label */
+            label: string;
+            options_from?: components["schemas"]["OptionsSource"];
+            /** Placeholder */
+            placeholder?: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "ref(node)" | "ref(edge)" | "int" | "str" | "bool";
         };
     };
     responses: never;
@@ -2979,6 +3411,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CompiledSummary"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    studio_config_api_v2_workspaces__id__studio_config_get: {
+        parameters: {
+            query?: {
+                branch?: string;
+                at?: number | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudioConfigResult"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    put_studio_config_api_v2_workspaces__id__studio_config_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StudioConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudioConfigResult"];
                 };
             };
             /** @description Default Response */

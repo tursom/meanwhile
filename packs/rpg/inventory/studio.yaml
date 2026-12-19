@@ -1,0 +1,39 @@
+format: meanwhile.studio/1
+id: rpg.inventory
+match_packs: [std.inventory]
+order: 5
+variables:
+  actor: { label: 视角角色, type: ref(node) }
+modules:
+  inventory_table:
+    kind: query
+    title: 背包
+    source: { op: std.inventory.Inventory, params: { actor: $actor } }
+    viz:
+      type: table
+      columns:
+        - { field: item, label: 物品 }
+        - { field: name, label: 名称 }
+        - { field: held, label: 手持 }
+        - { field: worn, label: 穿戴 }
+  grip:
+    kind: query
+    title: 手持物品
+    source: { op: std.inventory.Grip, params: { actor: $actor } }
+    viz: { type: kv, fields: [{ field: left, label: 左手 }, { field: right, label: 右手 }] }
+workspace:
+  default_tabs: [{ page: overview, pinned: true }]
+  pages:
+    overview:
+      title: 物品总览
+      layout: { type: stack, children: [{ module: inventory_table }] }
+    actor_detail:
+      title: 角色详情
+      title_template: 角色 · $actor
+      params:
+        actor: { label: 角色, type: ref(node) }
+      layout:
+        type: stack
+        children:
+          - module: grip
+          - module: inventory_table

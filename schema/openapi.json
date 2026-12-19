@@ -31,6 +31,44 @@
         "title": "ActionInfo",
         "type": "object"
       },
+      "ActionPreset": {
+        "additionalProperties": false,
+        "properties": {
+          "defaults": {
+            "additionalProperties": true,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Defaults",
+            "type": "object"
+          },
+          "hidden_params": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Hidden Params",
+            "type": "array"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "op": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Op",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "ActionPreset",
+        "type": "object"
+      },
       "AnchorEdge": {
         "additionalProperties": false,
         "properties": {
@@ -1207,6 +1245,71 @@
         "title": "BudgetLimit",
         "type": "object"
       },
+      "BuiltinPage": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin": {
+            "enum": [
+              "builtin.atlas",
+              "builtin.raw_workbench"
+            ],
+            "title": "Builtin",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "builtin"
+        ],
+        "title": "BuiltinPage",
+        "type": "object"
+      },
+      "BuiltinWindow": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin": {
+            "enum": [
+              "builtin.variables",
+              "builtin.atlas_dir",
+              "builtin.inspector",
+              "builtin.action_runner",
+              "builtin.resume",
+              "builtin.receipts",
+              "builtin.timeline",
+              "builtin.raw_workbench"
+            ],
+            "title": "Builtin",
+            "type": "string"
+          },
+          "default_dock": {
+            "enum": [
+              "left",
+              "right",
+              "bottom",
+              "hidden"
+            ],
+            "title": "Default Dock",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "default_dock",
+          "id",
+          "builtin"
+        ],
+        "title": "BuiltinWindow",
+        "type": "object"
+      },
       "Casting": {
         "additionalProperties": false,
         "properties": {
@@ -1481,6 +1584,35 @@
           "packs"
         ],
         "title": "Create",
+        "type": "object"
+      },
+      "DefaultTabSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "page": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Page",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "pinned": {
+            "title": "Pinned",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "page"
+        ],
+        "title": "DefaultTabSpec",
         "type": "object"
       },
       "Delete": {
@@ -1873,6 +2005,182 @@
         "title": "ErrorEnvelope",
         "type": "object"
       },
+      "FeedViz": {
+        "additionalProperties": false,
+        "properties": {
+          "meta_fields": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Meta Fields",
+            "type": "array"
+          },
+          "text_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Text Field",
+            "type": "string"
+          },
+          "title_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Title Field",
+            "type": "string"
+          },
+          "type": {
+            "const": "feed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "text_field"
+        ],
+        "title": "FeedViz",
+        "type": "object"
+      },
+      "FieldSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "click_open_page": {
+            "$ref": "#/components/schemas/OpenPageAction"
+          },
+          "click_set_var": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Click Set Var",
+            "type": "string"
+          },
+          "field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "title": "FieldSpec",
+        "type": "object"
+      },
+      "FormModule": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/ActionPreset"
+              }
+            ],
+            "title": "Action"
+          },
+          "kind": {
+            "const": "form",
+            "title": "Kind",
+            "type": "string"
+          },
+          "size": {
+            "enum": [
+              "auto",
+              "sm",
+              "md",
+              "lg"
+            ],
+            "title": "Size",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "kind",
+          "action"
+        ],
+        "title": "FormModule",
+        "type": "object"
+      },
+      "Grid": {
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "items": {
+              "anyOf": [
+                {
+                  "discriminator": {
+                    "mapping": {
+                      "grid": "#/components/schemas/Grid",
+                      "split": "#/components/schemas/Split",
+                      "stack": "#/components/schemas/Stack",
+                      "tabs": "#/components/schemas/Tabs"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Grid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Split"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stack"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Tabs"
+                    }
+                  ]
+                },
+                {
+                  "$ref": "#/components/schemas/ModuleItem"
+                }
+              ]
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "columns": {
+            "exclusiveMinimum": 0.0,
+            "title": "Columns",
+            "type": "integer"
+          },
+          "span": {
+            "exclusiveMinimum": 0.0,
+            "title": "Span",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "grid",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "children",
+          "type"
+        ],
+        "title": "Grid",
+        "type": "object"
+      },
       "InstallationEntity": {
         "additionalProperties": false,
         "properties": {
@@ -1944,6 +2252,101 @@
           "kind"
         ],
         "title": "Issue",
+        "type": "object"
+      },
+      "KvViz": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldSpec"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "type": {
+            "const": "kv",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "KvViz",
+        "type": "object"
+      },
+      "LayoutPage": {
+        "additionalProperties": false,
+        "properties": {
+          "fit": {
+            "enum": [
+              "scroll",
+              "fill"
+            ],
+            "title": "Fit",
+            "type": "string"
+          },
+          "layout": {
+            "discriminator": {
+              "mapping": {
+                "grid": "#/components/schemas/Grid",
+                "split": "#/components/schemas/Split",
+                "stack": "#/components/schemas/Stack",
+                "tabs": "#/components/schemas/Tabs"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Grid"
+              },
+              {
+                "$ref": "#/components/schemas/Split"
+              },
+              {
+                "$ref": "#/components/schemas/Stack"
+              },
+              {
+                "$ref": "#/components/schemas/Tabs"
+              }
+            ],
+            "title": "Layout"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/VariableSpec"
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "title_template": {
+            "title": "Title Template",
+            "type": "string"
+          },
+          "toolbar": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Toolbar",
+            "type": "array"
+          }
+        },
+        "required": [
+          "title",
+          "layout"
+        ],
+        "title": "LayoutPage",
         "type": "object"
       },
       "LoadedOverlay": {
@@ -2070,6 +2473,144 @@
           "reason"
         ],
         "title": "MissingSearch",
+        "type": "object"
+      },
+      "ModuleItem": {
+        "additionalProperties": false,
+        "properties": {
+          "module": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "discriminator": {
+                  "mapping": {
+                    "form": "#/components/schemas/FormModule",
+                    "query": "#/components/schemas/QueryModule"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/QueryModule"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FormModule"
+                  }
+                ]
+              }
+            ],
+            "title": "Module"
+          },
+          "span": {
+            "exclusiveMinimum": 0.0,
+            "title": "Span",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "module"
+        ],
+        "title": "ModuleItem",
+        "type": "object"
+      },
+      "ModuleSource": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_run": {
+            "title": "Auto Run",
+            "type": "boolean"
+          },
+          "op": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Op",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Params",
+            "type": "object"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "ModuleSource",
+        "type": "object"
+      },
+      "ModuleWindow": {
+        "additionalProperties": false,
+        "properties": {
+          "default_dock": {
+            "enum": [
+              "left",
+              "right",
+              "bottom",
+              "hidden"
+            ],
+            "title": "Default Dock",
+            "type": "string"
+          },
+          "icon": {
+            "title": "Icon",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "module": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "discriminator": {
+                  "mapping": {
+                    "form": "#/components/schemas/FormModule",
+                    "query": "#/components/schemas/QueryModule"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/QueryModule"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FormModule"
+                  }
+                ]
+              }
+            ],
+            "title": "Module"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "default_dock",
+          "id",
+          "module"
+        ],
+        "title": "ModuleWindow",
         "type": "object"
       },
       "NamedPosition": {
@@ -2200,6 +2741,31 @@
         "title": "Node",
         "type": "object"
       },
+      "OpenPageAction": {
+        "additionalProperties": false,
+        "properties": {
+          "bind": {
+            "additionalProperties": true,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bind",
+            "type": "object"
+          },
+          "page": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Page",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page"
+        ],
+        "title": "OpenPageAction",
+        "type": "object"
+      },
       "Operations": {
         "additionalProperties": false,
         "properties": {
@@ -2226,6 +2792,42 @@
           "queries"
         ],
         "title": "Operations",
+        "type": "object"
+      },
+      "OptionsSource": {
+        "additionalProperties": false,
+        "properties": {
+          "label_field": {
+            "title": "Label Field",
+            "type": "string"
+          },
+          "op": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Op",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "value_field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Value Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "value_field"
+        ],
+        "title": "OptionsSource",
         "type": "object"
       },
       "OverlayRequest": {
@@ -2399,6 +3001,86 @@
         "title": "Query",
         "type": "object"
       },
+      "QueryModule": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "query",
+            "title": "Kind",
+            "type": "string"
+          },
+          "size": {
+            "enum": [
+              "auto",
+              "sm",
+              "md",
+              "lg"
+            ],
+            "title": "Size",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ModuleSource"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "viz": {
+            "discriminator": {
+              "mapping": {
+                "feed": "#/components/schemas/FeedViz",
+                "kv": "#/components/schemas/KvViz",
+                "raw": "#/components/schemas/RawViz",
+                "stat": "#/components/schemas/StatViz",
+                "table": "#/components/schemas/TableViz"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StatViz"
+              },
+              {
+                "$ref": "#/components/schemas/KvViz"
+              },
+              {
+                "$ref": "#/components/schemas/TableViz"
+              },
+              {
+                "$ref": "#/components/schemas/FeedViz"
+              },
+              {
+                "$ref": "#/components/schemas/RawViz"
+              }
+            ],
+            "title": "Viz"
+          }
+        },
+        "required": [
+          "title",
+          "kind",
+          "source",
+          "viz"
+        ],
+        "title": "QueryModule",
+        "type": "object"
+      },
+      "RawViz": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "raw",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "RawViz",
+        "type": "object"
+      },
       "RemovePack": {
         "additionalProperties": false,
         "properties": {
@@ -2519,6 +3201,43 @@
           "id"
         ],
         "title": "Revoke",
+        "type": "object"
+      },
+      "RowAction": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/ActionPreset"
+              }
+            ],
+            "title": "Action"
+          },
+          "bind": {
+            "additionalProperties": true,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bind",
+            "type": "object"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "action"
+        ],
+        "title": "RowAction",
         "type": "object"
       },
       "Search": {
@@ -2667,6 +3386,483 @@
         "title": "SourceSpan",
         "type": "object"
       },
+      "Split": {
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "items": {
+              "anyOf": [
+                {
+                  "discriminator": {
+                    "mapping": {
+                      "grid": "#/components/schemas/Grid",
+                      "split": "#/components/schemas/Split",
+                      "stack": "#/components/schemas/Stack",
+                      "tabs": "#/components/schemas/Tabs"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Grid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Split"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stack"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Tabs"
+                    }
+                  ]
+                },
+                {
+                  "$ref": "#/components/schemas/ModuleItem"
+                }
+              ]
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "direction": {
+            "enum": [
+              "horizontal",
+              "vertical"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "ratios": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "gt": 0
+            },
+            "title": "Ratios",
+            "type": "array"
+          },
+          "resizable": {
+            "title": "Resizable",
+            "type": "boolean"
+          },
+          "span": {
+            "exclusiveMinimum": 0.0,
+            "title": "Span",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "split",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "children",
+          "type",
+          "direction"
+        ],
+        "title": "Split",
+        "type": "object"
+      },
+      "Stack": {
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "items": {
+              "anyOf": [
+                {
+                  "discriminator": {
+                    "mapping": {
+                      "grid": "#/components/schemas/Grid",
+                      "split": "#/components/schemas/Split",
+                      "stack": "#/components/schemas/Stack",
+                      "tabs": "#/components/schemas/Tabs"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Grid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Split"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stack"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Tabs"
+                    }
+                  ]
+                },
+                {
+                  "$ref": "#/components/schemas/ModuleItem"
+                }
+              ]
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "gap": {
+            "enum": [
+              "sm",
+              "md"
+            ],
+            "title": "Gap",
+            "type": "string"
+          },
+          "span": {
+            "exclusiveMinimum": 0.0,
+            "title": "Span",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "stack",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "children",
+          "type"
+        ],
+        "title": "Stack",
+        "type": "object"
+      },
+      "StatViz": {
+        "additionalProperties": false,
+        "properties": {
+          "empty_text": {
+            "title": "Empty Text",
+            "type": "string"
+          },
+          "field": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "type": {
+            "const": "stat",
+            "title": "Type",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "field"
+        ],
+        "title": "StatViz",
+        "type": "object"
+      },
+      "StudioConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ActionPreset"
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Actions",
+            "type": "object"
+          },
+          "format": {
+            "const": "meanwhile.studio/1",
+            "title": "Format",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/StudioLabels"
+          },
+          "match_packs": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Match Packs",
+            "type": "array"
+          },
+          "modules": {
+            "additionalProperties": {
+              "discriminator": {
+                "mapping": {
+                  "form": "#/components/schemas/FormModule",
+                  "query": "#/components/schemas/QueryModule"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/QueryModule"
+                },
+                {
+                  "$ref": "#/components/schemas/FormModule"
+                }
+              ]
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Modules",
+            "type": "object"
+          },
+          "order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Order"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "tool_windows": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BuiltinWindow"
+                },
+                {
+                  "$ref": "#/components/schemas/ModuleWindow"
+                }
+              ]
+            },
+            "title": "Tool Windows",
+            "type": "array"
+          },
+          "variables": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/VariableSpec"
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Variables",
+            "type": "object"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/StudioWorkspace"
+          }
+        },
+        "required": [
+          "format",
+          "id",
+          "workspace"
+        ],
+        "title": "StudioConfig",
+        "type": "object"
+      },
+      "StudioConfigResult": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "At",
+            "type": "integer"
+          },
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "config_revision": {
+            "title": "Config Revision",
+            "type": "string"
+          },
+          "configs": {
+            "items": {
+              "$ref": "#/components/schemas/StudioConfig"
+            },
+            "title": "Configs",
+            "type": "array"
+          },
+          "instance_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instance Id"
+          },
+          "lock_id": {
+            "title": "Lock Id",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "custom",
+              "composed",
+              "fallback"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance_id",
+          "branch",
+          "at",
+          "lock_id",
+          "config_revision",
+          "source",
+          "configs",
+          "warnings"
+        ],
+        "title": "StudioConfigResult",
+        "type": "object"
+      },
+      "StudioConfigUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Branch",
+            "type": "string"
+          },
+          "config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudioConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_config_revision": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Config Revision",
+            "type": "string"
+          },
+          "expected_lock_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Lock Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch",
+          "expected_lock_id",
+          "expected_config_revision",
+          "config"
+        ],
+        "title": "StudioConfigUpdate",
+        "type": "object"
+      },
+      "StudioLabels": {
+        "additionalProperties": false,
+        "properties": {
+          "ops": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Ops",
+            "type": "object"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Params",
+            "type": "object"
+          }
+        },
+        "title": "StudioLabels",
+        "type": "object"
+      },
+      "StudioWorkspace": {
+        "additionalProperties": false,
+        "properties": {
+          "default_tabs": {
+            "items": {
+              "$ref": "#/components/schemas/DefaultTabSpec"
+            },
+            "title": "Default Tabs",
+            "type": "array"
+          },
+          "pages": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BuiltinPage"
+                },
+                {
+                  "$ref": "#/components/schemas/LayoutPage"
+                }
+              ]
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Pages",
+            "type": "object"
+          }
+        },
+        "required": [
+          "pages",
+          "default_tabs"
+        ],
+        "title": "StudioWorkspace",
+        "type": "object"
+      },
       "Suspended": {
         "additionalProperties": false,
         "properties": {
@@ -2711,6 +3907,101 @@
         "title": "Suspended",
         "type": "object"
       },
+      "TableViz": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/FieldSpec"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "empty_text": {
+            "title": "Empty Text",
+            "type": "string"
+          },
+          "row_actions": {
+            "items": {
+              "$ref": "#/components/schemas/RowAction"
+            },
+            "title": "Row Actions",
+            "type": "array"
+          },
+          "type": {
+            "const": "table",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "columns"
+        ],
+        "title": "TableViz",
+        "type": "object"
+      },
+      "Tabs": {
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "items": {
+              "anyOf": [
+                {
+                  "discriminator": {
+                    "mapping": {
+                      "grid": "#/components/schemas/Grid",
+                      "split": "#/components/schemas/Split",
+                      "stack": "#/components/schemas/Stack",
+                      "tabs": "#/components/schemas/Tabs"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Grid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Split"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Stack"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Tabs"
+                    }
+                  ]
+                },
+                {
+                  "$ref": "#/components/schemas/ModuleItem"
+                }
+              ]
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "span": {
+            "exclusiveMinimum": 0.0,
+            "title": "Span",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "tabs",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "children",
+          "type"
+        ],
+        "title": "Tabs",
+        "type": "object"
+      },
       "Value": {
         "additionalProperties": false,
         "description": "Externally tagged model values, including num-bigint's sign and u32 limbs.",
@@ -2738,6 +4029,53 @@
           "t"
         ],
         "title": "Value",
+        "type": "object"
+      },
+      "VariableSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "title": "Default"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "options_from": {
+            "$ref": "#/components/schemas/OptionsSource"
+          },
+          "placeholder": {
+            "title": "Placeholder",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "ref(node)",
+              "ref(edge)",
+              "int",
+              "str",
+              "bool"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "type"
+        ],
+        "title": "VariableSpec",
         "type": "object"
       }
     }
@@ -4769,6 +6107,120 @@
           }
         },
         "summary": "Studio"
+      }
+    },
+    "/api/v2/workspaces/{id}/studio-config": {
+      "get": {
+        "operationId": "studio_config_api_v2_workspaces__id__studio_config_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "default": "main",
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMaximum": 18446744073709551616,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "At"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioConfigResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Studio Config"
+      },
+      "put": {
+        "operationId": "put_studio_config_api_v2_workspaces__id__studio_config_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudioConfigUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioConfigResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Put Studio Config"
       }
     },
     "/api/v2/workspaces/{id}/tag": {

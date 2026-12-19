@@ -92,7 +92,7 @@ components:
   if (version > 1) page.once('dialog', dialog => dialog.accept())
   await button(page, '编译并保存').click()
   await expect(page.getByText(`${name} 已通过编译并保存`)).toBeVisible()
-  await button(page, '工作区').click()
+  await button(page, '存档').click()
 }
 
 test('工作台从锁定的枚举中选择扩展成员并查询', async ({ page }) => {
@@ -112,12 +112,12 @@ pack: {id: ${name}, version: 1}
 ${body}`)
     await button(page, '编译并保存').click()
     await expect(page.getByText(`${name} 已通过编译并保存`)).toBeVisible()
-    await button(page, '工作区').click()
+    await button(page, '存档').click()
   }
   await create(page, '枚举扩展', 'demo.pause')
   await button(page, '进入工作台').click()
   await page.getByLabel('操作', { exact: true }).selectOption('demo.task.Echo')
-  const status = page.getByRole('combobox', { name: '状态', exact: true })
+  const status = page.getByRole('combobox', { name: 'status', exact: true })
   await status.selectOption('paused')
   const response = page.waitForResponse(r => r.url().endsWith('/query') && r.request().method() === 'POST')
   await button(page, '执行查询').click()

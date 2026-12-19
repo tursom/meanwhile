@@ -261,7 +261,8 @@ class LocalWorkspaces:
             # Use the exact heads used to sign deletion, even if another reader changes branch.
             heads = {branch: self.engine.blueprint(key, {'cmd': 'blueprint_state', 'branch': branch, 'at': rev})
                      for branch, rev in state['branches'].items()}
-            return {'id': key, 'packs': [d['pack'] for d in heads['main']['docs']], 'scopes': info['scopes'],
+            return {'id': key, 'instance_id': info.get('instance_id'),
+                    'packs': [d['pack'] for d in heads['main']['docs']], 'scopes': info['scopes'],
                     'branch_locks': {branch: head['lock_id'] for branch, head in heads.items()},
                     **state, 'delete_token': token}
 
@@ -272,7 +273,7 @@ class LocalWorkspaces:
             raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'workspace already exists')
         with TemporaryDirectory(dir=self.root) as temp:
             stage = Path(temp)
-            info = {**info, 'id': key, 'storage': {'backend': self.backend}}
+            info = {**info, 'id': key, 'instance_id': uuid4().hex, 'storage': {'backend': self.backend}}
             initialize(f'{self.backend}:{stage / "store"}')
             (stage / 'manifest.json').write_bytes(canonical(info))
             # Even a copy or a recreated name at the same revision is a new target.

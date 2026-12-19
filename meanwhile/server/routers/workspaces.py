@@ -1,8 +1,13 @@
-from fastapi import FastAPI, Request
+import json
 
+from fastapi import Depends, FastAPI, Request
+
+from meanwhile.apps.core import MeanwhileError
 from meanwhile.apps.core.local import Create, Delete, NamedPosition, Position, RestorePosition
-from meanwhile.contracts import CompiledSummary
+from meanwhile.apps.core.studio import StudioConfigurations
+from meanwhile.contracts import CompiledSummary, ErrorCode
 from meanwhile.contracts.protocol import DTO, Timeline, U64
+from meanwhile.contracts.studio import MAX_SOURCE_BYTES, StudioConfigResult, StudioConfigUpdate
 from meanwhile.server.host import tenant, workspace, write
 from meanwhile.server.policy import policy
 
@@ -18,6 +23,24 @@ class RemovePack(DTO):
 
 base = '/api/v2/workspaces'
 item = base + '/{id}'
+
+
+async def _check_studio_json(request: Request):
+    # FastAPI's decoded object has already lost any duplicate keys. Check the
+    # cached bytes as well so a repeated `config` cannot silently become a reset.
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'duplicate Studio JSON key')
+        return obj
+
+    raw = await request.body()
+    if len(raw) > MAX_SOURCE_BYTES:
+        raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'Studio request too large')
+    try:
+        json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'invalid Studio JSON') from None
 
 
 def mutate(request, id, op, body, **kwargs):
@@ -104,6 +127,23 @@ def register(app: FastAPI):
     def studio(request: Request, id: str, branch: str = 'main', at: U64 | None = None) -> CompiledSummary:
         with workspace(request, id) as owner:
             return owner.host.studio_at(id, branch, at)
+
+    @app.get(item + '/studio-config')
+    @policy(scope='manage')
+    def studio_config(request: Request, id: str, branch: str = 'main', at: U64 | None = None) -> StudioConfigResult:
+        with workspace(request, id) as owner:
+            return StudioConfigurations(owner.host, id, request.app.state.deployment.packs).get(branch, at)
+
+    @app.put(item + '/studio-config', dependencies=[Depends(_check_studio_json)])
+    @policy(scope='manage', change_topic='workspace.studio')
+    def put_studio_config(request: Request, id: str, body: StudioConfigUpdate) -> StudioConfigResult:
+        def commit():
+            result = StudioConfigurations(owner.host, id, request.app.state.deployment.packs).put(body)
+            # Keep event metadata out of the HTTP payload. The head did not advance.
+            return {'revision': result.at, 'view_version': result.config_revision, 'settings': result}
+
+        with workspace(request, id) as owner:
+            return write(request, body, commit, key=id, branch=body.branch)['settings']
 
     @app.get('/api/v2/library/packs')
     @policy(scope='manage')

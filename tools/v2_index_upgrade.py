@@ -111,7 +111,11 @@ def workspace_files(home, info):
     options = LocalWorkspaces.store_options(info)
     backend = LocalWorkspaces.store_uri(home, info).split(':', 1)[0]
     archives = sorted(p.name for p in home.iterdir() if HASH.fullmatch(p.name) and p.is_file())
-    if {p.name for p in home.iterdir()} != {'store', 'approval.key', 'manifest.json', *archives}:
+    expected = {'store', 'approval.key', 'manifest.json', *archives}
+    studio = home / 'studio.json'
+    if not studio.is_symlink() and studio.is_file() and studio.stat().st_nlink == 1:
+        expected.add('studio.json')  # Host metadata, copied with the workspace, never a world archive.
+    if {p.name for p in home.iterdir()} != expected:
         raise ValueError('unexpected workspace files or missing store')
     return backend, options, archives
 

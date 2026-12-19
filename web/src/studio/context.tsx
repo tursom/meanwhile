@@ -1,0 +1,33 @@
+import { createContext, useContext } from 'react'
+import type { ReadQueries } from './studioData'
+import type { components } from '../gen/api'
+import type { StudioClient } from './client'
+import type { StudioConfig } from './schema'
+import type { Value } from './workbenchValues'
+
+export interface StudioState {
+  client: StudioClient
+  reads: ReadQueries
+  showTasks(): void
+  branch: string
+  scope: string
+  revision: number
+  lock: string
+  schema: components['schemas']['CompiledSummary']
+  config: StudioConfig
+  variables: Record<string, unknown>
+  setVariable(name: string, value: unknown): void
+  selection?: Value
+  select(value: Value): void
+  openPage(page: string, params?: Record<string, unknown>): void
+  openAction(op: string, defaults: Record<string, unknown>, source?: string): void
+  memory: Map<string, unknown>
+  dirty: Set<string>
+}
+
+export const StudioContext = createContext<StudioState | null>(null)
+export function useStudio() {
+  const studio = useContext(StudioContext)
+  if (!studio) throw new Error('工作台上下文未就绪')
+  return studio
+}

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, GitBranch, Plus, Layers3 } from 'lucide-react'
-import { commits, useWorkspace, useWorkspaces, type Workspace } from '../resources'
+import { useEffect, useMemo, useState, type MutableRefObject } from 'react'
+import { ArrowUpRight, GitBranch, Plus, Layers3, RefreshCw, ArrowLeft, Boxes } from 'lucide-react'
+import { commits, useWorkspace, type Workspace } from '../resources'
 import { useResource, useSession, unwrap } from '../session'
 import { routes } from '../gen/client'
 import { Atlas } from '../studio/Atlas'
-import { Workbench } from '../studio/Workbench'
+import { Studio } from '../studio/Studio'
+import { httpStudioClient } from '../studio/httpClient'
 import { Blueprints, Inventory } from '../blueprints/Blueprints'
 import { Digest } from '../blueprints/Picker'
 import { useBlueprintCommit } from '../blueprints/commit'
@@ -14,35 +15,14 @@ import { Timeline } from './Timeline'
 import { Manage } from './Manage'
 
 interface Snapshot { workspace: Workspace; branch: string; lock: Lock; historical: boolean }
-function Studio({ workspace, branch, lock, historical }: Snapshot) {
-  const { sdk, cache } = useSession()
-  const [atlas, setAtlas] = useState(historical)
-  const { id, scopes } = workspace
+function HistoricalAtlas({ workspace: { id }, branch, lock }: Snapshot) {
+  const { sdk } = useSession()
   const { revision, lock_id } = lock
   const { data, error } = useResource({ resource: 'studio', workspace: id, branch, revision, lock: lock_id,
     topics: [] }, signal => unwrap(sdk.GET(routes.WorkspacesIdStudio, {
     signal, params: { path: { id }, query: { branch, at: revision } },
   })))
-  // A normal action advances the revision without changing the immutable schema.
-  // Keep its editor and receipt mounted only while the exact lock is unchanged.
-  const previous = useRef<{ lock: string; schema: typeof data }>()
-  const changed = previous.current && previous.current.lock !== lock_id
-  const schema = data ?? (!changed && previous.current?.schema)
-  useEffect(() => { if (data) previous.current = { lock: lock_id, schema: data } }, [data, lock_id])
-  const [stale, setStale] = useState(false)
-  useEffect(() => { if (changed) setStale(true) }, [changed])
-  if (error || !schema) return <p role="status">{error || '正在读取蓝图…'}</p>
-  if (historical) return <Atlas schema={schema}/>
-  return <div className="stack">
-    {stale && <div className="between bp-warning" role="status">蓝图锁已变更，旧规则下的操作草稿和查询结果已清除。
-      <button onClick={() => setStale(false)}>知道了</button></div>}
-    <div className="row tabs"><button aria-pressed={!atlas} onClick={() => setAtlas(false)}>执行台</button>
-      <button aria-pressed={atlas} onClick={() => setAtlas(true)}>蓝图图谱</button></div>
-    <div hidden={atlas}><Workbench key={lock_id} id={id} branch={branch} revision={revision} schema={schema} scopes={scopes} onCommit={() => {
-      cache.invalidate({ topic: 'workspace.commit', workspace_id: id, branch })
-    }}/></div>
-    {atlas && <Atlas key={lock_id} schema={schema}/>}
-  </div>
+  return data ? <Atlas schema={data}/> : <p role="status">{error || '正在读取蓝图…'}</p>
 }
 
 function Historical(props: Snapshot & { forked: (name: string) => void }) {
@@ -68,14 +48,23 @@ function Historical(props: Snapshot & { forked: (name: string) => void }) {
         <button className="primary" disabled={busy}>从这里创建分支</button></div>
       {error && <p className="error" role="alert">{error}</p>}
     </form>
-    <Inventory lock={lock}/><h2>历史蓝图图谱</h2><Studio {...props}/>
+    <Inventory lock={lock}/><h2>历史蓝图图谱</h2><HistoricalAtlas {...props}/>
   </div>
 }
 
-type Page = 'details' | 'studio' | 'blueprints' | 'undo'
+type Page = 'details' | 'blueprints' | 'undo'
 type Commit = ReturnType<typeof useBlueprintCommit>
-function Details({ id, choose, commit }: { id: string; choose: (id: string) => void; commit: Commit }) {
-  const { sdk, login } = useSession()
+interface Navigation {
+  studio: boolean
+  selected: string
+  choose: (id: string) => void
+  list: { data?: string[]; loading: boolean; error?: string }
+  leave: MutableRefObject<(() => boolean) | undefined>
+  navigate: (tab: 'saves' | 'studio') => boolean
+}
+function Details({ selected: id, choose, commit, studio, navigate, leave, list }: Navigation & { commit: Commit }) {
+  const { sdk, login, cache, principal } = useSession()
+  const client = useMemo(() => httpStudioClient(id, sdk, cache), [id, sdk, cache])
   const [branch, setBranch] = useState('main')
   const [page, setPage] = useState<Page>('details')
   const [at, setAt] = useState<number>()
@@ -85,9 +74,13 @@ function Details({ id, choose, commit }: { id: string; choose: (id: string) => v
     topics: at === undefined ? commits : [] }, signal => unwrap(sdk.GET(routes.WorkspacesIdBlueprints, {
     signal, params: { path: { id }, query: { branch, at } },
   })))
-  function open(next: Page, revision?: number) { setAt(revision); setPage(next) }
+  function open(next: Page, revision?: number) {
+    if (studio && !navigate('saves')) return
+    setAt(revision); setPage(next)
+  }
   function switchBranch(name: string) {
-    setBranch(name); open(page === 'undo' ? 'blueprints' : page)
+    if (studio && leave.current?.() === false) return
+    setBranch(name); setAt(undefined); if (page === 'undo') setPage('blueprints')
   }
   useEffect(() => {
     if (fork && data && Object.hasOwn(data.branches, fork)) { setBranch(fork); open('blueprints'); setFork('') }
@@ -96,31 +89,56 @@ function Details({ id, choose, commit }: { id: string; choose: (id: string) => v
   const lock = state.data
   const head = data.branches[branch]
   const historical = at !== undefined
-  const studio = page === 'studio'
   const managing = page === 'blueprints' || page === 'undo'
   const mismatch = lock && (lock.revision !== (at ?? head) || (!historical && lock.lock_id !== data.locks[branch]))
   const inspect = (revision: number) => open('blueprints', revision === head ? undefined : revision)
+  const branches = <><GitBranch size={15}/>
+    <select aria-label="分支" value={branch} onChange={event => switchBranch(event.target.value)}>
+      {Object.keys(data.branches).map(name => <option key={name}>{name}</option>)}
+    </select></>
+  const notices = <>
+    {state.error && <p className="error" role="alert">{state.error}</p>}
+    {mismatch && <p role="status">修订与蓝图锁尚未同步。<button onClick={() => { refresh(); state.refresh() }}>重新读取</button></p>}
+  </>
+  if (studio) {
+    const toolbar = <>
+      <div className="sc-group">
+        <select className="sc-save" aria-label="工作台存档" value={id} onChange={event => {
+          if (leave.current?.() !== false) choose(event.target.value)
+        }}>{list.data?.map(name => <option key={name}>{name}</option>)}</select>
+        <span className="sc-branch">{branches}</span>
+        <span className="sc-rev">修订 {at ?? head}</span>
+        <button className="sc-icon-btn" aria-label="重新读取工作台" title="重新读取工作台" onClick={() => cache.reconnect()}><RefreshCw size={13}/></button>
+      </div>
+      <div className="sc-group sc-nav-actions">
+        <button title="蓝图管理" aria-label="蓝图管理" onClick={() => open('blueprints')}><Boxes size={14}/><span>蓝图管理</span></button>
+        <button className="sc-back sc-icon-btn" title="返回管理" aria-label="返回管理" onClick={() => open('details')}><ArrowLeft size={14}/></button>
+      </div>
+    </>
+    return <div className="sc-screen">{notices}
+      {historical ? <div className="sc-history"><div className="row">{toolbar}<button onClick={() => setAt(undefined)}>返回分支头</button></div>
+        {lock && !mismatch && <HistoricalAtlas workspace={data} branch={branch} lock={lock} historical/>}</div> :
+        lock ? <fieldset className="bp sc-frame" disabled={mismatch}>
+          <Studio key={JSON.stringify([branch, data.instanceId])} target={{ branch, scopes: data.scopes, lock }} client={client} principal={principal}
+            toolbar={toolbar} inspect={inspect} leave={leave} committed={() => cache.invalidate({ topic: 'workspace.commit', workspace_id: id, branch })}/>
+        </fieldset> : <div className="row">{toolbar}<small>正在读取蓝图…</small></div>}
+    </div>
+  }
   return <div className="stack">
     <div className="between">
-      <div><span className="eyebrow">{studio ? '世界工作台' : managing ? '蓝图管理' : '工作区详情'}</span><h1>{id}</h1></div>
-      <div className="row"><GitBranch size={17}/>
-        <select aria-label="分支" value={branch} onChange={event => switchBranch(event.target.value)}>
-          {Object.keys(data.branches).map(name => <option key={name}>{name}</option>)}
-        </select><strong>修订 {at ?? head}</strong>
+      <div><span className="eyebrow">{managing ? '蓝图管理' : '工作区详情'}</span><h1>{id}</h1></div>
+      <div className="row">{branches}<strong>修订 {at ?? head}</strong>
         {historical ? <button onClick={() => open('blueprints')}>返回分支头</button> : <>
           {!managing && <button onClick={() => open('blueprints')}>蓝图管理</button>}
-          {!studio && <button className="primary" onClick={() => open('studio')}>进入工作台<ArrowUpRight size={16}/></button>}
+          <button className="primary" onClick={() => navigate('studio')}>进入工作台<ArrowUpRight size={16}/></button>
         </>}
         {page !== 'details' && <button onClick={() => open('details')}>返回管理</button>}
       </div>
     </div>
     {lock && <div className="row bp-context"><span>账号　{login}</span><span>蓝图锁　<Digest value={lock.lock_id}/></span>
       <span>作用域　{data.scopes.join(' · ')}</span></div>}
-    {state.error && <p className="error" role="alert">{state.error}</p>}
-    {mismatch && <p role="status">修订与蓝图锁尚未同步。<button onClick={() => { refresh(); state.refresh() }}>重新读取</button></p>}
+    {notices}
     {historical ? lock && !mismatch && <Historical workspace={data} branch={branch} lock={lock} historical forked={setFork}/> :
-      studio ? lock && <fieldset className="bp" disabled={mismatch}>
-        <Studio key={branch} workspace={data} branch={branch} lock={lock} historical={false}/></fieldset> :
       managing ? lock && <fieldset className="bp" disabled={commit.pending || mismatch || state.loading}>
         <Blueprints key={branch} id={id} branch={branch} lock={lock}
           scopes={data.scopes} undo={page === 'undo'} inspect={inspect} submit={commit.submit}/>
@@ -139,16 +157,25 @@ function Details({ id, choose, commit }: { id: string; choose: (id: string) => v
   </div>
 }
 
-export function SavesPage() {
-  const [selected, setSelected] = useState('')
+export function SavesPage(props: Navigation) {
+  const { selected, studio, navigate, list: { data, error, loading } } = props
   const [create, setCreate] = useState(false)
-  const { data, error, loading } = useWorkspaces()
   const commit = useBlueprintCommit()
-  function choose(id: string) { setSelected(id); setCreate(false) }
-  if (create) return <NewWorkspace created={choose} cancel={() => setCreate(false)}/>
+  function choose(id: string) { props.choose(id); setCreate(false) }
+  if (create && !studio) return <NewWorkspace created={choose} cancel={() => setCreate(false)}/>
   if (selected && (loading || data?.includes(selected))) return <>
-    <button className="back" onClick={() => choose('')}>← 所有工作区</button>
-    {commit.banner}<Details key={selected} id={selected} choose={choose} commit={commit}/></>
+    {!studio && <button className="back" onClick={() => choose('')}>← 所有工作区</button>}
+    {commit.banner}<Details key={selected} {...props} choose={choose} commit={commit}/></>
+  if (studio) return <section className="sc-picker">
+    <div className="row"><select aria-label="工作台存档" value="" onChange={event => choose(event.target.value)}>
+      <option value="" disabled>选择存档</option>{data?.map(id => <option key={id}>{id}</option>)}
+    </select></div>
+    {error ? <p role="alert" className="error">{error}</p> : <div className="sc-empty"><Layers3 size={30}/>
+      <h2>{loading ? '正在读取存档…' : data?.length ? '选择要打开的存档' : '暂无存档'}</h2>
+      {data?.map(id => <button key={id} onClick={() => choose(id)}>{id}<ArrowUpRight size={15}/></button>)}
+      <button onClick={() => { setCreate(true); navigate('saves') }}><Plus size={14}/>新建工作区</button>
+    </div>}
+  </section>
   return <section className="stack">
     {commit.banner}
     <div className="between"><div><span className="eyebrow">存档与分支</span><h1>工作区</h1></div>

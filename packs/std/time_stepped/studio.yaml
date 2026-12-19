@@ -1,0 +1,77 @@
+format: meanwhile.studio/1
+id: std.time_stepped
+match_packs: [std.time_stepped]
+order: 10
+variables:
+  clock: { label: 时钟节点, type: ref(node), default: clock }
+  through: { label: 截止时间, type: int, default: 100 }
+labels:
+  ops:
+    std.time_stepped.Initialize: 初始化时钟
+    std.time_stepped.Schedule: 安排定时事项
+    std.time_stepped.Advance: 推进时钟
+    std.time_stepped.Cancel: 取消定时事项
+    std.time_stepped.Clock: 查看时钟
+    std.time_stepped.NextDue: 查看下一项
+  params:
+    clock: 时钟节点
+    item: 事项节点
+    now: 初始时间
+    unit: 时间单位
+    delta: 推进量
+    at: 触发时间
+    through: 截止时间
+    delay: 延迟时间
+    message: 消息
+    text: 文本
+    actor: 行动者
+    source: 来源
+    target: 目标
+    owner: 持有者
+    amount: 数量
+    reason: 原因
+    name: 名称
+    status: 状态
+    title: 标题
+    content: 内容
+actions:
+  initialize:
+    op: std.time_stepped.Initialize
+    label: 初始化时钟
+    defaults: { clock: $clock, now: 0, unit: minute }
+  schedule:
+    op: std.time_stepped.Schedule
+    label: 安排定时事项
+    defaults: { clock: $clock }
+  advance:
+    op: std.time_stepped.Advance
+    label: 推进时钟
+    defaults: { clock: $clock }
+  cancel: { op: std.time_stepped.Cancel, label: 取消定时事项 }
+modules:
+  current:
+    kind: query
+    title: 当前时间
+    source: { op: std.time_stepped.Clock, params: { clock: $clock } }
+    viz: { type: stat, field: now, unit: 步, empty_text: 尚未初始化 }
+  next_due:
+    kind: query
+    title: 下一到期事项
+    source: { op: std.time_stepped.NextDue, params: { clock: $clock, through: $through } }
+    viz:
+      type: table
+      columns: [{ field: item, label: 事项 }, { field: at, label: 时间 }]
+      row_actions:
+        - { label: 取消, action: cancel, bind: { item: $row.item } }
+      empty_text: 截止时间内没有到期事项
+workspace:
+  default_tabs: [{ page: overview, pinned: true }]
+  pages:
+    overview:
+      title: 时钟总览
+      toolbar: [initialize, schedule, advance]
+      layout:
+        type: grid
+        children:
+          - { module: current, span: 4 }
+          - { module: next_due, span: 8 }

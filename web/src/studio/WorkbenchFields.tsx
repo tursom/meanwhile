@@ -1,12 +1,4 @@
-import { useState } from 'react'
-import { buildArgs, parseJSON, unwrapOptional, type Enums, type Params } from './workbenchValues'
-
-const labels = new Map(Object.entries({
-  clock: '时钟节点', item: '事项节点', now: '初始时间', unit: '时间单位', delta: '推进量',
-  at: '触发时间', through: '截止时间', delay: '延迟时间', message: '消息', text: '文本',
-  actor: '行动者', source: '来源', target: '目标', owner: '持有者', amount: '数量',
-  reason: '原因', name: '名称', status: '状态', title: '标题', content: '内容',
-}))
+import { buildArgs, isObject, isValue, parseJSON, unwrapOptional, type Enums, type Params } from './workbenchValues'
 
 function describe(type: string) {
   switch (type) {
@@ -22,83 +14,101 @@ function describe(type: string) {
   }
 }
 
-function initial(type: string, name: string) {
-  if (type === 'bool') return 'false'
-  if (type.startsWith('list(')) return '[]'
-  if (type === 'str' && name === 'unit') return 'minute'
-  if (type === 'int' && name === 'now') return '0'
-  return ''
+export interface FormValues {
+  fields: Record<string, unknown>
+  json?: string
 }
 
-type Fields = Record<string, string | null>
+export function newForm(params: Params, defaults: Record<string, unknown> = {}): FormValues {
+  const empty = Object.fromEntries(Object.entries(params).filter(([, type]) => type !== unwrapOptional(type)).map(([key]) => [key, null]))
+  // Keep the original tagged values, including foreign scopes and exact numbers. Do not
+  // discard unexpected keys: buildArgs must reject them before anything can run.
+  return { fields: { ...empty, ...structuredClone(defaults) } }
+}
 
-function formInput(params: Params, fields: Fields) {
-  return Object.fromEntries(Object.entries(params).map(([name, type]) => {
-    const value = fields[name]
-    return [name, value && unwrapOptional(type).startsWith('list(') ? parseJSON(value) : value]
+export function readForm(params: Params, { fields, json }: FormValues, scope: string, enums: Enums) {
+  const input = json !== undefined ? parseJSON(json) : Object.fromEntries(Object.entries(fields).map(([key, value]) => {
+    if (typeof value === 'string' && Object.hasOwn(params, key) && unwrapOptional(params[key]).startsWith('list(')) {
+      return [key, parseJSON(value)]
+    }
+    return [key, value]
   }))
+  return buildArgs(params, input, scope, enums)
 }
 
-function Field({ name, type, value, change, enums }: {
-  name: string; type: string; value: string | null; change: (value: string | null) => void; enums: Enums
+// Simple presets remain editable in the form. Complex bindings can be edited in
+// advanced mode, never by converting a displayed ID back to a different scope.
+function fieldText(value: unknown, scope: string, type: string) {
+  if (value === undefined) return ''
+  if (value === null) return null
+  if (isValue(value)) {
+    if (value.t === 'null') return null
+    if (value.t === 'list') return JSON.stringify(value.v)
+    if (value.t === 'ref' && isObject(value.v) && value.v.origin === 'persistent' && value.v.scope === scope && isObject(value.v.id)) {
+      const { id, kind } = value.v.id
+      return kind === 'edge' && type !== 'ref(edge)' ? `edge:${id}` : String(id)
+    }
+    if (typeof value.v === 'object') return undefined
+    return String(value.v)
+  }
+  return typeof value === 'object' ? JSON.stringify(value) : String(value)
+}
+
+function Field({ name, type, value, change, enums, scope, label }: {
+  name: string; type: string; value: unknown; change: (value: unknown) => void; enums: Enums; scope: string; label: string
 }) {
   const inner = unwrapOptional(type)
-  const choices = Object.hasOwn(enums, inner) ? enums[inner]!.values : undefined
-  const label = labels.get(name) ?? name
-  const props = { 'aria-label': label, value: value ?? '', disabled: value === null }
+  const text = fieldText(value, scope, inner)
+  const choices = Object.hasOwn(enums, inner) ? enums[inner].values : undefined
+  const props = { 'aria-label': label, value: text ?? '', disabled: text === null && inner !== type }
   return <div className="wb-field">
     <label>
       <span>{label} <small className="muted">{label !== name && `${name} · `}{describe(inner)}</small></span>
-      {choices ? <select {...props} required onChange={e => change(e.target.value)}>
-        <option value="" disabled>请选择</option>
-        {choices.map(item => <option key={item} value={item}>{item}</option>)}
-      </select> : inner === 'bool' ? <select {...props} onChange={e => change(e.target.value)}>
-        <option value="true">是 · true</option><option value="false">否 · false</option>
-      </select> : inner.startsWith('list(') ?
-        <textarea {...props} rows={3} spellCheck={false} onChange={e => change(e.target.value)}/> :
-        <input {...props} type={inner === 'int' ? 'number' : 'text'} required={inner !== 'str'}
-          placeholder={name === 'clock' ? '如 clock' : name === 'item' ? '如 alarm' : describe(inner)}
-          onChange={e => change(e.target.value)}/>}
+      {text === undefined ? <textarea aria-label={label} readOnly value={JSON.stringify(value, null, 2)} rows={4}/> :
+        choices ? <select {...props} required onChange={e => change(e.target.value)}>
+          <option value="" disabled>请选择</option>
+          {choices.map(item => <option key={item} value={item}>{item}</option>)}
+        </select> : inner === 'bool' ? <select {...props} required onChange={e => change(e.target.value)}>
+          <option value="" disabled>请选择</option>
+          <option value="true">是 · true</option><option value="false">否 · false</option>
+        </select> : inner.startsWith('list(') ?
+          <textarea {...props} rows={3} spellCheck={false} onChange={e => change(e.target.value)}/> :
+          <input {...props} type={inner === 'int' ? 'number' : 'text'} required={inner !== 'str'}
+            placeholder={describe(inner)} onChange={e => change(e.target.value)}/>}
     </label>
-    {type !== inner && <label className="wb-check"><input type="checkbox" checked={value === null}
-      onChange={e => change(e.target.checked ? null : initial(inner, name))}/>将 {label} 设为空值</label>}
+    {text === undefined && <small className="muted">保留原始值，请在高级 JSON 中修改。</small>}
+    {type !== inner && <label className="wb-check"><input type="checkbox" checked={text === null}
+      onChange={e => change(e.target.checked ? null : '')}/>将 {label} 设为空值</label>}
   </div>
 }
 
-export function useWorkbenchFields(params: Params, scope: string, enums: Enums, invalidate: () => void) {
-  const [fields, setFields] = useState<Fields>(() => Object.fromEntries(
-    Object.entries(params).map(([key, type]) => [key, type === unwrapOptional(type) ? initial(type, key) : null]),
-  ))
-  const [json, setJSON] = useState<string>()
-
-  function read() {
-    const input = json === undefined ? formInput(params, fields) : parseJSON(json)
-    return buildArgs(params, input, scope, enums)
-  }
+export function WorkbenchFields({ params, form, scope, enums, labels, onChange }: {
+  params: Params; form: FormValues; scope: string; enums: Enums; labels?: Record<string, string>
+  onChange: (next: FormValues) => void
+}) {
+  const { fields, json } = form
   function toggle() {
-    invalidate()
-    if (json !== undefined) return setJSON(undefined)
-    try {
-      setJSON(JSON.stringify(read(), null, 2))
-    } catch {
-      // Empty fields are useful as a template before all required values are set.
-      setJSON(JSON.stringify(fields, null, 2))
+    if (json !== undefined) return onChange({ fields })
+    let input: unknown
+    try { input = readForm(params, form, scope, enums) } catch {
+      input = { ...Object.fromEntries(Object.keys(params).map(key => [key, ''])), ...fields }
     }
+    onChange({ fields, json: JSON.stringify(input, null, 2) })
   }
   const keys = Object.keys(params)
-  const editor = <div className="stack">
+  return <div className="stack">
     <div className="row">
       <strong>{keys.length ? '操作参数' : '无需参数'}</strong>
       <button type="button" onClick={toggle}>{json === undefined ? '高级 JSON' : '放弃 JSON，返回表单'}</button>
     </div>
     {json === undefined ? <div className="wb-grid">
-      {keys.map(key => <Field key={key} name={key} type={params[key]!} enums={enums} value={fields[key] ?? null}
-        change={value => { invalidate(); setFields({ ...fields, [key]: value }) }}/>) }
+      {keys.map(key => <Field key={key} name={key} type={params[key]} enums={enums} scope={scope} value={fields[key]}
+        label={labels && Object.hasOwn(labels, key) ? labels[key] : key}
+        change={value => onChange({ fields: { ...fields, [key]: value } })}/>)}
     </div> : <label>参数 JSON
       <textarea aria-label="参数 JSON" rows={10} spellCheck={false} value={json}
-        onChange={e => { invalidate(); setJSON(e.target.value) }}/>
+        onChange={e => onChange({ fields, json: e.target.value })}/>
       <small className="muted">只填参数对象，允许普通值或带 t、v 的值。引用可直接填当前作用域的实体 ID，精确小数与分数请用字符串。</small>
     </label>}
   </div>
-  return { editor, read }
 }
