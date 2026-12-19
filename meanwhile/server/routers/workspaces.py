@@ -10,7 +10,7 @@ from meanwhile.contracts import CompiledSummary, ErrorCode
 from meanwhile.contracts.protocol import DTO, Timeline, U64
 from meanwhile.contracts.studio import MAX_SOURCE_BYTES, StudioConfigResult, StudioConfigUpdate, StudioViewBundle, ViewId
 from meanwhile.server.host import tenant, workspace, write
-from meanwhile.server.policy import policy
+from meanwhile.server.policy import accept_tokens, policy
 
 
 class EditPack(DTO):
@@ -132,12 +132,14 @@ def register(app: FastAPI):
 
     @app.get(item + '/studio')
     @policy(scope='manage')
+    @accept_tokens('game', 'author', 'collab')
     def studio(request: Request, id: str, branch: str = 'main', at: U64 | None = None) -> CompiledSummary:
         with workspace(request, id) as owner:
             return owner.host.studio_at(id, branch, at)
 
     @app.get(item + '/studio-config')
     @policy(scope='manage')
+    @accept_tokens('game', 'author', 'collab')
     def studio_config(request: Request, id: str, branch: str = 'main', at: U64 | None = None) -> StudioConfigResult:
         with workspace(request, id) as owner:
             return StudioConfigurations(owner.host, id, request.app.state.deployment.packs).get(branch, at)

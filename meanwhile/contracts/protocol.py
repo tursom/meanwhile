@@ -396,8 +396,30 @@ class EnumInfo(DTO):
     values: list[str]
 
 
+class GuideFocus(DTO):
+    type: str
+    default: Any = Field(None, exclude_if=lambda v: v is None)
+    from_query: str | None = Field(None, exclude_if=lambda v: v is None)
+
+
+class GuideLabels(DTO):
+    actions: dict[str, str]
+    queries: dict[str, str]
+    components: dict[str, str]
+    lenses: dict[str, str]
+
+
+class GuideSummary(DTO):
+    titles: dict[str, str]
+    focus: dict[str, GuideFocus]
+    action_aliases: dict[str, str]
+    query_aliases: dict[str, str]
+    labels: GuideLabels
+
+
 class CompiledSummary(DTO):
     pack_digest: Hash32
+    guide: GuideSummary | None = Field(None, exclude_if=lambda v: v is None)
     enums: dict[str, EnumInfo] = Field(default_factory=dict, exclude_if=lambda v: not v)
     schemas: dict[str, ComponentInfo]
     ops: Operations

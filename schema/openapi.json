@@ -69,6 +69,350 @@
         "title": "ActionPreset",
         "type": "object"
       },
+      "AffordanceDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Reason"
+          },
+          "confirm_required": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Required"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "op": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Op"
+          },
+          "params": {
+            "items": {
+              "$ref": "#/components/schemas/AffordanceParam"
+            },
+            "title": "Params",
+            "type": "array"
+          },
+          "perm_ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Perm Ready"
+          },
+          "required_perm": {
+            "anyOf": [
+              {
+                "enum": [
+                  "read",
+                  "write",
+                  "approve",
+                  "author",
+                  "export",
+                  "system_sync"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Perm"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "available",
+          "blocked_reason",
+          "scope",
+          "params"
+        ],
+        "title": "AffordanceDetail",
+        "type": "object"
+      },
+      "AffordanceParam": {
+        "additionalProperties": false,
+        "properties": {
+          "bound_value": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Value"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "enum_values": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Enum Values",
+            "type": "array"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9.223372036854776e+18,
+                "minimum": -9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 9.223372036854776e+18,
+                "minimum": -9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "boolean"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "required",
+          "description",
+          "bound_value",
+          "enum_values",
+          "min",
+          "max"
+        ],
+        "title": "AffordanceParam",
+        "type": "object"
+      },
+      "AffordanceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "branch": {
+            "default": "main",
+            "title": "Branch",
+            "type": "string"
+          },
+          "expected_lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Lock Id"
+          },
+          "focus": {
+            "additionalProperties": true,
+            "title": "Focus",
+            "type": "object"
+          }
+        },
+        "title": "AffordanceRequest",
+        "type": "object"
+      },
+      "AffordanceSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias"
+          },
+          "bound_args": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Bound Args",
+            "type": "array"
+          },
+          "confirm_required": {
+            "title": "Confirm Required",
+            "type": "boolean"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "missing_params": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Params",
+            "type": "array"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "perm_ready": {
+            "title": "Perm Ready",
+            "type": "boolean"
+          },
+          "required_perm": {
+            "enum": [
+              "read",
+              "write",
+              "approve",
+              "author",
+              "export",
+              "system_sync"
+            ],
+            "title": "Required Perm",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "op",
+          "alias",
+          "label",
+          "summary",
+          "required_perm",
+          "perm_ready",
+          "confirm_required",
+          "bound_args",
+          "missing_params"
+        ],
+        "title": "AffordanceSummary",
+        "type": "object"
+      },
       "AnchorEdge": {
         "additionalProperties": false,
         "properties": {
@@ -147,6 +491,16 @@
             "minimum": 0.0,
             "title": "Expected Rev",
             "type": "integer"
+          },
+          "refresh_horizon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HorizonRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -154,6 +508,81 @@
           "batch"
         ],
         "title": "Apply",
+        "type": "object"
+      },
+      "ApplyReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "after_hints": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Hints"
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryRecord"
+            },
+            "title": "Deliveries",
+            "type": "array"
+          },
+          "horizon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HorizonFrame"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "const": "committed",
+            "title": "Status",
+            "type": "string"
+          },
+          "view_data": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "view_version": {
+            "items": {
+              "maximum": 255.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 32,
+            "title": "View Version",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "revision",
+          "view_version",
+          "replayed",
+          "deliveries",
+          "view_data"
+        ],
+        "title": "ApplyReceipt",
         "type": "object"
       },
       "AuthorApply": {
@@ -191,6 +620,16 @@
             "minimum": 0.0,
             "title": "Expected Rev",
             "type": "integer"
+          },
+          "refresh_horizon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HorizonRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1477,6 +1916,16 @@
             "title": "Enums",
             "type": "object"
           },
+          "guide": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuideSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "ops": {
             "$ref": "#/components/schemas/Operations"
           },
@@ -2388,6 +2837,486 @@
         "title": "Grid",
         "type": "object"
       },
+      "GuideFocus": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "title": "Default"
+          },
+          "from_query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Query"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "GuideFocus",
+        "type": "object"
+      },
+      "GuideLabels": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Actions",
+            "type": "object"
+          },
+          "components": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Components",
+            "type": "object"
+          },
+          "lenses": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Lenses",
+            "type": "object"
+          },
+          "queries": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Queries",
+            "type": "object"
+          }
+        },
+        "required": [
+          "actions",
+          "queries",
+          "components",
+          "lenses"
+        ],
+        "title": "GuideLabels",
+        "type": "object"
+      },
+      "GuideSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "action_aliases": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Action Aliases",
+            "type": "object"
+          },
+          "focus": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/GuideFocus"
+            },
+            "title": "Focus",
+            "type": "object"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/GuideLabels"
+          },
+          "query_aliases": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Query Aliases",
+            "type": "object"
+          },
+          "titles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Titles",
+            "type": "object"
+          }
+        },
+        "required": [
+          "titles",
+          "focus",
+          "action_aliases",
+          "query_aliases",
+          "labels"
+        ],
+        "title": "GuideSummary",
+        "type": "object"
+      },
+      "HorizonCoordinate": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "caller_perms": {
+            "items": {
+              "enum": [
+                "read",
+                "write",
+                "approve",
+                "author",
+                "export",
+                "system_sync"
+              ],
+              "type": "string"
+            },
+            "title": "Caller Perms",
+            "type": "array"
+          },
+          "caller_scope": {
+            "enum": [
+              "game",
+              "author",
+              "collab",
+              "manage",
+              "session"
+            ],
+            "title": "Caller Scope",
+            "type": "string"
+          },
+          "instance_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instance Id"
+          },
+          "lock_id": {
+            "title": "Lock Id",
+            "type": "string"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "workspace": {
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "instance_id",
+          "branch",
+          "revision",
+          "lock_id",
+          "scopes",
+          "caller_scope",
+          "caller_perms"
+        ],
+        "title": "HorizonCoordinate",
+        "type": "object"
+      },
+      "HorizonFocus": {
+        "additionalProperties": false,
+        "properties": {
+          "bindings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "unresolved": {
+            "items": {
+              "$ref": "#/components/schemas/UnresolvedFocus"
+            },
+            "title": "Unresolved",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings",
+          "unresolved"
+        ],
+        "title": "HorizonFocus",
+        "type": "object"
+      },
+      "HorizonFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "affordances": {
+            "items": {
+              "$ref": "#/components/schemas/AffordanceSummary"
+            },
+            "title": "Affordances",
+            "type": "array"
+          },
+          "coordinate": {
+            "$ref": "#/components/schemas/HorizonCoordinate"
+          },
+          "focus": {
+            "$ref": "#/components/schemas/HorizonFocus"
+          },
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorldGraphResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity": {
+            "$ref": "#/components/schemas/HorizonIdentity"
+          },
+          "lens": {
+            "$ref": "#/components/schemas/LensSummary"
+          },
+          "lenses": {
+            "items": {
+              "$ref": "#/components/schemas/LensSummary"
+            },
+            "title": "Lenses",
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "pending_continuations": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Pending Continuations",
+            "type": "integer"
+          },
+          "skipped_views": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedView"
+            },
+            "title": "Skipped Views",
+            "type": "array"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/HorizonView"
+            },
+            "title": "Views",
+            "type": "array"
+          }
+        },
+        "required": [
+          "coordinate",
+          "identity",
+          "focus",
+          "lens",
+          "notes",
+          "views",
+          "skipped_views",
+          "graph",
+          "lenses",
+          "affordances",
+          "pending_continuations"
+        ],
+        "title": "HorizonFrame",
+        "type": "object"
+      },
+      "HorizonIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "rules": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rules",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "title",
+          "role",
+          "rules"
+        ],
+        "title": "HorizonIdentity",
+        "type": "object"
+      },
+      "HorizonRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1.8446744073709552e+19,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "branch": {
+            "default": "main",
+            "title": "Branch",
+            "type": "string"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/BudgetLimit"
+          },
+          "expected_lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Lock Id"
+          },
+          "focus": {
+            "additionalProperties": true,
+            "title": "Focus",
+            "type": "object"
+          },
+          "include_graph": {
+            "default": false,
+            "title": "Include Graph",
+            "type": "boolean"
+          },
+          "lens": {
+            "default": "entry",
+            "title": "Lens",
+            "type": "string"
+          }
+        },
+        "title": "HorizonRequest",
+        "type": "object"
+      },
+      "HorizonView": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias"
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "data": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "degraded": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degraded"
+          },
+          "empty": {
+            "title": "Empty",
+            "type": "boolean"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "object"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "op",
+          "alias",
+          "label",
+          "summary",
+          "complete",
+          "degraded",
+          "empty",
+          "fields",
+          "data"
+        ],
+        "title": "HorizonView",
+        "type": "object"
+      },
       "InstallationEntity": {
         "additionalProperties": false,
         "properties": {
@@ -2554,6 +3483,44 @@
           "layout"
         ],
         "title": "LayoutPage",
+        "type": "object"
+      },
+      "LensSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "summary"
+        ],
+        "title": "LensSummary",
         "type": "object"
       },
       "LoadedOverlay": {
@@ -3584,6 +4551,28 @@
         "title": "SearchRequest",
         "type": "object"
       },
+      "SkippedView": {
+        "additionalProperties": false,
+        "properties": {
+          "missing_focus": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Focus",
+            "type": "array"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "missing_focus"
+        ],
+        "title": "SkippedView",
+        "type": "object"
+      },
       "SourceSpan": {
         "additionalProperties": false,
         "properties": {
@@ -4335,6 +5324,33 @@
           "type"
         ],
         "title": "Tabs",
+        "type": "object"
+      },
+      "UnresolvedFocus": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "candidates"
+        ],
+        "title": "UnresolvedFocus",
         "type": "object"
       },
       "Value": {
@@ -5529,6 +6545,64 @@
         "summary": "Show"
       }
     },
+    "/api/v2/workspaces/{id}/affordances/{op}": {
+      "post": {
+        "operationId": "affordance_api_v2_workspaces__id__affordances__op__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "op",
+            "required": true,
+            "schema": {
+              "title": "Op",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AffordanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AffordanceDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Affordance"
+      }
+    },
     "/api/v2/workspaces/{id}/apply": {
       "post": {
         "operationId": "apply_api_v2_workspaces__id__apply_post",
@@ -5560,14 +6634,14 @@
                 "schema": {
                   "discriminator": {
                     "mapping": {
-                      "committed": "#/components/schemas/Committed",
+                      "committed": "#/components/schemas/ApplyReceipt",
                       "suspended": "#/components/schemas/Suspended"
                     },
                     "propertyName": "status"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Committed"
+                      "$ref": "#/components/schemas/ApplyReceipt"
                     },
                     {
                       "$ref": "#/components/schemas/Suspended"
@@ -6057,14 +7131,14 @@
                 "schema": {
                   "discriminator": {
                     "mapping": {
-                      "committed": "#/components/schemas/Committed",
+                      "committed": "#/components/schemas/ApplyReceipt",
                       "suspended": "#/components/schemas/Suspended"
                     },
                     "propertyName": "status"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Committed"
+                      "$ref": "#/components/schemas/ApplyReceipt"
                     },
                     {
                       "$ref": "#/components/schemas/Suspended"
@@ -6189,14 +7263,14 @@
                 "schema": {
                   "discriminator": {
                     "mapping": {
-                      "committed": "#/components/schemas/Committed",
+                      "committed": "#/components/schemas/ApplyReceipt",
                       "suspended": "#/components/schemas/Suspended"
                     },
                     "propertyName": "status"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Committed"
+                      "$ref": "#/components/schemas/ApplyReceipt"
                     },
                     {
                       "$ref": "#/components/schemas/Suspended"
@@ -6433,6 +7507,55 @@
         "summary": "World Graph"
       }
     },
+    "/api/v2/workspaces/{id}/horizon": {
+      "post": {
+        "operationId": "horizon_api_v2_workspaces__id__horizon_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HorizonRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HorizonFrame"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Horizon"
+      }
+    },
     "/api/v2/workspaces/{id}/query": {
       "post": {
         "operationId": "query_api_v2_workspaces__id__query_post",
@@ -6581,14 +7704,14 @@
                     {
                       "discriminator": {
                         "mapping": {
-                          "committed": "#/components/schemas/Committed",
+                          "committed": "#/components/schemas/ApplyReceipt",
                           "suspended": "#/components/schemas/Suspended"
                         },
                         "propertyName": "status"
                       },
                       "oneOf": [
                         {
-                          "$ref": "#/components/schemas/Committed"
+                          "$ref": "#/components/schemas/ApplyReceipt"
                         },
                         {
                           "$ref": "#/components/schemas/Suspended"
@@ -6668,14 +7791,14 @@
                 "schema": {
                   "discriminator": {
                     "mapping": {
-                      "committed": "#/components/schemas/Committed",
+                      "committed": "#/components/schemas/ApplyReceipt",
                       "suspended": "#/components/schemas/Suspended"
                     },
                     "propertyName": "status"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Committed"
+                      "$ref": "#/components/schemas/ApplyReceipt"
                     },
                     {
                       "$ref": "#/components/schemas/Suspended"
@@ -6847,14 +7970,14 @@
                 "schema": {
                   "discriminator": {
                     "mapping": {
-                      "committed": "#/components/schemas/Committed",
+                      "committed": "#/components/schemas/ApplyReceipt",
                       "suspended": "#/components/schemas/Suspended"
                     },
                     "propertyName": "status"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Committed"
+                      "$ref": "#/components/schemas/ApplyReceipt"
                     },
                     {
                       "$ref": "#/components/schemas/Suspended"

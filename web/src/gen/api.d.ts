@@ -209,6 +209,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/workspaces/{id}/affordances/{op}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Affordance */
+        post: operations["affordance_api_v2_workspaces__id__affordances__op__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/workspaces/{id}/apply": {
         parameters: {
             query?: never;
@@ -475,6 +492,23 @@ export interface paths {
         put?: never;
         /** World Graph */
         post: operations["world_graph_api_v2_workspaces__id__graph_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/workspaces/{id}/horizon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Horizon */
+        post: operations["horizon_api_v2_workspaces__id__horizon_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -749,6 +783,89 @@ export interface components {
             /** Op */
             op: string;
         };
+        /** AffordanceDetail */
+        AffordanceDetail: {
+            /** Alias */
+            alias?: string | null;
+            /** Available */
+            available: boolean;
+            /** Blocked Reason */
+            blocked_reason: string | null;
+            /** Confirm Required */
+            confirm_required?: boolean | null;
+            /** Label */
+            label?: string | null;
+            /** Op */
+            op?: string | null;
+            /** Params */
+            params: components["schemas"]["AffordanceParam"][];
+            /** Perm Ready */
+            perm_ready?: boolean | null;
+            /** Required Perm */
+            required_perm?: ("read" | "write" | "approve" | "author" | "export" | "system_sync") | null;
+            /** Scope */
+            scope: string | null;
+            /** Summary */
+            summary?: string | null;
+        };
+        /** AffordanceParam */
+        AffordanceParam: {
+            bound_value: components["schemas"]["Value"] | null;
+            /** Description */
+            description: string | null;
+            /** Enum Values */
+            enum_values: string[];
+            /** Max */
+            max: number | null;
+            /** Min */
+            min: number | null;
+            /** Name */
+            name: string;
+            /** Required */
+            required: boolean;
+            /** Type */
+            type: string;
+        };
+        /** AffordanceRequest */
+        AffordanceRequest: {
+            /** At */
+            at?: number | null;
+            /**
+             * Branch
+             * @default main
+             */
+            branch?: string;
+            /** Expected Lock Id */
+            expected_lock_id?: string | null;
+            /** Focus */
+            focus?: {
+                [key: string]: unknown;
+            };
+        };
+        /** AffordanceSummary */
+        AffordanceSummary: {
+            /** Alias */
+            alias: string | null;
+            /** Bound Args */
+            bound_args: string[];
+            /** Confirm Required */
+            confirm_required: boolean;
+            /** Label */
+            label: string | null;
+            /** Missing Params */
+            missing_params: string[];
+            /** Op */
+            op: string;
+            /** Perm Ready */
+            perm_ready: boolean;
+            /**
+             * Required Perm
+             * @enum {string}
+             */
+            required_perm: "read" | "write" | "approve" | "author" | "export" | "system_sync";
+            /** Summary */
+            summary: string | null;
+        };
         /** AnchorEdge */
         AnchorEdge: {
             /** Dst Ref */
@@ -769,6 +886,27 @@ export interface components {
             expected_lock_id?: string | null;
             /** Expected Rev */
             expected_rev: number;
+            refresh_horizon?: components["schemas"]["HorizonRequest"] | null;
+        };
+        /** ApplyReceipt */
+        ApplyReceipt: {
+            /** After Hints */
+            after_hints?: string[] | null;
+            /** Deliveries */
+            deliveries: components["schemas"]["DeliveryRecord"][];
+            horizon?: components["schemas"]["HorizonFrame"] | null;
+            /** Replayed */
+            replayed: boolean;
+            /** Revision */
+            revision: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "committed";
+            view_data: components["schemas"]["Value"];
+            /** View Version */
+            view_version: number[];
         };
         /** AuthorApply */
         AuthorApply: {
@@ -786,6 +924,7 @@ export interface components {
             expected_lock_id?: string | null;
             /** Expected Rev */
             expected_rev: number;
+            refresh_horizon?: components["schemas"]["HorizonRequest"] | null;
         };
         /** BarrierReplies */
         BarrierReplies: {
@@ -1213,6 +1352,7 @@ export interface components {
             enums?: {
                 [key: string]: components["schemas"]["EnumInfo"];
             };
+            guide?: components["schemas"]["GuideSummary"] | null;
             ops: components["schemas"]["Operations"];
             /** Pack Digest */
             pack_digest: number[];
@@ -1526,6 +1666,163 @@ export interface components {
              */
             type: "grid";
         };
+        /** GuideFocus */
+        GuideFocus: {
+            /** Default */
+            default?: unknown;
+            /** From Query */
+            from_query?: string | null;
+            /** Type */
+            type: string;
+        };
+        /** GuideLabels */
+        GuideLabels: {
+            /** Actions */
+            actions: {
+                [key: string]: string;
+            };
+            /** Components */
+            components: {
+                [key: string]: string;
+            };
+            /** Lenses */
+            lenses: {
+                [key: string]: string;
+            };
+            /** Queries */
+            queries: {
+                [key: string]: string;
+            };
+        };
+        /** GuideSummary */
+        GuideSummary: {
+            /** Action Aliases */
+            action_aliases: {
+                [key: string]: string;
+            };
+            /** Focus */
+            focus: {
+                [key: string]: components["schemas"]["GuideFocus"];
+            };
+            labels: components["schemas"]["GuideLabels"];
+            /** Query Aliases */
+            query_aliases: {
+                [key: string]: string;
+            };
+            /** Titles */
+            titles: {
+                [key: string]: string;
+            };
+        };
+        /** HorizonCoordinate */
+        HorizonCoordinate: {
+            /** Branch */
+            branch: string;
+            /** Caller Perms */
+            caller_perms: ("read" | "write" | "approve" | "author" | "export" | "system_sync")[];
+            /**
+             * Caller Scope
+             * @enum {string}
+             */
+            caller_scope: "game" | "author" | "collab" | "manage" | "session";
+            /** Instance Id */
+            instance_id: string | null;
+            /** Lock Id */
+            lock_id: string;
+            /** Revision */
+            revision: number;
+            /** Scopes */
+            scopes: string[];
+            /** Workspace */
+            workspace: string;
+        };
+        /** HorizonFocus */
+        HorizonFocus: {
+            /** Bindings */
+            bindings: {
+                [key: string]: components["schemas"]["Value"];
+            };
+            /** Unresolved */
+            unresolved: components["schemas"]["UnresolvedFocus"][];
+        };
+        /** HorizonFrame */
+        HorizonFrame: {
+            /** Affordances */
+            affordances: components["schemas"]["AffordanceSummary"][];
+            coordinate: components["schemas"]["HorizonCoordinate"];
+            focus: components["schemas"]["HorizonFocus"];
+            graph: components["schemas"]["WorldGraphResult"] | null;
+            identity: components["schemas"]["HorizonIdentity"];
+            lens: components["schemas"]["LensSummary"];
+            /** Lenses */
+            lenses: components["schemas"]["LensSummary"][];
+            /** Notes */
+            notes: string[];
+            /** Pending Continuations */
+            pending_continuations: number;
+            /** Skipped Views */
+            skipped_views: components["schemas"]["SkippedView"][];
+            /** Views */
+            views: components["schemas"]["HorizonView"][];
+        };
+        /** HorizonIdentity */
+        HorizonIdentity: {
+            /** Role */
+            role: string | null;
+            /** Rules */
+            rules: string[];
+            /** Title */
+            title: string | null;
+        };
+        /** HorizonRequest */
+        HorizonRequest: {
+            /** At */
+            at?: number | null;
+            /**
+             * Branch
+             * @default main
+             */
+            branch?: string;
+            budget?: components["schemas"]["BudgetLimit"];
+            /** Expected Lock Id */
+            expected_lock_id?: string | null;
+            /** Focus */
+            focus?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Include Graph
+             * @default false
+             */
+            include_graph?: boolean;
+            /**
+             * Lens
+             * @default entry
+             */
+            lens?: string;
+        };
+        /** HorizonView */
+        HorizonView: {
+            /** Alias */
+            alias: string | null;
+            /** Complete */
+            complete: boolean;
+            data: components["schemas"]["Value"];
+            /** Degraded */
+            degraded: string | null;
+            /** Empty */
+            empty: boolean;
+            /** Fields */
+            fields: {
+                [key: string]: string;
+            };
+            /** Label */
+            label: string | null;
+            /** Op */
+            op: string;
+            /** Summary */
+            summary: string | null;
+        };
         /** InstallationEntity */
         InstallationEntity: {
             /** Generation */
@@ -1584,6 +1881,15 @@ export interface components {
             title_template?: string;
             /** Toolbar */
             toolbar?: string[];
+        };
+        /** LensSummary */
+        LensSummary: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string | null;
+            /** Summary */
+            summary: string | null;
         };
         /** LoadedOverlay */
         LoadedOverlay: {
@@ -1930,6 +2236,13 @@ export interface components {
             /** Snapshot Rev */
             snapshot_rev: number;
         };
+        /** SkippedView */
+        SkippedView: {
+            /** Missing Focus */
+            missing_focus: string[];
+            /** Op */
+            op: string;
+        };
         /** SourceSpan */
         SourceSpan: {
             /** Col */
@@ -2153,6 +2466,15 @@ export interface components {
              * @enum {string}
              */
             type: "tabs";
+        };
+        /** UnresolvedFocus */
+        UnresolvedFocus: {
+            /** Candidates */
+            candidates: components["schemas"]["Value"][];
+            /** Name */
+            name: string;
+            /** Type */
+            type: string;
         };
         /**
          * Value
@@ -2894,6 +3216,42 @@ export interface operations {
             };
         };
     };
+    affordance_api_v2_workspaces__id__affordances__op__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                op: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AffordanceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AffordanceDetail"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     apply_api_v2_workspaces__id__apply_post: {
         parameters: {
             query?: never;
@@ -2915,7 +3273,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Committed"] | components["schemas"]["Suspended"];
+                    "application/json": components["schemas"]["ApplyReceipt"] | components["schemas"]["Suspended"];
                 };
             };
             /** @description Default Response */
@@ -3227,7 +3585,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Committed"] | components["schemas"]["Suspended"];
+                    "application/json": components["schemas"]["ApplyReceipt"] | components["schemas"]["Suspended"];
                 };
             };
             /** @description Default Response */
@@ -3297,7 +3655,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Committed"] | components["schemas"]["Suspended"];
+                    "application/json": components["schemas"]["ApplyReceipt"] | components["schemas"]["Suspended"];
                 };
             };
             /** @description Default Response */
@@ -3451,6 +3809,41 @@ export interface operations {
             };
         };
     };
+    horizon_api_v2_workspaces__id__horizon_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HorizonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HorizonFrame"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     query_api_v2_workspaces__id__query_post: {
         parameters: {
             query?: never;
@@ -3542,7 +3935,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["Committed"] | components["schemas"]["Suspended"]) | (components["schemas"]["Done"] | components["schemas"]["NeedsOverlay"] | components["schemas"]["NeedsSearch"]);
+                    "application/json": (components["schemas"]["ApplyReceipt"] | components["schemas"]["Suspended"]) | (components["schemas"]["Done"] | components["schemas"]["NeedsOverlay"] | components["schemas"]["NeedsSearch"]);
                 };
             };
             /** @description Default Response */
@@ -3577,7 +3970,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Committed"] | components["schemas"]["Suspended"];
+                    "application/json": components["schemas"]["ApplyReceipt"] | components["schemas"]["Suspended"];
                 };
             };
             /** @description Default Response */
@@ -3682,7 +4075,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Committed"] | components["schemas"]["Suspended"];
+                    "application/json": components["schemas"]["ApplyReceipt"] | components["schemas"]["Suspended"];
                 };
             };
             /** @description Default Response */

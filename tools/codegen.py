@@ -103,6 +103,7 @@ def go_protocols(p, pack_digest):
                 Code string `json:"code"`
                 Detail string `json:"detail"`
                 Written *bool `json:"written"`
+                Context map[string]any `json:"context"`
                 Span *struct { PackID string `json:"pack_id"`; Rule string; Line, Col uint32 } `json:"span"`
             } `json:"error"`
         }

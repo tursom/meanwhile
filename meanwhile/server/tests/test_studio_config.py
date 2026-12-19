@@ -237,10 +237,9 @@ def test_instance_isolation_and_legacy_no_read_side_effects(server):
 def test_policy_and_invalid_drafts_never_publish(server):
     s = server
     current = _get(s)
-    for method in ('GET', 'PUT'):
-        req = None if method == 'GET' else _body(current, EMPTY)
-        for token in ('game', 'author', 'collab'):
-            s.call(CONFIG, req, token, 403, method=method)
+    for token in ('game', 'author', 'collab'):
+        assert s.call(CONFIG, token=token) == current
+        s.call(CONFIG, _body(current, EMPTY), token, 403, method='PUT')
     for field in _body(current, EMPTY):
         body = _body(current, EMPTY)
         del body[field]

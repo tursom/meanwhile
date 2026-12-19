@@ -12,9 +12,10 @@ func KnownError(s string) bool {
 
 type ErrorEnvelope struct {
 	Error struct {
-		Code    string `json:"code"`
-		Detail  string `json:"detail"`
-		Written *bool  `json:"written"`
+		Code    string         `json:"code"`
+		Detail  string         `json:"detail"`
+		Written *bool          `json:"written"`
+		Context map[string]any `json:"context"`
 		Span    *struct {
 			PackID    string `json:"pack_id"`
 			Rule      string

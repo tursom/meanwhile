@@ -8,14 +8,15 @@ from meanwhile.apps.collab import ChangeService, ImpactQueryService, ReviewServi
 from meanwhile.apps.core import MeanwhileError
 from meanwhile.apps.story import AuthorService, PlayService
 from meanwhile.contracts import (
-    ApplyOutcome, ApplyRequest, AuthorityToken, BudgetLimit, CommandBatch, ErrorCode, QueryOutcome,
-    QueryRequest, ResumeRequest, Value,
+    ApplyOutcome, ApplyRequest, AuthorityToken, BudgetLimit, CommandBatch, ErrorCode, HorizonFrame,
+    HorizonRequest, QueryOutcome, QueryRequest, ResumeRequest, Value,
 )
 from meanwhile.contracts.graph import WorldGraphQuery, WorldGraphResult
-from meanwhile.contracts.protocol import BarrierReplies, DTO, EphemeralBatch, Overlays, Search, Suspended, U64
+from meanwhile.contracts.protocol import BarrierReplies, Committed, DTO, EphemeralBatch, Overlays, Search, Suspended, U64
 from meanwhile.server.host import tenant, workspace, write
 from meanwhile.server.policy import accept_tokens, policy
 
+from .horizon import guide_service, pending_count
 from .workspaces import item
 
 
@@ -24,6 +25,15 @@ class Apply(DTO):
     expected_rev: U64
     expected_lock_id: str | None = None
     batch: CommandBatch
+    refresh_horizon: HorizonRequest | None = None
+
+
+class ApplyReceipt(Committed):
+    horizon: HorizonFrame | None = Field(None, exclude_if=lambda v: v is None)
+    after_hints: list[str] | None = Field(None, exclude_if=lambda v: v is None)
+
+
+HttpApplyOutcome = Annotated[ApplyReceipt | Suspended, Field(discriminator='status')]
 
 
 class AuthorApply(Apply):
@@ -59,11 +69,19 @@ def authority(request, key, *, writing=False, author=False, collab=False):
 
 
 @dataclass(frozen=True)
+class Feedback:
+    expected_rev: int
+    actions: tuple[str, ...]
+    refresh: HorizonRequest | None
+
+
+@dataclass(frozen=True)
 class Pending:
     token_id: str
     token: AuthorityToken
     branch: str
     topic: str | None
+    feedback: Feedback | None = None
 
 
 def remember(owner, key, result, pending: Pending):
@@ -72,8 +90,42 @@ def remember(owner, key, result, pending: Pending):
     return result
 
 
+def with_feedback(request, owner, key, branch, feedback: Feedback, preview, run):
+    try:
+        result = run()
+    except MeanwhileError as error:
+        if error.code == ErrorCode.GUARD_REJECTED:
+            actions = feedback.actions
+            if error.span:
+                rule = error.span['rule'].split('.')
+                target = f"{error.span['pack_id']}.{rule[1]}" if len(rule) > 1 and rule[0] == 'actions' else None
+                actions = (target,) if target in actions else ()
+            if len(actions) == 1:
+                service = guide_service(request, owner, key)
+                hints = service.action_hints(branch, feedback.expected_rev, actions, blocked=True)
+                if hints:
+                    error.context['hint'] = hints[0]
+        raise
+
+    if preview or result['status'] != 'committed':
+        return result
+    # The write and its event have already succeeded. A lens may have closed
+    # during the action; never turn an optional refresh failure into a failed write.
+    try:
+        service = guide_service(request, owner, key)
+        revision = result['revision']
+        result['after_hints'] = service.action_hints(branch, revision, feedback.actions)
+        if feedback.refresh is not None:
+            refresh = feedback.refresh.model_copy(update={'branch': branch, 'at': revision})
+            result['horizon'] = service.horizon(refresh, pending=pending_count(request, owner, key))
+    except (MeanwhileError, OSError, ValueError):
+        pass
+    return result
+
+
 def execute(request, key, body: Apply, op):
     preview = op in ('verify', 'author_preview') or body.batch.preview and op != 'author_apply'
+    feedback = Feedback(body.expected_rev, tuple(c.action for c in body.batch.commands), body.refresh_horizon)
 
     def commit():
         service = owner.host.workspaces
@@ -99,13 +151,16 @@ def execute(request, key, body: Apply, op):
         else:
             result = service.apply(key, req)
         topic = None if preview else request.state.policy.change_topic
-        return remember(owner, key, result, Pending(request.state.principal.token_id, token, body.branch, topic))
+        return remember(owner, key, result, Pending(request.state.principal.token_id, token, body.branch, topic, feedback))
 
-    with workspace(request, key) as owner:
+    def run():
         if op in ('verify', 'author_preview'):
             return commit()
-        result = write(request, body, commit, key=key, branch=body.branch, preview=preview,
+        return write(request, body, commit, key=key, branch=body.branch, preview=preview,
                        confirmed=isinstance(body, AuthorApply) and body.confirm)
+
+    with workspace(request, key) as owner:
+        result = with_feedback(request, owner, key, body.branch, feedback, preview, run)
         if op == 'turn' and not preview:
             return orchestrate(request, key, result)
         return result
@@ -169,8 +224,13 @@ def resume_pending(request, id, body):
 
     if pending.token.purpose == 'user_query':
         return commit()
-    return write(request, body, commit, key=id, branch=pending.branch,
-                 preview=pending.topic is None, change_topic=pending.topic)
+    preview = pending.topic is None
+
+    def run():
+        return write(request, body, commit, key=id, branch=pending.branch,
+                     preview=preview, change_topic=pending.topic)
+
+    return with_feedback(request, owner, id, pending.branch, pending.feedback, preview, run)
 
 
 def read(request, key, body: Query, op):
@@ -194,7 +254,7 @@ def read(request, key, body: Query, op):
 def register(app: FastAPI):
     @app.post(item + '/apply')
     @policy(scope='game', change_topic='workspace.commit')
-    def apply(request: Request, id: str, body: Apply) -> ApplyOutcome:
+    def apply(request: Request, id: str, body: Apply) -> HttpApplyOutcome:
         return execute(request, id, body, 'apply')
 
     @app.post(item + '/query')
@@ -228,7 +288,7 @@ def register(app: FastAPI):
     @app.post(item + '/resume')
     @policy(scope='game', change_topic='workspace.commit')
     @accept_tokens('collab', 'author')
-    def resume(request: Request, id: str, body: Resume) -> ApplyOutcome | QueryOutcome:
+    def resume(request: Request, id: str, body: Resume) -> HttpApplyOutcome | QueryOutcome:
         with workspace(request, id):
             return resume_pending(request, id, body)
 
@@ -239,7 +299,7 @@ def register(app: FastAPI):
 
     @app.post(item + '/story/turns')
     @policy(scope='game', change_topic='workspace.commit')
-    def turn(request: Request, id: str, body: Apply) -> ApplyOutcome:
+    def turn(request: Request, id: str, body: Apply) -> HttpApplyOutcome:
         return execute(request, id, body, 'turn')
 
     @app.post(item + '/story/turns/verify')
@@ -254,17 +314,17 @@ def register(app: FastAPI):
 
     @app.post(item + '/story/author/apply')
     @policy(scope='author', change_topic='workspace.commit', require_confirmation=True)
-    def apply_author(request: Request, id: str, body: AuthorApply) -> ApplyOutcome:
+    def apply_author(request: Request, id: str, body: AuthorApply) -> HttpApplyOutcome:
         return execute(request, id, body, 'author_apply')
 
     @app.post(item + '/collab/changes')
     @policy(scope='collab', change_topic='collab.changes')
-    def changes(request: Request, id: str, body: Apply) -> ApplyOutcome:
+    def changes(request: Request, id: str, body: Apply) -> HttpApplyOutcome:
         return execute(request, id, body, 'change')
 
     @app.post(item + '/collab/reviews')
     @policy(scope='collab', change_topic='collab.reviews')
-    def reviews(request: Request, id: str, body: Apply) -> ApplyOutcome:
+    def reviews(request: Request, id: str, body: Apply) -> HttpApplyOutcome:
         return execute(request, id, body, 'review')
 
     @app.post(item + '/collab/impact')
