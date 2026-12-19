@@ -76,23 +76,74 @@ fn check_validates_unreachable_actions_without_exporting_them() {
 }
 
 #[test]
-fn suggest_predicate_labels_in_source_order_but_lower_in_sorted_order() {
-    let src = "pack p @1 predicate ok() = f(z:1, wrong:2) predicate f(z:int, a:int) = z > a";
-    assert!(parse(src)
-        .unwrap_err()
-        .message
-        .ends_with("named arguments: z, a"));
-    let doc = parse(&src.replace("wrong", "a")).unwrap();
-    assert_eq!(doc.doc["predicates"]["ok"]["expr"], "f(2, 1)");
+fn ordinary_functions_preserve_source_order_not_map_order() {
+    let src =
+        "pack p @1 fn ok() -> bool { return f(1, 2) } fn f(z:int, a:int) -> bool { return z > a }";
+    let doc = parse(src).unwrap();
+    assert!(doc.doc["predicates"]["ok"]["expr"]
+        .as_str()
+        .unwrap()
+        .contains("f(1, 2)"));
+    assert!(parse(&src.replace("1, 2", "a: 2, z: 1")).is_err());
+    compile_mw(&[doc]).unwrap();
 }
 
 #[test]
-fn cross_pack_labels_are_checked_before_positional_lowering_is_published() {
-    let base = parse("pack demo.base @1 predicate positive(value:int) = value > 0").unwrap();
-    let user =
-        parse("pack demo.test @1 use demo.base @1\npredicate ok() = demo.base::positive(wrong: 1)")
-            .unwrap();
+fn cross_pack_calls_are_checked_at_the_call_site() {
+    let base =
+        parse("pack demo.base @1 fn positive(value:int) -> bool { return value > 0 }").unwrap();
+    let user = parse(
+        "pack demo.test @1 use demo.base @1\nfn ok() -> bool { return demo.base::positive() }",
+    )
+    .unwrap();
     let (index, error) = compile_mw(&[base, user]).unwrap_err();
     assert_eq!((index, error.span.line), (1, 2));
-    assert!(error.message.contains("named arguments: value"));
+    assert!(error.message.contains("expects 1"));
+}
+
+#[test]
+fn unicode_and_match_coverage() {
+    let src = r#"pack demo.state @1
+enum 状态 { "甲", "乙", "丙" }
+component 单据 on node { 进度: 状态 }
+fn 名称() on 单据 -> str {
+    return match self:单据.进度 { "甲" | "乙" => "待办", "丙" => "完成" }
+}
+view 详情(单: node) { project { 结果: 单:单据.名称() } }"#;
+    compile_mw(&[parse(src).unwrap()]).unwrap();
+    for bad in [
+        src.replace("enum", "open enum"),
+        src.replace("\"丙\" }", "\"丙\", \"丁\" }"),
+        src.replace("\"丙\" =>", "\"丁\" =>"),
+        src.replace("\"丙\" =>", "1 =>"),
+        src.replace("\"完成\"", "1"),
+    ] {
+        assert!(compile_mw(&[parse(&bad).unwrap()]).is_err(), "{bad}");
+    }
+    for bad in [
+        src.replace("demo.state", "中文包"),
+        src.replace("\"丙\" =>", "\"乙\" =>"),
+        src.replace("\"甲\" | \"乙\" =>", "_ =>"),
+        src.replace("单据", "单\u{200d}据"),
+    ] {
+        assert!(parse(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn boolean_and_ordered_matches_require_coverage() {
+    for (expr, ok) in [
+        ("match flag { true => 1, false => 0 }", true),
+        ("match flag { false => 0 }", false),
+        ("match flag { 1 => 2, _ => 3 }", false),
+        ("match { flag => 1, not flag => 2, _ => 3 }", true),
+        ("match { 1 => 2, _ => 3 }", false),
+        ("match { flag => 1 }", false),
+        ("match 1 { 1 => 1, -2 => 2, _ => 3 }", true),
+        ("match 1 { 1 => 1 }", false),
+    ] {
+        let src = format!("pack p @1 fn 测试(flag: bool) -> int {{ return {expr} }}");
+        let result = parse(&src).and_then(|doc| compile_mw(&[doc]).map_err(|(_, d)| d));
+        assert_eq!(result.is_ok(), ok, "{expr}: {:?}", result.err());
+    }
 }

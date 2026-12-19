@@ -2,6 +2,8 @@
 //! result to `dst` and may use only higher registers as scratch. Both paths of
 //! a short circuit therefore agree on the result register without a phi op.
 mod canonical;
+mod matching;
+mod relations;
 mod syntax;
 pub(super) use canonical::normalize;
 
@@ -81,7 +83,7 @@ impl Env {
         Ok(env)
     }
 
-    pub fn bind_created(&mut self, name: &str, kind: TargetKind) -> Check<()> {
+    pub fn bind_local(&mut self, name: &str, ty: Ty) -> Check<()> {
         // Keep expression keywords, implicit slots and step locals unambiguous
         // even when a later nested body introduces its own current node.
         if !ident(name)
@@ -109,8 +111,7 @@ impl Env {
             return Err(invalid(format!("duplicate binding {name}")));
         }
         let slot = u16::try_from(self.params).map_err(|_| exhausted())?;
-        self.slots
-            .insert(name.into(), (Ty::Ref(kind), SlotRef::Param(slot)));
+        self.slots.insert(name.into(), (ty, SlotRef::Param(slot)));
         self.params += 1;
         Ok(())
     }
@@ -162,6 +163,8 @@ pub(super) fn compile(
         ops: vec![],
         fields: vec![],
         calls: BTreeSet::new(),
+        index_filter: env.index.is_some(),
+        in_exists: false,
         meter,
     };
     let result = out.parse(doc, env, source, Reg(0), 0).map_err(|e| *e)?;
@@ -172,6 +175,8 @@ pub(super) fn compile(
     for (i, op) in out.ops.iter().enumerate().rev() {
         cost[i] = 1 + match *op {
             Return(_) => 0,
+            // Longest single pass. Repeated filter runs share the global VM meter.
+            EdgeExists(_, _, _, _, resume) => cost[i + 1] + cost[resume as usize],
             Jump(target) => cost[target as usize],
             JumpIfFalse(_, target) | JumpIfTrue(_, target) => {
                 cost[i + 1].max(cost[target as usize])
@@ -195,6 +200,8 @@ struct Emitter<'a> {
     ops: Vec<ExprOp>,
     fields: Vec<String>,
     calls: BTreeSet<String>,
+    index_filter: bool,
+    in_exists: bool,
     meter: &'a mut BudgetMeter,
 }
 
@@ -227,6 +234,7 @@ impl Emitter<'_> {
             doc,
             env,
             input: &input,
+            edge_filter: false,
             out: self,
         };
         let result = parser.expression(dst, 1, depth)?;
@@ -241,6 +249,7 @@ struct Parser<'a, 'p> {
     doc: &'a BlueprintDoc,
     env: &'a Env,
     input: &'a [&'a str],
+    edge_filter: bool,
     out: &'a mut Emitter<'p>,
 }
 
@@ -389,6 +398,13 @@ impl<'a> Parser<'a, '_> {
             }
             return Err(bad(format!("unknown evolution slot {name}")));
         }
+        // The filter binds its own candidate, even if a standard document
+        // declared an outer parameter named `edge`. Inlined callees get their
+        // own parser and retain normal parameter resolution.
+        if self.edge_filter && name == "edge" {
+            self.out.emit(LoadSlot(dst, CurrentEdge))?;
+            return Ok(Ty::Ref(TargetKind::Edge));
+        }
         if let Some((ty, src)) = self.env.bindings.get(name) {
             // Unary coalesce is identity even for null. No Move opcode exists.
             self.out
@@ -434,6 +450,10 @@ impl<'a> Parser<'a, '_> {
 
     fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Parsed<Ty> {
         match name {
+            "__mw_match" | "__mw_when" => return self.match_arms(name == "__mw_match", dst, depth),
+            "__mw_source" | "__mw_target" | "__mw_exists" => {
+                return self.relation(name, dst, depth)
+            }
             "has" | "get" => {
                 let Scope::Rules(packs) = self.out.scope else {
                     if let ("has", Scope::Selector(target)) = (name, self.out.scope) {

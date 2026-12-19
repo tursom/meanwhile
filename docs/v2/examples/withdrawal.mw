@@ -1,0 +1,240 @@
+// 0.2 试写，非生产包。金额单位：分；时间单位：秒。身份、时钟、回执由可信宿主绑定。
+pack yuanyoumao.withdrawal @1
+
+enum 进度 { "待审核", "打款中", "打款失败", "已驳回", "已打款" }
+enum 渠道 { "支付宝", "微信" }
+enum 端别 { "C端", "B端" }
+
+component 实名 on node { 姓名: str }
+component 审核岗 on node { 商家: node }
+component 配置岗 on node { 平台: node }
+component 商户 on node { 平台: node }
+component 业务模块 on node { 平台: node }
+component 提现开关 on node { C端: bool, B端: bool }
+component 账期 on node { 秒数: int min 0 }
+// 试验参数，必须由夹具显式提供，绝无生产默认值。偏移 0/50/99 分别表示舍去/四舍五入/进一。
+component 计费口径 on node { 从申请额扣: bool, 舍入偏移: int min 0 max 99 }
+component 钱包 on node {
+    户主: node, 商家: node, 端: 端别, 可提分: int min 0, 冻结分: int min 0,
+}
+component 出售收益 on node {
+    账户: node, 模块: node, 金额分: int min 1, 到期秒: int, 已入账: bool,
+}
+component 提现单 on node {
+    账户: node, 申请分: int min 200 max 1000000, 手续费分: int min 100,
+    实付分: int min 1, 状态: 进度, 轮次: int min 0,
+}
+component 收款资料 on node requires 提现单 { 账号: str, 姓名: str }
+component 冻结记录 on node requires 提现单 { 剩余分: int min 0 }
+component 驳回记录 on node requires 提现单 { 操作人: node, 原因: str }
+component 当前代付 on node requires 提现单 { 尝试: node }
+component 打款尝试 on node {
+    单: node, 尝试号: str, 选定渠道: 渠道, 金额分: int min 1, 操作人: node, 待处理: bool,
+}
+component 失败记录 on node requires 打款尝试 { 原因: str }
+component 无号确认 on node requires 提现单 { 操作人: node, 选定渠道: 渠道, 轮次: int, 凭据号: str }
+component 人工登记 on node requires 提现单 { 操作人: node }
+component 打款凭证 on node requires 提现单 { 实际渠道: 渠道, 依据: str }
+component 转账流水 on node requires 打款凭证 { 流水号: str }
+
+index 待入账 on 出售收益 where 已入账 == false order by (到期秒, entity_id)
+index 按账户查出售 on 出售收益 order by (账户, 到期秒, entity_id)
+index 按状态查单 on 提现单 order by (状态, entity_id)
+index 待代付 on 打款尝试 where 待处理 == true order by (entity_id)
+
+// 1. 规则和账期。平台和商家共用开关组件，平台和模块共用账期组件。
+action 配置开关(操作人: node, 目标: node, C端: bool, B端: bool) requires approve {
+    guard 操作人 has 配置岗
+    guard 目标 == 操作人:配置岗.平台 or (目标 has 商户 and 目标:商户.平台 == 操作人:配置岗.平台)
+    patch 目标:提现开关 { C端, B端 }
+}
+
+action 配置账期(操作人: node, 目标: node, 秒数: int) requires approve {
+    guard 操作人 has 配置岗
+    guard 目标 == 操作人:配置岗.平台 or (目标 has 业务模块 and 目标:业务模块.平台 == 操作人:配置岗.平台)
+    patch 目标:账期 { 秒数 }
+}
+
+fn 入口开启(账户: node) -> bool {
+    return 账户:钱包.商家 has 提现开关 and 账户:钱包.商家:商户.平台 has 提现开关 and
+        match 账户:钱包.端 {
+            "C端" => 账户:钱包.商家:提现开关.C端 and 账户:钱包.商家:商户.平台:提现开关.C端,
+            "B端" => 账户:钱包.商家:提现开关.B端 and 账户:钱包.商家:商户.平台:提现开关.B端,
+        }
+}
+
+view 提现入口(账户: node) {
+    project { 显示: 入口开启(账户), 可提分: 账户:钱包.可提分 }
+}
+
+action 登记收益(收益号: str, 账户: node, 模块: node, 起算秒: int, 金额分: int) requires system_sync {
+    guard 模块:业务模块.平台 == 账户:钱包.商家:商户.平台
+    let 账期秒 = match {
+        模块 has 账期 => 模块:账期.秒数,
+        _ => 模块:业务模块.平台:账期.秒数,
+    }
+    create 出售收益 as 收益 id 收益号 {
+        账户, 模块, 金额分, 到期秒: 起算秒 + 账期秒, 已入账: false,
+    }
+}
+
+query 到期收益(当前秒: int) {
+    scan 待入账 lte 当前秒 limit 128
+    project { 收益: node }
+}
+
+action 结算收益(收益: node, 当前秒: int) requires system_sync {
+    guard not 收益:出售收益.已入账 and 当前秒 >= 收益:出售收益.到期秒
+    let 账户 = 收益:出售收益.账户
+    set 账户:钱包.可提分 = 账户:钱包.可提分 + 收益:出售收益.金额分
+    set 收益:出售收益.已入账 = true
+}
+
+// 2. 提交与冻结。单号由宿主为同一次提交稳定分配。权威余额在事务内再次核对。
+action 提交提现(单号: str, 申请人: node, 账户: node, 账号: str, 姓名: str, 申请分: int) requires write {
+    guard 申请人 == 账户:钱包.户主
+    guard 入口开启(账户) else "提现已关闭"
+    guard 申请分 >= 200 and 申请分 <= 1000000 else "超出单笔限额"
+    guard len(账号) > 0 and len(姓名) > 0 and 姓名 == 申请人:实名.姓名 else "请核对收款资料"
+    guard 账户:钱包.可提分 >= 申请分 else "可提余额不足"
+    guard 账户:钱包.商家:商户.平台 has 计费口径 else "计费口径未确认"
+
+    let 平台 = 账户:钱包.商家:商户.平台
+    let 手续费分 = match {
+        申请分 <= 10000 => 100,
+        _ => (申请分 + 平台:计费口径.舍入偏移) / 100,
+    }
+    let 实付分 = match { 平台:计费口径.从申请额扣 => 申请分 - 手续费分, _ => 申请分 }
+    create 提现单 as 单 id 单号 {
+        账户, 申请分, 手续费分, 实付分, 状态: "待审核", 轮次: 0,
+    }
+    patch 单:收款资料 { 账号, 姓名 }
+    patch 单:冻结记录 { 剩余分: 申请分 }
+    patch 账户:钱包 {
+        可提分: 账户:钱包.可提分 - 申请分,
+        冻结分: 账户:钱包.冻结分 + 申请分,
+    }
+}
+
+fn 申请结果() on 提现单 -> str {
+    return match self:提现单.状态 {
+        "待审核" | "打款中" | "打款失败" => "审核中",
+        "已驳回" => "审核未通过",
+        "已打款" => "已打款",
+    }
+}
+
+view 申请结果页(单: node) {
+    project { 结果: 单:提现单.申请结果(), 申请分: 单:提现单.申请分, 手续费分: 单:提现单.手续费分, 实付分: 单:提现单.实付分 }
+}
+
+// 3. 审核。单和账户的可读范围由宿主授权，岗位守卫另行检查操作人所属商家。
+fn 可审核(操作人: node, 单: node) -> bool {
+    return 操作人 has 审核岗 and 操作人:审核岗.商家 == 单:提现单.账户:钱包.商家
+}
+
+query 审核池(操作人: node, 进度值: 进度) {
+    scan 按状态查单 prefix (进度值) limit 128
+    project where 可审核(操作人, node) { 单: node, 账户: node:提现单.账户, 申请分: node:提现单.申请分 }
+}
+
+query 核验出售(操作人: node, 单: node) {
+    scan 按账户查出售 prefix (单:提现单.账户) limit 128
+    project where 可审核(操作人, 单) { 收益: node, 金额分: node:出售收益.金额分, 已入账: node:出售收益.已入账 }
+}
+
+action 驳回(操作人: node, 单: node, 原因: str) requires approve {
+    guard 可审核(操作人, 单)
+    guard 单:提现单.状态 == "待审核"
+    guard 单:冻结记录.剩余分 == 单:提现单.申请分
+    let 账户 = 单:提现单.账户
+    patch 账户:钱包 {
+        可提分: 账户:钱包.可提分 + 单:冻结记录.剩余分,
+        冻结分: 账户:钱包.冻结分 - 单:冻结记录.剩余分,
+    }
+    set 单:冻结记录.剩余分 = 0
+    patch 单:驳回记录 { 操作人, 原因 }
+    set 单:提现单.状态 = "已驳回"
+}
+
+// 4. 首次自动打款和失败后重试共用动作。尝试实体是提交后才可见的代付意图。
+action 自动打款(操作人: node, 单: node, 尝试号: str, 选定渠道: 渠道) requires approve {
+    guard 可审核(操作人, 单)
+    guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
+    guard 单:冻结记录.剩余分 == 单:提现单.申请分 and len(尝试号) > 0
+    create 打款尝试 as 尝试 id 尝试号 {
+        单, 尝试号, 选定渠道, 金额分: 单:提现单.实付分, 操作人, 待处理: true,
+    }
+    patch 单:当前代付 { 尝试 }
+    set 单:提现单.轮次 = 单:提现单.轮次 + 1
+    set 单:提现单.状态 = "打款中"
+}
+
+query 待处理尝试() {
+    scan 待代付 limit 128
+    project { 尝试: node, 单: node:打款尝试.单, 尝试号: node:打款尝试.尝试号,
+              选定渠道: node:打款尝试.选定渠道, 金额分: node:打款尝试.金额分 }
+}
+
+fn 匹配回执(单: node, 尝试: node, 实际渠道: 渠道, 金额分: int) -> bool {
+    return 单:当前代付.尝试 == 尝试 and 尝试:打款尝试.单 == 单 and 尝试:打款尝试.待处理
+        and 尝试:打款尝试.选定渠道 == 实际渠道 and 尝试:打款尝试.金额分 == 金额分
+}
+
+action 代付明确失败(单: node, 尝试: node, 实际渠道: 渠道, 金额分: int, 原因: str) requires system_sync {
+    guard 单:提现单.状态 == "打款中"
+    guard 匹配回执(单, 尝试, 实际渠道, 金额分)
+    set 尝试:打款尝试.待处理 = false
+    patch 尝试:失败记录 { 原因 }
+    set 单:提现单.状态 = "打款失败"
+    deliver 通知运营 { 单, 原因, 操作: "重新处理" }
+}
+
+event 付款已确认(单: node, 实际渠道: 渠道, 依据: str, 流水号: str)
+
+action 代付成功(单: node, 尝试: node, 实际渠道: 渠道, 金额分: int, 流水号: str) requires system_sync {
+    guard 单:提现单.状态 == "打款中"
+    guard 匹配回执(单, 尝试, 实际渠道, 金额分)
+    guard len(流水号) > 0
+    set 尝试:打款尝试.待处理 = false
+    set 单:提现单.状态 = "已打款"
+    emit 付款已确认 { 单, 实际渠道, 依据: "通道回执", 流水号 }
+}
+
+// 5. 无号时，宿主仅在本人点「是」并验证本次挑战后记录凭据；点「否」不发命令。
+action 记录二次确认(操作人: node, 单: node, 选定渠道: 渠道, 轮次: int, 凭据号: str) requires system_sync {
+    guard 可审核(操作人, 单)
+    guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
+    guard 单:提现单.轮次 == 轮次 and len(凭据号) > 0
+    patch 单:无号确认 { 操作人, 选定渠道, 轮次, 凭据号 }
+}
+
+action 确认线下已付(操作人: node, 单: node, 选定渠道: 渠道, 流水号: str, 凭据号: str) requires approve {
+    guard 可审核(操作人, 单)
+    guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
+    guard len(流水号) > 0 or (单 has 无号确认 and 单:无号确认.操作人 == 操作人
+        and 单:无号确认.选定渠道 == 选定渠道 and 单:无号确认.轮次 == 单:提现单.轮次
+        and 单:无号确认.凭据号 == 凭据号) else "请确认已完成线下打款"
+    let 依据 = match { len(流水号) > 0 => "运营填报流水", _ => "无号二次确认" }
+    patch 单:人工登记 { 操作人 }
+    set 单:提现单.状态 = "已打款"
+    emit 付款已确认 { 单, 实际渠道: 选定渠道, 依据, 流水号 }
+}
+
+// 6. 同一事务内共同结清。任何检查失败，状态、凭证、扣款和通知均不提交。
+on 付款已确认 {
+    check event.单 lacks 打款凭证
+    check event.单:冻结记录.剩余分 == event.单:提现单.申请分
+    let 账户 = event.单:提现单.账户
+    set 账户:钱包.冻结分 = 账户:钱包.冻结分 - event.单:冻结记录.剩余分
+    set event.单:冻结记录.剩余分 = 0
+    patch event.单:打款凭证 { 实际渠道: event.实际渠道, 依据: event.依据 }
+}
+
+on 付款已确认 when len(event.流水号) > 0 {
+    patch event.单:转账流水 { 流水号: event.流水号 }
+}
+
+on 付款已确认 {
+    deliver 通知申请人 { 单: event.单, 消息: "已打款" }
+}

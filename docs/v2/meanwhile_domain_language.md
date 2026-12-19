@@ -1,6 +1,8 @@
 # 组件成员与静态调用
 
-[`.mw` 0.1](meanwhile_language.md) 的组件成员由[前端](../../native/v2/crates/blueprint/src/mw/lower.rs)静态解析。**组件决定实体拥有哪些能力，但不替实体决定使用哪种能力。** 这版用组件成员取代先前的 `read` 别名提案，不引入隐式属性查找或动态分派。
+[`.mw` 0.2](meanwhile_language.md) 的组件成员由[前端](../../native/v2/crates/blueprint/src/mw/lower.rs)静态解析。**组件决定实体拥有哪些能力，但不替实体决定使用哪种能力。** 不引入隐式属性查找或动态分派。
+
+旧源码参阅 [0.2 函数归属与迁移](#02-函数归属与迁移)。
 
 ## 从调用处就能看出选择
 
@@ -33,22 +35,22 @@ call actor:Mage.Attack(target)
 箱子封好以后，剑的位置没变，但林岚不能再触及它。原包谓词 `owns` 检查直接携带，不记录产权。可以给这些规则起更准确的名字，同时明确它们属于哪个组件：
 
 ```mw
-// 节选：沿用原包的组件、谓词和 Relocated 事件。
-property movable on Item -> bool {
-    return movable(item: self)
+// 节选：沿用原包的组件、普通函数和 Relocated 事件。
+fn movable() on Item -> bool {
+    return movable(self)
 }
 
 fn carries(item: node) on Carrier -> bool {
-    return owns(actor: self, item: item)
+    return owns(self, item)
 }
 
 fn canReach(item: node) on Carrier -> bool {
-    return reachable(actor: self, item: item)
+    return reachable(self, item)
 }
 
 action Give(actor: node, item: node, recipient: node) requires write {
     guard actor has Carrier and item has Item
-    guard actor:Carrier.carries(item) and item:Item.movable
+    guard actor:Carrier.carries(item) and item:Item.movable()
     guard actor != recipient and recipient has Carrier
     guard actor:Carrier.scene == recipient:Carrier.scene
 
@@ -60,10 +62,10 @@ action Give(actor: node, item: node, recipient: node) requires write {
 
 ## 成员如何解析
 
-1. **查名字。** 每个组件有自己的成员表。字段、计算属性、纯函数和动作不能在同一组件内重名。首版只在组件所属包中声明并使用自定义成员，不向依赖包注入实现；已有跨包字段访问不受影响。
-2. **看使用位置。** `actor:Carrier.scene` 是字段，`item:Item.movable` 是只读属性，`actor:Carrier.carries(item)` 是纯函数。只有 `call` 能调用成员动作，动作不返回表达式值。属性和函数体只允许 `return` 一个纯表达式。
+1. **查名字。** 每个组件有自己的成员表。字段、纯函数和动作不能在同一组件内重名。只在组件所属包中声明并使用自定义成员，不向依赖包注入实现；已有跨包字段访问不受影响。
+2. **看使用位置。** `actor:Carrier.scene` 是字段，`item:Item.movable()` 和 `actor:Carrier.carries(item)` 是纯函数。只有 `call` 能调用成员动作，动作不返回表达式值。函数体只允许 `return` 一个纯表达式。
 3. **绑定接收者。** `self` 是实体引用，类型由组件的 `on node`、`on edge` 或 `on any` 决定。仅当表达式实际求值或动作实际执行时，才检查接收者上的组件。缺失或不可见时不换实现、不默认为 `false`，也不暴露隐藏组件；需要条件判断时写 `actor has Carrier and actor:Carrier.carries(item)`。
-4. **绑定参数。** 调用按源码声明顺序匹配位置参数，先绑定形参名，再转换为目标表示。不能直接拿 v2 有序映射的迭代顺序解释源码参数。成员内部调用已有 `predicate` 仍写具名实参。
+4. **绑定参数。** 调用按源码声明顺序匹配位置参数，先绑定形参名，再转换为目标表示。不能直接拿 v2 有序映射的迭代顺序解释源码参数。
 
 ## 与 v2 的实现边界
 
@@ -82,6 +84,31 @@ action Give(actor: node, item: node, recipient: node) requires write {
 | `call actor.Attack(target)` | 编译错误：缺少组件限定，不自动补全 |
 | `actor:Warrior.Attack(target)` 单独成句或用于 `guard` | 编译错误：动作必须用 `call`，不能当作表达式 |
 | `call actor:Carrier.carries(item)` | 编译错误：纯函数不是动作 |
-| `set item:Item.movable = false` | 编译错误：计算属性只读 |
+| `set item:Item.movable = false` | 编译错误：函数不是存储字段 |
 | 只有 `Mage` 时执行 `call actor:Warrior.Attack(target)` | 拒绝执行，不改调法师动作 |
 | 内层守卫失败，外层已修改字段 | 整笔事务不提交 |
+
+## 0.2 函数归属与迁移
+
+按[语言规范](meanwhile_language.md#成员只分字段函数和动作)，调用位置就能确定函数归属。作者只声明普通函数和组件函数，**不能给 `node`、`edge` 或 `ref` 添加成员**。
+
+| 调用 | 静态查找位置 | 接收者 |
+| --- | --- | --- |
+| `owns(actor, item)` | 本包普通 `fn`；跨包须写限定名 | 无 `self`，所有输入显式传入 |
+| `item:Item.movable()` | `Item` 的成员表 | `self` 为 `item`，必须拥有可见的 `Item` |
+| `link.source()`、`link.target()` | 语言内建的边端点函数 | `link` 必须是 `edge`，结果为 `node` |
+
+三种查找不互相回退。即使普通函数首参是 `node`，也不能将 `owns(actor, item)` 写成 `actor.owns(item)`。同名组件函数仍按组件选择，不能省略 `:Item`。业务包不能覆盖内建函数；`link:Route.target()` 若有声明，属于 `Route`，与 `link.target()` 无关。组件动作仍用 `call`，不增加动态分派。
+
+### 从 0.1 迁移源码
+
+| 0.1 | 0.2 |
+| --- | --- |
+| `property movable on Item -> bool { … }` | `fn movable() on Item -> bool { … }`，同步将 `item:Item.movable` 改为 `item:Item.movable()` |
+| `capability Wearable = self has Garment` | 单处判断直接写 `item has Garment`；需要保留具名规则时写 `fn Wearable(item: node) -> bool { return item has Garment }` |
+| `predicate owns(actor: node, item: node) = …` | `fn owns(actor: node, item: node) -> bool { return … }` |
+| `owns(item: sword, actor: user)` | `owns(user, sword)`，以声明顺序而非旧调用的书写顺序传参 |
+
+迁移时先解析旧声明和具名引用，不能按文本批量去掉参数标签。两个形参同为 `node` 时，即使传反也可能通过类型检查。原能力若可作用于节点和边，应根据实际用途选择 `ref`、`node` 或 `edge`，不能一律改成要求某个组件已存在的成员函数。
+
+**前端边界。** 普通函数与组件函数共用参数和返回类型检查。保留源码有序签名，先按位置绑定，再按目标表示生成参数；不能依赖有序映射的键顺序恢复签名。跨包调用仍需可见的依赖和明确的签名，缺少顺序信息时拒绝猜测。现有成员的本包限制不因新增普通 `fn` 而放宽。若不能保持短路、权限或求值次数，拒绝降级。移除的是 `.mw` 的旧声明写法，不删 `BlueprintDoc` 的谓词和能力字段，也不重写已锁定蓝图。

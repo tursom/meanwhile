@@ -52,11 +52,7 @@ fn object<const N: usize>(entries: [(&str, Node); N]) -> Object {
         .collect()
 }
 
-fn is_ident(s: &str) -> bool {
-    let mut bytes = s.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
+use crate::is_identifier as is_ident;
 
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
@@ -185,7 +181,7 @@ impl<'t, 'a> Parser<'t, 'a> {
             return Err(t.span.error("expected identifier"));
         }
         if t.text.len() > 128 {
-            return Err(t.span.error("identifier exceeds 128 characters"));
+            return Err(t.span.error("identifier exceeds 128 UTF-8 bytes"));
         }
         self.pos += 1;
         Ok(t.text)
@@ -205,6 +201,9 @@ impl<'t, 'a> Parser<'t, 'a> {
         let start = self.pos;
         let mut name = self.path()?;
         if self.eat("::") {
+            if !name.is_ascii() {
+                return Err(self.tokens[start].span.error("package names must be ASCII"));
+            }
             name.push('.');
             name.push_str(self.ident()?);
         } else if self.pos != start + 1 {

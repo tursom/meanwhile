@@ -48,7 +48,7 @@ impl<'a> Packages<'a> {
             if doc.format != "meanwhile.blueprint/2" {
                 return Err(at(invalid("invalid blueprint format"), doc, "format"));
             }
-            if !id.split('.').all(ident) || docs.insert(id, doc).is_some() {
+            if !id.is_ascii() || !id.split('.').all(ident) || docs.insert(id, doc).is_some() {
                 return Err(at(
                     invalid(format!("invalid or duplicate pack {id}")),
                     doc,

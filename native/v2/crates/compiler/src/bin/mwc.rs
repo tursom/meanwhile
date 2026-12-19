@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 //! Standalone MW authoring CLI. Does not link a Python interpreter or a world store.
+#[path = "mwc/inspect.rs"]
+mod inspect;
+
 use meanwhile_blueprint::{
     compiled_summary,
     mw::{self, Diagnostic, Document},
@@ -16,12 +19,16 @@ use std::{
 
 const USAGE: &str = "Usage: mwc export FILE
        mwc check FILE [--dep FILE ...] [--summary]
+       mwc inspect FILE --field Component.field [--dep FILE ...]
+       mwc diagram FILE --field Component.field [--dep FILE ...]
        mwc syntax FILE
        mwc export --packs DIR
        mwc check --packs DIR [--summary]
        mwc FILE [--check] [--dep FILE ...]
 
-Use - for an MW buffer on stdin. Dependencies may be MW, YAML or JSON.";
+Use - for an MW buffer on stdin. Dependencies may be MW, YAML or JSON.
+inspect prints JSON facts; diagram prints a candidate Mermaid flowchart.
+Select a local closed enum field (also accepted positionally after FILE).";
 
 fn main() -> ExitCode {
     match run(env::args_os().skip(1)) {
@@ -88,6 +95,7 @@ fn load(path: &Path) -> Result<Document, String> {
 fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let mut command = None;
     let mut file = None;
+    let mut field = None;
     let mut deps = Vec::new();
     let mut summary = false;
     let mut library = false;
@@ -108,8 +116,17 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 }
                 return sdk(op.to_str().ok_or(USAGE)?);
             }
-            Some(cmd @ ("export" | "check" | "syntax")) if command.is_none() && file.is_none() => {
+            Some(cmd @ ("export" | "check" | "syntax" | "inspect" | "diagram"))
+                if command.is_none() && file.is_none() =>
+            {
                 command = Some(cmd.to_owned())
+            }
+            Some("--field") if field.is_none() => {
+                field = Some(
+                    args.next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or("expected Component.field")?,
+                );
             }
             Some("--check") if command.is_none() => command = Some("check".into()),
             Some("--dep" | "--dependency") => deps.push(PathBuf::from(
@@ -121,13 +138,22 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
                 return Err(format!("unknown option: {s}\n{USAGE}"))
             }
             _ if file.is_none() => file = Some(PathBuf::from(arg)),
+            Some(s)
+                if matches!(command.as_deref(), Some("inspect" | "diagram")) && field.is_none() =>
+            {
+                field = Some(s.to_owned())
+            }
             _ => return Err(USAGE.into()),
         }
     }
     let file = file.ok_or(USAGE)?;
     let command = command.as_deref().unwrap_or("export");
-    if command != "check" && (!deps.is_empty() || summary) {
-        return Err("--dep and --summary require check".into());
+    let analyze = matches!(command, "inspect" | "diagram");
+    if analyze != field.is_some() || (analyze && library) {
+        return Err(USAGE.into());
+    }
+    if command != "check" && (summary || (!analyze && !deps.is_empty())) {
+        return Err("--summary requires check; --dep requires check, inspect or diagram".into());
     }
     if library {
         if command == "syntax" || !deps.is_empty() {
@@ -183,7 +209,12 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     docs.push(main);
     let packs = compile_mw(&docs)
         .map_err(|(index, e)| format!("{}:{e}", deps.get(index).unwrap_or(&file).display()))?;
-    if summary {
+    if let Some(field) = field {
+        let main = &docs[deps.len()];
+        let output = inspect::render(main, &packs, &field, command == "diagram")
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        println!("{output}");
+    } else if summary {
         println!("{}", compiled_summary(&packs));
     }
     Ok(())

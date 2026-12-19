@@ -110,26 +110,35 @@ impl Lower<'_> {
     }
 
     fn writable(&self, stmt: &Object, span: Span) -> Result<()> {
+        if let Some(Node::Object(components)) = stmt.get("components") {
+            for (component, fields) in components {
+                self.writable_fields(component, fields, span)?;
+            }
+        }
         let Some(component) = stmt.get("component").map(text) else {
             return Ok(());
         };
-        // Qualified components cannot have local members.
-        if component.contains('.') {
-            return Ok(());
+        if let Some(fields) = stmt.get("fields") {
+            self.writable_fields(component, fields, span)?;
+        } else if let Some(field) = stmt.get("field") {
+            self.writable_field(component, text(field), span)?;
         }
-        let check = |field: &str| {
-            let key = format!("{component}.{field}");
-            if self.symbols.contains_key(&key) {
-                return Err(span.error(format!("{key} is not a writable field")));
-            }
-            Ok(())
-        };
-        if let Some(Node::Object(fields)) = stmt.get("fields") {
+        Ok(())
+    }
+
+    fn writable_fields(&self, component: &str, fields: &Node, span: Span) -> Result<()> {
+        if let Node::Object(fields) = fields {
             for (field, _) in ordered(fields) {
-                check(field)?;
+                self.writable_field(component, field, span)?;
             }
-        } else {
-            check(text(&stmt["field"]))?;
+        }
+        Ok(())
+    }
+
+    fn writable_field(&self, component: &str, field: &str, span: Span) -> Result<()> {
+        let key = format!("{component}.{field}");
+        if !component.contains('.') && self.symbols.contains_key(&key) {
+            return Err(span.error(format!("{key} is not a writable field")));
         }
         Ok(())
     }
@@ -152,11 +161,20 @@ impl Lower<'_> {
         &mut self,
         body: &Body,
         path: &str,
-        mut scope: Scope<'_>,
+        outer: Scope<'_>,
         out: &mut Vec<Value>,
         depth: usize,
     ) -> Result<()> {
+        let mut bindings = outer.bindings.cloned();
+        let mut present = outer.present;
         for (span, stmt) in body {
+            let mut scope = Scope {
+                bindings: bindings.as_ref(),
+                present: std::mem::take(&mut present),
+                permission: outer.permission,
+                node: outer.node,
+                step: outer.step,
+            };
             // Inlining can concatenate individually legal loop nests.
             if depth >= 96 {
                 return Err(span.error("source nesting limit exceeded"));
@@ -170,18 +188,44 @@ impl Lower<'_> {
             let p = format!("{path}.{}", out.len());
             self.location(&p, *span)?;
             self.writable(stmt, *span)?;
+            // Inlined member locals cannot alias the caller's slots or another
+            // expansion. Neither an initializer nor a loop seed sees its binding.
+            let key = if op == "let" { "name" } else { "bind" };
+            let binding = if let (Some(names), Some(name)) = (&bindings, stmt.get(key)) {
+                let name = text(name);
+                if names.contains_key(name) {
+                    return Err(span.error(format!("duplicate binding {name}")));
+                }
+                self.next_local += 1;
+                Some((name.to_owned(), format!("__mw_local{}", self.next_local)))
+            } else {
+                None
+            };
             let mut result = Map::new();
             for (key, node) in ordered(stmt) {
                 let subpath = format!("{p}.{key}");
                 let value = match node {
                     Node::Body(nested) => {
-                        let inner = Scope {
+                        let mut nested_names;
+                        let mut inner = Scope {
                             bindings: scope.bindings,
                             permission: scope.permission,
                             node: scope.node || op == "for_each",
                             step: scope.step || op == "step_loop",
                             ..Scope::default()
                         };
+                        if op == "for_each_edge" {
+                            let mut slot = text(&stmt["bind"]);
+                            if let Some((name, local)) = &binding {
+                                nested_names = bindings.clone().unwrap();
+                                nested_names.insert(name.clone(), local.clone());
+                                inner.bindings = Some(&nested_names);
+                                slot = local;
+                            }
+                            inner
+                                .present
+                                .insert((slot.to_owned(), text(&stmt["component"]).to_owned()));
+                        }
                         let mut statements = Vec::new();
                         self.body(nested, &subpath, inner, &mut statements, depth + 1)?;
                         Value::Array(statements)
@@ -198,12 +242,25 @@ impl Lower<'_> {
                 };
                 result.insert(key.clone(), value);
             }
-            out.push(Value::Object(result));
-            if op == "guard" {
+            if matches!(op, "guard" | "require") {
                 self.assume(expression(&stmt["expr"]), &mut scope)?;
-            } else {
+            } else if op != "let" {
                 scope.present.clear();
             }
+            present = scope.present;
+            if let Some((name, local)) = binding {
+                result.insert(key.into(), Value::String(local.clone()));
+                if op != "for_each_edge" {
+                    bindings.as_mut().unwrap().insert(name, local);
+                }
+            }
+            if let Some(Node::Object(components)) = stmt.get("components") {
+                let slot = result["bind"].as_str().unwrap();
+                for component in components.keys() {
+                    present.insert((slot.to_owned(), component.clone()));
+                }
+            }
+            out.push(Value::Object(result));
         }
         Ok(())
     }
@@ -228,7 +285,7 @@ impl Lower<'_> {
                 call.name
             )));
         }
-        // A field read could change between statements; blueprint/2 has no capture slots.
+        // Inline only stable arguments; use an explicit let for a snapshot.
         if call
             .args
             .iter()
@@ -304,7 +361,6 @@ impl Lower<'_> {
             kind: "var",
             name: name.into(),
             args: vec![],
-            keys: vec![],
         };
         let mut args = vec![var("__mw_receiver")];
         for (key, ty) in &m.params {
@@ -316,7 +372,6 @@ impl Lower<'_> {
             kind: "method",
             name,
             args,
-            keys: vec![],
         };
         let permission = text(&m.spec["required_perm"]);
         let mut scope = Scope {

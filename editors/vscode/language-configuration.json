@@ -1,6 +1,6 @@
 {
   "comments": { "lineComment": "//" },
-  "wordPattern": "[A-Za-z_][A-Za-z_0-9]*|[0-9]+",
+  "wordPattern": { "pattern": "[A-Za-z_\\u3400-\\u4dbf\\u4e00-\\u9fff\\u{20000}-\\u{2a6df}][A-Za-z_0-9\\u3400-\\u4dbf\\u4e00-\\u9fff\\u{20000}-\\u{2a6df}]*|[0-9]+", "flags": "u" },
   "brackets": [["{", "}"], ["(", ")"], ["[", "]"]],
   "autoClosingPairs": [
     ["{", "}"], ["(", ")"], ["[", "]"],

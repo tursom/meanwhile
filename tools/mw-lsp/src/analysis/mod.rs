@@ -106,8 +106,8 @@ fn open_delimiters(syntax: &SourceAnalysis<'_>, item: &SourceItem, at: usize) ->
         .skip(item.tokens.start)
     {
         match token.text {
-            "(" | "{" | "[" => stack.push(i),
-            ")" | "}" | "]" => {
+            "(" | "{" | "[" | "-[" => stack.push(i),
+            ")" | "}" | "]" | "]->" => {
                 stack.pop();
             }
             _ => {}
@@ -166,9 +166,9 @@ impl<'a> Context<'a> {
         let mut depth = 0usize;
         for i in open + 1..self.item.tokens.end {
             match self.text(i) {
-                "(" | "{" | "[" => depth += 1,
-                ")" | "}" | "]" if depth == 0 => break,
-                ")" | "}" | "]" => depth -= 1,
+                "(" | "{" | "[" | "-[" => depth += 1,
+                ")" | "}" | "]" | "]->" if depth == 0 => break,
+                ")" | "}" | "]" | "]->" => depth -= 1,
                 "," if depth == 0 => slots.push(i + 1),
                 _ => {}
             }
@@ -177,46 +177,27 @@ impl<'a> Context<'a> {
     }
 
     fn signature(&self) -> Value {
-        let Some(&open) = self
-            .opens
-            .iter()
-            .rev()
-            .find(|&&i| self.has(i, Role::Arguments))
-        else {
+        let Some(&open) = self.opens.iter().rev().find(|&&i| {
+            self.has(i, Role::Arguments)
+                || (self.text(i) == "("
+                    && matches!(self.before(i), "source" | "target")
+                    && self.text(i.saturating_sub(2)) == ".")
+        }) else {
             return Value::Null;
         };
         let Some(call) = self.callable(open) else {
             return Value::Null;
         };
-        if call.kind == "capability" {
-            return json!({"signatures":[{"label":format!("{}(self: ref)",call.signature),
-                "parameters":[{"label":"self: ref"}]}],"activeSignature":0,"activeParameter":0});
-        }
         let slots = self.slots(open);
         let position = slots.partition_point(|&i| i <= self.at).saturating_sub(1);
-        let current = slots[position];
-        let active = if call.kind == "predicate" {
-            call.children
-                .iter()
-                .position(|p| p.name == self.text(current))
-                .or_else(|| {
-                    let used: std::collections::BTreeSet<_> =
-                        slots[..position].iter().map(|&i| self.text(i)).collect();
-                    call.children
-                        .iter()
-                        .position(|p| !used.contains(p.name.as_str()))
-                })
-        } else {
-            Some(position)
-        };
         let params: Vec<_> = call
             .children
             .iter()
             .map(|p| json!({"label":p.signature}))
             .collect();
         let mut result = json!({"signatures":[{"label":call.signature,"parameters":params}],"activeSignature":0});
-        if let Some(i) = active.filter(|i| *i < params.len()) {
-            result["activeParameter"] = json!(i);
+        if position < params.len() {
+            result["activeParameter"] = json!(position);
         }
         result
     }

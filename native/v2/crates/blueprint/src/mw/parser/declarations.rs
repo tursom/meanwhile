@@ -7,20 +7,18 @@ fn section(kind: &str) -> Option<&'static str> {
         "component" => "components",
         "facet" => "scope_facets",
         "index" => "indexes",
-        "predicate" => "predicates",
-        "capability" => "capabilities",
+        "fn" => "predicates",
         "hook" => "extension_points",
         "event" => "occurrences",
         "query" => "queries",
         "view" => "views",
         "action" => "actions",
-        "fn" | "property" => "members",
         "on" => "reactions",
         _ => return None,
     })
 }
 
-fn reserved(name: &str) -> bool {
+pub(super) fn reserved(name: &str) -> bool {
     name.starts_with("__mw_")
         || matches!(
             name,
@@ -30,6 +28,8 @@ fn reserved(name: &str) -> bool {
                 | "and"
                 | "or"
                 | "not"
+                | "match"
+                | "exists"
                 | "self"
                 | "node"
                 | "edge"
@@ -48,7 +48,7 @@ fn params_node(params: &[(String, String)]) -> Node {
 }
 
 impl Parser<'_, '_> {
-    fn params(&mut self, event: bool, predicate: Option<&str>) -> PResult<Vec<(String, String)>> {
+    fn params(&mut self, event: bool) -> PResult<Vec<(String, String)>> {
         self.expect("(")?;
         let mut seen = BTreeSet::new();
         let mut params = Vec::new();
@@ -59,9 +59,6 @@ impl Parser<'_, '_> {
                 return Err(t
                     .span
                     .error(format!("duplicate or reserved parameter {name}")));
-            }
-            if let Some(owner) = predicate {
-                p.mark(format!("predicates.{owner}.params.{name}"), t.span)?;
             }
             p.expect(":")?;
             params.push((name.to_owned(), p.type_name()?));
@@ -172,11 +169,7 @@ impl Parser<'_, '_> {
             .any(|(name, _)| matches!(name.as_str(), "start" | "end" | "checkpoint"));
         self.note(SourceRole::Body);
         self.expect("{")?;
-        let mut guards = Vec::new();
-        while self.eat("guard") {
-            guards.push(Node::Expr(self.expr()?));
-        }
-        let body = self.body(shadows)?;
+        let (guards, body) = self.action_body(shadows)?;
         let mut spec = object([
             ("params", params_node(params)),
             ("required_perm", plain(permission)),
@@ -213,6 +206,11 @@ impl Parser<'_, '_> {
         if kind == "on" {
             return self.reaction(span);
         }
+        if matches!(kind, "predicate" | "capability" | "property") {
+            return Err(span.error(format!(
+                "{kind} was removed; use fn with an explicit return type"
+            )));
+        }
         let section =
             section(kind).ok_or_else(|| span.error(format!("unknown declaration {kind}")))?;
         if matches!(kind, "open" | "extend") {
@@ -241,21 +239,9 @@ impl Parser<'_, '_> {
             }
             "enum" | "open" | "extend" => self.enumeration(span, kind == "open")?,
             "index" => self.index(span)?,
-            "capability" => {
-                self.expect("=")?;
-                object([("expr", Node::Expr(self.expr()?))])
-            }
-            "event" => object([("fields", params_node(&self.params(true, None)?))]),
-            "predicate" => {
-                let params = self.params(false, Some(&name))?;
-                self.expect("=")?;
-                object([
-                    ("params", params_node(&params)),
-                    ("expr", Node::Expr(self.expr()?)),
-                ])
-            }
+            "event" => object([("fields", params_node(&self.params(true)?))]),
             "hook" => {
-                let params = self.params(false, None)?;
+                let params = self.params(false)?;
                 self.expect("->")?;
                 let returns = self.type_name()?;
                 self.expect("reduce")?;
@@ -266,47 +252,60 @@ impl Parser<'_, '_> {
                 ])
             }
             "query" | "view" => object([
-                ("params", params_node(&self.params(false, None)?)),
+                ("params", params_node(&self.params(false)?)),
                 ("body", Node::Body(self.query()?)),
             ]),
-            "fn" | "property" => {
-                if kind == "fn" {
-                    params = self.params(false, None)?;
-                }
-                self.expect("on")?;
-                self.note(SourceRole::Owner);
-                owner = Some(self.ident()?);
-                self.expect("->")?;
-                let returns = self.type_name()?;
-                self.note(SourceRole::Body);
-                self.expect("{")?;
-                self.expect("return")?;
-                let expr = self.expr()?;
-                self.expect("}")?;
-                object([("returns", plain(returns)), ("expr", Node::Expr(expr))])
-            }
-            "action" => {
-                params = self.params(false, None)?;
+            "fn" | "action" => {
+                params = self.params(false)?;
                 if self.eat("on") {
                     self.note(SourceRole::Owner);
+                    if matches!(self.text(), "node" | "edge" | "ref") {
+                        return Err(self
+                            .here()
+                            .span
+                            .error("expected a component, not a base type"));
+                    }
                     owner = Some(self.ident()?);
                 }
-                self.action(&params)?
+                if kind == "action" {
+                    self.action(&params)?
+                } else {
+                    if owner.is_none()
+                        && (reserved(&name)
+                            || builtin(&name)
+                            || matches!(name.as_str(), "get" | "has" | "choose"))
+                    {
+                        return Err(span.error(format!("reserved function name {name}")));
+                    }
+                    self.expect("->")?;
+                    let returns = self.type_name()?;
+                    self.note(SourceRole::Body);
+                    self.expect("{")?;
+                    self.expect("return")?;
+                    let expr = self.expr()?;
+                    self.expect("}")?;
+                    object([("returns", plain(returns)), ("expr", Node::Expr(expr))])
+                }
             }
             _ => return Err(span.error(format!("unknown declaration {kind}"))),
         };
-        if let Some(component) = owner {
-            self.mark(format!("members.{component}.{name}"), span)?;
+        let path = match owner {
+            Some(component) => format!("members.{component}.{name}"),
+            None => format!("{section}.{name}"),
+        };
+        self.mark(path, span)?;
+        if kind == "fn" || owner.is_some() {
+            // Use the same ordered signature IR for all functions. An empty
+            // component denotes an ordinary fn and never binds a receiver.
             self.parsed.members.push(Member {
                 span,
                 kind: kind.into(),
-                component: component.into(),
+                component: owner.unwrap_or_default().into(),
                 name,
                 params,
                 spec,
             });
         } else {
-            self.mark(format!("{section}.{name}"), span)?;
             self.parsed.declarations.push(Declaration {
                 section: section.into(),
                 name,
@@ -317,7 +316,11 @@ impl Parser<'_, '_> {
     }
 
     fn header(&mut self) -> PResult<(String, u32)> {
+        let package = self.here().span;
         let id = self.path()?;
+        if !id.is_ascii() {
+            return Err(package.error("package names must be ASCII"));
+        }
         self.expect("@")?;
         Ok((id, self.count()?))
     }

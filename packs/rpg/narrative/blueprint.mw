@@ -62,30 +62,41 @@ component EventRef on node requires Block { receipt: node }
 
 index reading_order on Block order by (turn, ordinal, entity_id)
 
-predicate open_turn(turn: node) = turn has Turn and not turn:Turn.sealed
+fn open_turn(turn: node) -> bool {
+    return turn has Turn and not turn:Turn.sealed
+}
 
-predicate readable(reader: node, turn: node) =
-    turn has Turn and turn:Turn.sealed and turn:Turn.controlled == reader
+fn readable(reader: node, turn: node) -> bool {
+    return turn has Turn and turn:Turn.sealed and turn:Turn.controlled == reader
+}
 
-predicate attributed(kind: str) =
-    kind == 'narrative.Thought' or kind == 'narrative.Message' or kind == 'narrative.Letter'
+fn attributed(kind: str) -> bool {
+    return kind == 'narrative.Thought' or kind == 'narrative.Message' or kind == 'narrative.Letter'
+}
 
-predicate prose(kind: str) =
-    kind == 'narrative.Paragraph' or kind == 'narrative.Action' or kind == 'narrative.Sound'
-        or kind == 'narrative.Heading' or attributed(kind: kind)
+fn prose(kind: str) -> bool {
+    return kind == 'narrative.Paragraph' or kind == 'narrative.Action' or kind == 'narrative.Sound'
+        or kind == 'narrative.Heading' or attributed(kind)
+}
 
 // No trim or regex builtin. Use canonical input without leading ASCII whitespace.
-predicate text_present(text: str) = text >= '!'
+fn text_present(text: str) -> bool {
+    return text >= '!'
+}
 
-predicate identified(anonymous: bool, hearing: node, subjective: bool) =
-    not anonymous and not subjective and hearing:Hearing.precision == 'clear'
+fn identified(anonymous: bool, hearing: node, subjective: bool) -> bool {
+    return not anonymous and not subjective and hearing:Hearing.precision == 'clear'
         and len(hearing:Hearing.display) > 0
+}
 
-predicate label(anonymous: bool, hearing: node, subjective: bool) =
-    choose(identified(anonymous: anonymous, hearing: hearing, subjective: subjective),
-        hearing:Hearing.display,
-        choose(not anonymous and len(hearing:Hearing.address) > 0, hearing:Hearing.address,
-            choose(hearing:Hearing.precision == 'self', 'self', 'anonymous')))
+fn label(anonymous: bool, hearing: node, subjective: bool) -> str {
+    return match {
+        identified(anonymous, hearing, subjective) => hearing:Hearing.display,
+        not anonymous and len(hearing:Hearing.address) > 0 => hearing:Hearing.address,
+        hearing:Hearing.precision == 'self' => 'self',
+        _ => 'anonymous',
+    }
+}
 
 event Append(turn: node, block: node, kind: str, text: str)
 event Quoted(turn: node, block: node, hearing: node, anonymous: bool, subjective: bool)
@@ -98,12 +109,12 @@ action Begin(turn: node, controlled: node, style: str) requires write {
 }
 
 action Text(turn: node, block: node, kind: str, text: str) requires write {
-    guard prose(kind: kind) and text_present(text: text)
+    guard prose(kind) and text_present(text)
     emit Append { turn, block, kind, text }
 }
 
 action Attributed(turn: node, block: node, kind: str, speaker: node, text: str) requires write {
-    guard attributed(kind: kind) and speaker has Speaker and text_present(text: text)
+    guard attributed(kind) and speaker has Speaker and text_present(text)
 
     emit Append { turn, block, kind, text }
     set block:Block.speaker = speaker:Speaker.name
@@ -111,9 +122,9 @@ action Attributed(turn: node, block: node, kind: str, speaker: node, text: str) 
 
 action Dialogue(turn: node, block: node, speaker: node, text: str, language: str,
     translation: str) requires write {
-    guard speaker has Speaker and text_present(text: text)
+    guard speaker has Speaker and text_present(text)
     guard language == '' or (len(language) >= 2 and not contains(language, ' '))
-    guard translation == '' or text_present(text: translation)
+    guard translation == '' or text_present(translation)
 
     emit Append { turn, block, kind: 'narrative.Dialogue', text }
     patch block:Block { speaker: speaker:Speaker.name, language, translation }
@@ -132,7 +143,7 @@ action Declare(declaration: node, kind: str, mode: str) requires author {
 }
 
 action Custom(turn: node, block: node, declaration: node, text: str) requires write {
-    guard declaration has Format and text_present(text: text)
+    guard declaration has Format and text_present(text)
 
     emit Append { turn, block, kind: declaration:Format.kind, text }
     set block:Block.mode = declaration:Format.mode
@@ -141,7 +152,7 @@ action Custom(turn: node, block: node, declaration: node, text: str) requires wr
 // In one batch reserve, execute speech, then reference the record. If no
 // Heard reaches this listener, Utterance closes the slot without a block.
 action ReserveHearing(turn: node, hearing: node) requires write {
-    guard open_turn(turn: turn) and hearing lacks Hearing
+    guard open_turn(turn) and hearing lacks Hearing
     guard turn:Turn.controlled lacks PendingHearing or not turn:Turn.controlled:PendingHearing.armed
 
     patch hearing:Hearing {
@@ -159,16 +170,17 @@ action ReserveHearing(turn: node, hearing: node) requires write {
 // speaker lookup and no words or identifying labels for inaudible speech.
 action RecordHearing(turn: node, hearing: node, listener: node, precision: str, display: str, address: str,
     words: str) requires system_sync {
-    guard open_turn(turn: turn) and hearing lacks Hearing and listener == turn:Turn.controlled
+    guard open_turn(turn) and hearing lacks Hearing and listener == turn:Turn.controlled
     guard precision == 'clear' or precision == 'self' or precision == 'muffled' or precision == 'missed'
-    guard choose(precision == 'missed' or precision == 'muffled',
-        words == '' and display == '' and address == '',
-        text_present(text: words) and len(words) <= 240)
+    guard match {
+        precision == 'missed' or precision == 'muffled' => words == '' and display == '' and address == '',
+        _ => text_present(words) and len(words) <= 240,
+    }
     patch hearing:Hearing { turn, listener, precision, display, address, words }
 }
 
 action Utterance(turn: node, block: node, hearing: node, anonymous: bool, subjective: bool) requires write {
-    guard open_turn(turn: turn) and hearing has Hearing and hearing:Hearing.turn == turn
+    guard open_turn(turn) and hearing has Hearing and hearing:Hearing.turn == turn
     guard hearing:Hearing.listener == turn:Turn.controlled
     emit Quoted { turn, block, hearing, anonymous, subjective }
 }
@@ -176,18 +188,23 @@ action Utterance(turn: node, block: node, hearing: node, anonymous: bool, subjec
 // Record the post-transfer balance while it is current. Unrelated transfers
 // consume an ordinal, but never acquire a displayable direction or balance.
 action Pay(turn: node, receipt: node, payer: node, payee: node, amount: int, reason: str) requires approve {
-    guard open_turn(turn: turn) and receipt lacks Payment and payer != payee
+    guard open_turn(turn) and receipt lacks Payment and payer != payee
     guard payer has Wallet and payee has Wallet and amount > 0 and amount <= payer:Wallet.cash
-        and text_present(text: reason)
+        and text_present(reason)
 
     transfer amount from payer to payee field Wallet.cash
     patch receipt:Payment {
         turn,
         number: turn:Turn.payments,
-        direction: choose(turn:Turn.controlled == payer, 'expense',
-            choose(turn:Turn.controlled == payee, 'income', '')),
-        balance: choose(turn:Turn.controlled == payer
-            or turn:Turn.controlled == payee, turn:Turn.controlled:Wallet.cash, 0),
+        direction: match {
+            turn:Turn.controlled == payer => 'expense',
+            turn:Turn.controlled == payee => 'income',
+            _ => '',
+        },
+        balance: match {
+            turn:Turn.controlled == payer or turn:Turn.controlled == payee => turn:Turn.controlled:Wallet.cash,
+            _ => 0,
+        },
         amount,
         reason,
     }
@@ -203,7 +220,7 @@ action Event(turn: node, block: node, receipt: node) requires write {
 }
 
 action Seal(turn: node) requires write {
-    guard open_turn(turn: turn) and turn:Turn.blocks > 0
+    guard open_turn(turn) and turn:Turn.blocks > 0
 
     set turn:Turn.sealed = true
     emit Sealed { turn, controlled: turn:Turn.controlled, blocks: turn:Turn.blocks }
@@ -237,7 +254,7 @@ on Sealed when event.controlled has PendingHearing and event.controlled:PendingH
 }
 
 on Append {
-    check open_turn(turn: event.turn) and event.turn:Turn.blocks < 256 and event.block lacks Block
+    check open_turn(event.turn) and event.turn:Turn.blocks < 256 and event.block lacks Block
     patch event.block:Block {
         turn: event.turn,
         ordinal: event.turn:Turn.blocks,
@@ -251,19 +268,21 @@ on Quoted when event.hearing:Hearing.precision != 'missed' {
     emit Append {
         turn: event.turn,
         block: event.block,
-        kind: choose(identified(anonymous: event.anonymous, hearing: event.hearing,
-            subjective: event.subjective), 'narrative.Dialogue', 'narrative.Paragraph'),
+        kind: match {
+            identified(event.anonymous, event.hearing, event.subjective) => 'narrative.Dialogue',
+            _ => 'narrative.Paragraph',
+        },
         text: event.hearing:Hearing.words,
     }
     patch event.block:Block {
-        speaker: label(anonymous: event.anonymous, hearing: event.hearing, subjective: event.subjective),
+        speaker: label(event.anonymous, event.hearing, event.subjective),
         mode: event.hearing:Hearing.precision,
     }
 }
 
 query Plain(reader: node, turn: node) {
     scan reading_order prefix (turn) limit 256
-    project where readable(reader: reader, turn: turn) and len(node:Block.text) > 0 {
+    project where readable(reader, turn) and len(node:Block.text) > 0 {
         text: node:Block.text,
         translation: node:Block.translation,
     }
@@ -271,7 +290,7 @@ query Plain(reader: node, turn: node) {
 
 query Events(reader: node, turn: node) {
     scan reading_order prefix (turn) limit 256
-    project where readable(reader: reader, turn: turn) and node has EventRef {
+    project where readable(reader, turn) and node has EventRef {
         ordinal: node:Block.ordinal,
         payment: node:Block.payment,
         amount: node:EventRef.receipt:Payment.amount,
@@ -283,7 +302,7 @@ query Events(reader: node, turn: node) {
 
 view TurnView(reader: node, turn: node) {
     scan reading_order prefix (turn) limit 256
-    project where readable(reader: reader, turn: turn) {
+    project where readable(reader, turn) {
         ordinal: node:Block.ordinal,
         style: turn:Turn.style,
         kind: node:Block.kind,

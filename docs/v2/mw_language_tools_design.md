@@ -1,6 +1,6 @@
 # Meanwhile Language Tools：Rust 语言服务与 VS Code 插件设计
 
-**状态：P0–P2 首版，P3–P4 为后续设计。** 基线为 `c0db25f` 的 [`.mw` 0.1](meanwhile_language.md)。安装与构建见 [VS Code 插件](../../editors/vscode/README.md)，编辑器接入见 [Rust 语言服务](../../tools/mw-lsp/README.md)。下文保留设计目标，性能预算不是实测承诺。
+**状态：P0–P2，已跟进 [`.mw` 0.2](meanwhile_language.md)；P3–P4 为后续设计。** 安装与构建见 [VS Code 插件](../../editors/vscode/README.md)，编辑器接入见 [Rust 语言服务](../../tools/mw-lsp/README.md)。下文保留设计目标，性能预算不是实测承诺。
 
 首版与原方案的区别：LSP 传输使用 `lsp-server`，消息参数用 `serde_json`，不额外依赖 `lsp-types`。输入停顿后也做完整检查，不必等到保存。当前采用保守失效：输入代次变化时重查所有打开的 `.mw` 根，每个根仍只编译自己的依赖闭包。导航和编译分线程，不保留跨快照的引用绑定。反向依赖精细失效留待真实负载验证。
 
@@ -10,7 +10,7 @@
 
 1. 打开仓库，插件识别 `.mw`。在大纲里选中一个动作，直接定位到声明，不需要先安装 Python、Rust、`mwc` 或启动 Meanwhile 服务。
 2. 在表达式中输入 `item:std.inventory::Placement.`，即使这一行尚未写完，也能选到 `at`、`relation`、`worn`。在 `worn` 上按 F12，跳到背包蓝图中的字段声明，而不是跳到生成的 JSON。
-3. 在 `std.inventory::owns(actor: actor, it|)` 处补全 `item:`（`|` 为光标）。故意把参数写成 `itme`，完整检查应指向调用方，并保留编译器给出的参数提示。
+3. 在 `std.inventory::owns(actor, it|)` 处补全作用域内的 `item`（`|` 为光标），签名按声明顺序显示。故意少传一个参数，完整检查应指向调用方。
 4. 在另一个标签页修改 `owns` 的声明，**不保存**，回到服装蓝图执行「检查当前蓝图」。结果必须反映两个缓冲区的当前内容。撤销后重新检查，旧错误消失。
 
 第一版以这条路径和单文件编辑为验收主线。**不运行世界、不访问存档、不发布蓝图、不自动改源码。** 重命名、格式化、关系图和调试不阻塞第一版。
@@ -43,7 +43,7 @@ native/v2/crates/compiler             compile_mw，完整语义校验
 | [`mw::syntax_diagnostics`](../../native/v2/crates/blueprint/src/mw/mod.rs) | 语法错误可按声明边界恢复 | 只返回诊断，不返回可供补全使用的局部树；词法失败仍可能只有一条错误 |
 | `mw::parse`、`Document::locate` | 严格解析与降级，按规则路径回查位置 | `locations` 不是完整的引用表；位置可能回退到父规则，且成员已展开 |
 | [`Document::from_source`](../../native/v2/crates/blueprint/src/mw/input.rs) | 读取 MW、YAML、JSON 作者文档 | YAML/JSON 没有 MW 的声明位置侧表 |
-| [`compile_mw`](../../native/v2/crates/compiler/src/lib.rs) | 闭包校验、跨包具名实参检查、未被调用的成员体检查 | 失败返回一个 `(文档下标, Diagnostic)`，不是所有语义错误，也不是完整绑定表 |
+| [`compile_mw`](../../native/v2/crates/compiler/src/lib.rs) | 闭包校验、跨包位置签名检查、未被调用的成员体检查 | 失败返回一个 `(文档下标, Diagnostic)`，不是所有语义错误，也不是完整绑定表 |
 
 因此，第一步可以直接上线真实诊断；**补全和导航的前置工作是从现有解析过程保留源码事实**，而不是从编译结果逆推源代码。
 
@@ -58,14 +58,14 @@ native/v2/crates/compiler             compile_mw，完整语义校验
 | 包头与导入 | 包 ID、版本、每个 `use` 的名称和范围 | 目录、依赖、包跳转 |
 | 声明 | 种类、所属组件或作用域、名称范围、整段范围、有序参数与源码类型 | 大纲、悬浮、签名 |
 | 绑定与引用 | 作用域父子关系、可见区间、显式限定名、读写/调用角色、各名称的独立范围 | 跳转、补全、后续引用搜索 |
-| 光标上下文 | 当前产生式、接收者、已输入的参数标签、替换范围 | 不完整代码的候选项 |
+| 光标上下文 | 当前产生式、接收者、当前实参位置、替换范围 | 不完整代码的候选项 |
 | 恢复信息 | 诊断、残缺区间、哪些声明已完整结束 | 决定哪些事实可以用于跨文件索引 |
 
 采集规则：
 
 1. 先收集完整声明的签名，再解析引用，支持前向引用。按源码顺序保留参数和反应，不使用排序后的 JSON 对象恢复顺序。
 2. 声明解析失败时回滚其待提交的全局事实。当前声明已读到的参数、块绑定和光标上下文只供本次局部补全；不得污染其他文件。词法失败时仅使用能证明有效的前缀，保留原始诊断，不能把字符串内的文本当代码。
-3. 例如 `guard owns(actor: |` 可从已读到的调用名和标签找到 `actor: node`，再列出该作用域可见的值。`item:Placement.|` 则按显式组件列字段及当前位置合法的成员。无法确认时退回合法关键字或空集合，不猜绑定。
+3. 例如 `guard owns(|` 根据位置签名提示第一项 `actor: node`，再列出该作用域可见的值。`item:Placement.|` 则按显式组件列字段及当前位置合法的成员。无法确认时退回合法关键字或空集合，不猜绑定。
 4. `self`、`event`、`node`、`edge`、循环变量等仅在相应语法位置可见。记录的类型来自明确声明或前端能确定的上下文；候选排序不等于通过类型检查。
 5. 补全可按需对当前快照带光标重走同一解析器。不能靠插入伪造声明使编译成功，也不将上一版本的范围套到当前文本。
 
@@ -119,7 +119,7 @@ native/v2/crates/compiler             compile_mw，完整语义校验
 | `use std.│` | 目录内包名和精确版本 | 自动选择冲突来源 |
 | `item:std.inventory::Placement.│` | `at`、`relation`、`worn` | 其他组件字段、外包成员函数 |
 | `emit Relocated { actor, │` | 尚未填入的事件字段 | 已填的 `actor` |
-| `owns(actor: actor, │` | `item:` | 位置参数模板 |
+| `owns(actor, │` | 作用域中的 `item` | 旧实参标签 `item:` |
 | `call attacker:Warrior.│` | `Attack(target)` | `Mage.Attack`、计算属性、只读函数 |
 | `set attacker:Health.│` | `hp` | 计算属性 `alive` |
 

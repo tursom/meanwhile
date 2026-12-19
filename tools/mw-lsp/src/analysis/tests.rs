@@ -42,30 +42,32 @@ fn cross_pack_real_sources_and_unsaved_signature() {
         ["at", "relation", "worn"]
     );
     assert!(labels(&format!("{example}item:Placement.|")).is_empty());
-    let named = format!("{example}std.inventory::owns(actor: actor, it|)");
-    assert_eq!(labels(&named), ["item:"]);
-    let items = marked("completion", &named, &visible);
-    assert_eq!(items[0]["textEdit"]["newText"], "item: ");
+    let call = format!("{example}std.inventory::ow|");
+    assert_eq!(labels(&call), ["owns"]);
+    let items = marked("completion", &call, &visible);
+    assert_eq!(
+        items[0]["textEdit"]["newText"],
+        "owns(${1:actor}, ${2:item})"
+    );
     assert_eq!(
         items[0]["textEdit"]["range"],
-        range(
-            &named,
-            named.find('|').unwrap() - 2,
-            named.find('|').unwrap()
-        )
+        range(&call, call.find('|').unwrap() - 2, call.find('|').unwrap())
     );
     let modified = INVENTORY.replacen(
         "owns(actor: node, item: node)",
         "owns(actor: node, itemRef: node)",
         1,
     );
-    let result = marked("completion", &named, &[(DEP, &modified)]);
-    assert_eq!(result[0]["label"], "itemRef:");
-    let label = format!("{example}std.inventory::owns(ac|tor: actor)");
-    let expected = INVENTORY.find("owns(actor:").unwrap() + 5;
+    let result = marked("completion", &call, &[(DEP, &modified)]);
+    assert_eq!(
+        result[0]["textEdit"]["newText"],
+        "owns(${1:actor}, ${2:itemRef})"
+    );
+    let label = format!("{example}std.inventory::ow|ns(actor, item)");
+    let expected = INVENTORY.find("owns(actor:").unwrap();
     assert_eq!(
         marked("definition", &label, &visible)["range"],
-        range(INVENTORY, expected, expected + 5)
+        range(INVENTORY, expected, expected + 4)
     );
     assert!(marked(
         "definition",
@@ -142,23 +144,160 @@ fn battle_members_distinguish_owner_and_access_role() {
 }
 
 #[test]
-fn forward_recovery_labels_and_nested_calls() {
-    let src="pack p @1 action Test(x: node) requires write { guard owns(actor: x, |) }\npredicate owns(actor: node, item: node) = actor == item";
-    assert_eq!(labels(src), ["item:"]);
-    let short = src.replace("actor: x, |", "actor: |");
-    assert!(labels(&short).contains(&"x".to_string()));
-    let nested = src.replace("actor: x, |", "item: choose(true, x, x), actor: |");
+fn forward_recovery_positional_and_nested_calls() {
+    let src="pack p @1 action Test(x: node) requires write { guard owns(x, |) }\nfn owns(z: node, a: node) -> bool { return z == a }";
+    let suggestions = labels(src);
+    assert!(suggestions.contains(&"x".into()));
+    assert!(suggestions.contains(&"owns".into()));
+    assert!(!suggestions.iter().any(|s| s.ends_with(':')));
+    let nested = src.replace("x, |", "match { owns(x, x) => x, _ => x }, |");
     let help = marked("signatureHelp", &nested, &[]);
-    assert_eq!(help["activeParameter"], 0);
+    assert_eq!(help["activeParameter"], 1);
     assert_eq!(
         help["signatures"][0]["label"],
-        "predicate owns(actor: node, item: node)"
+        "fn owns(z: node, a: node) -> bool"
     );
-    let reverse = src.replace("actor: x, |", "item: x, |");
-    assert_eq!(labels(&reverse), ["actor:"]);
-    assert_eq!(marked("signatureHelp", &reverse, &[])["activeParameter"], 0);
-    let incomplete = src.replace("actor: x, |) }", "actor: x, |");
-    assert_eq!(labels(&incomplete), ["item:"]);
+    let incomplete = src.replace("x, |) }", "x, |");
+    assert!(labels(&incomplete).contains(&"x".into()));
+}
+
+#[test]
+fn mw02_functions_match_and_chinese_ranges() {
+    let head = "pack p @1\r\ncomponent 钱包 on node { 余额: int }\n\
+        fn 足够(账户: node, 申请分: int) -> bool { return 账户:钱包.余额 >= 申请分 }\n\
+        fn 提示() on 钱包 -> str { return match { self:钱包.余额 > 0 => '好', _ => '空' } }\n";
+    let top = labels(&format!("{head}|"));
+    assert!(top.contains(&"fn".into()));
+    assert!(!top
+        .iter()
+        .any(|s| matches!(s.as_str(), "predicate" | "capability" | "property")));
+    let expr = format!("{head}fn 结果(账户: node) -> str {{ return ");
+    let names = labels(&format!("{expr}|"));
+    for word in ["足够", "match", "exists", "账户"] {
+        assert!(names.iter().any(|s| s == word));
+    }
+    for word in ["提示", "self", "choose"] {
+        assert!(!names.iter().any(|s| s == word));
+    }
+    let call = format!("{expr}match {{ 足够(账户, 10) => 账户:钱包.提|示(), _ => '空' }} }}");
+    assert_eq!(
+        marked("definition", &call, &[]),
+        location(CURRENT, head, "提示()", "提示".len())
+    );
+    let item = &marked("completion", &call, &[])[0];
+    assert_eq!(item["textEdit"]["newText"], "提示");
+    assert_eq!(
+        item["textEdit"]["range"]["end"]["character"]
+            .as_u64()
+            .unwrap()
+            - item["textEdit"]["range"]["start"]["character"]
+                .as_u64()
+                .unwrap(),
+        2
+    );
+    assert_eq!(
+        marked("completion", &format!("{expr}账户:钱包.提|"), &[])[0]["textEdit"]["newText"],
+        "提示()"
+    );
+    assert!(labels(&format!("{expr}match 账户:钱包.余额 {{ 0 => '空', |")).contains(&"_".into()));
+}
+
+const GRAPH: &str = "pack p @1\ncomponent 钱包 on node { 余额: int }\n\
+    component 审核授权 on edge indexed { 启用: bool, 上限: int }\n\
+    action 审核(申请人: node, 商家: node, 编号: str) requires write {\n";
+
+#[test]
+fn mw02_create_let_records_and_guard() {
+    for (tail, word) in [
+        ("", "let"),
+        ("", "create"),
+        ("guard true ", "else"),
+        ("create 钱", "钱包"),
+        ("create 钱包 ", "as"),
+        ("create 钱包 as 账户 ", "id"),
+        ("guard exists 申请人 -[:审核授权]-> 商家 ", "where"),
+        ("for 授权 ", "in"),
+        ("for 授权 in 申请人 -> 审核授权 ", "scan"),
+        ("for 授权 in 申请人 -> 审核授权 scan 3 ", "limit"),
+    ] {
+        let names = labels(&format!("{GRAPH}{tail}|"));
+        assert!(names.iter().any(|s| s == word), "{tail}: {names:?}");
+    }
+    let start =
+        format!("{GRAPH}guard true else '无权限'\nlet 金额 = 100\ncreate 钱包 as 账户 id 编号 {{ ");
+    assert_eq!(labels(&format!("{start}|")), ["余额"]);
+    assert!(!labels(&format!("{start}余额: |")).contains(&"账户".into()));
+    let edge = format!("{start}余额: 金额 }}\ncreate 申请人 -[授权:审核授权]-> 账户 id 编号 {{ ");
+    assert_eq!(labels(&format!("{edge}启用: true, |")), ["上限"]);
+    let body = format!("{edge}启用: true, 上限: 金额 }}\ncheck ");
+    for (expr, needle, word) in [
+        ("金|额", "金额 =", "金额"),
+        ("账|户", "账户 id", "账户"),
+        ("授|权", "授权:", "授权"),
+    ] {
+        assert_eq!(
+            marked("definition", &format!("{body}{expr}"), &[]),
+            location(CURRENT, &body, needle, word.len())
+        );
+    }
+    assert_eq!(
+        marked("definition", &format!("{edge}上|限: 金额"), &[]),
+        location(CURRENT, GRAPH, "上限: int", "上限".len())
+    );
+    assert_eq!(labels(&format!("{body}授权.|")), ["source", "target"]);
+    assert!(labels(&format!("{body}账户.|")).is_empty());
+}
+
+#[test]
+fn mw02_edge_scopes_and_builtin_endpoints() {
+    let chained = "pack p @1 component C on node { link: edge } fn 读取(n: node) -> edge { return n:C.link } fn 终点(n: node) -> node { return ";
+    for receiver in ["n:C.link", "读取(n)"] {
+        assert_eq!(
+            labels(&format!("{chained}{receiver}.|")),
+            ["source", "target"]
+        );
+    }
+    let filter = format!("{GRAPH}guard exists 申请人 -[授权:审核授权]-> 商家 where ");
+    let names = labels(&format!("{filter}|"));
+    for word in ["申请人", "商家", "授权"] {
+        assert!(names.iter().any(|s| s == word), "{names:?}");
+    }
+    assert!(!names.contains(&"edge".into()));
+    assert_eq!(
+        marked("definition", &format!("{filter}授|权:审核授权.启用"), &[]),
+        location(CURRENT, &filter, "授权:", "授权".len())
+    );
+    assert!(!labels(&format!("{filter}true guard |")).contains(&"授权".into()));
+    assert!(!labels(&format!(
+        "{GRAPH}guard (exists 申请人 -[授权:审核授权]-> 商家 where true) and |"
+    ))
+    .contains(&"授权".into()));
+    for dir in ["->", "<-"] {
+        let body = format!(
+            "{GRAPH}for 关系 in 商家 {dir} 审核授权 scan 3 limit 2 {{ let 局部 = true check "
+        );
+        assert_eq!(labels(&format!("{body}关系.|")), ["source", "target"]);
+        assert_eq!(
+            marked("definition", &format!("{body}关|系.target()"), &[]),
+            location(CURRENT, &body, "关系 in", "关系".len())
+        );
+        let outside = labels(&format!("{body}局部 }} check |"));
+        assert!(!outside
+            .iter()
+            .any(|s| matches!(s.as_str(), "关系" | "局部" | "node")));
+    }
+    let head = "pack p @1 component 连接 on edge {} fn 终点(引用: ref, 关系: edge) on 连接 -> node { return ";
+    assert_eq!(labels(&format!("{head}self.|")), ["source", "target"]);
+    assert!(labels(&format!("{head}引用.|")).is_empty());
+    let endpoint = format!("{head}关系.tar|get() }}");
+    assert!(marked("definition", &endpoint, &[]).is_null());
+    assert!(marked("hover", &endpoint, &[])
+        .to_string()
+        .contains("edge.target() -> node"));
+    assert_eq!(
+        marked("signatureHelp", &format!("{head}关系.target(|) }}"), &[])["signatures"][0]["label"],
+        "edge.target() -> node"
+    );
 }
 
 #[test]
@@ -207,8 +346,8 @@ fn scopes_filters_loops_and_reactions() {
 
 #[test]
 fn malformed_dependency_does_not_publish_incomplete_or_private_members() {
-    let dep="pack lib @1 component Bad on node { partial: str, \ncomponent Real on node { value: int }\nproperty extra on Real -> int { return 1 }";
-    let input = "pack here @1 use lib @1 predicate p(n: node) = n:lib::|";
+    let dep="pack lib @1 component Bad on node { partial: str, \ncomponent Real on node { value: int }\nfn extra() on Real -> int { return 1 }";
+    let input = "pack here @1 use lib @1 fn p(n: node) -> int { return n:lib::|";
     let result = marked("completion", input, &[(DEP, dep)]);
     assert_eq!(result.as_array().unwrap().len(), 1);
     assert_eq!(result[0]["label"], "Real");
@@ -224,24 +363,24 @@ fn malformed_dependency_does_not_publish_incomplete_or_private_members() {
 #[test]
 fn independent_namespaces_and_scoped_definitions() {
     let head = "pack p @1\r\n// 角色🙂\r\ncomponent Same on node { value: int min 0 = 1 }\n\
-              event Same(value: node)\nproperty value on Same -> int { return 2 }\n\
-              predicate Same(value: node) = value has Same\n";
+              event Same(value: node)\nfn value() on Same -> int { return 2 }\n\
+              fn Same(value: node) -> bool { return value has Same }\n";
     for (expr, needle, len) in [
-        ("on S|ame {}", "Same(value: node)\nproperty", 4),
+        ("on S|ame {}", "Same(value: node)\nfn", 4),
         (
             "on Same { check event.va|lue has Same }",
-            "value: node)\nproperty",
+            "value: node)\nfn",
             5,
         ),
         ("on Same { check event.value has S|ame }", "Same on node", 4),
         (
-            "on Same { check S|ame(value: event.value) }",
-            "Same(value: node) =",
+            "on Same { check S|ame(event.value) }",
+            "Same(value: node) ->",
             4,
         ),
         (
-            "on Same { check Same(va|lue: event.value) }",
-            "value: node) =",
+            "on Same { check Same(event.va|lue) }",
+            "value: node)\nfn",
             5,
         ),
     ] {
@@ -250,7 +389,7 @@ fn independent_namespaces_and_scoped_definitions() {
             location(CURRENT, head, needle, len)
         );
     }
-    // A field and computed property sharing an owner are ambiguous, even
+    // A field and function sharing an owner are ambiguous, even
     // though the declarations belong to different parser sections.
     let clash = format!("{head}on Same {{ check event.value:Same.v|alue > 0 }}");
     assert!(marked("definition", &clash, &[]).is_null());
@@ -281,7 +420,7 @@ fn cross_package_event_and_qualified_completions() {
     );
     let code = format!("{reaction}emit std.inventory::Relocated {{ actor: event.actor, |");
     assert_eq!(labels(&code), ["item", "destination", "relation"]);
-    let test = format!("{header}predicate a(item: node) = item:");
+    let test = format!("{header}fn a(item: node) -> bool {{ return item:");
     assert!(labels(&format!("{test}|")).contains(&"std.inventory::Placement".into()));
     assert!(labels(&format!("{test}std.inve|")).contains(&"inventory::Placement".into()));
     assert_eq!(
@@ -295,7 +434,7 @@ fn cross_package_event_and_qualified_completions() {
     ] {
         assert_eq!(marked("definition", code, &deps), package);
     }
-    let incomplete = format!("{header}predicate test(x: node) = std.inventory::owns(actor: x, |");
+    let incomplete = format!("{header}fn test(x: node) -> bool {{ return std.inventory::owns(x, |");
     assert_eq!(
         marked("signatureHelp", &incomplete, &deps)["activeParameter"],
         1
@@ -326,7 +465,7 @@ fn source_facts_keep_prefix_and_original_diagnostic() {
 
 #[test]
 fn yaml_and_json_signatures_without_fake_definitions() {
-    let input = "pack p @1 use dep @1 predicate test(n: node) = n:dep::C.|";
+    let input = "pack p @1 use dep @1 fn test(n: node) -> node { return n:dep::C.|";
     for (uri,src) in [("dep.yaml","pack: {id: dep, version: 1}\ncomponents: {C: {target: node, fields: {thing: {type: 'ref(node)'}}}}"),
         ("dep.json",r#"{"pack":{"id":"dep","version":1},"components":{"C":{"target":"node","fields":{"thing":{"type":"ref(node)"}}}}}"#)] {
         let deps=[(uri,src)];
@@ -343,13 +482,13 @@ fn no_code_inside_strings_or_comments_and_truncate_each_token() {
     let prefix = "pack p @1 component C on node { value: str } ";
     for bad in [
         "// x:C.|",
-        "predicate t() = 'x:C.|",
-        "predicate t() = \"x:C.|\"",
-        "predicate t() = '\\x\ncomponent X on node {} x:C.|",
+        "fn t() -> str { return 'x:C.|",
+        "fn t() -> str { return \"x:C.|\"",
+        "fn t() -> str { return '\\x\ncomponent X on node {} x:C.|",
     ] {
         assert!(labels(&format!("{prefix}{bad}")).is_empty());
     }
-    let tail="action T(n: node) requires write { guard owns(actor: n, item: n) for node in n -> Friend via edge has C where node has C scan 2 limit 2 { set node:C.value = n:C.value } }";
+    let tail="action T(n: node) requires write { guard owns(n, n) else '无权限' let 标记 = match { true => n, _ => n } create n -[关系:Friend]-> 标记 id 'id' {} for node in n -> Friend via edge has C where node has C scan 2 limit 2 { set node:C.value = n:C.value } }";
     for t in mw::lex(tail).unwrap() {
         let part = format!("{prefix}{}", &tail[..t.span.start]);
         let outline = request("textDocument/documentSymbol", &part, 0, &[]);

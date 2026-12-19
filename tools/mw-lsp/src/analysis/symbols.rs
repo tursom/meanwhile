@@ -2,6 +2,20 @@
 //! by a snapshot; a missing span is distinct from a definition at byte zero.
 use super::*;
 use meanwhile_blueprint::mw::{Document, Span};
+use std::sync::LazyLock;
+
+// Builtins have signatures, but deliberately no source locations.
+pub(super) static ENDPOINTS: LazyLock<[Symbol; 2]> = LazyLock::new(|| {
+    ["source", "target"].map(|name| Symbol {
+        kind: "fn",
+        name: name.into(),
+        owner: Some("edge".into()),
+        signature: format!("edge.{name}() -> node"),
+        ty: "node".into(),
+        complete: true,
+        ..Symbol::default()
+    })
+});
 
 #[derive(Clone, Default)]
 pub(super) struct Symbol {
@@ -9,6 +23,8 @@ pub(super) struct Symbol {
     pub kind: &'static str,
     pub name: String,
     pub owner: Option<String>,
+    // Declared type, component target, or function result. Empty if unknown.
+    pub ty: String,
     pub signature: String,
     pub children: Vec<Symbol>,
     pub selection: Option<Span>,
@@ -21,7 +37,12 @@ impl Symbol {
         Self {
             kind: "value",
             name: name.into(),
-            signature: format!("{name}: {ty}"),
+            ty: ty.into(),
+            signature: if ty.is_empty() {
+                format!("let {name}")
+            } else {
+                format!("{name}: {ty}")
+            },
             selection,
             ..Self::default()
         }
@@ -37,7 +58,6 @@ impl Symbol {
             "facet" => 23,
             "event" | "on" => 24,
             "enum" | "extend" => 10,
-            "property" => 7,
             "field" => 8,
             "parameter" => 13,
             "index" => 20,
@@ -113,11 +133,11 @@ impl<'a> Pack<'a> {
         };
         pack.id = doc.id().into();
         pack.version = version.to_string();
+        // Blueprint predicate maps do not carry MW's ordered fn signatures.
+        // Never invent positional argument order from a sorted map.
         for (section, kind, keys) in [
             ("components", "component", "fields"),
             ("occurrences", "event", "fields"),
-            ("predicates", "predicate", "params"),
-            ("capabilities", "capability", ""),
             ("indexes", "index", ""),
             ("extension_points", "hook", "params"),
             ("enums", "enum", ""),
@@ -147,13 +167,14 @@ impl<'a> Pack<'a> {
                                 "field"
                             },
                             name: key.clone(),
+                            ty: mw_type(ty),
                             signature: format!("{key}: {}", mw_type(ty)),
                             complete: true,
                             ..Symbol::default()
                         });
                     }
                 }
-                if matches!(kind, "predicate" | "event" | "hook") {
+                if matches!(kind, "event" | "hook") {
                     let labels: Vec<_> = symbol
                         .children
                         .iter()
@@ -219,12 +240,9 @@ fn declaration(syntax: &SourceAnalysis<'_>, item: &SourceItem, file: usize) -> S
         "index" => "index",
         "enum" | "open" => "enum",
         "extend" => "extend",
-        "predicate" => "predicate",
-        "capability" => "capability",
         "event" => "event",
         "hook" => "hook",
         "action" => "action",
-        "property" => "property",
         "fn" => "fn",
         "on" => "on",
         "view" => "view",
@@ -261,9 +279,9 @@ fn declaration(syntax: &SourceAnalysis<'_>, item: &SourceItem, file: usize) -> S
     sym.owner = at(Role::Owner)
         .filter(|i| *i < end)
         .map(|i| text(i).to_owned());
-    let mut header = at(Role::Body).unwrap_or(end).min(end);
-    if matches!(kind, "predicate" | "capability") {
-        header = (first..header).find(|&i| text(i) == "=").unwrap_or(header);
+    let header = at(Role::Body).unwrap_or(end).min(end);
+    if kind == "component" && text(first + 1) == "on" && first + 2 < end {
+        sym.ty = text(first + 2).into();
     }
     // Render significant source tokens only: never interpret a comment as markup.
     for i in start..header {
@@ -288,12 +306,18 @@ fn declaration(syntax: &SourceAnalysis<'_>, item: &SourceItem, file: usize) -> S
             }
             Role::TypeEnd => {
                 let Some((key, r)) = pending.take() else {
+                    if kind == "fn" && i <= header {
+                        if let Some(arrow) = (first..i).find(|&j| text(j) == "->") {
+                            sym.ty = joined(arrow + 1, i);
+                        }
+                    }
                     continue;
                 };
                 if i > end || i <= key + 2 {
                     continue;
                 }
                 let name = text(key);
+                let ty = joined(key + 2, i);
                 sym.children.push(Symbol {
                     file,
                     kind: if r == Role::Field || kind == "event" {
@@ -302,7 +326,8 @@ fn declaration(syntax: &SourceAnalysis<'_>, item: &SourceItem, file: usize) -> S
                         "parameter"
                     },
                     name: name.into(),
-                    signature: format!("{name}: {}", joined(key + 2, i)),
+                    signature: format!("{name}: {ty}"),
+                    ty,
                     whole: Some(span(key, i)),
                     selection: Some(tokens[key].span),
                     complete: true,

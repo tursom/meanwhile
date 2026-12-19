@@ -98,8 +98,8 @@ fn exact_mixed_diamond_in_source_order_and_only_declared_edges() {
 fn original_documents_match_compiler_and_route_errors_to_the_root_import() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    let base = "pack demo.base @1 predicate positive(value:int) = value > 0";
-    let mid = "pack mid @1 use demo.base @1\npredicate ok() = demo.base::positive(value: 1)";
+    let base = "pack demo.base @1 fn positive(value:int) -> bool { return value > 0 }";
+    let mid = "pack mid @1 use demo.base @1\nfn ok() -> bool { return demo.base::positive(1) }";
     let text = "// 😺 中文\r\npack top @1\r\nuse mid @1";
     let dep = file(root, "packs/g/base/blueprint.mw", base);
     let caller = file(root, "packs/g/caller/blueprint.mw", mid);
@@ -107,7 +107,7 @@ fn original_documents_match_compiler_and_route_errors_to_the_root_import() {
     let mut ws = workspace(root);
     open(&mut ws, &[(&current, text)]);
     passes(&ws, &current);
-    let edited = base.replace("value", "input");
+    let edited = base.replace("value:int", "value:int, extra:int");
     open(&mut ws, &[(&current, text), (&dep, &edited)]);
     let docs = [&edited, mid, text].map(|s| Document::from_source(s, "mw").unwrap());
     let (index, error) = meanwhile_compiler::compile_mw(&docs).unwrap_err();
@@ -122,7 +122,7 @@ fn original_documents_match_compiler_and_route_errors_to_the_root_import() {
             error.message
         )
     );
-    assert!(issues[0].3.contains("expects named arguments: input"));
+    assert!(issues[0].3.contains("expects 2 arguments"));
     assert_eq!(issues[1].0, current);
     assert_eq!(&text[issues[1].1..issues[1].2], "mid");
     assert!(issues[1].3.contains(&caller));
@@ -138,7 +138,7 @@ fn unfinished_bodies_preserve_only_real_imports_and_never_pass() {
     let current = uri::from_path(&root.join("draft.mw"));
     let dep = uri::from_path(&root.join("packs/new/pkg/blueprint.mw"));
     let other = file(root, "packs/new/other/blueprint.mw", "pack fake @1");
-    let broken = "pack demo.y @1 predicate p() = 'use fake @1";
+    let broken = "pack demo.y @1 fn p() -> str { return 'use fake @1";
     let text = "pack x @1 // use fake @1\nuse demo . y @ 1\nuse missing @2\n action A(";
     open(&mut ws, &[(&current, text), (&dep, broken)]);
     assert_eq!(ws.visible(&current), [(&*current, text), (&*dep, broken)]);

@@ -53,28 +53,40 @@ component Secretion on node {
     produced: int min 0,
 }
 
-predicate capped(amount: int, limit: int) = choose(limit > 0, min_non_null(amount, limit), amount)
+fn capped(amount: int, limit: int) -> int {
+    return match { limit > 0 => min_non_null(amount, limit), _ => amount }
+}
 
-predicate rate(owner: node) =
-    capped(amount: owner:Secretion.baseline_rate + owner:Secretion.response * owner:Secretion.intensity / 100,
-        limit: owner:Secretion.max_rate)
+fn rate(owner: node) -> int {
+    return capped(
+        owner:Secretion.baseline_rate + owner:Secretion.response * owner:Secretion.intensity / 100,
+        owner:Secretion.max_rate,
+    )
+}
 
-predicate bolus(intensity: int, owner: node) =
-    capped(amount: owner:Secretion.burst + owner:Secretion.burst_response * intensity / 100,
-        limit: owner:Secretion.max_bolus)
+fn bolus(intensity: int, owner: node) -> int {
+    return capped(
+        owner:Secretion.burst + owner:Secretion.burst_response * intensity / 100,
+        owner:Secretion.max_bolus,
+    )
+}
 
 // Match the old adjustment order: clamp total, then bound other_volume by it.
-predicate filled(amount: int, capacity: int, current: int) =
-    current + min_non_null(amount, capacity - current)
+fn filled(amount: int, capacity: int, current: int) -> int {
+    return current + min_non_null(amount, capacity - current)
+}
 
-predicate drained(amount: int, current: int) = max_non_null(0, current - amount)
+fn drained(amount: int, current: int) -> int {
+    return max_non_null(0, current - amount)
+}
 
-predicate bladder_fill(amount: int, owner: node) =
-    filled(amount: amount, capacity: owner:Bladder.capacity, current: owner:Bladder.current)
+fn bladder_fill(amount: int, owner: node) -> int {
+    return filled(amount, owner:Bladder.capacity, owner:Bladder.current)
+}
 
-predicate other_fill(amount: int, owner: node) =
-    filled(amount: amount, capacity: bladder_fill(amount: amount, owner: owner),
-        current: owner:Bladder.other_volume)
+fn other_fill(amount: int, owner: node) -> int {
+    return filled(amount, bladder_fill(amount, owner), owner:Bladder.other_volume)
+}
 
 event Tick(owner: node, clock: node, start: int, end: int)
 event Elapsed(owner: node, minutes: int)
@@ -104,8 +116,7 @@ action FillReservoir(owner: node, amount: int) requires write {
     guard amount > 0 and owner has Reservoir
     guard owner:Reservoir.current < owner:Reservoir.capacity or not owner:Reservoir.overflowing
     patch owner:Reservoir {
-        current: filled(amount: amount, capacity: owner:Reservoir.capacity,
-            current: owner:Reservoir.current),
+        current: filled(amount, owner:Reservoir.capacity, owner:Reservoir.current),
         overflowing: amount >= owner:Reservoir.capacity - owner:Reservoir.current,
     }
 }
@@ -113,7 +124,7 @@ action FillReservoir(owner: node, amount: int) requires write {
 action DrainReservoir(owner: node, amount: int) requires write {
     guard amount > 0 and owner has Reservoir and owner:Reservoir.current > 0
     patch owner:Reservoir {
-        current: drained(amount: amount, current: owner:Reservoir.current),
+        current: drained(amount, owner:Reservoir.current),
         overflowing: false,
     }
 }
@@ -124,24 +135,26 @@ action FillBladder(owner: node, amount: int, content: str) requires write {
         and not starts_with(content, '\t') and not starts_with(content, '\n')
         and not starts_with(content, '\r')
     guard owner:Bladder.current < owner:Bladder.capacity or not owner:Bladder.overflowing
-        or other_fill(amount: amount, owner: owner) != owner:Bladder.other_volume
+        or other_fill(amount, owner) != owner:Bladder.other_volume
         or content != owner:Bladder.other_content
     patch owner:Bladder {
-        current: bladder_fill(amount: amount, owner: owner),
-        other_volume: other_fill(amount: amount, owner: owner),
+        current: bladder_fill(amount, owner),
+        other_volume: other_fill(amount, owner),
         other_content: content,
-        overflowing: bladder_fill(amount: amount, owner: owner) == owner:Bladder.capacity,
+        overflowing: bladder_fill(amount, owner) == owner:Bladder.capacity,
     }
 }
 
 action DrainBladder(owner: node, amount: int) requires write {
     guard amount > 0 and owner has Bladder and owner:Bladder.current > 0
     patch owner:Bladder {
-        current: drained(amount: amount, current: owner:Bladder.current),
+        current: drained(amount, owner:Bladder.current),
         other_volume: min_non_null(owner:Bladder.other_volume,
-            drained(amount: amount, current: owner:Bladder.current)),
-        other_content: choose(owner:Bladder.other_volume == 0
-            or amount >= owner:Bladder.current, '无', owner:Bladder.other_content),
+            drained(amount, owner:Bladder.current)),
+        other_content: match {
+            owner:Bladder.other_volume == 0 or amount >= owner:Bladder.current => '无',
+            _ => owner:Bladder.other_content,
+        },
         overflowing: false,
     }
 }
@@ -157,8 +170,8 @@ action SetStimulation(owner: node, intensity: int) requires write {
 action TriggerSecretionBurst(owner: node) requires write {
     guard owner has Secretion and owner:Secretion.intensity >= owner:Secretion.threshold
     guard owner:Secretion.cooldown_remaining == 0
-        and bolus(intensity: owner:Secretion.intensity, owner: owner) > 0
-    emit Burst { owner, amount: bolus(intensity: owner:Secretion.intensity, owner: owner) }
+        and bolus(owner:Secretion.intensity, owner) > 0
+    emit Burst { owner, amount: bolus(owner:Secretion.intensity, owner) }
 }
 
 on std.time_stepped::IntervalElapsed {
@@ -180,15 +193,16 @@ on Elapsed when event.owner has Reservoir {
         owner: event.owner,
         amount: (event.owner:Reservoir.progress_minutes + event.minutes)
             / event.owner:Reservoir.fill_minutes * event.owner:Reservoir.fill_amount,
-        progress: choose(event.owner:Reservoir.fill_amount == 0, event.owner:Reservoir.progress_minutes,
-            (event.owner:Reservoir.progress_minutes + event.minutes) % event.owner:Reservoir.fill_minutes),
+        progress: match {
+            event.owner:Reservoir.fill_amount == 0 => event.owner:Reservoir.progress_minutes,
+            _ => (event.owner:Reservoir.progress_minutes + event.minutes) % event.owner:Reservoir.fill_minutes,
+        },
     }
 }
 
 on Replenish {
     patch event.owner:Reservoir {
-        current: filled(amount: event.amount, capacity: event.owner:Reservoir.capacity,
-            current: event.owner:Reservoir.current),
+        current: filled(event.amount, event.owner:Reservoir.capacity, event.owner:Reservoir.current),
         progress_minutes: event.progress,
         overflowing: event.amount >= event.owner:Reservoir.capacity - event.owner:Reservoir.current,
         produced: event.owner:Reservoir.produced + event.amount,
@@ -202,16 +216,18 @@ on Elapsed when event.owner has Bladder {
         owner: event.owner,
         amount: (event.owner:Bladder.progress_minutes + event.minutes) / event.owner:Bladder.cycle_minutes
             * event.owner:Bladder.urine_amount,
-        progress: choose(event.owner:Bladder.urine_amount == 0, event.owner:Bladder.progress_minutes,
-            (event.owner:Bladder.progress_minutes + event.minutes) % event.owner:Bladder.cycle_minutes),
+        progress: match {
+            event.owner:Bladder.urine_amount == 0 => event.owner:Bladder.progress_minutes,
+            _ => (event.owner:Bladder.progress_minutes + event.minutes) % event.owner:Bladder.cycle_minutes,
+        },
     }
 }
 
 on Accumulate {
     patch event.owner:Bladder {
-        current: bladder_fill(amount: event.amount, owner: event.owner),
+        current: bladder_fill(event.amount, event.owner),
         progress_minutes: event.progress,
-        overflowing: bladder_fill(amount: event.amount, owner: event.owner) == event.owner:Bladder.capacity,
+        overflowing: bladder_fill(event.amount, event.owner) == event.owner:Bladder.capacity,
         produced: event.owner:Bladder.produced + event.amount,
         leaked: event.owner:Bladder.leaked + max_non_null(0,
             event.amount - (event.owner:Bladder.capacity - event.owner:Bladder.current)),
@@ -221,19 +237,18 @@ on Accumulate {
 on Elapsed when event.owner has Secretion {
     emit Secreted {
         owner: event.owner,
-        amount: (event.owner:Secretion.progress + rate(owner: event.owner) * event.minutes) / 100,
+        amount: (event.owner:Secretion.progress + rate(event.owner) * event.minutes) / 100,
     }
     patch event.owner:Secretion {
-        progress: (event.owner:Secretion.progress + rate(owner: event.owner) * event.minutes) % 100,
-        cooldown_remaining: drained(amount: event.minutes,
-            current: event.owner:Secretion.cooldown_remaining),
+        progress: (event.owner:Secretion.progress + rate(event.owner) * event.minutes) % 100,
+        cooldown_remaining: drained(event.minutes, event.owner:Secretion.cooldown_remaining),
     }
 }
 
 on Stimulated when event.owner:Secretion.intensity < event.owner:Secretion.threshold
     and event.intensity >= event.owner:Secretion.threshold and event.owner:Secretion.cooldown_remaining == 0
-    and bolus(intensity: event.intensity, owner: event.owner) > 0 {
-    emit Burst { owner: event.owner, amount: bolus(intensity: event.intensity, owner: event.owner) }
+    and bolus(event.intensity, event.owner) > 0 {
+    emit Burst { owner: event.owner, amount: bolus(event.intensity, event.owner) }
 }
 
 on Burst {
@@ -274,7 +289,7 @@ query ShowBladder(owner: node) {
 query ShowSecretion(owner: node) {
     project where owner has Secretion {
         intensity: owner:Secretion.intensity,
-        rate: rate(owner: owner),
+        rate: rate(owner),
         progress: owner:Secretion.progress,
         cooldown_remaining: owner:Secretion.cooldown_remaining,
         produced: owner:Secretion.produced,

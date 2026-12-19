@@ -94,6 +94,31 @@ def test_cli_check_requires_declared_dependencies(tmp_path):
     assert 'demo.base' in result.stderr and 'Traceback' not in result.stderr
 
 
+def test_cli_inspect_keeps_positional_calls_and_marks_dynamic_targets(tmp_path):
+    path = write(tmp_path / 'jobs.mw', '''pack demo.jobs @1
+enum State { 'open', 'done' }
+component Job on node { state: State }
+fn eligible(points: int, cost: int) -> bool { return points >= cost }
+action Finish(job: node, points: int) requires write {
+    guard job:Job.state == 'open' and eligible(points, 3)
+    set job:Job.state = 'done'
+}
+action Reset(job: node, retry: bool) requires write {
+    set job:Job.state = match { retry => 'open', _ => 'done' }
+}
+''')
+    result = cli('inspect', path, '--field', 'Job.state')
+    assert result.returncode == 0, result.stderr
+    facts = json.loads(result.stdout)
+    finish, reset = facts['entries']
+    assert 'eligible(points, 3)' in finish['guards'][0]['expr']
+    assert reset['writes'][0]['statement']['value'] == 'choose(retry, "open", "done")'
+    edge, = facts['transitions']
+    assert (edge['action'], edge['from'], edge['to']) == ('Finish', 'open', 'done')
+    unknown, = facts['unresolved']
+    assert (unknown['name'], unknown['reason']) == ('Reset', 'dynamic_target')
+
+
 def test_mw_syntax_errors_include_source_path(tmp_path):
     path = write(tmp_path / 'demo/bad/blueprint.mw', 'pack demo.bad @1\ncomponent {')
     with pytest.raises(ValueError) as error:

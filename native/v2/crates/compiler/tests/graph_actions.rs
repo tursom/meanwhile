@@ -265,3 +265,87 @@ fn access_pass_checks_nested_creation_before_lowering() {
             .ends_with(&format!(".components.{component}")));
     }
 }
+
+#[test]
+fn mw_locals_are_fresh_typed_and_lexical_even_in_inlined_actions() {
+    use meanwhile_blueprint::mw;
+    use meanwhile_compiler::compile_mw;
+    let source = r#"
+        pack p @1
+        component Box on node { n: int }
+        component Link on edge indexed { n: int }
+        action Bump() on Box requires write {
+            let n = self:Box.n + 1
+            set self:Box.n = n
+            for arc in self -> Link scan 4 limit 3 {
+                let next = n + arc:Link.n
+                set arc:Link.n = next
+            }
+        }
+        action Twice(root: node, n: int) requires write {
+            call root:Box.Bump()
+            call root:Box.Bump()
+            check n > 0
+        }
+        event E(root: node)
+        on E {
+            let root = event.root
+            let n = root:Box.n
+            set root:Box.n = n
+        }
+    "#;
+    assert!(mw::parse(&source.replace("check n > 0", "check __mw_local1 > 0")).is_err());
+    let plan = compile_mw(&[mw::parse(source).unwrap()]).unwrap();
+    let twice = &plan.actions["p.Twice"].body;
+    for (offset, index) in [(0, 2), (4, 3)] {
+        let SetField { value, .. } = twice[offset + 2] else {
+            panic!()
+        };
+        assert!(matches!(slot(&plan, value), SlotRef::Param(i) if i == index));
+        let ForEachEdge { body, .. } = &twice[offset + 3] else {
+            panic!()
+        };
+        let SetField { target, value, .. } = body[1] else {
+            panic!()
+        };
+        assert!(matches!(slot(&plan, target), SlotRef::Param(i) if i == index + 1));
+        assert!(matches!(slot(&plan, value), SlotRef::Param(i) if i == index + 2));
+    }
+    let reaction = &plan.reactions_by_occ["p.E"][0].body;
+    let Let { value, .. } = reaction[0] else {
+        panic!()
+    };
+    assert!(matches!(slot(&plan, value), SlotRef::EventField(0)));
+    let SetField { target, value, .. } = reaction[2] else {
+        panic!()
+    };
+    assert!(matches!(slot(&plan, target), SlotRef::Param(0)));
+    assert!(matches!(slot(&plan, value), SlotRef::Param(1)));
+}
+
+#[test]
+fn mw_action_checks_reject_bad_bindings_types_and_unbounded_scans() {
+    for stmt in [
+        "guard 42 else 'wrong type'",
+        "guard false else 1",
+        "let copy = copy",
+        "let root = 1",
+        "let x = 1 let x = 2",
+        "let n = 1 set root:C.flag = n",
+        "create C as x id root { flag: true }",
+        "create root -[arc:E]-> 1 id 'bad' {}",
+        "for root in root -> E scan 2 limit 1 {}",
+        "for edge in root -> E scan 2 limit 1 {}",
+        "for arc in root -> E scan 2 limit 1 {} check arc has E",
+        "for arc in root -> E scan 2 limit 1 { set arc:C.flag = true }",
+        "for arc in root -> E scan 0 limit 1 {}",
+        "for arc in root -> E scan 1 limit 0 {}",
+        "for arc in root -> Plain scan 2 limit 1 {}",
+    ] {
+        let source = format!("pack p @1 component C on node {{ flag: bool }} component E on edge indexed {{}} component Plain on edge {{}} action A(root: node) requires write {{ {stmt} }}");
+        let parsed = meanwhile_blueprint::mw::parse(&source);
+        if let Ok(doc) = parsed {
+            assert!(meanwhile_compiler::compile_mw(&[doc]).is_err(), "{stmt}");
+        }
+    }
+}

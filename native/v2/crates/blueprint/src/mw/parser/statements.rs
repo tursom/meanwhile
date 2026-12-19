@@ -1,6 +1,31 @@
 use super::*;
 
 impl Parser<'_, '_> {
+    /// Preserve the original guards vector until the first reasoned guard.
+    /// After it, even plain guards must stay in the body to retain source order.
+    pub(super) fn action_body(&mut self, shadows_step: bool) -> PResult<(Vec<Node>, Body)> {
+        let mut guards = Vec::new();
+        let mut prefix = Vec::new();
+        while self.text() == "guard" {
+            let span = self.here().span;
+            self.pos += 1;
+            let expr = Node::Expr(self.expr()?);
+            if self.eat("else") {
+                let reason = plain(self.string()?);
+                prefix.push((
+                    span,
+                    object([("op", plain("require")), ("expr", expr), ("reason", reason)]),
+                ));
+            } else if prefix.is_empty() {
+                guards.push(expr);
+            } else {
+                prefix.push((span, object([("op", plain("guard")), ("expr", expr)])));
+            }
+        }
+        prefix.extend(self.body(shadows_step)?);
+        Ok((guards, prefix))
+    }
+
     /// After the opening brace and any leading action guards. Park enclosing
     /// loops on the heap so expression parsing has the same stack at any depth.
     pub(super) fn body(&mut self, shadows_step: bool) -> PResult<Body> {
@@ -41,6 +66,16 @@ impl Parser<'_, '_> {
                 ("op", plain("guard")),
                 ("expr", Node::Expr(self.expr()?)),
             ])),
+            "let" => {
+                let name = self.binding_name()?;
+                self.expect("=")?;
+                Ok(object([
+                    ("op", plain(op)),
+                    ("name", name),
+                    ("value", Node::Expr(self.expr()?)),
+                ]))
+            }
+            "create" => self.create(),
             "claim" => {
                 let target = self.expr()?;
                 self.expect("path")?;
@@ -88,6 +123,79 @@ impl Parser<'_, '_> {
             "for" => self.for_each(),
             _ => Err(span.error(format!("unknown statement {op}; actions require call"))),
         }
+    }
+
+    fn binding_name(&mut self) -> PResult<Node> {
+        let span = self.here().span;
+        let name = self.ident()?;
+        if name.starts_with("__mw_")
+            || matches!(
+                name,
+                "true"
+                    | "false"
+                    | "null"
+                    | "and"
+                    | "or"
+                    | "not"
+                    | "match"
+                    | "exists"
+                    | "node"
+                    | "edge"
+                    | "self"
+                    | "event"
+                    | "acc"
+                    | "start"
+                    | "end"
+                    | "checkpoint"
+            )
+        {
+            return Err(span.error(format!("reserved binding name {name}")));
+        }
+        Ok(plain(name))
+    }
+
+    fn create(&mut self) -> PResult<Object> {
+        // Only a component name (possibly package-qualified) can precede `as`.
+        // Do not parse an edge's source twice or duplicate source roles.
+        let mut i = 1;
+        while self.peek(i).text == "." {
+            i += 2;
+        }
+        if self.peek(i).text == "::" {
+            i += 2;
+        }
+        let (mut stmt, component) = if self.peek(i).text == "as" {
+            let component = self.reference(SourceRole::Component)?;
+            self.expect("as")?;
+            (
+                object([("op", plain("create_node")), ("bind", self.binding_name()?)]),
+                component,
+            )
+        } else {
+            let from = self.expr()?;
+            self.expect("-[")?;
+            let bind = self.binding_name()?;
+            self.expect(":")?;
+            let component = self.reference(SourceRole::Component)?;
+            self.expect("]->")?;
+            let to = self.expr()?;
+            (
+                object([
+                    ("op", plain("create_edge")),
+                    ("bind", bind),
+                    ("from", Node::Expr(from)),
+                    ("to", Node::Expr(to)),
+                ]),
+                component,
+            )
+        };
+        self.expect("id")?;
+        stmt.insert("id".into(), Node::Expr(self.expr()?));
+        stmt.insert(
+            "components".into(),
+            Node::Object(object([(&component, self.record()?)])),
+        );
+        Ok(stmt)
     }
 
     fn update(&mut self, op: &str, span: Span, shadows_step: bool) -> PResult<Object> {
@@ -163,7 +271,11 @@ impl Parser<'_, '_> {
     }
 
     fn for_each(&mut self) -> PResult<Object> {
-        self.expect("node")?;
+        let edge = if self.eat("node") {
+            None
+        } else {
+            Some(self.binding_name()?)
+        };
         self.expect("in")?;
         let seed = self.expr()?;
         let direction = match self.text() {
@@ -173,12 +285,24 @@ impl Parser<'_, '_> {
             _ => return Err(self.here().span.error("expected ->, <- or <->")),
         };
         self.pos += 1;
+        let component = self.reference(SourceRole::Component)?;
+        if let Some(bind) = edge {
+            self.expect("scan")?;
+            let scan = self.count()?;
+            self.expect("limit")?;
+            return Ok(object([
+                ("op", plain("for_each_edge")),
+                ("bind", bind),
+                ("seed", Node::Expr(seed)),
+                ("direction", plain(direction)),
+                ("component", plain(component)),
+                ("scan", plain(scan)),
+                ("limit", plain(self.count()?)),
+            ]));
+        }
         let mut graph = object([
             ("direction", plain(direction)),
-            (
-                "edge_filter",
-                plain(json!({"primary_comp": self.reference(SourceRole::Component)?})),
-            ),
+            ("edge_filter", plain(json!({"primary_comp": component}))),
         ]);
         if self.eat("via") {
             self.note(SourceRole::EdgeFilter);

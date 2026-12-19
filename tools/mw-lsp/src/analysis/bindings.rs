@@ -17,7 +17,7 @@ impl Reference {
             Role::Event => &["event"],
             Role::Index => &["index"],
             Role::Hook => &["hook"],
-            Role::Primary => &["predicate", "capability"],
+            Role::Primary => &["fn"],
             _ => &[],
         }
     }
@@ -113,6 +113,8 @@ impl<'a> Context<'a> {
         self.global(self.path(self.item.tokens.start + 1, Role::Event))
     }
 
+    // Only legacy `via` and neighbor `where` start isolated environments.
+    // An `exists ... where` shares its outer scope.
     fn filter(&self) -> Option<Role> {
         self.item
             .roles
@@ -125,7 +127,86 @@ impl<'a> Context<'a> {
                         Role::EdgeFilter | Role::NodeFilter | Role::Statement | Role::LoopBody
                     )
             })
-            .and_then(|(_, r)| matches!(r, Role::EdgeFilter | Role::NodeFilter).then_some(*r))
+            .and_then(|&(i, r)| match r {
+                Role::EdgeFilter if self.before(i) == "via" => Some(r),
+                Role::NodeFilter => Some(r),
+                _ => None,
+            })
+    }
+
+    fn candidate(&self) -> Option<usize> {
+        let filter = self.last(self.at, Role::EdgeFilter)?;
+        if self.before(filter) != "where"
+            || self
+                .last(self.at, Role::Statement)
+                .is_some_and(|i| i >= filter)
+        {
+            return None;
+        }
+        // A filter cannot extend into a sibling argument, arm or guard.
+        let mut depth = 0usize;
+        for i in filter..self.at {
+            match self.text(i) {
+                "(" | "{" | "[" | "-[" => depth += 1,
+                ")" | "}" | "]" | "]->" => depth = depth.checked_sub(1)?,
+                "," | "=>" | "else" | "guard" if depth == 0 => return None,
+                _ => {}
+            }
+        }
+        let name = (self.item.tokens.start..filter)
+            .rev()
+            .find(|&i| self.text(i) == "-[")?
+            + 1;
+        (self.text(name) != ":").then_some(name)
+    }
+
+    // A create's initial component is not necessarily the last component
+    // mentioned: both endpoints and the ID can themselves be selectors.
+    fn initial_component(
+        &self,
+        stmt: usize,
+        end: usize,
+    ) -> Option<(Reference, usize, &'static str)> {
+        if self.has(stmt + 1, Role::Component) {
+            let path = self.path(stmt + 1, Role::Component);
+            return Some((path, path.name + 2, "node"));
+        }
+        let name = (stmt + 1..end).find(|&i| self.text(i) == "-[")? + 1;
+        self.has(name + 2, Role::Component)
+            .then(|| (self.path(name + 2, Role::Component), name, "edge"))
+    }
+
+    fn statement_locals(&self, locals: &mut Vec<Binding<'a>>) {
+        // Stop at the current statement: never expose its binding to its own
+        // initializer. Ignore statements inside blocks already closed.
+        let Some(end) = self.last(self.at, Role::Statement) else {
+            return;
+        };
+        let mut closed = 0usize;
+        let mut next = end;
+        for i in (self.item.tokens.start..end).rev() {
+            match self.text(i) {
+                "}" => closed += 1,
+                "{" => closed = closed.saturating_sub(1),
+                "let" | "create" if closed == 0 && self.has(i, Role::Statement) => {
+                    let binding = if self.text(i) == "let" {
+                        Some((i + 1, ""))
+                    } else {
+                        self.initial_component(i, next)
+                            .map(|(_, name, ty)| (name, ty))
+                    };
+                    if let Some((name, ty)) = binding.filter(|(name, _)| *name < next) {
+                        locals.push(Cow::Owned(Symbol::local(
+                            self.text(name),
+                            ty,
+                            Some(self.syntax.tokens[name].span),
+                        )));
+                    }
+                    next = i;
+                }
+                _ => {}
+            }
+        }
     }
 
     pub(super) fn locals(&self) -> Vec<Binding<'a>> {
@@ -162,11 +243,14 @@ impl<'a> Context<'a> {
                     locals.push(implicit("event", &event.name, self.item.tokens.start + 1));
                 }
             }
-            "capability" => locals.push(implicit("self", "ref", self.item.tokens.start + 1)),
-            "predicate" | "query" | "view" | "fn" | "property" | "action" => {
+            "query" | "view" | "fn" | "action" => {
                 locals.extend(self.decl.children.iter().map(Cow::Borrowed));
                 if let Some(owner) = self.last(self.at, Role::Owner) {
-                    locals.push(implicit("self", self.text(owner), owner));
+                    let mut receiver = implicit("self", self.text(owner), owner);
+                    if let Some(component) = self.global(self.path(owner, Role::Owner)) {
+                        receiver.to_mut().ty.clone_from(&component.ty);
+                    }
+                    locals.push(receiver);
                 }
                 if let Some(project) = self.last(self.at, Role::Project) {
                     if let Some(index) = self.last(project, Role::Index) {
@@ -184,7 +268,8 @@ impl<'a> Context<'a> {
             }
             if let Some(stmt) = self.last(open, Role::Statement) {
                 match self.text(stmt) {
-                    "for" => node = Some(stmt + 1),
+                    "for" if self.text(stmt + 1) == "node" => node = Some(stmt + 1),
+                    "for" => locals.push(implicit(self.text(stmt + 1), "edge", stmt + 1)),
                     "step" => step = Some(stmt),
                     _ => {}
                 }
@@ -198,7 +283,48 @@ impl<'a> Context<'a> {
                 locals.push(implicit(name, ty, i));
             }
         }
+        self.statement_locals(&mut locals);
+        if let Some(i) = self.candidate() {
+            locals.retain(|s| s.name != self.text(i));
+            locals.push(implicit(self.text(i), "edge", i));
+        }
         locals
+    }
+
+    // Resolve a direct edge binding, an edge field, or a declared edge
+    // result. Do not infer methods on node/ref or invent a source location.
+    pub(super) fn endpoints(&self, at: usize) -> Option<&'static [Symbol]> {
+        if self.before(at) != "." {
+            return None;
+        }
+        let receiver = at.checked_sub(2)?;
+        let ty = if self.text(receiver) == ")" {
+            let open = *open_delimiters(self.syntax, self.item, receiver).last()?;
+            if !self.has(open, Role::Arguments) {
+                return None;
+            }
+            let name = open.checked_sub(1)?;
+            self.named_call(name)?.ty.clone()
+        } else {
+            let path = self.reference(receiver)?;
+            let name = self.text(receiver);
+            if receiver == path.name && path.role == Role::Primary && path.start == path.name {
+                unique(self.locals().into_iter().filter(|s| s.name == name))?
+                    .ty
+                    .clone()
+            } else if receiver == path.name + 2 {
+                unique(
+                    self.members(path)
+                        .into_iter()
+                        .filter(|s| s.kind == "field" && s.name == name),
+                )?
+                .ty
+                .clone()
+            } else {
+                return None;
+            }
+        };
+        (ty == "edge").then_some(&symbols::ENDPOINTS[..])
     }
 
     pub(super) fn members(&self, path: Reference) -> Vec<&'a Symbol> {
@@ -259,6 +385,13 @@ impl<'a> Context<'a> {
 
     pub(super) fn callable(&self, open: usize) -> Option<&'a Symbol> {
         let name = open.checked_sub(1)?;
+        if let Some(endpoints) = self.endpoints(name) {
+            return endpoints.iter().find(|s| s.name == self.text(name));
+        }
+        self.named_call(name)
+    }
+
+    fn named_call(&self, name: usize) -> Option<&'a Symbol> {
         let path = self.reference(name)?;
         if name == path.name && path.role == Role::Primary {
             return self.global(path);
@@ -272,6 +405,9 @@ impl<'a> Context<'a> {
 
     pub(super) fn record(&self, open: usize) -> Option<&'a Symbol> {
         let stmt = self.last(open, Role::Statement)?;
+        if self.text(stmt) == "create" {
+            return self.global(self.initial_component(stmt, open)?.0);
+        }
         let path = self.reference(open.checked_sub(1)?)?;
         match (self.text(stmt), path.role) {
             ("patch", Role::Component) | ("emit", Role::Event) => self.global(path),
@@ -298,14 +434,9 @@ impl<'a> Context<'a> {
         if let Some(child) = self.decl.children.iter().find(|p| selected(p)) {
             return Some(Cow::Borrowed(child));
         }
-        if self.has(at, Role::ArgumentLabel) || self.has(at, Role::RecordKey) {
+        if self.has(at, Role::RecordKey) {
             let &open = self.opens.last()?;
-            let owner = if self.has(at, Role::ArgumentLabel) {
-                self.callable(open)
-            } else {
-                self.record(open)
-            };
-            if let Some(owner) = owner {
+            if let Some(owner) = self.record(open) {
                 return unique(owner.children.iter().filter(|p| p.name == name)).map(Cow::Borrowed);
             }
             if self.text(at + 1) != ":" {
@@ -315,6 +446,9 @@ impl<'a> Context<'a> {
         }
         if self.has(at, Role::OrderField) {
             return unique(self.locals().into_iter().filter(|s| s.name == name));
+        }
+        if let Some(endpoints) = self.endpoints(at) {
+            return endpoints.iter().find(|s| s.name == name).map(Cow::Borrowed);
         }
         let path = self.reference(at)?;
         if at < path.name {

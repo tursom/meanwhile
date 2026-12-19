@@ -20,7 +20,6 @@ impl Tree {
                     "binary" => 2,
                     _ => 1,
                 }),
-                keys: Vec::new(),
             },
             height: 0,
         }
@@ -37,51 +36,26 @@ impl Tree {
 }
 
 impl Parser<'_, '_> {
-    fn named_argument(&self) -> bool {
-        if !is_ident(self.text()) || self.peek(1).text != ":" {
-            return false;
-        }
-        // f(x:C.field) selects C, whereas f(k: event.x) supplies a label.
-        // A qualified function, unlike a component, ends in ::name(.
-        let mut i = 2;
-        let next = self.peek(i).text;
-        if next == "event" || !is_ident(next) || !matches!(self.peek(i + 1).text, "." | "::") {
-            return true;
-        }
-        while self.peek(i + 1).text == "." && is_ident(self.peek(i + 2).text) {
-            i += 2;
-        }
-        self.peek(i + 1).text == "::" && self.peek(i + 3).text == "("
-    }
-
-    fn arguments(&mut self, call: &mut Tree, positional: bool, depth: usize) -> PResult<()> {
+    fn arguments(&mut self, call: &mut Tree, depth: usize) -> PResult<()> {
         self.note(SourceRole::Arguments);
         self.expect("(")?;
-        let mut seen = BTreeSet::new();
-        let mut last = self.here().span;
         self.items(")", |p, t| {
-            last = t.span;
-            if !positional && p.named_argument() {
-                p.note(SourceRole::ArgumentLabel);
-                let key = p.ident()?;
-                p.expect(":")?;
-                if !seen.insert(key) {
-                    return Err(t.span.error(format!("duplicate argument {key}")));
-                }
-                call.expr.keys.push(key.to_owned());
+            // A colon can still start a component selector: f(x:C.field).
+            if is_ident(t.text) && p.peek(1).text == ":" && !matches!(p.peek(3).text, "." | "::") {
+                return Err(t
+                    .span
+                    .error("expected positional arguments in declaration order"));
             }
             call.push(p.expression(1, depth + 1)?)
-        })?;
-        if !seen.is_empty() && seen.len() != call.expr.args.len() {
-            return Err(last.error("cannot mix positional and named arguments"));
-        }
-        Ok(())
+        })
     }
 
     fn primary(&mut self, depth: usize) -> PResult<Tree> {
         self.note(SourceRole::Primary);
         let t = self.here();
         match t.text {
+            "match" => self.match_expression(depth),
+            "exists" => self.exists_expression(depth),
             "(" => {
                 self.pos += 1;
                 let inner = self.expression(1, depth + 1)?;
@@ -111,9 +85,8 @@ impl Parser<'_, '_> {
                 if name == "event" && self.eat(".") {
                     Ok(Tree::new(t.span, "var", format!("event.{}", self.ident()?)))
                 } else if self.text() == "(" {
-                    let positional = builtin(&name);
                     let mut call = Tree::new(t.span, "call", name);
-                    self.arguments(&mut call, positional, depth)?;
+                    self.arguments(&mut call, depth)?;
                     Ok(call)
                 } else if name.contains('.') {
                     Err(t.span.error("expected a qualified call"))
@@ -125,7 +98,21 @@ impl Parser<'_, '_> {
     }
 
     fn selectors(&mut self, mut lhs: Tree, depth: usize) -> PResult<Tree> {
-        while self.eat(":") {
+        loop {
+            if self.text() == "." && matches!(self.peek(1).text, "source" | "target") {
+                self.pos += 1;
+                let endpoint = self.here();
+                self.pos += 1;
+                self.expect("(")?;
+                self.expect(")")?;
+                let mut access = Tree::new(endpoint.span, "endpoint", endpoint.text);
+                access.push(lhs)?;
+                lhs = access;
+                continue;
+            }
+            if !self.eat(":") {
+                break;
+            }
             let component = self.here().span;
             let mut name = self.reference(SourceRole::Component)?;
             if self.text() == "{" {
@@ -141,7 +128,7 @@ impl Parser<'_, '_> {
             let mut access = Tree::new(member, if method { "method" } else { "field" }, name);
             access.push(lhs)?;
             if method {
-                self.arguments(&mut access, true, depth)?;
+                self.arguments(&mut access, depth)?;
             }
             lhs = access;
         }
@@ -152,6 +139,94 @@ impl Parser<'_, '_> {
                 .error("component access requires entity:Component.member"));
         }
         Ok(lhs)
+    }
+
+    // Keep the subject and each arm exactly once. A pattern without literals
+    // denotes `_`; a conditions arm carries a bool expression in its place.
+    fn match_expression(&mut self, depth: usize) -> PResult<Tree> {
+        let span = self.here().span;
+        self.pos += 1;
+        let subject = self.text() != "{";
+        let mut tree = Tree::new(span, if subject { "match" } else { "conditions" }, "");
+        if subject {
+            tree.push(self.expression(1, depth + 1)?)?;
+        }
+        self.expect("{")?;
+        let mut fallback = false;
+        let mut seen = BTreeSet::new();
+        self.items("}", |p, token| {
+            if fallback {
+                return Err(token.span.error("match wildcard must be last"));
+            }
+            let mut test = Tree::new(token.span, "pattern", "");
+            if p.eat("_") {
+                fallback = true;
+            } else if subject {
+                loop {
+                    let start = p.here();
+                    let literal = p.literal(0)?;
+                    if literal.is_array() {
+                        return Err(start.span.error("expected scalar match pattern"));
+                    }
+                    let text = literal.to_string();
+                    if !seen.insert(text.clone()) {
+                        return Err(start.span.error("duplicate match pattern"));
+                    }
+                    test.push(Tree::new(start.span, "literal", text))?;
+                    if !p.eat("|") {
+                        break;
+                    }
+                }
+            } else {
+                test = p.expression(1, depth + 1)?;
+            }
+            tree.push(test)?;
+            p.expect("=>")?;
+            tree.push(p.expression(1, depth + 1)?)
+        })?;
+        if tree.expr.args.len() < 2 || !subject && !fallback {
+            return Err(span.error("match requires arms and condition matches require a final _"));
+        }
+        Ok(tree)
+    }
+
+    fn exists_expression(&mut self, depth: usize) -> PResult<Tree> {
+        let span = self.here().span;
+        self.pos += 1;
+        let start = self.expression(1, depth + 1)?;
+        self.expect("-[")?;
+        let binding = if self.text() == ":" {
+            ""
+        } else {
+            self.ident()?
+        };
+        if super::declarations::reserved(binding) {
+            return Err(span.error("reserved edge binding"));
+        }
+        self.expect(":")?;
+        let mut tree = Tree::new(span, "exists", self.reference(SourceRole::Component)?);
+        self.expect("]->")?;
+        tree.push(start)?;
+        tree.push(self.expression(5, depth + 1)?)?;
+        let mut filter = if self.eat("where") {
+            self.note(SourceRole::EdgeFilter);
+            self.expression(1, depth + 1)?
+        } else {
+            Tree::new(span, "literal", "true")
+        };
+        // Bind only references in the filter, never either endpoint.
+        let mut pending = vec![&mut filter.expr];
+        while let Some(e) = pending.pop() {
+            if e.kind == "exists" {
+                return Err(e.span.error("nested exists filters are unsupported"));
+            }
+            if e.kind == "var" && e.name == binding {
+                e.kind = "candidate";
+            }
+            pending.extend(&mut e.args);
+        }
+        tree.push(filter)?;
+        Ok(tree)
     }
 
     fn expression(&mut self, minimum: u8, depth: usize) -> PResult<Tree> {

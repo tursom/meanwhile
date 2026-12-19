@@ -1,4 +1,4 @@
-//! Resolve local component members and lower MW to ordinary blueprint/2 JSON.
+//! Resolve ordinary functions and component members, then lower MW to blueprint/2 JSON.
 use super::ir::*;
 use super::{builtin, precedence, Diagnostic, Document, ExternalCall, Span};
 use serde_json::{json, Map, Value};
@@ -29,25 +29,18 @@ struct Symbol<'a> {
 
 struct Lower<'a> {
     doc: Document,
-    predicates: BTreeMap<&'a str, &'a Map<String, Value>>,
-    capabilities: BTreeSet<&'a str>,
+    // Ordinary functions use bare names, component members use Component.name.
     symbols: BTreeMap<String, Symbol<'a>>,
     checked: BTreeSet<String>,
     calls: Vec<String>,
+    // Fresh slots for each expansion of member action locals.
+    next_local: usize,
     remaining: usize,
     output: usize,
     metadata: usize,
 }
 
-const SECTIONS: [&str; 7] = [
-    "capabilities",
-    "predicates",
-    "indexes",
-    "actions",
-    "queries",
-    "views",
-    "reactions",
-];
+const SECTIONS: [&str; 5] = ["indexes", "actions", "queries", "views", "reactions"];
 
 pub(super) fn lower(parsed: Parsed) -> Result<Document, Diagnostic> {
     let mut lower = Lower {
@@ -57,39 +50,18 @@ pub(super) fn lower(parsed: Parsed) -> Result<Document, Diagnostic> {
             external_calls: Vec::new(),
             validation_actions: BTreeMap::new(),
         },
-        predicates: BTreeMap::new(),
-        capabilities: BTreeSet::new(),
         symbols: BTreeMap::new(),
         checked: BTreeSet::new(),
         calls: Vec::new(),
+        next_local: 0,
         remaining: 200_000,
         output: 8 << 20,
         metadata: 64 << 20,
     };
     // Make the entire local namespace visible before rendering any expressions.
     for d in &parsed.declarations {
-        match d.section.as_str() {
-            "predicates" => {
-                let params = json_value(&d.spec["params"]).as_object().unwrap();
-                lower.predicates.insert(&d.name, params);
-            }
-            "capabilities" => {
-                lower.capabilities.insert(&d.name);
-            }
-            section if !SECTIONS.contains(&section) => lower.declaration(d)?,
-            _ => {}
-        }
-    }
-    for section in ["predicates", "capabilities"] {
-        for d in parsed.declarations.iter().filter(|d| d.section == section) {
-            let name = &d.name;
-            if name.starts_with("__mw_") || builtin(name) || matches!(name.as_str(), "get" | "has")
-            {
-                return Err(lower
-                    .doc
-                    .locate(&format!("{section}.{name}"))
-                    .error(format!("reserved function name {name}")));
-            }
+        if !SECTIONS.contains(&d.section.as_str()) {
+            lower.declaration(d)?;
         }
     }
     lower.declare_members(&parsed.members)?;
@@ -131,12 +103,17 @@ fn guards(spec: &Object) -> &[Node] {
 }
 
 fn member_key(m: &Member) -> String {
-    format!("{}.{}", m.component, m.name)
+    if m.component.is_empty() {
+        m.name.clone()
+    } else {
+        format!("{}.{}", m.component, m.name)
+    }
 }
 
 // A leading stored-field read already fails if the component is absent.
 fn first_read(mut e: &Expr, owner: &str, fields: &Value) -> bool {
-    while matches!(e.kind, "binary" | "unary" | "call") && e.keys.is_empty() && !e.args.is_empty() {
+    // Only the subject of a value match is guaranteed to run before its arms.
+    while matches!(e.kind, "binary" | "unary" | "call" | "match") && !e.args.is_empty() {
         e = &e.args[0];
     }
     e.kind == "field"
@@ -175,6 +152,17 @@ impl<'a> Lower<'a> {
         for m in members {
             let key = member_key(m);
             let component = &m.component;
+            if component.is_empty() {
+                self.symbols.insert(
+                    key,
+                    Symbol {
+                        member: m,
+                        name: m.name.clone(),
+                        checked_by_read: false,
+                    },
+                );
+                continue;
+            }
             let Some(comp) = self.doc.doc["components"].get(component) else {
                 return Err(m.span.error(format!("unknown local component {component}")));
             };
@@ -204,10 +192,16 @@ impl<'a> Lower<'a> {
         for m in members {
             let symbol = self.symbols[&member_key(m)].name.clone();
             // Numeric names keep positional order in the native compiler's ordered maps.
-            let mut params = json!({"p00000": self.receiver(m)});
-            let mut bindings = BTreeMap::from([("self".to_owned(), "p00000".to_owned())]);
-            for (i, (name, ty)) in m.params.iter().enumerate() {
-                let slot = format!("p{:05}", i + 1);
+            let mut params = json!({});
+            let mut bindings = BTreeMap::new();
+            let mut present = BTreeSet::new();
+            if !m.component.is_empty() {
+                params["p00000"] = self.receiver(m).into();
+                bindings.insert("self".into(), "p00000".into());
+                present.insert(("p00000".into(), m.component.clone()));
+            }
+            for (name, ty) in &m.params {
+                let slot = super::parameter_slot(bindings.len());
                 params[&slot] = Value::String(ty.clone());
                 bindings.insert(name.clone(), slot);
             }
@@ -216,10 +210,14 @@ impl<'a> Lower<'a> {
             } else {
                 let mut scope = Scope {
                     bindings: Some(&bindings),
-                    present: BTreeSet::from([("p00000".into(), m.component.clone())]),
+                    present,
                     ..Scope::default()
                 };
-                let result = self.render(expression(&m.spec["expr"]), &mut scope)?;
+                let body = expression(&m.spec["expr"]);
+                let result = self.render(body, &mut scope)?;
+                self.doc
+                    .locations
+                    .insert(format!("predicates.{symbol}.expr"), body.span);
                 // An identity predicate enforces the declared result type.
                 let check = format!("__mw_result{symbol}");
                 self.helper(

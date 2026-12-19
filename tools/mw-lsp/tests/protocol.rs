@@ -148,19 +148,25 @@ fn dependency_edits_recheck_the_unchanged_root_and_close_restores_disk() {
     let root = dir.path().join("含 空格 🦀");
     let path = root.join("packs/demo/library/blueprint.mw");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let dep = "pack demo.library @1\npredicate owns(item: node) = item == item";
+    let dep = "pack demo.library @1\nfn 持有(物品: node) -> bool { return 物品 == 物品 }";
     fs::write(&path, dep).unwrap();
     let main = uri(&root.join("main.mw"));
     let library = uri(&path);
     let mut c = Client::start(&root);
-    let source="pack demo.app @1\nuse demo.library @1\npredicate test(a: node) = demo.library::owns(item: a)";
+    let source="pack demo.app @1\nuse demo.library @1\nfn 验证(a: node) -> bool { return demo.library::持有(a) }";
     c.open(&main, source);
     assert!(c.check(&main).contains("检查通过"));
     c.open(&library, dep);
-    c.edit(&library, 2, &dep.replace("item", "actor"));
+    c.edit(&library, 2, &dep.replace("物品", "对象"));
+    assert!(c.check(&main).contains("检查通过"));
+    c.edit(
+        &library,
+        3,
+        &dep.replace("物品: node", "物品: node, 人: node"),
+    );
     let report = c.check(&main);
     assert!(
-        report.contains("未保存") && report.contains("named arguments"),
+        report.contains("未保存") && report.contains("expects 2 arguments"),
         "{report}"
     );
     let published = c.diagnostics(&main);
@@ -182,11 +188,44 @@ fn dependency_edits_recheck_the_unchanged_root_and_close_restores_disk() {
 }
 
 #[test]
+fn migration_diagnostics_and_chinese_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::start(dir.path());
+    let file = "untitled:Migration.mw";
+    let prefix = "pack demo @1\r\nfn 判断(条件: bool) -> bool { return ";
+    c.open(file, &format!("{prefix}choose(条件, true, false) }}"));
+    let report = c.check(file);
+    assert!(
+        report.contains("choose") && report.contains("match"),
+        "{report}"
+    );
+    assert_eq!(
+        c.diagnostics(file)["diagnostics"][0]["range"]["start"],
+        json!({"line":1,"character":prefix.lines().nth(1).unwrap().encode_utf16().count()})
+    );
+    for (i, old) in ["predicate", "property", "capability"].iter().enumerate() {
+        c.edit(file, i as i32 + 2, &format!("pack demo @1\n{old} 规则"));
+        let report = c.check(file);
+        assert!(report.contains(old) && report.contains("fn"), "{report}");
+    }
+    c.edit(
+        file,
+        5,
+        &format!("{prefix}match {{ 条件 => true, _ => false }} }}"),
+    );
+    assert!(c.check(file).contains("检查通过"));
+    assert_eq!(c.diagnostics(file)["diagnostics"], json!([]));
+    let location = c.feature("definition", file, &format!("{prefix}match {{ 条"));
+    assert_eq!(location["range"]["start"], json!({"line":1,"character":6}));
+    c.shutdown();
+}
+
+#[test]
 fn unicode_positions_debounce_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Client::start(dir.path());
     let file = "untitled:Test.mw";
-    let prefix = "pack demo.app @1\r\ncomponent C on node { title: str = '你好🦀' } ";
+    let prefix = "pack demo.app @1\r\ncomponent 消息 on node { 标题: str = '你好🦀' } ";
     c.open(file, prefix);
     c.edit(file, 2, &format!("{prefix}!"));
     c.edit(file, 3, &format!("{prefix}~"));
@@ -232,15 +271,17 @@ fn authoring_flow_with_real_inventory() {
     c.open(&file, &source);
     let imports = c.feature("completion", &file, &source);
     assert_eq!(imports[0]["textEdit"]["newText"], "std.inventory @1");
-    source.push_str("inventory @1\npredicate test(item: node) = item:std.inventory::Placement.");
+    source.push_str(
+        "inventory @1\nfn test(item: node) -> bool { return item:std.inventory::Placement.",
+    );
     c.edit(&file, 2, &source);
     let fields = c.feature("completion", &file, &source);
     for field in ["worn", "at", "relation"] {
         assert!(fields.to_string().contains(field), "{fields}");
     }
-    source.push_str("worn");
+    source.push_str("worn }");
     c.edit(&file, 3, &source);
-    let prefix = &source[..source.len() - 1];
+    let prefix = &source[..source.len() - 3];
     let definition = c.feature("definition", &file, prefix);
     let location = if definition.is_array() {
         &definition[0]
@@ -258,7 +299,8 @@ fn authoring_flow_with_real_inventory() {
         .feature("documentSymbol", &file, prefix)
         .to_string()
         .contains("test"));
-    source.push_str(" and std.inventory::owns(actor: item, ");
+    source.truncate(source.len() - 2);
+    source.push_str(" and std.inventory::owns(item, ");
     c.edit(&file, 4, &source);
     let signature = c.feature("signatureHelp", &file, &source);
     assert!(signature["signatures"][0]["label"]

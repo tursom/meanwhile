@@ -153,55 +153,73 @@ component Account on node {
     removed: int min 0 max 9007199254740991,
 }
 
-predicate adult(actor: node) = actor has Participant and actor:Participant.adult
+fn adult(actor: node) -> bool {
+    return actor has Participant and actor:Participant.adult
+}
 
-predicate consent_state(state: str) =
-    state == 'negotiating' or state == 'willing' or state == 'conditional' or state == 'unsure'
+fn consent_state(state: str) -> bool {
+    return state == 'negotiating' or state == 'willing' or state == 'conditional' or state == 'unsure'
         or state == 'paused' or state == 'withdrawn'
+}
 
-predicate willing(actor: node, scope: str) =
-    adult(actor: actor) and actor has Consent and actor:Consent.state == 'willing' and scope != ''
+fn willing(actor: node, scope: str) -> bool {
+    return adult(actor) and actor has Consent and actor:Consent.state == 'willing' and scope != ''
         and actor:Consent.scope == scope
+}
 
-predicate endpoint(actor: node, pair: edge) =
-    adult(actor: actor) and pair has Pair and pair:Pair.first != pair:Pair.second
+fn endpoint(actor: node, pair: edge) -> bool {
+    return adult(actor) and pair has Pair and pair:Pair.first != pair:Pair.second
         and (actor == pair:Pair.first or actor == pair:Pair.second)
+}
 
-predicate confirmed(pair: edge) =
-    pair has RiskAgreement and pair:RiskAgreement.state == 'active'
+fn confirmed(pair: edge) -> bool {
+    return pair has RiskAgreement and pair:RiskAgreement.state == 'active'
         and pair:RiskAgreement.consent == 'confirmed'
-        and willing(actor: pair:Pair.first, scope: pair:RiskAgreement.scope)
-        and willing(actor: pair:Pair.second, scope: pair:RiskAgreement.scope)
+        and willing(pair:Pair.first, pair:RiskAgreement.scope)
+        and willing(pair:Pair.second, pair:RiskAgreement.scope)
         and pair:RiskAgreement.first_revision == pair:Pair.first:Consent.revision
         and pair:RiskAgreement.second_revision == pair:Pair.second:Consent.revision
+}
 
-predicate relation_state(state: str) =
-    state == 'negotiating' or state == 'active' or state == 'paused' or state == 'ended'
+fn relation_state(state: str) -> bool {
+    return state == 'negotiating' or state == 'active' or state == 'paused' or state == 'ended'
+}
 
-predicate usage(part: node) = choose(part has PartUsage, part:PartUsage.uses, 0)
+fn usage(part: node) -> int {
+    return match { part has PartUsage => part:PartUsage.uses, _ => 0 }
+}
 
-predicate complete(device: node) =
-    device has Coupling and device:Coupling.a != device
+fn complete(device: node) -> bool {
+    return device has Coupling and device:Coupling.a != device
         and (device:Coupling.ends == 1
             or (device:Coupling.b != device and device:Coupling.b != device:Coupling.a))
+}
 
-predicate attached(device: node) = device:Coupling.a != device or device:Coupling.b != device
+fn attached(device: node) -> bool {
+    return device:Coupling.a != device or device:Coupling.b != device
+}
 
-predicate controls(actor: node, device: node) =
-    adult(actor: actor) and std.inventory::owns(actor: actor, item: device) and device has DeviceControl
+fn controls(actor: node, device: node) -> bool {
+    return adult(actor) and std.inventory::owns(actor, device) and device has DeviceControl
+}
 
-predicate valid_account(account: node) =
-    account has Account and valid_substance(kind: account:Account.substance)
+fn valid_account(account: node) -> bool {
+    return account has Account and valid_substance(account:Account.substance)
+}
 
-predicate valid_substance(kind: str) =
-    kind == 'semen' or kind == 'precum' or kind == 'vaginal_fluid' or kind == 'squirting_fluid'
+fn valid_substance(kind: str) -> bool {
+    return kind == 'semen' or kind == 'precum' or kind == 'vaginal_fluid' or kind == 'squirting_fluid'
         or kind == 'saliva' or kind == 'urine' or kind == 'sweat' or kind == 'tears'
         or kind == 'breast_milk' or kind == 'blood' or kind == 'mucus' or kind == 'intestinal_fluid'
         or kind == 'lubricant' or kind == 'wax' or kind == 'oil' or kind == 'other'
+}
 
-predicate overflow(account: node, amount: int) =
-    choose(account:Account.capacity == 0, 0,
-        clamp(account:Account.current + amount - account:Account.capacity, 0, amount))
+fn overflow(account: node, amount: int) -> int {
+    return match {
+        account:Account.capacity == 0 => 0,
+        _ => clamp(account:Account.current + amount - account:Account.capacity, 0, amount),
+    }
+}
 
 event ConsentChanged(actor: node, state: str)
 event Signed(pair: edge)
@@ -213,19 +231,19 @@ event Transfer(source: node, target: node, amount: int)
 event Output(source: node, target: node, amount: int)
 
 action SetConsent(actor: node, state: str, scope: str, note: str) requires write {
-    guard adult(actor: actor) and consent_state(state: state)
+    guard adult(actor) and consent_state(state)
 
     patch actor:Consent {
         state,
         scope,
         note,
-        revision: choose(actor has Consent, actor:Consent.revision + 1, 1),
+        revision: match { actor has Consent => actor:Consent.revision + 1, _ => 1 },
     }
     emit ConsentChanged { actor, state }
 }
 
 action SetConsentState(actor: node, state: str) requires write {
-    guard adult(actor: actor) and actor has Consent and consent_state(state: state)
+    guard adult(actor) and actor has Consent and consent_state(state)
 
     patch actor:Consent { state, revision: actor:Consent.revision + 1 }
     emit ConsentChanged { actor, state }
@@ -233,7 +251,7 @@ action SetConsentState(actor: node, state: str) requires write {
 
 action SetBoundaries(actor: node, safeword: str, hard_limits: str, soft_limits: str,
     aftercare_note: str) requires write {
-    guard adult(actor: actor)
+    guard adult(actor)
     patch actor:Boundaries { safeword, hard_limits, soft_limits, aftercare_note }
 }
 
@@ -246,12 +264,12 @@ action SignalStop(actor: node, signal: str) requires write {
 }
 
 action SetSubspace(actor: node, depth: int, drop_risk: int) requires write {
-    guard adult(actor: actor) and depth >= 0 and depth <= 100 and drop_risk >= 0 and drop_risk <= 100
+    guard adult(actor) and depth >= 0 and depth <= 100 and drop_risk >= 0 and drop_risk <= 100
     patch actor:Subspace { depth, drop_risk }
 }
 
 action SetAftercare(actor: node, level: str, state: str, notes: str) requires write {
-    guard adult(actor: actor)
+    guard adult(actor)
     guard level == 'none' or level == 'light' or level == 'standard' or level == 'intensive'
     guard state == 'pending' or state == 'in_progress' or state == 'complete'
     patch actor:Aftercare { level, state, notes }
@@ -259,7 +277,7 @@ action SetAftercare(actor: node, level: str, state: str, notes: str) requires wr
 
 action SetRelationship(actor: node, pair: edge, structure: str, exclusivity: str, state: str,
     agreement: str) requires write {
-    guard endpoint(actor: actor, pair: pair) and relation_state(state: state)
+    guard endpoint(actor, pair) and relation_state(state)
     guard exclusivity == 'exclusive' or exclusivity == 'limited' or exclusivity == 'open'
     guard structure == 'monogamy' or structure == 'polyamory' or structure == 'open'
         or structure == 'swinging' or structure == 'group' or structure == 'ownership'
@@ -268,7 +286,7 @@ action SetRelationship(actor: node, pair: edge, structure: str, exclusivity: str
 }
 
 action SetPowerExchange(actor: node, pair: edge, dynamic: str, protocol: str, state: str) requires write {
-    guard endpoint(actor: actor, pair: pair) and relation_state(state: state)
+    guard endpoint(actor, pair) and relation_state(state)
     guard protocol == 'light' or protocol == 'standard' or protocol == 'strict'
     guard dynamic == 'dom_sub' or dynamic == 'master_slave' or dynamic == 'owner_pet'
         or dynamic == 'brat_tamer' or dynamic == 'primal' or dynamic == 'other'
@@ -277,7 +295,7 @@ action SetPowerExchange(actor: node, pair: edge, dynamic: str, protocol: str, st
 
 action DraftAgreement(actor: node, pair: edge, risk_level: str, scope: str, safe_limit: str,
     stop_signal: str, recovery_plan: str) requires write {
-    guard endpoint(actor: actor, pair: pair)
+    guard endpoint(actor, pair)
     guard risk_level == 'low' or risk_level == 'moderate' or risk_level == 'high' or risk_level == 'extreme'
     guard scope != '' and safe_limit != '' and stop_signal != '' and recovery_plan != ''
     patch pair:RiskAgreement {
@@ -294,34 +312,40 @@ action DraftAgreement(actor: node, pair: edge, risk_level: str, scope: str, safe
 }
 
 action ConfirmAgreement(actor: node, pair: edge) requires write {
-    guard endpoint(actor: actor, pair: pair) and pair has RiskAgreement
-        and willing(actor: actor, scope: pair:RiskAgreement.scope)
+    guard endpoint(actor, pair) and pair has RiskAgreement
+        and willing(actor, pair:RiskAgreement.scope)
     guard pair:RiskAgreement.state == 'draft'
-    guard choose(actor == pair:Pair.first, pair:RiskAgreement.first_revision,
-        pair:RiskAgreement.second_revision) != actor:Consent.revision
+    guard match {
+        actor == pair:Pair.first => pair:RiskAgreement.first_revision,
+        _ => pair:RiskAgreement.second_revision,
+    } != actor:Consent.revision
 
     patch pair:RiskAgreement {
-        first_revision: choose(actor == pair:Pair.first, actor:Consent.revision,
-            pair:RiskAgreement.first_revision),
-        second_revision: choose(actor == pair:Pair.second, actor:Consent.revision,
-            pair:RiskAgreement.second_revision),
+        first_revision: match {
+            actor == pair:Pair.first => actor:Consent.revision,
+            _ => pair:RiskAgreement.first_revision,
+        },
+        second_revision: match {
+            actor == pair:Pair.second => actor:Consent.revision,
+            _ => pair:RiskAgreement.second_revision,
+        },
     }
     emit Signed { pair }
 }
 
 action RevokeAgreement(actor: node, pair: edge) requires write {
-    guard endpoint(actor: actor, pair: pair) and pair has RiskAgreement
+    guard endpoint(actor, pair) and pair has RiskAgreement
     patch pair:RiskAgreement { state: 'ended', consent: 'revoked' }
 }
 
 action RecordUse(actor: node, part: node, times: int) requires write {
-    guard adult(actor: actor) and part has Part and adult(actor: part:Part.owner)
-    guard times > 0 and times <= 9007199254740991 - usage(part: part)
-    patch part:PartUsage { uses: usage(part: part) + times }
+    guard adult(actor) and part has Part and adult(part:Part.owner)
+    guard times > 0 and times <= 9007199254740991 - usage(part)
+    patch part:PartUsage { uses: usage(part) + times }
 }
 
 action Stimulate(subject: node, arousal: int, pleasure: int, overstimulation: int) requires write {
-    guard adult(actor: subject) and subject has Arousal
+    guard adult(subject) and subject has Arousal
         and (arousal > 0 or pleasure > 0 or overstimulation > 0)
     guard arousal >= 0 and arousal <= 100 - subject:Arousal.arousal
     guard pleasure >= 0 and pleasure <= 100 - subject:Arousal.pleasure
@@ -334,13 +358,13 @@ action Stimulate(subject: node, arousal: int, pleasure: int, overstimulation: in
 }
 
 action RecordClimax(subject: node) requires write {
-    guard adult(actor: subject) and subject has Climax
+    guard adult(subject) and subject has Climax
     guard subject:Climax.phase == 'aroused' or subject:Climax.phase == 'edging'
     patch subject:Climax { phase: 'climax', orgasms: subject:Climax.orgasms + 1 }
 }
 
 action Recover(subject: node, minutes: int) requires write {
-    guard adult(actor: subject) and subject has Recovery and minutes > 0 and minutes <= 9007199254740991
+    guard adult(subject) and subject has Recovery and minutes > 0 and minutes <= 9007199254740991
     guard subject:Recovery.fatigue > 0 or subject:Recovery.soreness > 0 or subject:Recovery.cooldown > 0
     patch subject:Recovery {
         fatigue: max_non_null(0, subject:Recovery.fatigue - minutes),
@@ -357,8 +381,8 @@ action Stretch(part: node, diameter: int) requires write {
 
 action MaterializeToy(actor: node, device: node, name: str, kind: str, length: int, girth: int, ends: int,
     through: bool, max_intensity: int, max_pressure: int) requires write {
-    guard adult(actor: actor) and actor has std.inventory::Carrier
-        and std.inventory::vacant(item: device, purpose: 'intimacy')
+    guard adult(actor) and actor has std.inventory::Carrier
+        and std.inventory::vacant(device, 'intimacy')
     guard name != '' and len(name) <= 256 and kind != '' and length > 0 and girth > 0
     guard ends == 1 or ends == 2
     guard max_intensity >= 0 and max_intensity <= 100 and max_pressure >= 0 and max_pressure <= 100
@@ -382,22 +406,22 @@ action MaterializeToy(actor: node, device: node, name: str, kind: str, length: i
 }
 
 action SetDeviceIntensity(actor: node, device: node, intensity: int) requires write {
-    guard controls(actor: actor, device: device) and intensity >= 0
+    guard controls(actor, device) and intensity >= 0
         and intensity <= device:DeviceControl.max_intensity
-    guard intensity < device:DeviceControl.intensity or willing(actor: actor, scope: 'device')
+    guard intensity < device:DeviceControl.intensity or willing(actor, 'device')
     guard intensity != device:DeviceControl.intensity
     set device:DeviceControl.intensity = intensity
 }
 
 action SetDeviceMode(actor: node, device: node, mode: str) requires write {
-    guard controls(actor: actor, device: device) and device:DeviceControl.mode != mode
-    guard mode == 'off' or willing(actor: actor, scope: 'device')
+    guard controls(actor, device) and device:DeviceControl.mode != mode
+    guard mode == 'off' or willing(actor, 'device')
     guard mode == 'off' or mode == 'manual' or mode == 'continuous' or mode == 'pulsed' or mode == 'remote'
-    patch device:DeviceControl { mode, state: choose(mode == 'off', 'stored', 'active') }
+    patch device:DeviceControl { mode, state: match { mode == 'off' => 'stored', _ => 'active' } }
 }
 
 action CleanDevice(actor: node, device: node, note: str) requires write {
-    guard std.inventory::owns(actor: actor, item: device) and std.inventory::movable(item: device)
+    guard std.inventory::owns(actor, device) and std.inventory::movable(device)
         and device has DeviceHygiene
     guard device:DeviceHygiene.state != 'clean' or device:DeviceHygiene.uses_since_clean > 0
     patch device:DeviceHygiene { state: 'clean', uses_since_clean: 0, note }
@@ -422,8 +446,8 @@ action DetachCouplingEnd(actor: node, device: node, target: node, end: str) requ
 }
 
 action LockCoupling(actor: node, device: node) requires write {
-    guard complete(device: device) and not device:Coupling.locked and actor == device:Coupling.keyholder
-    guard controls(actor: actor, device: device) and willing(actor: actor, scope: 'device')
+    guard complete(device) and not device:Coupling.locked and actor == device:Coupling.keyholder
+    guard controls(actor, device) and willing(actor, 'device')
     set device:Coupling.locked = true
 }
 
@@ -433,31 +457,31 @@ action UnlockCoupling(actor: node, device: node) requires write {
 }
 
 action ApplyCouplingPressure(actor: node, device: node, pressure: int) requires write {
-    guard controls(actor: actor, device: device) and complete(device: device)
+    guard controls(actor, device) and complete(device)
         and pressure != device:Coupling.pressure
-    guard pressure < device:Coupling.pressure or willing(actor: actor, scope: 'device')
+    guard pressure < device:Coupling.pressure or willing(actor, 'device')
     guard pressure >= 0 and pressure <= device:Coupling.max_pressure
     set device:Coupling.pressure = pressure
 }
 
 action SetCouplingChannel(actor: node, device: node, channel: str) requires write {
-    guard controls(actor: actor, device: device) and device has Coupling and device:Coupling.through
-    guard channel == 'blocked' or willing(actor: actor, scope: 'device')
+    guard controls(actor, device) and device has Coupling and device:Coupling.through
+    guard channel == 'blocked' or willing(actor, 'device')
     guard device:Coupling.channel != channel and (channel == 'open' or channel == 'blocked')
     set device:Coupling.channel = channel
 }
 
 action SetAccountCapacity(account: node, capacity: int) requires write {
-    guard valid_account(account: account) and capacity >= 0 and capacity <= 9007199254740991
+    guard valid_account(account) and capacity >= 0 and capacity <= 9007199254740991
         and capacity != account:Account.capacity
     set account:Account.capacity = capacity
 }
 
 action ApplyFlow(account: node, flow: str, amount: int) requires write {
-    guard valid_account(account: account) and amount > 0 and amount <= 9007199254740991
+    guard valid_account(account) and amount > 0 and amount <= 9007199254740991
     guard flow == 'produce' or flow == 'receive' or flow == 'emit' or flow == 'leak' or flow == 'remove'
         or flow == 'transfer_out'
-    emit Credit { account, amount, flow, excess: overflow(account: account, amount: amount) }
+    emit Credit { account, amount, flow, excess: overflow(account, amount) }
 }
 
 action TransferAccount(source: node, target: node, amount: int) requires write {
@@ -479,16 +503,16 @@ action Ingest(source: node, target: node, amount: int, route: str, mode: str) re
 }
 
 action TransferThroughCoupling(source: node, via: node, target: node, amount: int) requires write {
-    guard valid_account(account: via) and via:Account.owner has Coupling
+    guard valid_account(via) and via:Account.owner has Coupling
         and via:Account.owner:Coupling.through
     guard via:Account.owner:Coupling.channel == 'open'
-    guard willing(actor: via:Account.owner:std.inventory::Placement.at, scope: 'device')
+    guard willing(via:Account.owner:std.inventory::Placement.at, 'device')
         and via:Account.owner:std.inventory::Placement.relation == 'carried'
-    guard valid_account(account: source) and valid_account(account: target)
+    guard valid_account(source) and valid_account(target)
         and source:Account.owner != target:Account.owner
     guard source:Account.substance == via:Account.substance and source != via and amount > 0
         and amount <= 9007199254740991
-    guard overflow(account: via, amount: amount) == 0
+    guard overflow(via, amount) == 0
 
     emit Debit { account: source, amount, flow: 'emit' }
     emit Credit { account: via, amount, flow: 'receive', excess: 0 }
@@ -513,13 +537,13 @@ on Output when event.source != event.target {
 }
 
 on Output {
-    check valid_account(account: event.source) and valid_account(account: event.target)
+    check valid_account(event.source) and valid_account(event.target)
         and event.source:Account.substance == event.target:Account.substance
     emit Credit {
         account: event.target,
         amount: event.amount,
-        flow: choose(event.source == event.target, 'produce', 'receive'),
-        excess: overflow(account: event.target, amount: event.amount),
+        flow: match { event.source == event.target => 'produce', _ => 'receive' },
+        excess: overflow(event.target, event.amount),
     }
 }
 
@@ -533,16 +557,16 @@ on ConsentChanged when (event.state == 'paused' or event.state == 'withdrawn')
     }
 }
 
-on Signed when willing(actor: event.pair:Pair.first, scope: event.pair:RiskAgreement.scope)
-    and willing(actor: event.pair:Pair.second, scope: event.pair:RiskAgreement.scope)
+on Signed when willing(event.pair:Pair.first, event.pair:RiskAgreement.scope)
+    and willing(event.pair:Pair.second, event.pair:RiskAgreement.scope)
     and event.pair:RiskAgreement.first_revision == event.pair:Pair.first:Consent.revision
     and event.pair:RiskAgreement.second_revision == event.pair:Pair.second:Consent.revision {
     patch event.pair:RiskAgreement { consent: 'confirmed', state: 'active' }
 }
 
 on Attach {
-    check controls(actor: event.actor, device: event.device)
-        and willing(actor: event.actor, scope: 'device') and event.device has Coupling
+    check controls(event.actor, event.device)
+        and willing(event.actor, 'device') and event.device has Coupling
     check event.device has Insertable and event.device has DeviceHygiene
         and not event.device:std.inventory::Placement.worn
     check event.target has Part and event.target:Part.owner == event.actor
@@ -554,14 +578,16 @@ on Attach {
     emit std.inventory::FreeHands { actor: event.actor, item: event.device }
     patch event.device:std.inventory::UseLock { active: true }
     patch event.device:DeviceHygiene {
-        state: choose(event.device:DeviceHygiene.state == 'clean', 'used',
-            event.device:DeviceHygiene.state),
+        state: match {
+            event.device:DeviceHygiene.state == 'clean' => 'used',
+            _ => event.device:DeviceHygiene.state,
+        },
         uses_since_clean: event.device:DeviceHygiene.uses_since_clean
-            + choose(attached(device: event.device), 0, 1),
+            + match { attached(event.device) => 0, _ => 1 },
     }
     patch event.device:Coupling {
-        a: choose(event.end == 'a', event.target, event.device:Coupling.a),
-        b: choose(event.end == 'b', event.target, event.device:Coupling.b),
+        a: match { event.end == 'a' => event.target, _ => event.device:Coupling.a },
+        b: match { event.end == 'b' => event.target, _ => event.device:Coupling.b },
     }
     set event.device:Insertable.status = 'applied'
     patch event.target:ToyAttachment {
@@ -573,25 +599,31 @@ on Attach {
 }
 
 on Detach {
-    check controls(actor: event.actor, device: event.device) and event.device has Coupling
+    check controls(event.actor, event.device) and event.device has Coupling
         and not event.device:Coupling.locked
     check event.target has ToyAttachment and event.target:ToyAttachment.device == event.device
     check event.target:ToyAttachment.end == event.end and event.target:ToyAttachment.mode == event.mode
     patch event.device:Coupling {
-        a: choose(event.end == 'a', event.device, event.device:Coupling.a),
-        b: choose(event.end == 'b', event.device, event.device:Coupling.b),
+        a: match { event.end == 'a' => event.device, _ => event.device:Coupling.a },
+        b: match { event.end == 'b' => event.device, _ => event.device:Coupling.b },
         pressure: 0,
     }
     patch event.target:ToyAttachment { mode: 'removed', depth: 0 }
-    set event.device:Insertable.status = choose(attached(device: event.device), 'applied', 'removed')
-    set event.device:std.inventory::UseLock.active = attached(device: event.device)
+    set event.device:Insertable.status = match { attached(event.device) => 'applied', _ => 'removed' }
+    set event.device:std.inventory::UseLock.active = attached(event.device)
 }
 
 on Credit when event.flow == 'produce' or event.flow == 'receive' {
     patch event.account:Account {
         current: event.account:Account.current + event.amount - event.excess,
-        produced: event.account:Account.produced + choose(event.flow == 'produce', event.amount, 0),
-        received: event.account:Account.received + choose(event.flow == 'receive', event.amount, 0),
+        produced: event.account:Account.produced + match {
+            event.flow == 'produce' => event.amount,
+            _ => 0,
+        },
+        received: event.account:Account.received + match {
+            event.flow == 'receive' => event.amount,
+            _ => 0,
+        },
         leaked: event.account:Account.leaked + event.excess,
     }
 }
@@ -604,20 +636,22 @@ on Debit {
     check event.amount <= event.account:Account.current
     patch event.account:Account {
         current: event.account:Account.current - event.amount,
-        emitted: event.account:Account.emitted + choose(event.flow == 'emit', event.amount, 0),
-        leaked: event.account:Account.leaked + choose(event.flow == 'leak', event.amount, 0),
-        removed: event.account:Account.removed + choose(event.flow == 'remove', event.amount, 0),
-        transferred_out: event.account:Account.transferred_out + choose(event.flow == 'transfer_out',
-            event.amount, 0),
+        emitted: event.account:Account.emitted + match { event.flow == 'emit' => event.amount, _ => 0 },
+        leaked: event.account:Account.leaked + match { event.flow == 'leak' => event.amount, _ => 0 },
+        removed: event.account:Account.removed + match { event.flow == 'remove' => event.amount, _ => 0 },
+        transferred_out: event.account:Account.transferred_out + match {
+            event.flow == 'transfer_out' => event.amount,
+            _ => 0,
+        },
     }
 }
 
 on Transfer {
-    check valid_account(account: event.source) and valid_account(account: event.target) and event.amount > 0
+    check valid_account(event.source) and valid_account(event.target) and event.amount > 0
     check event.source:Account.owner != event.target:Account.owner
         and event.source:Account.substance == event.target:Account.substance
     check event.amount <= event.source:Account.current
-        and overflow(account: event.target, amount: event.amount) == 0
+        and overflow(event.target, event.amount) == 0
     transfer event.amount from event.source to event.target field Account.current
     set event.source:Account.transferred_out = event.source:Account.transferred_out + event.amount
     set event.target:Account.received = event.target:Account.received + event.amount
@@ -645,16 +679,18 @@ query Care(actor: node) {
 }
 
 query Agreement(actor: node, pair: edge) {
-    project where endpoint(actor: actor, pair: pair) and pair has RiskAgreement {
+    project where endpoint(actor, pair) and pair has RiskAgreement {
         scope: pair:RiskAgreement.scope,
-        state: choose(pair:RiskAgreement.state == 'active'
-            and not confirmed(pair: pair), 'paused', pair:RiskAgreement.state),
-        authorized: confirmed(pair: pair),
+        state: match {
+            pair:RiskAgreement.state == 'active' and not confirmed(pair) => 'paused',
+            _ => pair:RiskAgreement.state,
+        },
+        authorized: confirmed(pair),
     }
 }
 
 query Relationship(actor: node, pair: edge) {
-    project where endpoint(actor: actor, pair: pair) and pair has RelationshipStructure {
+    project where endpoint(actor, pair) and pair has RelationshipStructure {
         structure: pair:RelationshipStructure.structure,
         exclusivity: pair:RelationshipStructure.exclusivity,
         state: pair:RelationshipStructure.state,
@@ -663,7 +699,7 @@ query Relationship(actor: node, pair: edge) {
 }
 
 query Power(actor: node, pair: edge) {
-    project where endpoint(actor: actor, pair: pair) and pair has PowerExchange {
+    project where endpoint(actor, pair) and pair has PowerExchange {
         dynamic: pair:PowerExchange.dynamic,
         protocol: pair:PowerExchange.protocol,
         state: pair:PowerExchange.state,
@@ -671,7 +707,7 @@ query Power(actor: node, pair: edge) {
 }
 
 query Usage(part: node) {
-    project where part has Part { uses: usage(part: part) }
+    project where part has Part { uses: usage(part) }
 }
 
 query Response(subject: node) {
@@ -693,7 +729,7 @@ query RecoveryStatus(subject: node) {
 }
 
 query Device(actor: node, device: node) {
-    project where controls(actor: actor, device: device) and device has Coupling and device has Insertable
+    project where controls(actor, device) and device has Coupling and device has Insertable
         and device has DeviceHygiene {
         status: device:Insertable.status,
         mode: device:DeviceControl.mode,
@@ -702,12 +738,12 @@ query Device(actor: node, device: node) {
         uses: device:DeviceHygiene.uses_since_clean,
         locked: device:Coupling.locked,
         pressure: device:Coupling.pressure,
-        complete: complete(device: device),
+        complete: complete(device),
     }
 }
 
 query Balance(account: node) {
-    project where valid_account(account: account) {
+    project where valid_account(account) {
         current: account:Account.current,
         capacity: account:Account.capacity,
         produced: account:Account.produced,

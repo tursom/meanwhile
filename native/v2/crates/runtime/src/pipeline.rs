@@ -3,7 +3,7 @@ use crate::{
     eval::{args, eval},
     view::{view, view_version, Created, View, WorkingSetOverlay},
 };
-use meanwhile_blueprint::{ActionStmt, BarrierKind, ExprPlanId, GraphSpecId};
+use meanwhile_blueprint::{ActionStmt, BarrierKind, EdgeFilter, ExprPlanId, GraphSpecId};
 use meanwhile_compute::{GraphView, ReadTracker};
 use meanwhile_index::{Bound, IndexEngine};
 use meanwhile_store::{DeliveryRecord, OutboxEntry, PatchOp, Receipt, ScopedChangeSet};
@@ -80,6 +80,7 @@ struct Bindings {
 enum Work {
     Command(usize),
     Run(Bindings, Vec<Stmt>),
+    Edges(Bindings, std::vec::IntoIter<EntityRef>, Vec<Stmt>),
     Step(Bindings, Step),
 }
 struct Execution<'a> {
@@ -227,7 +228,7 @@ impl TransactionPipeline {
                         seq: self.seq,
                     };
                     for &id in &action.guards {
-                        self.guard(&cx, &b, id)?;
+                        self.guard(&cx, &b, id, None)?;
                     }
                     self.push(&b, &action.body);
                 }
@@ -256,6 +257,19 @@ impl TransactionPipeline {
                             overlay_requests: vec![],
                             search_requests: vec![],
                         });
+                    }
+                }
+                Work::Edges(b, mut edges, body) => {
+                    // Freeze membership at loop entry, but run each body against
+                    // current state. Never duplicate the body for every pending edge.
+                    if let Some(edge) = edges.next() {
+                        let mut inner = b.clone();
+                        inner.params.push(Value::Ref(edge));
+                        let statements = body.iter().rev().cloned().collect();
+                        if edges.len() != 0 {
+                            self.stack.push(Work::Edges(b, edges, body));
+                        }
+                        self.stack.push(Work::Run(inner, statements));
                     }
                 }
                 Work::Step(b, step) => self.step(&cx, b, step)?,
@@ -301,11 +315,17 @@ impl TransactionPipeline {
             .map(|(k, id)| Ok((k, self.value(cx, b, id)?)))
             .collect()
     }
-    fn guard(&mut self, cx: &Execution<'_>, b: &Bindings, id: ExprPlanId) -> ResultOf<()> {
+    fn guard(
+        &mut self,
+        cx: &Execution<'_>,
+        b: &Bindings,
+        id: ExprPlanId,
+        reason: Option<String>,
+    ) -> ResultOf<()> {
         if self.value(cx, b, id)? != Value::Bool(true) {
             return Err(KernelError {
                 code: ErrorCode::GuardRejected,
-                message: "guard rejected".into(),
+                message: reason.unwrap_or_else(|| "guard rejected".into()),
                 span: cx.packs.source_map.get(&id).cloned(),
             });
         }
@@ -324,7 +344,14 @@ impl TransactionPipeline {
         stmt: Stmt,
     ) -> ResultOf<Option<BarrierRequest>> {
         match stmt {
-            Stmt::Guard { expr } => self.guard(cx, b, expr)?,
+            Stmt::Guard { expr } => self.guard(cx, b, expr, None)?,
+            Stmt::Require { expr, reason } => self.guard(cx, b, expr, Some(reason))?,
+            Stmt::Let { value, .. } => {
+                let captured = self.value(cx, b, value)?;
+                self.budget
+                    .charge(BudgetKind::Bytes, captured.canonical_bytes().len() as u64)?;
+                b.params.push(captured);
+            }
             Stmt::CreateNode {
                 id,
                 bind,
@@ -453,6 +480,48 @@ impl TransactionPipeline {
                         },
                         &body,
                     )
+                }
+            }
+            Stmt::ForEachEdge {
+                seed,
+                direction,
+                component,
+                scan,
+                limit,
+                body,
+                ..
+            } => {
+                let root = entity(self.value(cx, b, seed)?)?;
+                let graph = view(
+                    cx.snapshot,
+                    cx.packs,
+                    &self.req.token,
+                    &self.working,
+                    &self.req.batch.overlays,
+                )?;
+                let filter = EdgeFilter {
+                    primary_comp: Some(component),
+                    ..Default::default()
+                };
+                self.budget.charge(BudgetKind::Steps, 1)?;
+                self.budget.charge(BudgetKind::Nodes, 1)?;
+                // No additional predicate: every visible edge counts toward
+                // both bounds. A prefix must never reach the loop body.
+                let mut remaining = scan.min(limit);
+                let edges = graph.try_adjacent(&root, direction, &filter, |summary| {
+                    remaining = remaining.checked_sub(1).ok_or_else(exhausted)?;
+                    self.budget.charge(BudgetKind::Scans, 1)?;
+                    self.budget.charge(BudgetKind::Hops, 1)?;
+                    self.budget.charge(BudgetKind::Nodes, 1)?;
+                    self.budget.charge(
+                        BudgetKind::Bytes,
+                        Value::Ref(summary.edge.clone()).canonical_bytes().len() as u64,
+                    )
+                })?;
+                if !body.is_empty() && !edges.is_empty() {
+                    let ids: Vec<_> = edges.into_keys().collect();
+                    self.stack
+                        .push(Work::Edges(b.clone(), ids.into_iter(), body));
                 }
             }
             Stmt::StepLoop {

@@ -179,6 +179,10 @@ impl Graph {
         let packs = cache
             .get_or_compile(&[BlueprintDoc::from_yaml(DOC).unwrap()])
             .unwrap();
+        Self::with_pack(cache, packs)
+    }
+
+    fn with_pack(cache: Arc<PlanCache>, packs: Arc<CompiledPackSet>) -> Self {
         let store = MemoryBackend::new(&packs, vec![]);
         initialize_nodes(&store, [(scope(), [NodeId("root".into())].into())].into()).unwrap();
         Self {
@@ -227,7 +231,7 @@ impl Graph {
     }
 
     #[track_caller]
-    fn reject(&self, req: ApplyRequest, expected: ErrorCode) {
+    fn reject(&self, req: ApplyRequest, expected: ErrorCode) -> KernelError {
         let before = self.head();
         let outbox = self.store.outbox();
         let id = req.batch.request_id.clone();
@@ -242,6 +246,7 @@ impl Graph {
         );
         assert_eq!(self.store.outbox(), outbox);
         assert_eq!(self.store.get_receipt(&id).unwrap(), receipt);
+        err
     }
 
     // Check physical rows too. A query can filter out stale entries for missing entities.
@@ -478,4 +483,130 @@ fn structural_edits_charge_entity_byte_and_scan_budgets() {
     req.batch.budget.max_nodes = 1;
     g.reject(req, BudgetExceeded);
     g.commit("delete", vec![unlink(), remove("child")]);
+}
+
+fn mw_graph() -> Graph {
+    let doc = meanwhile_blueprint::mw::parse(
+        r#"
+        pack graph @1
+        component Counter on node { n: int }
+        component Link on edge indexed { weight: int }
+        action Build(root: node, key: str) requires write {
+            create Counter as child id key { n: 2 }
+            let before = child:Counter.n
+            set child:Counter.n = 9
+            create root -[first:Link]-> child id "a" { weight: before }
+            create first.source() -[second:Link]-> first.target() id "b" { weight: before + 1 }
+            check first:Link.weight == 2 and second:Link.weight == 3
+            for arc in root -> Link scan 3 limit 2 {
+                let old = arc:Link.weight
+                set arc:Link.weight = old * 10
+                check arc:Link.weight == old * 10
+            }
+            let old = child:Counter.n
+            check old == 9 and before == 2
+        }
+        action Reject(root: node, allowed: bool) requires write {
+            guard root has Counter
+            guard allowed else "未授权"
+            guard false
+            guard false else "too late"
+        }
+        action Reverse(child: node, root: node) requires write {
+            for arc in child <- Link scan 3 limit 2 {
+                check arc.source() == root and arc.target() == child
+                set arc:Link.weight = arc:Link.weight + 1
+            }
+        }
+        action SmallScan(root: node) requires write {
+            for arc in root -> Link scan 1 limit 2 { check false }
+        }
+        action SmallLimit(root: node) requires write {
+            for arc in root -> Link scan 3 limit 1 { check false }
+        }
+    "#,
+    )
+    .unwrap();
+    Graph::with_pack(
+        Arc::new(PlanCache::new(1)),
+        meanwhile_compiler::compile_mw(&[doc]).unwrap(),
+    )
+}
+
+fn build() -> CommandCall {
+    call(
+        "Build",
+        [("root", Ref(node("root"))), ("key", Str("child".into()))],
+    )
+}
+
+#[test]
+fn mw_guard_reasons_preserve_order_and_roll_back_creations() {
+    let g = mw_graph();
+    for (key, allowed, message) in [
+        ("root", false, "guard rejected"),
+        ("child", false, "未授权"),
+        ("child", true, "guard rejected"),
+    ] {
+        let reject = call(
+            "Reject",
+            [("root", Ref(node(key))), ("allowed", Value::Bool(allowed))],
+        );
+        let err = g.reject(g.batch("rollback", vec![build(), reject]), GuardRejected);
+        assert_eq!(err.message, message);
+        assert!(err.span.unwrap().rule.starts_with("actions.Reject."));
+        assert!(g
+            .head()
+            .read_node(&scope(), &NodeId("child".into()))
+            .unwrap()
+            .is_none());
+    }
+    g.commit("success", vec![build()]);
+}
+
+#[test]
+fn mw_edge_loops_keep_parallel_ids_scope_and_visibility_and_reject_truncation() {
+    let g = mw_graph();
+    g.commit("create", vec![build()]);
+    let link = g.packs.comp_by_name["graph.Link"];
+    let weights = || {
+        ["a", "b"].map(|key| {
+            let e = g
+                .head()
+                .read_edge(&scope(), &EdgeId(key.into()))
+                .unwrap()
+                .unwrap();
+            e.components[&link].clone()
+        })
+    };
+    let weight = |n| Value::Map([("weight".into(), Int(n))].into());
+    assert_eq!(weights(), [weight(20), weight(30)]);
+    for action in ["SmallScan", "SmallLimit"] {
+        g.reject(
+            g.batch(action, vec![call(action, [("root", Ref(node("root")))])]),
+            BudgetExceeded,
+        );
+    }
+    let reverse = || {
+        call(
+            "Reverse",
+            [("child", Ref(node("child"))), ("root", Ref(node("root")))],
+        )
+    };
+    let mut limited = g.batch("limited", vec![reverse()]);
+    limited.batch.budget.max_scans = 1;
+    g.reject(limited, BudgetExceeded);
+    let mut hidden = g.batch("hidden", vec![reverse()]);
+    hidden
+        .token
+        .scope_grants
+        .get_mut(&scope())
+        .unwrap()
+        .hidden_comps
+        .insert(link);
+    hidden.batch.budget.max_scans = 0;
+    g.apply(hidden);
+    assert_eq!(weights(), [weight(20), weight(30)]);
+    g.commit("reverse", vec![reverse()]);
+    assert_eq!(weights(), [weight(21), weight(31)]);
 }

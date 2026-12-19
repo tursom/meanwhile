@@ -29,8 +29,7 @@ impl Suggestions<'_> {
             "enum" => 13,
             "event" => 23,
             "value" | "parameter" => 6,
-            "action" | "fn" => 2,
-            "property" => 10,
+            "action" | "fn" if s.owner.is_some() => 2,
             _ => 3,
         };
         if matches!(s.kind, "action" | "fn") && self.next != "(" {
@@ -92,11 +91,8 @@ impl Context<'_> {
                 "extend",
                 "event",
                 "index",
-                "predicate",
-                "capability",
                 "action",
                 "fn",
-                "property",
                 "on",
                 "query",
                 "view",
@@ -107,6 +103,19 @@ impl Context<'_> {
         if let Some(&open) = self.opens.last() {
             if (at == open + 1 || prev == ",") && self.labels(open, out) {
                 return;
+            }
+            if self.text(open) == "{"
+                && !self.has(open, Role::Record)
+                && !self.has(open, Role::Body)
+                && !self.has(open, Role::LoopBody)
+                && (at == open + 1 || prev == ",")
+                && self
+                    .item
+                    .roles
+                    .iter()
+                    .any(|&(i, r)| i < open && r == Role::Primary && self.text(i) == "match")
+            {
+                out.add("_", 14, "默认分支", "_ => ${1:结果}", true);
             }
         }
         if self.has(at, Role::OrderField)
@@ -120,7 +129,19 @@ impl Context<'_> {
             out.keywords(&["entity_id"]);
             return;
         }
+        if let Some(endpoints) = self.endpoints(at) {
+            for endpoint in endpoints {
+                out.symbol(endpoint, None);
+            }
+            return;
+        }
         if let Some(path) = self.reference(at) {
+            // Until `as` is present `create ...` may also be an edge source.
+            let kinds = if path.role == Role::Primary && self.before(path.start) == "create" {
+                &["component", "fn"][..]
+            } else {
+                path.kinds()
+            };
             if at == path.name + 2 {
                 for m in self.members(path) {
                     out.symbol(m, None);
@@ -133,7 +154,7 @@ impl Context<'_> {
                     for (file, p) in self.packs.iter().enumerate().skip(1) {
                         if let Some(tail) = p.id.strip_prefix(&prefix) {
                             if self.package(&p.id) == Some(file) {
-                                for s in self.globals(file, path.kinds()) {
+                                for s in self.globals(file, kinds) {
                                     out.symbol(s, Some(tail));
                                 }
                             }
@@ -168,17 +189,28 @@ impl Context<'_> {
                         continue;
                     }
                     let qualify = (file != 0 && path.start == path.name).then_some(p.id.as_str());
-                    for s in self.globals(file, path.kinds()) {
+                    for s in self.globals(file, kinds) {
                         out.symbol(s, qualify);
                     }
                 }
                 return;
             }
         }
+        // `exists` without a filter is already a complete expression.
+        if self.after_exists_target() {
+            out.keywords(&["where"]);
+        }
         // An empty list often has no parser item at the closing delimiter.
         if let Some(&open) = self.opens.last() {
             if self.has(open, Role::Arguments) && (at == open + 1 || prev == ",") {
                 self.values(out);
+                for (file, p) in self.packs.iter().enumerate() {
+                    if file == 0 || self.package(&p.id) == Some(file) {
+                        for s in self.globals(file, &["fn"]) {
+                            out.symbol(s, (file != 0).then_some(p.id.as_str()));
+                        }
+                    }
+                }
                 return;
             }
             if self.text(open) == "{"
@@ -186,14 +218,20 @@ impl Context<'_> {
             {
                 match self.decl.kind {
                     "action" | "on" => {
+                        if at > open + 1 && self.statement_keywords(out) {
+                            return;
+                        }
                         if self.decl.kind == "action"
                             && self.last(at.saturating_sub(1), Role::Statement).is_none()
                         {
                             out.keywords(&["guard"]);
+                            if at > open + 1 && self.before(at - 1) != "else" {
+                                out.add("else", 14, "守卫拒绝原因", "else \"${1:拒绝原因}\"", true);
+                            }
                         }
                         out.keywords(&[
                             "check", "set", "patch", "call", "emit", "deliver", "barrier", "yield",
-                            "for", "step", "claim", "transfer",
+                            "for", "step", "claim", "transfer", "let", "create",
                         ]);
                     }
                     "query" | "view" => {
@@ -202,7 +240,7 @@ impl Context<'_> {
                         }
                         out.keywords(&["project"]);
                     }
-                    "fn" | "property" => out.keywords(&["return"]),
+                    "fn" => out.keywords(&["return"]),
                     _ => {}
                 }
                 return;
@@ -221,9 +259,56 @@ impl Context<'_> {
             ("component", "node" | "edge" | "any") => out.keywords(&["indexed", "requires"]),
             ("facet", _) => out.keywords(&["ordinary", "privileged"]),
             ("action", ")") => out.keywords(&["on", "requires"]),
-            ("property" | "fn" | "component" | "index", _) => out.keywords(&["on"]),
+            ("fn", ")") => out.keywords(&["on", "->"]),
+            ("component" | "index", _) => out.keywords(&["on"]),
             _ => {}
         }
+    }
+
+    fn after_exists_target(&self) -> bool {
+        let mut target = false;
+        for i in (self.item.tokens.start..self.at).rev() {
+            match self.text(i) {
+                "]->" => target = true,
+                "exists" if self.has(i, Role::Primary) => return target,
+                "where" | "guard" | "else" | "=>" | "{" | "}" => break,
+                _ if self.has(i, Role::Statement) => break,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn statement_keywords(&self, out: &mut Suggestions<'_>) -> bool {
+        let at = self.at;
+        let Some(stmt) = self.last(at - 1, Role::Statement) else {
+            return false;
+        };
+        if self.has(at, Role::Statement) || self.before(at) == "}" {
+            return false;
+        }
+        let words: &[&str] = match self.text(stmt) {
+            "for" if at == stmt + 2 => &["in"],
+            "for" if self.before(at - 1) == "scan" => &["limit"],
+            "for"
+                if self
+                    .last(at, Role::Component)
+                    .is_some_and(|i| i > stmt && matches!(self.before(i), "->" | "<-" | "<->")) =>
+            {
+                &["scan"]
+            }
+            "for" if at > stmt + 3 => &["->", "<-"],
+            "create"
+                if self.before(at - 1) == "as" || (stmt..at).any(|i| self.text(i) == "]->") =>
+            {
+                &["id"]
+            }
+            "create" if at > stmt + 1 => &["as", "-["],
+            "let" if at == stmt + 2 => &["="],
+            _ => return false,
+        };
+        out.keywords(words);
+        true
     }
 
     fn values(&self, out: &mut Suggestions<'_>) {
@@ -236,7 +321,8 @@ impl Context<'_> {
                 "false",
                 "null",
                 "not",
-                "choose",
+                "match",
+                "exists",
                 "clamp",
                 "abs",
                 "len",
@@ -253,22 +339,16 @@ impl Context<'_> {
     }
 
     fn labels(&self, open: usize, out: &mut Suggestions<'_>) -> bool {
-        let named = self.has(open, Role::Arguments);
-        let owner = if named {
-            self.callable(open).filter(|s| s.kind == "predicate")
-        } else if self.has(open, Role::Record) {
-            self.record(open)
-        } else {
-            None
+        if !self.has(open, Role::Record) {
+            return false;
+        }
+        let Some(owner) = self.record(open) else {
+            return false;
         };
-        let Some(owner) = owner else { return false };
         let filled: BTreeSet<_> = self
             .slots(open)
             .into_iter()
-            .filter(|&i| {
-                i != self.at
-                    && (!named || self.has(i, Role::ArgumentLabel) || self.text(i + 1) == ":")
-            })
+            .filter(|&i| i != self.at)
             .map(|i| self.text(i))
             .collect();
         let locals = self.locals();
@@ -276,17 +356,12 @@ impl Context<'_> {
             if filled.contains(p.name.as_str()) {
                 continue;
             }
-            let label = if named {
-                format!("{}:", p.name)
-            } else {
-                p.name.clone()
-            };
-            let insert = if out.next == ":" || (!named && locals.iter().any(|s| s.name == p.name)) {
+            let insert = if out.next == ":" || locals.iter().any(|s| s.name == p.name) {
                 p.name.clone()
             } else {
                 format!("{}: ", p.name)
             };
-            out.add(&label, 5, &p.signature, &insert, false);
+            out.add(&p.name, 5, &p.signature, &insert, false);
         }
         true
     }

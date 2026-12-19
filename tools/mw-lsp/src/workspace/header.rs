@@ -67,7 +67,7 @@ fn reference<'a>(
     let mut part = tokens.next()?;
     let mut span = part.span;
     loop {
-        if part.kind != TokenKind::Identifier || part.text.len() > 128 {
+        if part.kind != TokenKind::Identifier || !part.text.is_ascii() || part.text.len() > 128 {
             return None;
         }
         id.push_str(part.text);

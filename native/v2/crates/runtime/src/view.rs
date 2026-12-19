@@ -367,6 +367,17 @@ impl<'a> View<'a> {
         Ok(result)
     }
 
+    // Preserve the actual references: an overlay anchor may have a persistent
+    // endpoint, which cannot be reconstructed from the edge's local node IDs.
+    pub(crate) fn visible_endpoints(
+        &self,
+        edge: &EntityRef,
+    ) -> Result<Option<(EntityRef, EntityRef)>, KernelError> {
+        Ok(self
+            .readable_edge(edge)?
+            .map(|(link, _)| (link.src.clone(), link.dst.clone())))
+    }
+
     fn redact(&self, g: &ScopeGrant, components: &mut Components) -> Result<(), KernelError> {
         components.retain(|comp, _| !g.hidden_comps.contains(comp));
         for (comp, value) in components {

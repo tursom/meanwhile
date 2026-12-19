@@ -68,7 +68,9 @@ impl<'a> Tree<'a> {
                 let mut arity = 0;
                 if self.rest.first() != Some(&")") {
                     loop {
-                        if arity == 1 && matches!(token, "has" | "get") {
+                        if (arity == 1 && matches!(token, "has" | "get"))
+                            || (arity == 2 && token == "__mw_exists")
+                        {
                             // A selector is a name, even if it spells a keyword.
                             let name = self.take()?;
                             self.node('m', name);

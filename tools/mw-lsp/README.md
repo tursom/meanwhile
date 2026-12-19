@@ -32,8 +32,14 @@ cargo test --locked --manifest-path native/v2/Cargo.toml -p meanwhile-blueprint 
 
 配置路径相对各自的工作区根。依赖的打开缓冲区覆盖磁盘内容；若想检查未保存的 YAML/JSON 依赖，也需同步相应文件，不需要为它们注册 MW 语言功能。执行 `workspace/executeCommand`，参数 `{"command":"meanwhile.checkCurrent","arguments":["file:///home/me/project/demo.mw"]}`，检查一个已打开的蓝图并返回状态文本。`meanwhile/status` 是补充的状态通知，含 `uri`、`state`、`message`。
 
+## MW 0.2 编辑行为
+
+- 普通 `fn` 与组件 `fn … on 组件` 分开查找。补全插入位置参数或空括号；签名提示按源码顺序计数，忽略嵌套调用、`match` 分支中的逗号。跨包普通函数使用 `包名::函数名`，不从 YAML/JSON 的映射顺序推测签名。
+- 包 ID 仍为 ASCII；中文声明、引用、补全替换和诊断使用同一套 UTF-8 字节范围转 UTF-16 坐标。`let` 和 `create` 后续引用、初始组件字段、`exists … where` 候选边与 `for` 循环变量可跳转。边端点内建函数提供提示，不伪造定义位置。
+- `guard … else`、`match`、`exists`、节点与边创建及遍历沿用 Rust 前端检查。补全不是类型检查器；无法从源码确定为 `edge` 的表达式不推测端点。旧声明、`choose` 和旧具名调用按前端诊断迁移，不自动改写。
+
 ## 边界
 
 语法恢复由 `mw::analyze_source` 记录声明范围和语法角色，不会把残缺声明导出为可执行蓝图。严格检查使用 `Document::from_source` 与 `compile_mw`；语法诊断可以有多条，语义检查与 `mwc` 一样报告首个错误。编辑缓存只存在于进程内。检查如果遇到依赖缺失、同版本多来源、循环、包目录扫描超限等情况不会报告成功。
 
-测试中的 [stdio 回放](tests/protocol.rs)直接启动真实二进制，覆盖 UTF-16 位置、编辑防抖、未保存依赖、关闭恢复、跨包字段与谓词。前端或编译器改动后请重新构建服务并重打 VSIX；单独更新 `mwc` 不会更新已安装的插件。
+测试中的 [stdio 回放](tests/protocol.rs)直接启动真实二进制，覆盖 UTF-16 位置、编辑防抖、未保存依赖、关闭恢复、迁移诊断、跨包字段与函数。前端或编译器改动后请重新构建服务并重打 VSIX；单独更新 `mwc` 不会更新已安装的插件。

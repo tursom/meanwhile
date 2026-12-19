@@ -38,7 +38,9 @@ component Transmission on edge requires Passage {
     smell: int min 0 max 100,
 }
 
-capability Located = self has Spatial
+fn Located(actor: node) -> bool {
+    return actor has Spatial
+}
 
 event Arrived(actor: node, scene: node)
 

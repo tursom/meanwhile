@@ -33,34 +33,49 @@ component Lease on node {
     shared: bool,
 }
 
-predicate running(activity: node) =
-    activity has State and (activity:State.status == 'active' or activity:State.status == 'paused')
+fn running(activity: node) -> bool {
+    return activity has State and (activity:State.status == 'active' or activity:State.status == 'paused')
+}
 
-predicate owns(activity: node, actor: node) =
-    running(activity: activity) and activity:State.actor == actor and actor has Assignment
+fn owns(activity: node, actor: node) -> bool {
+    return running(activity) and activity:State.actor == actor and actor has Assignment
         and actor:Assignment.busy and actor:Assignment.activity == activity
+}
 
-predicate now(activity: node) = activity:State.clock:std.time_stepped::SteppedClock.now
+fn now(activity: node) -> int {
+    return activity:State.clock:std.time_stepped::SteppedClock.now
+}
 
-predicate wake(activity: node) =
-    choose(activity:State.status == 'paused', activity:State.deadline,
-        min_non_null(activity:State.next_at, activity:State.deadline))
+fn wake(activity: node) -> int {
+    return match {
+        activity:State.status == 'paused' => activity:State.deadline,
+        _ => min_non_null(activity:State.next_at, activity:State.deadline),
+    }
+}
 
-predicate scheduled(activity: node, clock: node) =
-    activity:State.clock == clock and activity:std.time_stepped::DueAt.active
+fn scheduled(activity: node, clock: node) -> bool {
+    return activity:State.clock == clock and activity:std.time_stepped::DueAt.active
         and activity:std.time_stepped::DueAt.clock == clock
-        and activity:std.time_stepped::DueAt.at == wake(activity: activity)
+        and activity:std.time_stepped::DueAt.at == wake(activity)
+}
 
-predicate holders(resource: node) = choose(resource has Lease, resource:Lease.holders, 0)
+fn holders(resource: node) -> int {
+    return match { resource has Lease => resource:Lease.holders, _ => 0 }
+}
 
-predicate available(resource: node, shared: bool) =
-    holders(resource: resource) == 0 or (shared and resource:Lease.shared)
+fn available(resource: node, shared: bool) -> bool {
+    return holders(resource) == 0 or (shared and resource:Lease.shared)
+}
 
 // A completion exactly on budget wins. A deadline between stages is not a stage.
-predicate outcome(activity: node, at: int) =
-    choose(activity:State.status == 'active' and at == activity:State.finish_at, 'completed',
-        choose(at == activity:State.deadline, 'interrupted',
-            choose(activity:State.review, 'paused', 'active')))
+fn outcome(activity: node, at: int) -> str {
+    return match {
+        activity:State.status == 'active' and at == activity:State.finish_at => 'completed',
+        at == activity:State.deadline => 'interrupted',
+        activity:State.review => 'paused',
+        _ => 'active',
+    }
+}
 
 event Resolve(activity: node, at: int, status: str)
 event Checkpoint(activity: node, actor: node, at: int, stage: int)
@@ -74,7 +89,7 @@ action Start(activity: node, actor: node, clock: node, resource: node, shared: b
         and activity lacks std.time_stepped::DueAt
     guard duration > 0 and interval > 0 and time_budget > 0 and len(kind) > 0
     guard actor lacks Assignment or not actor:Assignment.busy
-    guard available(resource: resource, shared: shared)
+    guard available(resource, shared)
 
     // The extra neighbor makes an ambiguous binding fail instead of truncating it.
     for node in activity <- Drives scan 2 limit 1 {
@@ -102,25 +117,25 @@ action Start(activity: node, actor: node, clock: node, resource: node, shared: b
         review,
     }
     patch actor:Assignment { activity, busy: true }
-    patch resource:Lease { holders: holders(resource: resource) + 1, shared }
+    patch resource:Lease { holders: holders(resource) + 1, shared }
 }
 
 action Adjust(activity: node, actor: node, at: int) requires write {
-    guard owns(activity: activity, actor: actor) and activity:State.status == 'active'
-    guard at > now(activity: activity) and at <= activity:State.finish_at and at != activity:State.next_at
+    guard owns(activity, actor) and activity:State.status == 'active'
+    guard at > now(activity) and at <= activity:State.finish_at and at != activity:State.next_at
 
     set activity:State.next_at = at
-    set activity:std.time_stepped::DueAt.at = wake(activity: activity)
+    set activity:std.time_stepped::DueAt.at = wake(activity)
 }
 
 action Decide(activity: node, actor: node, choice: str) requires write {
-    guard owns(activity: activity, actor: actor) and activity:State.status == 'paused'
+    guard owns(activity, actor) and activity:State.status == 'paused'
     guard choice == 'continue' or choice == 'stop'
     emit Decision { activity, choice }
 }
 
 action End(activity: node, actor: node, status: str) requires write {
-    guard owns(activity: activity, actor: actor)
+    guard owns(activity, actor)
     guard status == 'interrupted' or status == 'failed'
     emit Finish { activity, status }
 }
@@ -129,18 +144,18 @@ action End(activity: node, actor: node, status: str) requires write {
 // loop body. Corrupt or cancelled schedules must not strand an actor silently.
 on std.time_stepped::IntervalElapsed {
     for node in event.clock -> Drives
-        where running(activity: node)
+        where running(node)
         scan 257 limit 256 {
-        check scheduled(activity: node, clock: event.clock) and wake(activity: node) >= event.end
+        check scheduled(node, event.clock) and wake(node) >= event.end
     }
 }
 
 on std.time_stepped::PointReached {
     for node in event.clock -> Drives
-        where running(activity: node) and wake(activity: node) == now(activity: node)
+        where running(node) and wake(node) == now(node)
         scan 257 limit 256 {
-        check scheduled(activity: node, clock: event.clock) and wake(activity: node) == event.at
-        emit Resolve { activity: node, at: event.at, status: outcome(activity: node, at: event.at) }
+        check scheduled(node, event.clock) and wake(node) == event.at
+        emit Resolve { activity: node, at: event.at, status: outcome(node, event.at) }
     }
 }
 
@@ -163,7 +178,7 @@ on Resolve when event.status == 'active' or event.status == 'paused' {
         next_at: event.at + min_non_null(event.activity:State.interval,
             event.activity:State.finish_at - event.at),
     }
-    set event.activity:std.time_stepped::DueAt.at = wake(activity: event.activity)
+    set event.activity:std.time_stepped::DueAt.at = wake(event.activity)
 }
 
 on Resolve when event.status == 'completed' or event.status == 'interrupted' {
@@ -175,11 +190,11 @@ on Decision when event.choice == 'continue' {
     patch event.activity:State {
         status: 'active',
         next_at: event.activity:State.next_at
-            + (now(activity: event.activity) - event.activity:State.committed_until),
+            + (now(event.activity) - event.activity:State.committed_until),
         finish_at: event.activity:State.finish_at
-            + (now(activity: event.activity) - event.activity:State.committed_until),
+            + (now(event.activity) - event.activity:State.committed_until),
     }
-    set event.activity:std.time_stepped::DueAt.at = wake(activity: event.activity)
+    set event.activity:std.time_stepped::DueAt.at = wake(event.activity)
 }
 
 on Decision when event.choice == 'stop' {
@@ -187,21 +202,21 @@ on Decision when event.choice == 'stop' {
 }
 
 on Finish {
-    check owns(activity: event.activity, actor: event.activity:State.actor)
-    check holders(resource: event.activity:State.resource) > 0
+    check owns(event.activity, event.activity:State.actor)
+    check holders(event.activity:State.resource) > 0
         and event.activity:State.resource:Lease.shared == event.activity:State.shared
     set event.activity:std.time_stepped::DueAt.active = false
     set event.activity:State.actor:Assignment.busy = false
     patch event.activity:State.resource:Lease {
-        holders: holders(resource: event.activity:State.resource) - 1,
-        shared: holders(resource: event.activity:State.resource) > 1,
+        holders: holders(event.activity:State.resource) - 1,
+        shared: holders(event.activity:State.resource) > 1,
     }
-    patch event.activity:State { status: event.status, committed_until: now(activity: event.activity) }
+    patch event.activity:State { status: event.status, committed_until: now(event.activity) }
     emit Finished {
         activity: event.activity,
         actor: event.activity:State.actor,
         status: event.status,
-        at: now(activity: event.activity),
+        at: now(event.activity),
     }
 }
 
@@ -220,11 +235,13 @@ query Show(activity: node) {
         kind: activity:State.kind,
         status: activity:State.status,
         started_at: activity:State.started_at,
-        committed_until: choose(activity:State.status == 'active', now(activity: activity),
-            activity:State.committed_until),
+        committed_until: match {
+            activity:State.status == 'active' => now(activity),
+            _ => activity:State.committed_until,
+        },
         checkpoints: activity:State.checkpoints,
         deadline: activity:State.deadline,
-        due: choose(running(activity: activity), wake(activity: activity), 0),
+        due: match { running(activity) => wake(activity), _ => 0 },
     }
 }
 
@@ -236,5 +253,5 @@ query Active(actor: node) {
 }
 
 query Occupancy(resource: node) {
-    project { holders: holders(resource: resource), shared: resource has Lease and resource:Lease.shared }
+    project { holders: holders(resource), shared: resource has Lease and resource:Lease.shared }
 }

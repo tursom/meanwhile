@@ -10,7 +10,7 @@ mod numeric;
 
 use meanwhile_blueprint::{ExprOp, ExprPlan, Reg, SlotRef};
 use meanwhile_model::{
-    BudgetKind, BudgetMeter, CompTypeId, EntityRef, ErrorCode, KernelError, Value,
+    BudgetKind, BudgetMeter, CompTypeId, EntityId, EntityRef, ErrorCode, KernelError, Value,
 };
 use std::{borrow::Cow, cmp::Ordering};
 
@@ -30,13 +30,37 @@ pub trait EvalContext {
         comp: CompTypeId,
         field: &str,
     ) -> Result<Value, KernelError>;
+    /// Must authorize both endpoints as well as the edge itself.
+    fn edge_endpoints(&self, _edge: EntityRef) -> Result<(EntityRef, EntityRef), KernelError> {
+        Err(KernelError::new(
+            ErrorCode::Unauthorized,
+            "edge reads unavailable",
+        ))
+    }
+    /// Test visible (edge, destination) pairs in deterministic order, including
+    /// parallel edges. Stop on true or error; only a complete scan returns false.
+    fn any_outgoing(
+        &self,
+        _source: EntityRef,
+        _comp: CompTypeId,
+        _test: &mut dyn FnMut(&EntityRef, &EntityRef) -> Result<bool, KernelError>,
+    ) -> Result<bool, KernelError> {
+        Err(KernelError::new(
+            ErrorCode::Unauthorized,
+            "edge scans unavailable",
+        ))
+    }
 }
 
 fn invalid(message: &str) -> KernelError {
     KernelError::new(ErrorCode::SchemaInvalid, message)
 }
 
-fn slot(ctx: &dyn EvalContext, source: SlotRef) -> Cow<'_, Value> {
+fn slot<'a>(
+    ctx: &'a dyn EvalContext,
+    source: SlotRef,
+    candidate: Option<&EntityRef>,
+) -> Cow<'a, Value> {
     use SlotRef::*;
     let value = match source {
         Param(i) => ctx.param(i),
@@ -46,7 +70,10 @@ fn slot(ctx: &dyn EvalContext, source: SlotRef) -> Cow<'_, Value> {
         SelfEntity | CurrentNode => {
             return Cow::Owned(ctx.current_node().map_or(Value::Null, Value::Ref))
         }
-        CurrentEdge => return Cow::Owned(ctx.current_edge().map_or(Value::Null, Value::Ref)),
+        CurrentEdge => {
+            let edge = candidate.cloned().or_else(|| ctx.current_edge());
+            return Cow::Owned(edge.map_or(Value::Null, Value::Ref));
+        }
     };
     Cow::Borrowed(value.unwrap_or(&Value::Null))
 }
@@ -62,6 +89,20 @@ fn entity(value: &Value) -> Result<EntityRef, KernelError> {
     match value {
         Value::Ref(target) => Ok(target.clone()),
         _ => Err(invalid("expected entity reference")),
+    }
+}
+
+fn node(value: &Value) -> Result<EntityRef, KernelError> {
+    match entity(value)? {
+        n @ (EntityRef::Persistent {
+            id: EntityId::Node(_),
+            ..
+        }
+        | EntityRef::Ephemeral {
+            id: EntityId::Node(_),
+            ..
+        }) => Ok(n),
+        _ => Err(invalid("expected node reference")),
     }
 }
 
@@ -100,12 +141,33 @@ impl ScalarVm {
         ctx: &dyn EvalContext,
         budget: &mut BudgetMeter,
     ) -> Result<Value, KernelError> {
-        use ExprOp::*;
-        let mut regs: [Option<Cow<'_, Value>>; REGISTERS] = std::array::from_fn(|_| None);
-        let mut pc = 0;
+        let mut regs = std::array::from_fn(|_| None);
         let mut remaining = plan.max_ops;
-        while let Some(op) = plan.ops.get(pc) {
-            remaining = remaining.checked_sub(1).ok_or_else(|| {
+        Self::run(
+            plan,
+            ctx,
+            budget,
+            &mut regs,
+            0..plan.ops.len(),
+            None,
+            &mut remaining,
+        )
+    }
+
+    fn run<'a>(
+        plan: &'a ExprPlan,
+        ctx: &'a dyn EvalContext,
+        budget: &mut BudgetMeter,
+        regs: &mut [Option<Cow<'a, Value>>; REGISTERS],
+        block: std::ops::Range<usize>,
+        candidate: Option<&EntityRef>,
+        remaining: &mut u32,
+    ) -> Result<Value, KernelError> {
+        use ExprOp::*;
+        let mut pc = block.start;
+        while pc < block.end {
+            let op = &plan.ops[pc];
+            *remaining = remaining.checked_sub(1).ok_or_else(|| {
                 KernelError::new(ErrorCode::BudgetExceeded, "expression max_ops exceeded")
             })?;
             budget.charge(BudgetKind::VmOps, 1)?;
@@ -117,7 +179,7 @@ impl ScalarVm {
             };
             let jump = |target: u16| {
                 let target = usize::from(target);
-                if target <= pc || target >= plan.ops.len() {
+                if target <= pc || target >= block.end {
                     return Err(invalid("expected forward jump to an instruction"));
                 }
                 Ok(target)
@@ -142,7 +204,53 @@ impl ScalarVm {
                 LoadConst(d, ref v) => (d, Cow::Borrowed(v)),
                 LoadSlot(d, s) => {
                     index(d)?;
-                    (d, slot(ctx, s))
+                    (d, slot(ctx, s, candidate))
+                }
+                EdgeSource(d, r) | EdgeTarget(d, r) => {
+                    index(d)?;
+                    let (src, dst) = ctx.edge_endpoints(entity(read(r)?)?)?;
+                    let endpoint = if matches!(op, EdgeSource(..)) {
+                        src
+                    } else {
+                        dst
+                    };
+                    (d, Cow::Owned(Value::Ref(endpoint)))
+                }
+                EdgeExists(d, a, b, comp, resume) => {
+                    let output = index(d)?;
+                    let resume = jump(resume)?;
+                    if candidate.is_some() || !matches!(plan.ops[resume - 1], Return(_)) {
+                        return Err(invalid("invalid or nested edge filter"));
+                    }
+                    let source = node(read(a)?)?;
+                    let target = node(read(b)?)?;
+                    budget.charge(BudgetKind::Hops, 1)?;
+                    budget.charge(BudgetKind::Steps, 1)?;
+                    budget.charge(BudgetKind::Nodes, if source == target { 1 } else { 2 })?;
+                    let allowance = *remaining;
+                    let found = ctx.any_outgoing(source, comp, &mut |edge, dest| {
+                        budget.charge(BudgetKind::Scans, 1)?;
+                        if *dest != target {
+                            return Ok(false);
+                        }
+                        // max_ops bounds a single pass, including the longest
+                        // filter path. The request meter pays for every pass.
+                        let mut left = allowance;
+                        let result = Self::run(
+                            plan,
+                            ctx,
+                            budget,
+                            regs,
+                            pc + 1..resume,
+                            Some(edge),
+                            &mut left,
+                        )?;
+                        *remaining = (*remaining).min(left);
+                        boolean(&result)
+                    })?;
+                    regs[output] = Some(Cow::Owned(Value::Bool(found)));
+                    pc = resume;
+                    continue;
                 }
                 HasComp(d, r, comp) => {
                     index(d)?;

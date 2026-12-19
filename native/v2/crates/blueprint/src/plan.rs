@@ -52,6 +52,11 @@ pub enum ExprOp {
     Jump(u16),
     CallBuiltin(Reg, PureBuiltin, SmallArgs),
     Return(Reg),
+    EdgeSource(Reg, Reg),
+    EdgeTarget(Reg, Reg),
+    /// (result, source, target, indexed component, resume PC). The intervening
+    /// instructions are a boolean filter ending in Return, run per matching edge.
+    EdgeExists(Reg, Reg, Reg, CompTypeId, u16),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

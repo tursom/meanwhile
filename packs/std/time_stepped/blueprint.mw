@@ -15,7 +15,9 @@ component TimedAlarm on node requires DueAt { message: str }
 
 component Wakes on edge indexed {}
 
-capability AdvancableClock = self has SteppedClock
+fn AdvancableClock(clock: node) -> bool {
+    return clock has SteppedClock
+}
 
 index stepped_due on DueAt where active == true order by (clock, at, entity_id)
 

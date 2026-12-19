@@ -125,18 +125,6 @@ impl Document {
         self.doc.to_string()
     }
 
-    // Parameter maps are sorted for compilation, but a diagnostic should suggest
-    // the declaration order the author sees, even for a forward reference.
-    fn parameter_names(&self, predicate: &str, params: &serde_json::Map<String, Value>) -> String {
-        let mut names: Vec<_> = params.keys().map(String::as_str).collect();
-        names.sort_by_cached_key(|name| {
-            self.locations
-                .get(&format!("predicates.{predicate}.params.{name}"))
-                .map(|span| span.start)
-        });
-        names.join(", ")
-    }
-
     pub fn blueprint(&self) -> Result<BlueprintDoc, String> {
         let mut doc: BlueprintDoc =
             serde_json::from_value(self.doc.clone()).map_err(|e| e.to_string())?;
@@ -164,7 +152,13 @@ impl Document {
     }
 }
 
-/// Resolve argument labels before they are erased by the positional blueprint IR.
+// Fixed-width slots preserve source order in the compiler's ordered parameter map.
+// The source token limit keeps even the largest signature below 100,000 slots.
+fn parameter_slot(index: usize) -> String {
+    format!("p{index:05}")
+}
+
+/// Verify qualified calls against the positional signatures of their dependencies.
 pub fn check_calls(docs: &[Document]) -> Result<(), (usize, Diagnostic)> {
     let packs: BTreeMap<_, _> = docs.iter().map(|d| (d.id(), d)).collect();
     for (index, doc) in docs.iter().enumerate() {
@@ -172,31 +166,30 @@ pub fn check_calls(docs: &[Document]) -> Result<(), (usize, Diagnostic)> {
             let Some((package, local)) = call.name.rsplit_once('.') else {
                 continue;
             };
-            let Some(target) = packs.get(package) else {
-                continue;
+            let fail = |message: String| (index, call.span.error(message));
+            if !call.keys.is_empty() {
+                return Err(fail(format!("{} expects positional arguments", call.name)));
+            }
+            let Some(pred) = packs
+                .get(package)
+                .and_then(|d| d.doc["predicates"].get(local))
+            else {
+                return Err(fail(format!("unknown function {}", call.name)));
             };
-            if let Some(pred) = target.doc["predicates"].get(local) {
-                let empty = serde_json::Map::new();
-                let params = pred["params"].as_object().unwrap_or(&empty);
-                if call.arity != params.len()
-                    || call.keys.len() != params.len()
-                    || call.keys.iter().any(|key| !params.contains_key(key))
-                {
-                    return Err((
-                        index,
-                        call.span.error(format!(
-                            "{} expects named arguments: {}",
-                            call.name,
-                            target.parameter_names(local, params)
-                        )),
-                    ));
+            let params = pred["params"].as_object();
+            let arity = params.map_or(0, serde_json::Map::len);
+            if call.arity != arity {
+                return Err(fail(format!("{} expects {arity} arguments", call.name)));
+            }
+            // Zero or one argument has no ordering ambiguity. Never infer a
+            // multi-parameter YAML signature from key order or spelling.
+            if let Some(params) = params.filter(|_| arity > 1) {
+                if arity > 100_000 || !(0..arity).all(|i| params.contains_key(&parameter_slot(i))) {
+                    return Err(fail(format!(
+                        "{} has no explicit positional parameter order",
+                        call.name
+                    )));
                 }
-            } else if target.doc["capabilities"].get(local).is_some() && !call.keys.is_empty() {
-                return Err((
-                    index,
-                    call.span
-                        .error(format!("{} expects positional arguments", call.name)),
-                ));
             }
         }
     }
@@ -217,8 +210,7 @@ fn precedence(op: &str) -> u8 {
 fn builtin(name: &str) -> bool {
     matches!(
         name,
-        "choose"
-            | "clamp"
+        "clamp"
             | "abs"
             | "len"
             | "contains"

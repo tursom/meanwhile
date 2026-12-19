@@ -28,10 +28,11 @@ pub(super) fn tokens(mut input: &str) -> Parsed<Vec<&str>> {
                 end.ok_or_else(|| bad("unterminated string"))?
             }
             b'0'..=b'9' => input.bytes().take_while(u8::is_ascii_digit).count(),
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' => input
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
-                .count(),
+            _ if input.starts_with(identifier_start) => input
+                .chars()
+                .take_while(|&c| c == '.' || identifier_continue(c))
+                .map(char::len_utf8)
+                .sum(),
             b'=' | b'!' | b'<' | b'>' if input.as_bytes().get(1) == Some(&b'=') => 2,
             b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'(' | b')' | b',' => 1,
             _ => return Err(bad("invalid token or floating point literal")),

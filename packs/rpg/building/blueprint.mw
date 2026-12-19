@@ -53,16 +53,17 @@ component Recipe on node {
     product: str,
 }
 
-predicate demotable(item: node, source: node) =
-    item has Lifecycle and item:Lifecycle.source == source and item:Lifecycle.state != 'retired'
-        and std.inventory::movable(item: item) and item:std.inventory::Placement.relation == 'at'
+fn demotable(item: node, source: node) -> bool {
+    return item has Lifecycle and item:Lifecycle.source == source and item:Lifecycle.state != 'retired'
+        and std.inventory::movable(item) and item:std.inventory::Placement.relation == 'at'
         and item lacks Device and item lacks Material and item lacks std.inventory::Container
         and source has Source and item:std.inventory::Placement.at == source:Source.scene
         and item:std.inventory::Item.name == source:Source.name
         and (source:Source.mode == 'group' or (source:Source.mode == 'detail' and source:Source.count == 0))
+}
 
-predicate can_issue(scene: node, source: node) =
-    scene has Catalog and source has Source and source:Source.scene == scene and source:Source.count > 0
+fn can_issue(scene: node, source: node) -> bool {
+    return scene has Catalog and source has Source and source:Source.scene == scene and source:Source.count > 0
         and len(source:Source.name) > 0 and len(source:Source.template) > 0
         and (
             (source:Source.mode == 'detail' and source:Source.count == 1)
@@ -72,14 +73,20 @@ predicate can_issue(scene: node, source: node) =
             or (source:Source.mode == 'commonsense' and scene:Catalog.policy == 'commonsense'
                 and not source:Source.device)
         )
+}
 
-predicate usable(actor: node, device: node) =
-    std.inventory::reachable(actor: actor, item: device) and device has Device and device has Reservoir
+fn usable(actor: node, device: node) -> bool {
+    return std.inventory::reachable(actor, device) and device has Device and device has Reservoir
         and device:Reservoir.water_ml <= device:Reservoir.capacity_ml
+}
 
-predicate shortage(device: node, ingredient: node, recipe: node) =
-    choose(device:Reservoir.water_ml < recipe:Recipe.water_ml, 'insufficient_water',
-        choose(ingredient:Material.portions < recipe:Recipe.portions, 'insufficient_ingredient', ''))
+fn shortage(device: node, ingredient: node, recipe: node) -> str {
+    return match {
+        device:Reservoir.water_ml < recipe:Recipe.water_ml => 'insufficient_water',
+        ingredient:Material.portions < recipe:Recipe.portions => 'insufficient_ingredient',
+        _ => '',
+    }
+}
 
 event Revised(source: node, scene: node)
 event Issue(actor: node, item: node, source: node, revision: int, name: str)
@@ -88,12 +95,12 @@ event Operate(actor: node, device: node, recipe: node, ingredient: node, product
 event Assessed(actor: node, device: node, recipe: node, ingredient: node, product: node, reason: str)
 
 action ScheduleDemotion(item: node, source: node, due: int) requires system_sync {
-    guard due >= 0 and demotable(item: item, source: source)
+    guard due >= 0 and demotable(item, source)
     patch item:Lifecycle { due, state: 'scheduled' }
 }
 
 action Demote(item: node, source: node, now: int) requires system_sync {
-    guard demotable(item: item, source: source) and item:Lifecycle.state == 'scheduled'
+    guard demotable(item, source) and item:Lifecycle.state == 'scheduled'
         and item:Lifecycle.due <= now
     guard source:Source.count < 9223372036854775807
 
@@ -118,7 +125,7 @@ action Process(actor: node, device: node, recipe: node, ingredient: node, produc
 }
 
 action Drain(actor: node, device: node) requires write {
-    guard usable(actor: actor, device: device)
+    guard usable(actor, device)
 
     deliver building.drained { actor, device, discarded_ml: device:Reservoir.water_ml }
     set device:Reservoir.water_ml = 0
@@ -129,9 +136,9 @@ on std.inventory::Relocated when event.item has Lifecycle and event.item:Lifecyc
 }
 
 on Issue {
-    check std.inventory::vacant(item: event.item, purpose: 'building')
+    check std.inventory::vacant(event.item, 'building')
         and event.actor has std.inventory::Carrier
-    check can_issue(scene: event.actor:std.inventory::Carrier.scene, source: event.source)
+    check can_issue(event.actor:std.inventory::Carrier.scene, event.source)
     check event.source:Source.revision == event.revision
     check event.name == ''
         or (event.source:Source.mode == 'commonsense' and event.source:Source.template == 'ordinary'
@@ -141,7 +148,7 @@ on Issue {
             and event.source:SourceTank.water_ml <= event.source:SourceTank.capacity_ml)
     claim event.item path allocation
     patch event.item:std.inventory::Item {
-        name: choose(event.name == '', event.source:Source.name, event.name),
+        name: match { event.name == '' => event.source:Source.name, _ => event.name },
     }
     patch event.item:std.inventory::Placement { at: event.source:Source.scene, relation: 'at', worn: false }
     emit Promoted {
@@ -197,10 +204,10 @@ on Promoted when event.source has SourceTank {
 }
 
 on Operate {
-    check event.device != event.ingredient and usable(actor: event.actor, device: event.device)
+    check event.device != event.ingredient and usable(event.actor, event.device)
     check event.ingredient has Material
-        and std.inventory::reachable(actor: event.actor, item: event.ingredient)
-    check std.inventory::vacant(item: event.product, purpose: 'building') and event.recipe has Recipe
+        and std.inventory::reachable(event.actor, event.ingredient)
+    check std.inventory::vacant(event.product, 'building') and event.recipe has Recipe
     check event.recipe:Recipe.ingredient == event.ingredient:Material.kind
     check len(event.recipe:Recipe.product) > 0 and len(event.recipe:Recipe.ingredient) > 0
     check event.recipe:Recipe.water_ml > 0 and event.recipe:Recipe.portions > 0
@@ -212,7 +219,7 @@ on Operate {
         ingredient: event.ingredient,
         recipe: event.recipe,
         product: event.product,
-        reason: shortage(device: event.device, ingredient: event.ingredient, recipe: event.recipe),
+        reason: shortage(event.device, event.ingredient, event.recipe),
     }
 }
 
@@ -248,7 +255,7 @@ on Assessed when event.reason == '' {
 
 query InspectSource(actor: node, source: node) {
     project where actor has std.inventory::Carrier
-        and can_issue(scene: actor:std.inventory::Carrier.scene, source: source) {
+        and can_issue(actor:std.inventory::Carrier.scene, source) {
         name: source:Source.name,
         count: source:Source.count,
         revision: source:Source.revision,
@@ -256,7 +263,7 @@ query InspectSource(actor: node, source: node) {
 }
 
 query InspectDevice(actor: node, device: node) {
-    project where usable(actor: actor, device: device) {
+    project where usable(actor, device) {
         kind: device:Device.kind,
         water_ml: device:Reservoir.water_ml,
         capacity_ml: device:Reservoir.capacity_ml,
@@ -264,7 +271,7 @@ query InspectDevice(actor: node, device: node) {
 }
 
 query Stock(actor: node, item: node) {
-    project where item has Material and std.inventory::reachable(actor: actor, item: item) {
+    project where item has Material and std.inventory::reachable(actor, item) {
         kind: item:Material.kind,
         portions: item:Material.portions,
     }

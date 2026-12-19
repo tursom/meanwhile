@@ -12,10 +12,25 @@ code --install-extension ./meanwhile-language-tools-linux-x64-0.1.0.vsix
 
 打开工作区文件夹中的 `.mw`，或给未命名草稿选择 **Meanwhile** (`meanwhile-mw`)。仅在信任工作区内容时授予信任。
 
-- **静态功能**：TextMate 着色、`//` 注释、括号与引号、缩进、按缩进及 `// #region` / `// #endregion` 折叠。输入 `mwpack`、`mwuse`、`mwcomponent`、`mwaction`、`mwevent`、`mwon` 或 `mwquery` 插入片段。
+- **静态功能**：TextMate 着色、中文标识符、`//` 注释、括号与引号、缩进、按缩进及 `// #region` / `// #endregion` 折叠。输入 `mwpack`、`mwuse`、`mwcomponent`、`mwaction`、`mwevent`、`mwon` 或 `mwquery` 插入片段。
 - **检查**：受信任时启动一份内置服务。打开、编辑、保存或候选依赖变化后查看问题面板。状态栏 `MW` 显示当前文件状态，悬停查看详细结果。单击或执行 **Meanwhile: 检查当前蓝图**，对当前内存快照和依赖闭包执行完整检查，不必保存。
 - **编辑**：按服务端能力启用大纲、悬浮、F12、补全和签名提示。跨包使用 `包名::声明`；`use` 不导入短名。缺少精确位置时不保证能跳转。不会运行蓝图、改写源码或访问存档。
 - **降级**：未受信任的工作区仅有静态功能。服务缺失、不兼容、启动失败或退出时状态为“未检查”，不自动循环重启。查看状态提示及输出面板 **Meanwhile**（扩展版本、打包时的 Git HEAD 和服务版本），排除问题后执行 **Meanwhile: 重启语言服务**。不从工作区选择可执行文件，也不会联网下载服务。
+
+## MW 0.2 试写
+
+```mw
+pack demo.wallet @1
+component 钱包 on node { 余额: int }
+fn 足够(账户: node, 金额: int) -> bool { return 账户:钱包.余额 >= 金额 }
+fn 提示() on 钱包 -> str {
+    return match { self:钱包.余额 > 0 => "可用", _ => "余额不足" }
+}
+```
+
+包 ID 保持 ASCII。`mwfn` 插入普通函数，`mwmethod` 插入组件函数。调用使用声明顺序，如 `足够(账户, 金额)`；输入 `账户:钱包.` 可选字段 `余额` 或函数 `提示()`，即便无参也保留括号。`mwmatch` / `mwmatchvalue` 插入条件或值匹配表达式，替代 `choose`。
+
+动作内用 `mwguard` 插入带拒绝原因的守卫，`mwlet` 绑定局部值，`mwcreate` / `mwedge` 分别创建节点或边。`mwexists` 的边变量只在 `where` 中可用。`mwforedge` 逐边遍历，边引用的 `source()` / `target()` 始终按原方向取端点；原有 `for node in …` 仍遍历邻居。
 
 ## 多根工作区与依赖
 

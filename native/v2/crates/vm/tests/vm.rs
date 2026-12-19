@@ -144,6 +144,24 @@ fn slots_and_component_access_use_the_context_and_field_table() {
 }
 
 #[test]
+fn contexts_without_graph_access_deny_relation_reads() {
+    for op in [EdgeSource(B, A), EdgeTarget(B, A)] {
+        let err = run(vec![LoadSlot(A, CurrentEdge), op, Return(B)]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthorized);
+    }
+    let err = run(vec![
+        LoadSlot(A, CurrentNode),
+        EdgeExists(B, A, A, COMP, 4),
+        LoadConst(B, Bool(true)),
+        Return(B),
+        Not(B, B),
+        Return(B),
+    ])
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unauthorized);
+}
+
+#[test]
 fn malformed_plans_fail_without_panics_or_loops() {
     for ops in [
         vec![],
@@ -158,6 +176,11 @@ fn malformed_plans_fail_without_panics_or_loops() {
         vec![Jump(0)],
         vec![Jump(1)],
         vec![Jump(u16::MAX)],
+        vec![
+            LoadSlot(A, CurrentNode),
+            EdgeExists(B, A, A, COMP, 2),
+            Return(B),
+        ],
         vec![LoadConst(A, Bool(false)), JumpIfTrue(A, 0), Return(A)],
         vec![LoadConst(A, Bool(true)), JumpIfFalse(A, 1), Return(A)],
         vec![LoadConst(A, Int(0)), JumpIfFalse(A, 2), Return(A)],

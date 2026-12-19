@@ -1,17 +1,17 @@
 use super::*;
 use crate::view::View;
-use meanwhile_blueprint::{EnumTable, ExprPlanId, Params};
+use meanwhile_blueprint::{EdgeFilter, EnumTable, ExprPlanId, Params};
 use meanwhile_compute::GraphView;
 use meanwhile_vm::{EvalContext, ScalarVm};
 
-struct Frame<'a> {
-    view: &'a dyn GraphView,
+struct Frame<'a, 'v> {
+    view: &'a View<'v>,
     params: &'a [Value],
     event: &'a [Value],
     node: Option<&'a EntityRef>,
     acc: Option<&'a Value>,
 }
-impl EvalContext for Frame<'_> {
+impl EvalContext for Frame<'_, '_> {
     fn param(&self, i: u16) -> Option<&Value> {
         self.params.get(i as usize)
     }
@@ -36,6 +36,36 @@ impl EvalContext for Frame<'_> {
                 )
             })
             .cloned()
+    }
+    fn edge_endpoints(&self, edge: EntityRef) -> Result<(EntityRef, EntityRef), KernelError> {
+        self.view.visible_endpoints(&edge)?.ok_or_else(missing)
+    }
+    fn any_outgoing(
+        &self,
+        source: EntityRef,
+        comp: CompTypeId,
+        test: &mut dyn FnMut(&EntityRef, &EntityRef) -> Result<bool, KernelError>,
+    ) -> Result<bool, KernelError> {
+        let filter = EdgeFilter {
+            primary_comp: Some(comp),
+            ..Default::default()
+        };
+        // Stop paging on a match (None). Both view and filter errors propagate
+        // as Some(error); neither can be mistaken for an exhausted search.
+        let scan = self
+            .view
+            .try_adjacent(&source, Direction::Outgoing, &filter, |e| {
+                if test(&e.edge, &e.dst)? {
+                    Err(None)
+                } else {
+                    Ok(())
+                }
+            });
+        match scan {
+            Ok(_) => Ok(false),
+            Err(None) => Ok(true),
+            Err(Some(e)) => Err(e),
+        }
     }
     fn accumulator(&self) -> Option<&Value> {
         self.acc

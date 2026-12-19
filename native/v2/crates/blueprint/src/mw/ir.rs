@@ -41,5 +41,4 @@ pub(super) struct Expr {
     pub kind: &'static str,
     pub name: String,
     pub args: Vec<Expr>,
-    pub keys: Vec<String>,
 }

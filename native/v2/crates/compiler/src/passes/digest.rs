@@ -128,7 +128,8 @@ fn body(stmts: &mut [ActionStmt]) -> Check<()> {
     use ActionStmt::*;
     for stmt in stmts {
         match stmt {
-            Guard { expr } => normalize(expr)?,
+            Guard { expr } | Require { expr, .. } => normalize(expr)?,
+            Let { value, .. } => normalize(value)?,
             Claim { target, .. } | DeleteNode { target } | DeleteEdge { target } => {
                 normalize(target)?
             }
@@ -172,6 +173,12 @@ fn body(stmts: &mut [ActionStmt]) -> Check<()> {
             } => {
                 normalize(clock)?;
                 normalize(target)?;
+                body(inner)?;
+            }
+            ForEachEdge {
+                seed, body: inner, ..
+            } => {
+                normalize(seed)?;
                 body(inner)?;
             }
             ForEach {

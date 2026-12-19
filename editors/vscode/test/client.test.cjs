@@ -14,8 +14,15 @@ test('MW language, snippets, indentation and restricted workspaces', () => {
   assert.equal(grammar.language, language.id);
   assert.equal(snippets.language, language.id);
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, 'limited');
-  assert.ok(Object.values(require('../' + snippets.path)).some(s => s.prefix === 'mwaction'));
+  const bodies = new Map(Object.values(require('../' + snippets.path)).map(s => [s.prefix, [s.body].flat().join('\n')]));
+  for (const prefix of ['mwaction', 'mwfn', 'mwmethod', 'mwmatch', 'mwmatchvalue', 'mwlet', 'mwcreate',
+    'mwedge', 'mwguard', 'mwexists', 'mwforedge']) assert.ok(bodies.has(prefix), prefix);
+  assert.match(bodies.get('mwforedge'), /source\(\)[\s\S]+target\(\)/);
+  assert.match(bodies.get('mwexists'), /-\[.*\]-> .* where /);
+  assert.doesNotMatch([...bodies.values()].join('\n'), /\b(?:choose|predicate|property|capability)\b/);
   const config = require('../' + language.configuration);
+  const { pattern, flags } = config.wordPattern;
+  assert.deepEqual('𠀀订单2:提现单.第3次()'.match(new RegExp(pattern, flags + 'g')), ['𠀀订单2', '提现单', '第3次']);
   assert.equal(config.comments.lineComment, '//');
   assert.match('action A() requires write { // x', new RegExp(config.indentationRules.increaseIndentPattern));
   assert.match('  }', new RegExp(config.indentationRules.decreaseIndentPattern));
@@ -47,6 +54,20 @@ test('real TextMate/Oniguruma: quotes, escapes, comments, contextual names and o
   const broken = grammar.tokenizeLine('"unterminated', tm.INITIAL);
   const next = grammar.tokenizeLine('action Attack()', broken.ruleStack);
   assert.ok(next.tokens.some(t => t.scopes.includes('entity.name.function.mw')));
+  const mw = 'component 钱包 on node {} fn 审核2() -> bool { return match 状态 { 1 | 2 => 授权.target(), _ => 可用() } } ' +
+    'let 余额 = 1 create 单据 as 单 id 编号 {} guard exists 人 -[许可:关系]-> 商家 where true else "拒绝" for 连接 in 人 <- 关系';
+  const scopes = new Map(grammar.tokenizeLine(mw, tm.INITIAL).tokens.map(t => [mw.slice(t.startIndex, t.endIndex), t.scopes.at(-1)]));
+  assert.equal(scopes.get('钱包'), 'entity.name.type.mw');
+  assert.equal(scopes.get('审核2'), 'entity.name.function.mw');
+  for (const word of ['可用', 'target']) assert.equal(scopes.get(word), 'variable.function.mw');
+  for (const word of ['余额', '单', '许可', '连接']) assert.equal(scopes.get(word), 'variable.other.definition.mw', word);
+  for (const word of ['let', 'match', 'create', 'as', 'id', 'guard', 'exists', 'where', 'else', 'for', 'in']) {
+    assert.equal(scopes.get(word), 'keyword.control.mw', word);
+  }
+  for (const op of ['=>', '|']) assert.equal(scopes.get(op), 'keyword.operator.mw');
+  assert.equal(scopes.get('_'), 'keyword.control.wildcard.mw');
+  const old = grammar.tokenizeLine('predicate x property y capability z', tm.INITIAL);
+  assert.ok(old.tokens.every(t => t.scopes.at(-1) === config.scopeName));
   registry.dispose();
 });
 

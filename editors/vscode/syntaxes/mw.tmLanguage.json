@@ -21,37 +21,47 @@
       ]
     },
     {
-      "match": "\\b(pack|use)\\s+([A-Za-z_][A-Za-z_0-9]*(?:\\.[A-Za-z_][A-Za-z_0-9]*)*)",
+      "match": "\\b(pack|use)\\s+([A-Za-z_][A-Za-z_0-9]*(?:\\.[A-Za-z_][A-Za-z_0-9]*)*)(?![\\w.])",
       "captures": {
         "1": { "name": "keyword.control.import.mw" },
         "2": { "name": "entity.name.namespace.mw" }
       }
     },
     {
-      "match": "\\b(component|facet|enum|event)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "match": "\\b(component|facet|enum|event)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
       "captures": {
         "1": { "name": "storage.type.mw" },
         "2": { "name": "entity.name.type.mw" }
       }
     },
     {
-      "match": "\\b(action|fn|property|predicate|capability|hook|query|view|index)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "match": "\\b(action|fn|hook|query|view|index)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
       "captures": {
         "1": { "name": "storage.type.mw" },
         "2": { "name": "entity.name.function.mw" }
       }
     },
+    {
+      "match": "(?<!\\.)\\b(let|as|for)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": { "name": "keyword.control.mw" },
+        "2": { "name": "variable.other.definition.mw" }
+      }
+    },
+    { "name": "variable.other.definition.mw", "match": "(?<=-\\[)\\s*\\K[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*:(?!:))" },
     { "name": "constant.language.mw", "match": "\\b(?:true|false|null)\\b" },
     { "name": "constant.numeric.integer.mw", "match": "\\b[0-9]+\\b" },
     { "name": "variable.language.mw", "match": "\\b(?:self|event)\\b" },
     { "name": "support.type.mw", "match": "\\b(?:int|bool|str|ref|node|edge|any|decimal|rational)\\b" },
     { "name": "storage.modifier.mw", "match": "\\b(?:open|extend|indexed|ordinary|privileged|requires|reduce)\\b" },
-    { "name": "keyword.control.mw", "match": "(?<!\\.)\\b(?:on|when|guard|check|emit|call|set|patch|transfer|from|to|field|claim|path|deliver|barrier|yield|step|using|for|in|via|where|depth|limit|scan|first|prefix|project|order|by|return)\\b(?!\\s*:)" },
+    { "name": "keyword.control.mw", "match": "(?<!\\.)\\b(?:on|when|guard|else|check|let|create|as|id|match|exists|emit|call|set|patch|transfer|from|to|field|claim|path|deliver|barrier|yield|step|using|for|in|via|where|depth|limit|scan|first|prefix|project|order|by|return)\\b(?!\\s*:)" },
+    { "name": "keyword.control.wildcard.mw", "match": "\\b_(?=\\s*=>)" },
+    { "name": "variable.function.mw", "match": "\\b[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\()" },
     { "name": "keyword.operator.logical.mw", "match": "\\b(?:and|or|not|has|lacks)\\b" },
     { "name": "keyword.operator.direction.mw", "match": "<->|<-|->" },
     { "name": "punctuation.accessor.namespace.mw", "match": "::" },
     { "name": "punctuation.separator.mw", "match": "[.,:@?]" },
-    { "name": "keyword.operator.mw", "match": "==|!=|<=|>=|[-+*/%=<>]" },
+    { "name": "keyword.operator.mw", "match": "=>|==|!=|<=|>=|[-+*/%=<>|]" },
     { "name": "punctuation.section.mw", "match": "[{}()\\[\\]]" }
   ]
 }

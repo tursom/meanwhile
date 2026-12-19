@@ -52,25 +52,27 @@ async function staticFeatures(doc) {
 }
 
 async function providers(root, main) {
-  const member = 'pack demo.app @1\nuse demo.library @1\npredicate test(a: node) = a:demo.library::Placement.';
+  const member = 'pack demo.app @1\nuse demo.library @1\nfn test(物品: node) -> bool { return 物品:demo.library::Placement.';
   await edit(main, member);
   const completion = await execute('vscode.executeCompletionItemProvider', main.uri, position(main, member), '.');
   const labels = completion.items.map(item => item.label.label ?? item.label);
   for (const field of ['at', 'relation', 'worn']) assert.ok(labels.includes(field), labels.join(', '));
-  await edit(main, member + 'worn');
+  await edit(main, member + 'worn }');
   const location = await definition(main, 'Placement.wo');
   assert.equal(location.uri.fsPath, `${root}/packs/demo/lib/blueprint.mw`);
   const hover = await execute('vscode.executeHoverProvider', main.uri, position(main, 'Placement.wo'));
   assert.ok(hover.some(h => h.contents.some(c => /bool/.test(c.value ?? c))));
   const symbols = await execute('vscode.executeDocumentSymbolProvider', main.uri);
   assert.ok(symbols.some(s => s.name.includes('test') || s.children?.some(c => c.name.includes('test'))));
-  const call = `${member}worn and demo.library::owns(actor: a, `;
+  const call = `${member}worn and demo.library::owns(物品, `;
   await edit(main, call);
   const signature = await execute('vscode.executeSignatureHelpProvider', main.uri, position(main, call));
   assert.match(signature.signatures[0].label, /item: node/);
-  await edit(main, call + 'it');
-  const args = await execute('vscode.executeCompletionItemProvider', main.uri, position(main, call + 'it'));
-  assert.ok(args.items.some(item => /item:/.test(item.insertText ?? item.label)));
+  assert.equal(signature.activeParameter, 1);
+  await edit(main, call + '物');
+  const args = await execute('vscode.executeCompletionItemProvider', main.uri, position(main, call + '物'));
+  assert.ok(args.items.some(item => (item.label.label ?? item.label) === '物品'));
+  assert.ok(!args.items.some(item => item.label === 'item:'));
 
   const battle = 'pack demo.fight @1\n' + ['Warrior', 'Mage'].map(owner =>
     `component ${owner} on node {}\naction Attack(target: node) on ${owner} requires write {}\n` +
@@ -126,13 +128,14 @@ exports.run = async () => {
   const file = `${root}/main.mw`;
   const dependency = `${root}/packs/demo/lib/blueprint.mw`;
   const lib = 'pack demo.library @1\ncomponent Placement on node { at: node, relation: str, worn: bool }\n' +
-    'predicate owns(actor: node, item: node) = actor == item';
+    'fn owns(actor: node, item: node) -> bool { return actor == item }';
   await write(dependency, lib);
   // Ensure the file watcher sees the file event itself, not a coalesced
   // creation of an entire parent directory.
   const later = `${root}/packs/demo/later/blueprint.mw`;
   await fs.mkdir(path.dirname(later));
-  await write(`${other}/packs/demo/lib/blueprint.mw`, lib.replaceAll('item', 'other'));
+  const changed = lib.replace('item: node', 'item: node, other: node');
+  await write(`${other}/packs/demo/lib/blueprint.mw`, changed);
   await write(file, 'pack demo.app @1\n\n');
   const main = await workspace.openTextDocument(file);
   await staticFeatures(main);
@@ -152,12 +155,12 @@ exports.run = async () => {
     console.log('PASS: missing binary leaves static functionality available');
     return;
   }
-  const source = 'pack demo.app @1\nuse demo.library @1\npredicate test(a: node) = demo.library::owns(actor: a, item: a)';
+  const source = 'pack demo.app @1\nuse demo.library @1\nfn test(a: node) -> bool { return demo.library::owns(a, a) }';
   await edit(main, source);
   assert.match(await check(), /检查通过/);
   const dep = await workspace.openTextDocument(dependency);
-  await edit(dep, lib.replaceAll('item', 'other'));
-  assert.match(await check(main.uri.toString()), /未保存.*named arguments/);
+  await edit(dep, changed);
+  assert.match(await check(main.uri.toString()), /未保存.*expects 3 arguments/);
   await eventually('diagnostic on caller', () => languages.getDiagnostics(main.uri).some(d => d.range.start.line === 2));
   await edit(dep, lib);
   assert.match(await check(), /检查通过/);

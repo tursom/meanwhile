@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Clone, Debug, Eq)]
 pub(super) struct EnumType {
-    name: String,
+    pub(super) name: String,
     source: bool,
 }
 

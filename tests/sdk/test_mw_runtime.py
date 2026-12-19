@@ -27,9 +27,9 @@ def load_mw(path, source):
     return doc, summary
 
 
-def workspace(doc, **initial):
+def workspace(doc, *dependencies, **initial):
     engine = NativeEngine(meanwhile_v2, msgpack)
-    engine.open('test', 'memory:', StoreOptions(docs=[doc], **initial))
+    engine.open('test', 'memory:', StoreOptions(docs=[*dependencies, doc], **initial))
     return WorkspaceService(engine)
 
 
@@ -119,6 +119,32 @@ def test_standard_library_matches_native_batch_and_binding():
     assert compile_packs(ROOT / 'packs') == compile_blueprint(docs)
 
 
+def test_cross_pack_argument_order_and_short_circuit_match():
+    base = parse_mw('pack demo.math @1 fn diff(z: int, a: int) -> int { return z - a }')
+    source = '''pack demo.score @1
+    use demo.math @1
+    component Bonus on node { points: int }
+    view Score(actor: node, n: int) {
+        project {
+            delta: demo.math::diff(n, 3),
+            bonus: match { actor has Bonus => actor:Bonus.points, _ => 0 },
+            rank: match { n >= 10 => "high", n > 0 => "low", _ => "none" },
+        }
+    }'''
+    doc = parse_mw(source)
+    assert compile_mw(source, dependencies=[base]) == compile_blueprint([base, doc])
+    service = workspace(doc, base, initial_nodes={'s': ['plain', 'extra']}, initial_components={
+        's': {'extra': {'demo.score.Bonus': {'points': number(5)}}},
+    })
+
+    def score(actor, n):
+        return query(service, 1, 'demo.score.Score', actor=node(actor), n=number(n))
+
+    assert score('plain', 10) == [dict(delta=7, bonus=0, rank='high')]
+    assert score('extra', 1) == [dict(delta=-2, bonus=5, rank='low')]
+    assert score('plain', 0) == [dict(delta=-3, bonus=0, rank='none')]
+
+
 def test_stepped_clock_matches_documentation():
     path = ROOT / 'docs/v2/meanwhile_language.md'
     source, = re.findall(r'^```mw\n(pack std\.time_stepped @1\n.*?)^```$',
@@ -187,3 +213,90 @@ def test_member_is_not_a_public_command(battle):
         apply(battle, 1, BATTLE + 'Warrior.Attack', self=node('dual'), target=node('fighter'))
     assert missing.value.code == ErrorCode.NOT_FOUND
     assert status(battle, 1, 'fighter') == [{'hp': 8, 'alive': True}]
+
+
+def test_withdrawal_example_freezes_once_and_rejects_late_receipts():
+    path = ROOT / 'docs/v2/examples/withdrawal.mw'
+    doc, _ = load_mw(path, path.read_text(encoding='utf8'))
+    pack = 'yuanyoumao.withdrawal.'
+    user, wallet, merchant, platform, operator, order = map(node, ['user', 'wallet', 'shop', 'site', 'op', 'order'])
+
+    def text(s):
+        return dict(t='str', v=s)
+
+    yes = dict(t='bool', v=True)
+    switches = {pack + '提现开关': dict(C端=yes, B端=yes)}
+    entities = {
+        'site': {**switches, pack + '计费口径': dict(从申请额扣=yes, 舍入偏移=number(50))},
+        'shop': {**switches, pack + '商户': dict(平台=platform)},
+        'op': {pack + '审核岗': dict(商家=merchant)},
+        'user': {pack + '实名': dict(姓名=text('测试用户'))},
+        'wallet': {pack + '钱包': dict(户主=user, 商家=merchant, 端=text('C端'),
+                                      可提分=number(30000), 冻结分=number(0))},
+    }
+    service = workspace(doc, initial_nodes={'s': list(entities)}, initial_components={'s': entities})
+    ops = token('user_write', 'write', 'approve')
+    sync = token('background_sync', 'write', 'system_sync')
+    request = dict(申请人=user, 账户=wallet, 单号=text('order'), 账号=text('test'), 姓名=text('测试用户'))
+    with pytest.raises(MeanwhileError, match='超出单笔限额') as rejected:
+        apply(service, 1, pack + '提交提现', **request, 申请分=number(199))
+    assert rejected.value.code == ErrorCode.GUARD_REJECTED and not rejected.value.written
+    commit(service, 1, pack + '提交提现', **request, 申请分=number(10000))
+
+    def check(rev, status):
+        assert query(service, rev, pack + '申请结果页', 单=order) == [
+            dict(结果=status, 申请分=10000, 手续费分=100, 实付分=9900)]
+        assert query(service, rev, pack + '提现入口', 账户=wallet) == [dict(显示=True, 可提分=20000)]
+
+    check(2, '审核中')
+    payout = dict(操作人=operator, 单=order, 选定渠道=text('支付宝'))
+    commit(service, 2, pack + '自动打款', auth=ops, **payout, 尝试号=text('first'))
+    callback = dict(单=order, 实际渠道=text('支付宝'), 金额分=number(9900))
+    failure = apply(service, 3, pack + '代付明确失败', auth=sync, **callback, 尝试=node('first'), 原因=text('已拒付'))
+    assert [d['channel'] for d in failure['deliveries']] == ['通知运营']
+    check(4, '审核中')
+    commit(service, 4, pack + '自动打款', auth=ops, **payout, 尝试号=text('second'))
+    with pytest.raises(MeanwhileError) as late:
+        apply(service, 5, pack + '代付成功', auth=sync, **callback, 尝试=node('first'), 流水号=text('old'))
+    assert late.value.code == ErrorCode.GUARD_REJECTED
+    check(5, '审核中')
+    success = apply(service, 5, pack + '代付成功', auth=sync, **callback, 尝试=node('second'), 流水号=text('ok'))
+    assert [d['channel'] for d in success['deliveries']] == ['通知申请人']
+    check(6, '已打款')
+    assert query(service, 6, pack + '待处理尝试') == []
+
+
+def test_edge_authorization_does_not_combine_parallel_grants():
+    doc, _ = load_mw('grants.mw', '''pack demo.grants @1
+    component 授权 on edge indexed { 有效: bool, 额度: int }
+    component 归属 on node { 商家: node }
+    action 分配(人: node, 店: node, 编号: str, 有效: bool, 额度: int) requires write {
+        create 人 -[边:授权]-> 店 id 编号 { 有效, 额度 }
+        check 边.source() == 人 and 边.target() == 店
+    }
+    fn 允许(人: node, 单: node, 金额: int) -> bool {
+        return exists 人 -[边:授权]-> 单:归属.商家 where 边:授权.有效 and 边:授权.额度 >= 金额
+    }
+    view 资格(人: node, 单: node, 金额: int) { project { 可提: 允许(人, 单, 金额) } }
+    action 撤销(店: node, 人: node) requires write {
+        for 边 in 店 <- 授权 scan 4 limit 3 {
+            check 边.source() == 人 and 边.target() == 店
+            let 原额度 = 边:授权.额度
+            set 边:授权.额度 = 0
+            deliver revoked { 原额度 }
+        }
+    }''')
+    operator, merchant = node('op'), node('shop')
+    service = workspace(doc, initial_nodes={'s': ['op', 'shop', 'order']}, initial_components={
+        's': {'order': {'demo.grants.归属': dict(商家=merchant)}}})
+    for rev, (enabled, amount) in enumerate([(False, 100), (True, 20)], 1):
+        commit(service, rev, 'demo.grants.分配', 人=operator, 店=merchant, 编号=dict(t='str', v=f'g{rev}'),
+               有效=dict(t='bool', v=enabled), 额度=number(amount))
+
+    def allowed(rev, amount):
+        return query(service, rev, 'demo.grants.资格', 人=operator, 单=node('order'), 金额=number(amount))[0]['可提']
+
+    assert not allowed(3, 50) and allowed(3, 20)
+    result = apply(service, 3, 'demo.grants.撤销', 店=merchant, 人=operator)
+    assert sorted(unpack_value(d['payload'])['原额度'] for d in result['deliveries']) == [20, 100]
+    assert not allowed(4, 20)

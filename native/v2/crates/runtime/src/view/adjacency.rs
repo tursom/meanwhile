@@ -20,93 +20,102 @@ impl View<'_> {
         dir: Direction,
         filter: &EdgeFilter,
     ) -> Result<Vec<EdgeSummary>, KernelError> {
+        self.try_adjacent(node, dir, filter, |_| Ok(()))
+            .map(|summaries| summaries.into_values().collect())
+    }
+
+    /// Let a caller stop during paging on a decisive result as well as on an
+    /// error. Both paths see exactly the same authorized, deduplicated edges.
+    pub(crate) fn try_adjacent<E: From<KernelError>>(
+        &self,
+        node: &EntityRef,
+        dir: Direction,
+        filter: &EdgeFilter,
+        mut accept: impl FnMut(&EdgeSummary) -> Result<(), E>,
+    ) -> Result<BTreeMap<EntityRef, EdgeSummary>, E> {
         let Some((_, grant)) = self.readable_node(node)? else {
-            return Ok(vec![]);
+            return Ok(BTreeMap::new());
         };
-        let mut candidates = BTreeMap::new();
+        let mut summaries = BTreeMap::new();
+        let mut add = |edge: EntityRef, cached: Option<EdgeSummary>| -> Result<(), E> {
+            if summaries.contains_key(&edge) {
+                return Ok(());
+            }
+            let summary = if let Some(summary) = cached {
+                summary
+            } else {
+                let Some((link, g)) = self.readable_edge(&edge)? else {
+                    return Ok(());
+                };
+                if !(dir != Direction::Incoming && &link.src == node
+                    || dir != Direction::Outgoing && &link.dst == node)
+                {
+                    return Ok(());
+                }
+                let comps = &link.edge.components;
+                if filter
+                    .primary_comp
+                    .is_some_and(|c| g.hidden_comps.contains(&c) || !comps.contains_key(&c))
+                {
+                    return Ok(());
+                }
+                let comp_bitset = mask(
+                    comps
+                        .keys()
+                        .filter(|c| !g.hidden_comps.contains(c))
+                        .copied(),
+                );
+                if !matches_mask(comp_bitset, filter) {
+                    return Ok(());
+                }
+                EdgeSummary {
+                    edge: edge.clone(),
+                    src: link.src.clone(),
+                    dst: link.dst.clone(),
+                    generation: link.edge.generation,
+                    comp_bitset,
+                }
+            };
+            accept(&summary)?;
+            summaries.insert(edge, summary);
+            Ok(())
+        };
         if let EntityRef::Persistent {
             scope,
             id: EntityId::Node(id),
         } = node
         {
-            self.scan(scope, id, dir, filter, grant, &mut candidates)?;
+            self.scan(scope, id, dir, filter, grant, &mut add)?;
             if let Some(edges) = self.inner.working.incident.get(node) {
-                candidates.extend(edges.iter().cloned().map(|edge| (edge, None)));
+                for edge in edges {
+                    add(edge.clone(), None)?;
+                }
             }
         }
         // An anchor's authority can differ from that of its persistent endpoint.
         let overlays = &self.inner.overlays;
-        if dir != Direction::Incoming {
-            candidates.extend(
-                overlays
-                    .outgoing
-                    .get(node)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .map(|e| (e, None)),
-            );
-        }
-        if dir != Direction::Outgoing {
-            candidates.extend(
-                overlays
-                    .incoming
-                    .get(node)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .map(|e| (e, None)),
-            );
-        }
-        let mut summaries = Vec::new();
-        for (edge, summary) in candidates {
-            if let Some(summary) = summary {
-                summaries.push(summary);
-                continue;
-            }
-            let Some((link, g)) = self.readable_edge(&edge)? else {
-                continue;
-            };
-            if !(dir != Direction::Incoming && &link.src == node
-                || dir != Direction::Outgoing && &link.dst == node)
-            {
-                continue;
-            }
-            let comps = &link.edge.components;
-            if filter
-                .primary_comp
-                .is_some_and(|c| g.hidden_comps.contains(&c) || !comps.contains_key(&c))
-            {
-                continue;
-            }
-            let comp_bitset = mask(
-                comps
-                    .keys()
-                    .filter(|c| !g.hidden_comps.contains(c))
-                    .copied(),
-            );
-            if matches_mask(comp_bitset, filter) {
-                summaries.push(EdgeSummary {
-                    edge,
-                    src: link.src.clone(),
-                    dst: link.dst.clone(),
-                    generation: link.edge.generation,
-                    comp_bitset,
-                });
+        for (excluded, index) in [
+            (Direction::Incoming, &overlays.outgoing),
+            (Direction::Outgoing, &overlays.incoming),
+        ] {
+            if dir != excluded {
+                for edge in index.get(node).into_iter().flatten() {
+                    add(edge.clone(), None)?;
+                }
             }
         }
         Ok(summaries)
     }
 
-    fn scan(
+    fn scan<E: From<KernelError>>(
         &self,
         scope: &ScopeId,
         node: &NodeId,
         dir: Direction,
         filter: &EdgeFilter,
         g: &ScopeGrant,
-        candidates: &mut BTreeMap<EntityRef, Option<EdgeSummary>>,
-    ) -> Result<(), KernelError> {
+        add: &mut impl FnMut(EntityRef, Option<EdgeSummary>) -> Result<(), E>,
+    ) -> Result<(), E> {
         let hidden = mask(g.hidden_comps.iter().copied());
         let visible_bits = |bits: CompBitset| CompBitset {
             lo: bits.lo & !hidden.lo,
@@ -151,10 +160,10 @@ impl View<'_> {
                     continue;
                 }
                 if self.inner.working.components.contains_key(&id) {
-                    candidates.insert(id, None);
+                    add(id, None)?;
                 } else if matches_mask(bits, filter) {
                     if !fast || bits == CompBitset::default() {
-                        candidates.insert(id, None);
+                        add(id, None)?;
                         continue;
                     }
                     let peer = persistent_node(scope, &entry.peer);
@@ -169,7 +178,7 @@ impl View<'_> {
                     } else {
                         (peer, start)
                     };
-                    candidates.insert(
+                    add(
                         id.clone(),
                         Some(EdgeSummary {
                             edge: id,
@@ -178,7 +187,7 @@ impl View<'_> {
                             generation: entry.generation,
                             comp_bitset: bits,
                         }),
-                    );
+                    )?;
                 }
             }
             if !more {

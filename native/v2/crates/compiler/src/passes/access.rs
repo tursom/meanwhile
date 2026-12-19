@@ -11,7 +11,8 @@ pub(super) fn check_depth(doc: &BlueprintDoc) -> Check<()> {
         }
         for stmt in stmts {
             if let ActionStmt::StepLoop { body: inner, .. }
-            | ActionStmt::ForEach { body: inner, .. } = stmt
+            | ActionStmt::ForEach { body: inner, .. }
+            | ActionStmt::ForEachEdge { body: inner, .. } = stmt
             {
                 body(inner, depth + 1)?;
             }
@@ -154,6 +155,12 @@ impl Validator<'_> {
                     bound(steps, hard.max_steps)
                         .map_err(|e| at(e, doc, &format!("{path}.max_steps")))?;
                 }
+                ForEachEdge { scan, limit, .. } => {
+                    bound(*scan, hard.max_scans.min(u32::MAX as u64) as u32)
+                        .map_err(|e| at(e, doc, &format!("{path}.scan")))?;
+                    bound(*limit, hard.max_nodes)
+                        .map_err(|e| at(e, doc, &format!("{path}.limit")))?;
+                }
                 ForEach {
                     graph: g, limit, ..
                 } => {
@@ -176,7 +183,7 @@ impl Validator<'_> {
                 }
                 _ => {}
             }
-            if let StepLoop { body, .. } | ForEach { body, .. } = stmt {
+            if let StepLoop { body, .. } | ForEach { body, .. } | ForEachEdge { body, .. } = stmt {
                 self.body(&path, body)?;
             }
         }
@@ -196,10 +203,14 @@ pub(super) fn validate(packs: &Packages) -> Check<FilterUsage> {
             let path = format!("actions.{name}");
             validator.body(&path, &spec.body)?;
             if spec.required_perm == ActionPerm::Read
-                && spec
-                    .body
-                    .iter()
-                    .any(|s| !matches!(s, ActionStmt::Guard { .. }))
+                && spec.body.iter().any(|s| {
+                    !matches!(
+                        s,
+                        ActionStmt::Guard { .. }
+                            | ActionStmt::Require { .. }
+                            | ActionStmt::Let { .. }
+                    )
+                })
             {
                 return Err(at(
                     invalid("read permission cannot authorize effects"),

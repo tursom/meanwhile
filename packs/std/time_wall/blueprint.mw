@@ -14,8 +14,9 @@ component WallDueAt on node {
 
 index wall_due on WallDueAt where active == true order by (at, entity_id)
 
-predicate is_effective(subject: node, query_at: int) =
-    subject:EffectiveInterval.start <= query_at and query_at < subject:EffectiveInterval.end
+fn is_effective(subject: node, query_at: int) -> bool {
+    return subject:EffectiveInterval.start <= query_at and query_at < subject:EffectiveInterval.end
+}
 
 action Observe(subject: node, since: int, until: int, observed: int) requires system_sync {
     guard since < until
@@ -36,7 +37,7 @@ action Complete(item: node, now: int) requires write {
 
 view AsOf(subject: node, effective: int, observed: int) {
     project where subject:ObservedAt.at <= observed
-        and is_effective(query_at: effective, subject: subject) {
+        and is_effective(subject, effective) {
         start: subject:EffectiveInterval.start,
         end: subject:EffectiveInterval.end,
     }

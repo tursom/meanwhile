@@ -39,8 +39,13 @@ component Memory on node {
 
 index episodes on Memory where strength >= 30 order by (owner, ordinal, entity_id)
 
-predicate stage(strength: int) =
-    choose(strength >= 70, "vivid", choose(strength >= 30, "gist", "faded"))
+fn stage(strength: int) -> str {
+    return match {
+        strength >= 70 => "vivid",
+        strength >= 30 => "gist",
+        _ => "faded",
+    }
+}
 
 event Perceived(recipient: node, text: str)
 
@@ -76,19 +81,22 @@ action Decay(actor: node, episode: node, loss: int) requires write {
     guard loss > 0 and episode:Memory.owner == actor
 
     // If no summary was supplied, there is no gist to retain.
-    set episode:Memory.strength = choose(
-        episode:Memory.strength - loss < 70 and len(episode:Memory.summary) == 0,
-        0, clamp(episode:Memory.strength - loss, 0, 100))
+    set episode:Memory.strength = match {
+        episode:Memory.strength - loss < 70 and len(episode:Memory.summary) == 0 => 0,
+        _ => clamp(episode:Memory.strength - loss, 0, 100),
+    }
     // Erase the discarded channels, including for a direct vivid -> faded jump.
     patch episode:Memory {
-        detail: choose(episode:Memory.strength >= 70, episode:Memory.detail, ""),
-        summary: choose(episode:Memory.strength >= 30, episode:Memory.summary, ""),
+        detail: match { episode:Memory.strength >= 70 => episode:Memory.detail, _ => "" },
+        summary: match { episode:Memory.strength >= 30 => episode:Memory.summary, _ => "" },
     }
 }
 
 on Perceived {
-    set event.recipient:Mind.perceptions = choose(event.recipient has Mind,
-        event.recipient:Mind.perceptions + 1, 1)
+    set event.recipient:Mind.perceptions = match {
+        event.recipient has Mind => event.recipient:Mind.perceptions + 1,
+        _ => 1,
+    }
 }
 
 on Perceived when event.recipient has PendingPage and event.recipient:PendingPage.armed {
@@ -115,14 +123,14 @@ on Perceived when event.recipient has Mind and event.recipient:Mind.execution_mo
 query Recall(actor: node, after: int) {
     scan episodes prefix (actor) gt after limit 64
     project {
-        stage: stage(strength: node:Memory.strength),
-        text: choose(node:Memory.strength >= 70, node:Memory.detail, node:Memory.summary),
+        stage: stage(node:Memory.strength),
+        text: match { node:Memory.strength >= 70 => node:Memory.detail, _ => node:Memory.summary },
         ordinal: node:Memory.ordinal,
     }
 }
 
 view Retention(episode: node) {
-    project { stage: stage(strength: episode:Memory.strength) }
+    project { stage: stage(episode:Memory.strength) }
 }
 
 view State(actor: node) {

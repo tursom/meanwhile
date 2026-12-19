@@ -48,11 +48,12 @@ fn scan(source: &str, trivia: bool) -> Result<Vec<Token<'_>>, Diagnostic> {
                 (TokenKind::Comment, rest.find('\n').unwrap_or(rest.len()))
             }
             c if c.is_whitespace() => (TokenKind::Whitespace, rest.len() - rest.trim_start().len()),
-            'A'..='Z' | 'a'..='z' | '_' => (
+            c if crate::identifier_start(c) => (
                 TokenKind::Identifier,
-                rest.bytes()
-                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                    .count(),
+                rest.chars()
+                    .take_while(|&c| crate::identifier_continue(c))
+                    .map(char::len_utf8)
+                    .sum(),
             ),
             '0'..='9' => (
                 TokenKind::Integer,
@@ -63,15 +64,15 @@ fn scan(source: &str, trivia: bool) -> Result<Vec<Token<'_>>, Diagnostic> {
                 quoted(rest, ch as u8)
                     .ok_or_else(|| span.error("invalid or unterminated string"))?,
             ),
-            _ if rest.starts_with("<->") => (TokenKind::Punctuation, 3),
+            _ if rest.starts_with("<->") || rest.starts_with("]->") => (TokenKind::Punctuation, 3),
             _ if matches!(
                 rest.as_bytes().get(..2),
-                Some(b"::" | b"->" | b"<-" | b"==" | b"!=" | b"<=" | b">=")
+                Some(b"::" | b"->" | b"<-" | b"==" | b"!=" | b"<=" | b">=" | b"=>" | b"-[")
             ) =>
             {
                 (TokenKind::Punctuation, 2)
             }
-            c if ".{}()[],:@?=+*/%<>-".contains(c) => (TokenKind::Punctuation, 1),
+            c if ".{}()[],:@?=+*/%<>-|".contains(c) => (TokenKind::Punctuation, 1),
             _ => return Err(span.error(format!("unexpected character {ch:?}"))),
         };
         span.end = span.start + len;
@@ -82,9 +83,9 @@ fn scan(source: &str, trivia: bool) -> Result<Vec<Token<'_>>, Diagnostic> {
             if count > 100_000 {
                 return Err(span.error("too many tokens"));
             }
-            match ch {
-                '(' | '{' | '[' => depth += 1,
-                ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            match text {
+                "(" | "{" | "[" | "-[" => depth += 1,
+                ")" | "}" | "]" | "]->" => depth = depth.saturating_sub(1),
                 _ => {}
             }
             if depth > 96 {

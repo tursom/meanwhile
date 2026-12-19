@@ -73,7 +73,7 @@ impl<'a> Lower<'a, '_> {
             let path = format!("{base}.body.{i}");
             self.mark(&path);
             let lowered = self
-                .statement(&env, &path, stmt)
+                .statement(&mut env, &path, stmt)
                 .map_err(|e| at(e, self.doc, &path))?;
             // Initializers see only earlier statements. Nested bodies own their
             // environment, so their appended slots cannot escape the loop.
@@ -83,7 +83,7 @@ impl<'a> Lower<'a, '_> {
                 _ => None,
             };
             if let Some((name, kind)) = binding {
-                env.bind_created(name, kind)
+                env.bind_local(name, Ty::Ref(kind))
                     .map_err(|e| at(e, self.doc, &format!("{path}.bind")))?;
             }
             out.push(lowered);
@@ -146,7 +146,7 @@ impl<'a> Lower<'a, '_> {
             .collect()
     }
 
-    fn statement(&mut self, env: &Env, path: &str, stmt: &ActionStmt) -> Check<Statement> {
+    fn statement(&mut self, env: &mut Env, path: &str, stmt: &ActionStmt) -> Check<Statement> {
         use ActionStmt::*;
         let p = |key: &str| format!("{path}.{key}");
         let node = Ty::Ref(TargetKind::Node);
@@ -154,6 +154,19 @@ impl<'a> Lower<'a, '_> {
             Guard { expr } => Guard {
                 expr: self.typed(env, &p("expr"), expr, Ty::Bool)?,
             },
+            Require { expr, reason } => Require {
+                expr: self.typed(env, &p("expr"), expr, Ty::Bool)?,
+                reason: reason.clone(),
+            },
+            Let { name, value } => {
+                let (value, ty) = self.infer(env, &p("value"), value)?;
+                env.bind_local(name, ty)
+                    .map_err(|e| at(e, self.doc, &p("name")))?;
+                Let {
+                    name: name.clone(),
+                    value,
+                }
+            }
             Claim {
                 target,
                 path: claim,
@@ -332,6 +345,41 @@ impl<'a> Lower<'a, '_> {
                 limit: *limit,
                 body: self.body(env.with_node(), path, body)?,
             },
+            ForEachEdge {
+                seed,
+                direction,
+                component,
+                bind,
+                scan,
+                limit,
+                body,
+            } => {
+                let id = self
+                    .component(component)
+                    .map_err(|e| at(e, self.doc, &p("component")))?;
+                let schema = &self.plan.comp_schemas[&id];
+                if schema.target == TargetKind::Node || !schema.edge_index {
+                    return Err(at(
+                        invalid("edge loop requires an indexed edge component"),
+                        self.doc,
+                        &p("component"),
+                    ));
+                }
+                let seed = self.typed(env, &p("seed"), seed, node)?;
+                let mut inner = env.clone();
+                inner
+                    .bind_local(bind, Ty::Ref(TargetKind::Edge))
+                    .map_err(|e| at(e, self.doc, &p("bind")))?;
+                ForEachEdge {
+                    seed,
+                    direction: *direction,
+                    component: id,
+                    bind: bind.clone(),
+                    scan: *scan,
+                    limit: *limit,
+                    body: self.body(inner, path, body)?,
+                }
+            }
             ReduceHooks {
                 hook,
                 args,

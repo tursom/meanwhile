@@ -311,6 +311,14 @@ pub enum ActionStmt<E = ExprAst, C = CompRef, G = GraphAst> {
     Guard {
         expr: E,
     },
+    Require {
+        expr: E,
+        reason: String,
+    },
+    Let {
+        name: String,
+        value: E,
+    },
     Claim {
         target: E,
         path: Vec<String>,
@@ -371,6 +379,15 @@ pub enum ActionStmt<E = ExprAst, C = CompRef, G = GraphAst> {
     ForEach {
         seed: E,
         graph: G,
+        limit: u32,
+        body: Vec<Self>,
+    },
+    ForEachEdge {
+        seed: E,
+        direction: Direction,
+        component: C,
+        bind: String,
+        scan: u32,
         limit: u32,
         body: Vec<Self>,
     },

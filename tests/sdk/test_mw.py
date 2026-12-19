@@ -1,4 +1,4 @@
-"""Syntax, source diagnostics and safe expansion boundaries of .mw 0.1."""
+"""Syntax, source diagnostics and safe expansion boundaries of .mw 0.2."""
 import json
 
 import pytest
@@ -6,23 +6,26 @@ import pytest
 from meanwhile.sdk import Blueprint, MwError, compile_blueprint, compile_mw, parse_mw
 
 
-def test_precedence_escaping_named_predicates_and_forward_references():
+def test_precedence_escaping_positional_functions_and_forward_references():
     source = r'''pack test @1
     // The comment marker in a string is not a comment.
     view Values(n: int) {
         project {
             math: (n + 2) * 3 - (n - 1),
             test: not n == 1 or n > 0 and n < 10,
-            label: "剑//鞘\n\"", match: between(z: n, a: 3),
+            label: "剑//鞘\n\"", ok: between(n, 3),
         }
     }
-    predicate between(z: int, a: int) = a < z
+    fn between(z: int, a: int) -> bool { return a < z }
     '''
     doc = parse_mw(source)
     assert doc['views']['Values']['body'][0]['fields'] == {
         'math': '(n + 2) * 3 - (n - 1)', 'test': 'not n == 1 or n > 0 and n < 10',
-        'label': r'"剑//鞘\n\""', 'match': 'between(3, n)',
+        'label': r'"剑//鞘\n\""', 'ok': 'between(n, 3)',
     }
+    between = doc['predicates']['between']
+    assert between['params'] == {'p00000': 'int', 'p00001': 'int'}
+    assert between['expr'] == '__mw_resultbetween(p00001 < p00000)'
     assert compile_mw(source) == compile_mw(source.replace(' * 3', '\n// note\n*3'))
     assert 'locations' not in json.loads(json.dumps(doc))
 
@@ -55,14 +58,18 @@ def test_component_chain_defaults_enums_and_transfer():
     compile_mw('pack more @1 use example @1 extend enum example::Kind { "fruit" }', dependencies=[doc])
 
 
-def test_dependency_predicate_keys_checked_before_serialization():
-    base = Blueprint('test.base').predicate('smaller', params={'right': 'int', 'left': 'int'}, expr='left < right')
+def test_dependency_function_uses_declared_order_and_requires_a_positional_signature():
+    base = parse_mw('pack test.base @1 fn smaller(right: int, left: int) -> bool { return left < right }')
     source = '''pack other @1 use test.base @1
-    view IsSmall(x: int) { project { ok: test.base::smaller(right: 3, left: x) } }'''
-    assert parse_mw(source)['views']['IsSmall']['body'][0]['fields']['ok'] == 'test.base.smaller(x, 3)'
+    view IsSmall(x: int) { project { ok: test.base::smaller(3, x) } }'''
+    assert parse_mw(source)['views']['IsSmall']['body'][0]['fields']['ok'] == 'test.base.smaller(3, x)'
     compile_mw(source, dependencies=[base])
-    with pytest.raises(MwError, match='named arguments'):
-        compile_mw(source.replace('left:', 'wrong:'), dependencies=[base])
+    with pytest.raises(MwError, match='smaller expects 2'):
+        compile_mw(source.replace('3, x', 'x'), dependencies=[base])
+    # A raw named map cannot tell us whether left or right was declared first.
+    raw = Blueprint('test.base').predicate('smaller', params={'right': 'int', 'left': 'int'}, expr='left < right')
+    with pytest.raises(MwError, match='positional parameter order'):
+        compile_mw(source, dependencies=[raw])
 
 
 def test_native_error_mapped_to_source_expression():
@@ -82,7 +89,7 @@ action Write(item: node) requires write {
     ('component A on node { a: int, a: int }', 'duplicate.*first at'),
     ('view Q() {project {x: 1, x: 2}}', 'duplicate field'),
     ('component A on node { x: str = "oops }', 'unterminated'),
-    ('predicate p() = true \\\n or false', 'unexpected character'),
+    ('fn p() -> bool { return true \\\n or false }', 'unexpected character'),
     ('component A on node { x: int = 1.2 }', 'expected'),
     ('component A on node { x: int = 9223372036854775808 }', 'integer'),
     ('component A on node { a: int?? }', 'expected'),
@@ -91,11 +98,14 @@ action Write(item: node) requires write {
     ('action A(x: node) requires write { for node in x -> Link scan 2 {} }', 'limit'),
     ('view A() { set actor:Health.hp = 2 }', 'project'),
     ('view A() { project { v: 1 < 2 == true } }', 'chained comparison'),
-    ('predicate f(x: int) = true view Q(){project { ok: f(x: 1, x: 2) }}', 'duplicate argument'),
-    ('predicate f(x: int) = true view Q(){project { ok: f(1) }}', 'named arguments'),
+    ('view A() { project { v: match { true => 1 } } }', 'final _'),
+    ('view A() { project { v: match { _ => 0, true => 1 } } }', 'wildcard must be last'),
+    ('view A() { project { v: match 1 { 1 | 2 => 1, 2 => 0, _ => 3 } } }', 'duplicate match pattern'),
+    ('fn f(x: int) -> bool { return true } view Q(){project { ok: f() }}', 'expects 1'),
     ('action A(self: node) requires write {}', 'reserved parameter'),
-    ('component A on node {} property x on A -> int { set self:A.z = 1 }', 'return'),
-    ('component A on node {x: int} property x on A -> int { return 1 }', 'conflicts with field'),
+    ('component A on node {} fn x() on A -> int { set self:A.z = 1 }', 'return'),
+    ('component A on node {x: int} fn x() on A -> int { return 1 }', 'conflicts with field'),
+    ('fn x() on node -> bool { return true }', 'base type'),
     ('action Act() on Missing requires write {}', 'unknown local component'),
     ('view A() { project { bad: __mw_0() } }', 'not a source function'),
 ])
@@ -104,9 +114,23 @@ def test_syntax_errors(bad, error):
         parse_mw('pack bad @1\n' + bad)
 
 
+@pytest.mark.parametrize(('legacy', 'error'), [
+    ('predicate f(x: int) = x > 0', 'use fn'),
+    ('component A on node {} capability Present = self has A', 'use fn'),
+    ('component A on node {} property x on A -> int { return 1 }', 'use fn'),
+    ('fn f(x: int) -> int { return x } view Q() { project { n: f(x: 1) } }', 'positional'),
+    ('fn f(x: int) -> int { return x } view Q() { project { n: f(x: 1, x: 2) } }', 'positional'),
+    ('use other @1 view Q() { project { n: other::f(x: 1) } }', 'positional'),
+    ('view Q() { project { n: choose(true, 1, 0) } }', 'use match'),
+])
+def test_old_declarations_and_calls_suggest_their_replacements(legacy, error):
+    with pytest.raises(MwError, match=error):
+        parse_mw('pack bad @1\n' + legacy)
+
+
 MEMBERS = '''pack p @1
 component A on node { n: int, owner: node }
-property double on A -> int { return self:A.n * 2 }
+fn double() on A -> int { return self:A.n * 2 }
 fn positive(i: int) on A -> bool { return i > 0 }
 action Change(i: int) on A requires write {
     guard self:A.positive(i)
@@ -129,6 +153,12 @@ action Change(i: int) on A requires write {
 ])
 def test_invalid_member_use(body, error):
     with pytest.raises(MwError, match=error):
+        parse_mw(MEMBERS + 'action Test(x: node) requires write { ' + body + ' }')
+
+
+@pytest.mark.parametrize('body', ['check x:A.double > 0', 'check x:A.n() > 0', 'set x:A.double() = 2'])
+def test_fields_and_zero_argument_functions_are_distinct(body):
+    with pytest.raises(MwError):
         parse_mw(MEMBERS + 'action Test(x: node) requires write { ' + body + ' }')
 
 
@@ -163,7 +193,7 @@ def test_native_checks_member_argument_and_return_types():
     with pytest.raises(MwError, match='expected Int'):
         compile_mw(MEMBERS + 'action Run(x: node) requires write { call x:A.Change(false) }')
     with pytest.raises(MwError, match='expected Bool'):
-        compile_mw(MEMBERS.replace('double on A -> int', 'double on A -> bool'))
+        compile_mw(MEMBERS.replace('double() on A -> int', 'double() on A -> bool'))
 
 
 def test_unreferenced_actions_checked_but_not_published():
@@ -173,11 +203,11 @@ def test_unreferenced_actions_checked_but_not_published():
         compile_mw(MEMBERS.replace('set self:A.n = i', 'set self:A.n = false'))
 
 
-def test_colon_in_capability_argument_is_component_selection():
-    source = MEMBERS + '''capability Present = self has A
-    predicate valid(owner: node) = owner has A
+def test_colon_in_function_argument_is_component_selection():
+    source = MEMBERS + '''fn Present(subject: node) -> bool { return subject has A }
+    fn valid(owner: node) -> bool { return owner has A }
     view Check(x: node) {
-        project { a: Present(x:A.owner), b: valid(owner: x:A.owner) }
+        project { a: Present(x:A.owner), b: valid(x:A.owner) }
     }'''
     assert parse_mw(source)['views']['Check']['body'][0]['fields'] == {
         'a': 'Present(get(x, A.owner))', 'b': 'valid(get(x, A.owner))'}
@@ -221,28 +251,32 @@ def test_scope_facets_claims_and_graph_limits_are_distinct():
 def test_expression_layout_grouping_and_quotes_are_normalized():
     source = r'''pack labels @1
     component Label on node { name: str = 'it\'s "ok"' }
-    predicate tag(x: int) =
-        choose((
-            (x == 1) // first case
-            or (x == 2)),
-            'it\'s "好"',
-            'other\\path\n\r\t')
+    fn tag(x: int) -> str {
+        return match {
+            ((x == 1) // first case
+                or (x == 2)) => 'it\'s "好"',
+            _ => 'other\\path\n\r\t',
+        }
+    }
     '''
-    expected = r'''choose(x == 1 or x == 2, "it's \"好\"", "other\\path\n\r\t")'''
+    expected = r'''choose(p00000 == 1 or p00000 == 2, "it's \"好\"", "other\\path\n\r\t")'''
     doc = parse_mw(source)
     assert doc['components']['Label']['fields']['name']['default'] == '''it's "ok"'''
-    assert doc['predicates']['tag']['expr'] == expected
-    assert parse_mw(source.partition('choose')[0] + expected) == doc
+    assert doc['predicates']['tag']['expr'] == f'__mw_resulttag({expected})'
+    compact = r'''match { x == 1 or x == 2 => "it's \"好\"", _ => "other\\path\n\r\t" } }'''
+    assert parse_mw(source.partition('match')[0] + compact) == doc
     assert parse_mw(source.replace('\n', '\r\n')) == doc
     compile_mw(source)
 
 
 def test_native_digest_is_shared_by_mw_and_raw_sdk_expressions():
     source = '''pack labels @1
-    predicate label(x: int) = choose(x > 0, "a b", "other")
+    fn label(x: int) -> str { return match { x > 0 => "a b", _ => "other" } }
     '''
-    sdk = Blueprint('labels').predicate('label', params={'x': 'int'},
-                                        expr="choose( (x>0),\n  'a b', ('other'))")
+    # The wire format uses a typed identity for the result and still accepts choose.
+    sdk = Blueprint('labels').predicate('__mw_resultlabel', params={'value': 'str'}, expr='value')
+    sdk.predicate('label', params={'p00000': 'int'},
+                  expr="__mw_resultlabel(choose( (p00000>0),\n  'a b', ('other')))")
     assert sdk.document() != parse_mw(source)
     assert compile_blueprint([sdk]).pack_digest == compile_mw(source).pack_digest
     assert compile_mw(source.replace('a b', 'ab')).pack_digest != sdk.compile().pack_digest

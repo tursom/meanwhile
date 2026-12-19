@@ -30,11 +30,7 @@ fn at(mut err: KernelError, doc: &BlueprintDoc, path: &str) -> KernelError {
     err
 }
 
-fn ident(name: &str) -> bool {
-    !name.is_empty()
-        && !name.as_bytes()[0].is_ascii_digit()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
+use meanwhile_blueprint::is_identifier as ident;
 
 pub(super) fn compile(
     docs: &[BlueprintDoc],

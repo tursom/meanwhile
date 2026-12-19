@@ -3,6 +3,10 @@ use super::*;
 impl Lower<'_> {
     fn variable<'s>(&mut self, e: &'s Expr, scope: &'s Scope<'_>) -> Result<&'s str> {
         let Some(bindings) = scope.bindings else {
+            // An inlined action's generated slots are not caller variables.
+            if e.name.starts_with("__mw_local") {
+                return Err(e.span.error("reserved member-local binding"));
+            }
             return Ok(&e.name);
         };
         let local = match e.name.as_str() {
@@ -49,32 +53,28 @@ impl Lower<'_> {
         if name.rsplit('.').next().unwrap().starts_with("__mw_") || matches!(name, "has" | "get") {
             return Err(e.span.error(format!("not a source function: {name}")));
         }
-        if let Some(params) = self.predicates.get(name) {
-            // The parser rejects duplicate keys and mixed calling conventions.
-            if e.args.len() != params.len()
-                || e.keys.len() != params.len()
-                || e.keys.iter().any(|key| !params.contains_key(key))
-            {
-                let expected = self.doc.parameter_names(name, params);
-                return Err(e
-                    .span
-                    .error(format!("{name} expects named arguments: {expected}")));
-            }
-        } else if builtin(name) || self.capabilities.contains(name) {
-            if !e.keys.is_empty() {
-                return Err(e.span.error(format!("{name} expects positional arguments")));
-            }
-        } else if !name.contains('.') {
-            return Err(e.span.error(format!(
-                "unknown local function {name}; qualify dependency names with ::"
-            )));
-        } else {
+        if name == "choose" {
+            return Err(e
+                .span
+                .error("choose was removed; use match { ok => a, _ => b }"));
+        }
+        if name.contains('.') {
             self.doc.external_calls.push(ExternalCall {
                 span: e.span,
                 name: e.name.clone(),
-                keys: e.keys.clone(),
+                keys: Vec::new(),
                 arity: e.args.len(),
             });
+        } else if !builtin(name) {
+            let Some(symbol) = self.symbols.get(name) else {
+                return Err(e.span.error(format!(
+                    "unknown local function {name}; qualify dependency names with ::"
+                )));
+            };
+            let arity = symbol.member.params.len();
+            if e.args.len() != arity {
+                return Err(e.span.error(format!("{name} expects {arity} arguments")));
+            }
         }
         Ok(())
     }
@@ -108,6 +108,33 @@ impl Lower<'_> {
         match e.kind {
             "literal" => out.push_str(name),
             "var" => out.push_str(self.variable(e, scope)?),
+            "candidate" => out.push_str("edge"),
+            "endpoint" => {
+                out.push_str(if name == "source" {
+                    "__mw_source("
+                } else {
+                    "__mw_target("
+                });
+                self.render_into(&e.args[0], scope, 0, out)?;
+                out.push(')');
+            }
+            "exists" => {
+                out.push_str("__mw_exists(");
+                self.render_into(&e.args[0], scope, 0, out)?;
+                out.push_str(", ");
+                self.render_into(&e.args[1], scope, 0, out)?;
+                out.push_str(", ");
+                out.push_str(name);
+                out.push_str(", ");
+                let fact = ("edge".to_owned(), e.name.clone());
+                let added = scope.present.insert(fact.clone());
+                self.render_into(&e.args[2], scope, 0, out)?;
+                if added {
+                    scope.present.remove(&fact);
+                }
+                out.push(')');
+            }
+            "conditions" | "match" => self.render_match(e, scope, out)?,
             "binary" => {
                 let left = &e.args[0];
                 self.render_into(left, scope, prec + u8::from(prec == 4), out)?;
@@ -143,11 +170,7 @@ impl Lower<'_> {
                 self.check_call(e)?;
                 out.push_str(name);
                 out.push('(');
-                let mut args: Vec<_> = e.args.iter().enumerate().collect();
-                if !e.keys.is_empty() {
-                    args.sort_unstable_by_key(|(i, _)| &e.keys[*i]);
-                }
-                for (i, (_, arg)) in args.into_iter().enumerate() {
+                for (i, arg) in e.args.iter().enumerate() {
                     if i != 0 {
                         out.push_str(", ");
                     }
@@ -162,8 +185,13 @@ impl Lower<'_> {
                 out.push_str(name);
                 out.push(')');
             }
-            "field" | "method" => {
-                let m = self.resolve(e, if e.kind == "field" { "property" } else { "fn" })?;
+            "field" => {
+                return Err(e
+                    .span
+                    .error(format!("{name} is not a field; function calls require ()")));
+            }
+            "method" => {
+                let m = self.resolve(e, "fn")?;
                 out.push_str(&self.symbols[name].name);
                 out.push('(');
                 let start = out.len();
@@ -185,15 +213,57 @@ impl Lower<'_> {
                 }
                 out.push(')');
             }
-            _ => {
-                return Err(e
-                    .span
-                    .error("expected a component field, property or function"))
-            }
+            _ => return Err(e.span.error("expected a component field or function")),
         }
         if prec < minimum {
             out.push(')');
         }
+        Ok(())
+    }
+
+    fn render_match(&mut self, e: &Expr, scope: &mut Scope<'_>, out: &mut String) -> Result<()> {
+        let subject = e.kind == "match";
+        // The value form keeps one subject even for a long list of alternatives.
+        // The two-arm condition form needs no new wire expression.
+        let arms = if subject {
+            out.push_str("__mw_match(");
+            self.render_into(&e.args[0], scope, 0, out)?;
+            &e.args[1..]
+        } else {
+            out.push_str(if e.args.len() == 4 {
+                "choose("
+            } else {
+                "__mw_when("
+            });
+            &e.args[..]
+        };
+        let (pairs, rest) = arms.as_chunks::<2>();
+        debug_assert!(rest.is_empty());
+        for (i, [test, result]) in pairs.iter().enumerate() {
+            if subject || i > 0 {
+                out.push_str(", ");
+            }
+            let mut added = vec![];
+            if subject {
+                out.push_str("__mw_case(");
+                for (j, literal) in test.args.iter().enumerate() {
+                    if j > 0 {
+                        out.push_str(", ");
+                    }
+                    self.render_into(literal, scope, 0, out)?;
+                }
+                out.push_str("), ");
+            } else if test.kind != "pattern" {
+                self.render_into(test, scope, 0, out)?;
+                out.push_str(", ");
+                added = self.assume(test, scope)?;
+            }
+            self.render_into(result, scope, 0, out)?;
+            for fact in added {
+                scope.present.remove(&fact);
+            }
+        }
+        out.push(')');
         Ok(())
     }
 }

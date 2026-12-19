@@ -45,35 +45,44 @@ component Seal on node { seal: str }
 index by_parent on Placement order by (at, relation, entity_id)
 index worn_by on Placement where worn and relation == 'carried' order by (at, entity_id)
 
-capability CanCarry = self has Carrier
+fn CanCarry(actor: node) -> bool {
+    return actor has Carrier
+}
 
-predicate vacant(item: node, purpose: str) =
-    item has ItemSlot and item:ItemSlot.purpose == purpose and item lacks Item and item lacks Placement
+fn vacant(item: node, purpose: str) -> bool {
+    return item has ItemSlot and item:ItemSlot.purpose == purpose and item lacks Item and item lacks Placement
         and item lacks Carrier
+}
 
-predicate owns(actor: node, item: node) =
-    actor has Carrier and item has Placement and item:Placement.relation == 'carried'
+fn owns(actor: node, item: node) -> bool {
+    return actor has Carrier and item has Placement and item:Placement.relation == 'carried'
         and item:Placement.at == actor
+}
 
-predicate nearby(actor: node, item: node) =
-    actor has Carrier and item has Placement and item:Placement.relation == 'at'
+fn nearby(actor: node, item: node) -> bool {
+    return actor has Carrier and item has Placement and item:Placement.relation == 'at'
         and item:Placement.at == actor:Carrier.scene
+}
 
-predicate accessible_container(actor: node, box: node) =
-    box has Container and (owns(actor: actor, item: box) or nearby(actor: actor, item: box))
+fn accessible_container(actor: node, box: node) -> bool {
+    return box has Container and (owns(actor, box) or nearby(actor, box))
         and (box lacks Seal or box:Seal.seal == 'broken')
+}
 
-predicate reachable(actor: node, item: node) =
-    owns(actor: actor, item: item) or nearby(actor: actor, item: item)
+fn reachable(actor: node, item: node) -> bool {
+    return owns(actor, item) or nearby(actor, item)
         or (item has Placement and (item:Placement.relation == 'in' or item:Placement.relation == 'on')
-            and accessible_container(actor: actor, box: item:Placement.at))
+            and accessible_container(actor, item:Placement.at))
+}
 
-predicate movable(item: node) =
-    item has Item and item has Placement and not item:Placement.worn
+fn movable(item: node) -> bool {
+    return item has Item and item has Placement and not item:Placement.worn
         and (item lacks UseLock or not item:UseLock.active)
+}
 
-predicate held(actor: node, item: node) =
-    actor has Hands and (actor:Hands.left == item or actor:Hands.right == item)
+fn held(actor: node, item: node) -> bool {
+    return actor has Hands and (actor:Hands.left == item or actor:Hands.right == item)
+}
 
 event Arrived(actor: node, scene: node)
 event FreeHands(actor: node, item: node)
@@ -99,63 +108,63 @@ action RegisterPlacement(item: node) requires system_sync {
 }
 
 action PickUp(actor: node, item: node) requires write {
-    guard movable(item: item)
-    guard reachable(actor: actor, item: item) and not owns(actor: actor, item: item)
+    guard movable(item)
+    guard reachable(actor, item) and not owns(actor, item)
     emit Relocated { actor, item, destination: actor, relation: 'carried' }
 }
 
 action Drop(actor: node, item: node) requires write {
-    guard owns(actor: actor, item: item) and movable(item: item)
+    guard owns(actor, item) and movable(item)
     emit Relocated { actor, item, destination: actor:Carrier.scene, relation: 'at' }
 }
 
 action Place(actor: node, item: node, box: node, relation: str) requires write {
-    guard owns(actor: actor, item: item) and movable(item: item) and item lacks Container
-    guard item != box and accessible_container(actor: actor, box: box)
+    guard owns(actor, item) and movable(item) and item lacks Container
+    guard item != box and accessible_container(actor, box)
         and (relation == 'in' or relation == 'on')
     emit Relocated { actor, item, destination: box, relation }
 }
 
 action Give(actor: node, item: node, recipient: node) requires write {
-    guard owns(actor: actor, item: item) and movable(item: item)
+    guard owns(actor, item) and movable(item)
     guard actor != recipient and recipient has Carrier and actor:Carrier.scene == recipient:Carrier.scene
     emit Relocated { actor, item, destination: recipient, relation: 'carried' }
 }
 
 action Hold(actor: node, item: node, hand: str) requires write {
-    guard owns(actor: actor, item: item) and movable(item: item) and actor has Hands
+    guard owns(actor, item) and movable(item) and actor has Hands
     guard (hand == 'left' and actor:Hands.left == actor) or (hand == 'right' and actor:Hands.right == actor)
     patch actor:Hands {
-        left: choose(hand == 'left', item, actor:Hands.left),
-        right: choose(hand == 'right', item, actor:Hands.right),
+        left: match { hand == 'left' => item, _ => actor:Hands.left },
+        right: match { hand == 'right' => item, _ => actor:Hands.right },
     }
 }
 
 action Release(actor: node, item: node, hand: str) requires write {
-    guard owns(actor: actor, item: item) and actor has Hands
+    guard owns(actor, item) and actor has Hands
     guard (hand == 'left' and actor:Hands.left == item) or (hand == 'right' and actor:Hands.right == item)
     patch actor:Hands {
-        left: choose(hand == 'left', actor, actor:Hands.left),
-        right: choose(hand == 'right', actor, actor:Hands.right),
+        left: match { hand == 'left' => actor, _ => actor:Hands.left },
+        right: match { hand == 'right' => actor, _ => actor:Hands.right },
     }
 }
 
 action BreakSeal(actor: node, item: node) requires write {
-    guard reachable(actor: actor, item: item) and item has Seal
+    guard reachable(actor, item) and item has Seal
     guard item:Seal.seal == 'intact' or item:Seal.seal == 'resealed'
     set item:Seal.seal = 'broken'
 }
 
 action Reseal(actor: node, item: node) requires write {
-    guard reachable(actor: actor, item: item) and item has Seal and item:Seal.seal == 'broken'
+    guard reachable(actor, item) and item has Seal and item:Seal.seal == 'broken'
     set item:Seal.seal = 'resealed'
 }
 
 // Whole lots move via Give/Drop. A partial transfer never leaves an empty Lot.
 action TransferLot(actor: node, source: node, destination: node, amount: int) requires write {
-    guard source != destination and owns(actor: actor, item: source)
-        and owns(actor: actor, item: destination)
-    guard movable(item: source) and movable(item: destination) and source has Lot and destination has Lot
+    guard source != destination and owns(actor, source)
+        and owns(actor, destination)
+    guard movable(source) and movable(destination) and source has Lot and destination has Lot
     guard source:Lot.kind == destination:Lot.kind
     guard source lacks Seal or source:Seal.seal == 'broken'
     guard destination lacks Seal or destination:Seal.seal == 'broken'
@@ -173,10 +182,10 @@ on Relocated {
     patch event.item:Placement { at: event.destination, relation: event.relation }
 }
 
-on FreeHands when held(actor: event.actor, item: event.item) {
+on FreeHands when held(event.actor, event.item) {
     patch event.actor:Hands {
-        left: choose(event.actor:Hands.left == event.item, event.actor, event.actor:Hands.left),
-        right: choose(event.actor:Hands.right == event.item, event.actor, event.actor:Hands.right),
+        left: match { event.actor:Hands.left == event.item => event.actor, _ => event.actor:Hands.left },
+        right: match { event.actor:Hands.right == event.item => event.actor, _ => event.actor:Hands.right },
     }
 }
 
@@ -190,17 +199,17 @@ query Locate(item: node) {
 
 query Inventory(actor: node) {
     scan by_parent prefix (actor, 'carried') limit 256
-    project where owns(actor: actor, item: node) {
+    project where owns(actor, node) {
         item: node,
         name: node:Item.name,
-        held: held(actor: actor, item: node),
+        held: held(actor, node),
         worn: node:Placement.worn,
     }
 }
 
 query Contents(actor: node, box: node) {
     scan by_parent prefix (box) limit 256
-    project where accessible_container(actor: actor, box: box) and reachable(actor: actor, item: node) {
+    project where accessible_container(actor, box) and reachable(actor, node) {
         item: node,
         relation: node:Placement.relation,
     }

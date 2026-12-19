@@ -5,12 +5,12 @@ component Warrior on node requires Health { strength: int min 1 }
 component Mage on node requires Health {}
 event Damaged(source: node, target: node, amount: int)
 
-property alive on Health -> bool {
+fn alive() on Health -> bool {
     return self:Health.hp > 0
 }
 
 fn canAttack(target: node) on Warrior -> bool {
-    return self:Health.alive and target has Health and target:Health.alive
+    return self:Health.alive() and target has Health and target:Health.alive()
 }
 
 action Attack(target: node) on Warrior requires write {
@@ -19,7 +19,7 @@ action Attack(target: node) on Warrior requires write {
 }
 
 action Attack(target: node) on Mage requires write {
-    guard self:Health.alive and target:Health.alive
+    guard self:Health.alive() and target:Health.alive()
     emit Damaged { source: self, target, amount: 5 }
 }
 
@@ -42,5 +42,5 @@ on Damaged {
 }
 
 view Status(actor: node) {
-    project { hp: actor:Health.hp, alive: actor:Health.alive }
+    project { hp: actor:Health.hp, alive: actor:Health.alive() }
 }
