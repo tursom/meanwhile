@@ -210,6 +210,7 @@ const GRAPH: &str = "pack p @1\ncomponent 钱包 on node { 余额: int }\n\
 fn mw02_create_let_records_and_guard() {
     for (tail, word) in [
         ("", "let"),
+        ("let 等待 = ", "random"),
         ("", "create"),
         ("guard true ", "else"),
         ("create 钱", "钱包"),

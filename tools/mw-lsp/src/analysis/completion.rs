@@ -315,6 +315,13 @@ impl Context<'_> {
         for local in self.locals() {
             out.symbol(&local, None);
         }
+        if self.at >= 3
+            && self.before(self.at) == "="
+            && self.text(self.at - 3) == "let"
+            && self.has(self.at - 3, Role::Statement)
+        {
+            out.keywords(&["random"]);
+        }
         if !matches!(self.before(self.at), "call" | "set" | "patch" | "step") {
             out.keywords(&[
                 "true",

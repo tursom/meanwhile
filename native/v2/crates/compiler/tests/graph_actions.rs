@@ -324,6 +324,63 @@ fn mw_locals_are_fresh_typed_and_lexical_even_in_inlined_actions() {
 }
 
 #[test]
+fn random_is_an_action_binding_not_a_pure_function() {
+    use meanwhile_blueprint::mw;
+    use meanwhile_compiler::compile_mw;
+    let source = r#"pack p @1
+        component C on node { n: int }
+        action Pick(maximum: int) on C requires write {
+            let offset = random(self:C.n + 1, maximum)
+            set self:C.n = offset
+        }
+        action Twice(root: node) requires write {
+            call root:C.Pick(20)
+            call root:C.Pick(50)
+        }"#;
+    let compile = |s: &str| compile_mw(&[mw::parse(s).unwrap()]).unwrap();
+    let plan = compile(source);
+    let body = &plan.actions["p.Twice"].body;
+    let [Guard { .. }, Random { name: a, .. }, SetField { value: x, .. }, Guard { .. }, Random { name: b, .. }, SetField { value: y, .. }] =
+        body.as_slice()
+    else {
+        panic!()
+    };
+    assert_ne!(a, b);
+    assert!(matches!(slot(&plan, *x), SlotRef::Param(1)));
+    assert!(matches!(slot(&plan, *y), SlotRef::Param(2)));
+    assert_eq!(
+        plan.pack_digest,
+        compile(&source.replace("1, maximum", "(1), (maximum)")).pack_digest
+    );
+    assert_ne!(
+        plan.pack_digest,
+        compile(&source.replace("+ 1", "+ 2")).pack_digest
+    );
+
+    // A previously legal local function named random keeps its old semantics.
+    let local = format!("{source} fn random(a: int, b: int) -> int {{ return a }}");
+    assert!(matches!(
+        compile(&local).actions["p.Twice"].body[1],
+        Let { .. }
+    ));
+    for bad in [
+        "view V() { project { n: random(0, 1) } }",
+        "fn f() -> int { return random(0, 1) }",
+        "action A() requires read { let n = random(1, 2) }",
+        "action A() requires write { guard random(0, 1) == 1 }",
+        "action A() requires write { let n = random(1) }",
+        "action A() requires write { let n = random(n, 1) }",
+        "action A() requires write { let n = random(1, true) }",
+        "action A() requires write { let n = random('x', 1) }",
+        "action A() requires write { let n = random(0, 1) + 1 }",
+    ] {
+        if let Ok(doc) = mw::parse(&format!("pack p @1 {bad}")) {
+            assert!(compile_mw(&[doc]).is_err(), "{bad}");
+        }
+    }
+}
+
+#[test]
 fn mw_action_checks_reject_bad_bindings_types_and_unbounded_scans() {
     for stmt in [
         "guard 42 else 'wrong type'",

@@ -91,6 +91,8 @@ struct Execution<'a> {
 pub(super) struct TransactionPipeline {
     req: ApplyRequest,
     digest: Hash32,
+    // Transaction-local, including reactions, repeated loop bodies and resume.
+    draw_index: i64,
     budget: BudgetMeter,
     stack: Vec<Work>,
     working: WorkingSetOverlay,
@@ -150,6 +152,7 @@ impl TransactionPipeline {
                 .collect(),
             req,
             digest,
+            draw_index: 0,
             working: WorkingSetOverlay::new(),
             claims: vec![],
             seq: Seq(0),
@@ -331,6 +334,12 @@ impl TransactionPipeline {
         }
         Ok(())
     }
+    fn bind(&mut self, b: &mut Bindings, value: Value) -> ResultOf<()> {
+        self.budget
+            .charge(BudgetKind::Bytes, value.canonical_bytes().len() as u64)?;
+        b.params.push(value);
+        Ok(())
+    }
     fn push(&mut self, b: &Bindings, body: &[Stmt]) {
         if !body.is_empty() {
             self.stack
@@ -348,9 +357,16 @@ impl TransactionPipeline {
             Stmt::Require { expr, reason } => self.guard(cx, b, expr, Some(reason))?,
             Stmt::Let { value, .. } => {
                 let captured = self.value(cx, b, value)?;
-                self.budget
-                    .charge(BudgetKind::Bytes, captured.canonical_bytes().len() as u64)?;
-                b.params.push(captured);
+                self.bind(b, captured)?;
+            }
+            Stmt::Random { low, high, .. } => {
+                let low = integer(self.value(cx, b, low)?)?;
+                let high = integer(self.value(cx, b, high)?)?;
+                // The receipt digest covers the request ID but not the preview flag.
+                let key = Value::Int(self.draw_index);
+                let value = meanwhile_vm::draw(&self.digest.0, &key, low, high)?;
+                self.draw_index = self.draw_index.checked_add(1).ok_or_else(exhausted)?;
+                self.bind(b, Value::Int(value))?;
             }
             Stmt::CreateNode {
                 id,

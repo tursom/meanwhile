@@ -82,12 +82,7 @@ impl Lower<'_> {
                 }
                 Ok(v.clone())
             }
-            Node::Expr(e) => {
-                self.location(path, e.span)?;
-                let text = self.render(e, scope)?;
-                self.charge(e.span, text.chars().count())?;
-                Ok(Value::String(text))
-            }
+            Node::Expr(e) => self.expression_value(e, path, scope),
             Node::Object(object) => {
                 let mut result = Map::new();
                 for (key, node) in ordered(object) {
@@ -107,6 +102,13 @@ impl Lower<'_> {
             }
             Node::Body(_) => unreachable!("statement bodies require their own scope"),
         }
+    }
+
+    fn expression_value(&mut self, e: &Expr, path: &str, scope: &mut Scope<'_>) -> Result<Value> {
+        self.location(path, e.span)?;
+        let text = self.render(e, scope)?;
+        self.charge(e.span, text.chars().count())?;
+        Ok(Value::String(text))
     }
 
     fn writable(&self, stmt: &Object, span: Span) -> Result<()> {
@@ -201,10 +203,27 @@ impl Lower<'_> {
             } else {
                 None
             };
+            // Only a whole let initializer draws. Never hoist a draw out of
+            // a short-circuit expression or change an existing local fn.
+            let draw = op == "let" && !self.symbols.contains_key("random") && {
+                let e = expression(&stmt["value"]);
+                e.kind == "call" && e.name == "random"
+            };
             let mut result = Map::new();
             for (key, node) in ordered(stmt) {
                 let subpath = format!("{p}.{key}");
                 let value = match node {
+                    Node::Expr(e) if draw => {
+                        let [low, high] = e.args.as_slice() else {
+                            return Err(e.span.error("random expects two integer bounds"));
+                        };
+                        for (field, bound) in [("low", low), ("high", high)] {
+                            let value =
+                                self.expression_value(bound, &format!("{p}.{field}"), &mut scope)?;
+                            result.insert(field.into(), value);
+                        }
+                        continue;
+                    }
                     Node::Body(nested) => {
                         let mut nested_names;
                         let mut inner = Scope {
@@ -241,6 +260,9 @@ impl Lower<'_> {
                     }
                 };
                 result.insert(key.clone(), value);
+            }
+            if draw {
+                result.insert("op".into(), json!("random"));
             }
             if matches!(op, "guard" | "require") {
                 self.assume(expression(&stmt["expr"]), &mut scope)?;

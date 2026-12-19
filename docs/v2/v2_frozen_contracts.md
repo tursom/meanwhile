@@ -5,6 +5,12 @@
 
 ---
 
+## 事务随机数增补
+
+§3、§6 增加 `ActionStmt::Random { name: String, low: E, high: E }`，在 `meanwhile.blueprint/2` 表示为 `{op: random, name: n, low: '1', high: '100'}`。`.mw` 写作 `let n = random(1, 100)`。上下界为包含端点的 `int` 表达式，先按顺序求值，再向当前帧追加一个 `Int` 局部量。下界大于上界时 `SchemaInvalid`，事务整体回滚。两个表达式均参与规范化摘要。只允许可执行效果的动作及反应，不增加 `PureBuiltin`、`ExprOp`、权限、HTTP 字段、依赖或 PyO3 入口。
+
+运行时调用已有 `meanwhile_vm::draw`，以事务请求摘要为种子，以事务内从零开始的抽取序号 `Value::Int` 为键。执行顺序包括命令、反应、循环和屏障续算；预演标记不参与摘要。沿用动作 VM 计量、局部值字节预算及回执重放。不从不可见图状态、系统时间或全局随机流取值。此机制用于可复演的模拟，不提供防试抽或保密承诺。详见[语法与边界](meanwhile_language.md#事务随机数)。
+
 ## MW 0.2 最小增补（已确认）
 
 本节增补 §3、§4.1 和 §6。保持 `meanwhile.blueprint/2`、已有标签、五种 `GraphOpSpec`、错误码、宿主 HTTP 信封及六入口 ABI 不变。旧标准蓝图仍按原语义读取；旧 `.mw` 源文件按[函数迁移说明](meanwhile_domain_language.md#从-01-迁移源码)改写，二者不是同一层。新指令须使用配套编译器及运行时，不能降级后静默丢弃。

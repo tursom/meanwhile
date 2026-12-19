@@ -59,7 +59,7 @@ impl<'a> Analysis<'a> {
                     });
                     continue;
                 }
-                Let { .. } => {
+                Let { .. } | Random { .. } => {
                     entry.bindings.push(path);
                     continue;
                 }

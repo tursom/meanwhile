@@ -167,6 +167,17 @@ impl<'a> Lower<'a, '_> {
                     value,
                 }
             }
+            Random { name, low, high } => {
+                let low = self.typed(env, &p("low"), low, Ty::Int)?;
+                let high = self.typed(env, &p("high"), high, Ty::Int)?;
+                env.bind_local(name, Ty::Int)
+                    .map_err(|e| at(e, self.doc, &p("name")))?;
+                Random {
+                    name: name.clone(),
+                    low,
+                    high,
+                }
+            }
             Claim {
                 target,
                 path: claim,

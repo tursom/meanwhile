@@ -50,6 +50,11 @@ impl Lower<'_> {
 
     fn check_call(&mut self, e: &Expr) -> Result<()> {
         let name = e.name.as_str();
+        if name == "random" && !self.symbols.contains_key(name) {
+            return Err(e
+                .span
+                .error("random requires a separate let binding in an action or reaction"));
+        }
         if name.rsplit('.').next().unwrap().starts_with("__mw_") || matches!(name, "has" | "get") {
             return Err(e.span.error(format!("not a source function: {name}")));
         }

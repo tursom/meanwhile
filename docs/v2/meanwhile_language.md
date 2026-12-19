@@ -207,6 +207,24 @@ deliver alarm { message: item:TimedAlarm.message }
 
 `query` 与 `view` 共用只读语法，但保留不同的声明类别，不允许同名。查询体按书写顺序生成 `QueryStmt`，不自行移动过滤器。`scan` 对应 `index_range`，必须指定 `limit`；`first` 对应 `index_min`。`prefix` 按索引键顺序匹配，后续 `gt`、`lte` 分别是开下界和闭上界。`project` 输出一行的字段，不是提前退出的 `return`。
 
+### 事务随机数
+
+在动作或反应里用独立的 `let 名称 = random(下界, 上界)` 取得一个**均匀分布的整数**，两端都可取。上下界可以是参数、组件字段或已有局部量的整数表达式。下界等于上界则结果固定，下界更大则整批失败。要在多个地方使用同一个结果，引用同一个变量；要独立抽取多次，分开写多条 `let`，结果可以相同。
+
+```mw
+pack demo.weather @1
+action Forecast(最短: int, 最长: int, 降雨百分比: int) requires write {
+    guard 最短 >= 0 and 最短 <= 最长 and 降雨百分比 >= 0 and 降雨百分比 <= 100
+    let 等待分钟 = random(最短, 最长)
+    let 样本 = random(1, 100)
+    deliver 天气预报 { 等待分钟, 下雨: 样本 <= 降雨百分比 }
+}
+```
+
+`random` 不是纯函数。不能放进查询、视图、守卫、普通 `fn`、迁移、`requires read` 动作，也不能嵌在算术或 `match` 分支里。例如求两次抽取之和，写 `let a = random(1, 6)`、`let b = random(1, 6)`、`let 合计 = a + b`。已有本包自定义 `fn random` 的调用保留原语义，使用新语法前先改名。YAML / JSON 等价语句为 `{op: random, name: a, low: '1', high: '6'}`。使用新语句需同步更新 `mwc` 和运行时。
+
+抽取顺序属于本事务，不是工作区共享的游标。锁、修订、分支、授权、请求 ID、命令与其他请求内容不变时，预演与提交沿用相同序列；屏障续算从原处继续，已提交请求重放原回执。另一个请求 ID 会产生另一个序列，**不保证数值不同**。请求方可以换稿预演，这不是防作弊服务，也不要用来生成密钥。结果只在本帧有效，需要留档时由蓝图显式写组件或投递，例如[两团的检定记录](../../packs/rules/investigation/blueprint.mw)。
+
 ## 5. 完整试写：步进时钟
 
 下例与 [std.time_stepped](../../packs/std/time_stepped/blueprint.mw) 对照。[回归测试](../../tests/sdk/test_mw_runtime.py)直接提取这段源码，比较标准文档、编译摘要和内存工作区的运行结果。

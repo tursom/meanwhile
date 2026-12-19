@@ -130,6 +130,10 @@ fn body(stmts: &mut [ActionStmt]) -> Check<()> {
         match stmt {
             Guard { expr } | Require { expr, .. } => normalize(expr)?,
             Let { value, .. } => normalize(value)?,
+            Random { low, high, .. } => {
+                normalize(low)?;
+                normalize(high)?;
+            }
             Claim { target, .. } | DeleteNode { target } | DeleteEdge { target } => {
                 normalize(target)?
             }

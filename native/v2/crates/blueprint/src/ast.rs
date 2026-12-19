@@ -409,6 +409,12 @@ pub enum ActionStmt<E = ExprAst, C = CompRef, G = GraphAst> {
         reason: String,
         fields: BTreeMap<String, E>,
     },
+    /// Bind one uniform integer in the inclusive range, in execution order.
+    Random {
+        name: String,
+        low: E,
+        high: E,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(

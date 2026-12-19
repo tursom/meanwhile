@@ -145,6 +145,82 @@ def test_cross_pack_argument_order_and_short_circuit_match():
     assert score('plain', 0) == [dict(delta=-3, bonus=0, rank='none')]
 
 
+def test_random_transaction_binds_once_across_reactions_resume_and_replay():
+    source = '''pack demo.weather @1
+    component Station on node { n: int }
+    event Changed(station: node, sample: int)
+    action Observe(station: node, lower: int, upper: int) requires write {
+        let a = random(lower, upper)
+        patch station:Station { n: a }
+        emit Changed { station, sample: a }
+        barrier must_complete observation { a }
+        let b = random(lower, upper)
+        let fixed = random(a, a)
+        deliver second { a, b, fixed, saved: station:Station.n }
+    }
+    on Changed {
+        let c = random(-1000000000, 1000000000)
+        deliver first { a: event.sample, c }
+    }
+    view Last(station: node) { project where station has Station { n: station:Station.n } }
+    '''
+    doc, _ = load_mw('weather.mw', source)
+    assert doc['actions']['Observe']['body'][0] == dict(op='random', name='a', low='lower', high='upper')
+    service = workspace(doc, initial_nodes={'s': ['station']})
+    writer = token('user_write', 'write')
+    station = node('station')
+    cmd = dict(scope='s', action='demo.weather.Observe', args=dict(
+        station=station, lower=number(-10**9), upper=number(10**9)))
+
+    def execute(preview, replay=False):
+        req = ApplyRequest(expected_rev=1, token=writer, batch=dict(
+            request_id='weather-1', commands=[cmd, cmd], preview=preview))
+        result = service.apply('test', req)
+        heard = []
+        while result['status'] == 'suspended':
+            task, = result['barriers']
+            heard.append(unpack_value(task['input_slice'])['a'])
+            assert query(service, 1, 'demo.weather.Last', station=station) == []
+            payload = dict(kind='barrier_replies', replies={task['task_id']: number(1)})
+            result = service.resume('test', ResumeRequest(token=writer, payload=payload,
+                                                         continuation=result['continuation']))
+        assert result['revision'] == (1 if preview else 2) and result['replayed'] == replay
+        rows = [unpack_value(d['payload']) for d in result['deliveries']]
+        assert len(rows) == 4
+        assert heard == ([] if replay else [rows[0]['a'], rows[2]['a']])
+        for first, second in zip(rows[::2], rows[1::2]):
+            assert first['a'] == second['a'] == second['fixed'] == second['saved']
+        return rows
+
+    sample = execute(True)
+    assert query(service, 1, 'demo.weather.Last', station=station) == []
+    assert sample == execute(True) == execute(False) == execute(False, replay=True)
+    assert query(service, 2, 'demo.weather.Last', station=station) == [dict(n=sample[2]['a'])]
+    # A fixed input, not a statistical distribution test. Reusing one key
+    # throughout the transaction would collapse all six values to one.
+    draws = [r[k] for r in sample for k in r if k in ('b', 'c')] + [r['a'] for r in sample[::2]]
+    assert all(-10**9 <= n <= 10**9 for n in draws) and len(set(draws)) == 6
+
+
+def test_random_invalid_interval_rolls_back_earlier_statements():
+    source = '''pack demo.interval @1
+    component Counter on node { value: int }
+    action Update(item: node, low: int) requires write {
+        set item:Counter.value = 100
+        let offset = random(low, -1)
+        set item:Counter.value = offset
+    }
+    view CounterValue(item: node) { project where item has Counter { value: item:Counter.value } }
+    '''
+    service = workspace(parse_mw(source), initial_nodes={'s': ['item']})
+    with pytest.raises(MeanwhileError, match='empty draw interval') as invalid:
+        apply(service, 1, 'demo.interval.Update', item=node('item'), low=number(0))
+    assert invalid.value.code == ErrorCode.SCHEMA_INVALID and not invalid.value.written
+    assert query(service, 1, 'demo.interval.CounterValue', item=node('item')) == []
+    commit(service, 1, 'demo.interval.Update', item=node('item'), low=number(-1))
+    assert query(service, 2, 'demo.interval.CounterValue', item=node('item')) == [dict(value=-1)]
+
+
 def test_stepped_clock_matches_documentation():
     path = ROOT / 'docs/v2/meanwhile_language.md'
     source, = re.findall(r'^```mw\n(pack std\.time_stepped @1\n.*?)^```$',
