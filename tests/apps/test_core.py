@@ -6,7 +6,7 @@ import meanwhile_v2
 import msgpack
 import pytest
 
-from meanwhile.apps.core import (LibraryService, MeanwhileError, MeteredInferenceAdapter,
+from meanwhile.apps.core import (MeanwhileError, MeteredInferenceAdapter,
                                   OrchestrationService, Scheduler, WorkspaceUnitOfWork)
 from meanwhile.apps.core.local import (Create, Delete, LocalWorkspaces, NamedPosition, RestorePosition,
                                        read_packs, usage)
@@ -174,18 +174,21 @@ def test_shared_blob_quota_reclaims_wal_and_survives_reopen(tmp_path):
 
 def test_library_revalidates_closure_and_locks_existing_workspaces(tmp_path):
     engine = NativeEngine(meanwhile_v2, msgpack)
-    docs = LibraryService(engine, read_packs(Path('packs'))).resolve(['std.speech'])
-    host = LocalWorkspaces(tmp_path, engine, docs)
-    revision = host.library().catalog()['revision']
-    host.create(Create(id='x', packs=['std.speech'], revision=revision))
-    with pytest.raises(MeanwhileError):
-        host.edit('std.spatial', None, revision)
-    with pytest.raises(MeanwhileError):
-        host.edit('std.speech', {**docs[-1], 'unexpected': 1}, revision)
-    host.edit('std.speech', None, revision)
+    host = LocalWorkspaces(tmp_path, engine, [])
+    base = {'format': 'meanwhile.blueprint/2', 'pack': {'id': 'demo.base', 'version': 1}}
+    child = {'format': 'meanwhile.blueprint/2', 'pack': {'id': 'demo.child', 'version': 1},
+             'requires': [base['pack']], 'actions': {'Ping': {'required_perm': 'write', 'body': []}}}
+    revision = host.edit('demo.base', base, host.library().catalog()['revision'])['revision']
+    revision = host.edit('demo.child', child, revision)['revision']
+    host.create(Create(id='x', packs=['demo.child'], revision=revision))
+    with pytest.raises(MeanwhileError, match='dependency demo.base'):
+        host.edit('demo.base', None, revision)
+    with pytest.raises(MeanwhileError, match='unexpected'):
+        host.edit('demo.child', {**child, 'unexpected': 1}, revision)
+    host.edit('demo.child', None, revision)
     with pytest.raises(MeanwhileError, match='library changed'):
         host.create(Create(id='y', packs=[], revision=revision))
-    assert 'std.speech.Say' in host.studio.schema(host.open('x')['docs']).ops.actions
+    assert 'demo.child.Ping' in host.studio.schema(host.open('x')['docs']).ops.actions
 
 
 def test_local_cli_real_preview_conflict_replay_and_quota(tmp_path, capsys):

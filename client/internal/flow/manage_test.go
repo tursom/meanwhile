@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"mw/internal/gen"
+	"mw/internal/render"
 )
 
 // Exercise the CLI across separate sessions with synthetic HTTP envelopes.
@@ -170,7 +172,9 @@ func TestManagePositionsAndHistory(t *testing.T) {
 	run(true, "undo", "--expected-rev", "7")
 	run(true, "timeline", "--limit", "2", "--cursor", "a&b:1")
 	run(true, "blueprints", "--at", "0")
-	if s := run(true, "blueprint-history", "--limit", "1"); !strings.Contains(s, "--cursor") || !strings.Contains(s, "a&b:1") {
+	r := render.Renderer{Prefix: []string{"client/mw", "--url", os.Getenv("MW_URL"), "--workspace", "world", "--branch", "a&b"}}
+	next := r.Cmd("blueprint-history", "--cursor", "a&b:1", "--limit", "1")
+	if s := run(true, "blueprint-history", "--limit", "1"); !strings.Contains(s, next) {
 		t.Fatal(s)
 	}
 }
