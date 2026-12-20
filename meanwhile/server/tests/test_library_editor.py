@@ -128,3 +128,40 @@ def test_raw_document_overwrite_clears_stale_mw_sidecar():
         assert updated['revision'] != saved['revision']
         assert detail['has_mw_source'] is False
         assert detail['mw_source'] is None
+
+
+def test_legacy_user_pack_with_reserved_prefix_remains_editable():
+    with ephemeral_server() as s:
+        uid = s.call('/api/v2/me', token='session')['principal']
+        host = s.app.state.deployment.tenant(uid).host
+        # Seed a legacy user pack named story.legacy_user directly in library.json.
+        import json
+        lib = host.library()
+        legacy = {'format': 'meanwhile.blueprint/2', 'pack': {'id': 'story.legacy_user', 'version': 1}}
+        host.root.mkdir(parents=True, exist_ok=True)
+        (host.root / 'library.json').write_bytes(
+            json.dumps({'active': [*lib.packs.values(), legacy], 'history': []}).encode()
+        )
+        rev = s.call(LIB, token='manage')['revision']
+        entry = next(p for p in s.call(LIB, token='manage')['packs'] if p['id'] == 'story.legacy_user')
+        assert entry['origin'] == 'user'
+        assert entry['editable'] is True
+
+        updated_doc = {
+            'format': 'meanwhile.blueprint/2',
+            'pack': {'id': 'story.legacy_user', 'version': 1},
+            'components': {'Note': {'target': 'node'}},
+        }
+        after_put = s.call(LIB + '/story.legacy_user',
+                           dict(document=updated_doc, expected_revision=rev),
+                           'manage', method='PUT')
+        assert any(p['id'] == 'story.legacy_user' for p in after_put['packs'])
+
+        # Still blocks creating a brand-new pack with a reserved prefix.
+        err = s.call(LIB + '/story.brand_new',
+                     dict(document={'format': 'meanwhile.blueprint/2',
+                                    'pack': {'id': 'story.brand_new', 'version': 1}},
+                          expected_revision=after_put['revision']),
+                     'manage', 403, method='PUT')['error']
+        assert err['context']['reason'] == 'protected_namespace'
+

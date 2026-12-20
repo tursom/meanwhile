@@ -40,7 +40,10 @@ class LibraryService:
                 'builtin package is read-only; save as a new user package',
                 context={'forbidden': True, 'reason': 'builtin_read_only', 'package': pkg},
             )
-        if not removing and any(pkg.startswith(prefix) for prefix in PROTECTED_PREFIXES):
+        # Only block reserved prefixes for brand-new packs so existing user packs
+        # created before this rule (e.g. legacy story.*) remain editable.
+        if (not removing and pkg not in self.packs
+                and any(pkg.startswith(prefix) for prefix in PROTECTED_PREFIXES)):
             raise MeanwhileError(
                 ErrorCode.UNAUTHORIZED,
                 'reserved package namespace; use a custom prefix such as my.*',

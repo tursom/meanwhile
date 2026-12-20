@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { JSON_SCHEMA, load } from 'js-yaml'
+import { useMemo, useRef, useState } from 'react'
+import { JSON_SCHEMA, dump, load } from 'js-yaml'
 import {
   BookOpen, CopyPlus, Eye, Lock, PackagePlus, Pencil, Plus, Trash2, Wand2,
 } from 'lucide-react'
@@ -24,6 +24,7 @@ export function LocalWorkshop({ onOpenWorkspace }: { onOpenWorkspace?: (id: stri
   const [failure, setFailure] = useState('')
   const [success, setSuccess] = useState('')
   const [filter, setFilter] = useState('')
+  const yamlRef = useRef<HTMLTextAreaElement>(null)
 
   const existingIds = useMemo(() => new Set((data?.packs ?? []).map(p => p.id)), [data?.packs])
 
@@ -60,7 +61,19 @@ export function LocalWorkshop({ onOpenWorkspace }: { onOpenWorkspace?: (id: stri
       const detail = await unwrap(sdk.GET(routes.LibraryPacksPkg, { params: { path: { pkg } } }))
       if (!detail) throw new Error(`未获取到 ${pkg} 的详情。`)
       if (!detail.mw_source) {
-        throw new Error(`${pkg} 暂没有 .mw 源码（可能由 YAML/JSON 导入或为目录包），请使用 YAML/JSON 面板查看。`)
+        if (!detail.editable) {
+          throw new Error(`${pkg} 为只读标准包，且暂没有 .mw 源码。`)
+        }
+        const yamlText = dump(detail.document, { noRefs: true, lineWidth: 120 })
+        setDraft(yamlText)
+        setBase(data?.revision ?? '')
+        setTab('catalog')
+        setSuccess(`已载入 ${pkg} 的 YAML 定义（该包暂无 .mw 源码，可直接在右侧修改后点「编译并保存」）。`)
+        requestAnimationFrame(() => {
+          yamlRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          yamlRef.current?.focus()
+        })
+        return
       }
       const parsed = parseMwDraft(detail.mw_source)
       if (!parsed.packId) parsed.packId = detail.id
@@ -169,9 +182,9 @@ export function LocalWorkshop({ onOpenWorkspace }: { onOpenWorkspace?: (id: stri
                   {p.requires.length > 0 && <small className="muted">依赖 {p.requires.map(r => r.id).join('、')}</small>}
                 </div>
                 <div className="row">
-                  {p.has_mw_source && <button disabled={busy || loadingPack === p.id} onClick={() => openInEditor(p.id)}>
-                    <Pencil size={14}/>编辑
-                  </button>}
+                  <button disabled={busy || loadingPack === p.id} onClick={() => openInEditor(p.id)}>
+                    <Pencil size={14}/>{p.has_mw_source ? '编辑' : '编辑 YAML'}
+                  </button>
                   <button aria-label={`删除 ${p.id}`} disabled={busy} onClick={() => change(p.id)}>
                     <Trash2 size={15}/>
                   </button>
@@ -227,7 +240,7 @@ export function LocalWorkshop({ onOpenWorkspace }: { onOpenWorkspace?: (id: stri
             const file = e.target.files?.[0]
             if (file) try { edit(await file.text()) } catch { setFailure('无法读取文件') }
           }}/></label>
-          <label>蓝图 YAML / JSON<textarea rows={12} spellCheck={false} disabled={busy || !data}
+          <label>蓝图 YAML / JSON<textarea ref={yamlRef} rows={12} spellCheck={false} disabled={busy || !data}
             placeholder={'format: meanwhile.blueprint/2\npack: {id: demo.local, version: 1}'}
             value={draft} onChange={e => edit(e.target.value)}/></label>
           {draft && base !== data?.revision && <p className="error">资源库已变更。请核对新版，再重新载入文档。</p>}
