@@ -5,6 +5,7 @@ import {
   buildActionBlock, buildFlowGraph, conditionToSentence, effectToSentence,
   type BuilderCondition, type BuilderEffect, type SimpleActionSpec,
 } from './mwBlocks'
+import { ActionVisualView } from './ActionVisualView'
 
 const EMPTY_COND: BuilderCondition = { kind: 'has', target: 'actor', component: '', field: '', value: '' }
 const EMPTY_EFF: BuilderEffect = { kind: 'set_field', target: 'actor', component: '', field: '', value: '', eventName: '' }
@@ -227,12 +228,30 @@ export function RulesBuilder({
     {groupedBlocks.length === 0 ? <p className="muted">当前包暂无操作或事件规则，可点击右上角「积木式新建操作」。</p> : (
       groupedBlocks.map(([kind, items]) => <div className="lib-group" key={kind}>
         <div className="lib-group-title">{BLOCK_KIND_LABELS[kind]} · {items.length}</div>
-        {items.map(block => <details className="lib-block-card" key={block.id} open={selectedBlockId === block.id}>
-          <summary>
-            <strong>{block.name}</strong> <small className="muted">{block.preview}</small>
-          </summary>
-          <pre>{block.source}</pre>
-        </details>)}
+        {items.map(block => {
+          const labelMatch = block.kind === 'action' ? block.source.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/) : null
+          const displayLabel = labelMatch ? labelMatch[1] : ''
+          return <details className="lib-block-card" key={block.id} open={selectedBlockId === block.id}>
+            <summary className="between">
+              <span className="row" style={{ gap: 8 }}>
+                <strong>{displayLabel || block.name}</strong>
+                {displayLabel && <span className="chip">{block.name}</span>}
+              </span>
+              <small className="muted">{block.kind === 'action' ? '展开可视化编辑' : block.preview}</small>
+            </summary>
+            {block.kind === 'action' ? (
+              <ActionVisualView
+                source={block.source}
+                onUpdateSource={nextSource => onChange(prev => ({
+                  ...prev,
+                  rawBlocks: prev.rawBlocks.map(b => (b.id === block.id ? { ...b, source: nextSource } : b)),
+                }))}
+              />
+            ) : (
+              <pre>{block.source}</pre>
+            )}
+          </details>
+        })}
       </div>)
     )}
   </div>

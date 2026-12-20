@@ -328,6 +328,129 @@
 .lib-studio-mod.missing {
   border-color: var(--danger);
 }
+.lib-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.lib-action-section {
+  display: grid;
+  gap: 6px;
+}
+.lib-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+}
+.lib-filter-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.lib-filter-pill[aria-pressed=true] {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.lib-entity-list {
+  display: grid;
+  gap: 8px;
+}
+.lib-entity-card {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+}
+.lib-entity-patch {
+  display: grid;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+.lib-patch-comp {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.lib-cat-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--muted);
+}
+.lib-cat-badge.cat-place { color: var(--ok); border-color: rgb(82 196 140 / 35%); background: var(--ok-soft); }
+.lib-cat-badge.cat-char { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.lib-cat-badge.cat-item { color: var(--info); border-color: rgb(110 168 254 / 35%); background: var(--info-soft); }
+.lib-json-box {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+.lib-json-tree, .lib-json-list {
+  display: grid;
+  gap: 5px;
+}
+.lib-json-row {
+  display: grid;
+  grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  font-size: 12px;
+}
+.lib-json-key {
+  color: var(--muted);
+  font-weight: 500;
+}
+.lib-json-val {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.lib-edge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+.lib-edge-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: 12px;
+}
+.lib-edge-toggle {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+.lib-edge-toggle.open {
+  color: var(--ok);
+  border-color: rgb(82 196 140 / 40%);
+  background: var(--ok-soft);
+}
+.lib-edge-toggle.closed {
+  color: var(--danger);
+  border-color: rgb(229 107 111 / 40%);
+  background: var(--danger-soft);
+}
 @media (max-width: 960px) {
   .lib-editor-grid.with-source,
   .lib-comp-layout,
