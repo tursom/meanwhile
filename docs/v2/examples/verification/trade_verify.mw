@@ -1,0 +1,26 @@
+pack demo.trade_verify @1
+use demo.trade @1
+
+node alice { demo.trade::Wallet { balance: 2 } }
+node bob { demo.trade::Wallet { balance: 2 } }
+
+fn moneyConserved() -> bool {
+    return sum player has demo.trade::Wallet {
+        player:demo.trade::Wallet.balance
+    } == 4
+}
+
+verify TransferModel {
+    domain Player = nodes has demo.trade::Wallet
+    domain Amount = [-1, 0, 1, 2, 5]
+
+    explore demo.trade::Transfer {
+        sender: Player
+        receiver: Player
+        amount: Amount
+    }
+
+    invariant Conservation: moneyConserved()
+    invariant NonNegative(player: Player): player:demo.trade::Wallet.balance >= 0
+    cover EmptyWallet(player: Player): player:demo.trade::Wallet.balance == 0
+}

@@ -1,0 +1,29 @@
+// A closed encounter: a hero and a monster take turns until one falls.
+pack demo.duel @1
+
+component Fighter on node { hp: int min 0, ready: bool }
+node hero { Fighter { hp: 3, ready: true } }
+node monster { Fighter { hp: 3, ready: false } }
+
+action Attack(actor: node, target: node, damage: int) requires write {
+    guard actor != target and actor:Fighter.ready
+    guard actor:Fighter.hp > 0 and target:Fighter.hp > 0 and damage > 0
+    set target:Fighter.hp = match {
+        target:Fighter.hp <= damage => 0,
+        _ => target:Fighter.hp - damage,
+    }
+    set actor:Fighter.ready = false
+    set target:Fighter.ready = true
+}
+
+fn canAct(actor: node) -> bool {
+    return actor:Fighter.ready and actor:Fighter.hp > 0
+}
+
+verify Duel {
+    domain FighterNode = nodes has Fighter
+    domain Damage = [1, 2]
+    explore Attack { actor: FighterNode target: FighterNode damage: Damage }
+    invariant SingleTurn(a: FighterNode, b: FighterNode): a == b or not (canAct(a) and canAct(b))
+    cover Knockout(actor: FighterNode): actor:Fighter.hp == 0
+}

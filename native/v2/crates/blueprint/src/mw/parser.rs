@@ -1,6 +1,7 @@
 //! MW syntax only. Keep member calls, expressions and statement spans intact
 //! until all declarations are available to the resolver.
 use super::ir::*;
+use super::verify::Model;
 use super::{builtin, lexer, precedence, Diagnostic, SourceItem, SourceRole, Span, Token};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,7 @@ mod expr;
 mod statements;
 #[cfg(test)]
 mod tests;
+mod verification;
 
 const MAX_DEPTH: usize = 96;
 const MAX_DIAGNOSTICS: usize = 100;
@@ -26,6 +28,8 @@ pub(super) enum Mode<'a> {
 /// parser owns the cursor, lookahead and pending marks for each source.
 struct Unit {
     parsed: Parsed,
+    model_names: BTreeMap<String, Span>,
+    verification_views: BTreeSet<String>,
     initializers: Body,
     reactions: usize,
     qualifier_budget: usize,
@@ -40,6 +44,8 @@ impl Unit {
                 declarations: Vec::new(),
                 members: Vec::new(),
             },
+            model_names: BTreeMap::new(),
+            verification_views: BTreeSet::new(),
             initializers: Vec::new(),
             reactions: 0,
             qualifier_budget: 8 << 20,
@@ -65,12 +71,22 @@ impl Unit {
 }
 
 pub(super) fn parse(tokens: &[Token<'_>]) -> Result<Parsed, Diagnostic> {
+    standalone(tokens, None)
+}
+
+pub(super) fn standalone(tokens: &[Token<'_>], models: Option<&mut Vec<Model>>) -> PResult<Parsed> {
     let mut unit = Unit::new(tokens.first().map_or(Span::START, |t| t.span));
-    Parser::new(tokens, &mut unit, Mode::Standalone)?.document(None)?;
+    let mut parser = Parser::new(tokens, &mut unit, Mode::Standalone)?;
+    parser.models = models;
+    parser.document(None)?;
     Ok(unit.finish())
 }
 
-pub(super) fn package(header: &crate::package::Header, files: &[(&str, &str)]) -> PResult<Parsed> {
+pub(super) fn package(
+    header: &crate::package::Header,
+    files: &[(&str, &str)],
+    mut models: Option<&mut Vec<Model>>,
+) -> PResult<Parsed> {
     let mut unit = Unit::new(header.name_span);
     let parsed = &mut unit.parsed;
     parsed.header["pack"] = json!({"id": header.name, "version": header.version});
@@ -87,7 +103,9 @@ pub(super) fn package(header: &crate::package::Header, files: &[(&str, &str)]) -
     }
     for (index, &(_, source)) in files.iter().enumerate() {
         let tokens = lexer::scan(source, false, index + 1)?;
-        Parser::new(&tokens, &mut unit, Mode::Member(files))?.document(None)?;
+        let mut parser = Parser::new(&tokens, &mut unit, Mode::Member(files))?;
+        parser.models = models.as_deref_mut();
+        parser.document(None)?;
     }
     Ok(unit.finish())
 }
@@ -154,6 +172,8 @@ struct Parser<'t, 'a> {
     expr_context: ExprContext<'a>,
     // A malformed declaration must not reserve field names during recovery.
     pending: BTreeMap<String, Span>,
+    // Only verify::parse requests models and their synthetic declarations.
+    models: Option<&'t mut Vec<Model>>,
     source_items: Option<&'t mut Vec<SourceItem>>,
 }
 
@@ -174,6 +194,7 @@ impl<'t, 'a> Parser<'t, 'a> {
             note_condition: false,
             expr_context: ExprContext::Ordinary,
             pending: BTreeMap::new(),
+            models: None,
             source_items: None,
         })
     }
@@ -486,6 +507,9 @@ impl<'t, 'a> Parser<'t, 'a> {
     }
 
     fn mark_declaration(&mut self, section: &str, name: &str, span: Span) -> PResult<()> {
+        if matches!(section, "views" | "queries") && self.unit.verification_views.contains(name) {
+            return Err(span.error(format!("conflict with verification view {name}")));
+        }
         // These pairs share a namespace in the compiler, even though they
         // have distinct blueprint paths. Keep legacy checks in the compiler.
         if let Mode::Member(_) = self.mode {

@@ -1,11 +1,11 @@
 # MW 业务模型检查设计：资源包写规则，Rust 探索状态
 
-**可运行的单订单基线。** [验证工具](examples/verification/README.md)读取 `verify.yaml`，运行 Rust BFS，核对可达性并隔离执行故障包。集合表达式已进入 MW [语言](meanwhile_language.md#集合查询与聚合)和[冻结契约](v2_frozen_contracts.md)。当前只有提现输入域适配器；自动推导任意业务的参数域、增量检查和时序验证仍是提案。
+**可运行的 MW 有限模型。** [运行说明](examples/verification/README.md)包含转账、战斗和提现三个例子。`mwc verify` 从主包的 `verify` 块编译输入域、动作和性质，直接执行 Rust BFS，无需为新模型写 Rust 适配器。`verify.yaml` 是旧版提现专用入口，保留其独立校验和变异计分。下文 §1.1 的额外回执断言和交叉求和特指该入口。自动推导任意业务的参数域、增量检查和时序验证仍是提案。
 
 - 想看**验证器如何工作**：读 [verifier.mw](examples/verifier.mw)。用 MW 自己的实体、动作和视图演示广度优先搜索的队列、去重、反例和中断。候选与检查结果由调用者提供。
 - 想看**业务方怎么写规则**：读 [withdrawal_checks.mw](examples/withdrawal_checks.mw)。它依赖已有的 [withdrawal.mw](examples/withdrawal.mw)，只读、不修改业务包，能在真实 Runtime 上查出违规订单。
 
-- 想看**真正的搜索与反例回放**：读 [Rust BFS](../../native/v2/crates/runtime/tests/slice/verification/mod.rs) 和[提现适配器](../../native/v2/crates/runtime/tests/slice/verification/withdrawal.rs)。它直接运行提现包和检查包，不调用教学模型的 `Accept`，也不把手工上报的候选数当作覆盖依据。
+- 想看**真正的搜索与反例回放**：读 [Rust BFS](../../native/v2/crates/runtime/examples/verification/mod.rs)、[声明模型](../../native/v2/crates/py/src/bin/verify/model.rs) 和[兼容的提现适配器](../../native/v2/crates/runtime/tests/slice/verification/withdrawal.rs)。它直接运行提现包和检查包，不调用教学模型的 `Accept`，也不把手工上报的候选数当作覆盖依据。
 
 两份示例分属不同世界：前者记录搜索进度，后者读取被检查的业务世界。**不能把搜索队列、访问次数或报告写进业务状态**，否则两个本来相同的状态可能永远无法去重。
 
@@ -56,7 +56,7 @@ cargo test --locked --manifest-path native/v2/Cargo.toml -p meanwhile-runtime --
 
 ### 1.1 真实 Runtime 基线：一钱包、一单、一次代付
 
-[Rust BFS](../../native/v2/crates/runtime/tests/slice/verification/mod.rs)由命令行工具和[集成测试](../../native/v2/crates/runtime/tests/slice/withdrawal.rs)共用。每轮编译一套包；候选从独立的空 `MemoryBackend` 初始化并重放父路径，不共享兄弟分支的回执和工作集。按队列顺序检查初态及每个新状态。完整遍历作用域，按声明为订单或钱包绑定参数，逐一执行只读视图。`WalletTotal` 使用 MW 的集合归约；另在 Rust 中独立按全量明细求和（含空集），两者不符时报告未决，不把验证器偏差算作业务反例。
+[Rust BFS](../../native/v2/crates/runtime/examples/verification/mod.rs)由命令行工具和[集成测试](../../native/v2/crates/runtime/tests/slice/withdrawal.rs)共用。每轮编译一套包；候选从独立的空 `MemoryBackend` 初始化并重放父路径，不共享兄弟分支的回执和工作集。按队列顺序检查初态及每个新状态。完整遍历作用域，按声明为订单或钱包绑定参数，逐一执行只读视图。`WalletTotal` 使用 MW 的集合归约；另在 Rust 中独立按全量明细求和（含空集），两者不符时报告未决，不把验证器偏差算作业务反例。
 
 ```mw
 fn frozenTotal(account: node) -> int {
@@ -199,7 +199,7 @@ flowchart LR
 | 示例（本文） | 手动搜索协议 + 只读业务检查包 | 提前关闭队首、预算耗尽误报通过、缺失与错误冻结记录混淆 |
 | 原生小模型（已测） | 单钱包单订单 BFS、完整比较、全量检查、独立回放 | 资金残留、金额不符、终态不可达 |
 | 声明与变异（已测） | `verify.yaml`、逐状态诊断、基线门槛、独立故障包 | 非法配置、空绑定、缺失可达目标、预算未决、非预期规则命中 |
-| 更多模型（提案） | 新增输入域与状态等价适配器 | 初态违规、循环重复、分支串扰、分页不全、不可重放的反例 |
+| MW 声明模型（已测） | `domain`、`explore`、`invariant`、`cover`，跨包转账、回合战斗和提现 | 初态违规、参数类型不符、未覆盖、资金多扣、故障包诊断 |
 | 热点优化（提案） | 依赖驱动检查、快照共享，按基准决定批量算子 | 组件增删、旧归属遗漏、指纹碰撞、优化前后结论不同 |
 | 时序扩展（提案） | 终态谓词、死锁、可达性、时序性质和公平性 | 非终态无后继、不断重试但永不结清、环境永久不回执 |
 

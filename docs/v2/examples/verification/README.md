@@ -1,4 +1,37 @@
-# 用真实 Runtime 检查提现模型
+# 用真实 Runtime 检查 MW 有限模型
+
+## `mwc verify`：直接执行 MW 声明
+
+从仓库根目录构建。`mwc` 保持独立编译器的依赖边界，`verify` 子命令启动同目录的 `mwc-verify`。不假定已安装的独立编译器 wheel 包含这个可选工具。以下命令使用默认 Cargo 目标目录：
+
+```sh
+cargo build --locked --manifest-path native/v2/Cargo.toml --bin mwc --bin mwc-verify
+MWC=native/v2/target/debug/mwc
+V=docs/v2/examples/verification
+"$MWC" check "$V/trade_verify.mw" --dep "$V/trade.mw"
+"$MWC" verify "$V/trade_verify.mw" --dep "$V/trade.mw"
+"$MWC" verify "$V/duel.mw" --model Duel
+"$MWC" verify "$V/withdrawal_verify.mw" --dep "$V/../withdrawal.mw" --dep "$V/../withdrawal_checks.mw"
+```
+
+| 示例 | 不同状态 | 提交 / 守卫拒绝 | 检查内容 |
+|---|---:|---:|---|
+| [转账](trade_verify.mw) + [业务包](trade.mw) | 5 | 14 / 86 | 所有钱包总额守恒，至少一个钱包可归零 |
+| [回合战斗](duel.mw) | 12 | 18 / 78 | 不会有两个不同角色同时可行动，存在击倒路径 |
+| [提现](withdrawal_verify.mw) | 19 | 21 / 111 | 复用六条诊断视图，在无其他收支的种子中另查可用余额、冻结额和已付申请额之和 |
+
+**试着推翻一条性质。** 给最后一条命令追加 `--dep "$V/mutations/residual_fee.mw"`。应看到 `FAIL`，两步反例、`WrongHold` 和 `WalletTotal` 的 `evidence`。这里的 `--dep` 会把包加入同一编译集，包括它的反应；不要把故障包放入基线。旧 YAML 入口额外提供提现专用的错误回执检查、独立求和与变异计分，通用引擎不会自动继承这些业务假设。
+
+### 声明与报告
+
+- 主输入可为独立 `.mw`、标准目录包或 `-`。显式传齐依赖。只执行主包的模型；可声明多组 `verify Name { ... }`，`--model Name` 只运行其中一个，所有声明仍须通过编译。每组从空存储开始，只自动执行主包顶层实体生成的 `Initialize`，不猜测依赖初始化顺序、不自动调用手写同名动作。
+- `domain` 支持同类型、非空且不重复的整数、布尔或字符串列表。`nodes has Component` 在每个状态重算全部匹配节点；`fresh ["idA", "idB"]` 只枚举当前尚未占用的节点 ID 字符串。`explore` 按动作签名绑定全部参数，逐状态枚举笛卡尔积，不按守卫预筛。一个动作每个模型只声明一次。至少需要一个动作和一条性质。
+- `invariant Name(x: Domain): expr` 对初态和每个新状态的每组参数都须为真。`cover Name(x: Domain): expr` 只要求某状态的某组参数为真，不是每个实体都要到达。无参数时省略括号。`invariant Name { expect empty ViewName(x: Domain) }` 只接受单个 `project` 的视图，返回行是违规证据。查询不完整、降级或发生异常均不能通过。
+- 每组预算默认 `--max-states 1024`（含初态）、`--max-transitions 100000`（含拒绝）、`--max-bindings 1000000`（性质绑定次数），均可传正整数。结果输出 JSON，`models` 按声明顺序列出。`pack_digest` 是本次含私有检查视图的编译计划摘要，不是完整输入域或预算的摘要。
+- `PASS`（退出 0）要求队列耗尽、所有性质和动作至少绑定一次、`cover` 均有见证、无违规。`FAIL`（1）保存首个违规状态的 `findings`、`path` 和独立回放结果 `replayed`，初态违规路径可为空。`INCONCLUSIVE`（2）表示输入无效、覆盖不足、预算耗尽、重放不符或不支持的行为；`complete` 只表示是否遍历完。多模型结果以确定失败优先，其次是未决。
+- 首版只检查单作用域、确定性的单命令串行提交。固定合成身份，按动作授予读、写和所需权限。状态比较包括实体、组件值及边端点。每步用新请求 ID；投递只写不消费。随机数、删除、屏障、步进等不支持的语句（包括可能触发的反应中）保守返回未决。`GuardRejected` 只记拒绝，不证明动作应成功，也不验证真实授权、外部系统、并发、历史或活性。
+
+## 兼容入口：提现 YAML 与变异测试
 
 在仓库根目录、已安装项目 Python 依赖（含 PyYAML）并能构建 `native/v2` 的环境运行：
 
@@ -9,7 +42,7 @@ python3 tools/mw_verify.py docs/v2/examples/verification/verify.yaml --baseline-
 
 第一条命令读本目录的 [verify.yaml](verify.yaml)，先跑基线，再分别加载两个故障包。第二条只验证基线。可将配置和 `mutations/` 一起复制到临时目录，传入新配置路径。标准输出是 JSON，退出码 `0` 表示通过，`1` 表示反例、存活或命中集合不符，`2` 表示未决或输入/构建错误。
 
-[Python 工具](../../../../tools/mw_verify.py) 用 Cargo `--locked` 构建一次 [JSON 入口](../../../../native/v2/crates/py/examples/mw_verify.rs)，每轮启动独立进程。入口与 [Rust 回归](../../../../native/v2/crates/runtime/tests/slice/withdrawal.rs) 共用 [Native BFS](../../../../native/v2/crates/runtime/tests/slice/verification/mod.rs)。只使用合成种子与内存存储，不调用 HTTP、PyO3 或部署工作区，不把验证配置、搜索队列或诊断写进蓝图或工作区锁。
+[Python 工具](../../../../tools/mw_verify.py) 用 Cargo `--locked` 构建一次 [JSON 入口](../../../../native/v2/crates/py/examples/mw_verify.rs)，每轮启动独立进程。入口与 [Rust 回归](../../../../native/v2/crates/runtime/tests/slice/withdrawal.rs) 和 `mwc verify` 共用 [Native BFS](../../../../native/v2/crates/runtime/examples/verification/mod.rs)。只使用合成种子与内存存储，不调用 HTTP、PyO3 或部署工作区，不把验证配置、搜索队列或诊断写进蓝图或工作区锁。
 
 ## 如何读结果
 
@@ -42,5 +75,5 @@ Rust 回归还单独提交两张同钱包订单，结清其中一张并注入残
 
 ```sh
 cargo test --locked --manifest-path native/v2/Cargo.toml -p meanwhile-runtime --test slice memory::withdrawal -- --nocapture
-python3 -m pytest -q tests/test_mw_verify.py
+python3 -m pytest -q tests/test_mw_verify.py tests/test_mw_verify_models.py
 ```

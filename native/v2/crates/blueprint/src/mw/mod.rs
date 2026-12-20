@@ -7,6 +7,7 @@ mod lower;
 mod package_tests;
 mod parser;
 mod source;
+pub mod verify;
 
 use crate::BlueprintDoc;
 use serde::{Deserialize, Serialize};
@@ -292,6 +293,14 @@ pub fn parse_package(
     header: &crate::package::Header,
     files: &[(&str, &str)],
 ) -> Result<Document, Diagnostic> {
+    package_document(header, files, None)
+}
+
+fn package_document(
+    header: &crate::package::Header,
+    files: &[(&str, &str)],
+    models: Option<&mut Vec<verify::Model>>,
+) -> Result<Document, Diagnostic> {
     if files.is_empty() {
         return Err(header
             .name_span
@@ -304,7 +313,7 @@ pub fn parse_package(
             .name_span
             .error(format!("duplicate member file {}", pair[0].0)));
     }
-    lower::lower(parser::package(header, &files)?, &files)
+    lower::lower(parser::package(header, &files, models)?, &files)
 }
 
 /// Syntax only; recover at declaration boundaries for unfinished editor buffers.

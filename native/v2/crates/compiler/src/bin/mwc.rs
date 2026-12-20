@@ -15,14 +15,14 @@ use meanwhile_compiler::compile_mw;
 use std::{
     env,
     ffi::OsString,
-    fs,
-    io::{self, BufRead, Read},
-    path::{Path, PathBuf},
+    io::{self, BufRead},
+    path::PathBuf,
     process::ExitCode,
 };
 
 const USAGE: &str = "Usage: mwc export FILE
        mwc check FILE [--dep FILE ...] [--summary]
+       mwc verify FILE [--dep FILE ...] [--model NAME] [--max-states N] [--max-transitions N] [--max-bindings N]
        mwc inspect FILE --field Component.field [--dep FILE ...]
        mwc diagram FILE --field Component.field [--dep FILE ...]
        mwc syntax FILE
@@ -37,21 +37,34 @@ inspect prints JSON facts; diagram prints a candidate Mermaid flowchart.
 Select a local closed enum field (also accepted positionally after FILE).";
 
 fn main() -> ExitCode {
-    match run(env::args_os().skip(1)) {
+    let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "verify") {
+        // The standalone compiler must not link the Runtime or Store. Only
+        // launch the explicitly installed companion next to this executable.
+        let result = env::current_exe().and_then(|exe| {
+            let helper = exe.with_file_name(format!("mwc-verify{}", env::consts::EXE_SUFFIX));
+            std::process::Command::new(helper)
+                .args(args.skip(1))
+                .status()
+        });
+        return match result {
+            Ok(status) => ExitCode::from(match status.code() {
+                Some(0) => 0,
+                Some(1) => 1,
+                _ => 2,
+            }),
+            Err(e) => {
+                eprintln!("mwc verify requires mwc-verify alongside mwc: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");
             ExitCode::FAILURE
         }
-    }
-}
-
-fn read(path: &Path) -> io::Result<String> {
-    if path == Path::new("-") {
-        let mut source = String::new();
-        io::stdin().read_to_string(&mut source).map(|_| source)
-    } else {
-        fs::read_to_string(path)
     }
 }
 
@@ -161,7 +174,11 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             .join("\n"));
     }
     let source = Source::select(&file)?;
-    let main = load(&source)?;
+    let (main, mut models) = if command == "check" {
+        source.load_models().map_err(|e| source.report(e))?
+    } else {
+        (load(&source)?, Vec::new())
+    };
     if command == "export" {
         println!("{:#}", main.doc);
         return Ok(());
@@ -172,8 +189,25 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
     let mut docs = deps.iter().map(load).collect::<Result<Vec<_>, _>>()?;
     docs.push(main);
-    let packs =
-        compile_mw(&docs).map_err(|(index, e)| deps.get(index).unwrap_or(&source).report(e))?;
+    let report = |(index, e)| deps.get(index).unwrap_or(&source).report(e);
+    if !models.is_empty() {
+        meanwhile_compiler::verification::compile(&docs, &mut models).map_err(report)?;
+        if !summary {
+            return Ok(());
+        }
+        // Summary and digest must describe only the normal exported document.
+        let main = &mut docs[deps.len()];
+        if let Some(views) = main.doc["views"].as_object_mut() {
+            for property in models
+                .iter()
+                .flat_map(|model| &model.properties)
+                .filter(|p| p.expect != mw::verify::Expectation::Empty)
+            {
+                views.remove(property.view.rsplit('.').next().unwrap());
+            }
+        }
+    }
+    let packs = compile_mw(&docs).map_err(report)?;
     if let Some(field) = field {
         let main = &docs[deps.len()];
         let output = inspect::render(main, &packs, &field, command == "diagram", &source.0)

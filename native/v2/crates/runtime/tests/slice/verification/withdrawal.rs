@@ -66,7 +66,7 @@ pub(super) fn validate_domains(spec: &Spec) -> Result<(), String> {
 
 fn node_ref(name: &str) -> EntityRef {
     EntityRef::Persistent {
-        scope: world::scope(),
+        scope: search::scope(),
         id: EntityId::Node(NodeId(name.into())),
     }
 }
@@ -78,7 +78,7 @@ fn text(s: &str) -> Value {
 }
 fn call<const N: usize>(action: &str, args: [(&str, Value); N]) -> CommandCall {
     CommandCall {
-        scope: world::scope(),
+        scope: search::scope(),
         action: format!("demo.withdrawal.{action}"),
         args: args.into_iter().map(|(k, v)| (k.into(), v)).collect(),
     }
@@ -247,10 +247,14 @@ fn wallet_total_includes_both_orders_after_payment() {
     let first = candidates(&Graph::new()).pop().unwrap();
     let mut second = first.clone();
     second.1.args.insert("orderId".into(), text("other"));
-    let world = World::replay(&plan, &[first, second]).unwrap();
-    let totals = || world.rows(TOTAL, "account", &node_ref("wallet")).unwrap();
+    let world = World::replay(&plan, Some(&seed()), &[first, second]).unwrap();
+    let totals = || {
+        world
+            .rows(TOTAL, [("account".into(), node("wallet"))].into())
+            .unwrap()
+    };
     assert!(totals().is_empty());
-    let payment = candidates(&world.graph().unwrap())
+    let payment = candidates(&world.state().unwrap().graph)
         .into_iter()
         .find(|(_, command)| command.action == "demo.withdrawal.ConfirmOfflinePayment")
         .unwrap();

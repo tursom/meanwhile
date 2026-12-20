@@ -365,6 +365,23 @@ action Finish(item: node, result: str) requires write {
 
 更多示例（剧情源码含剧透）：[雾港来信](../../packs/story/harbor/blueprint.mw)按调查进度显示动作，[山脊客运驿站](../../packs/story/nightbus/blueprint.mw)按乘客位置切换可用视角，[提现审核](examples/withdrawal.mw)用可选焦点选择单据，[API 变更协作](../../packs/km/collab/blueprint.yaml)用 YAML 声明交接与进度视角。
 
+### 用 `verify` 声明有限模型
+
+`verify` 是顶层工具声明，不是一个返回通过与否的函数。它组织输入域、探索动作和检查目标。条件沿用普通布尔表达式，可调用 `fn`；需要逐行诊断时绑定只读 `view`。见[完整示例、构建命令与结论边界](examples/verification/README.md)。以下摘自跨包转账模型：
+
+```mw
+verify TransferModel {
+    domain Player = nodes has demo.trade::Wallet
+    domain Amount = [-1, 0, 1, 2, 5]
+    explore demo.trade::Transfer { sender: Player receiver: Player amount: Amount }
+    invariant Conservation: moneyConserved()
+    invariant NonNegative(player: Player): player:demo.trade::Wallet.balance >= 0
+    cover EmptyWallet(player: Player): player:demo.trade::Wallet.balance == 0
+}
+```
+
+`mwc check FILE` 静态检查主包的验证声明，不执行模型；`mwc verify FILE` 在隔离的内存世界中执行。`mwc export`、SDK 和普通业务编译不注册验证视图。**普通的顶层实体和函数仍是包内容**，合成数据应放在独立验证包中，不要添加到生产包。
+
 ### 创建实体与挂载组件
 
 `node` 创建节点，`edge` 创建有向边。两种语句都可以写在顶层、动作、反应或其循环体中。花括号内是随实体一起创建的组件，`patch` 是创建后单独执行的挂载或更新。
@@ -534,7 +551,13 @@ type      = ( name | "[" type "]" ) [ "?" ] ;
 params    = "(" [ list(id ":" type) ] ")" ;
 record    = "{" [ list(id [ ":" expr ]) ] "}" ;
 decl      = component | facet | enum | index | hook | event | entity
-          | function | native | action | reaction | query | packGuide ;
+          | function | native | action | reaction | query | packGuide | verify ;
+verify    = "verify" id "{" { domain | explore | property } "}" ;
+domain    = "domain" id "=" ( "nodes" "has" name | [ "fresh" ] "[" list(int | string | bool) "]" ) ;
+explore   = "explore" name "{" { id ":" id } "}" ;
+bindings  = "(" [ list(id ":" id) ] ")" ;
+property  = ("invariant" | "cover") id [ bindings ] ":" expr
+          | "invariant" id "{" "expect" "empty" name bindings "}" ;
 entity    = "node" id [ "id" expr ] "{" { name record } "}"
           | "edge" id "from" expr "to" expr [ "id" expr ] "{" name record { name record } "}" ;
 native    = "native" "fn" id params "->" type ;

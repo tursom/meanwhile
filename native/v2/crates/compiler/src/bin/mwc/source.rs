@@ -1,15 +1,24 @@
 //! Path resolution belongs to the authoring tool, not to the MW parser.
-use super::read;
 use meanwhile_blueprint::{
     mw::{self, Diagnostic, Document, Span},
     package,
 };
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
 const MANIFEST: &str = "pack.toml";
+
+fn read(path: &Path) -> io::Result<String> {
+    if path == Path::new("-") {
+        let mut source = String::new();
+        io::stdin().read_to_string(&mut source).map(|_| source)
+    } else {
+        fs::read_to_string(path)
+    }
+}
 
 fn here(path: &Path, e: impl std::fmt::Display) -> String {
     format!("{}: {e}", path.display())
@@ -154,6 +163,15 @@ impl Source {
     }
 
     pub fn load(&self) -> Result<Document, Diagnostic> {
+        self.load_inner(false).map(|(doc, _)| doc)
+    }
+
+    /// Private projections are only for `verify` and the throwaway check pass.
+    pub fn load_models(&self) -> Result<(Document, Vec<mw::verify::Model>), Diagnostic> {
+        self.load_inner(true)
+    }
+
+    fn load_inner(&self, models: bool) -> Result<(Document, Vec<mw::verify::Model>), Diagnostic> {
         let input = |file: usize| {
             read(&self.0[file]).map_err(|message| {
                 Span {
@@ -172,7 +190,10 @@ impl Source {
                 .extension()
                 .and_then(|s| s.to_str())
                 .unwrap_or("mw");
-            return Document::from_source(&first, format);
+            if models && format == "mw" {
+                return mw::verify::parse(&first);
+            }
+            return Document::from_source(&first, format).map(|doc| (doc, vec![]));
         }
         let header = package::parse_header(&first)?;
         let texts = (1..self.0.len())
@@ -183,7 +204,10 @@ impl Source {
             .zip(&texts)
             .map(|(path, text)| (path.file_name().unwrap().to_str().unwrap(), text.as_str()))
             .collect();
-        mw::parse_package(&header, &files)
+        if models {
+            return mw::verify::parse_package(&header, &files);
+        }
+        mw::parse_package(&header, &files).map(|doc| (doc, vec![]))
     }
 
     pub fn report(&self, e: Diagnostic) -> String {

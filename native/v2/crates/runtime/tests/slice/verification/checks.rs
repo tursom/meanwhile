@@ -144,7 +144,7 @@ pub(super) fn inspect(
                 continue;
             }
             *report.bindings.entry(rule.id.clone()).or_default() += 1;
-            for row in world.rows(&rule.view, param, id)? {
+            for row in world.rows(&rule.view, [(param.clone(), Value::Ref(id.clone()))].into())? {
                 let Value::Map(mut details) = row else {
                     return Err(format!("{}: expected a diagnostic map", rule.id));
                 };

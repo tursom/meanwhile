@@ -112,6 +112,13 @@ mwc inspect docs/v2/examples/withdrawal.mw --field Withdrawal.status
 mwc diagram docs/v2/examples/withdrawal.mw --field Withdrawal.status
 ```
 
+`verify` 是独立于业务执行的 [MW 有限模型声明](docs/v2/examples/verification/README.md)，支持 `domain`、`explore`、`invariant` 和 `cover`。静态检查用 `mwc check`；执行搜索还需要与 `mwc` 同目录的可选原生工具 `mwc-verify`。从源码构建并运行：
+
+```sh
+cargo build --locked --manifest-path native/v2/Cargo.toml --bin mwc --bin mwc-verify
+native/v2/target/debug/mwc verify docs/v2/examples/verification/duel.mw
+```
+
 [MW 0.2](docs/v2/meanwhile_language.md) 支持位置参数 `fn`、`match` 表达式、`let`、节点及边创建、单跳关系判断、逐边遍历及[集合查询与聚合](docs/v2/meanwhile_language.md#集合查询与聚合)。旧 `.mw` 源码见[迁移说明](docs/v2/meanwhile_domain_language.md#从-01-迁移源码)。`inspect` 输出指定枚举字段的 JSON 分析结果，`diagram` 输出 Mermaid 候选图；它们不执行动作，也不推断未声明的交互和外部服务时序。用 `python3 tools/mw_verify.py` 运行[提现有限模型与变异测试](docs/v2/examples/verification/README.md)，需要 Rust 工具链和 PyYAML。
 
 `mwc` 是独立的 Rust 程序，不需要 Python、原生扩展或存档服务。`export` 输出可导入的 `meanwhile.blueprint/2` JSON；`check` 做语义检查，成功时默认静默，加 `--summary` 输出编译摘要。若 `item.mw` 声明了 `use demo.label @1`，可运行 `mwc check item.mw --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。`mwc syntax -` 可直接从标准输入检查未保存的文本。

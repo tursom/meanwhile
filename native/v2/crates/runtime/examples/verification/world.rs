@@ -4,7 +4,7 @@ use meanwhile_runtime::*;
 use meanwhile_store::{MemoryBackend, WorldStore};
 use ActionPerm::{Read, SystemSync, Write};
 
-pub(super) fn scope() -> ScopeId {
+pub(crate) fn scope() -> ScopeId {
     ScopeId("visible".into())
 }
 
@@ -23,7 +23,7 @@ fn token(purpose: Purpose, perms: impl IntoIterator<Item = ActionPerm>) -> Autho
     }
 }
 
-pub(super) struct World<'a> {
+pub(crate) struct World<'a> {
     rt: RuntimeEngine,
     store: MemoryBackend,
     pub plan: &'a CompiledPackSet,
@@ -31,7 +31,11 @@ pub(super) struct World<'a> {
 
 impl<'a> World<'a> {
     // A MemoryBackend clone would share writes between siblings.
-    pub fn replay(plan: &'a CompiledPackSet, path: &[Step]) -> Result<Self, String> {
+    pub fn replay(
+        plan: &'a CompiledPackSet,
+        seed: Option<&Step>,
+        path: &[Step],
+    ) -> Result<Self, String> {
         let world = Self {
             rt: RuntimeEngine::new(
                 Arc::new(PlanCache::new(1)),
@@ -40,15 +44,7 @@ impl<'a> World<'a> {
             store: MemoryBackend::new(plan, vec![]),
             plan,
         };
-        let seed = (
-            Write,
-            CommandCall {
-                scope: scope(),
-                action: "demo.seed.Initialize".into(),
-                args: BTreeMap::new(),
-            },
-        );
-        for step in std::iter::once(&seed).chain(path) {
+        for step in seed.into_iter().chain(path) {
             if !world.execute(step)? {
                 return Err(format!("replay rejected: {step:?}"));
             }
@@ -56,17 +52,32 @@ impl<'a> World<'a> {
         Ok(world)
     }
 
-    pub fn graph(&self) -> Result<Graph, String> {
-        let mut graph = Graph::new();
-        self.store
+    pub(crate) fn state(&self) -> Result<State, String> {
+        let mut state = State::default();
+        let snapshot = self
+            .store
             .open_snapshot("main", None)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        snapshot
             .visit_scope_entities(&scope(), &mut |id, components, _| {
-                graph.insert(id.clone(), components.clone());
+                state.graph.insert(id.clone(), components.clone());
                 Ok(())
             })
             .map_err(|e| e.to_string())?;
-        Ok(graph)
+        for entity in state.graph.keys() {
+            if let EntityRef::Persistent {
+                scope,
+                id: EntityId::Edge(id),
+            } = entity
+            {
+                let edge = snapshot
+                    .read_edge(scope, id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("edge missing from snapshot")?;
+                state.endpoints.insert(id.clone(), (edge.src, edge.dst));
+            }
+        }
+        Ok(state)
     }
 
     pub fn execute(&self, (perm, command): &Step) -> Result<bool, String> {
@@ -101,13 +112,13 @@ impl<'a> World<'a> {
         }
     }
 
-    pub fn rows(&self, view: &str, param: &str, entity: &EntityRef) -> Result<Vec<Value>, String> {
+    pub fn rows(&self, view: &str, params: Args) -> Result<Vec<Value>, String> {
         let request = QueryRequest {
             branch: "main".into(),
             at: None,
             token: token(Purpose::UserQuery, [Read]),
             query: view.into(),
-            params: BTreeMap::from([(param.into(), Value::Ref(entity.clone()))]),
+            params,
             overlays: vec![],
             budget: BudgetLimit::default(),
         };

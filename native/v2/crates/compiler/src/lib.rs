@@ -11,7 +11,7 @@ mod passes;
 pub use cache::PlanCache;
 use meanwhile_blueprint::{BlueprintDoc, CompiledPackSet};
 use meanwhile_model::{CompTypeId, KernelError};
-pub use passes::{evolution, migration};
+pub use passes::{evolution, migration, verification};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

@@ -448,6 +448,9 @@ impl Parser<'_, '_> {
         if kind == "guide" {
             return self.pack_guide(span);
         }
+        if kind == "verify" {
+            return self.verification(span);
+        }
         if kind == "on" {
             return self.reaction(span);
         }
@@ -690,7 +693,7 @@ impl Parser<'_, '_> {
             if (self.pos >= failed_at || consumed_keyword)
                 && (braces == 0 || t.span.line > line)
                 && (section(t.text).is_some()
-                    || t.text == "use"
+                    || matches!(t.text, "use" | "verify")
                     || matches!(self.mode, Mode::Member(_)) && t.text == "pack")
                 && !(t.text == "event" && self.peek(1).text == ".")
             {

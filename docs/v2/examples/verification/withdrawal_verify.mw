@@ -1,0 +1,84 @@
+// Same initial world and finite action domain as the legacy withdrawal adapter.
+pack demo.withdrawal_verify @1
+use demo.withdrawal @1
+use demo.withdrawal_checks @1
+
+node site {
+    demo.withdrawal::WithdrawalSettings { consumerEnabled: true, businessEnabled: true }
+    demo.withdrawal::FeePolicy { deductFromAmount: true, roundingOffset: 50 }
+}
+node shop {
+    demo.withdrawal::Merchant { platform: site }
+    demo.withdrawal::WithdrawalSettings { consumerEnabled: true, businessEnabled: true }
+}
+node reviewer { demo.withdrawal::Reviewer { merchant: shop } }
+node owner { demo.withdrawal::VerifiedIdentity { name: "Alice" } }
+node wallet {
+    demo.withdrawal::Wallet { owner, merchant: shop, accountType: .consumer, availableCents: 30000, frozenCents: 0 }
+}
+
+// Independent of the held-funds checks: no other income or spending in this world.
+fn balanceConserved(account: node) -> bool {
+    return account:demo.withdrawal::Wallet.availableCents + account:demo.withdrawal::Wallet.frozenCents +
+        sum order has demo.withdrawal::Withdrawal
+            where order:demo.withdrawal::Withdrawal.account == account and order:demo.withdrawal::Withdrawal.status == .paid {
+                order:demo.withdrawal::Withdrawal.amountCents
+            } == 30000
+}
+
+verify Withdrawal {
+    domain Owner = nodes has demo.withdrawal::VerifiedIdentity
+    domain Reviewer = nodes has demo.withdrawal::Reviewer
+    domain Wallet = nodes has demo.withdrawal::Wallet
+    domain Order = nodes has demo.withdrawal::Withdrawal
+    domain Attempt = nodes has demo.withdrawal::PayoutAttempt
+    domain OrderId = fresh ["order"]
+    domain AttemptId = fresh ["attempt"]
+    domain Name = ["Alice"]
+    domain Account = ["test"]
+    domain Amount = [199, 10000]
+    domain Review = ["review"]
+    domain Auto = ["alipay"]
+    domain Manual = ["wechat"]
+    domain Round = [0, 1]
+    domain Proof = ["proof"]
+    domain Reference = ["wire", ""]
+    domain Declined = ["declined"]
+    domain ReasonAmount = [9900]
+    domain ReceiptAmount = [9899, 9900]
+    domain TransferId = ["ok"]
+
+    explore demo.withdrawal::SubmitWithdrawal {
+        orderId: OrderId applicant: Owner account: Wallet payoutAccount: Account name: Name amountCents: Amount
+    }
+    explore demo.withdrawal::RejectWithdrawal { operator: Reviewer order: Order reason: Review }
+    explore demo.withdrawal::RecordSecondConfirmation {
+        operator: Reviewer order: Order channel: Manual round: Round proofId: Proof
+    }
+    explore demo.withdrawal::ConfirmOfflinePayment {
+        operator: Reviewer order: Order channel: Manual transferId: Reference proofId: Proof
+    }
+    explore demo.withdrawal::StartPayout {
+        operator: Reviewer order: Order attemptId: AttemptId channel: Auto
+    }
+    explore demo.withdrawal::RecordPayoutFailure {
+        order: Order attempt: Attempt actualChannel: Auto amountCents: ReasonAmount reason: Declined
+    }
+    explore demo.withdrawal::RecordPayoutSuccess {
+        order: Order attempt: Attempt actualChannel: Auto amountCents: ReceiptAmount transferId: TransferId
+    }
+
+    invariant MissingHold { expect empty demo.withdrawal_checks::MissingHold(order: Order) }
+    invariant WrongHold { expect empty demo.withdrawal_checks::WrongHold(order: Order) }
+    invariant PaidWithoutProof { expect empty demo.withdrawal_checks::PaidWithoutProof(order: Order) }
+    invariant ProofBeforePayment { expect empty demo.withdrawal_checks::ProofBeforePayment(order: Order) }
+    invariant InvalidProof { expect empty demo.withdrawal_checks::InvalidProof(order: Order) }
+    invariant WalletTotal { expect empty demo.withdrawal_checks::WalletTotal(account: Wallet) }
+    invariant Conservation(account: Wallet): balanceConserved(account)
+
+    cover Pending(order: Order): order:demo.withdrawal::Withdrawal.status == .pending
+    cover Processing(order: Order): order:demo.withdrawal::Withdrawal.status == .processing
+    cover Failed(order: Order): order:demo.withdrawal::Withdrawal.status == .failed
+    cover Paid(order: Order): order:demo.withdrawal::Withdrawal.status == .paid
+    cover Rejected(order: Order): order:demo.withdrawal::Withdrawal.status == .rejected
+}
