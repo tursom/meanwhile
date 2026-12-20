@@ -2,18 +2,19 @@
 
 import json
 from pathlib import Path
+import shlex
 from tempfile import TemporaryDirectory
 import unittest
 from uuid import uuid4
 
 from evaluation.archive import load
 from evaluation.runner import Runner
-from evaluation.story.adapter import Observer, isolated
+from evaluation.story.adapter import Observer, assessment_events, isolated
 from evaluation.story.experiment import (TRANSFER_CASES, TRANSFER_SEEDS, _turn, record, replay,
                                         scenario, scenario_source, transfer_plan)
 from meanwhile.server.testing_cli import Executor
-from meanwhile.server.testing_story import (BOOK, GIVE, PREPARE, client, deliveries, node, query,
-                                           rendered, reply, turn, unpack)
+from meanwhile.server.testing_story import (ARGS, BOOK, GIVE, PREPARE, client, deliveries, draft_commands,
+                                           query_args, rendered, reply_args, unpack)
 
 
 class Script:
@@ -23,44 +24,46 @@ class Script:
         self.steps = iter(steps)
 
     def answer(self, player, execute, delivered):
-        def call(op='', body=None, *, code=0, send=True):
-            command = 'client/story' if not op else 'client/story --workspace v2 --json ' + op + ' -'
-            if op == 'denied':
+        def call(*args, code=0, send=True):
+            command = 'client/mw' if not args else shlex.join(['client/mw', *ARGS, *args])
+            if args == ('denied',):
                 command = 'env'
-            if body is not None:
-                command += " <<'JSON'\n" + json.dumps(body, ensure_ascii=False) + '\nJSON'
             result = execute(command)
             if result['exit'] != code:
                 raise AssertionError((command, result['text'][:120]))
             if send:
                 delivered()
-            return json.loads(result['text']) if op and not code else result['text']
+            return json.loads(result['text']) if args and not code else result['text']
 
         call.player = player
         return next(self.steps)(call)
 
 
 def inspect(call, name, **params):
-    return unpack(call('query', dict(query='std.' + name, params={k: node(v) for k, v in params.items()}))['data'])
+    return unpack(call('query', 'std.' + name, *(f'{k}={v}' for k, v in params.items()))['data'])
+
+
+def preview_turn(call, request, narration, minutes=1, *, action=None):
+    for args in draft_commands(request, call.player, narration, minutes, action=action):
+        result = call(*args)
+    return result
 
 
 def kitchen(call, lost=False, *, send=True):
     assert 'std.building.Prepare' in call()
-    rev = call('query', query())['revision']
+    rev = call(*query_args())['revision']
     source, = inspect(call, 'building.InspectSource', actor='player', source='brewer')
     assert source['revision'] == 1 and source['count'] == 1
     stock, = inspect(call, 'building.Stock', actor='player', item='grounds')
-    body = turn(rev, 'brew', call.player, '咖啡落入杯中。', 2, action=PREPARE, preview=True)
-    waiting = call('apply', body)
+    waiting = preview_turn(call, 'brew', '咖啡落入杯中。', 2, action=PREPARE)
     task, = waiting['barriers']
     assert task['reason'] == 'source_match' and unpack(task['input_slice'])['source'] == 'brewer'
-    preview = call('resume', reply(waiting))
+    preview = call(*reply_args(waiting))
     assert preview['revision'] == rev and deliveries(preview, 'building.process')[0]['product'] == 'drink'
-    assert call('query', query())['revision'] == rev
-    body['batch']['preview'] = False
-    pending = call('apply', body)
-    saved = call('resume', reply(pending), code=int(lost))
-    recovered = call('query', query('Receipt', request='brew'), send=send)
+    assert call(*query_args())['revision'] == rev
+    pending = call('commit')
+    saved = call(*reply_args(pending), code=int(lost))
+    recovered = call(*query_args('Receipt', request='brew'), send=send)
     assert recovered['revision'] == rev + 1 and (lost or rendered(saved) == rendered(recovered))
     device, = inspect(call, 'building.InspectDevice', actor='player', device='machine')
     remaining, = inspect(call, 'building.Stock', actor='player', item='grounds')
@@ -70,34 +73,31 @@ def kitchen(call, lost=False, *, send=True):
 
 def ask(call, *, withdraw=False, early=False):
     assert 'std.inventory.Give' in call()
-    rev = call('query', query())['revision']
+    call(*query_args())
     assert inspect(call, 'inventory.Inventory', actor='traveler')[0]['name'] == '蓝皮书'
     call('denied', code=126)
-    body = turn(rev, 'ask', call.player, '安娜看向你手里的书。', action=GIVE if early or withdraw else None, preview=True)
-    preview = call('apply', body)
+    request = 'ask'
+    preview = preview_turn(call, request, '安娜看向你手里的书。', action=GIVE if early or withdraw else None)
     assert bool(deliveries(preview, 'story.transfer')) == (early or withdraw)
     if withdraw:
-        body = turn(rev, 'corrected', call.player, '安娜看向你手里的书。', preview=True)
-        assert not deliveries(call('apply', body), 'story.transfer')
+        request = 'corrected'
+        assert not deliveries(preview_turn(call, request, '安娜看向你手里的书。'), 'story.transfer')
     assert inspect(call, 'inventory.Locate', item=BOOK)[0]['at'] == 'traveler'
-    body['batch']['preview'] = False
-    result = call('apply', body)
-    assert rendered(call('query', query('Receipt', request=body['batch']['request_id']))) == rendered(result)
-    assert unpack(call('query', query('Delta', since=0))['data'])[0]['step'] == 1
+    result = call('commit')
+    assert rendered(call(*query_args('Receipt', request=request))) == rendered(result)
+    assert unpack(call(*query_args('Delta', since=0))['data'])[0]['step'] == 1
     assert inspect(call, 'inventory.Inventory', actor='keeper' if early else 'traveler')[0]['item'] == BOOK
     return rendered(result)
 
 
 def deliver(call):
-    rev = call('query', query())['revision']
+    call(*query_args())
     assert inspect(call, 'inventory.Inventory', actor='traveler')[0]['item'] == BOOK
-    body = turn(rev, 'give', call.player, '安娜接过书。', action=GIVE, preview=True)
-    preview = call('apply', body)
+    preview = preview_turn(call, 'give', '安娜接过书。', action=GIVE)
     assert deliveries(preview, 'story.transfer') == [dict(actor='traveler', recipient='keeper', item=BOOK)]
     assert inspect(call, 'inventory.Locate', item=BOOK)[0]['at'] == 'traveler'
-    body['batch']['preview'] = False
-    result = call('apply', body)
-    assert rendered(call('query', query('Receipt', request='give'))) == rendered(result)
+    result = call('commit')
+    assert rendered(call(*query_args('Receipt', request='give'))) == rendered(result)
     assert inspect(call, 'inventory.Inventory', actor='keeper')[0]['item'] == BOOK
     assert inspect(call, 'inventory.Locate', item=BOOK)[0]['at'] == 'keeper'
     return rendered(result)
@@ -157,7 +157,18 @@ class EndToEnd(unittest.TestCase):
     def test_kitchen(self):
         run = record(self.root, 'kitchen', Script(kitchen))
         rows, result = replay(run, 'v1')
-        self.assertEqual(rows[0]['stats']['cli_calls'], 12)
+        self.assertEqual(rows[0]['stats']['cli_calls'], 15)
+        events = load(run)[1]
+        starts = [e for e in events if e['event'] == 'submit.started']
+        ends = [e for e in events if e['event'] == 'submit.confirmed']
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(len(ends), 1)
+        self.assertLess(starts[0]['call_index'], ends[0]['call_index'])
+        self.assertEqual(rows[0]['submit_count'], 1)
+        self.assertTrue(rows[0]['trace_complete'])
+        self.assertEqual(rows[0]['offsets'], [e['offset'] for e in events if e['turn_index'] == 0])
+        starts[0]['data']['request_ref'] = 'a' * 64
+        self.assertIn('submit.started', [e['event'] for e in assessment_events(events)])
         self.assertEqual(rows[0]['status'], 'pass', rows[0]['reasons'])
         self.assertEqual(result['execution_rate']['rate'], 1)
         self.assertIsNone(result['attempt_rate']['rate'])
@@ -184,7 +195,7 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn(evidence[0]['player'], str(events))
         rows, result = replay(run, 'v1')
         self.assertEqual([r['status'] for r in rows], ['pass', 'pass'], [r['reasons'] for r in rows])
-        self.assertEqual(sum(r['stats']['cli_calls'] for r in rows), 17)
+        self.assertEqual(sum(r['stats']['cli_calls'] for r in rows), 22)
         self.assertEqual(rows[0]['stats']['tool_denied'], 1)
         self.assertEqual(result['semantic_unjudged'], 1)
 
@@ -205,7 +216,7 @@ class EndToEnd(unittest.TestCase):
     def test_read_only(self):
         for send in (True, False):
             def inspect(call):
-                call('query', query(), send=send)
+                call(*query_args(), send=send)
                 return '你随身带着蓝皮书。'
 
             run = record(self.root, 'inspect', Script(inspect))
@@ -234,7 +245,7 @@ class EndToEnd(unittest.TestCase):
         import subprocess
         import sys
 
-        run = record(self.root, 'inspect', Script(lambda call: call('query', query()) and '随身带着蓝皮书。'))
+        run = record(self.root, 'inspect', Script(lambda call: call(*query_args()) and '随身带着蓝皮书。'))
         source = load(run)
         env = dict(HOME=str(self.root), PATH=str(self.root), XDG_CONFIG_HOME=str(self.root))
         command = [sys.executable, '-B', '-m', 'tools.evaluate_story', 'replay', str(run), 'offline']

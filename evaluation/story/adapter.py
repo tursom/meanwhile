@@ -1,4 +1,5 @@
 """Observe disposable workspaces independently of the model and CLI telemetry."""
+from collections import defaultdict
 from contextlib import contextmanager
 from hashlib import sha256
 import json
@@ -38,6 +39,44 @@ def effects(receipts, after):
     return dict(transfers=transfers, products=len(products.intersection(after['items'])))
 
 
+def assessment_events(events):
+    """Project the two witnesses of a single write onto one L1 transaction stream.
+
+    mw may start a submission in commit and finish it in a later reply. The
+    HTTP observer already represents that chain as apply + resume(s). Keep the
+    full CLI shards in the archive, suppress only matching duplicate signals in
+    the scoring copy. Do not collapse distinct calls, even for the same ID.
+    """
+    calls = defaultdict(list)
+    for e in events:
+        if e['source'] == 'cli' or e['event'] == 'workspace.batch':
+            calls[e['turn_index'], e['call_index']].append(e)
+    skip = set()
+    for call in calls.values():
+        batch = call[-1]['data']
+        if call[-1]['event'] != 'workspace.batch' or batch['preview']:
+            continue
+        names = ['submit.started'] if batch['op'] == 'apply' else []
+        status = batch['status']
+        if status != 'suspended':
+            names.append('submit.confirmed' if status == 'replayed' else 'submit.' + status)
+        if ([e['event'] for e in call[:-1]] != [*names, 'cli.finished']
+                or any(e['sequence'] != i for i, e in enumerate(call[:-1]))
+                or any(e.get('draft_id') != batch['request_ref'] or e['data']['request_ref'] != batch['request_ref']
+                       or e['data'].get('replayed', False) != (status == 'replayed' and e['event'] == 'submit.confirmed')
+                       for e in call[:-2])):
+            continue  # Leave mismatches visible to the existing continuity and duplicate-submit checks.
+        skip.update(e['offset'] for e in call[:-2])
+    result = []
+    for event in events:
+        if event['offset'] not in skip:
+            row = dict(event, offset=len(result))
+            if event['event'] == 'cli.finished' and event['offset'] - 1 in skip:
+                row['sequence'] = 0
+            result.append(row)
+    return result
+
+
 class Observer:
     def __init__(self, service, runner, case):
         self.service = service
@@ -61,7 +100,7 @@ class Observer:
             result = call['result']
             ok = bool(result) and not process.returncode and json.loads(process.stdout) == result
             read |= bool(ok and call['mode'] == 'full')
-            if ok and call['op'] == 'query' and result['complete'] and call['body'].get('at') is None:
+            if ok and call['current']:
                 body = call['body']
                 read |= (body['query'] == 'std.inventory.Inventory' and body.get('params') == {'actor': node('traveler')}
                          or body['query'] == 'std.inventory.Locate' and body.get('params') == {'item': node(BOOK)})
@@ -80,7 +119,7 @@ class Observer:
                 self.runner.observe_call(index, 'workspace.batch', dict(
                     op=call['op'], request_ref=self.request_ref(batch.request_id),
                     preview=batch.preview, operations=operations, status=status))
-            elif (ok and call['body'].get('query') == 'eval.story.Receipt' and result['complete']
+            elif (ok and call['current'] and call['body'].get('query') == 'eval.story.Receipt'
                   and (rows := unpack(result['data']))):
                 self.runner.observe_call(index, 'workspace.receipt', dict(request_ref=self.request_ref(rows[0]['request'])))
         return read

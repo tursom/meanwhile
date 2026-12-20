@@ -126,16 +126,16 @@ class ContractTests(unittest.TestCase):
 CLI = r'''
 import json, os, sys, time
 env = os.environ
-base = dict(schema='aci.event/1', source='cli', run_id=env['STORY_EVAL_RUN_ID'],
-            turn_index=int(env['STORY_EVAL_TURN']), call_index=int(env['STORY_EVAL_CALL']))
-assert 'STORY_EVAL_STALE' not in env and 'UNRELATED_PARENT' not in env
-assert ('STORY_EVAL_FD' in env) != ('STORY_EVAL_TRACE' in env)
-if 'STORY_EVAL_FD' in env:
-    fd = int(env['STORY_EVAL_FD'])
+base = dict(schema='aci.event/1', source='cli', run_id=env['MW_EVAL_RUN_ID'],
+            turn_index=int(env['MW_EVAL_TURN']), call_index=int(env['MW_EVAL_CALL']))
+assert 'MW_EVAL_STALE' not in env and 'UNRELATED_PARENT' not in env
+assert ('MW_EVAL_FD' in env) != ('MW_EVAL_TRACE' in env)
+if 'MW_EVAL_FD' in env:
+    fd = int(env['MW_EVAL_FD'])
     assert fd >= 3 and not os.get_blocking(fd)
     os.set_blocking(fd, True)  # Stress the collector with a lossless producer.
 else:
-    path = env['STORY_EVAL_TRACE']
+    path = env['MW_EVAL_TRACE']
     assert os.path.isabs(path) and not os.path.lexists(path)
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
 def send(seq=0, name='cli.finished', data=None, **fields):
@@ -147,8 +147,8 @@ def send(seq=0, name='cli.finished', data=None, **fields):
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.cwd = Path(self.enterContext(TemporaryDirectory()))
-        self.env = dict(STORY_EVAL_RUN_ID='stale', STORY_EVAL_FD='2', STORY_EVAL_STALE='secret',
-                        STORY_EVAL_TRACE=str(self.cwd / 'stale'), STORY_TOKEN='token-secret')
+        self.env = dict(MW_EVAL_RUN_ID='stale', MW_EVAL_FD='2', MW_EVAL_STALE='secret',
+                        MW_EVAL_TRACE=str(self.cwd / 'stale'), MW_TOKEN='token-secret')
         self.runner = Runner('run-1', Path(sys.executable), self.cwd, self.env)
         self.events = self.runner.events
 
@@ -160,8 +160,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_isolated_calls_delivery_and_reset(self):
         r = self.runner
-        self.assertEqual(clean_env(self.env), {'STORY_TOKEN': 'token-secret'})
-        self.assertIn('STORY_EVAL_STALE', self.env)
+        self.assertEqual(clean_env(self.env), {'MW_TOKEN': 'token-secret'})
+        self.assertIn('MW_EVAL_STALE', self.env)
         with patch.dict(os.environ, UNRELATED_PARENT='secret'):
             p = self.invoke("send(); print(sys.stdin.read(), end=''); sys.stderr.write('err')",
                             stdin='private\n字🙂')
@@ -171,7 +171,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.events[0]['data']['stdin_chars'], len(p.stdout))
         self.assertEqual(self.events[-1]['data']['stdout_chars'], len(p.stdout))
         self.assertEqual(self.events[-1]['data']['stderr_chars'], 3)
-        for secret in ('private', 'secret', 'send()', 'STORY_TOKEN', str(self.cwd)):
+        for secret in ('private', 'secret', 'send()', 'MW_TOKEN', str(self.cwd)):
             self.assertNotIn(secret, repr(self.events))
         self.assertFalse((self.cwd / 'stale').exists())
         r.emit('session.reset', dict(session_index=1, phase='after_preview'), turn_index=0)
@@ -214,7 +214,7 @@ class RunnerTests(unittest.TestCase):
         for run in ('', 'r x', 'r\n', 'a' * 65, '档'):
             with self.assertRaises(ValueError):
                 Runner(run, Path(sys.executable), self.cwd, {})
-        for arg in ('--url', '-url=http://example.invalid', '--token', 'STORY_EVAL_FD=1'):
+        for arg in ('--url', '-url=http://example.invalid', '--token', 'MW_EVAL_FD=1', '--mw-eval-trace'):
             with self.assertRaises(ValueError):
                 self.runner.invoke(0, [arg])
         for name, data in [('turn.started', {'session_index': True}), ('cli.finished', {'outcome': 'ok'}),
@@ -245,7 +245,7 @@ class RunnerTests(unittest.TestCase):
 
     @patch('evaluation.runner._Capture', side_effect=OSError)
     def test_capture_failure_does_not_prevent_launch(self, _):
-        p = self.runner.invoke(0, ['-B', '-c', 'import os; print(any(k.startswith("STORY_EVAL_") for k in os.environ))'])
+        p = self.runner.invoke(0, ['-B', '-c', 'import os; print(any(k.startswith("MW_EVAL_") for k in os.environ))'])
         self.assertEqual((p.returncode, p.stdout), (0, 'False\n'))
         self.assertEqual(self.events[-2]['event'], 'telemetry.missing')
         self.assertFalse(self.runner.complete(0))

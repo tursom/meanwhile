@@ -22,7 +22,7 @@ _USE_FD = os.name == 'posix'
 
 def clean_env(env: dict) -> dict:
     """Strip even stale or unknown evaluation settings before crossing a process boundary."""
-    return {k: v for k, v in env.items() if not k.upper().startswith('STORY_EVAL_')}
+    return {k: v for k, v in env.items() if not k.upper().startswith('MW_EVAL_')}
 
 
 def _open_trace(path):
@@ -58,12 +58,12 @@ class _Capture:
             self.thread = Thread(target=self._drain, args=(read_fd,))
             self.thread.start()
             stack.callback(self.stop)
-            env['STORY_EVAL_FD'] = str(write_fd)
+            env['MW_EVAL_FD'] = str(write_fd)
             self.pass_fds = (write_fd,)
         else:
             tmp = stack.enter_context(TemporaryDirectory(ignore_cleanup_errors=True))
             self.path = Path(tmp).resolve() / 'events.jsonl'
-            env['STORY_EVAL_TRACE'] = str(self.path)
+            env['MW_EVAL_TRACE'] = str(self.path)
             self.pass_fds = ()
 
     def _drain(self, fd):
@@ -175,9 +175,9 @@ class Runner:
             raise ValueError('invalid invocation')
         for arg in args:
             flag = arg.partition('=')[0].lstrip('-').lower().replace('_', '-')
-            if (arg.startswith('-') and (flag.startswith(('story-eval-', 'eval-'))
+            if (arg.startswith('-') and (flag.startswith(('mw-eval-', 'eval-'))
                                          or flag in ('url', 'token', 'user', 'identity'))
-                    or '=' in arg and flag.startswith('story-eval-')):
+                    or '=' in arg and flag.startswith('mw-eval-')):
                 raise ValueError('reserved CLI option')
         raw = stdin.encode('utf-8')
         argv = ['<arg>'] * len(args) if public_argv is None else public_argv
@@ -195,8 +195,8 @@ class Runner:
             except (OSError, RuntimeError):
                 capture = None
             else:
-                env.update(STORY_EVAL_RUN_ID=self.run_id, STORY_EVAL_TURN=str(turn_index),
-                           STORY_EVAL_CALL=str(call))
+                env.update(MW_EVAL_RUN_ID=self.run_id, MW_EVAL_TURN=str(turn_index),
+                           MW_EVAL_CALL=str(call))
             try:
                 proc = stack.enter_context(subprocess.Popen(
                     command, cwd=self.cwd, env=env, close_fds=True, shell=False,

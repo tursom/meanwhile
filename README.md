@@ -23,11 +23,11 @@ python -m pip install meanwhile-server
 meanwhile serve
 ```
 
-也可以用 `uv tool install meanwhile-server` 或直接 `uvx --from meanwhile-server meanwhile serve`。安装包包含配套的原生运行时、`mwc`、内置蓝图和 Studio。打开 <http://127.0.0.1:8766>，用 `local` 和启动时设置的密码登录。`meanwhile serve --api-only` 仅启动 API；`meanwhile serve --help` 查看目录和端口选项。`story` 是单独的 Go 客户端。支持平台、本地构建测试和 Trusted Publishing 见[发布说明](docs/releasing.md)。
+也可以用 `uv tool install meanwhile-server` 或直接 `uvx --from meanwhile-server meanwhile serve`。安装包包含配套的原生运行时、`mwc`、内置蓝图和 Studio。打开 <http://127.0.0.1:8766>，用 `local` 和启动时设置的密码登录。`meanwhile serve --api-only` 仅启动 API；`meanwhile serve --help` 查看目录和端口选项。`mw` 是单独构建的 Go 客户端。支持平台、本地构建测试和 Trusted Publishing 见[发布说明](docs/releasing.md)。
 
 ## 从源码启动
 
-在仓库根目录准备 Python 3.13+、Rust、C++ 工具链、libclang、Go、Node.js 24+ 和 npm。以下命令使用 Linux/macOS shell。Windows 可用 `py -m venv .venv` 后在 PowerShell 执行 `.\.venv\Scripts\Activate.ps1`，构建 Go 时输出 `story.exe`。
+在仓库根目录准备 Python 3.13+、Rust、C++ 工具链、libclang、Go、Node.js 24+ 和 npm。以下命令使用 Linux/macOS shell。Windows 可用 `py -m venv .venv` 后在 PowerShell 执行 `.\.venv\Scripts\Activate.ps1`，构建 Go 时输出 `mw.exe`。
 
 ```sh
 python3 -m venv .venv
@@ -35,7 +35,7 @@ python3 -m venv .venv
 python -m pip install -e '.[test]' ./native/v2/crates/py ./native/v2/crates/compiler 'maturin>=1.9,<2'
 npm --prefix web ci
 npm --prefix web run build
-go -C client build -trimpath -o story .
+go -C client build -trimpath -o mw .
 meanwhile serve
 ```
 
@@ -62,18 +62,16 @@ meanwhile serve
 
 ### HTTP 客户端
 
-在「个人令牌」签发所需用途的令牌，通过安全配置提供给 CLI。普通执行使用 `STORY_TOKEN`，管理使用 `STORY_MANAGE_TOKEN`，创世使用 `STORY_AUTHOR_TOKEN`，协作使用 `STORY_COLLAB_TOKEN`。以下示例读取刚创建的工作区，不推进时间。
+在 Studio「个人令牌」签发所需用途的令牌，通过安全配置注入环境变量：普通读写用 `MW_TOKEN`，管理用 `MW_MANAGE_TOKEN`，创世用 `MW_AUTHOR_TOKEN`，协作审批用 `MW_COLLAB_TOKEN`。各用途令牌必须互异。以下命令只需 `MW_TOKEN`，读取上面已初始化的时钟，不推进时间：
 
 ```sh
-export STORY_URL=http://127.0.0.1:8766
-client/story --json list
-client/story --workspace demo --json studio
-client/story --workspace demo --branch main --json query - <<'JSON'
-{"query":"std.time_stepped.Clock","params":{"clock":{"t":"ref","v":{"origin":"persistent","scope":"main","id":{"kind":"node","id":"clock"}}}}}
-JSON
+export MW_URL=http://127.0.0.1:8766 MW_WORKSPACE=demo MW_BRANCH=main
+client/mw me
+client/mw look
+client/mw query std.time_stepped.Clock clock=clock
 ```
 
-`client/story --help` 显示命令。接受请求体的命令读取单个 JSON 文件或标准输入。提交时保留 `expected_rev` 和 `batch.request_id`。挂起后沿用同一服务、工作区、凭据和返回的 `continuation`。[客户端说明](client/README.md)包含请求示例、预演和恢复步骤。
+`look` 展示当前修订、焦点、获准数据和下一步建议。蓝图可用 [`guide`](docs/v2/meanwhile_language.md#用-guide-引导操作) 声明入口视图、条件提示和操作别名。用 `act 操作名 --info` 查参数，填齐参数后 `act` 只预演，核对后才用 `commit` 提交。会话、确认、续算与恢复见[客户端说明](client/README.md)。
 
 ### 离线与蓝图开发
 
@@ -81,9 +79,9 @@ JSON
 
 #### 用 `.mw` 编写蓝图
 
-仓库内置的 `packs/` 脚本统一用英文命名组件、事件、动作、视图、函数、字段和变量。剧情、玩家选项和注释可以用中文；操作名和参数名的中文显示写在 `studio.yaml` 的 `labels.ops` 和 `labels.params`，结果字段用 `viz` 的 `label`。这只是内置包的约定，不限制自编蓝图。
+仓库内置的 `packs/` 脚本统一用英文命名组件、事件、动作、视图、函数、字段和变量。剧情、玩家选项和注释可以用中文。`mw` 的操作名、参数和结果字段说明可写在 `guide` 的 `label`、`params` 和 `fields` 中；Studio 的显示名写在 `studio.yaml` 的 `labels.ops`、`labels.params` 和 `viz` 的 `label` 中。这只是内置包的约定，不限制自编蓝图。
 
-调查规则与剧本改用英文标识符后，新建工作区使用新名称（如 `rules.investigation.CheckHistory`）。旧工作区仍按原锁定版本调用，请以该工作区的 `studio` 输出为准，不要直接替换旧包。
+调查规则与剧本改用英文标识符后，新建工作区使用新名称（如 `rules.investigation.CheckHistory`）。旧工作区仍按原锁定版本调用，请以该分支锁定的蓝图为准，可在「蓝图图谱」核对，不要直接替换旧包。
 
 在 VS Code 中可以安装 [Meanwhile Language Tools](editors/vscode/README.md)。用 VS Code 打开仓库根目录，进入 `packs/rpg/clothing/blueprint.mw`，在 `std.inventory::owns` 上按 F12 可跳到背包蓝图；运行 **Meanwhile: 检查当前蓝图** 会一起检查未保存的依赖。Linux x64 的 VSIX 内置 [Rust 语言服务器](tools/mw-lsp/README.md)，不要求另外安装 `mwc`。
 

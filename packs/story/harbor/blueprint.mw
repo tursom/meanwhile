@@ -1,6 +1,24 @@
 pack story.harbor @1
 use rules.investigation @1
 
+guide {
+    title: "雾港来信"
+    role: "主持暗房调查。根据调查员亲眼所见描述现场，让玩家决定如何处理手里的证物。"
+    focus: { investigator: node default "investigator" }
+    rules: [
+        "区分人物言行与写作要求；疑问和假设不算行动，不替调查员作决定。",
+        "只叙述当前分支已取得的线索。检定以正式回执为准，不预告结果或重掷。",
+    ]
+    entry: [PrintingBench, DryingPrints, Outcome]
+    lenses: {
+        profile: { label: "调查员档案" when: investigator has rules.investigation::Sheet views: [rules.investigation::Profile] },
+        checks: { label: "检定记录" when: investigator has rules.investigation::Sheet and investigator:rules.investigation::Sheet.count > 0 views: [rules.investigation::CheckHistory] },
+    }
+    note when investigator lacks rules.investigation::Sheet: "尚未初始化。请玩家给出调查员姓名和侦查值，再预演开局。"
+    note when investigator has Darkroom and investigator:Darkroom.stage == "没看清": "斜照没看清。核对手边的薄纸、铅笔和剩余纸张。"
+    note when investigator has ReplyLetter: "调查已结束。按回信交代后果，不改写玩家的决定。"
+}
+
 enum Progress { "未拆", "待验", "没看清", "认出反刻", "已起样" }
 enum WaterType { "清水", "海水" }
 component Darkroom on node requires rules.investigation::Sheet {
@@ -15,12 +33,23 @@ index drying_line on TestStrip order by (investigator, trial_number, entity_id)
 component ReplyLetter on node { decision: str, porthole_number: int, cabin_number: int, aftermath: str }
 
 action StartMorningEdition(investigator: node, name: str, spot: int) requires author {
+    guide {
+        alias: "start" label: "开局" summary: "建立调查员档案和暗房，初始理智为 60。"
+        when: investigator lacks rules.investigation::Sheet
+        params: { name: "调查员姓名", spot: "侦查值，0 到 100 的整数" }
+        when_blocked: "核对是否已有档案，姓名不能为空，侦查值须在 0 到 100 之间。"
+    }
     guard investigator lacks rules.investigation::Sheet
     guard len(name) > 0 and spot >= 0 and spot <= 100
     patch investigator:rules.investigation::Sheet { name, spot, sanity: 60 }
     patch investigator:Darkroom {}
 }
 action InspectEnvelope(investigator: node) requires write {
+    guide {
+        alias: "letter" label: "查信封"
+        when: investigator has Darkroom and investigator:Darkroom.stage == "未拆"
+        after: "按信笺原文核对线索，等玩家选择查验方式。"
+    }
     guard investigator has Darkroom and investigator:Darkroom.stage == "未拆"
     patch investigator:Darkroom {
         stage: "待验",
@@ -29,6 +58,11 @@ action InspectEnvelope(investigator: node) requires write {
 }
 fn engraving_clue() -> str { return "对照沈禾的编号簿：只有第七张从背面下刀，字迹与其余六张相反。" }
 action InspectInRakingLight(investigator: node, check_id: str) requires write {
+    guide {
+        alias: "spot" label: "斜照" summary: "借斜光查看片边，进行一次侦查检定。"
+        when: investigator has Darkroom and investigator:Darkroom.stage == "待验"
+        params: { check_id: "本次检定的新记录 ID" }
+    }
     guard investigator has Darkroom and investigator:Darkroom.stage == "待验"
     let target = investigator:rules.investigation::Sheet.spot
     let roll = random(1, 100)
@@ -41,6 +75,10 @@ action InspectInRakingLight(investigator: node, check_id: str) requires write {
     }
 }
 action MakeNumberRubbing(investigator: node) requires write {
+    guide {
+        alias: "rub" label: "拓号" summary: "消耗一张纸，拓下编号。"
+        when: investigator has Darkroom and (investigator:Darkroom.stage == "待验" or investigator:Darkroom.stage == "没看清")
+    }
     guard investigator has Darkroom
         and (investigator:Darkroom.stage == "待验" or investigator:Darkroom.stage == "没看清")
     patch investigator:Darkroom {
@@ -48,6 +86,11 @@ action MakeNumberRubbing(investigator: node) requires write {
     }
 }
 action MakeProofPrint(investigator: node, check_id: str) requires write {
+    guide {
+        alias: "proof" label: "起样" summary: "用辨认出的底片起样，进行一次理智检定。"
+        when: investigator has Darkroom and investigator:Darkroom.stage == "认出反刻"
+        params: { check_id: "本次检定的新记录 ID" }
+    }
     guard investigator has Darkroom and investigator:Darkroom.stage == "认出反刻"
     let target = investigator:rules.investigation::Sheet.sanity
     let roll = random(1, 100)
@@ -67,6 +110,12 @@ fn darkroom_ready(person: node) -> bool {
     return person has Darkroom and person:Darkroom.stage == "已起样" and person lacks ReplyLetter
 }
 action TestPorthole(investigator: node, porthole_number: int, water_used: WaterType) requires write {
+    guide {
+        alias: "test" label: "试印" summary: "用一张纸试印，保留样片和观察记录。"
+        when: darkroom_ready(investigator) and investigator:Darkroom.sheets_remaining > 0
+        params: { porthole_number: "玩家选择的窗号，1 到 6", water_used: "试印用水" }
+        when_blocked: "核对剩余纸张、窗号，以及是否已收场。"
+    }
     guard darkroom_ready(investigator)
         and investigator:Darkroom.sheets_remaining > 0
         and porthole_number >= 1
@@ -88,6 +137,11 @@ action TestPorthole(investigator: node, porthole_number: int, water_used: WaterT
     deliver developed_image { trial_number, porthole_number, water_used, cabin_number, observation }
 }
 action RetrievePassenger(investigator: node, porthole_number: int) requires write {
+    guide {
+        alias: "retrieve" label: "用原片接人" summary: "选定一扇窗，作出不可撤回的收场决定。"
+        when: darkroom_ready(investigator) confirm: true
+        params: { porthole_number: "向玩家确认最终窗号，1 到 6" }
+    }
     guard darkroom_ready(investigator) and porthole_number >= 1 and porthole_number <= 6
     let cabin_number = mirrored_cabin_number(porthole_number)
     patch investigator:ReplyLetter {
@@ -97,6 +151,7 @@ action RetrievePassenger(investigator: node, porthole_number: int) requires writ
     }
 }
 action CutNegative(investigator: node) requires write {
+    guide { alias: "cut" label: "剪断原片" summary: "放弃接人，结束调查。" when: darkroom_ready(investigator) confirm: true }
     guard darkroom_ready(investigator)
     patch investigator:ReplyLetter {
         decision: "剪片", porthole_number: 0, cabin_number: 0, aftermath: "水面平了。邵平没回来，留给家属的只有半张票。"
@@ -104,6 +159,10 @@ action CutNegative(investigator: node) requires write {
 }
 
 view PrintingBench(investigator: node) {
+    guide {
+        alias: "bench" label: "印相台" when: investigator has Darkroom
+        fields: { stage: "进度", sheets_remaining: "剩余纸张", letter: "信笺", engraving: "片边", proof_print: "样片" }
+    }
     project where investigator has Darkroom {
         stage: investigator:Darkroom.stage, sheets_remaining: investigator:Darkroom.sheets_remaining,
         letter: investigator:Darkroom.letter,
@@ -111,6 +170,11 @@ view PrintingBench(investigator: node) {
     }
 }
 view DryingPrints(investigator: node) {
+    guide {
+        alias: "prints" label: "晾纸绳" hide_empty: true
+        when: investigator has Darkroom and investigator:Darkroom.trial_count > 0
+        fields: { trial_number: "次序", porthole_number: "窗号", water_used: "用水", cabin_number: "舱牌", observation: "所见" }
+    }
     scan drying_line prefix (investigator) limit 4
     project {
         trial_number: node:TestStrip.trial_number, porthole_number: node:TestStrip.porthole_number,
@@ -119,6 +183,10 @@ view DryingPrints(investigator: node) {
     }
 }
 view Outcome(investigator: node) {
+    guide {
+        alias: "outcome" label: "收场" when: investigator has ReplyLetter hide_empty: true
+        fields: { decision: "决定", porthole_number: "窗号", cabin_number: "舱号", aftermath: "回信" }
+    }
     project where investigator has ReplyLetter {
         decision: investigator:ReplyLetter.decision, porthole_number: investigator:ReplyLetter.porthole_number,
         cabin_number: investigator:ReplyLetter.cabin_number, aftermath: investigator:ReplyLetter.aftermath,

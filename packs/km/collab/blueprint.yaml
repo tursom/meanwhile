@@ -1,6 +1,30 @@
 format: meanwhile.blueprint/2
 pack: { id: km.collab, version: 1 }
 requires: [{ id: km.api, version: 1 }]
+guide:
+  title: API 变更协作
+  role: 按任务和版本核对交接回执，跟进各调用方的复验进度。
+  rules:
+    - 已通知、已读、接受与交付是不同事实。记录回执时保留来源，不替他人承诺。
+    - 只报告获准范围内的进度；未见待办不代表所有团队都已恢复。
+  focus:
+    work_item: { type: 'ref(node)' }
+    revision: { type: str }
+    notice: { type: 'ref(node)' }
+    round: { type: 'optional(str)' }
+  entry: [Handoff, NoticeStatus]
+  lenses:
+    handoff:
+      label: 任务交接
+      when: 'has(work_item, Task)'
+      views: [Handoff, NoticeStatus]
+    progress:
+      label: 调用方进度
+      summary: 按联调轮次 round 和版本 revision 查看可见影响。
+      views: [LocalProgress]
+  notes:
+    - when: 'has(notice, Exemption)'
+      text: 通知已获豁免。复盘时保留豁免依据，不能将其记为已交付。
 components:
   # Legacy group membership uses Receipt on an edge. New immutable receipts
   # live on event nodes so that several replies can coexist for one task.
@@ -180,12 +204,37 @@ actions:
       - { op: patch, target: notice, component: Dispatched, fields: { revision: 'get(notice, Notice.revision)' } }
       - { op: emit, occurrence: ApprovedChange, fields: { notice: notice } }
   Exempt:
+    guide:
+      alias: exempt
+      label: 豁免变更通知
+      when: 'has(notice, Notice) and not has(notice, Exemption) and get(notice, Notice.revision) == revision'
+      when_blocked: 请核对可见通知、目标版本和豁免状态。
+      confirm: true
+      params: { scope: 通知适用范围, reviewer: 审核人, reason: 豁免依据, at: 审核时间 }
+      after: 核对通知状态和豁免依据。
     required_perm: approve
     params: { notice: 'ref(node)', revision: str, scope: str, reviewer: str, reason: str, at: int }
     guards: ['not has(notice, Exemption) and get(notice, Notice.revision) == revision and get(notice, Notice.scope) == scope and len(reason) > 0']
     body:
       - { op: patch, target: notice, component: Exemption, fields: { reviewer: reviewer, reason: reason, at: at } }
   RecordReceipt:
+    guide:
+      alias: receipt
+      label: 登记交接回执
+      summary: 每次回应使用独立记录，保留同一任务的历史回执。
+      bind: { task: work_item }
+      when: 'has(work_item, Task)'
+      when_blocked: 请核对任务、回执节点和版本；阻塞时须写明原因和等待对象。
+      params:
+        record: 尚无回执的记录节点
+        actor: 回应人
+        kind: notified、read、confirmed、accepted、blocked 或 delivered
+        at: 回应时间
+        reason: 回应原因，阻塞时必填
+        waitingFor: 阻塞时等待谁或什么条件
+        due: 仅接受任务时可填承诺期限
+        source: 可核验的回执来源
+      after: 在交接记录中核对回应人、版本和来源。
     required_perm: write
     params: { record: 'ref(node)', task: 'ref(node)', revision: str, actor: str, kind: str, at: int, reason: str, waitingFor: 'optional(str)', due: 'optional(int)', source: str }
     guards:
@@ -199,6 +248,13 @@ actions:
         component: Receipt
         fields: { task: task, revision: revision, actor: actor, kind: kind, at: at, reason: reason, waitingFor: waitingFor, due: due, source: source }
   AskReview:
+    guide:
+      alias: ask-review
+      label: 发起评审
+      bind: { task: work_item }
+      when: 'has(work_item, Task)'
+      params: { request: 新评审记录节点, policy: 同范围内已生效的评审策略, at: 发起时间, kind: 评审类型 }
+      after: 用 ReviewDetails 核对评审角色与目标版本。
     required_perm: write
     params: { request: 'ref(node)', task: 'ref(node)', policy: 'ref(node)', revision: str, at: int, kind: str }
     guards: ['not has(request, ReviewRequest) and get(policy, ReviewPolicy.effectiveFrom) <= at and get(policy, ReviewPolicy.scope) == get(task, Task.scope)']
@@ -325,11 +381,21 @@ views:
           proposal: 'get(proposed, km.api.Clause.source)'
           approved: 'get(proposed, km.api.Decision.approved)'
   NoticeStatus:
+    guide:
+      label: 通知状态
+      when: 'has(notice, Notice)'
+      fields: { exempt: 已豁免, reason: 豁免依据, revision: 通知版本 }
     params: { notice: 'ref(node)' }
     body:
       - op: project
         fields: { exempt: 'has(notice, Exemption)', reason: 'choose(has(notice, Exemption), get(notice, Exemption.reason), null)', revision: 'get(notice, Notice.revision)' }
   Handoff:
+    guide:
+      alias: handoff
+      label: 交接记录
+      bind: { task: work_item }
+      when: 'has(work_item, Task)'
+      fields: { kind: 回应, actor: 回应人, at: 时间, reason: 原因, waitingFor: 等待对象, due: 承诺期限, evidence: 来源 }
     params: { task: 'ref(node)', revision: str }
     body:
       - { op: index_range, index: receipts, prefix: [task, revision], limit: 512 }
@@ -357,6 +423,9 @@ views:
       - op: project
         fields: { conflict: 'conflicts(assertion, decision)', case: 'get(assertion, Assertion.source)', day: 'get(assertion, Assertion.day)', revision: 'get(assertion, Assertion.revision)' }
   LocalProgress:
+    guide:
+      label: 可见调用方进度
+      fields: { caller: 调用方, scope: 范围, state: 状态, reason: 依据, pending: 待处理, coverage: 覆盖范围 }
     params: { round: str, revision: str }
     body:
       - { op: index_range, index: impacts, prefix: [round, revision], limit: 512 }

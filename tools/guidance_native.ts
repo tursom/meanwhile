@@ -6,13 +6,13 @@ export default function (pi: ExtensionAPI) {
     pi.on('turn_start', (_event, ctx) => {
         const tools = pi.getActiveTools();
         if (ctx.mode === 'rpc') ctx.ui.notify(JSON.stringify({ tools }));
-        if (tools.length !== 1 || tools[0] !== 'story') ctx.abort();
+        if (tools.length !== 1 || tools[0] !== 'mw') ctx.abort();
     });
 
     const object = Type.Object({}, { additionalProperties: true });
     pi.registerTool({
-        name: 'story', label: 'client/story', executionMode: 'sequential',
-        description: '运行 client/story。程序在私有临时目录运行，仅支持当前目录的 JSON 文件，可跨调用复用。没有 shell 或其他程序。',
+        name: 'mw', label: 'client/mw', executionMode: 'sequential',
+        description: '运行 client/mw。程序在私有临时目录运行，仅支持当前目录的 JSON 文件，可跨调用复用。没有 shell 或其他程序。',
         parameters: Type.Object({
             args: Type.Array(Type.String(), { description: '程序名之后的字符串参数' }),
             stdin: Type.Optional(object),
@@ -21,7 +21,7 @@ export default function (pi: ExtensionAPI) {
         async execute(_id, call, _signal, _update, ctx) {
             // In RPC mode the host, not the player, answers this request.
             if (ctx.mode !== 'rpc') throw new Error('Blind host required');
-            const reply = await ctx.ui.input('story', JSON.stringify(call));
+            const reply = await ctx.ui.input('mw', JSON.stringify(call));
             if (!reply) throw new Error('Blind host disconnected');
             const result = JSON.parse(reply);
             if (result.exit) throw new Error(result.text);

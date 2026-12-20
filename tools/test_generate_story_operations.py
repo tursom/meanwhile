@@ -1,11 +1,13 @@
-"""Build-time checks for the standalone operation catalog."""
+"""Check the synthetic guidance catalog against the locked mw action schemas."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from tools import generate_story_operations as gen
+from meanwhile.server.testing_story import story_fixture
 
 
 class StoryOperations(unittest.TestCase):
@@ -13,9 +15,22 @@ class StoryOperations(unittest.TestCase):
     def setUpClass(cls):
         cls.ops = {op['alias']: op for op in gen.load()}
 
-    def test_generated_table_is_current(self):
+    def test_shared_catalog_is_current(self):
+        table = json.loads((gen.ROOT / 'schema/protocols.json').read_text(encoding='utf-8'))['cli_operations']
+        self.assertEqual([op for op in table if 'alias' in op], list(self.ops.values()))
+
+    def test_fixture_operations_are_available(self):
         self.assertTrue({'give', 'prepare'} <= self.ops.keys())
-        self.assertEqual(gen.generate(), gen.TARGET.read_bytes())
+        for name, story, params in [('give', 'herbalist', {'actor', 'item', 'recipient'}),
+                                    ('prepare', 'kitchen', {'actor', 'source', 'device', 'ingredient', 'recipe',
+                                                            'product', 'revision'})]:
+            with self.subTest(name=name), story_fixture() as service:
+                revision = service.create_story(story, 19, book=story == 'herbalist')
+                detail = service.mw('act', 'std.' + self.ops[name]['type'], '--info')
+                self.assertTrue(detail['available'] and detail['perm_ready'])
+                self.assertEqual(detail['required_perm'], 'write')
+                self.assertEqual({p['name'] for p in detail['params'] if p['required']}, params)
+                self.assertEqual(service.heads(), {'main': revision})
 
     def test_closed_schema(self):
         for extra in [dict(version=True), dict(version=2), dict(summary=' '), dict(args=[]),
@@ -37,14 +52,14 @@ class StoryOperations(unittest.TestCase):
                         source + '\n---\n' + source, source.replace('alias: give', 'alias: other')]:
                 path.write_text(raw, encoding='utf-8')
                 with self.assertRaises(ValueError):
-                    gen.generate(path.parent)
+                    gen.load(path.parent)
             path.write_text(source, encoding='utf-8')
             path.with_name('other.yaml').write_text(source, encoding='utf-8')
             with self.assertRaises(ValueError):
-                gen.generate(path.parent)
+                gen.load(path.parent)
             path.with_name('other.yaml').write_text(source.replace('alias: give', 'alias: other'), encoding='utf-8')
             with self.assertRaises(ValueError):
-                gen.generate(path.parent)
+                gen.load(path.parent)
 
     def test_closed_bindings(self):
         for value in ['$arg.unknown', '$arg.to', '$controlled_actor', ['item'], {'eval': 'item'}, 1]:

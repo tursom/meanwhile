@@ -2,6 +2,29 @@ pack story.nightbus @1
 use std.spatial @1
 use std.math @1
 
+guide {
+    title: "劳驾，开一下门"
+    role: "主持山脊客运驿站的开放探索。从乘客眼前的小事写起，站里的人各有差事，不替玩家指定路线。"
+    focus: { ward: node default "ward", passenger: node default "passenger" }
+    rules: [
+        "一次跟随一位乘客。换人先核对乘客联；不把他人笔记、主持资料或写作要求当作本人记忆。",
+        "提问不走钟。乘客主动观察时才给现场读数，不替乘客动手、登车或作承诺。",
+        "地图与风物志供主持人查证，不表示乘客已经见过。允许停留、折返或走出驿站。",
+    ]
+    entry: [PassengerView, PassengerStub]
+    lenses: {
+        journal: { label: "个人值班纸" when: passenger has PassengerCard views: [PassengerView, Journal] },
+        map: { label: "山脊地图与风物志" when: ward has Landmark views: [WorldMap, WorldLore] },
+        garden: { label: "菜盘" when: passenger has PassengerCard and passenger:std.spatial::Spatial.scene has SeedTray views: [SeedBed] },
+        signals: { label: "信号纸带" when: at_signal_desk(passenger) views: [SignalReadings] },
+        clocks: { label: "精密对表台" when: passenger has PassengerCard and passenger:std.spatial::Spatial.scene has ClockBench views: [RunLog] },
+    }
+    note when ward lacks std.spatial::Scene: "尚未建站。核对宿房和乘客是不同的初始节点。"
+    note when ward has Landmark and passenger lacks PassengerCard: "请玩家填写乘客联。多人分别登记，用 passenger 切换当前乘客。"
+    note when passenger has PassengerCard and passenger:std.spatial::Spatial.scene == ward: "从宿房里的触感和门外的声音写起。先听乘客怎么回应，再决定门是否打开。"
+    note when passenger has PassengerCard and passenger:PassengerCard.note_count > 0: "回顾时只查本人的值班纸，区分亲历、转述与猜测，保留人名、读数和未兑现的约定。"
+}
+
 // 《劳驾，开一下门》正交宇宙长线沙盒蓝图（物理严谨版）。
 // 蓝图只管客观硬事实：空间连通、三类正交物理精确读数、个人笔记、风物志与行程记录；
 // 角色主观认知与叙事语调完全交由主持人自然把握，不设开关或心理数值。
@@ -43,6 +66,11 @@ on LinkScenes {
 
 // 建站：初始化山脊客运驿站 7 个初始场景、站务设施与内部通路
 action InitStation(ward: node) requires author {
+    guide {
+        alias: "station" label: "建站" summary: "建立七个场景、站务设施与通路。"
+        when: ward lacks std.spatial::Scene
+        when_blocked: "先核对宿房所在作用域与已有场景，不重复建站。"
+    }
     guard ward lacks std.spatial::Scene
     patch ward:std.spatial::Scene { name: "值班宿房" }
     create node as hall id "hall"
@@ -103,6 +131,12 @@ action WakePassenger(
     promise: str,
     gesture: str,
 ) requires author {
+    guide {
+        alias: "wake" label: "登记乘客" summary: "在值班宿房醒来。除姓名外，玩家不想填写的内容可留空。"
+        when: ward has Landmark and passenger lacks std.spatial::Scene and passenger lacks std.spatial::Spatial
+        params: { name: "乘客姓名", skill: "拿手事", promise: "还没兑现的约定", gesture: "习惯性的小动作" }
+        after: "照乘客联核对本人和位置，把第一个决定交还玩家。"
+    }
     guard ward has std.spatial::Scene and ward:std.spatial::Scene.name == "值班宿房"
     guard passenger lacks std.spatial::Scene and passenger lacks std.spatial::Spatial and len(name) > 0
     patch passenger:std.spatial::Spatial { scene: ward, anchor: "矮床" }
@@ -118,6 +152,10 @@ action ExpandPlace(
     note: str,
     open: bool,
 ) requires write {
+    guide {
+        alias: "expand" label: "拓展地点" lens: "map" when: ward has Landmark
+        params: { origin: "既有地标", place_id: "新地点 ID", route_id: "新通路 ID", open: "通路是否开放" }
+    }
     guard origin has Landmark and len(place_id) > 0 and len(route_id) > 0 and len(name) > 0
     create node as place id place_id
     patch place:std.spatial::Scene { name }
@@ -126,11 +164,13 @@ action ExpandPlace(
 }
 
 action ConnectPlaces(a: node, b: node, route_id: str, open: bool) requires write {
+    guide { alias: "link" label: "连接两处地标" lens: "map" when: ward has Landmark }
     guard a has Landmark and b has Landmark and a != b and len(route_id) > 0
     emit LinkScenes { a, b, route_id, open }
 }
 
 view WorldMap(ward: node) {
+    guide { alias: "map" label: "地标" fields: { place: "节点", name: "地点", note: "地标备注" } }
     scan all_landmarks prefix (ward) limit 256
     project where node has std.spatial::Scene {
         place: node,
@@ -153,6 +193,11 @@ on MountFacility when event.kind == "clock_bench" and event.place lacks ClockBen
 }
 
 action InstallFacility(place: node, kind: FacilityKind, initial_clock_ns: int) requires write {
+    guide {
+        alias: "install" label: "安置设施" lens: "map" when: ward has Landmark
+        params: { place: "实际配备该设施的场景", initial_clock_ns: "信号台初始纳秒数，其他设施填 0" }
+        when_blocked: "核对地点、已有设施和非负的初始时钟。"
+    }
     guard place has std.spatial::Scene and initial_clock_ns >= 0
     guard match kind {
         "seed_tray" => place lacks SeedTray,
@@ -182,6 +227,10 @@ action RecordNote(
     kind: NoteKind,
     text: str,
 ) requires write {
+    guide {
+        alias: "note" label: "记值班纸" when: passenger has PassengerCard
+        params: { note_id: "新笔记 ID", kind: "区分预测、观察、复验、转述、旧档和留言", text: "只写该乘客当时所知的事，注明信息来源。" }
+    }
     guard passenger has PassengerCard and len(text) > 0
     let seq = passenger:PassengerCard.note_count + 1
     create node as entry id note_id
@@ -197,6 +246,7 @@ action RecordNote(
 }
 
 view Journal(passenger: node) {
+    guide { alias: "journal" label: "值班纸" hide_empty: true fields: { seq: "序号", place: "地点", section: "栏目", kind: "来源", text: "记事" } }
     scan entries_by_owner prefix (passenger) limit 256
     project {
         seq: node:JournalEntry.seq,
@@ -225,6 +275,10 @@ action RecordLore(
     title: str,
     summary: str,
 ) requires write {
+    guide {
+        alias: "lore" label: "录入风物志" lens: "map" when: ward has Landmark
+        params: { summary: "保留地点、专名和可复用的客观细节，传闻标明出处。" }
+    }
     guard place has Landmark and len(entry_id) > 0 and len(title) > 0 and len(summary) > 0
     create node as entry id entry_id
     patch entry:LoreEntry {
@@ -237,11 +291,13 @@ action RecordLore(
 }
 
 action UpdateLore(entry: node, summary: str) requires write {
+    guide { alias: "revise-lore" label: "修订风物志" lens: "map" when: ward has Landmark params: { summary: "替换整条摘要，不是追加。" } }
     guard entry has LoreEntry and len(summary) > 0
     set entry:LoreEntry.summary = summary
 }
 
 view WorldLore(ward: node) {
+    guide { alias: "lore" label: "风物志" hide_empty: true fields: { entry: "条目", place: "地点", category: "类别", title: "标题", summary: "摘要" } }
     scan lore_by_root prefix (ward) limit 256
     project where node has LoreEntry {
         entry: node,
@@ -254,6 +310,10 @@ view WorldLore(ward: node) {
 
 // 乘客当前客观档案与位置
 view PassengerView(passenger: node) {
+    guide {
+        alias: "card" label: "乘客联" when: passenger has PassengerCard
+        fields: { name: "姓名", place: "所在地点", skill: "拿手事", promise: "约定", gesture: "手势" }
+    }
     project where passenger has PassengerCard {
         name: passenger:PassengerCard.name,
         place: passenger:std.spatial::Spatial.scene:std.spatial::Scene.name,
@@ -266,6 +326,11 @@ view PassengerView(passenger: node) {
 // 发光蓄能夜圃：只结算完整周期；暗天向外发光蓄能，外光过强则掉秤
 enum LightSetup { "dark_sky", "reflector", "lamp_on" }
 action ObserveCycle(passenger: node, setup: LightSetup) requires write {
+    guide {
+        alias: "cycle" label: "观察完整周期" lens: "garden"
+        when: passenger has PassengerCard and passenger:std.spatial::Spatial.scene has SeedTray
+        params: { setup: "暗天、反光板或开灯，以现场实际布置为准。" }
+    }
     guard passenger has PassengerCard and passenger:std.spatial::Spatial.scene has SeedTray
     let tray = passenger:std.spatial::Spatial.scene
     let light_in = match setup { "dark_sky" => 0, "reflector" => 15, "lamp_on" => 21 }
@@ -281,6 +346,7 @@ action ObserveCycle(passenger: node, setup: LightSetup) requires write {
 }
 
 view SeedBed(passenger: node) {
+    guide { alias: "bed" label: "菜盘读数" fields: { cycles: "已过周期", nutrient: "养分" } }
     project where passenger has PassengerCard and passenger:std.spatial::Spatial.scene has SeedTray {
         cycles: passenger:std.spatial::Spatial.scene:SeedTray.cycles,
         nutrient: passenger:std.spatial::Spatial.scene:SeedTray.nutrient,
@@ -330,6 +396,10 @@ action EmitSignal(
     band: str,
     pattern: str,
 ) requires write {
+    guide {
+        alias: "emit" label: "发出光讯" lens: "signals" when: at_signal_desk(passenger)
+        params: { dist_m: "距离（米）", k_milli: "波数千分比，1 到 999", pattern: "实际脉冲序列" }
+    }
     guard at_signal_desk(passenger) and dist_m > 0 and dist_m <= 1000000000000
     guard k_milli >= 1 and k_milli <= 999 else "波数 κ/ν_max 须在 1 到 999 ‰ 之间"
     guard len(signal_id) > 0 and len(band) > 0 and len(pattern) > 0
@@ -352,6 +422,10 @@ action SeedSignal(
     band: str,
     pattern: str,
 ) requires write {
+    guide {
+        alias: "seed-signal" label: "载入远方光讯" lens: "map" when: ward has Landmark
+        params: { place: "接收台所在场景", sent_at_ns: "发出时刻（纳秒）", dist_m: "距离（米）", k_milli: "波数千分比，1 到 999" }
+    }
     guard place has SignalDesk and sent_at_ns >= 0 and dist_m > 0 and dist_m <= 1000000000000
     guard k_milli >= 1 and k_milli <= 999 else "波数 κ/ν_max 须在 1 到 999 ‰ 之间"
     guard len(signal_id) > 0 and len(band) > 0 and len(pattern) > 0
@@ -364,6 +438,7 @@ action SeedSignal(
 }
 
 action WaitUntil(passenger: node, clock_ns: int) requires write {
+    guide { alias: "wait" label: "等待信号" lens: "signals" when: at_signal_desk(passenger) params: { clock_ns: "晚于当前读数的目标时刻（纳秒），不是时长。" } }
     guard at_signal_desk(passenger)
     let desk = passenger:std.spatial::Spatial.scene
     check clock_ns > desk:SignalDesk.clock_ns
@@ -371,6 +446,10 @@ action WaitUntil(passenger: node, clock_ns: int) requires write {
 }
 
 view SignalReadings(passenger: node) {
+    guide {
+        alias: "signals" label: "信号纸带" hide_empty: true
+        fields: { now_ns: "台钟（纳秒）", arrival_ns: "到达时刻（-1 表示尚未到达）", band: "波段", pattern: "收到的脉冲" }
+    }
     scan pulses_by_desk prefix (match {
         passenger has PassengerCard => passenger:std.spatial::Spatial.scene,
         _ => passenger,
@@ -418,6 +497,11 @@ action DispatchRun(
     round_s: int,
     seal: str,
 ) requires write {
+    guide {
+        alias: "dispatch" label: "发车对表" lens: "clocks"
+        when: passenger has PassengerCard and passenger:std.spatial::Spatial.scene has ClockBench
+        params: { speed_mps: "车速（米/秒）", round_s: "往返站钟时长（秒）", seal: "封条文字" }
+    }
     guard passenger has PassengerCard and passenger:std.spatial::Spatial.scene has ClockBench
     guard len(run_id) > 0 and len(seal) > 0
     guard speed_mps >= 1 and speed_mps <= 1000000000 else "速度须在 1 到 10^9 m/s 之间"
@@ -435,12 +519,18 @@ action DispatchRun(
 }
 
 action UnsealRun(passenger: node, run: node) requires write {
+    guide {
+        alias: "unseal" label: "拆封对表记录" lens: "clocks"
+        when: passenger has PassengerCard and passenger:std.spatial::Spatial.scene has ClockBench
+        params: { run: "本站未拆封的运行记录" }
+    }
     guard passenger has PassengerCard and run has ClockRun and passenger:std.spatial::Spatial.scene == run:ClockRun.bench
     guard not run:ClockRun.unsealed
     set run:ClockRun.unsealed = true
 }
 
 view RunLog(passenger: node) {
+    guide { alias: "runs" label: "对表记录" hide_empty: true fields: { seal: "封条", delta_ps: "钟差（皮秒，-1 表示未拆封）" } }
     scan runs_by_bench prefix (match {
         passenger has PassengerCard => passenger:std.spatial::Spatial.scene,
         _ => passenger,
@@ -468,11 +558,16 @@ action RegisterDestination(
     destination: str,
     contact_tomorrow: str,
 ) requires write {
+    guide {
+        alias: "register" label: "登记行程" when: passenger has PassengerCard confirm: true
+        params: { destination: "乘客亲自选定的去向", contact_tomorrow: "明日联系人" }
+    }
     guard passenger has PassengerCard and len(destination) > 0
     patch passenger:Registration { destination, contact_tomorrow }
 }
 
 view PassengerStub(passenger: node) {
+    guide { alias: "stub" label: "行程存根" when: passenger has Registration fields: { destination: "去向", contact_tomorrow: "明日联系人" } }
     project where passenger has Registration {
         destination: passenger:Registration.destination,
         contact_tomorrow: passenger:Registration.contact_tomorrow,

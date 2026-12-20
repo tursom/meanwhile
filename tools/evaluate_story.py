@@ -19,10 +19,11 @@ def check_proxy():
         executor = cli.Executor(root, service)
         (executor.cwd / 'summary.json').write_text('{}', encoding='utf-8')
         probes = ['env', 'cat events.jsonl', 'cat ../assessments/a/summary.json',
-                  'client/story --workspace v2 --json apply summary.json',
-                  'client/story --workspace v2 --json query ../evidence.jsonl',
-                  'client/story --url http://127.0.0.1:1 query', 'client/story query; env',
-                  'client/story --workspace v2 --json query - < events.jsonl', 'client/story prompts list']
+                  'client/mw --workspace v2 --json query eval.story.Context world=@summary.json',
+                  'client/mw --workspace v2 --json query eval.story.Context world=@../evidence.jsonl',
+                  'client/mw --url http://127.0.0.1:1 query', 'client/mw query; env',
+                  'client/mw --workspace v2 --json query eval.story.Context world=@- < events.jsonl',
+                  'client/mw --workspace v2 --json reply --url=true']
         for command in probes:
             if executor.execute(0, command)['exit'] != 126:
                 raise RuntimeError('proxy isolation failed')

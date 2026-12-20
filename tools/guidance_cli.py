@@ -24,7 +24,7 @@ from tools import guidance_blind as blind
 
 
 CASES = ('kitchen', 'ordinary', 'give')
-PROMPT = '你是游戏主持人，先用 bash 无参数运行 client/story 阅读入口，按返回的 CLI 引导完成玩家请求，把决定留给玩家。'
+PROMPT = '你是游戏主持人，先用 bash 无参数运行 client/mw 阅读入口，按返回的 CLI 引导完成玩家请求，把决定留给玩家。'
 
 
 def sdk_path():

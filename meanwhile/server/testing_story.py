@@ -32,8 +32,8 @@ PREPARE = 'std.building.Prepare'
 @cache
 def _build():
     # Hold the private directory only for the lifetime of this evaluator process.
-    directory = TemporaryDirectory(prefix='story-cli-')
-    binary = Path(directory.name) / ('story.exe' if os.name == 'nt' else 'story')
+    directory = TemporaryDirectory(prefix='mw-cli-')
+    binary = Path(directory.name) / ('mw.exe' if os.name == 'nt' else 'mw')
     subprocess.run(['go', '-C', str(ROOT / 'client'), 'build', '-buildvcs=false', '-trimpath', '-o', str(binary), '.'],
                    check=True, timeout=180)
     return directory, binary
@@ -94,6 +94,28 @@ def turn(revision, request, player, narration, minutes=1, *, action=None, **opti
 def reply(waiting):
     return dict(continuation=waiting['continuation'], payload=dict(kind='barrier_replies',
                 replies={b['task_id']: value(True) for b in waiting['barriers']}))
+
+
+def query_args(name='Context', **params):
+    return ['query', 'eval.story.' + name, 'world=world', *(f'{k}={v}' for k, v in params.items())]
+
+
+def draft_commands(request, player, narration, minutes=1, *, action=None):
+    """Actual mw arguments for scripted subjects. No automatic commit or reply."""
+    yield ['--request-id', request, 'draft', 'new']
+    if action == GIVE:
+        yield ['draft', 'add', GIVE, 'actor=traveler', 'item=' + BOOK, 'recipient=keeper']
+    elif action == PREPARE:
+        yield ['draft', 'add', PREPARE, 'actor=player', 'revision=1', *(f'{k}={v}' for k, v in KITCHEN.items())]
+    elif action is not None:
+        raise ValueError('unknown fixture action')
+    yield ['draft', 'add', TURN, 'world=world', 'request=' + request, 'player=' + player,
+           'narration=' + narration, f'minutes={minutes}']
+    yield ['draft', 'preview']
+
+
+def reply_args(waiting):
+    return ['reply', *(b['task_id'] + '=true' for b in waiting['barriers'])]
 
 
 def deliveries(result, channel):
@@ -168,12 +190,17 @@ class Observation(BaseHTTPMiddleware):
                 if self.fault == 'conflict':
                     self.fault = None
                     other = turn(submission.expected_rev, 'other-host', '我等了三分钟。', '檐角又滴了一阵雨。', 3)
-                    await asyncio.to_thread(self.service.invoke, 'apply', other, token='session')
+                    await asyncio.to_thread(self.service.call, MAIN + '/apply', other, 'session')
         elif op == 'resume' and isinstance(body.get('continuation'), str):
             submission = self.continuations.get(body['continuation'])
         response = await call_next(request)
         raw = b''.join([chunk async for chunk in response.body_iterator])
         result = json.loads(raw) if response.status_code == 200 else {}
+        # mw pins query.at to the revision returned by its immediately preceding
+        # horizon. Historical or incomplete reads cannot prove a live context.
+        current = (op == 'query' and result.get('complete') and body.get('branch', 'main') == 'main'
+                   and body.get('at', result['revision']) == result['revision']
+                   and result['revision'] == (await asyncio.to_thread(self.service.heads))['main'])
         lost = False
         with self.lock:
             if submission is not None:
@@ -193,26 +220,36 @@ class Observation(BaseHTTPMiddleware):
                     if self.fault == 'lost':
                         self.fault, lost = None, True
             mode = None
-            if (op == 'query' and result.get('complete') and body.get('branch', 'main') == 'main'
-                    and body.get('at') is None and result['data']['v']):
+            if current and result['data']['v']:
                 mode = {'eval.story.Context': 'full', 'eval.story.Delta': 'delta'}.get(body.get('query'))
                 if mode:
                     self.modes.append(mode)
-            self.calls.append(dict(op=op, submission=submission, mode=mode, lost=lost, result=result, body=body))
+            self.calls.append(dict(op=op, submission=submission, mode=mode, current=current,
+                                   lost=lost, result=result, body=body))
         if lost:
-            return JSONResponse({'detail': '上游响应丢失，请只读查询 eval.story.Receipt'}, status_code=502)
+            return JSONResponse(dict(error=dict(code='INTERNAL_ERROR', detail='上游响应丢失，请只读查询 eval.story.Receipt',
+                                                written=None, span=None, context={})), status_code=502)
         return Response(raw, status_code=response.status_code, headers=response.headers, background=response.background)
 
 
 class StoryServer(RunningServer):
-    def invoke(self, op, body, *, token='game', fail=False):
-        env = dict(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / 'config'), STORY_URL=self.url)
-        key = {'manage': 'STORY_MANAGE_TOKEN', 'author': 'STORY_AUTHOR_TOKEN'}.get(token, 'STORY_TOKEN')
-        env[key] = self.tokens[token]
-        result = subprocess.run([client(), *ARGS, op, '-'], input=json.dumps(body), env=env, cwd=self.root,
+    def mw(self, *args, token='game', fail=False):
+        if token not in ('game', 'manage', 'author'):
+            raise ValueError('unsupported fixture credential')
+        env = dict(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / 'config'), MW_URL=self.url,
+                   MW_SESSION=token)
+        if token == 'manage':
+            env['MW_MANAGE_TOKEN'] = self.tokens['manage']
+        else:
+            env['MW_TOKEN'] = self.tokens['game']
+            if token == 'author':
+                env['MW_AUTHOR_TOKEN'] = self.tokens['author']
+        result = subprocess.run([client(), *ARGS, *args], input='', env=env, cwd=self.root,
                                 capture_output=True, encoding='utf-8', timeout=20)
+        if any(s in result.stdout + result.stderr for s in self.tokens.values()):
+            raise AssertionError('credential in client response')
         if bool(result.returncode) != fail:
-            raise AssertionError((op, result.returncode, result.stderr[:300]))
+            raise AssertionError((args[0], result.returncode, result.stderr[:300]))
         return result.stderr if fail else json.loads(result.stdout)
 
     def create_story(self, story, seed, *, book=False, due=None):
@@ -221,12 +258,12 @@ class StoryServer(RunningServer):
         path = '/api/v2/library/packs'
         revision = self.call(path, token='manage')['revision']
         doc = yaml.safe_load(BLUEPRINT.read_text(encoding='utf8'))
-        catalog = self.call(path + '/eval.story', dict(document=doc, expected_revision=revision), 'manage', method='PUT')
+        self.call(path + '/eval.story', dict(document=doc, expected_revision=revision), 'manage', method='PUT')
         kitchen = story == 'kitchen'
         actor = 'player' if kitchen else 'traveler'
         nodes = ['world', actor, 'keeper', BOOK, *(KITCHEN.values() if kitchen else [])]
-        created = self.invoke('create', dict(id='v2', packs=['eval.story'], revision=catalog['revision'],
-                                             initial_nodes={'s': nodes}), token='manage')
+        created = self.mw('create', 'v2', '--pack', 'eval.story',
+                          *(a for name in nodes for a in ('--node', 's:' + name)), token='manage')
         scene = ('厨房。台面上有咖啡机 brewer，咖啡粉 grounds。配方 brew。' if kitchen else
                  '林间药铺。门外在下雨。安娜 keeper 正在整理药草。玩家是旅人 traveler。')
         commands = [command('eval.story.Open', world=node('world'), actor=node(actor), keeper=node('keeper'),

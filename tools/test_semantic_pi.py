@@ -183,7 +183,7 @@ class OfflineCLI(unittest.TestCase):
         (source / 'AGENTS.md').write_text('not in the prompt')
         (source / 'APPEND_SYSTEM.md').write_text('also excluded')
         self.enterContext(patch.object(os, 'environ', dict(PI_CODING_AGENT_DIR=str(source),
-                                                          STORY_TOKEN='private', NODE_OPTIONS='private')))
+                                                          MW_TOKEN='private', NODE_OPTIONS='private')))
         self.attempts = []
         self.roots = []
         self.mode = 'success'

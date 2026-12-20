@@ -1,65 +1,109 @@
 """Run the same signed blueprint transaction through both public CLIs."""
 from io import StringIO
 import json
-import os
 import subprocess
 import sys
 
-import pytest
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
 
 from meanwhile.cli.main import main
 from meanwhile.server.testing import ephemeral_server
 from meanwhile.server.testing_story import client
 
 
-@pytest.fixture(params=['offline', 'go'])
-def invoke(request, tmp_path, monkeypatch, capsys):
-    if request.param == 'offline':
-        def local(op, *, fail=False, **body):
-            monkeypatch.setattr(sys, 'stdin', StringIO(json.dumps(body, indent=2)))
-            code = main(['--root', str(tmp_path), '--backend', 'sqlite', op, 'demo', '-'])
-            out, err = capsys.readouterr()
-            assert code == int(fail), err
-            for field in ('selection', 'approval'):
-                if field in body:
-                    assert body[field] not in err
-            if fail:
-                assert not out
-                return json.loads(err)['error']['code']
-            result = json.loads(out)
-            if op == 'blueprint-apply' and not result['replayed']:
-                event = json.loads(err)
-                assert event['topic'] == 'workspace.commit' and event['branch'] == body['draft']['branch']
-                assert event['revision'] == result['revision']
-            elif op.startswith('blueprint') or op == 'studio':
-                assert not err
-            return result
+def test_mw_blueprint_review_apply_replay_and_undo(tmp_path):
+    # mw keeps the signed proofs private. Exercise replay by losing the first
+    # successful receipt, not by extracting the proofs from the session file.
+    receipts = []
 
-        yield local
-        return
+    async def drop_first(request, call_next):
+        response = await call_next(request)
+        if not receipts and request.url.path.endswith('/blueprints/apply') and response.status_code == 200:
+            receipts.append(json.loads(b''.join([chunk async for chunk in response.body_iterator])))
+            return JSONResponse({'error': {'code': 'INTERNAL', 'detail': 'lost receipt', 'written': None,
+                                           'span': None, 'context': {}}}, status_code=502)
+        return response
 
-    binary = client()
     with ephemeral_server(store_backend='sqlite') as server:
-        env = {k: v for k, v in os.environ.items() if not k.startswith('STORY_')}
-        env.update(STORY_URL=server.url, STORY_MANAGE_TOKEN=server.tokens['manage'],
-                   STORY_AUTHOR_TOKEN=server.tokens['author'])
+        server.app.middleware_stack = BaseHTTPMiddleware(server.app.middleware_stack, dispatch=drop_first)
+        env = dict(MW_URL=server.url, MW_WORKSPACE='demo', MW_BRANCH='trial', MW_SESSION_DIR=str(tmp_path / 'sessions'),
+                   MW_MANAGE_TOKEN=server.tokens['manage'], MW_AUTHOR_TOKEN=server.tokens['author'])
 
-        def online(op, *, fail=False, **body):
-            branch = body.get('draft', body).get('branch', 'main')
-            proc = subprocess.run([binary, '--workspace', 'demo', '--branch', branch, '--json', op, '-'],
-                                  input=json.dumps(body), text=True, capture_output=True, env=env, timeout=75)
-            assert proc.returncode == int(fail), proc.stderr
+        def mw(*args, error=None, draft=None):
+            proc = subprocess.run([client(), '--json', *args], cwd=tmp_path, input=json.dumps(draft) if draft else '',
+                                  encoding='utf8', capture_output=True, env=env, timeout=75)
+            assert proc.returncode == int(error is not None), proc.stderr
             for secret in server.tokens.values():
                 assert secret not in proc.stdout + proc.stderr
-            if fail:
-                assert not proc.stdout
-                return proc.stderr
-            return json.loads(proc.stdout)
+            if error:
+                assert not proc.stdout and error in proc.stderr, proc.stderr
+                return
+            result = json.loads(proc.stdout)
+            assert 'selection' not in result and 'approval' not in result
+            return result
 
-        yield online
+        initial = mw('create', 'demo', '--pack', 'std.inventory', '--node', 'main:person')
+        mw('--branch', 'main', 'branches', 'trial', '--expected-rev', str(initial['revision']))
+        before = mw('blueprints')
+        candidate = next(c for c in mw('blueprint-updates')['candidates'] if c['id'] == 'std.clothing')
+        change = dict(op='add', id=candidate['id'], version=candidate['version'], candidate_digest=candidate['digest'])
+        draft = dict(branch='trial', expected_rev=before['revision'], source_lock_id=before['lock_id'],
+                     request_id='install-1', changes=[change], migration_params={}, accepted_losses=[],
+                     installation=[{'id': candidate['id'], 'mode': 'rules_only'}])
+        assert mw('evolve', 'resolve', '@-', draft=draft)['status'] == 'resolved'
+        report = mw('evolve', 'preview')
+        assert report['status'] == 'ready' and report['revision'] == before['revision']
+        mw('evolve', 'apply', error='--confirm')
+        mw('--request-id', 'changed', 'evolve', 'apply', '--confirm', error='请求 ID')
+        assert mw('blueprints') == before
+        mw('evolve', 'apply', '--confirm', error='原样重试')
+        receipt, = receipts
+        assert receipt['status'] == 'committed' and not receipt['replayed']
+        assert mw('evolve', 'apply', '--confirm') == dict(receipt, replayed=True)
+        after = mw('blueprints')
+        assert after['revision'] == receipt['revision'] and after['lock_id'] == receipt['target_lock_id']
+        assert after['undo_available']
+        assert mw('blueprints', '--at', str(before['revision']))['lock_id'] == before['lock_id']
+
+        def schemas(branch, revision):
+            return server.call(f'/api/v2/workspaces/demo/studio?branch={branch}&at={revision}', token='manage')['schemas']
+
+        assert 'std.clothing.Attire' in schemas('trial', after['revision'])
+        assert 'std.clothing.Attire' not in schemas('trial', before['revision'])
+        assert 'std.clothing.Attire' not in schemas('main', initial['revision'])
+        mw('undo', '--expected-rev', str(after['revision']), error='GUARD_REJECTED')
+        assert mw('evolve', 'resolve', 'undo_blueprint')['status'] == 'resolved'
+        assert mw('evolve', 'preview')['status'] == 'ready'
+        restored = mw('evolve', 'apply', '--confirm')
+        assert restored['target_lock_id'] == before['lock_id']
+        page = mw('blueprint-history', '--limit', '1')
+        assert page['entries'][0]['revision'] == restored['revision'] and page['next_cursor'] is not None
+        earlier = mw('blueprint-history', '--cursor', page['next_cursor'], '--limit', '1')
+        assert earlier['entries'][0]['revision'] == receipt['revision']
 
 
-def test_blueprint_cli_review_apply_replay_and_undo(invoke):
+def test_offline_blueprint_review_apply_replay_and_undo(tmp_path, monkeypatch, capsys):
+    def invoke(op, *, fail=False, **body):
+        monkeypatch.setattr(sys, 'stdin', StringIO(json.dumps(body, indent=2)))
+        code = main(['--root', str(tmp_path), '--backend', 'sqlite', op, 'demo', '-'])
+        out, err = capsys.readouterr()
+        assert code == int(fail), err
+        for field in ('selection', 'approval'):
+            if field in body:
+                assert body[field] not in err
+        if fail:
+            assert not out
+            return json.loads(err)['error']['code']
+        result = json.loads(out)
+        if op == 'blueprint-apply' and not result['replayed']:
+            event = json.loads(err)
+            assert event['topic'] == 'workspace.commit' and event['branch'] == body['draft']['branch']
+            assert event['revision'] == result['revision']
+        elif op.startswith('blueprint') or op == 'studio':
+            assert not err
+        return result
+
     initial = invoke('create', packs=['std.inventory'], initial_nodes={'main': ['person']})
     invoke('branches', name='trial', expected_rev=initial['revision'])
     before = invoke('blueprints', branch='trial')

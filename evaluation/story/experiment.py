@@ -14,7 +14,7 @@ from evaluation.runner import Runner
 from evaluation.telemetry import validate_event
 from meanwhile.server import testing_cli as cli
 from meanwhile.server.testing_story import BLUEPRINT, ROOT, client
-from .adapter import Observer, SCENARIOS, isolated, scenario
+from .adapter import Observer, SCENARIOS, assessment_events, isolated, scenario
 
 
 TRANSFER_CASES = ('ask', 'offer', 'hesitate', 'negation', 'deliver')
@@ -87,7 +87,7 @@ def metadata(run_id, text, model, fault):
                 scenario_digest=sha256(text.encode()).hexdigest(), client_digest=sha256(client().read_bytes()).hexdigest(),
                 templates_digest=digest(*(p for p in (root / 'meanwhile/contracts/guidance/story').rglob('*')
                                           if p.is_file() and p.suffix in ('.md', '.yaml', '.json'))),
-                harness_digest=digest(*scripts), runtime=RUNTIME,
+                harness_digest=digest(*scripts), runtime=RUNTIME, client='mw',
                 runtime_digest=sha256(runtime.encode() + native.read_bytes()).hexdigest(),
                 target_ref='v2-main', reset='none', view_policy='trim_outer',
                 fault='lost' if fault else None, limit=cli.LIMIT)
@@ -187,10 +187,14 @@ def replay(run: Path, assessment_id: str):
         validate_event(event, merged=True)
         if event['run_id'] != manifest['run_id'] or event['offset'] != offset:
             raise ValueError('invalid event stream')
-    rows = assess(scenario(text), events, observations, evidence)
+    projected = assessment_events(events) if manifest.get('client') == 'mw' else events
+    rows = assess(scenario(text), projected, observations, evidence)
+    if projected is not events:
+        for row in rows:
+            row['offsets'] = [e['offset'] for e in events if e['turn_index'] == row['turn_index']]
     summary = summarize(rows)
     lib = ROOT / 'evaluation'
     summary.update(level='L1', sources_sha256=manifest['sources_sha256'],
-                   assertion_digest=digest(lib / 'assertions.py', lib / 'metrics.py'))
+                   assertion_digest=digest(lib / 'assertions.py', lib / 'metrics.py', lib / 'story/adapter.py'))
     save_assessment(run, assessment_id, rows, summary)
     return rows, summary

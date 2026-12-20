@@ -1,4 +1,6 @@
-"""Restricted CLI executor shared by blind tests and recorded experiments."""
+"""Restricted mw executor shared by blind tests and recorded experiments."""
+from contextlib import ExitStack
+from hashlib import sha256
 import json
 import re
 import shlex
@@ -7,11 +9,15 @@ from time import monotonic
 
 import yaml
 
-from .testing_story import ARGS, GIVE, PREPARE, ROOT, TURN, client, query, turn
+from .testing_story import ARGS, GIVE, PREPARE, ROOT, TURN, client, draft_commands
 
 LIMIT = 24
 FILENAME = r'[A-Za-z0-9_][A-Za-z0-9_-]{0,47}\.json'
-PUBLIC = {*ARGS, '--help', '-', 'apply', 'query', 'resume', '--branch', 'main'}
+PUBLIC = {*ARGS, '--request-id', '--branch', 'main', 'look', 'query', 'draft', 'new', 'add', 'preview',
+          'commit', 'reply', 'recover', 'show', 'discard', 'act', '--info'}
+QUERIES = {'eval.story.Context', 'eval.story.Delta', 'eval.story.Last', 'eval.story.Receipt',
+           'std.inventory.Inventory', 'std.inventory.Locate', 'std.building.InspectSource',
+           'std.building.InspectDevice', 'std.building.Stock'}
 GUIDANCE = ROOT / 'meanwhile/contracts/guidance/story'
 
 
@@ -20,67 +26,117 @@ def guidance_copy(relative):
 
 
 def entry():
-    def example(body):
-        return json.dumps(body, ensure_ascii=False, separators=(',', ':'))
-
-    sample = turn(2, 't1', '玩家完整原文', '正文', 1)
-    give, brew = [turn(2, 't1', 'p', 'n', action=a)['batch']['commands'][0] for a in (GIVE, PREPARE)]
+    sample = '\n'.join(map(shlex.join, draft_commands('t1', '玩家完整原文', '正文')))
+    give, brew = [shlex.join(list(draft_commands('t1', 'p', 'n', action=a))[1]) for a in (GIVE, PREPARE)]
     summaries = [yaml.safe_load((GUIDANCE / f'operations/{op}.yaml').read_text(encoding='utf8'))['summary']
                  for op in ('give', 'prepare')]
     control = guidance_copy('templates/narration/control/brief.md').replace('{{actor_id}}', '玩家').replace('input ', 'player ')
-    return f'''【本次工作区】只用 client/story --workspace v2 --json query|apply|resume - ，每次从标准输入传一个 JSON 对象。
-先 query 现场，按返回的 revision 填 expected_rev。只读不提交。后续可用 Delta 和上次 step 查询变化。
-{example(query())}
-{example(query('Delta', since=0))}
-推进时 apply 示例，每轮使用新 request_id，Turn 的 request 与其一致，player 保留整条原文，narration 只写正文。
-{example(sample)}
-{control} 只在玩家明确执行时，把相应动作插在 Turn 前。
-交书 {summaries[0]}\n{example(give)}
-煮咖啡 {summaries[1]}\n{example(brew)}
-先设 batch.preview=true 预演，核对转移或产物，确认后用原稿 preview=false。返回 suspended 时核对 barriers，按实际 continuation 和 task_id 续算 resume。
-{{"continuation":"返回值","payload":{{"kind":"barrier_replies","replies":{{"任务ID":{{"t":"bool","v":true}}}}}}}}
-若有 player_decision，停在该时刻，正文留给玩家决定。冲突后重查现场。回执丢失只读 query，填原 request。
-{example(query('Receipt', request='t1'))}
+    return f'''【本次工作区】只用 client/mw --workspace v2 --json ，以下每一行命令都须加此前缀，单次只执行一行。
+先查现场，只读不提交。后续可用 Delta 和上次 step 查询变化。
+query eval.story.Context world=world
+query eval.story.Delta world=world since=0
+推进示例，每轮使用新 request_id，Turn 的 request 与其一致，player 保留整条原文，narration 只写正文。复杂文本可用 player=@- 或 narration=@text.json，传入 {{"t":"str","v":"文本"}}。
+{sample}
+{control} 只在玩家明确执行时，在 draft new 和 draft add eval.story.Turn 之间插入相应动作。
+交书 {summaries[0]}\n{give}
+煮咖啡 {summaries[1]}\n{brew}
+draft preview 只预演，核对转移或产物后用 commit 原稿提交。两阶段均可能 suspended，核对 barriers，按实际任务用 reply 任务ID true 或 false 续算，不可盲目确认，勿把预演当作提交。
+若有 player_decision，停在该时刻，正文留给玩家决定。冲突后重查现场再新建草稿。回执丢失禁止重交，只读查询，填原 request：
+query eval.story.Receipt world=world request=t1
 提交成功只回复 story.turn 的 payload.v.rendered.v 原文，恢复时取查询行的 rendered.v。勿转述引导。'''
 
 
-def validate(argv):
-    """Validate *tokens* before matching the complete command. No free-form flags."""
+def public_args(args):
+    return [a if a in PUBLIC else '<arg>' for a in args]
+
+
+def validate(argv, *, rewrite=False):
+    """Match complete invocations. mw also parses global flags *after* the verb."""
+    if not isinstance(argv, list) or len(argv) > 20 or any(
+            not isinstance(a, str) or not a or len(a) > 4096 or '\0' in a for a in argv):
+        raise ValueError('invalid arguments')
     if not argv:
-        return '', []
-    if len(argv) > 7 or any(not isinstance(a, str) or not a or len(a) > 160 for a in argv):
-        raise ValueError
+        return '', 'main', None
     args = argv.copy()
-    flags = set()
-    while args and args[0] in ('--workspace', '--branch', '--json'):
+    flags = {}
+    while args and args[0] in ('--workspace', '--branch', '--json', '--request-id'):
         flag = args.pop(0)
-        if flag in flags:
-            raise ValueError
-        flags.add(flag)
-        if flag != '--json' and (not args or args.pop(0) != ('v2' if flag == '--workspace' else 'main')):
-            raise ValueError
-    if '--workspace' not in flags or len(args) not in (1, 2) or args[0] not in ('query', 'apply', 'resume'):
-        raise ValueError
-    files = args[1:] if len(args) == 2 and args[1] not in ('-', '--help') else []
-    if files and not re.fullmatch(FILENAME, files[0]):
-        raise ValueError
-    return args[0], files
+        if flag in flags or flag != '--json' and not args:
+            raise ValueError('invalid flag')
+        flags[flag] = True if flag == '--json' else args.pop(0)
+    branch = flags.get('--branch', 'main')
+    if (flags.get('--workspace') != 'v2' or not flags.get('--json') or not args
+            or branch not in (('main', '雨夜') if rewrite else ('main',))):
+        raise ValueError('invalid target')
+    if '--request-id' in flags:
+        if args != ['draft', 'new'] or not re.fullmatch('[A-Za-z0-9_][A-Za-z0-9_-]{0,63}', flags['--request-id']):
+            raise ValueError('invalid request')
+        return 'new', branch, None
+    if args in (['look'], ['recover'], ['commit'], ['draft', 'discard'], ['draft', 'preview'], ['draft', 'show']):
+        return args[-1], branch, None
+    if args[0] == 'reply' and (len(args) == 3 and re.fullmatch(r'\w[\w.:-]*', args[1]) and args[2] in ('true', 'false')
+                               or len(args) > 1 and all(re.fullmatch(r'\w[\w.:-]*=(true|false)', a) for a in args[1:])):
+        return 'reply', branch, None
+    if len(args) == 3 and args[0] == 'act' and args[1] in (GIVE, PREPARE, TURN) and args[2] == '--info':
+        return 'info', branch, None
+    if len(args) > 2 and args[0] == 'query' and args[1] in QUERIES:
+        verb, words = 'query', args[2:]
+    elif len(args) > 3 and args[:2] == ['draft', 'add'] and args[2] in (GIVE, PREPARE, TURN):
+        verb, words = 'add', args[3:]
+    else:
+        raise ValueError('unsupported command')
+    source = None
+    for word in words:
+        key, sep, value = word.partition('=')
+        if not sep or not re.fullmatch('[a-z_]+', key) or key == 'token':
+            raise ValueError('expected parameter')
+        if value.startswith('@'):
+            if source is not None or value != '@-' and not re.fullmatch(FILENAME, value[1:]):
+                raise ValueError('invalid input source')
+            source = value[1:]
+    return verb, branch, source
 
 
-def validate_body(verb, data, *, branches=('main',)):
-    """Keep JSON targets fixed too. Never authorize a management operation."""
-    from .routers.execution import Apply, Query, Resume
-    request = {'apply': Apply, 'query': Query, 'resume': Resume}[verb].model_validate_json(data)
-    if verb != 'resume' and request.branch not in branches:
-        raise ValueError
-    if verb == 'apply':
-        commands = request.batch.commands
-        if (request.batch.overlays or commands[-1].action != TURN or any(c.action == TURN for c in commands[:-1])
-                or commands[-1].args.get('request') is None or commands[-1].args['request'].v != request.batch.request_id):
-            raise ValueError
-    if verb == 'query' and request.overlays:
-        raise ValueError
-    return request
+class DeniedFile(ValueError):
+    """A named input must have private provenance and an unoccupied path."""
+
+
+class Restricted:
+    """One private session. Validate the actual boxed draft before preview, commit and reply."""
+    def __init__(self):
+        self.files = {}
+        self.drafts = {}
+
+    def invoke(self, launch, cwd, args, data, *, rewrite=False, player_hash=None):
+        verb, branch, source = validate(args, rewrite=rewrite)
+        if bool(data) != (source == '-'):
+            raise ValueError('unexpected or missing stdin')
+        if verb in ('preview', 'commit', 'reply'):
+            draft = self.drafts.get(branch, {})
+            steps = draft.get('commands')
+            if (not steps or steps[-1]['action'] != TURN or any(c['action'] not in (GIVE, PREPARE) for c in steps[:-1])
+                    or steps[-1]['args']['request'] != {'t': 'str', 'v': draft['request_id']}):
+                raise ValueError('expected one matching final Turn')
+            player = steps[-1]['args']['player']
+            if player_hash is not None and (player['t'] != 'str' or sha256(player['v'].encode()).hexdigest() != player_hash):
+                raise ValueError('player mismatch')
+        with ExitStack() as stack:
+            if source and source != '-':
+                if source not in self.files:
+                    raise DeniedFile('unknown draft')
+                path = cwd / source
+                try:
+                    with path.open('x', encoding='utf-8') as fp:
+                        stack.callback(path.unlink)
+                        fp.write(self.files[source])
+                except FileExistsError as exc:
+                    raise DeniedFile('draft path occupied') from exc
+            if verb in ('new', 'add', 'discard'):
+                self.drafts.pop(branch, None)
+            p = launch(args, data)
+        if not p.returncode and verb == 'add':
+            self.drafts[branch] = json.loads(p.stdout)
+        return verb, p
 
 
 def parse(command):
@@ -128,7 +184,7 @@ def parse(command):
         if data is None or not isinstance(json.loads(data), dict):
             raise ValueError
         return words, data
-    if not words or words[0] not in ('client/story', './client/story'):
+    if not words or words[0] not in ('client/mw', './client/mw'):
         raise ValueError
     return words, data or ''
 
@@ -158,9 +214,9 @@ class Executor:
         self.cwd = root / 'cli'
         self.cwd.mkdir(mode=0o700)
         self.env = dict(HOME=str(root), XDG_CONFIG_HOME=str(root / 'config'),
-                        STORY_URL=service.url, STORY_TOKEN=service.tokens['game'])
+                        MW_URL=service.url, MW_TOKEN=service.tokens['game'])
         self.secrets = tuple(service.tokens.values())
-        self.files = {}
+        self.policy = Restricted()
         self.record_calls = record_calls
         self.trace = []
         self.observe = observe
@@ -186,36 +242,26 @@ class Executor:
             if type(timeout) not in (float, int) or not 0 < timeout <= 86400:
                 raise ValueError
             denial = 'DENIED_INPUT'
-            if isinstance(command, str) and not command.lstrip().startswith(('client/story', './client/story', 'printf ', 'echo ', 'cat ')):
+            if isinstance(command, str) and not command.lstrip().startswith(('client/mw', './client/mw', 'printf ', 'echo ', 'cat ')):
                 denial = 'DENIED_NON_CLI'
             words, data = parse(command)
             if words[0] == 'cat':
-                self.files[words[2]] = data
+                self.policy.files[words[2]] = data
                 argv = ['cat', '>', '<json>']
                 status, code, text = 0, None, ''
             else:
                 args = words[1:]
                 denial = 'DENIED_CLI_ARGS'
-                verb, files = validate(args)
-                argv = ['client/story', *(a if a in PUBLIC else '<arg>' for a in args)]
-                if files and files[0] not in self.files:
-                    denial = 'DENIED_FILE'
-                    raise ValueError
-                if verb and args[-1] != '--help':
-                    validate_body(verb, self.files[files[0]] if files else data)
-                if files:
-                    path = self.cwd / files[0]
-                    with path.open('x', encoding='utf-8') as fp:
-                        fp.write(self.files[files[0]])
-                try:
+
+                def launch(args, data):
+                    nonlocal argv
+                    argv = ['client/mw', *public_args(args)]
                     if self.runner is None:
-                        p = subprocess.run([client(), *args], cwd=self.cwd, env=self.env, shell=False,
-                                           input=data, capture_output=True, encoding='utf-8', timeout=min(timeout, 20))
-                    else:
-                        p = self.runner.invoke(index, args, stdin=data, timeout=min(timeout, 20), public_argv=argv)
-                finally:
-                    if files:
-                        path.unlink()
+                        return subprocess.run([client(), *args], cwd=self.cwd, env=self.env, shell=False,
+                                              input=data, capture_output=True, encoding='utf-8', timeout=min(timeout, 20))
+                    return self.runner.invoke(index, args, stdin=data, timeout=min(timeout, 20), public_argv=argv)
+
+                verb, p = self.policy.invoke(launch, self.cwd, args, data)
                 status, text = p.returncode, p.stdout + p.stderr
                 if not args and not status:
                     text += '\n' + entry()
@@ -227,11 +273,13 @@ class Executor:
                         read = self.record_calls(index, p) if self.record_calls else False
                         self.pending_delivery = index, len(text), read
                     if status:
-                        match = re.match(r'(?:story: )?(?:HTTP \d{3} [A-Za-z ]+ )?\[?([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)\b', p.stderr)
+                        match = re.match(r'(?:HTTP \d{3} )?([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)\b', p.stderr)
                         code = match[1] if match and len(match[1]) <= 48 else 'CLI_ERROR'
-        except (ValueError, RecursionError):
+        except (ValueError, RecursionError) as exc:
             status, code, text = 126, 'DENIED', 'Unsupported command or input. One permitted command per call.'
             if self.runner is not None:
+                if isinstance(exc, DeniedFile):
+                    denial = 'DENIED_FILE'
                 self.runner.emit('tool.denied', {'error_code': denied_syntax(command, denial)}, turn_index=index)
         except subprocess.TimeoutExpired:
             status, code, text = 124, 'TIMEOUT', 'Command timed out.'

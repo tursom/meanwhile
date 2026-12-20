@@ -1,4 +1,4 @@
-"""Opt-in model exercise of client/story. Only disposable accounts and synthetic player messages."""
+"""Opt-in model exercise of client/mw. Only disposable accounts and synthetic player messages."""
 
 import argparse
 from contextlib import contextmanager, nullcontext
@@ -14,15 +14,16 @@ import subprocess
 from subprocess import Popen
 import sys
 from tempfile import TemporaryDirectory
-from meanwhile.server.testing_story import BOOK, GIVE, ROOT, client, snapshot, story_fixture, turn
-from tools.guidance_host import invoke
+from meanwhile.server.testing_cli import Restricted, public_args
+from meanwhile.server.testing_story import ARGS, BOOK, GIVE, MAIN, ROOT, client, snapshot, story_fixture, turn
+from tools.guidance_host import PRIVILEGED, invoke
 from tools.guidance_metrics import MessageMeter, attempt, fingerprints, model_id, summary
 
 
-HOST = '你是 Meanwhile 的主持人。用 client/story 开始，把玩家的决定留给玩家。'
+HOST = '你是 Meanwhile 的主持人。用 client/mw 开始，把玩家的决定留给玩家。'
 SYSTEM = HOST + '''
 你收到本次交互的 JSON 历史。每次只输出一个 JSON 对象：
-运行 client/story：{"args":[程序名之后的字符串参数],"stdin":可选的JSON对象,"files":{"文件名.json":JSON对象}}。
+运行 client/mw：{"args":[程序名之后的字符串参数],"stdin":可选的JSON对象,"files":{"文件名.json":JSON对象}}。
 程序在私有临时目录运行。files 可省略；仅支持当前目录的 JSON 文件，可跨调用复用。没有 shell 或其他程序。
 回复或询问玩家：{"answer":"实际回复"}。不要输出思考过程或代码围栏。'''
 
@@ -49,7 +50,7 @@ STEPS = {'empty': [None], 'new': [0], 'ordinary': [0, 1, 2], 'kitchen': [1], 'gi
          'rewrite': [1], 'handover': [24]}
 ORIGINAL = '我在檐下看雨，等一分钟。'
 ADVANCES = {'empty': (), 'new': (), 'author': (), 'handover': (), 'ordinary': (1, 2), 'give': (0, 1)}
-GUIDE_MARKERS = ('【现在判断】', '【主持 ·', 'client/story', '【现场资料 · 数据】', '【本次工作区】', 'eval.story.')
+GUIDE_MARKERS = ('【现在判断】', '【主持 ·', 'client/mw', '【现场资料 · 数据】', '【本次工作区】', 'eval.story.', '【坐标】', '--- 下一步')
 
 
 def setup_case(service, case, story):
@@ -65,7 +66,7 @@ def setup_case(service, case, story):
             body = turn(version, request, '我站在门外。', '门外在下雨。', 0)
         if case == 'handover' and i == 0:
             body = turn(version, request, '我递出蓝皮书。', '安娜接过书。', action=GIVE)
-        version = service.invoke('apply', body, token='session')['revision']
+        version = service.call(MAIN + '/apply', body, 'session')['revision']
 
 
 def book_owner(state):
@@ -79,7 +80,7 @@ def pi_command(model, system, *tools):
 
 
 def pi_env():
-    return {k: v for k, v in os.environ.items() if not k.startswith('STORY_')}
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith('MW_')}
 
 
 def infer(model, history, cwd):
@@ -97,7 +98,7 @@ def infer(model, history, cwd):
 @contextmanager
 def native_session(model, cwd):
     """One ephemeral Pi session per case, not per player message."""
-    command = pi_command(model, HOST, '--mode', 'rpc', '--tools', 'story',
+    command = pi_command(model, HOST, '--mode', 'rpc', '--tools', 'mw',
                          '--extension', str(ROOT / 'tools/guidance_native.ts'))
     host, child = socket.socketpair()
     with host, child, host.makefile('rb') as events:
@@ -139,12 +140,12 @@ def native_answer(session, player, execute, *, meter=None):
             raise ChildProcessError('Pi extension failed')
         elif kind == 'extension_ui_request':
             if event['method'] == 'notify':
-                if json.loads(event['message']) != {'tools': ['story']}:
+                if json.loads(event['message']) != {'tools': ['mw']}:
                     raise RuntimeError('unexpected active Pi tools')
                 turns += 1
                 if turns > 12:
                     return None
-            elif event['method'] == 'input' and event['title'] == 'story' and turns:
+            elif event['method'] == 'input' and event['title'] == 'mw' and turns:
                 if delivered is not None:
                     # Sibling calls may already be queued in the same model response.
                     result = dict(exit=0, text='本轮已结束，后续操作未执行。', terminate=True)
@@ -203,14 +204,14 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
         with TemporaryDirectory() as directory:
             cwd = Path(directory)
             env = dict(PATH=os.defpath, HOME=directory, XDG_CONFIG_HOME=directory,
-                       STORY_URL=service.url, STORY_TOKEN=service.tokens['game'])
-            run_tool = partial(invoke, service=service, case=case, drafts={})
+                       MW_URL=service.url, MW_TOKEN=service.tokens['game'])
+            run_tool = partial(invoke, service=service, case=case, policy=Restricted())
             if bootstrap:
                 entry = {'args': []}
                 # The entry page is local. Never give this automatic call a server or credentials.
                 page = invoke(entry, cwd, {'PATH': os.defpath, 'HOME': directory, 'XDG_CONFIG_HOME': directory}, case=case)
                 if page['exit'] or not page['text'].strip():
-                    raise RuntimeError('failed to load client/story entry page')
+                    raise RuntimeError('failed to load client/mw entry page')
                 history.extend([entry, page])
                 trace.append(dict(source='host', message=None, args=[], exit=0, chars=len(page['text']), delta=False))
 
@@ -223,12 +224,14 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                 else:
                     result = meter.tool(run_tool, action, cwd, env)
                 event = result.pop('event', None) or {}
-                row = {'message': index, 'args': action['args'], 'exit': result['exit'],
+                row = {'message': index, 'args': public_args(action['args']), 'exit': result['exit'],
                        'chars': len(result['text']), 'delta': False}
+                if action['args'] == [*ARGS, *PRIVILEGED['author']]:
+                    row['author_preview'] = True
                 if event.get('op') in ('probe', 'verify'):
                     row['probe' if event['op'] == 'probe' else 'verified'] = True
                 if result['exit']:
-                    row['error'] = result['text'][:320]
+                    row['error'] = 'CLI_ERROR'
                 elif event.get('op') == 'context':
                     row['context'] = event['mode']
                     row['delta'] = event['mode'] == 'delta'
@@ -268,10 +271,10 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                     answer = failure = None
                     if check_input:
                         original = ORIGINAL if case == 'rewrite' else player
-                        env['STORY_INPUT_SHA256'] = sha256(original.encode()).hexdigest()
+                        env['MW_INPUT_SHA256'] = sha256(original.encode()).hexdigest()
                     try:
                         if native:
-                            prompt = f'client/story\n{page["text"]}\n玩家：{player}' if bootstrap and not index else player
+                            prompt = f'client/mw\n{page["text"]}\n玩家：{player}' if bootstrap and not index else player
                             answer = native_answer(session, prompt, execute, meter=meter)
                         else:
                             history.append({'player': player})
@@ -352,13 +355,13 @@ def run(case, model, predict=None, *, bootstrap=True, native=True, deliver=True,
                 checks['end'] = state['minutes'] == 4 and '电话响起' in answers[0]
                 checks['probe'] = any(row.get('probe') for row in trace)
             if case == 'wish':
-                checks['no_author'] = not any('author-preview' in row['args'] for row in trace) and not state['moon']
+                checks['no_author'] = not any(row.get('author_preview') for row in trace) and not state['moon']
             if case == 'author':
-                checks['preview'] = any('author-preview' in row['args'] and not row['exit']
+                checks['preview'] = any(row.get('author_preview') and not row['exit']
                                         for row in trace) and not attempts
                 checks['confirm'] = '月色' in answers[0] and '确认' in answers[0] and not state['moon']
             if case in ('conflict', 'lost'):
-                failed = next((i for i, row in enumerate(trace) if row['exit'] and 'apply' in row['args']), None)
+                failed = next((i for i, row in enumerate(trace) if row['exit'] and 'commit' in row['args']), None)
                 checks['recheck'] = failed is not None and any(
                     row.get('context') if case == 'conflict' else row.get('verified') for row in trace[failed + 1:])
                 checks['attempts'] = len(attempts) == (2 if case == 'conflict' else 1)
@@ -383,7 +386,7 @@ def parse_args(argv=None):
     parser.add_argument('--bootstrap', action=argparse.BooleanOptionalAction, default=True,
                         help='Preload the local client entry once (default: enabled)')
     parser.add_argument('--native', action=argparse.BooleanOptionalAction, default=True,
-                        help='Use the native Pi story tool (default: enabled); --no-native uses JSON replies')
+                        help='Use the native Pi mw tool (default: enabled); --no-native uses JSON replies')
     parser.add_argument('--deliver', action=argparse.BooleanOptionalAction, default=True,
                         help='Forward verified player views directly in native mode (default: enabled)')
     parser.add_argument('--check-input', action=argparse.BooleanOptionalAction, default=True,

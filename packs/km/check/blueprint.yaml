@@ -4,6 +4,30 @@ requires:
   - { id: km.api, version: 1 }
   - { id: km.release, version: 1 }
   - { id: km.collab, version: 1 }
+guide:
+  title: API 变更核验
+  role: 核对候选构建的检查义务、实测差异和可能受影响的调用点。
+  rules:
+    - 用 candidate 和 check_scope 查看检查清单，用 obligation 查看单项对比历史，用 comparison 追查某次差异的读取方。
+    - 追踪请求时，将 evidence 绑定到请求证据节点。证据未展开时，不推断实际调用结果。
+    - 读取字段不等于调用失败。保留版本、对比条件和证据，未覆盖的调用方单列待核。
+  focus:
+    candidate: { type: 'ref(node)' }
+    check_scope: { type: str }
+    obligation: { type: 'ref(node)' }
+    comparison: { type: 'ref(node)' }
+    evidence: { type: 'ref(node)' }
+  entry: [Obligations, Comparisons, DeltaReaders]
+  lenses:
+    trace:
+      label: 请求追踪
+      when: 'has(evidence, km.api.Evidence)'
+      views: [Attempts]
+  notes:
+    - when: 'has(comparison, Comparison) and not get(comparison, Comparison.comparability)'
+      text: 本次条件不可比，不能据此判断字段是否发生变化。
+    - when: 'has(comparison, Comparison) and get(comparison, Comparison.comparability) and get(comparison, Comparison.observedDelta) != 0'
+      text: 已观测到差异。按读取位置逐一核对调用方，区分潜在影响与已复验结果。
 components:
   Example:
     target: node
@@ -328,12 +352,24 @@ actions:
         fields: { item: 'get(impact, km.collab.Impact.risk)', impact: impact, previous: 'get(get(impact, km.collab.Impact.risk), km.collab.RiskItem.state)', proof: 'get(result, Result.proof)' }
 queries:
   Obligations:
+    guide:
+      alias: obligations
+      label: 检查清单
+      bind: { scope: check_scope }
+      when: 'has(candidate, km.release.Build)'
+      fields: { field: 字段, status: 状态, fixture: 样例版本, due: 截止时间 }
     params: { candidate: 'ref(node)', scope: str }
     body:
       - { op: index_range, index: due, prefix: [candidate, scope], limit: 1000 }
       - op: project
         fields: { field: 'get(node, Obligation.field)', status: 'get(node, Obligation.status)', fixture: 'get(node, Obligation.fixtureRevision)', due: 'get(node, Obligation.dueAt)' }
   Comparisons:
+    guide:
+      alias: comparisons
+      label: 实测对比
+      bind: { item: obligation }
+      when: 'has(obligation, Obligation)'
+      fields: { candidate: 候选构建, baseline: 基线构建, before: 基线值, after: 候选值, changed: 有变化, verdict: 结论, proof: 证据 }
     params: { item: 'ref(node)' }
     body:
       - { op: index_range, index: comparisons, prefix: [item], limit: 256 }
@@ -348,6 +384,12 @@ queries:
           proof: 'get(node, Comparison.proof)'
   # A comparable delta can start impact analysis without any successor spec.
   DeltaReaders:
+    guide:
+      alias: delta-readers
+      label: 差异读取方
+      bind: { record: comparison }
+      when: 'has(comparison, Comparison)'
+      fields: { call: 调用点, application: 应用, site: 读取位置, proof: 对比证据 }
     params: { record: 'ref(node)' }
     body:
       - op: graph_op
@@ -421,6 +463,10 @@ queries:
   # Two bounded pages. Both are anchored at the same durable evidence.
   # The second expansion suspends only for a non-empty continuation locator.
   Attempts:
+    guide:
+      label: 调用尝试
+      summary: 依据请求证据展开调用链；尝试不等于响应被采纳。
+      fields: { attempt: 尝试编号, service: 服务, outcome: 结果, at: 观测时间 }
     params: &traceParams { evidence: 'ref(node)' }
     body:
       - &first { op: expand_overlay, evidence_ref: 'get(evidence, km.api.Evidence.locator)', required_comps: [PageRun, Exchange, Sample, Sent] }

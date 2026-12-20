@@ -1,6 +1,33 @@
 // 0.2 试写，非生产包。金额单位：分；时间单位：秒。身份、时钟、回执由可信宿主绑定。
 pack yuanyoumao.withdrawal @1
 
+guide {
+    title: "提现审核"
+    role: "按操作人办理提现。申请人选择本人账户，审核岗从审核池选单并核验收益和打款结果。"
+    rules: ["金额单位为分。自动打款只登记代付意图，不能当作已到账。"]
+    focus: { 操作人: node, 账户: node?, 单: node?, 进度值: 进度 default "待审核" }
+    entry: [审核池, 提现入口, 申请结果页]
+    // 可选焦点先判空；短路后 coalesce 只用于把非空值收窄为 node。
+    lenses: {
+        audit: {
+            label: "核验出售" summary: "查本单账户的出售收益和入账情况"
+            when: 单 != null and 可审核(操作人, coalesce(单, 操作人))
+            views: [核验出售]
+        },
+        payout: {
+            label: "在途代付" summary: "按单号核对可见范围内的待处理尝试"
+            when: 单 != null and 可审核(操作人, coalesce(单, 操作人))
+            views: [待处理尝试]
+        },
+    }
+    note when 操作人 has 审核岗 and 单 == null:
+        "尚未选中具体提现单。请将审核池中的单号设为「单」焦点，或调整「进度值」筛选。"
+    note when 单 != null and 可审核(操作人, coalesce(单, 操作人)) and coalesce(单, 操作人):提现单.状态 == "打款中":
+        "等待外部通道回执，不可重复打款。"
+    note when 单 != null and 可审核(操作人, coalesce(单, 操作人)) and coalesce(单, 操作人):提现单.状态 == "打款失败":
+        "通道已明确返回失败，款项仍冻结。核对失败原因后可重新处理。"
+}
+
 enum 进度 { "待审核", "打款中", "打款失败", "已驳回", "已打款" }
 enum 渠道 { "支付宝", "微信" }
 enum 端别 { "C端", "B端" }
@@ -44,12 +71,22 @@ index 待代付 on 打款尝试 where 待处理 == true order by (entity_id)
 
 // 1. 规则和账期。平台和商家共用开关组件，平台和模块共用账期组件。
 action 配置开关(操作人: node, 目标: node, C端: bool, B端: bool) requires approve {
+    guide {
+        alias: "switches" label: "配置提现开关"
+        when: 操作人 has 配置岗 and 单 == null
+        params: { 目标: "本平台或所属商家" }
+    }
     guard 操作人 has 配置岗
     guard 目标 == 操作人:配置岗.平台 or (目标 has 商户 and 目标:商户.平台 == 操作人:配置岗.平台)
     patch 目标:提现开关 { C端, B端 }
 }
 
 action 配置账期(操作人: node, 目标: node, 秒数: int) requires approve {
+    guide {
+        alias: "period" label: "配置账期"
+        when: 操作人 has 配置岗 and 单 == null
+        params: { 目标: "本平台或所属业务模块", 秒数: "从收益起算到允许结算的秒数" }
+    }
     guard 操作人 has 配置岗
     guard 目标 == 操作人:配置岗.平台 or (目标 has 业务模块 and 目标:业务模块.平台 == 操作人:配置岗.平台)
     patch 目标:账期 { 秒数 }
@@ -64,6 +101,11 @@ fn 入口开启(账户: node) -> bool {
 }
 
 view 提现入口(账户: node) {
+    guide {
+        alias: "wallet" label: "提现入口"
+        when: 账户 != null and coalesce(账户, 操作人):钱包.户主 == 操作人
+        fields: { 显示: "入口开启", 可提分: "可提余额（分）" }
+    }
     project { 显示: 入口开启(账户), 可提分: 账户:钱包.可提分 }
 }
 
@@ -93,6 +135,13 @@ action 结算收益(收益: node, 当前秒: int) requires system_sync {
 
 // 2. 提交与冻结。单号由宿主为同一次提交稳定分配。权威余额在事务内再次核对。
 action 提交提现(单号: str, 申请人: node, 账户: node, 账号: str, 姓名: str, 申请分: int) requires write {
+    guide {
+        alias: "submit" label: "提交提现" summary: "提交后冻结申请金额，等待商家审核。"
+        bind: { 申请人: 操作人 }
+        when: 单 == null and 账户 != null and coalesce(账户, 操作人):钱包.户主 == 操作人
+            and 入口开启(coalesce(账户, 操作人))
+        params: { 单号: "本次提交的稳定单号", 账号: "收款账号", 姓名: "申请人实名", 申请分: "申请金额（分）" }
+    }
     guard 申请人 == 账户:钱包.户主
     guard 入口开启(账户) else "提现已关闭"
     guard 申请分 >= 200 and 申请分 <= 1000000 else "超出单笔限额"
@@ -127,6 +176,11 @@ fn 申请结果() on 提现单 -> str {
 }
 
 view 申请结果页(单: node) {
+    guide {
+        alias: "result" label: "申请结果页"
+        when: 单 != null and (可审核(操作人, coalesce(单, 操作人))
+            or coalesce(单, 操作人):提现单.账户:钱包.户主 == 操作人)
+    }
     project { 结果: 单:提现单.申请结果(), 申请分: 单:提现单.申请分, 手续费分: 单:提现单.手续费分, 实付分: 单:提现单.实付分 }
 }
 
@@ -136,16 +190,28 @@ fn 可审核(操作人: node, 单: node) -> bool {
 }
 
 query 审核池(操作人: node, 进度值: 进度) {
+    guide {
+        alias: "pool" label: "审核池"
+        when: 操作人 has 审核岗
+        fields: { 单: "提现单号", 申请分: "申请金额（分）" }
+    }
     scan 按状态查单 prefix (进度值) limit 128
     project where 可审核(操作人, node) { 单: node, 账户: node:提现单.账户, 申请分: node:提现单.申请分 }
 }
 
 query 核验出售(操作人: node, 单: node) {
+    guide { alias: "sales" label: "出售收益" }
     scan 按账户查出售 prefix (单:提现单.账户) limit 128
     project where 可审核(操作人, 单) { 收益: node, 金额分: node:出售收益.金额分, 已入账: node:出售收益.已入账 }
 }
 
 action 驳回(操作人: node, 单: node, 原因: str) requires approve {
+    guide {
+        alias: "reject" label: "驳回" summary: "退回本单冻结金额并记录原因。"
+        when: 单 != null and 可审核(操作人, coalesce(单, 操作人)) and coalesce(单, 操作人):提现单.状态 == "待审核"
+        confirm: true
+        params: { 原因: "填写核验未通过的具体原因" }
+    }
     guard 可审核(操作人, 单)
     guard 单:提现单.状态 == "待审核"
     guard 单:冻结记录.剩余分 == 单:提现单.申请分
@@ -161,6 +227,13 @@ action 驳回(操作人: node, 单: node, 原因: str) requires approve {
 
 // 4. 首次自动打款和失败后重试共用动作。尝试实体是提交后才可见的代付意图。
 action 自动打款(操作人: node, 单: node, 尝试号: str, 选定渠道: 渠道) requires approve {
+    guide {
+        alias: "pay" label: "自动打款" summary: "按实付金额发起一次代付。"
+        when: 单 != null and 可审核(操作人, coalesce(单, 操作人))
+            and (coalesce(单, 操作人):提现单.状态 == "待审核" or coalesce(单, 操作人):提现单.状态 == "打款失败")
+        params: { 尝试号: "每次代付使用新的唯一编号", 选定渠道: "本次代付渠道" }
+        after: "请切换到「在途代付」，核对尝试号、渠道与实付金额。"
+    }
     guard 可审核(操作人, 单)
     guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
     guard 单:冻结记录.剩余分 == 单:提现单.申请分 and len(尝试号) > 0
@@ -174,6 +247,7 @@ action 自动打款(操作人: node, 单: node, 尝试号: str, 选定渠道: �
 }
 
 query 待处理尝试() {
+    guide { alias: "pending" label: "待处理尝试" }
     scan 待代付 limit 128
     project { 尝试: node, 单: node:打款尝试.单, 尝试号: node:打款尝试.尝试号,
               选定渠道: node:打款尝试.选定渠道, 金额分: node:打款尝试.金额分 }
@@ -213,6 +287,14 @@ action 记录二次确认(操作人: node, 单: node, 选定渠道: 渠道, 轮�
 }
 
 action 确认线下已付(操作人: node, 单: node, 选定渠道: 渠道, 流水号: str, 凭据号: str) requires approve {
+    guide {
+        alias: "offline" label: "确认线下已付" summary: "仅登记已实际完成的线下付款，不发起转账。"
+        when: 单 != null and 可审核(操作人, coalesce(单, 操作人))
+            and (coalesce(单, 操作人):提现单.状态 == "待审核" or coalesce(单, 操作人):提现单.状态 == "打款失败")
+        confirm: true
+        params: { 流水号: "实际转账流水号，无号时留空", 凭据号: "无流水时须提供宿主核验的本轮二次确认凭据，有流水时留空" }
+        when_blocked: "请核对审核岗位、单据状态和线下付款依据。"
+    }
     guard 可审核(操作人, 单)
     guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
     guard len(流水号) > 0 or (单 has 无号确认 and 单:无号确认.操作人 == 操作人

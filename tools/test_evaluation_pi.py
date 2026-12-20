@@ -209,7 +209,7 @@ class OfflineCLI(unittest.TestCase):
             self.assertEqual(command[command.index('--system-prompt') + 1], PROMPT)
             self.assertFalse(kw['shell'])
             self.assertFalse(any(cwd.iterdir()))
-            self.assertFalse(any(k.startswith('STORY_') for k in env))
+            self.assertFalse(any(k.startswith('MW_') for k in env))
             self.assertEqual(command.count('--extension'), 1)
             for flag in ('--no-builtin-tools', '--offline', '--no-session', '--no-extensions', '--no-skills',
                          '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-approve'):
@@ -230,7 +230,7 @@ class OfflineCLI(unittest.TestCase):
         def delivered():
             calls.append('ack')
 
-        environ = dict(PATH=os.environ['PATH'], HOME='/nonexistent', STORY_TEST='excluded')
+        environ = dict(PATH=os.environ['PATH'], HOME='/nonexistent', MW_TEST='excluded')
         with patch.object(os, 'environ', environ), patch.object(pi.subprocess, 'Popen', side_effect=offline) as popen:
             with pi.session(SPEC) as subject:
                 self.assertIsNone(subject.identity['response_model'])

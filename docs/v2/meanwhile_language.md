@@ -249,6 +249,47 @@ deliver alarm { message: item:TimedAlarm.message }
 
 `query` 与 `view` 共用只读语法，但保留不同的声明类别，不允许同名。查询体按书写顺序生成 `QueryStmt`，不自行移动过滤器。`scan` 对应 `index_range`，必须指定 `limit`；`first` 对应 `index_min`。`prefix` 按索引键顺序匹配，后续 `gt`、`lte` 分别是开下界和闭上界。`project` 输出一行的字段，不是提前退出的 `return`。
 
+### 用 `guide` 引导操作
+
+每个包至多声明一个顶层 `guide`。`action`、`query` 和 `view` 也可在体内开头各写一个，放在 `guard`、`scan` 或 `project` 之前。下面是独立文件 `checklist.mw`，可用 `mwc check checklist.mw --summary` 检查：
+
+```mw
+pack demo.checklist @1
+component Done on node { result: str }
+
+guide {
+    title: "核对清单"
+    focus: { item: node default "a" }
+    entry: [Status]
+    lenses: { detail: { label: "核对结果" when: item has Done views: [Memo] } }
+    note when item lacks Done: "尚未核对。"
+}
+
+view Status(item: node) {
+    project { done: item has Done }
+}
+view Memo(target: node) {
+    guide { alias: "memo" bind: { target: item } fields: { result: "结果" } }
+    project { result: target:Done.result }
+}
+action Finish(item: node, result: str) requires write {
+    guide {
+        alias: "finish" label: "完成核对" when: item lacks Done
+        params: { result: "填写核对结果" } confirm: true
+    }
+    guard item lacks Done and len(result) > 0
+    patch item:Done { result }
+}
+```
+
+- 本例的 `item` 默认指向已有节点 `a`，不会创建节点。假设工作区锁定了这个根包，唯一作用域中有裸节点 `a`。`client/mw look` 展示入口 `Status`、提示“尚未核对。”和 `finish`。`client/mw act finish --info` 可查看参数；完成核对并提交后，提示和动作从入口消失，`client/mw lens detail` 可查看结果。
+- 入口和视角中的必填参数必须能从焦点绑定。同名兼容参数自动绑定；异名写 `bind: { 参数名: 焦点名 }`。直接查询时需显式传异名参数，如 `client/mw query memo target=a`。动作别名在动作中唯一，查询与视图共用另一张别名表。
+- `when` 在授权快照上求值，只用合并后的焦点变量作为参数，结果必须是 `bool`。它控制引导展示，不替代权限和 `guard`。`confirm: true` 要求 [Go 客户端](../../client/README.md)在提交前取得明确确认，不是新的服务端权限。
+
+包级还可写职责 `role`、规则 `rules` 和组件说明 `components`。引导文本和规范化的条件表达式参与包摘要；编译摘要只提供静态信息，不代表当前可操作列表。详见[引导元数据契约](v2_frozen_contracts.md#启发式提示词元数据增补)。
+
+更多示例（剧情源码含剧透）：[雾港来信](../../packs/story/harbor/blueprint.mw)按调查进度显示动作，[山脊客运驿站](../../packs/story/nightbus/blueprint.mw)按乘客位置切换可用视角，[提现审核](examples/withdrawal.mw)用可选焦点选择单据，[API 变更协作](../../packs/km/collab/blueprint.yaml)用 YAML 声明交接与进度视角。
+
 ### 创建实体与挂载组件
 
 `create` 只指定实体种类、局部绑定和字符串 ID。创建边还要指定两个已有节点作为端点。组件一律用 `patch` 挂载，首次挂载时须给出全部没有默认值的字段。
@@ -391,7 +432,7 @@ view Clock(clock: node) {
 
 ## 6. 核心文法骨架
 
-下列 EBNF 约定引号为字面符号，`[]` 为可选，`{}` 为重复。`list(X)` 表示逗号分隔、可带尾逗号的非空列表。`expr` 按第 3 节解析，包含 `access`。`refExpr` 的结果必须是实体引用；`slot` 最后一段必须是存储字段，`call` 最后一段必须是动作。显示主要产生式，不是解析器实现。
+下列 EBNF 约定引号为字面符号，`[]` 为可选，`{}` 为重复。`list(X)` 表示逗号分隔、可带尾逗号的非空列表。`expr` 按第 3 节解析，包含 `access`。`refExpr` 的结果必须是实体引用；`slot` 最后一段必须是存储字段，`call` 最后一段必须是动作。显示主要产生式，不是解析器实现。`packGuide`、`actionGuide`、`viewGuide` 分别表示[对应位置的引导块](#用-guide-引导操作)。
 
 ```ebnf
 file      = "pack" path "@" uint { "use" path "@" uint } { decl } EOF ;
@@ -401,7 +442,7 @@ type      = ( name | "[" type "]" ) [ "?" ] ;
 params    = "(" [ list(id ":" type) ] ")" ;
 record    = "{" [ list(id [ ":" expr ]) ] "}" ;
 decl      = component | facet | enum | index | hook | event
-          | function | native | action | reaction | query ;
+          | function | native | action | reaction | query | packGuide ;
 native    = "native" "fn" id params "->" type ;
 component = "component" id "on" ("node" | "edge" | "any") [ "indexed" ]
             [ "requires" list(name) ] "{" [ list(field) ] "}" ;
@@ -413,7 +454,7 @@ hook      = "hook" id params "->" type "reduce" id ;
 event     = "event" id params ;
 function  = "fn" id params [ "on" id ] result ;
 result    = "->" type "{" "return" expr "}" ;
-action    = "action" id params [ "on" id ] "requires" perm "{" { "guard" expr [ "else" string ] } { stmt } "}" ;
+action    = "action" id params [ "on" id ] "requires" perm "{" [ actionGuide ] { "guard" expr [ "else" string ] } { stmt } "}" ;
 reaction  = "on" name [ "when" expr ] block ;
 block     = "{" { stmt } "}" ;
 args      = "(" [ list(expr) ] ")" ;
@@ -435,7 +476,7 @@ stmt      = "check" expr | "patch" refExpr ":" name record | "set" slot "=" expr
           | "step" slot "to" expr "using" name [ "hook" name ] "limit" uint block
           | "for" "node" "in" expr ("->" | "<-" | "<->") name [ "via" expr ] [ "where" expr ]
             ("scan" | "depth") uint "limit" uint block ;
-query     = ("query" | "view") id params "{" [ source ] "project" [ "where" expr ] record "}" ;
+query     = ("query" | "view") id params "{" [ viewGuide ] [ source ] "project" [ "where" expr ] record "}" ;
 source    = "scan" name bounds "limit" uint | "first" name bounds ;
 bounds    = [ "prefix" "(" list(expr) ")" ] [ "gt" expr ] [ "lte" expr ] ;
 ```
