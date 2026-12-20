@@ -26,6 +26,7 @@ pub(super) enum Mode<'a> {
 /// parser owns the cursor, lookahead and pending marks for each source.
 struct Unit {
     parsed: Parsed,
+    initializers: Body,
     reactions: usize,
     qualifier_budget: usize,
 }
@@ -39,16 +40,34 @@ impl Unit {
                 declarations: Vec::new(),
                 members: Vec::new(),
             },
+            initializers: Vec::new(),
             reactions: 0,
             qualifier_budget: 8 << 20,
         }
+    }
+
+    // A package has one initializer, in the same order as its source files.
+    // Running it is an explicit transaction, never a side effect of loading.
+    fn finish(mut self) -> Parsed {
+        if !self.initializers.is_empty() {
+            self.parsed.declarations.push(Declaration {
+                section: "actions".into(),
+                name: "Initialize".into(),
+                spec: object([
+                    ("params", plain(json!({}))),
+                    ("required_perm", plain("write")),
+                    ("body", Node::Body(self.initializers)),
+                ]),
+            });
+        }
+        self.parsed
     }
 }
 
 pub(super) fn parse(tokens: &[Token<'_>]) -> Result<Parsed, Diagnostic> {
     let mut unit = Unit::new(tokens.first().map_or(Span::START, |t| t.span));
     Parser::new(tokens, &mut unit, Mode::Standalone)?.document(None)?;
-    Ok(unit.parsed)
+    Ok(unit.finish())
 }
 
 pub(super) fn package(header: &crate::package::Header, files: &[(&str, &str)]) -> PResult<Parsed> {
@@ -70,7 +89,7 @@ pub(super) fn package(header: &crate::package::Header, files: &[(&str, &str)]) -
         let tokens = lexer::scan(source, false, index + 1)?;
         Parser::new(&tokens, &mut unit, Mode::Member(files))?.document(None)?;
     }
-    Ok(unit.parsed)
+    Ok(unit.finish())
 }
 
 /// Editor mode only: never publish a partial document as a successful parse.

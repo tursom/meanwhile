@@ -59,9 +59,10 @@ component ClockBench on node {}
 // 建立双向可通行路线
 event LinkScenes(a: node, b: node, route_id: str, open: bool)
 on LinkScenes {
-    create edge from event.a to event.b as door id event.route_id
-    patch door:std.spatial::Passage { open: event.open }
-    patch door:std.spatial::Route { a: event.a, b: event.b, bidirectional: true }
+    edge door from event.a to event.b id event.route_id {
+        std.spatial::Passage { open: event.open }
+        std.spatial::Route { a: event.a, b: event.b, bidirectional: true }
+    }
 }
 
 // 建站：初始化山脊客运驿站 7 个初始场景、站务设施与内部通路
@@ -73,18 +74,12 @@ action InitStation(ward: node) requires author {
     }
     guard ward lacks std.spatial::Scene
     patch ward:std.spatial::Scene { name: "值班宿房" }
-    create node as hall id "hall"
-    patch hall:std.spatial::Scene { name: "东厅" }
-    create node as nursery id "nursery"
-    patch nursery:std.spatial::Scene { name: "驿站菜棚" }
-    create node as skylight id "skylight"
-    patch skylight:std.spatial::Scene { name: "报班信号房" }
-    create node as gallery id "gallery"
-    patch gallery:std.spatial::Scene { name: "传声管廊" }
-    create node as platform id "platform"
-    patch platform:std.spatial::Scene { name: "西侧车台" }
-    create node as yard id "yard"
-    patch yard:std.spatial::Scene { name: "修车棚" }
+    node hall { std.spatial::Scene { name: "东厅" } }
+    node nursery { std.spatial::Scene { name: "驿站菜棚" } }
+    node skylight { std.spatial::Scene { name: "报班信号房" } }
+    node gallery { std.spatial::Scene { name: "传声管廊" } }
+    node platform { std.spatial::Scene { name: "西侧车台" } }
+    node yard { std.spatial::Scene { name: "修车棚" } }
 
     patch ward:Landmark { root: ward, note: "驿站值班宿舍，门闩槽里有干灰" }
     patch hall:Landmark { root: ward, note: "过路客歇脚厅，桌上有温汤与空白便笺" }
@@ -99,17 +94,20 @@ action InitStation(ward: node) requires author {
     // 同时发出的三色报班脉冲中，紫带 (0.753 s) 与绿带 (1.114 s) 已到，红带 (1.888 s) 仍在途中，
     // 普通挂钟与纸带机即可分辨秒级先后；精密测距与正定度规对表台留给山外总站/钟楼挂载。
     patch skylight:SignalDesk { clock_ns: 1500000000 }
-    create node as beacon_violet id "beacon_violet"
-    patch beacon_violet:SignalPulse {
-        desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 799, band: "紫带", pattern: "短、短、长、短",
+    node beacon_violet {
+        SignalPulse {
+            desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 799, band: "紫带", pattern: "短、短、长、短",
+        }
     }
-    create node as beacon_green id "beacon_green"
-    patch beacon_green:SignalPulse {
-        desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 668, band: "绿带", pattern: "短、短、长、短",
+    node beacon_green {
+        SignalPulse {
+            desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 668, band: "绿带", pattern: "短、短、长、短",
+        }
     }
-    create node as beacon_red id "beacon_red"
-    patch beacon_red:SignalPulse {
-        desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 468, band: "红带", pattern: "短、短、长、短",
+    node beacon_red {
+        SignalPulse {
+            desk: skylight, sent_at_ns: 0, dist_m: 300000000, k_milli: 468, band: "红带", pattern: "短、短、长、短",
+        }
     }
     // 普通小站修车棚不预挂 ClockBench；走出驿站去到光学钟楼/高速邮轨总站/测绘发射场时再用 InstallFacility 挂载。
 
@@ -157,8 +155,7 @@ action ExpandPlace(
         params: { origin: "既有地标", place_id: "新地点 ID", route_id: "新通路 ID", open: "通路是否开放" }
     }
     guard origin has Landmark and len(place_id) > 0 and len(route_id) > 0 and len(name) > 0
-    create node as place id place_id
-    patch place:std.spatial::Scene { name }
+    node place id place_id { std.spatial::Scene { name } }
     patch place:Landmark { root: origin:Landmark.root, note }
     emit LinkScenes { a: origin, b: place, route_id, open }
 }
@@ -233,14 +230,15 @@ action RecordNote(
     }
     guard passenger has PassengerCard and len(text) > 0
     let seq = passenger:PassengerCard.note_count + 1
-    create node as entry id note_id
-    patch entry:JournalEntry {
-        owner: passenger,
-        seq,
-        place: passenger:std.spatial::Spatial.scene:std.spatial::Scene.name,
-        section,
-        kind,
-        text,
+    node entry id note_id {
+        JournalEntry {
+            owner: passenger,
+            seq,
+            place: passenger:std.spatial::Spatial.scene:std.spatial::Scene.name,
+            section,
+            kind,
+            text,
+        }
     }
     set passenger:PassengerCard.note_count = seq
 }
@@ -280,13 +278,14 @@ action RecordLore(
         params: { summary: "保留地点、专名和可复用的客观细节，传闻标明出处。" }
     }
     guard place has Landmark and len(entry_id) > 0 and len(title) > 0 and len(summary) > 0
-    create node as entry id entry_id
-    patch entry:LoreEntry {
-        root: place:Landmark.root,
-        place: place:std.spatial::Scene.name,
-        category,
-        title,
-        summary,
+    node entry id entry_id {
+        LoreEntry {
+            root: place:Landmark.root,
+            place: place:std.spatial::Scene.name,
+            category,
+            title,
+            summary,
+        }
     }
 }
 
@@ -406,9 +405,10 @@ action EmitSignal(
     let desk = passenger:std.spatial::Spatial.scene
     let travel = pulse_travel_ns(dist_m, k_milli)
     check travel <= 9223372036854775807 - desk:SignalDesk.clock_ns
-    create node as pulse id signal_id
-    patch pulse:SignalPulse {
-        desk, sent_at_ns: desk:SignalDesk.clock_ns, dist_m, k_milli, band, pattern,
+    node pulse id signal_id {
+        SignalPulse {
+            desk, sent_at_ns: desk:SignalDesk.clock_ns, dist_m, k_milli, band, pattern,
+        }
     }
 }
 
@@ -431,9 +431,10 @@ action SeedSignal(
     guard len(signal_id) > 0 and len(band) > 0 and len(pattern) > 0
     let travel = pulse_travel_ns(dist_m, k_milli)
     check travel <= 9223372036854775807 - sent_at_ns
-    create node as pulse id signal_id
-    patch pulse:SignalPulse {
-        desk: place, sent_at_ns, dist_m, k_milli, band, pattern,
+    node pulse id signal_id {
+        SignalPulse {
+            desk: place, sent_at_ns, dist_m, k_milli, band, pattern,
+        }
     }
 }
 
@@ -509,12 +510,13 @@ action DispatchRun(
         speed_mps <= 300000 => round_s <= 10000000,
         _ => round_s <= 1000000,
     } else "运行时长超出比对台量程"
-    create node as run id run_id
-    patch run:ClockRun {
-        bench: passenger:std.spatial::Spatial.scene,
-        speed_mps,
-        round_s,
-        seal,
+    node run id run_id {
+        ClockRun {
+            bench: passenger:std.spatial::Spatial.scene,
+            speed_mps,
+            round_s,
+            seal,
+        }
     }
 }
 

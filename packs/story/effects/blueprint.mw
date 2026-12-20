@@ -66,9 +66,10 @@ action TestImpression(
         lost_item == "提篮" => "05:40，从阿婆手里接过豆浆，在库外拉门送饭。连翻七页。",
         _ => "05:39，困在冷库里，内把手空转，指尖结霜。连翻七页。",
     }
-    create node as slip id copy_id
-    patch slip:CarbonCopy {
-        owner: investigator, trial_number, lost_item, claim_document, signature, person_in_impression, paper_vision
+    node slip id copy_id {
+        CarbonCopy {
+            owner: investigator, trial_number, lost_item, claim_document, signature, person_in_impression, paper_vision
+        }
     }
     patch investigator:InventoryLedger {
         trial_count: trial_number, slots_remaining: investigator:InventoryLedger.slots_remaining - 1

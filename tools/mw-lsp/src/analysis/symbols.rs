@@ -60,7 +60,7 @@ impl Symbol {
             "event" | "on" => 24,
             "enum" | "extend" => 10,
             "field" => 8,
-            "parameter" => 13,
+            "parameter" | "value" => 13,
             "index" => 20,
             _ if self.owner.is_some() => 6,
             _ => 12,
@@ -277,6 +277,17 @@ fn declaration(syntax: &SourceAnalysis<'_>, item: &SourceItem, file: usize) -> S
         "event" => "event",
         "hook" => "hook",
         "action" => "action",
+        "node" | "edge" => {
+            let Some(i) = at(Role::Entity).filter(|&i| i < end) else {
+                return Symbol::default();
+            };
+            return Symbol {
+                file,
+                complete: item.complete,
+                whole: Some(span(start, end)),
+                ..Symbol::local(text(i), text(start), Some(tokens[i].span))
+            };
+        }
         "fn" | "native" => "fn",
         "on" => "on",
         "view" => "view",

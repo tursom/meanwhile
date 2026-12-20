@@ -48,7 +48,15 @@ async function staticFeatures(doc) {
   await execute('editor.action.insertSnippet', { langId: 'meanwhile-mw', name: '动作' });
   assert.match(doc.getText(), /action Act\(actor: node\) requires write/);
   await execute('leaveSnippet');
-  console.log('PASS: MW association, line comments, contributed snippet');
+  for (const [name, expected] of [
+    ['创建节点', /node room id roomId \{\s+Name \{ label: "Hall" \}/],
+    ['创建边', /edge door from origin to room id doorId \{\s+Passage \{ open: true \}/],
+  ]) {
+    await execute('editor.action.insertSnippet', { langId: 'meanwhile-mw', name });
+    assert.match(doc.getText(), expected);
+    await execute('leaveSnippet');
+  }
+  console.log('PASS: MW association, line comments, contributed snippets');
 }
 
 async function providers(root, main) {
@@ -90,8 +98,8 @@ async function directoryPackage(root) {
   const dir = `${root}/local`;
   const header = "[package]\nname='local'\nversion=1\n[dependencies]\n'demo.library'=1";
   await write(`${dir}/pack.toml`, header);
-  await write(`${dir}/model.mw`, 'component Wallet on node { amount: int }');
-  await write(`${dir}/read.mw`, 'fn read(a: node) -> int { return a:Wallet.amount }');
+  await write(`${dir}/model.mw`, 'component Wallet on node { amount: int }\nnode seed { Wallet { amount: 1 } }');
+  await write(`${dir}/read.mw`, 'fn read(a: node) -> int { return a:Wallet.amount }\nnode copy { Wallet { amount: read(seed) } }');
   const manifest = await workspace.openTextDocument(`${dir}/pack.toml`);
   const read = await workspace.openTextDocument(`${dir}/read.mw`);
   await window.showTextDocument(manifest, { preview: false });
@@ -99,6 +107,9 @@ async function directoryPackage(root) {
   assert.match(await check(), /检查通过/);
   const target = await definition(read, 'Wallet.am');
   assert.equal(target.uri.fsPath, `${dir}/model.mw`);
+  const seed = await definition(read, 'read(se');
+  assert.equal(seed.uri.fsPath, `${dir}/model.mw`);
+  assert.equal(seed.range.start.line, 1);
   const dependency = await definition(manifest, "'demo.li");
   assert.equal(dependency.uri.fsPath, `${root}/packs/demo/lib/blueprint.mw`);
   await edit(manifest, header.replace('demo.library', 'demo.missing'));

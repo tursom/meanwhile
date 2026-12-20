@@ -51,11 +51,12 @@ action TryFormation(
     let erased_memory = match attempt_number {
         1 => "进山时的合影", 2 => "过索桥的午后", 3 => "大本营的生日宴", 4 => "昨夜帐里的谈心", _ => "今早的告别"
     }
-    create node as rubbing id sheet_id
-    patch rubbing:KnotRubbing {
-        team_member: investigator, attempt_number, leader, middle, last_climber, listener, knot_count,
-        white_knot_positions, remembers_four: front_partner, remembers_only_three: rear_partner, erased_memory,
-        echo,
+    node rubbing id sheet_id {
+        KnotRubbing {
+            team_member: investigator, attempt_number, leader, middle, last_climber, listener, knot_count,
+            white_knot_positions, remembers_four: front_partner, remembers_only_three: rear_partner, erased_memory,
+            echo,
+        }
     }
     patch investigator:MountainSaddle {
         attempts_used: attempt_number, knot_count, white_knot_positions, front_partner, rear_partner,

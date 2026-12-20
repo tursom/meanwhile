@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { ArrowRight, Plus, Trash2, Wand2 } from 'lucide-react'
 import { BLOCK_KIND_LABELS, type BlockKind, type MwDraft } from './mwModel'
 import {
-  buildActionBlock, buildFlowGraph, conditionToSentence, effectToSentence,
+  buildActionBlock, buildFlowGraph, conditionToSentence, effectToSentence, extractLabel,
   type BuilderCondition, type BuilderEffect, type SimpleActionSpec,
 } from './mwBlocks'
 import { ActionVisualView } from './ActionVisualView'
@@ -233,10 +233,7 @@ export function RulesBuilder({
       groupedBlocks.map(([kind, items]) => <div className="lib-group" key={kind}>
         <div className="lib-group-title">{BLOCK_KIND_LABELS[kind]} · {items.length}</div>
         {items.map(block => {
-          const labelMatch = (block.kind === 'action' || block.kind === 'view')
-            ? block.source.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/)
-            : null
-          const displayLabel = labelMatch ? labelMatch[1] : ''
+          const displayLabel = block.kind === 'action' || block.kind === 'view' ? extractLabel(block.source) : ''
           const supportsLogic = block.kind === 'action' || block.kind === 'on'
           const defaultMode: 'cards' | 'logic' = block.kind === 'action' && isBulkInitAction(block.source) ? 'cards' : 'logic'
           const mode = viewModeOverrides[block.id] ?? defaultMode

@@ -20,15 +20,21 @@ CLOCK = 'std.time_stepped.'
 BATTLE = 'demo.battle.'
 
 
-def test_builtin_mw_identifiers_are_ascii():
-    # A convention for shipped scripts, not a restriction on the MW language.
+def test_builtin_and_documented_mw_identifiers_are_ascii():
+    # Repository convention only. Comments and user-facing strings may be localized.
     text = re.compile(r"""//[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'""")
-    for path in sorted((ROOT / 'packs').glob('*/*/*.mw')):
-        if path.name != 'blueprint.mw' and not (path.parent / 'pack.toml').is_file():
-            continue
-        code = text.sub('', path.read_text(encoding='utf-8'))
-        for lineno, line in enumerate(code.splitlines(), 1):
-            assert line.isascii(), f'{path}:{lineno}: {line.strip()}'
+    paths = [p for p in (ROOT / 'packs').glob('*/*/*.mw')
+             if p.name == 'blueprint.mw' or (p.parent / 'pack.toml').is_file()]
+    paths.extend((ROOT / 'docs/v2/examples').rglob('*.mw'))
+    paths.extend((ROOT / 'docs/v2').rglob('*.md'))
+    paths.extend(ROOT / name for name in ('README.md', 'editors/vscode/README.md', 'tools/mw-lsp/README.md'))
+    for path in sorted(paths):
+        in_mw = path.suffix == '.mw'
+        for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+            if path.suffix == '.md' and line.lstrip().startswith('```'):
+                in_mw = line.strip() == '```mw'
+            elif in_mw:
+                assert text.sub('', line).isascii(), f'{path}:{lineno}: {line.strip()}'
 
 
 def load_mw(path, source):
@@ -336,6 +342,143 @@ def test_member_is_not_a_public_command(battle):
     assert status(battle, 1, 'fighter') == [{'hp': 8, 'alive': True}]
 
 
+def test_entity_initialization_is_explicit_atomic_and_preserves_parallel_edges():
+    doc, _ = load_mw('rooms.mw', '''pack demo.rooms @1
+        component Name on node { label: str }
+        component Next on node requires Name { room: node }
+        component Passage on edge indexed { open: bool = true }
+        component Locked on edge requires Passage {}
+        index by_label on Name order by (label, entity_id)
+
+        node b { Name { label: "B" } }
+        node a { Next { room: b } Name { label: "A" } }
+        edge front from a to b { Passage { open: false } Locked {} }
+        edge back from a to b { Passage {} }
+        view Rooms() {
+            scan by_label limit 8
+            project { label: node:Name.label }
+        }
+        view Doors(src: node) {
+            project {
+                next: src:Next.room:Name.label,
+                opened: exists src -[door:Passage]-> src:Next.room where door:Passage.open,
+                locked: exists src -[door:Passage]-> src:Next.room where door has Locked,
+                both: exists src -[door:Passage]-> src:Next.room where door has Locked and door:Passage.open,
+            }
+        }
+    ''')
+    service = workspace(doc)
+    assert query(service, 0, 'demo.rooms.Rooms') == []
+    commit(service, 0, 'demo.rooms.Initialize')
+    assert query(service, 1, 'demo.rooms.Rooms') == [{'label': 'A'}, {'label': 'B'}]
+    assert query(service, 1, 'demo.rooms.Doors', src=node('a')) == [
+        dict(next='B', opened=True, locked=True, both=False)]
+
+    # A collision on a later entity must not publish any earlier creations.
+    conflict = workspace(doc, initial_nodes={'s': ['a']})
+    with pytest.raises(MeanwhileError) as rejected:
+        apply(conflict, 1, 'demo.rooms.Initialize')
+    assert rejected.value.code == ErrorCode.GUARD_REJECTED
+    assert query(conflict, 1, 'demo.rooms.Rooms') == []
+
+
+def test_entity_statements_in_member_loops_use_explicit_ids_and_local_bindings():
+    doc, _ = load_mw('copies.mw', '''pack demo.copies @1
+        component Root on node {}
+        component Source on edge indexed { key: str, amount: int }
+        component Copy on node { value: int }
+        component Origin on node { item: node }
+        component Derived on edge indexed {}
+        node root { Root {} }
+        node a {}
+        node b {}
+        edge first from root to a { Source { key: "one", amount: 1 } }
+        edge second from root to b { Source { key: "two", amount: 2 } }
+
+        action Duplicate() on Root requires write {
+            for link in self -> Source scan 3 limit 2 {
+                node copy id link:Source.key {
+                    Copy { value: link:Source.amount + 10 }
+                    Origin { item: link.target() }
+                }
+                edge relation from link.target() to copy id link:Source.key { Derived {} }
+                check relation.target() == copy
+            }
+        }
+        action Run(root: node) requires write { call root:Root.Duplicate() }
+        view Read(item: node) {
+            project { value: item:Copy.value, linked: exists item:Origin.item -[:Derived]-> item }
+        }
+    ''')
+    service = workspace(doc)
+    commit(service, 0, 'demo.copies.Initialize')
+    commit(service, 1, 'demo.copies.Run', root=node('root'))
+    for key, value in [('one', 11), ('two', 12)]:
+        assert query(service, 2, 'demo.copies.Read', item=node(key)) == [dict(value=value, linked=True)]
+
+
+def test_runtime_architecture_describes_its_own_transaction():
+    path = ROOT / 'docs/v2/examples/runtime.mw'
+    doc, _ = load_mw(path, path.read_text(encoding='utf8'))
+    service = workspace(doc)
+    writer = token('user_write', 'write')
+
+    def build(request_id, *, preview=False):
+        return ApplyRequest(expected_rev=0, token=writer, batch=dict(
+            request_id=request_id, preview=preview,
+            commands=[dict(scope='s', action='demo.runtime.Initialize', args={}),
+                      dict(scope='s', action='demo.runtime.Probe',
+                           args=dict(writer=node('tx'), store=node('store')))]))
+
+    def pause_at_barrier(request):
+        pending = service.apply('test', request)
+        assert pending['status'] == 'suspended'
+        barrier, = pending['barriers']
+        assert barrier['reason'] == 'before_commit'
+        assert unpack_value(barrier['input_slice']) == {'visibleInTx': True}
+        assert query(service, 0, 'demo.runtime.Catalog') == []
+        reply = dict(kind='barrier_replies', replies={barrier['task_id']: dict(t='bool', v=True)})
+        return ResumeRequest(token=writer, continuation=pending['continuation'], payload=reply)
+
+    preview = pause_at_barrier(build('runtime', preview=True))
+    checked = service.resume('test', preview)
+    assert checked['status'] == 'committed' and checked['revision'] == 0
+    assert query(service, 0, 'demo.runtime.Catalog') == []
+
+    # Two writers can pause on the same revision, but only one can publish from it.
+    other = pause_at_barrier(build('other'))
+    request = build('runtime')
+    done = service.resume('test', pause_at_barrier(request))
+    assert done['status'] == 'committed' and done['revision'] == 1
+    with pytest.raises(MeanwhileError) as stale:
+        service.resume('test', other)
+    assert stale.value.code == ErrorCode.VERSION_CONFLICT
+
+    replay = service.apply('test', request)
+    assert replay['replayed'] and replay['revision'] == 1
+    catalog = query(service, 1, 'demo.runtime.Catalog')
+    assert len(catalog) == 10
+    assert {row['name'] for row in catalog if row['layer'] == 'execution'} == {
+        'TransactionPipeline', 'QueryEngine'}
+
+    def consumers(provider, operation):
+        rows = query(service, 1, 'demo.runtime.Consumers', provider=node(provider),
+                     operation=dict(t='str', v=operation))
+        return {row['name'] for row in rows}
+
+    assert consumers('store', 'commit') == {'TransactionPipeline'}
+    assert consumers('store', 'get_receipt') == {'TransactionPipeline'}
+    assert consumers('store', 'open_snapshot') == {'meanwhile_v2', 'RuntimeEngine', 'TransactionPipeline'}
+    assert consumers('store', 'authorized_read') == set()
+    executors = {'QueryEngine', 'TransactionPipeline'}
+    assert consumers('packs', 'read_plan') == executors
+    assert consumers('view', 'authorized_read') == executors | {'ScalarVm'}
+    assert consumers('engine', 'suspend') == consumers('vm', 'evaluate') == executors
+    assert consumers('tx', 'resume') == consumers('query', 'resume') == {'RuntimeEngine'}
+    assert query(service, 1, 'demo.runtime.Dependencies', consumer=node('view')) == [
+        {'name': 'Snapshot'}, {'name': 'WorkingSetOverlay'}]
+
+
 def test_withdrawal_example_freezes_once_and_rejects_late_receipts():
     path = ROOT / 'docs/v2/examples/withdrawal.mw'
     doc, _ = load_mw(path, path.read_text(encoding='utf8'))
@@ -346,45 +489,49 @@ def test_withdrawal_example_freezes_once_and_rejects_late_receipts():
         return dict(t='str', v=s)
 
     yes = dict(t='bool', v=True)
-    switches = {pack + '提现开关': dict(C端=yes, B端=yes)}
+    switches = {pack + 'WithdrawalSettings': dict(consumerEnabled=yes, businessEnabled=yes)}
     entities = {
-        'site': {**switches, pack + '计费口径': dict(从申请额扣=yes, 舍入偏移=number(50))},
-        'shop': {**switches, pack + '商户': dict(平台=platform)},
-        'op': {pack + '审核岗': dict(商家=merchant)},
-        'user': {pack + '实名': dict(姓名=text('测试用户'))},
-        'wallet': {pack + '钱包': dict(户主=user, 商家=merchant, 端=text('C端'),
-                                      可提分=number(30000), 冻结分=number(0))},
+        'site': {**switches, pack + 'FeePolicy': dict(deductFromAmount=yes, roundingOffset=number(50))},
+        'shop': {**switches, pack + 'Merchant': dict(platform=platform)},
+        'op': {pack + 'Reviewer': dict(merchant=merchant)},
+        'user': {pack + 'VerifiedIdentity': dict(name=text('测试用户'))},
+        'wallet': {pack + 'Wallet': dict(owner=user, merchant=merchant, accountType=text('consumer'),
+                                        availableCents=number(30000), frozenCents=number(0))},
     }
     service = workspace(doc, initial_nodes={'s': list(entities)}, initial_components={'s': entities})
     ops = token('user_write', 'write', 'approve')
     sync = token('background_sync', 'write', 'system_sync')
-    request = dict(申请人=user, 账户=wallet, 单号=text('order'), 账号=text('test'), 姓名=text('测试用户'))
+    request = dict(applicant=user, account=wallet, orderId=text('order'), payoutAccount=text('test'), name=text('测试用户'))
     with pytest.raises(MeanwhileError, match='超出单笔限额') as rejected:
-        apply(service, 1, pack + '提交提现', **request, 申请分=number(199))
+        apply(service, 1, pack + 'SubmitWithdrawal', **request, amountCents=number(199))
     assert rejected.value.code == ErrorCode.GUARD_REJECTED and not rejected.value.written
-    commit(service, 1, pack + '提交提现', **request, 申请分=number(10000))
+    commit(service, 1, pack + 'SubmitWithdrawal', **request, amountCents=number(10000))
 
-    def check(rev, status):
-        assert query(service, rev, pack + '申请结果页', 单=order) == [
-            dict(结果=status, 申请分=10000, 手续费分=100, 实付分=9900)]
-        assert query(service, rev, pack + '提现入口', 账户=wallet) == [dict(显示=True, 可提分=20000)]
+    def check(rev, result):
+        assert query(service, rev, pack + 'WithdrawalResult', order=order) == [
+            dict(result=result, amountCents=10000, feeCents=100, netCents=9900)]
+        assert query(service, rev, pack + 'WithdrawalEntry', account=wallet) == [
+            dict(visible=True, availableCents=20000)]
 
     check(2, '审核中')
-    payout = dict(操作人=operator, 单=order, 选定渠道=text('支付宝'))
-    commit(service, 2, pack + '自动打款', auth=ops, **payout, 尝试号=text('first'))
-    callback = dict(单=order, 实际渠道=text('支付宝'), 金额分=number(9900))
-    failure = apply(service, 3, pack + '代付明确失败', auth=sync, **callback, 尝试=node('first'), 原因=text('已拒付'))
-    assert [d['channel'] for d in failure['deliveries']] == ['通知运营']
+    payout = dict(operator=operator, order=order, channel=text('alipay'))
+    commit(service, 2, pack + 'StartPayout', auth=ops, **payout, attemptId=text('first'))
+    callback = dict(order=order, actualChannel=text('alipay'), amountCents=number(9900))
+    failure = apply(service, 3, pack + 'RecordPayoutFailure', auth=sync, **callback,
+                    attempt=node('first'), reason=text('已拒付'))
+    assert [d['channel'] for d in failure['deliveries']] == ['NotifyOperations']
     check(4, '审核中')
-    commit(service, 4, pack + '自动打款', auth=ops, **payout, 尝试号=text('second'))
+    commit(service, 4, pack + 'StartPayout', auth=ops, **payout, attemptId=text('second'))
     with pytest.raises(MeanwhileError) as late:
-        apply(service, 5, pack + '代付成功', auth=sync, **callback, 尝试=node('first'), 流水号=text('old'))
+        apply(service, 5, pack + 'RecordPayoutSuccess', auth=sync, **callback,
+              attempt=node('first'), transferId=text('old'))
     assert late.value.code == ErrorCode.GUARD_REJECTED
     check(5, '审核中')
-    success = apply(service, 5, pack + '代付成功', auth=sync, **callback, 尝试=node('second'), 流水号=text('ok'))
-    assert [d['channel'] for d in success['deliveries']] == ['通知申请人']
+    success = apply(service, 5, pack + 'RecordPayoutSuccess', auth=sync, **callback,
+                    attempt=node('second'), transferId=text('ok'))
+    assert [d['channel'] for d in success['deliveries']] == ['NotifyApplicant']
     check(6, '已打款')
-    assert query(service, 6, pack + '待处理尝试') == []
+    assert query(service, 6, pack + 'PendingAttempts') == []
 
 
 def test_edge_authorization_does_not_combine_parallel_grants():
@@ -392,8 +539,7 @@ def test_edge_authorization_does_not_combine_parallel_grants():
     component 授权 on edge indexed { 有效: bool, 额度: int }
     component 归属 on node { 商家: node }
     action 分配(人: node, 店: node, 编号: str, 有效: bool, 额度: int) requires write {
-        create edge from 人 to 店 as 边 id 编号
-        patch 边:授权 { 有效, 额度 }
+        edge 边 from 人 to 店 id 编号 { 授权 { 有效, 额度 } }
         check 边.source() == 人 and 边.target() == 店
     }
     fn 允许(人: node, 单: node, 金额: int) -> bool {

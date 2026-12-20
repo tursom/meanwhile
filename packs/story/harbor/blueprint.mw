@@ -127,9 +127,10 @@ action TestPorthole(investigator: node, porthole_number: int, water_used: WaterT
         0 => "白纸，只有水印。", 2 => "邵平把船票的另一半贴在玻璃上。他身后的肋骨还在长。",
         _ => "铜牌钉在一根肋骨上。肋骨后面，几千艘船在同一次呼吸里起伏。",
     }
-    create node as strip id strip_id
-    patch strip:TestStrip {
-        investigator, trial_number, porthole_number, water_used, cabin_number, observation
+    node strip id strip_id {
+        TestStrip {
+            investigator, trial_number, porthole_number, water_used, cabin_number, observation
+        }
     }
     patch investigator:Darkroom {
         trial_count: trial_number, sheets_remaining: investigator:Darkroom.sheets_remaining - 1

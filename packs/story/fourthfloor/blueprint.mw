@@ -154,15 +154,16 @@ on ShiftChanged {
         event.activity == "睡觉" => "醒来，枕边有交班条。", _ => event.activity,
     }
     let slip_id = slip_id_for_shift(shift_number)
-    create node as slip id slip_id
-    patch slip:ShiftStub {
-        owner: person, shift_number, starting_location, activity: event.activity,
-        stairwell_side: event.stairwell_side, watch_minutes: shift_number * 30 - 30,
-        step_count: match { not passable or event.activity != "量梯" => 0, door == "402" => 18, _ => 9 }, door, mark,
-        account, final_location,
-        wall_clock_minutes: shift_number * 30, camera_direction, camera_view, recorded_mark, qiao_post, qiao_report,
-        qiao_note, qiao_mark: door_mark(person, qiao_report), shi_post, shi_report,
-        shi_mark: door_mark(person, shi_report),
+    node slip id slip_id {
+        ShiftStub {
+            owner: person, shift_number, starting_location, activity: event.activity,
+            stairwell_side: event.stairwell_side, watch_minutes: shift_number * 30 - 30,
+            step_count: match { not passable or event.activity != "量梯" => 0, door == "402" => 18, _ => 9 }, door, mark,
+            account, final_location,
+            wall_clock_minutes: shift_number * 30, camera_direction, camera_view, recorded_mark, qiao_post, qiao_report,
+            qiao_note, qiao_mark: door_mark(person, qiao_report), shi_post, shi_report,
+            shi_mark: door_mark(person, shi_report),
+        }
     }
     let remaining_charge = person:NightShift.battery_remaining - match camera_direction { "收起" => 0, _ => 1 }
     patch person:NightShift {

@@ -254,7 +254,7 @@ pub struct ViewGuide<E = ExprAst> {
 
 ### 2.3 `.mw` 降级顺序关键点（`native/v2/crates/blueprint/src/mw/lower.rs`）
 
-- 顶层 `guide` 必须在 `declare_members` 之后降级（与 `SECTIONS` 阶段同级），使 `guide.when` 和 `note when` 表达式能够正常调用同包普通函数 `fn` 与组件成员函数（如 `darkroom_ready(investigator)`、`可审核(操作人, 单)`）。
+- 顶层 `guide` 必须在 `declare_members` 之后降级（与 `SECTIONS` 阶段同级），使 `guide.when` 和 `note when` 表达式能够正常调用同包普通函数 `fn` 与组件成员函数（如 `darkroom_ready(investigator)`、`canReview(operator, order)`）。
 - `entry`、`lenses.*.views`、`focus.*.from_query`、`components` 键中的短名按当前包限定名展开（如 `PrintingBench` → `story.harbor.PrintingBench`，跨包 `rules.investigation::Profile` → `rules.investigation.Profile`）。
 - 同步更新 `SourceRole` 追踪，确保 `mwc syntax` 与 `tools/mw-lsp` 能对 `guide` 中的视图/组件/函数引用做高亮与跳转。
 
@@ -579,9 +579,9 @@ client/
 
 ### 6.2 领域二：业务提现审核（`docs/v2/examples/withdrawal.mw`）
 - **审核岗（`MW_COLLAB_TOKEN`，含 `approve`）**：
-  - `mw --workspace wd1 focus 操作人=auditor_1` → `look` 显示 `审核池` 列表与提示“尚未选中具体提现单”；
-  - `mw --workspace wd1 focus 单=wd_001` → 若 `状态 == "待审核"`，仅解锁 `自动打款`、`驳回`、`确认线下已付`（后两项带 `confirm: true` 强制二次确认）；同时在页脚提示可切 `lens audit`（查出售收益）和 `lens payout`（查在途代付）；
-  - 若 `状态 == "打款中"`，全部打款/驳回操作自动隐藏，动态提示“等待外部通道回执，不可重复打款”。
+  - `mw --workspace wd1 focus operator=auditor_1` → `look` 显示审核池（`ReviewPool`）列表与提示“尚未选中具体提现单”；
+  - `mw --workspace wd1 focus order=wd_001` → 若 `order:Withdrawal.status == "pending"`，解锁自动打款（`StartPayout`）、驳回（`RejectWithdrawal`）、确认线下已付（`ConfirmOfflinePayment`），后两项带 `confirm: true` 强制二次确认；同时在页脚提示可切 `lens audit`（查出售收益）和 `lens payout`（查在途代付）；
+  - 若 `order:Withdrawal.status == "processing"`，全部打款/驳回操作自动隐藏，动态提示“等待外部通道回执，不可重复打款”。
 
 ### 6.3 领域三：团队知识与 API 变更协作（`km.collab`）
 - **受限成员（仅获准读取部分作用域）**：

@@ -1,8 +1,12 @@
 # Meanwhile v2 架构重构文档包
 
+编写 MW 蓝图或示例时请用英文标识符，例如 `Withdrawal.status`、`canReview(operator, order)`。中文显示名和操作提示放在 [`guide`](meanwhile_language.md#用-guide-引导操作) 中。
+
 本目录存放 Meanwhile v2 重构的完整基线文档（现状诊断 → 目标架构 → 冻结契约 → 分步实施清单），可直接作为 Coding Agent（如 GPT）的实施依据。
 
 阶段 5 切换后，安装和验收以[当前入口](../../README.md)为准。参阅[切换记录](stage5_verification.md)了解回归范围和性能数据。计划中的旧源码路径可在提交 `c4b73f9` 查阅，旧版操作文档保存在 [docs/history](../history/README.md)。
+
+[用 MW 描述执行它的运行时](examples/runtime.md)：[架构源码](examples/runtime.mw)用顶层 `node` 和 `edge` 描述静态关系，再用独立的 `Probe` 动作验证同一事务与外部查询的可见性。
 
 组件编号规则、图查询过滤和旧存档兼容性见[全局组件 ID 与 128 位边过滤](component_ids.md)。
 

@@ -85,9 +85,10 @@ action ProjectStackedCups(
     let rim_star = star_overlap(
         star_pinhole(first_cup, first_direction), star_pinhole(second_cup, second_direction)
     )
-    create node as sample id sample_id
-    patch sample:LightSample {
-        investigator, tick_number, first_cup, first_direction, second_cup, second_direction, moon_face, rim_star
+    node sample id sample_id {
+        LightSample {
+            investigator, tick_number, first_cup, first_direction, second_cup, second_direction, moon_face, rim_star
+        }
     }
     patch investigator:TeaTable { ticks_left: investigator:TeaTable.ticks_left - 1, moon_face, rim_star }
     deliver red_light_sample {

@@ -175,6 +175,118 @@ fn guide_focus_is_not_an_operation_parameter_or_a_body_local() {
 }
 
 #[test]
+fn top_level_entities_share_only_prior_initialize_bindings() {
+    let head = "pack p @1\ncomponent Unit on node { name: str, next: node }\n\
+                component Extra on node {}\ncomponent Uses on edge { operation: str }\n\
+                fn key() -> str { return 'x' }\n";
+    let src = format!("{head}node store {{}}\nnode writer id key() {{ Unit {{ name: key(), next: store }} Extra {{}} }}\n\
+                       edge publish from writer to store {{ Uses {{ operation: 'commit' }} }}\nnode later {{}}");
+    let outline = request("textDocument/documentSymbol", &src, 0, &[]);
+    assert_eq!(outline[5]["name"], "store");
+    assert_eq!(outline[6]["kind"], 13);
+    assert_eq!(outline[7]["detail"], "publish: edge");
+    for (needle, marked_text, target, len) in [
+        ("id key", "id k|ey", "key() ->", 3),
+        ("from writer", "from wr|iter", "writer id", 6),
+        ("to store", "to st|ore", "store {}", 5),
+        ("next: store", "next: st|ore", "store {}", 5),
+        ("Extra {}", "Ex|tra {}", "Extra on", 5),
+        ("Uses {", "Us|es {", "Uses on", 4),
+        ("operation: '", "oper|ation: '", "operation: str", 9),
+    ] {
+        assert_eq!(
+            marked("definition", &src.replace(needle, marked_text), &[]),
+            location(CURRENT, &src, target, len),
+            "{needle}"
+        );
+    }
+    for needle in ["key() { Unit", "key(), next", "store } Extra"] {
+        let values = labels(&src.replace(needle, &format!("|{needle}")));
+        for name in ["store", "key", "match"] {
+            assert!(values.iter().any(|v| v == name), "{needle}: {values:?}");
+        }
+        assert!(!values
+            .iter()
+            .any(|v| matches!(v.as_str(), "writer" | "publish" | "later")));
+    }
+    for name in ["publish", "later"] {
+        assert!(marked(
+            "definition",
+            &src.replace("to store", &format!("to |{name}")),
+            &[]
+        )
+        .is_null());
+    }
+    assert_eq!(
+        labels(&format!("{src} edge another from publish.|")),
+        ["source", "target"]
+    );
+    let action = format!("{src} action A() requires write {{ check ");
+    assert!(labels(&format!("{action}sto|")).is_empty());
+    assert!(marked("definition", &format!("{action}st|ore"), &[]).is_null());
+    assert!(labels("pack p @1 gr|").is_empty());
+    for (tail, expected) in [
+        ("n", vec!["node"]),
+        ("node a {} ed", vec!["edge"]),
+        ("node a ", vec!["id"]),
+        ("edge e ", vec!["from"]),
+        ("edge e from a ", vec!["to"]),
+        ("edge e from a to b ", vec!["id"]),
+        ("node a { Un", vec!["Unit"]),
+        ("node a { Unit { name: 'x', ", vec!["next"]),
+        ("node a { Unit {} Ex", vec!["Extra"]),
+    ] {
+        assert_eq!(labels(&format!("{head}{tail}|")), expected, "{tail}");
+    }
+}
+
+#[test]
+fn entity_component_records_reuse_qualified_references() {
+    let lib = "pack lib.ui @1 component Card on node { title: str }";
+    let deps = [(DEP, lib)];
+    let head = "pack p @1 use lib.ui @1 node a { ";
+    let src = format!("{head}lib.ui::Card {{ title: 'hi' }} }}");
+    for (needle, target, len) in [("Card", "Card on", 4), ("title", "title: str", 5)] {
+        let input = src.replace(needle, &format!("|{needle}"));
+        assert_eq!(
+            marked("definition", &input, &deps),
+            location(DEP, lib, target, len)
+        );
+    }
+    let items = marked("completion", &format!("{head}|}}"), &deps);
+    assert_eq!(items[0]["label"], "lib.ui::Card");
+    let fields = marked(
+        "completion",
+        &format!("{head}lib.ui::Card {{ |}} }}"),
+        &deps,
+    );
+    assert_eq!(fields[0]["textEdit"]["newText"], "title: ");
+    let tokens = request("textDocument/semanticTokens/full", &src, 0, &[]);
+    let name = src.find("a {").unwrap();
+    assert_eq!(
+        tokens["data"],
+        json!([
+            0,
+            name,
+            1,
+            3,
+            0,
+            0,
+            src.find("Card").unwrap() - name,
+            4,
+            1,
+            0
+        ])
+    );
+    assert!(marked(
+        "definition",
+        &format!("{head}lib.ui::Card {{ title: |hidden }} }}"),
+        &[(DEP, "pack lib.ui @1 node hidden {}")]
+    )
+    .is_null());
+}
+
+#[test]
 fn native_math_signature_and_completion() {
     let math = include_str!("../../../../packs/std/math/blueprint.mw");
     let deps = [("file:///math.mw", math)];
@@ -371,23 +483,22 @@ const GRAPH: &str = "pack p @1\ncomponent 钱包 on node { 余额: int }\n\
     action 审核(申请人: node, 商家: node, 编号: str) requires write {\n";
 
 #[test]
-fn mw02_create_let_records_and_guard() {
+fn entity_statements_let_records_and_guard() {
     for (tail, word) in [
         ("", "let"),
         ("let 等待 = ", "random"),
-        ("", "create"),
+        ("", "node"),
+        ("", "edge"),
         ("guard true ", "else"),
-        ("create n", "node"),
-        ("create node ", "as"),
-        ("create node as 账户 ", "id"),
-        ("create node as 账户 id ", "编号"),
-        ("create node as 账户 id 编号 ", "check"),
-        ("create edge ", "from"),
-        ("create edge from ", "申请人"),
-        ("create edge from 申请人 ", "to"),
-        ("create edge from 申请人 to ", "商家"),
-        ("create edge from 申请人 to 商家 ", "as"),
-        ("create edge from 申请人 to 商家 as 授权 ", "id"),
+        ("node 账户 ", "id"),
+        ("node 账户 id ", "编号"),
+        ("node 账户 id 编号 {} ", "check"),
+        ("edge 授权 ", "from"),
+        ("edge 授权 from ", "申请人"),
+        ("edge 授权 from 申请人 ", "to"),
+        ("edge 授权 from 申请人 to ", "商家"),
+        ("edge 授权 from 申请人 to 商家 ", "id"),
+        ("edge 授权 from 申请人 to 商家 { ", "审核授权"),
         ("guard exists 申请人 -[:审核授权]-> 商家 ", "where"),
         ("for 授权 ", "in"),
         ("for 授权 in 申请人 -> 审核授权 ", "scan"),
@@ -396,26 +507,24 @@ fn mw02_create_let_records_and_guard() {
         let names = labels(&format!("{GRAPH}{tail}|"));
         assert!(names.iter().any(|s| s == word), "{tail}: {names:?}");
     }
-    assert_eq!(labels(&format!("{GRAPH}create |")), ["node", "edge"]);
-    let node = format!("{GRAPH}guard true else '无权限'\nlet 金额 = 100\ncreate node as 账户 id ");
+    assert!(labels(&format!("{GRAPH}cre|")).is_empty());
+    let node = format!("{GRAPH}guard true else '无权限'\nlet 金额 = 100\nnode 账户 id ");
     assert!(!labels(&format!("{node}|")).contains(&"账户".into()));
-    assert_eq!(labels(&format!("{node}编号 patch 账|")), ["账户"]);
-    let start = format!("{node}编号 patch 账户:钱包 {{ ");
+    assert_eq!(labels(&format!("{node}编号 {{}} patch 账|")), ["账户"]);
+    let start = format!("{node}编号 {{ 钱包 {{ ");
     assert_eq!(labels(&format!("{start}|")), ["余额"]);
-    assert!(labels(&format!("{start}余额: |")).contains(&"账户".into()));
-    let bind = format!("{start}余额: 金额 }}\ncreate edge from 申请人 to 账户 as 授权 id ");
+    assert!(!labels(&format!("{start}余额: |")).contains(&"账户".into()));
+    let bind = format!("{start}余额: 金额 }} }}\nedge 授权 from 申请人 to 账户 id ");
     assert!(!labels(&format!("{bind}|")).contains(&"授权".into()));
-    assert_eq!(labels(&format!("{bind}编号 |")), ["patch"]);
-    assert_eq!(labels(&format!("{bind}编号 patch |")), ["授权"]);
-    let edge = format!("{bind}编号 patch 授权:审核授权 {{ ");
+    let edge = format!("{bind}编号 {{ 审核授权 {{ ");
     assert_eq!(labels(&format!("{edge}启用: true, |")), ["上限"]);
     let values = labels(&format!("{edge}上限: |"));
     assert!(values.contains(&"金额".into()) && !values.contains(&"授权".into()));
-    let body = format!("{edge}启用: true, 上限: 金额 }}\ncheck ");
+    let body = format!("{edge}启用: true, 上限: 金额 }} }}\ncheck ");
     for (expr, needle, word) in [
         ("金|额", "金额 =", "金额"),
         ("账|户", "账户 id", "账户"),
-        ("授|权", "授权 id", "授权"),
+        ("授|权", "授权 from", "授权"),
     ] {
         assert_eq!(
             marked("definition", &format!("{body}{expr}"), &[]),
@@ -431,30 +540,28 @@ fn mw02_create_let_records_and_guard() {
 }
 
 #[test]
-fn create_reaction_endpoints_and_adjacent_patch() {
+fn reaction_entity_expressions_and_later_patch() {
     let head = "pack p @1 component Route on edge { open: bool }\n\
         event Link(a: node, b: node, route_id: str) on Link {\n\
-        create node as hall id \"hall\"\n";
-    let edge = format!("{head}create edge from event.a to event.b as door id event.route_id\n");
-    let patch = format!("{edge}patch door:Route {{ open: true }}\n");
-    assert!(mw::parse(&format!("{head}}}")).is_ok());
+        node hall id \"hall\" {}\n";
+    let edge = format!(
+        "{head}edge door from event.a to event.b id event.route_id {{ Route {{ open: true }} }}\n"
+    );
+    let patch = format!("{edge}patch door:Route {{ open: false }}\n");
     assert!(mw::parse(&format!("{patch}}}")).is_ok());
-    for invalid in ["", "check true patch door:Route {}", "patch hall:Route {}"] {
-        assert!(mw::parse(&format!("{edge}{invalid}}}")).is_err());
-    }
     for field in ["a", "b", "route_id"] {
         let input = patch.replace(&format!("event.{field}"), "event.|");
         assert_eq!(labels(&input), ["a", "b", "route_id"]);
     }
     assert_eq!(labels(&format!("{edge}p|")), ["patch"]);
-    assert_eq!(labels(&format!("{edge}patch |")), ["door"]);
+    assert_eq!(labels(&format!("{edge}patch door:Route {{ |")), ["open"]);
     assert_eq!(
         marked(
             "definition",
             &patch.replace("patch door", "patch do|or"),
             &[]
         ),
-        location(CURRENT, &edge, "door id", 4)
+        location(CURRENT, &edge, "door from", 4)
     );
     let targets = labels(&format!("{patch}patch |"));
     assert!(targets.contains(&"door".into()) && targets.contains(&"hall".into()));
@@ -462,12 +569,31 @@ fn create_reaction_endpoints_and_adjacent_patch() {
         labels(&format!("{patch}check door.|")),
         ["source", "target"]
     );
+    assert_eq!(labels(&format!("{head}edge e from event.to |")), ["to"]);
     assert_eq!(
-        labels(&format!("{head}create edge from event.to |")),
-        ["to"]
+        labels(&format!("{head}edge e from event.to to event.id |")),
+        ["id"]
     );
-    let names = edge.replace("event.b", "event.as");
-    assert_eq!(labels(&format!("{names}patch |")), ["door"]);
+}
+
+#[test]
+fn loop_entities_bind_after_their_body_and_stay_in_scope() {
+    let outer = format!("{GRAPH}node 外部 {{}} for 关系 in 商家 -> 审核授权 scan 3 limit 2 {{ ");
+    assert_eq!(labels(&format!("{outer}no|")), ["node"]);
+    let inner = format!("{outer}node 局部 {{ 钱包 {{ 余额: 1 }} }} edge 新边 from 关系.source() to 局部 {{ 审核授权 {{ 启用: true, 上限: 2 }} }} ");
+    assert_eq!(
+        labels(&format!("{inner}check 新边.|")),
+        ["source", "target"]
+    );
+    assert_eq!(
+        marked("definition", &inner.replace("to 局部", "to 局|部"), &[]),
+        location(CURRENT, &inner, "局部 {", "局部".len())
+    );
+    let after = labels(&format!("{inner}}} check |"));
+    assert!(after.contains(&"外部".into()));
+    assert!(!after
+        .iter()
+        .any(|s| matches!(s.as_str(), "关系" | "局部" | "新边")));
 }
 
 #[test]
@@ -710,7 +836,7 @@ fn no_code_inside_strings_or_comments_and_truncate_each_token() {
     ] {
         assert!(labels(&format!("{prefix}{bad}")).is_empty());
     }
-    let tail="action T(n: node) requires write { guard owns(n, n) else '无权限' let 标记 = match { true => n, _ => n } create node as hall id 'hall' create edge from n to 标记 as 关系 id 'id' patch 关系:Friend {} for node in n -> Friend via edge has C where node has C scan 2 limit 2 { set node:C.value = n:C.value } }";
+    let tail="node root { C { value: 'x' } } action T(n: node) requires write { guard owns(n, n) else '无权限' let 标记 = match { true => n, _ => n } node hall id 'hall' {} edge 关系 from n to 标记 id 'id' { Friend {} } for node in n -> Friend via edge has C where node has C scan 2 limit 2 { set node:C.value = n:C.value } }";
     for t in mw::lex(tail).unwrap() {
         let part = format!("{prefix}{}", &tail[..t.span.start]);
         let outline = request("textDocument/documentSymbol", &part, 0, &[]);

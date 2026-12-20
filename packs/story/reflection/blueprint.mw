@@ -61,10 +61,11 @@ action UnsealAnswers(investigator: node, test_condition: SoundSource) requires w
     let secret_word = investigator:BellRoom.secret_word
     let indigo_sleeve_answer = match slip_recipient { "靛袖" => secret_word, _ => "" }
     let white_sleeve_answer = match { slip_recipient == "白袖" or test_condition == "正钟" => secret_word, _ => "" }
-    create node as bag id bag_id
-    patch bag:AnswerSheet {
-        investigator, trial_number, slip_recipient, secret_word, test_condition, indigo_sleeve_answer,
-        white_sleeve_answer
+    node bag id bag_id {
+        AnswerSheet {
+            investigator, trial_number, slip_recipient, secret_word, test_condition, indigo_sleeve_answer,
+            white_sleeve_answer
+        }
     }
     patch investigator:BellRoom {
         completed_trials: trial_number, secret_word: "",

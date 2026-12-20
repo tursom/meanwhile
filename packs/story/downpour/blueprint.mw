@@ -139,11 +139,12 @@ action AdvanceRound(investigator: node) requires write {
         1 => "rain01", 2 => "rain02", 3 => "rain03", 4 => "rain04", 5 => "rain05",
         6 => "rain06", 7 => "rain07", 8 => "rain08", 9 => "rain09", _ => "rain10",
     }
-    create node as page id page_id
-    patch page:RainLogEntry {
-        investigator, round_number, time, power_used, hall_lights, parking_lot_lights, outdoor_speakers,
-        drainage_pump, curtains_drawn, task_performed, alarm_triggered, inward_pull, outward_pull, threat_proximity,
-        water_level, du_ling_drew_curtains, ditch_status,
+    node page id page_id {
+        RainLogEntry {
+            investigator, round_number, time, power_used, hall_lights, parking_lot_lights, outdoor_speakers,
+            drainage_pump, curtains_drawn, task_performed, alarm_triggered, inward_pull, outward_pull, threat_proximity,
+            water_level, du_ling_drew_curtains, ditch_status,
+        }
     }
     patch investigator:RainyNight {
         round_number, power_remaining, water_level, threat_proximity, side_booth, shang_heng, outcome,

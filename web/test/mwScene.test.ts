@@ -23,11 +23,11 @@ test('extracts and updates places and routes on real story.nightbus without losi
 
   const updated = applySceneMap(draft, map)
   const text = serializeMwDraft(updated)
-  assert.match(text, /create node as tea_room id "tea_room"/)
-  assert.match(text, /patch tea_room:std\.spatial::Scene \{ name: "山茶歇室" \}/)
+  assert.match(text, /node tea_room \{ std\.spatial::Scene \{ name: "山茶歇室" \} Landmark \{ root: ward, note: "靠窗有热茶" \} \}/)
   assert.match(text, /emit LinkScenes \{ a: ward, b: hall, route_id: "sliding", open: true \}/)
   assert.match(text, /patch nursery:SeedTray \{\}/)
-  assert.match(text, /create node as beacon_violet id "beacon_violet"/)
+  assert.match(text, /node beacon_violet \{\s+SignalPulse \{/)
+  assert.equal(extractSceneMap(updated)?.places.length, 8)
 
   const layout = layoutScenePlaces(map.places)
   assert.equal(layout.size, 8)
@@ -42,4 +42,31 @@ test('enableStarterSceneMap adds std.spatial, LinkScenes and InitWorld to a blan
   assert.ok(map)
   assert.equal(map.places.length, 2)
   assert.equal(map.routes.length, 1)
+  const text = serializeMwDraft(withMap)
+  assert.match(text, /edge door from event\.a to event\.b id event\.route_id \{\s+std\.spatial::Passage/)
+  assert.match(text, /node plaza \{ std\.spatial::Scene/)
+  assert.match(text, /guard root lacks std\.spatial::Scene/)
+  assert.doesNotMatch(text, /when: root/)
+})
+
+test('edits scene fields in place without moving bindings or losing other components', () => {
+  const source = `action Build(root: node, key: str) requires author {
+    node other {}
+    let room_id = key
+    node room id room_id {
+        std.spatial::Scene { name: "Hall" }
+        Other { name: "Hall", ref: other }
+        Landmark { root: root, note: "Old" }
+    }
+    patch other:std.spatial::Scene { name: "Garden" }
+    edge path from other to room { E {} }
+}`
+  const draft = parseMwDraft(`pack my.town @1\n${source}`)
+  const map = extractSceneMap(draft)!
+  assert.equal(applySceneMap(draft, map).rawBlocks[0].source, source)
+  const room = map.places.find(p => p.id === 'room')!
+  room.name = 'Inn'
+  room.note = 'New'
+  const updated = applySceneMap(draft, map).rawBlocks[0].source
+  assert.equal(updated, source.replace('"Hall"', '"Inn"').replace('"Old"', '"New"'))
 })

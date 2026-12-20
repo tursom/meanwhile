@@ -58,6 +58,27 @@ on Arrived {
   assert.match(serialized, /set event\.actor:Card\.name = "已抵达"/)
 })
 
+test('round-trips top-level entity declarations in execution order without a wrapper', () => {
+  const source = `pack my.map @1
+
+node start {}
+
+node finish id "room{2}"
+{
+    Name { label: "Finish" } Next { room: start }
+}
+
+edge path from start to finish { Route {} }
+
+node tail {}
+`
+  const draft = parseMwDraft(source)
+  assert.deepEqual(draft.rawBlocks.map(b => [b.kind, b.name]), [
+    ['node', 'start'], ['node', 'finish'], ['edge', 'path'], ['node', 'tail'],
+  ])
+  assert.equal(serializeMwDraft(draft), source)
+})
+
 test('forkDraft rewrites pack id and self-references while keeping external deps', () => {
   const draft = parseMwDraft(`pack story.night @2
 use std.spatial @1

@@ -22,16 +22,11 @@ index records_by_bell on BellRecord order by (owner, bell_number, entity_id)
 action Start(investigator: node, name: str) requires author {
     guard investigator lacks rules.investigation::Sheet and len(name) > 0
     patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
-    create node as first_record id "bell1"
-    patch first_record:BellRecord { owner: investigator, bell_number: 1 }
-    create node as second_record id "bell2"
-    patch second_record:BellRecord { owner: investigator, bell_number: 2 }
-    create node as third_record id "bell3"
-    patch third_record:BellRecord { owner: investigator, bell_number: 3 }
-    create node as fourth_record id "bell4"
-    patch fourth_record:BellRecord { owner: investigator, bell_number: 4 }
-    create node as final_record id "bell5"
-    patch final_record:BellRecord { owner: investigator, bell_number: 5 }
+    node first_record id "bell1" { BellRecord { owner: investigator, bell_number: 1 } }
+    node second_record id "bell2" { BellRecord { owner: investigator, bell_number: 2 } }
+    node third_record id "bell3" { BellRecord { owner: investigator, bell_number: 3 } }
+    node fourth_record id "bell4" { BellRecord { owner: investigator, bell_number: 4 } }
+    node final_record id "bell5" { BellRecord { owner: investigator, bell_number: 5 } }
     patch investigator:NightTrain { first_record, second_record, third_record, fourth_record, final_record }
 }
 fn schedule(bell_number: int) -> str {

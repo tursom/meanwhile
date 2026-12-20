@@ -2,7 +2,8 @@
 // Unknown statements or complex sub-expressions fall back cleanly to `raw`
 // so existing hand-written scripts are never corrupted on round-trip.
 
-import type { MwDraft } from './mwModel.ts'
+import { blockStatements, parseEntity, serializeEntity, type EntityDeclaration } from './mwEntity.ts'
+import { skipWsAndComments, splitTopLevel, type MwDraft } from './mwModel.ts'
 import { displayRawValue, type TypedVar } from './mwTypedValue.ts'
 
 export type LogicOp = '==' | '!=' | '>=' | '<=' | '>' | '<'
@@ -19,8 +20,7 @@ export type LogicStep =
   | { id: string; kind: 'guard'; combinator: 'and' | 'or'; conditions: LogicCondition[] }
   | { id: string; kind: 'let_random'; bind: string; min: string; max: string }
   | { id: string; kind: 'let_value'; bind: string; expr: string }
-  | { id: string; kind: 'create_node'; bind: string; idExpr: string }
-  | { id: string; kind: 'create_edge'; from: string; to: string; bind: string; idExpr: string }
+  | ({ id: string } & EntityDeclaration)
   | { id: string; kind: 'set'; target: string; component: string; field: string; value: string }
   | { id: string; kind: 'patch'; target: string; component: string; fields: Array<{ key: string; value: string }> }
   | { id: string; kind: 'emit'; event: string; args: Array<{ key: string; value: string }> }
@@ -33,6 +33,8 @@ export interface LogicParam {
 
 export interface LogicBlock {
   blockKind: 'action' | 'on'
+  leadingComments?: string
+  when?: string
   name: string
   permission: 'write' | 'author' | 'system_sync' | string
   params: LogicParam[]
@@ -51,58 +53,6 @@ let seq = 0
 export function nextStepId(prefix = 's'): string {
   seq += 1
   return `${prefix}_${Date.now().toString(36)}_${seq}`
-}
-
-function findMatchingBrace(source: string, openIdx: number): number {
-  let depth = 0
-  let quote: string | null = null
-  for (let i = openIdx; i < source.length; i += 1) {
-    const ch = source[i]
-    if (quote) {
-      if (ch === '\\') { i += 1; continue }
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '/') {
-      while (i < source.length && source[i] !== '\n') i += 1
-      continue
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue }
-    if (ch === '{') depth += 1
-    else if (ch === '}') {
-      depth -= 1
-      if (depth === 0) return i
-    }
-  }
-  return -1
-}
-
-function splitTopLevel(source: string, sep: string): string[] {
-  const out: string[] = []
-  let start = 0
-  let p = 0, b = 0, c = 0
-  let quote: string | null = null
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i]
-    if (quote) {
-      if (ch === '\\') { i += 1; continue }
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue }
-    if (ch === '(') p += 1
-    else if (ch === ')') p = Math.max(0, p - 1)
-    else if (ch === '[') b += 1
-    else if (ch === ']') b = Math.max(0, b - 1)
-    else if (ch === '{') c += 1
-    else if (ch === '}') c = Math.max(0, c - 1)
-    else if (ch === sep && p === 0 && b === 0 && c === 0) {
-      out.push(source.slice(start, i))
-      start = i + 1
-    }
-  }
-  out.push(source.slice(start))
-  return out
 }
 
 function splitByWord(expr: string, word: 'and' | 'or'): string[] {
@@ -218,11 +168,11 @@ function unquoteStr(raw: string): string {
 
 export function parseLogicBlock(source: string): LogicBlock | null {
   const trimmed = source.trim()
-  // Strip optional leading comments into raw steps if needed? Keep head match anchored.
-  const lines = trimmed.split(/\r?\n/)
-  let headIdx = 0
-  while (headIdx < lines.length && lines[headIdx].trim().startsWith('//')) headIdx += 1
-  const bodySource = lines.slice(headIdx).join('\n')
+  const start = skipWsAndComments(trimmed, 0)
+  const leadingComments = trimmed.slice(0, start).trimEnd()
+  const bodySource = trimmed.slice(start).replace(/\r\n/g, '\n')
+  const body = blockStatements(bodySource)
+  if (!body) return null
 
   let blockKind: 'action' | 'on'
   let name = ''
@@ -230,7 +180,7 @@ export function parseLogicBlock(source: string): LogicBlock | null {
   let params: LogicParam[] = []
 
   const actionHead = bodySource.match(/^action\s+([\p{L}_][\p{L}\p{N}_]*)\s*\(([^)]*)\)\s+requires\s+(\w+)\s*\{/u)
-  const onHead = bodySource.match(/^on\s+([\p{L}_][\p{L}\p{N}_]*)\s*\{/u)
+  const onHead = bodySource.slice(0, body.open).trim().match(/^on\s+([\p{L}_][\p{L}\p{N}_.:]*)(?:\s+when\s+([\s\S]+))?$/u)
   if (actionHead) {
     blockKind = 'action'
     name = actionHead[1]
@@ -243,39 +193,13 @@ export function parseLogicBlock(source: string): LogicBlock | null {
     return null
   }
 
-  const openIdx = bodySource.indexOf('{')
-  const closeIdx = findMatchingBrace(bodySource, openIdx)
-  if (closeIdx === -1) return null
-
-  const inner = bodySource.slice(openIdx + 1, closeIdx)
-  const rawLines = inner.split(/\r?\n/)
-
   let guideRaw = ''
   let label = ''
   let summary = ''
   const steps: LogicStep[] = []
 
-  // Group multi-line statements preserving comments verbatim.
-  const stmts: string[] = []
-  let buf = ''
-  let depth = 0
-  for (const line of rawLines) {
-    const t = line.trim()
-    if (!buf) {
-      if (!t) continue
-      if (t.startsWith('//')) { stmts.push(line.trim()); continue }
-      buf = t
-      depth = (t.match(/\{/g) ?? []).length - (t.match(/\}/g) ?? []).length
-      if (depth <= 0) { stmts.push(buf); buf = '' }
-    } else {
-      buf += '\n' + t
-      depth += (t.match(/\{/g) ?? []).length - (t.match(/\}/g) ?? []).length
-      if (depth <= 0) { stmts.push(buf); buf = '' }
-    }
-  }
-  if (buf) stmts.push(buf)
-
-  for (const stmt of stmts) {
+  for (const { text } of body.statements) {
+    const stmt = text.replace(/\n    /g, '\n')
     if (blockKind === 'action' && /^guide\s*\{/.test(stmt) && !guideRaw) {
       guideRaw = stmt
       const lm = stmt.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/)
@@ -300,42 +224,32 @@ export function parseLogicBlock(source: string): LogicBlock | null {
       steps.push({ id: nextStepId('l'), kind: 'let_value', bind: letM[1], expr: letM[2].trim() })
       continue
     }
-    const createNodeM = stmt.match(/^create\s+node\s+as\s+([\p{L}_][\p{L}\p{N}_]*)\s+id\s+(.+)$/u)
-    if (createNodeM && !stmt.includes('\n')) {
-      steps.push({ id: nextStepId('cn'), kind: 'create_node', bind: createNodeM[1], idExpr: createNodeM[2].trim() })
+    const entity = parseEntity(stmt)
+    if (entity) {
+      steps.push({ id: nextStepId('entity'), ...entity })
       continue
     }
-    const createEdgeM = stmt.match(/^create\s+edge\s+from\s+([\p{L}_][\p{L}\p{N}_.]*)\s+to\s+([\p{L}_][\p{L}\p{N}_.]*)\s+as\s+([\p{L}_][\p{L}\p{N}_]*)\s+id\s+(.+)$/u)
-    if (createEdgeM && !stmt.includes('\n')) {
-      steps.push({
-        id: nextStepId('ce'),
-        kind: 'create_edge',
-        from: createEdgeM[1],
-        to: createEdgeM[2],
-        bind: createEdgeM[3],
-        idExpr: createEdgeM[4].trim(),
-      })
-      continue
-    }
-    const setM = stmt.match(/^set\s+([\p{L}_][\p{L}\p{N}_.]*):([A-Za-z0-9_.:]+)\.([\p{L}_][\p{L}\p{N}_]*)\s*=\s*(.+)$/u)
+    const setM = stmt.match(/^set\s+([\p{L}_][\p{L}\p{N}_.]*):([\p{L}\p{N}_.:]+)\.([\p{L}_][\p{L}\p{N}_]*)\s*=\s*(.+)$/u)
     if (setM && !stmt.includes('\n')) {
       steps.push({ id: nextStepId('s'), kind: 'set', target: setM[1], component: setM[2], field: setM[3], value: setM[4].trim() })
       continue
     }
-    const patchM = stmt.match(/^patch\s+([\p{L}_][\p{L}\p{N}_.]*):([A-Za-z0-9_.:]+)\s*\{([\s\S]*)\}$/u)
-    if (patchM) {
+    // Do not flatten a commented record onto one line: it can hide the closing brace.
+    const commented = stmt.includes('\n') && stmt.includes('//')
+    const patchM = stmt.match(/^patch\s+([\p{L}_][\p{L}\p{N}_.]*):([\p{L}\p{N}_.:]+)\s*\{([\s\S]*)\}$/u)
+    if (patchM && !commented) {
       steps.push({ id: nextStepId('p'), kind: 'patch', target: patchM[1], component: patchM[2], fields: parseKeyValues(patchM[3]) })
       continue
     }
     const emitM = stmt.match(/^emit\s+([\p{L}_][\p{L}\p{N}_]*)\s*\{([\s\S]*)\}$/u)
-    if (emitM) {
+    if (emitM && !commented) {
       steps.push({ id: nextStepId('e'), kind: 'emit', event: emitM[1], args: parseKeyValues(emitM[2]) })
       continue
     }
     steps.push({ id: nextStepId('raw'), kind: 'raw', source: stmt })
   }
 
-  return { blockKind, name, permission, params, guideRaw, label, summary, steps }
+  return { blockKind, leadingComments, when: onHead?.[2], name, permission, params, guideRaw, label, summary, steps }
 }
 
 function serializeCondition(cond: LogicCondition): string {
@@ -361,9 +275,8 @@ export function serializeLogicStep(step: LogicStep): string {
     case 'let_value':
       return `let ${step.bind || 'temp'} = ${step.expr || '0'}`
     case 'create_node':
-      return `create node as ${step.bind || 'obj'} id ${step.idExpr || '"new_node"'}`
     case 'create_edge':
-      return `create edge from ${step.from || 'a'} to ${step.to || 'b'} as ${step.bind || 'edge'} id ${step.idExpr || '"new_edge"'}`
+      return serializeEntity(step)
     case 'set':
       return `set ${step.target}:${step.component}.${step.field} = ${step.value}`
     case 'patch': {
@@ -383,6 +296,7 @@ export function serializeLogicStep(step: LogicStep): string {
 
 export function serializeLogicBlock(block: LogicBlock): string {
   const lines: string[] = []
+  if (block.leadingComments) lines.push(block.leadingComments)
   if (block.blockKind === 'action') {
     const paramStr = block.params.filter(p => p.name.trim()).map(p => `${p.name.trim()}: ${p.type}`).join(', ')
     lines.push(`action ${block.name}(${paramStr}) requires ${block.permission} {`)
@@ -406,7 +320,7 @@ export function serializeLogicBlock(block: LogicBlock): string {
       lines.push(`    guide { ${bits.join(' ')} }`)
     }
   } else {
-    lines.push(`on ${block.name} {`)
+    lines.push(`on ${block.name}${block.when ? ` when ${block.when}` : ''} {`)
   }
   for (const step of block.steps) {
     const text = serializeLogicStep(step)
@@ -447,7 +361,7 @@ export function collectTypedVars(block: LogicBlock, draft: MwDraft, beforeIndex:
     else if (step.kind === 'create_node') push(step.bind, 'node')
     else if (step.kind === 'create_edge') push(step.bind, 'edge')
     else if (step.kind === 'raw') {
-      const m = step.source.match(/^create\s+(node|edge)\s+.*?\bas\s+([\p{L}_][\p{L}\p{N}_]*)\b/u)
+      const m = step.source.match(/^(node|edge)\s+([\p{L}_][\p{L}\p{N}_]*)/u)
       if (m) push(m[2], m[1])
     }
   }
@@ -520,9 +434,9 @@ export function summarizeLogicStep(step: LogicStep): string {
     case 'let_value':
       return `计算 ${step.expr}，记作「${step.bind}」`
     case 'create_node':
-      return `创建新对象（编号 ${displayRawValue(step.idExpr)}），记作「${step.bind}」`
+      return `创建新对象（编号 ${step.idExpr ? displayRawValue(step.idExpr) : step.bind}），记作「${step.bind}」`
     case 'create_edge':
-      return `从「${step.from}」到「${step.to}」建立连线（编号 ${displayRawValue(step.idExpr)}），记作「${step.bind}」`
+      return `从「${step.from}」到「${step.to}」建立连线（编号 ${step.idExpr ? displayRawValue(step.idExpr) : step.bind}），记作「${step.bind}」`
     case 'set':
       return `把「${step.target}」的 ${step.component}.${step.field} 设为 ${displayRawValue(step.value)}`
     case 'patch':
@@ -535,6 +449,6 @@ export function summarizeLogicStep(step: LogicStep): string {
 }
 
 export function isBulkInitAction(source: string): boolean {
-  const count = (source.match(/^\s*create\s+(?:node|edge)\b/gm) ?? []).length
+  const count = blockStatements(source)?.statements.filter(s => parseEntity(s.text)).length ?? 0
   return count >= 3
 }

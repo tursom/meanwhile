@@ -14,7 +14,7 @@ fn section(kind: &str) -> Option<&'static str> {
         "event" => "occurrences",
         "query" => "queries",
         "view" => "views",
-        "action" => "actions",
+        "action" | "node" | "edge" => "actions",
         "on" => "reactions",
         _ => return None,
     })
@@ -444,6 +444,19 @@ impl Parser<'_, '_> {
         }
         if kind == "on" {
             return self.reaction(span);
+        }
+        if matches!(kind, "node" | "edge") {
+            if self.unit.initializers.is_empty() {
+                self.mark_declaration("actions", "Initialize", span)?;
+                self.mark("initializers".into(), span)?;
+            }
+            let stmt = self.entity(kind)?;
+            self.unit.initializers.push((span, stmt));
+            return Ok(());
+        }
+        if kind == "graph" {
+            return Err(span
+                .error("graph was removed; use top-level node/edge statements or a named action"));
         }
         if matches!(kind, "predicate" | "capability" | "property") {
             return Err(span.error(format!(

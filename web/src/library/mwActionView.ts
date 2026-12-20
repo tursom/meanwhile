@@ -1,14 +1,18 @@
 // Structured visual parser for MW `action` blocks.
-// Groups `create node/edge` with their `patch` statements, classifies entities
+// Groups node/edge initializers with their `patch` statements, classifies entities
 // (地点 / 角色 / 物品 / 记录 / 设定 / 路线), and decodes escaped JSON strings
 // (such as `Place.details`) into readable key-value trees so non-programmers
 // never have to read raw escaped code.
+
+import { blockStatements, componentRecords, parseEntity } from './mwEntity.ts'
+import { skipString, skipWsAndComments } from './mwModel.ts'
 
 export type EntityCategory = 'place' | 'character' | 'item' | 'lore' | 'record' | 'opening' | 'other'
 
 export interface ParsedPatchField {
   key: string
   raw: string
+  start: number
   decodedText?: string
   decodedJson?: Record<string, unknown> | unknown[]
 }
@@ -120,6 +124,7 @@ export function fieldLabel(key: string): string {
 
 function unquote(raw: string): string | undefined {
   const t = raw.trim()
+  if ((t[0] !== '"' && t[0] !== "'") || skipString(t, 0) !== t.length) return undefined
   if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
     try { return String(JSON.parse(t)) } catch { return t.slice(1, -1) }
   }
@@ -129,64 +134,21 @@ function unquote(raw: string): string | undefined {
   return undefined
 }
 
-function splitTopLevel(source: string, sep: string): string[] {
-  const out: string[] = []
-  let start = 0
-  let p = 0, b = 0, c = 0
-  let quote: string | null = null
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i]
-    if (quote) {
-      if (ch === '\\') { i += 1; continue }
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue }
-    if (ch === '(') p += 1
-    else if (ch === ')') p = Math.max(0, p - 1)
-    else if (ch === '[') b += 1
-    else if (ch === ']') b = Math.max(0, b - 1)
-    else if (ch === '{') c += 1
-    else if (ch === '}') c = Math.max(0, c - 1)
-    else if (ch === sep && p === 0 && b === 0 && c === 0) {
-      out.push(source.slice(start, i))
-      start = i + 1
-    }
+function parsePatchField(key: string, raw: string, start: number): ParsedPatchField {
+  const text = unquote(raw)
+  let decodedJson: Record<string, unknown> | unknown[] | undefined
+  if (text && (text.trim().startsWith('{') || text.trim().startsWith('['))) {
+    try {
+      const parsed = JSON.parse(text)
+      if (parsed && typeof parsed === 'object') decodedJson = parsed as Record<string, unknown> | unknown[]
+    } catch { /* Keep as plain text. */ }
   }
-  out.push(source.slice(start))
-  return out
-}
-
-function parsePatchFields(inner: string): ParsedPatchField[] {
-  const trimmed = inner.trim()
-  if (!trimmed) return []
-  const fields: ParsedPatchField[] = []
-  for (const part of splitTopLevel(trimmed, ',')) {
-    const item = part.trim()
-    if (!item) continue
-    const colon = item.indexOf(':')
-    if (colon === -1) {
-      fields.push({ key: item, raw: item })
-      continue
-    }
-    const key = item.slice(0, colon).trim()
-    const raw = item.slice(colon + 1).trim()
-    const text = unquote(raw)
-    let decodedJson: Record<string, unknown> | unknown[] | undefined
-    if (text && (text.trim().startsWith('{') || text.trim().startsWith('['))) {
-      try {
-        const parsed = JSON.parse(text)
-        if (parsed && typeof parsed === 'object') decodedJson = parsed as Record<string, unknown> | unknown[]
-      } catch { /* Keep as plain text. */ }
-    }
-    fields.push({ key, raw, decodedText: text, decodedJson })
-  }
-  return fields
+  return { key, raw, start, decodedText: text, decodedJson }
 }
 
 function classifyEntity(patches: ParsedPatch[]): EntityCategory {
   const comps = patches.map(p => p.component)
-  if (comps.some(c => c === 'Place' || c.endsWith('::Scene'))) return 'place'
+  if (comps.some(c => c === 'Place' || c === 'Scene' || c.endsWith('::Scene'))) return 'place'
   if (comps.some(c => c === 'Character' || c.endsWith('::Speaker'))) return 'character'
   if (comps.some(c => c === 'Object' || c.endsWith('::Item') || c.endsWith('::Placement'))) return 'item'
   if (comps.some(c => c === 'Opening')) return 'opening'
@@ -205,35 +167,10 @@ function inferEntityName(id: string, patches: ParsedPatch[]): string {
   return id
 }
 
-function findMatchingBrace(source: string, openIdx: number): number {
-  let depth = 0
-  let quote: string | null = null
-  for (let i = openIdx; i < source.length; i += 1) {
-    const ch = source[i]
-    if (quote) {
-      if (ch === '\\') { i += 1; continue }
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue }
-    if (ch === '{') depth += 1
-    else if (ch === '}') {
-      depth -= 1
-      if (depth === 0) return i
-    }
-  }
-  return -1
-}
-
 export function parseActionVisual(source: string): ParsedActionVisual | null {
-  const headMatch = source.match(/^action\s+([\p{L}_][\p{L}\p{N}_]*)\s*\(([^)]*)\)\s+requires\s+(\w+)\s*\{/u)
-  if (!headMatch) return null
-  const openIdx = source.indexOf('{')
-  const closeIdx = findMatchingBrace(source, openIdx)
-  if (closeIdx === -1) return null
-
-  const inner = source.slice(openIdx + 1, closeIdx)
-  const rawLines = inner.split(/\r?\n/)
+  const headMatch = source.slice(skipWsAndComments(source, 0)).match(/^action\s+([\p{L}_][\p{L}\p{N}_]*)\s*\(([^)]*)\)\s+requires\s+(\w+)\s*\{/u)
+  const body = blockStatements(source)
+  if (!headMatch || !body) return null
 
   let label = ''
   let summary = ''
@@ -246,29 +183,8 @@ export function parseActionVisual(source: string): ParsedActionVisual | null {
   const emits: Array<{ event: string; args: string }> = []
   const otherLines: string[] = []
 
-  // Group multi-line statements cleanly.
-  const stmts: Array<{ text: string; lineIndex: number }> = []
-  let buf = ''
-  let bufLine = 0
-  let depth = 0
-  for (let idx = 0; idx < rawLines.length; idx += 1) {
-    const line = rawLines[idx]
-    const t = line.trim()
-    if (!buf) {
-      if (!t || t.startsWith('//')) continue
-      buf = t
-      bufLine = idx
-      depth = (t.match(/\{/g) ?? []).length - (t.match(/\}/g) ?? []).length
-      if (depth <= 0) { stmts.push({ text: buf, lineIndex: bufLine }); buf = '' }
-    } else {
-      buf += ' ' + t
-      depth += (t.match(/\{/g) ?? []).length - (t.match(/\}/g) ?? []).length
-      if (depth <= 0) { stmts.push({ text: buf, lineIndex: bufLine }); buf = '' }
-    }
-  }
-  if (buf) stmts.push({ text: buf, lineIndex: bufLine })
-
-  for (const { text, lineIndex } of stmts) {
+  for (const { text, start, lineIndex } of body.statements) {
+    if (text.startsWith('//')) continue
     if (/^guide\s*\{/.test(text)) {
       const lm = text.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/)
       const sm = text.match(/\bsummary\s*:\s*"((?:\\.|[^"\\])*)"/)
@@ -280,26 +196,22 @@ export function parseActionVisual(source: string): ParsedActionVisual | null {
       guards.push(text.replace(/^guard\s+/, '').trim())
       continue
     }
-    const createNode = text.match(/^create\s+node\s+as\s+([\p{L}_][\p{L}\p{N}_]*)\s+id\s+(.+)$/u)
-    if (createNode) {
-      const bind = createNode[1]
-      const id = unquote(createNode[2]) ?? createNode[2].trim()
-      entityMap.set(bind, { bind, id, name: id, category: 'other', patches: [] })
-      entityOrder.push(bind)
-      continue
+    const entity = parseEntity(text)
+    if (entity) {
+      const { bind, idExpr } = entity
+      const id = idExpr ? unquote(idExpr) ?? idExpr : bind
+      if (entity.kind === 'create_node') {
+        entityMap.set(bind, { bind, id, name: id, category: 'other', patches: [] })
+        entityOrder.push(bind)
+      } else {
+        const { from, to } = entity
+        edgeMap.set(bind, { bind, id, from, to, fromName: from, toName: to, patches: [] })
+        edgeOrder.push(bind)
+      }
     }
-    const createEdge = text.match(/^create\s+edge\s+from\s+([\p{L}_][\p{L}\p{N}_]*)\s+to\s+([\p{L}_][\p{L}\p{N}_]*)\s+as\s+([\p{L}_][\p{L}\p{N}_]*)\s+id\s+(.+)$/u)
-    if (createEdge) {
-      const [, from, to, bind, rawId] = createEdge
-      const id = unquote(rawId) ?? rawId.trim()
-      edgeMap.set(bind, { bind, id, from, to, fromName: from, toName: to, patches: [] })
-      edgeOrder.push(bind)
-      continue
-    }
-    const patchMatch = text.match(/^patch\s+([\p{L}_][\p{L}\p{N}_]*):([A-Za-z0-9_.:]+)\s*\{([\s\S]*)\}$/u)
-    if (patchMatch) {
-      const [, target, component, body] = patchMatch
-      const fields = parsePatchFields(body)
+    const records = componentRecords(text, entity)
+    for (const { target, component, fields: entries } of records) {
+      const fields = entries.map(f => parsePatchField(f.key, f.value, start + f.start))
       const patch: ParsedPatch = { component, fields, lineIndex }
       if (entityMap.has(target)) {
         entityMap.get(target)!.patches.push(patch)
@@ -307,12 +219,14 @@ export function parseActionVisual(source: string): ParsedActionVisual | null {
         const edge = edgeMap.get(target)!
         edge.patches.push(patch)
         const openField = fields.find(f => f.key === 'open')
-        if (openField) edge.open = openField.raw === 'true'
+        if (/(?:^|::)Passage$/.test(component) && openField) {
+          edge.open = /^(true|false)$/.test(openField.raw) ? openField.raw === 'true' : undefined
+        }
       } else {
         rawStandalone.push({ target, component, fields })
       }
-      continue
     }
+    if (entity || records.length) continue
     const emitMatch = text.match(/^emit\s+([\p{L}_][\p{L}\p{N}_]*)\s*\{([\s\S]*)\}$/u)
     if (emitMatch) {
       emits.push({ event: emitMatch[1], args: emitMatch[2].trim() })
@@ -357,31 +271,35 @@ export function parseActionVisual(source: string): ParsedActionVisual | null {
 /** Update the `guide { label: "..." }` of an action block without touching other statements. */
 export function updateActionGuideLabel(source: string, newLabel: string): string {
   const escaped = JSON.stringify(newLabel)
-  if (/\blabel\s*:\s*"(?:\\.|[^"\\])*"/.test(source)) {
-    return source.replace(/\blabel\s*:\s*"(?:\\.|[^"\\])*"/, `label: ${escaped}`)
-  }
-  if (/guide\s*\{/.test(source)) {
-    return source.replace(/guide\s*\{/, `guide { label: ${escaped} `)
-  }
-  return source.replace(/\{/, `{\n    guide { label: ${escaped} }`)
+  const body = blockStatements(source)
+  if (!body) return source
+  const guide = body.statements.find(s => /^guide\s*\{/.test(s.text))
+  if (!guide) return source.slice(0, body.open + 1) + `\n    guide { label: ${escaped} }` + source.slice(body.open + 1)
+  const label = /\blabel\s*:\s*"(?:\\.|[^"\\])*"/
+  const updated = label.test(guide.text)
+    ? guide.text.replace(label, () => `label: ${escaped}`)
+    : guide.text.replace(/guide\s*\{/, () => `guide { label: ${escaped} `)
+  return source.slice(0, guide.start) + updated + source.slice(guide.start + guide.text.length)
 }
 
-/** Update a single top-level string field value inside `patch <bind>:<component> { ... }`. */
+/** Update only the selected literal, including when a later patch uses the same key. */
 export function updateActionPatchStringField(
   source: string,
   bind: string,
   component: string,
   fieldKey: string,
   newValue: string,
+  start?: number,
 ): string {
-  const lines = source.split(/\r?\n/)
-  const prefix = `patch ${bind}:${component} {`
-  for (let i = 0; i < lines.length; i += 1) {
-    if (!lines[i].trim().startsWith(prefix)) continue
-    const keyRe = new RegExp(`(\\b${fieldKey}\\s*:\\s*)"(?:\\\\.|[^"\\\\])*"`)
-    if (keyRe.test(lines[i])) {
-      lines[i] = lines[i].replace(keyRe, `$1${JSON.stringify(newValue)}`)
-      return lines.join('\n')
+  for (const stmt of blockStatements(source)?.statements ?? []) {
+    for (const record of componentRecords(stmt.text)) {
+      if (record.target !== bind || record.component !== component) continue
+      const field = record.fields.find(f => f.key === fieldKey)
+      if (!field || unquote(field.value) === undefined) continue
+      const pos = stmt.start + field.start
+      if (start === undefined || start === pos) {
+        return source.slice(0, pos) + JSON.stringify(newValue) + source.slice(pos + field.value.length)
+      }
     }
   }
   return source
@@ -389,14 +307,9 @@ export function updateActionPatchStringField(
 
 /** Toggle `open: true/false` on an edge patch. */
 export function updateActionEdgeOpen(source: string, bind: string, open: boolean): string {
-  const lines = source.split(/\r?\n/)
-  const prefix = `patch ${bind}:`
-  for (let i = 0; i < lines.length; i += 1) {
-    if (!lines[i].trim().startsWith(prefix) || !lines[i].includes('Passage')) continue
-    if (/\bopen\s*:\s*(?:true|false)\b/.test(lines[i])) {
-      lines[i] = lines[i].replace(/\bopen\s*:\s*(?:true|false)\b/, `open: ${open ? 'true' : 'false'}`)
-      return lines.join('\n')
-    }
-  }
-  return source
+  const edge = parseActionVisual(source)?.edges.find(e => e.bind === bind)
+  if (edge?.open === undefined) return source
+  const field = edge.patches.filter(p => /(?:^|::)Passage$/.test(p.component))
+    .flatMap(p => p.fields).filter(f => f.key === 'open').at(-1)!
+  return source.slice(0, field.start) + String(open) + source.slice(field.start + field.raw.length)
 }

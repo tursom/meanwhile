@@ -19,10 +19,11 @@ on CheckResolved {
     let previous = event.investigator:Sheet.sanity
     let success = event.roll <= event.target
     let lost_sanity = match { success => 0, _ => min_non_null(previous, event.sanity_loss) }
-    create node as receipt id event.check_id
-    patch receipt:CheckRecord {
-        owner: event.investigator, sequence, skill: event.skill, reason: event.reason,
-        target: event.target, roll: event.roll, lost_sanity,
+    node receipt id event.check_id {
+        CheckRecord {
+            owner: event.investigator, sequence, skill: event.skill, reason: event.reason,
+            target: event.target, roll: event.roll, lost_sanity,
+        }
     }
     patch event.investigator:Sheet { count: sequence, sanity: previous - lost_sanity }
     deliver check_result {

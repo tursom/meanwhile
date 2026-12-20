@@ -381,7 +381,94 @@ fn random_is_an_action_binding_not_a_pure_function() {
 }
 
 #[test]
-fn mw_creation_folds_adjacent_attachments_but_preserves_dependent_writes() {
+fn top_level_entities_form_one_ordered_initializer_with_source_locations() {
+    use meanwhile_blueprint::mw;
+    use meanwhile_compiler::compile_mw;
+    let schema = r#"pack p @1
+        component Anchor on node {}
+        component Location on node requires Anchor { at: node, offset: float }
+        component Link on edge indexed {}
+        component Route on edge requires Link { dest: node }
+        component Named on node { link: edge }
+    "#;
+    let entities = r#"
+        node b {}
+        node a id "room" { Location { at: b, offset: -1.5 } Anchor {} }
+        edge path from a to b { Route { dest: b } Link {} }
+        node label { Named { link: path } }
+    "#;
+    let source = format!("{schema}{entities}");
+    let doc = mw::parse(&source).unwrap();
+    let action = &doc.doc["actions"]["Initialize"];
+    assert_eq!(action["required_perm"], "write");
+    assert!(action["params"].as_object().unwrap().is_empty());
+    assert_eq!(action["body"].as_array().unwrap().len(), 4);
+    assert_eq!(action["body"][0]["id"], r#""b""#);
+    assert_eq!(action["body"][1]["id"], r#""room""#);
+    assert_eq!(action["body"][2]["id"], r#""path""#);
+    let at = doc.locate("actions.Initialize.body.2.components.Route.dest");
+    assert_eq!(&source[at.start..at.end], "b");
+    let plan = compile_mw(&[doc]).unwrap();
+    let explicit = format!("{schema} action Initialize() requires write {{ {entities} }}");
+    let other = compile_mw(&[mw::parse(&explicit).unwrap()]).unwrap();
+    assert_eq!(plan.pack_digest, other.pack_digest);
+}
+
+#[test]
+fn top_level_entities_reject_invalid_blocks_and_initializer_conflicts() {
+    use meanwhile_blueprint::mw;
+    for (body, reason) in [
+        ("graph Seed {}", "graph was removed"),
+        (
+            "action Initialize() requires write {} node a {}",
+            "duplicate actions.Initialize",
+        ),
+        (
+            "node a {} action Initialize() requires write {}",
+            "duplicate actions.Initialize",
+        ),
+        ("node a { C {} C {} }", "duplicate component"),
+        ("node a { C { x: 1, x: 2 } }", "duplicate field"),
+        ("node a {} edge b from a to a {}", "at least one component"),
+        ("node a { C { x: random(1, 2) } }", "random requires"),
+        ("patch a:C {}", "unknown declaration"),
+    ] {
+        let error = mw::parse(&format!("pack p @1 {body}")).unwrap_err();
+        assert!(error.message.contains(reason), "{body}: {error}");
+    }
+}
+
+#[test]
+fn initializers_check_components_and_reference_kinds_across_packages() {
+    use meanwhile_blueprint::mw;
+    use meanwhile_compiler::compile_mw;
+    let dep =
+        "pack dep @1 component Tag on node {} component Label on node requires Tag { s: str }";
+    let check = |body: &str| {
+        let source = format!("pack p @1 use dep @1 component E on edge {{}} {body}");
+        compile_mw(&[mw::parse(dep).unwrap(), mw::parse(&source).unwrap()])
+    };
+    check("node a { dep::Tag {} dep::Label { s: 'ok' } } edge loopback from a to a { E {} }")
+        .unwrap();
+    let (i, err) = check("node a { dep::Label { s: 'ok' } }").unwrap_err();
+    assert_eq!(i, 1);
+    assert!(err.message.contains("dep.Label requires dep.Tag"));
+    for body in [
+        "node a { E {} }",
+        "node a {} node a {}",
+        "node a {} edge a from a to a { E {} }",
+        "edge b from a to a { E {} } node a {}",
+        "node a {} action Test() requires write { check a has dep::Tag }",
+        "node a { dep::Tag {} dep::Label {} }",
+        "node a { dep::Tag {} dep::Label { s: 1 } }",
+        "node a {} edge b from a to a { E {} } edge c from b to a { E {} }",
+    ] {
+        assert!(check(body).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn mw_creation_only_attaches_inline_components_and_never_folds_a_patch() {
     use meanwhile_blueprint::mw;
     let source = r#"pack p @1
         component Label on node { name: str }
@@ -389,19 +476,19 @@ fn mw_creation_folds_adjacent_attachments_but_preserves_dependent_writes() {
         component Route on edge requires Passage { dest: node }
         component Audit on edge { was_open: bool }
         action Build(root: node, key: str) requires write {
-            create node as bare id 'bare'
-            create node as hall id key
-            patch hall:Label { name: key }
+            node bare {}
+            node hall id key { Label { name: key } }
             patch hall:Label { name: 'East Hall' }
-            create edge from root to hall as door id 'entry'
-            patch door:Passage { open: false }
-            patch door:Route { dest: hall }
-            patch door:Audit { was_open: door:Passage.open }
+            edge door from root to hall id 'entry' {
+                Passage { open: false }
+                Route { dest: hall }
+            }
+            patch door:Audit { was_open: true }
         }
     "#;
     let doc = mw::parse(source).unwrap();
     let route = doc.locate("actions.Build.body.3.components.Route");
-    assert!(source[route.start..].starts_with("patch door:Route"));
+    assert!(source[route.start..].starts_with("Route { dest:"));
     let plan = meanwhile_compiler::compile_mw(&[doc]).unwrap();
     let [CreateNode {
         components: bare, ..
@@ -427,25 +514,23 @@ fn mw_creation_folds_adjacent_attachments_but_preserves_dependent_writes() {
 }
 
 #[test]
-fn mw_creation_rejects_inline_components_and_bare_edges() {
+fn mw_creation_rejects_removed_syntax_and_bare_edges() {
     use meanwhile_blueprint::mw;
     let parse = |body: &str| {
         mw::parse(&format!(
             "pack p @1 action A(n: node) requires write {{ {body} }}"
         ))
     };
-    for old in ["create C as x id 'x' {}", "create n -[arc:E]-> n id 'x' {}"] {
-        assert!(parse(old).unwrap_err().message.contains("patch"));
-    }
-    for next in [
-        "",
-        "patch n:C {}",
-        "check true patch arc:E {}",
-        "patch arc:E { dest: arc.target() }",
+    for old in [
+        "create node as x id 'x' patch x:C {}",
+        "create edge from n to n as arc id 'x' patch arc:E {}",
     ] {
-        let source = format!("create edge from n to n as arc id 'x' {next}");
-        assert!(parse(&source).unwrap_err().message.contains("patch arc:"));
+        assert!(parse(old)
+            .unwrap_err()
+            .message
+            .contains("create was removed"));
     }
+    assert!(parse("edge arc from n to n {} patch arc:E {}").is_err());
 }
 
 #[test]
@@ -457,8 +542,10 @@ fn mw_action_checks_reject_bad_bindings_types_and_unbounded_scans() {
         "let root = 1",
         "let x = 1 let x = 2",
         "let n = 1 set root:C.flag = n",
-        "create node as x id root patch x:C { flag: true }",
-        "create edge from root to 1 as arc id 'bad' patch arc:E {}",
+        "node x id root { C { flag: true } }",
+        "node x { C { flag: x has C } }",
+        "edge arc from root to 1 id 'bad' { E {} }",
+        "edge arc from root to root id 42 { E {} }",
         "for root in root -> E scan 2 limit 1 {}",
         "for edge in root -> E scan 2 limit 1 {}",
         "for arc in root -> E scan 2 limit 1 {} check arc has E",

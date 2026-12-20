@@ -43,7 +43,7 @@ fn facts(source: &str, field: &str) -> Document {
 #[test]
 fn withdrawal_gives_eight_candidates_from_six_entries() {
     let source = include_str!("../../../../../docs/v2/examples/withdrawal.mw");
-    let report = facts(source, "提现单.状态");
+    let report = facts(source, "Withdrawal.status");
     let facts = &report.doc["facts"];
     assert_eq!(facts["states"].as_array().unwrap().len(), 5);
     let finals: Vec<_> = facts["candidate_finals"]
@@ -52,7 +52,7 @@ fn withdrawal_gives_eight_candidates_from_six_entries() {
         .iter()
         .map(|s| s.as_str().unwrap())
         .collect();
-    assert_eq!(finals, ["已打款", "已驳回"]);
+    assert_eq!(finals, ["paid", "rejected"]);
     assert_eq!(facts["unresolved"].as_array().unwrap().len(), 0);
     let transitions = facts["transitions"].as_array().unwrap();
     let triples: Vec<_> = transitions
@@ -68,37 +68,43 @@ fn withdrawal_gives_eight_candidates_from_six_entries() {
     assert_eq!(
         triples,
         [
-            ("提交提现", None, "待审核"),
-            ("驳回", Some("待审核"), "已驳回"),
-            ("自动打款", Some("待审核"), "打款中"),
-            ("自动打款", Some("打款失败"), "打款中"),
-            ("代付明确失败", Some("打款中"), "打款失败"),
-            ("代付成功", Some("打款中"), "已打款"),
-            ("确认线下已付", Some("待审核"), "已打款"),
-            ("确认线下已付", Some("打款失败"), "已打款"),
+            ("SubmitWithdrawal", None, "pending"),
+            ("RejectWithdrawal", Some("pending"), "rejected"),
+            ("StartPayout", Some("failed"), "processing"),
+            ("StartPayout", Some("pending"), "processing"),
+            ("RecordPayoutFailure", Some("processing"), "failed"),
+            ("RecordPayoutSuccess", Some("processing"), "paid"),
+            ("ConfirmOfflinePayment", Some("failed"), "paid"),
+            ("ConfirmOfflinePayment", Some("pending"), "paid"),
         ]
     );
     let span = &transitions[0]["span"];
     let start = span["start"].as_u64().unwrap() as usize;
     let end = span["end"].as_u64().unwrap() as usize;
-    assert_eq!(&source[start..end], "create");
-    assert_eq!(transitions[0]["entity"], "单");
+    assert_eq!(&source[start..end], "node");
+    assert_eq!(transitions[0]["entity"], "order");
     let entries = facts["entries"].as_array().unwrap();
     assert_eq!(
-        entries.iter().filter(|e| e["on"] == "付款已确认").count(),
+        entries
+            .iter()
+            .filter(|e| e["on"] == "PaymentConfirmed")
+            .count(),
         3
     );
     let manual = entries
         .iter()
-        .find(|e| e["name"] == "确认线下已付")
+        .find(|e| e["name"] == "ConfirmOfflinePayment")
         .unwrap();
-    assert_eq!(manual["events"][0]["statement"]["occurrence"], "付款已确认");
+    assert_eq!(
+        manual["events"][0]["statement"]["occurrence"],
+        "PaymentConfirmed"
+    );
     assert_eq!(manual["required_perm"], "approve");
     assert_eq!(manual["guards"][2]["reason"], "请确认已完成线下打款");
-    let graph = ok(&["diagram", "-", "提现单.状态"], source);
+    let graph = ok(&["diagram", "-", "Withdrawal.status"], source);
     assert_eq!(graph.matches("-->").count(), 8);
     assert_eq!(graph.matches("candidate final").count(), 2);
-    assert!(!graph.contains("记录二次确认"));
+    assert!(!graph.contains("RecordSecondConfirmation"));
 }
 
 const HEADER: &str = r#"pack flow @1
@@ -237,19 +243,19 @@ fn a_dependency_is_validated_but_not_silently_included_in_the_graph() {
     let source = r#"pack local @1
         use yuanyoumao.withdrawal @1
         enum State { "x", "y" }
-        component 提现单 on node { 状态: State }
+        component Withdrawal on node { status: State }
         action Change(x: node) requires write {
-            guard x:提现单.状态 == "x"
-            set x:提现单.状态 = "y"
+            guard x:Withdrawal.status == "x"
+            set x:Withdrawal.status = "y"
         }
     "#;
-    let missing = run(&["diagram", "-", "提现单.状态"], source);
+    let missing = run(&["diagram", "-", "Withdrawal.status"], source);
     assert!(!missing.status.success() && missing.stdout.is_empty());
     let graph = ok(
         &[
             "diagram",
             "-",
-            "提现单.状态",
+            "Withdrawal.status",
             "--dep",
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -260,7 +266,7 @@ fn a_dependency_is_validated_but_not_silently_included_in_the_graph() {
     );
     assert_eq!(graph.matches("-->").count(), 1);
     assert!(graph.contains("Change") && graph.contains("dependency_outside_scope"));
-    assert!(!graph.contains("自动打款"));
+    assert!(!graph.contains("StartPayout"));
 }
 
 #[test]

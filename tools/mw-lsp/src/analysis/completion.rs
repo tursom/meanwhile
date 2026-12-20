@@ -34,6 +34,8 @@ impl Suggestions<'_> {
             "event",
             "index",
             "action",
+            "node",
+            "edge",
             "fn",
             "on",
             "query",
@@ -136,6 +138,7 @@ impl Context<'_> {
             }
             if self.text(open) == "{"
                 && !self.has(open, Role::Record)
+                && !self.has(open, Role::EntityBody)
                 && !self.has(open, Role::Body)
                 && !self.has(open, Role::LoopBody)
                 && (at == open + 1 || prev == ",")
@@ -222,6 +225,9 @@ impl Context<'_> {
                 return;
             }
         }
+        if self.entity_keywords(out) {
+            return;
+        }
         // `exists` without a filter is already a complete expression.
         if self.after_exists_target() {
             out.keywords(&["where"]);
@@ -270,7 +276,7 @@ impl Context<'_> {
                         }
                         out.keywords(&[
                             "check", "set", "patch", "call", "emit", "deliver", "barrier", "yield",
-                            "for", "step", "claim", "transfer", "let", "create",
+                            "for", "step", "claim", "transfer", "let", "node", "edge",
                         ]);
                     }
                     "query" | "view" => {
@@ -370,28 +376,45 @@ impl Context<'_> {
         false
     }
 
+    // Top-level entities and statements share the same header. Let normal
+    // expression completion handle endpoints, IDs and nested argument lists.
+    fn entity_keywords(&self, out: &mut Suggestions<'_>) -> bool {
+        let at = self.at;
+        let Some(name) = self.last(at, Role::Entity) else {
+            return false;
+        };
+        if self
+            .last(at - 1, Role::EntityBody)
+            .is_some_and(|o| o > name)
+            || self.opens.last().is_some_and(|&o| o > name)
+        {
+            return false;
+        }
+        // Separators can also be legal identifiers, e.g. event.to or id().
+        let seen = |word| {
+            (name + 1..at).any(|i| {
+                self.text(i) == word
+                    && !self.has(i, Role::Primary)
+                    && !self.has(i, Role::Component)
+                    && !matches!(self.before(i), "." | "::" | "-[")
+            })
+        };
+        if at == name {
+            return true;
+        }
+        if self.before(name) == "edge" && !seen("to") {
+            out.keywords(if at == name + 1 { &["from"] } else { &["to"] });
+        } else if !seen("id") {
+            out.keywords(&["id"]);
+        }
+        true
+    }
+
     fn statement_keywords(&self, out: &mut Suggestions<'_>) -> bool {
         let at = self.at;
         let Some(stmt) = self.last(at - 1, Role::Statement) else {
             return false;
         };
-        if self.text(stmt) == "create" {
-            let words: &[&str] = match self.text(stmt + 1) {
-                _ if at == stmt + 1 => &["node", "edge"],
-                "edge" if at == stmt + 2 => &["from"],
-                "edge" if self.create_separator(stmt, at, "to").is_none() => &["to"],
-                "node" | "edge" => match self.create_separator(stmt, at, "as") {
-                    None => &["as"],
-                    Some(i) if at == i + 1 => &[], // user-defined binding
-                    Some(i) if at == i + 2 => &["id"],
-                    _ if self.text(stmt + 1) == "edge" => &["patch"],
-                    _ => return false,
-                },
-                _ => &[],
-            };
-            out.keywords(words);
-            return true;
-        }
         if self.has(at, Role::Statement) || self.before(at) == "}" {
             return false;
         }

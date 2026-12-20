@@ -45,7 +45,45 @@ pub fn compile_mw(
     if sources.iter().any(|d| !d.validation_actions.is_empty()) {
         compile(true)?;
     }
-    compile(false)
+    let plan = compile(false)?;
+    for (i, source) in sources.iter().enumerate() {
+        check_initializers(source, &plan).map_err(|e| (i, e))?;
+    }
+    Ok(plan)
+}
+
+// Ordinary actions can patch prerequisites later. Top-level initializers
+// contain only creation statements, so their component sets are final.
+fn check_initializers(
+    source: &meanwhile_blueprint::mw::Document,
+    plan: &CompiledPackSet,
+) -> Result<(), meanwhile_blueprint::mw::Diagnostic> {
+    use meanwhile_blueprint::ActionStmt::{CreateEdge, CreateNode};
+    if !source.locations.contains_key("initializers") {
+        return Ok(());
+    }
+    if let Some(action) = plan.actions.get(&format!("{}.Initialize", source.id())) {
+        for (i, stmt) in action.body.iter().enumerate() {
+            let (CreateNode { components, .. } | CreateEdge { components, .. }) = stmt else {
+                continue;
+            };
+            for id in components.keys() {
+                for dep in &plan.comp_schemas[id].requires {
+                    if !components.contains_key(dep) {
+                        let label =
+                            |key| plan.comp_by_name.iter().find(|(_, v)| *v == key).unwrap().0;
+                        let path = format!("actions.Initialize.body.{i}");
+                        return Err(source.locate(&path).error(format!(
+                            "{} requires {} on the same entity",
+                            label(id),
+                            label(dep)
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Preserve every locked ID, then allocate missing components. An already

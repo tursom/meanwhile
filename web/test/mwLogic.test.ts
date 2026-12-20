@@ -73,12 +73,53 @@ test('parses real nightbus WakePassenger and LinkScenes reaction, and detects bu
   assert.equal(linkBlock.blockKind, 'on')
   assert.equal(linkBlock.steps[0].kind, 'create_edge')
   assert.deepEqual(collectAvailableVars(linkBlock, draft, 1), ['event.a', 'event.b', 'event.route_id', 'event.open', 'door'])
-  assert.ok(linkBlock.steps.some(s => s.kind === 'patch'))
+  assert.match(serializeLogicBlock(linkBlock), /edge door from event\.a to event\.b id event\.route_id \{\s+std\.spatial::Passage \{ open: event\.open \}/)
 
   const expand = draft.rawBlocks.find(b => b.name === 'ExpandPlace')!
   const expandBlock = parseLogicBlock(expand.source)!
   assert.ok(expandBlock.steps.some(s => s.kind === 'create_node'))
   const cnIdx = expandBlock.steps.findIndex(s => s.kind === 'create_node')
   assert.ok(collectAvailableVars(expandBlock, draft, cnIdx + 1).includes('place'))
-  assert.match(serializeLogicBlock(expandBlock), /create node as place id place_id/)
+  assert.match(serializeLogicBlock(expandBlock), /node place id place_id \{ std\.spatial::Scene \{ name \} \}/)
+})
+
+test('keeps entity initializers atomic, with implicit IDs and independent writes', () => {
+  const source = `action Build(origin: node, key: str) requires write {
+    node empty {}
+    node room id make_id(key, "{ to id ") {
+        // Keep } in comments and strings.
+        Name { label: format(key, "}") } Flag {}
+    }
+    edge door from origin:Owner.room to resolve(room, " id ") { E {} }
+    patch empty:Name { label: key }
+    set door:E.open = true
+}`
+  const block = parseLogicBlock(source)!
+  assert.deepEqual(block.steps.map(s => s.kind), ['create_node', 'create_node', 'create_edge', 'patch', 'set'])
+  assert.match(summarizeLogicStep(block.steps[0]), /编号 empty/)
+  assert.equal(isBulkInitAction(source), true)
+  assert.equal(serializeLogicBlock(block), source)
+  const edge = block.steps[2]
+  assert.equal(edge.kind, 'create_edge')
+  assert.equal(edge.from, 'origin:Owner.room')
+  assert.equal(edge.to, 'resolve(room, " id ")')
+  edge.bind = 'exit'
+  assert.match(summarizeLogicStep(edge), /编号 exit/)
+  assert.equal(collectAvailableVars(block, parseMwDraft('pack demo @1'), 3).at(-1), 'exit')
+  assert.equal(parseLogicBlock('on Go { edge door from event.a to event.b {} }')!.steps[0].kind, 'raw')
+})
+
+test('preserves reaction conditions and comments around entity and patch records', () => {
+  const source = `// Build links
+on Link when event.tag == "{" {
+    node room id event.key { Name { label: event.tag } }
+    edge door from event.origin to room { Passage { open: event.open } }
+    patch room:Name {
+        label: "Room" // keep this note
+    }
+}`
+  const block = parseLogicBlock(source)!
+  assert.equal(block.steps[0].kind, 'create_node')
+  assert.equal(block.steps[1].kind, 'create_edge')
+  assert.equal(serializeLogicBlock(block), source)
 })

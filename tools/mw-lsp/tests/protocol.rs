@@ -151,6 +151,42 @@ impl Client {
 }
 
 #[test]
+fn initialize_uses_member_order_not_open_or_snapshot_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pack.toml"), "[package]\nname='rooms'\nversion=1").unwrap();
+    let first = root.join("a.mw");
+    let middle = root.join("b.mw");
+    let last = root.join("c.mw");
+    let seed = "component Route on edge {}\nnode entry {}";
+    let body = "node hall {}\nedge door from entry to hall { Route {} }";
+    fs::write(&first, seed).unwrap();
+    fs::write(&middle, body).unwrap();
+    fs::write(&last, "node exit {}").unwrap();
+    let mut c = Client::start(root);
+    let file = uri(&middle);
+    c.open(&file, body);
+    let status = c.check(&file);
+    assert!(status.contains("检查通过"), "{status}");
+    let prefix = "node hall {}\nedge door from ";
+    let def = c.feature("definition", &file, prefix);
+    assert_eq!(def["uri"], uri(&first));
+    assert_eq!(def["range"]["start"], json!({"line":1,"character":5}));
+    let items = c.feature("completion", &file, prefix);
+    let offers = |name: &str| items.as_array().unwrap().iter().any(|i| i["label"] == name);
+    assert!(offers("entry") && offers("hall"));
+    assert!(!offers("door") && !offers("exit"));
+    c.edit(&file, 2, &body.replace("entry", "exit"));
+    assert!(c.feature("definition", &file, prefix).is_null());
+    assert!(c.check(&file).contains("未通过"));
+    c.open(&uri(&first), &seed.replace("entry", "gate"));
+    c.edit(&file, 3, &body.replace("entry", "gate"));
+    assert_eq!(c.feature("definition", &file, prefix)["uri"], uri(&first));
+    assert!(c.check(&file).contains("检查通过"));
+    c.shutdown();
+}
+
+#[test]
 fn manifest_members_navigate_local_and_external_packages_without_merging_outlines() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -468,14 +504,28 @@ fn migration_diagnostics_and_chinese_navigation() {
         c.diagnostics(file)["diagnostics"][0]["range"]["start"],
         json!({"line":1,"character":prefix.lines().nth(1).unwrap().encode_utf16().count()})
     );
-    for (i, old) in ["predicate", "property", "capability"].iter().enumerate() {
-        c.edit(file, i as i32 + 2, &format!("pack demo @1\n{old} 规则"));
+    let cases = [
+        ("predicate 规则", "predicate", "fn"),
+        ("property 规则", "property", "fn"),
+        ("capability 规则", "capability", "fn"),
+        ("graph Seed {}", "graph", "node"),
+        (
+            "action A() requires write { create node as n id 'n' }",
+            "create",
+            "node",
+        ),
+    ];
+    for (i, (source, old, replacement)) in cases.into_iter().enumerate() {
+        c.edit(file, i as i32 + 2, &format!("pack demo @1\n{source}"));
         let report = c.check(file);
-        assert!(report.contains(old) && report.contains("fn"), "{report}");
+        assert!(
+            report.contains(old) && report.contains(replacement),
+            "{report}"
+        );
     }
     c.edit(
         file,
-        5,
+        cases.len() as i32 + 2,
         &format!("{prefix}match {{ 条件 => true, _ => false }} }}"),
     );
     assert!(c.check(file).contains("检查通过"));

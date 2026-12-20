@@ -10,20 +10,23 @@ event SealApplied(
     green_tape_id: str, red_tape_id: str
 )
 on SealApplied {
-    create node as violet_tape id event.violet_tape_id
-    patch violet_tape:SignalTape {
-        docket: event.docket, reception_year: event.year + event.distance_units / 3, color: "紫",
-        command: event.command, tooth_pattern: event.tooth_pattern,
+    node violet_tape id event.violet_tape_id {
+        SignalTape {
+            docket: event.docket, reception_year: event.year + event.distance_units / 3, color: "紫",
+            command: event.command, tooth_pattern: event.tooth_pattern,
+        }
     }
-    create node as green_tape id event.green_tape_id
-    patch green_tape:SignalTape {
-        docket: event.docket, reception_year: event.year + event.distance_units / 2, color: "绿",
-        command: event.command, tooth_pattern: event.tooth_pattern,
+    node green_tape id event.green_tape_id {
+        SignalTape {
+            docket: event.docket, reception_year: event.year + event.distance_units / 2, color: "绿",
+            command: event.command, tooth_pattern: event.tooth_pattern,
+        }
     }
-    create node as red_tape id event.red_tape_id
-    patch red_tape:SignalTape {
-        docket: event.docket, reception_year: event.year + event.distance_units, color: "红", command: event.command,
-        tooth_pattern: event.tooth_pattern,
+    node red_tape id event.red_tape_id {
+        SignalTape {
+            docket: event.docket, reception_year: event.year + event.distance_units, color: "红", command: event.command,
+            tooth_pattern: event.tooth_pattern,
+        }
     }
 }
 action OpenSession(docket: node) requires author {

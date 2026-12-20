@@ -3,6 +3,7 @@ import {
   AlertTriangle, ArrowDown, ArrowRight, ArrowUp, Bell, Calculator, Code2,
   Dices, GitCommitHorizontal, PencilLine, Plus, PlusSquare, ShieldCheck, Trash2,
 } from 'lucide-react'
+import { componentRecords } from './mwEntity'
 import type { MwDraft } from './mwModel'
 import {
   buildCardCatalog, checkStepOrderWarnings, collectTypedVars, getEventParamTypes, nextStepId,
@@ -93,7 +94,8 @@ export function LogicFlowEditor({
   }
 
   function addStep(kind: Exclude<LogicStep['kind'], 'raw'>) {
-    const vars = collectTypedVars(block!, draft, block!.steps.length).map(v => v.name)
+    const typedVars = collectTypedVars(block!, draft, block!.steps.length)
+    const vars = typedVars.map(v => v.name)
     const defaultTarget = vars[0] || 'actor'
     const defaultCard = catalog[0]?.name || ''
     const defaultField = catalog[0]?.fields[0]?.name || ''
@@ -109,18 +111,26 @@ export function LogicFlowEditor({
         step = { id: nextStepId('l'), kind: 'let_value', bind: 'temp', expr: '0' }
         break
       case 'create_node':
-        step = { id: nextStepId('cn'), kind: 'create_node', bind: 'obj', idExpr: '"new_node"' }
+        step = { id: nextStepId('cn'), kind: 'create_node', bind: 'obj', idExpr: '', body: '{}' }
         break
-      case 'create_edge':
+      case 'create_edge': {
+        const nodes = typedVars.filter(v => v.type === 'node')
+        const local = draft.components.find(c => c.target === 'edge')
+        const component = local?.name ?? (draft.uses.some(u => u.id === 'std.spatial')
+          ? 'std.spatial::Passage' : window.prompt('连线卡片名')?.trim())
+        if (!component) return
+        const fields = component === 'std.spatial::Passage' ? '{ open: true }' : '{}'
         step = {
           id: nextStepId('ce'),
           kind: 'create_edge',
-          from: defaultTarget,
-          to: vars[1] || defaultTarget,
+          from: nodes[0]?.name ?? defaultTarget,
+          to: nodes[1]?.name ?? nodes[0]?.name ?? defaultTarget,
           bind: 'link',
-          idExpr: '"new_route"',
+          idExpr: '',
+          body: `{ ${component} ${fields} }`,
         }
         break
+      }
       case 'set':
         step = { id: nextStepId('s'), kind: 'set', target: defaultTarget, component: defaultCard, field: defaultField, value: '""' }
         break
@@ -160,7 +170,7 @@ export function LogicFlowEditor({
             {block.permission === 'system_sync' && <option value="system_sync">系统同步</option>}
           </select>
         </> : (
-          <span className="lib-badge user">触发源：当事件「{block.name}」发生时</span>
+          <span className="lib-badge user">触发源：当事件「{block.name}」发生时{block.when && <code> when {block.when}</code>}</span>
         )}
         {block.params.length > 0 && (
           <span className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
@@ -187,7 +197,7 @@ export function LogicFlowEditor({
           const vars = typedVars.map(v => v.name)
           const warning = warnings.get(step.id)
           const targetListId = `vars-${step.id}`
-          return <div className="lib-step-wrap" key={step.id}>
+          return <div className="lib-step-wrap" key={`${idx}:${step.kind}`}>
             {idx > 0 && <div className="lib-step-connector" aria-hidden="true"/>}
             <div className={`lib-step-card ${meta.cls}`}>
               <div className="between">
@@ -328,9 +338,9 @@ export function LogicFlowEditor({
                   expectedType="str"
                   vars={typedVars}
                   ariaLabel="创建对象编号"
-                  placeholder="scene_new"
+                  placeholder={step.bind}
                   minWidth={170}
-                  onChange={nextRaw => updateStep(idx, s => (s.kind === 'create_node' ? { ...s, idExpr: nextRaw } : s))}
+                  onChange={nextRaw => updateStep(idx, s => (s.kind === 'create_node' ? { ...s, idExpr: nextRaw === '""' ? '' : nextRaw } : s))}
                 />
                 <span className="muted">记作</span>
                 <input value={step.bind} style={{ width: 96 }} placeholder="引用名"
@@ -366,9 +376,9 @@ export function LogicFlowEditor({
                   expectedType="str"
                   vars={typedVars}
                   ariaLabel="连线编号"
-                  placeholder="route_1"
+                  placeholder={step.bind}
                   minWidth={155}
-                  onChange={nextRaw => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, idExpr: nextRaw } : s))}
+                  onChange={nextRaw => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, idExpr: nextRaw === '""' ? '' : nextRaw } : s))}
                 />
                 <span className="muted">记作</span>
                 <input value={step.bind} style={{ width: 88 }} placeholder="引用名"
@@ -376,6 +386,35 @@ export function LogicFlowEditor({
                   onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, bind: e.target.value } : s))}/>
                 <TypeBadge type="edge"/>
               </div>}
+
+              {(step.kind === 'create_node' || step.kind === 'create_edge') && <>
+                {componentRecords(step.body, step).map(record => <div className="lib-block-row" key={record.start}>
+                  <span className="muted">{record.component}</span>
+                  {record.fields.map(field => <label key={field.key}>{field.key}
+                    <TypedValueInput value={field.value} vars={typedVars}
+                      expectedType={fieldTypeOf(record.component, field.key)}
+                      ariaLabel={`${record.component}.${field.key}`}
+                      onChange={value => {
+                        const prefix = field.shorthand ? `${field.key}: ` : ''
+                        const body = step.body.slice(0, field.start) + prefix + value + step.body.slice(field.start + field.value.length)
+                        updateStep(idx, () => ({ ...step, body }))
+                      }}/>
+                  </label>)}
+                </div>)}
+                <details>
+                  <summary>初始卡片</summary>
+                  <textarea key={step.body} spellCheck={false} defaultValue={step.body.slice(1, -1)}
+                    placeholder="Component { field: value }" onBlur={e => {
+                      const inner = e.target.value
+                      const next = { ...step, body: `{${inner}}` }
+                      if (step.kind === 'create_edge' && !componentRecords(next.body, next).length) {
+                        e.target.value = step.body.slice(1, -1)
+                        return
+                      }
+                      if (next.body !== step.body) updateStep(idx, () => next)
+                    }}/>
+                </details>
+              </>}
 
               {step.kind === 'set' && <div className="lib-block-row">
                 <input list={targetListId} value={step.target} style={{ width: 92 }} placeholder="对象"

@@ -22,6 +22,19 @@ test('parses real nightbus studio.yaml and cross-checks references', () => {
   assert.deepEqual(suggestFocusNodes(draft), ['ward', 'passenger'])
 })
 
+test('top-level entities expose one Initialize operation in Studio', () => {
+  const draft = parseMwDraft(`pack my.map @1
+node room {}
+edge loop from room to room { Route {} }
+action Build() requires write { node extra { Name { label: "Extra" } } }
+`)
+  const preview = parseStudioPreview(createStarterStudioYaml(draft), draft)!
+  assert.deepEqual(preview.warnings, [])
+  assert.deepEqual(preview.pages[0].toolbar.map(b => [b.op, b.label]), [
+    ['my.map.Initialize', 'Initialize'], ['my.map.Build', 'Build'],
+  ])
+})
+
 test('forkStudioYaml rewrites package id and self-ops while preserving std.spatial ops', () => {
   const yaml = fs.readFileSync(new URL('../../packs/story/nightbus/studio.yaml', import.meta.url), 'utf8')
   const forked = forkStudioYaml(yaml, 'story.nightbus', 'my.nightbus')

@@ -70,9 +70,10 @@ action ObserveTogether(investigator: node, pairing: ObserverPairing) requires wr
     let observed_order = match {
         east_offset_ms < west_offset_ms => "东早", east_offset_ms > west_offset_ms => "东晚", _ => "齐平"
     }
-    create node as observation id star_id
-    patch observation:OccultationRecord {
-        investigator, trial_number, pairing, prediction, east_offset_ms, west_offset_ms, observed_order
+    node observation id star_id {
+        OccultationRecord {
+            investigator, trial_number, pairing, prediction, east_offset_ms, west_offset_ms, observed_order
+        }
     }
     patch investigator:ObservationNight {
         prediction_errors: investigator:ObservationNight.prediction_errors + match {

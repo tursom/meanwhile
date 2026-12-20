@@ -46,9 +46,10 @@ action GraftAndInterview(investigator: node, interviewee: Visitor, grafted_to: R
     let round_number = investigator:PearOrchard.round_number + 1
     let interview_id = match round_number { 1 => "bud1", 2 => "bud2", 3 => "bud3", _ => "bud4" }
     let testimony = recall_memory(grafted_to)
-    create node as interview id interview_id
-    patch interview:InterviewRecord {
-        owner: investigator, round_number, interviewee, grafted_to, testimony
+    node interview id interview_id {
+        InterviewRecord {
+            owner: investigator, round_number, interviewee, grafted_to, testimony
+        }
     }
     patch investigator:PearOrchard {
         round_number, damp_cloths: investigator:PearOrchard.damp_cloths - 1,

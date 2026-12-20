@@ -257,10 +257,11 @@ action AddFieldNote(
     guard investigator has ShiftState and len(page_id) > 0 and len(topic) > 0 and len(original_text) > 0
     guard source != "迪伦" or investigator:AssignmentSheet.dylan_present
     let sequence = investigator:ShiftState.note_count + 1
-    create node as page id page_id
-    patch page:FieldNote {
-        owner: investigator, sequence, elapsed_minutes: investigator:ShiftState.elapsed,
-        location: investigator:ShiftState.location, source, topic, original_text,
+    node page id page_id {
+        FieldNote {
+            owner: investigator, sequence, elapsed_minutes: investigator:ShiftState.elapsed,
+            location: investigator:ShiftState.location, source, topic, original_text,
+        }
     }
     set investigator:ShiftState.note_count = sequence
 }

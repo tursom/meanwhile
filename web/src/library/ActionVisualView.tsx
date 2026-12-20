@@ -36,7 +36,7 @@ function EntityCardView({
   onPatchString,
 }: {
   card: ParsedEntityCard
-  onPatchString: (bind: string, component: string, key: string, value: string) => void
+  onPatchString: (bind: string, component: string, field: ParsedPatchField, value: string) => void
 }) {
   const meta = ENTITY_CATEGORY_META[card.category]
   return <details className="lib-entity-card">
@@ -62,10 +62,10 @@ function EntityCardView({
             return <label key={field.key} style={{ gap: 4 }}>{fieldLabel(field.key)}
               {long ? (
                 <textarea rows={2} value={field.decodedText}
-                  onChange={e => onPatchString(card.bind, patch.component, field.key, e.target.value)}/>
+                  onChange={e => onPatchString(card.bind, patch.component, field, e.target.value)}/>
               ) : (
                 <input value={field.decodedText}
-                  onChange={e => onPatchString(card.bind, patch.component, field.key, e.target.value)}/>
+                  onChange={e => onPatchString(card.bind, patch.component, field, e.target.value)}/>
               )}
             </label>
           }
@@ -149,8 +149,8 @@ export function ActionVisualView({
       {visibleEntities.length > 0 && <div className="lib-entity-list">
         {visibleEntities.map(card => (
           <EntityCardView key={card.bind} card={card}
-            onPatchString={(bind, comp, key, value) =>
-              onUpdateSource(updateActionPatchStringField(source, bind, comp, key, value))
+            onPatchString={(bind, comp, field, value) =>
+              onUpdateSource(updateActionPatchStringField(source, bind, comp, field.key, value, field.start))
             }/>
         ))}
       </div>}

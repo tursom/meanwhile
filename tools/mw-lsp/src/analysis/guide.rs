@@ -92,10 +92,10 @@ impl<'a> Context<'a> {
     }
 }
 
-pub const TOKEN_TYPES: [&str; 3] = ["keyword", "type", "function"];
+pub const TOKEN_TYPES: [&str; 4] = ["keyword", "type", "function", "variable"];
 
-// Overlay only parser-confirmed guide references on the editor's lexical
-// colouring. LSP deltas count UTF-16 code units from the previous token start.
+// Overlay parser-confirmed guide and entity references on lexical colouring.
+// LSP deltas count UTF-16 code units from the previous token start.
 pub(super) fn semantic_tokens(source: &str, syntax: &SourceAnalysis<'_>) -> Value {
     let mut data = Vec::new();
     let mut previous = 0;
@@ -111,15 +111,22 @@ pub(super) fn semantic_tokens(source: &str, syntax: &SourceAnalysis<'_>) -> Valu
         previous = token.span.start;
     };
     for item in &syntax.items {
-        let Some(guide) = block(syntax, item) else {
-            continue;
-        };
-        emit(guide.start - 1, 0);
+        let guide = block(syntax, item);
+        if let Some(guide) = &guide {
+            emit(guide.start - 1, 0);
+        }
+        let mut entity = false;
         for &(i, role) in &item.roles {
-            if !guide.contains(&i) || i >= item.tokens.end {
-                continue;
+            if i >= item.tokens.end {
+                break;
             }
             match role {
+                Role::Statement => entity = false,
+                Role::Entity => {
+                    entity = true;
+                    emit(i, 3);
+                }
+                _ if !entity && !guide.as_ref().is_some_and(|g| g.contains(&i)) => continue,
                 Role::View | Role::Component => {
                     let name = bindings::path_name(syntax, item, i);
                     if name < item.tokens.end {

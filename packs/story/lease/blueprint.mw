@@ -58,9 +58,10 @@ action MakeTestPrint(investigator: node, my_shift: MyShift, housemate_shift: Hou
     let rice_cooker = cooker_mark(my_shift, housemate_shift)
     let thermos = determine_owner(my_shift == "装便当" or my_shift == "听夜赛", true)
     let radio = radio_mark(my_shift, housemate_shift)
-    create node as sheet id sheet_id
-    patch sheet:CarbonCopy {
-        investigator, draft_number, my_shift, housemate_shift, rice_cooker, thermos, radio
+    node sheet id sheet_id {
+        CarbonCopy {
+            investigator, draft_number, my_shift, housemate_shift, rice_cooker, thermos, radio
+        }
     }
     patch investigator:DiningTable {
         carbon_sheets: investigator:DiningTable.carbon_sheets - 1, draft_number, my_shift, housemate_shift

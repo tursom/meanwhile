@@ -1,3 +1,4 @@
+import { blockStatements, componentRecords } from './mwEntity.ts'
 import type { BlockKind, MwDraft, MwRawBlock } from './mwModel.ts'
 
 export interface FlowNode {
@@ -47,18 +48,21 @@ export interface SimpleActionSpec {
   effects: BuilderEffect[]
 }
 
-function extractLabel(source: string): string {
-  const match = source.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/)
+export function extractLabel(source: string): string {
+  const guide = blockStatements(source)?.statements.find(s => /^guide\s*\{/.test(s.text))
+  const match = guide?.text.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/)
   return match ? match[1] : ''
 }
 
 function extractTouches(source: string): string[] {
   const found = new Set<string>()
-  const re = /\b(?:patch|set)\s+[\p{L}_][\p{L}\p{N}_.]*:([A-Za-z0-9_.:]+)/gu
-  let m: RegExpExecArray | null
-  while ((m = re.exec(source))) {
-    const comp = m[1].split('.')[0]
-    if (comp) found.add(comp)
+  for (const { text } of blockStatements(source)?.statements ?? []) {
+    if (/^(?:for|step)\s/.test(text)) {
+      for (const name of extractTouches(text)) found.add(name)
+    }
+    for (const record of componentRecords(text)) found.add(record.component)
+    const set = text.match(/^set\s+[\p{L}_][\p{L}\p{N}_.]*:([\p{L}\p{N}_.:]+)\./u)
+    if (set) found.add(set[1])
   }
   return [...found]
 }

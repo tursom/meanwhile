@@ -93,6 +93,15 @@ impl<'a> Context<'a> {
 
     pub(super) fn reference(&self, i: usize) -> Option<Reference> {
         // Empty and trailing-comma lists have no role at the closing token.
+        if i == self.at
+            && self
+                .opens
+                .last()
+                .is_some_and(|&o| self.has(o, Role::EntityBody))
+            && matches!(self.before(i), "{" | "}")
+        {
+            return Some(self.path(i, Role::Component));
+        }
         if i == self.at && self.in_guide() && matches!(self.before(i), "[" | "{" | ",") {
             let open = *self.opens.last()?;
             if open >= 2 && self.before(open) == ":" {
@@ -188,25 +197,6 @@ impl<'a> Context<'a> {
         (self.text(name) != ":").then_some(name)
     }
 
-    // `to` and `as` can also be names in an endpoint, e.g. event.to.
-    pub(super) fn create_separator(&self, stmt: usize, end: usize, word: &str) -> Option<usize> {
-        (stmt + 2..end).find(|&i| {
-            self.text(i) == word
-                && !self.has(i, Role::Primary)
-                && !self.has(i, Role::Component)
-                && !matches!(self.before(i), "." | "::" | "-[")
-        })
-    }
-
-    fn create_binding(&self, stmt: usize, end: usize) -> Option<(usize, &'a str)> {
-        let ty = self.text(stmt + 1);
-        if !matches!(ty, "node" | "edge") {
-            return None;
-        }
-        let name = self.create_separator(stmt, end, "as")? + 1;
-        (name + 2 < end && self.text(name + 1) == "id").then_some((name, ty))
-    }
-
     fn statement_locals(&self, locals: &mut Vec<Binding<'a>>) {
         // Stop at the current statement: never expose its binding to its own
         // initializer. Ignore statements inside blocks already closed.
@@ -222,26 +212,15 @@ impl<'a> Context<'a> {
                 _ if closed == 0 && self.has(i, Role::Statement) => {
                     let binding = match self.text(i) {
                         "let" => Some((i + 1, "")),
-                        "create" => self.create_binding(i, next),
+                        ty if self.has(i + 1, Role::Entity) => Some((i + 1, ty)),
                         _ => None,
                     };
                     if let Some((name, ty)) = binding.filter(|(name, _)| *name < next) {
-                        let symbol = Cow::Owned(Symbol::local(
+                        locals.push(Cow::Owned(Symbol::local(
                             self.text(name),
                             ty,
                             Some(self.syntax.tokens[name].span),
-                        ));
-                        // The first edge patch is part of creation: its target
-                        // must be this edge, but its fields cannot read it yet.
-                        if ty == "edge" && next == end && self.text(end) == "patch" {
-                            if self.at == end + 1 {
-                                locals.clear();
-                                locals.push(symbol);
-                                return;
-                            }
-                        } else {
-                            locals.push(symbol);
-                        }
+                        )));
                     }
                     next = i;
                 }
@@ -283,6 +262,20 @@ impl<'a> Context<'a> {
             "on" => {
                 if let Some(event) = self.event() {
                     locals.push(implicit("event", &event.name, self.item.tokens.start + 1));
+                }
+            }
+            "value" => {
+                // Initialize follows package order, not snapshot order (the
+                // edited file is first). Only its earlier statements bind.
+                let here = self.syntax.tokens[self.item.tokens.start].span;
+                for s in &self.packs[0].items {
+                    if s.kind == "value"
+                        && s.complete
+                        && s.selection
+                            .is_some_and(|p| (p.file, p.start) < (here.file, here.start))
+                    {
+                        locals.push(Cow::Borrowed(s));
+                    }
                 }
             }
             "query" | "view" | "fn" | "action" => {
@@ -446,10 +439,9 @@ impl<'a> Context<'a> {
     }
 
     pub(super) fn record(&self, open: usize) -> Option<&'a Symbol> {
-        let stmt = self.last(open, Role::Statement)?;
         let path = self.reference(open.checked_sub(1)?)?;
-        match (self.text(stmt), path.role) {
-            ("patch", Role::Component) | ("emit", Role::Event) => self.global(path),
+        match path.role {
+            Role::Component | Role::Event => self.global(path),
             _ => None,
         }
     }
@@ -472,6 +464,13 @@ impl<'a> Context<'a> {
         }
         if let Some(child) = self.decl.children.iter().find(|p| selected(p)) {
             return Some(Cow::Borrowed(child));
+        }
+        if self.has(at, Role::Entity) {
+            return Some(Cow::Owned(Symbol::local(
+                name,
+                self.before(at),
+                Some(self.syntax.tokens[at].span),
+            )));
         }
         if let Some(bindings) = self.guide_bindings() {
             return unique(bindings.into_iter().filter(|s| s.name == name)).map(Cow::Borrowed);

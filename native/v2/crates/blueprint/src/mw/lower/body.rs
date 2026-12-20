@@ -6,6 +6,7 @@ fn position(node: &Node) -> usize {
     match node {
         Node::Expr(e) => e.span.start,
         Node::Object(o) => o.values().map(position).min().unwrap_or(usize::MAX),
+        Node::Components(items) => items.first().map_or(usize::MAX, |(span, _, _)| span.start),
         Node::List(items) => items.first().map_or(usize::MAX, position),
         Node::Json(_) | Node::Body(_) => usize::MAX,
     }
@@ -15,10 +16,6 @@ fn ordered(object: &Object) -> Vec<(&String, &Node)> {
     let mut entries: Vec<_> = object.iter().collect();
     entries.sort_by_key(|(_, node)| position(node));
     entries
-}
-
-fn reads_binding(e: &Expr, name: &str) -> bool {
-    (e.kind == "var" && e.name == name) || e.args.iter().any(|arg| reads_binding(arg, name))
 }
 
 // Count large plain values (claim paths, qualified names, graph filters) that
@@ -87,6 +84,17 @@ impl Lower<'_> {
                 Ok(v.clone())
             }
             Node::Expr(e) => self.expression_value(e, path, scope),
+            Node::Components(items) => {
+                let mut result = Map::new();
+                for (span, name, fields) in items {
+                    self.charge(*span, 0)?;
+                    self.writable_fields(name, fields, *span)?;
+                    let base = format!("{path}.{name}");
+                    self.location(&base, *span)?;
+                    result.insert(name.clone(), self.value(fields, &base, scope)?);
+                }
+                Ok(Value::Object(result))
+            }
             Node::Object(object) => {
                 let mut result = Map::new();
                 for (key, node) in ordered(object) {
@@ -158,47 +166,6 @@ impl Lower<'_> {
         Ok(())
     }
 
-    // The wire format creates edges atomically. Fold only adjacent attachments
-    // to this binding, never across a read of the new entity or a second write.
-    fn initial_components(
-        &mut self,
-        statements: &mut std::iter::Peekable<std::slice::Iter<'_, (Span, Object)>>,
-        bind: &str,
-        path: &str,
-        scope: &mut Scope<'_>,
-    ) -> Result<Map<String, Value>> {
-        let mut components = Map::new();
-        while let Some((span, patch)) = statements.peek() {
-            if text(&patch["op"]) != "patch" {
-                break;
-            }
-            let target = expression(&patch["target"]);
-            let component = text(&patch["component"]);
-            if target.kind != "var" || target.name != bind || components.contains_key(component) {
-                break;
-            }
-            let Node::Object(fields) = &patch["fields"] else {
-                unreachable!()
-            };
-            // Later expressions (including calls and exists) may observe the
-            // first attachment. Only slots and literals are safe to move up.
-            if fields.values().map(expression).any(|e| {
-                reads_binding(e, bind)
-                    || (!components.is_empty() && !matches!(e.kind, "var" | "literal"))
-            }) {
-                break;
-            }
-            self.charge(*span, 0)?;
-            self.writable(patch, *span)?;
-            let base = format!("{path}.components.{component}");
-            self.location(&base, *span)?;
-            let value = self.value(&patch["fields"], &base, scope)?;
-            components.insert(component.to_owned(), value);
-            statements.next();
-        }
-        Ok(components)
-    }
-
     fn body(
         &mut self,
         body: &Body,
@@ -209,8 +176,7 @@ impl Lower<'_> {
     ) -> Result<()> {
         let mut bindings = outer.bindings.cloned();
         let mut present = outer.present;
-        let mut statements = body.iter().peekable();
-        while let Some((span, stmt)) = statements.next() {
+        for (span, stmt) in body {
             let mut scope = Scope {
                 bindings: bindings.as_ref(),
                 present: std::mem::take(&mut present),
@@ -304,16 +270,6 @@ impl Lower<'_> {
             }
             if draw {
                 result.insert("op".into(), json!("random"));
-            }
-            if matches!(op, "create_node" | "create_edge") {
-                let bind = text(&stmt["bind"]);
-                let components = self.initial_components(&mut statements, bind, &p, &mut scope)?;
-                if op == "create_edge" && components.is_empty() {
-                    return Err(span.error(format!(
-                        "create edge must be followed immediately by patch {bind}:Component {{ ... }} without reading {bind}"
-                    )));
-                }
-                result.insert("components".into(), Value::Object(components));
             }
             if matches!(op, "guard" | "require") {
                 self.assume(expression(&stmt["expr"]), &mut scope)?;

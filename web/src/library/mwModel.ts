@@ -7,7 +7,7 @@ export const PROTECTED_PREFIXES = ['std.', 'rpg.', 'km.', 'rules.', 'story.'] as
 const PACK_ID_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
 const IDENT_RE = /^[\p{L}_][\p{L}\p{N}_]*$/u
 
-export type BlockKind = 'index' | 'enum' | 'fn' | 'event' | 'action' | 'view' | 'on' | 'other'
+export type BlockKind = 'index' | 'enum' | 'fn' | 'event' | 'action' | 'view' | 'on' | 'node' | 'edge' | 'other'
 
 export interface MwUse {
   id: string
@@ -81,6 +81,8 @@ export const BLOCK_KIND_LABELS: Record<BlockKind, string> = {
   index: '索引',
   enum: '选项枚举',
   fn: '计算公式',
+  node: '节点',
+  edge: '连线',
   other: '其他声明',
 }
 
@@ -154,7 +156,7 @@ function quoteString(value: string): string {
 }
 
 /** Find matching closing brace/bracket starting at openIndex, ignoring strings and // comments. */
-function findMatching(source: string, openIndex: number, openChar: string, closeChar: string): number {
+export function findMatching(source: string, openIndex: number, openChar: string, closeChar: string): number {
   let depth = 0
   let i = openIndex
   while (i < source.length) {
@@ -177,7 +179,7 @@ function findMatching(source: string, openIndex: number, openChar: string, close
   return -1
 }
 
-function skipString(source: string, start: number): number {
+export function skipString(source: string, start: number): number {
   const quote = source[start]
   let i = start + 1
   while (i < source.length) {
@@ -189,7 +191,7 @@ function skipString(source: string, start: number): number {
 }
 
 /** Split a string by separator at top-level depth (not inside quotes, comments, parens, brackets, braces). */
-function splitTopLevel(source: string, separator: string): string[] {
+export function splitTopLevel(source: string, separator: string): string[] {
   const parts: string[] = []
   let start = 0
   let p = 0, b = 0, c = 0
@@ -220,7 +222,7 @@ function splitTopLevel(source: string, separator: string): string[] {
   return parts
 }
 
-function skipWsAndComments(source: string, pos: number): number {
+export function skipWsAndComments(source: string, pos: number): number {
   let i = pos
   while (i < source.length) {
     if (/\s/.test(source[i])) { i += 1; continue }
@@ -246,12 +248,14 @@ function extractLeadingComments(segment: string): { comments: string[]; body: st
   return { comments, body: lines.slice(idx).join('\n').trim() }
 }
 
-function readTopLevelStatementEnd(source: string, start: number): number {
+export function readTopLevelStatementEnd(source: string, start: number): number {
+  const entity = /^(?:node|edge)\s/.test(source.slice(start))
   let i = start
   while (i < source.length) {
     const ch = source[i]
     if (ch === '/' && source[i + 1] === '/') {
       while (i < source.length && source[i] !== '\n') i += 1
+      if (!entity) return i
       continue
     }
     if (ch === '"' || ch === "'") {
@@ -267,10 +271,7 @@ function readTopLevelStatementEnd(source: string, start: number): number {
       i = close === -1 ? source.length : close + 1
       continue
     }
-    if (ch === '\n') {
-      // Single-line statement unless a brace follows directly on the same line.
-      return i
-    }
+    if (ch === '\n' && !entity) return i
     i += 1
   }
   return source.length
@@ -450,7 +451,7 @@ function parseComponent(stmt: string, comments: string[]): MwComponent | null {
 }
 
 function classifyRawBlock(stmt: string): { kind: BlockKind; name: string } {
-  const match = stmt.match(/^(index|enum|fn|event|action|view|on)\s+([\p{L}_][\p{L}\p{N}_.:]*)/u)
+  const match = stmt.match(/^(index|enum|fn|event|action|view|on|node|edge)\s+([\p{L}_][\p{L}\p{N}_.:]*)/u)
   if (!match) return { kind: 'other', name: stmt.split(/\s+/)[0] || '声明' }
   return { kind: match[1] as BlockKind, name: match[2] }
 }

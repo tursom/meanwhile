@@ -75,7 +75,8 @@ impl Parser<'_, '_> {
                     ("value", Node::Expr(self.expr()?)),
                 ]))
             }
-            "create" => self.create(),
+            "node" | "edge" => self.entity(op),
+            "create" => Err(span.error("create was removed; use node name [id expr] { ... } or edge name from src to dst [id expr] { ... }")),
             "claim" => {
                 let target = self.expr()?;
                 self.expect("path")?;
@@ -154,27 +155,44 @@ impl Parser<'_, '_> {
         Ok(plain(name))
     }
 
-    fn create(&mut self) -> PResult<Object> {
-        let mut stmt = if self.eat("node") {
-            object([("op", plain("create_node"))])
-        } else if self.eat("edge") {
+    pub(super) fn entity(&mut self, kind: &str) -> PResult<Object> {
+        let name = self.here();
+        self.note(SourceRole::Entity);
+        let bind = self.binding_name()?;
+        let mut stmt = object([("op", plain(format!("create_{kind}"))), ("bind", bind)]);
+        if kind == "edge" {
             self.expect("from")?;
-            let from = self.expr()?;
+            stmt.insert("from".into(), Node::Expr(self.expr()?));
             self.expect("to")?;
-            object([
-                ("op", plain("create_edge")),
-                ("from", Node::Expr(from)),
-                ("to", Node::Expr(self.expr()?)),
-            ])
+            stmt.insert("to".into(), Node::Expr(self.expr()?));
+        }
+        let id = if self.eat("id") {
+            self.expr()?
         } else {
-            return Err(self.here().span.error(
-                "expected create node or create edge from … to …; attach components with patch",
-            ));
+            Expr {
+                span: name.span,
+                kind: "literal",
+                name: json!(name.text).to_string(),
+                args: vec![],
+            }
         };
-        self.expect("as")?;
-        stmt.insert("bind".into(), self.binding_name()?);
-        self.expect("id")?;
-        stmt.insert("id".into(), Node::Expr(self.expr()?));
+        stmt.insert("id".into(), Node::Expr(id));
+        self.note(SourceRole::EntityBody);
+        self.expect("{")?;
+        let mut components = Vec::new();
+        let mut seen = BTreeSet::new();
+        while !self.eat("}") {
+            let span = self.here().span;
+            let component = self.reference(SourceRole::Component)?;
+            if !seen.insert(component.clone()) {
+                return Err(span.error(format!("duplicate component {component} on {}", name.text)));
+            }
+            components.push((span, component, self.record()?));
+        }
+        if kind == "edge" && components.is_empty() {
+            return Err(name.span.error("edge requires at least one component"));
+        }
+        stmt.insert("components".into(), Node::Components(components));
         Ok(stmt)
     }
 

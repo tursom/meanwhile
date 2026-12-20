@@ -78,9 +78,10 @@ action TestMix(investigator: node, vocals: FaderSetting, keys: FaderSetting, dru
     }
     let mix_number = investigator:MixingConsole.playback_count + 1
     let mix_id = match mix_number { 1 => "mix1", 2 => "mix2", 3 => "mix3", 4 => "mix4", 5 => "mix5", _ => "mix6" }
-    create node as monitor_record id mix_id
-    patch monitor_record:MonitorRecord {
-        owner: investigator, mix_number, vocals, keys, drums, lighting_cue_level, speech_level, headphone_output
+    node monitor_record id mix_id {
+        MonitorRecord {
+            owner: investigator, mix_number, vocals, keys, drums, lighting_cue_level, speech_level, headphone_output
+        }
     }
     patch investigator:MixingConsole { slots_remaining: investigator:MixingConsole.slots_remaining - 1, playback_count: mix_number,
         lighting_cues_isolated: investigator:MixingConsole.lighting_cues_isolated

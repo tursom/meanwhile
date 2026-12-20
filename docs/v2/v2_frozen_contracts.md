@@ -15,7 +15,7 @@
 
 本节增补 §3、§4.1 和 §6。保持 `meanwhile.blueprint/2`、已有标签、五种 `GraphOpSpec`、错误码、宿主 HTTP 信封及六入口 ABI 不变。旧标准蓝图仍按原语义读取；旧 `.mw` 源文件按[函数迁移说明](meanwhile_domain_language.md#从-01-迁移源码)改写，二者不是同一层。新指令须使用配套编译器及运行时，不能降级后静默丢弃。
 
-- `ActionStmt` 新增 `let {name, value}`、`require {expr, reason}`、`for_each_edge {seed, direction, component, bind, scan, limit, body}`。前者在当前位置求值一次并追加到当前帧的参数槽；嵌套作用域不泄露。带原因守卫失败仍为 `GuardRejected`，原因填入现有错误消息，不执行替代分支。顺序、权限、资源计量、挂起恢复、回滚与原事务一致。边循环绑定的是同一授权视图的边引用，保留平行边，结果不完整或超限拒绝。`create` 复用 `CreateNode` / `CreateEdge`。
+- `ActionStmt` 新增 `let {name, value}`、`require {expr, reason}`、`for_each_edge {seed, direction, component, bind, scan, limit, body}`。前者在当前位置求值一次并追加到当前帧的参数槽；嵌套作用域不泄露。带原因守卫失败仍为 `GuardRejected`，原因填入现有错误消息，不执行替代分支。顺序、权限、资源计量、挂起恢复、回滚与原事务一致。边循环绑定的是同一授权视图的边引用，保留平行边，结果不完整或超限拒绝。MW 的 `node`、`edge` 创建语句（原 `create`）复用 `CreateNode` / `CreateEdge`。
 - 在标量表达式层增加 `EdgeSource(Reg, Reg)`、`EdgeTarget(Reg, Reg)`、`EdgeExists(Reg, Reg, Reg, CompTypeId, u16)`，不增加 `PureBuiltin`。存在性检查的末参数为过滤块之后的前向 PC；两端先求值，逐条候选使用 `CurrentEdge`，过滤块只读，命中即停，禁止嵌套，预算不足不得当作未命中。`match` 通过既有寄存器、比较与前向跳转执行，值匹配只求值一次。
 - `EvalContext` 增加 `edge_endpoints(&self, edge: EntityRef) -> Result<(EntityRef, EntityRef), KernelError>` 和 `any_outgoing(&self, source: EntityRef, comp: CompTypeId, test: &mut dyn FnMut(&EntityRef, &EntityRef) -> Result<bool, KernelError>) -> Result<bool, KernelError>`，默认拒绝。执行上下文必须检查边和两端可见性，不绕过 `RedactingView`。索引条件和迁移表达式不允许使用新关系读取。
 - 表达式文本中 `__mw_match`、`__mw_case`、`__mw_when`、`__mw_source`、`__mw_target`、`__mw_exists` 是编译器保留写法；普通函数和成员可降为内部谓词。保留标准表达式 `choose` 用于旧蓝图及短路降级，不作为 `.mw` 源函数。上述执行信息参与标准文档校验及摘要；编辑器与图分析元数据不参与。

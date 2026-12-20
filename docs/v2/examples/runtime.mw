@@ -1,0 +1,118 @@
+// Run demo.runtime.Initialize once in an empty scope. See runtime.md.
+pack demo.runtime @1
+
+enum Layer { "entry", "execution", "program", "access", "state" }
+component Unit on node { name: str, layer: Layer, role: str }
+component Executor on node requires Unit { writable: bool }
+
+enum Operation {
+    "request", "run_action", "run_query", "read_plan", "evaluate",
+    "authorized_read", "open_snapshot", "read_snapshot", "read_staged",
+    "stage_changes", "suspend", "resume", "get_receipt", "commit",
+}
+component Uses on edge indexed { operation: Operation }
+component Publishes on edge requires Uses {}
+
+// Entry points
+node py {
+    Unit { name: "meanwhile_v2", layer: "entry", role: "Select the locked program for a revision" }
+}
+node engine {
+    Unit { name: "RuntimeEngine", layer: "entry", role: "Dispatch requests and hold continuations" }
+}
+
+// Execution
+node tx {
+    Unit { name: "TransactionPipeline", layer: "execution", role: "Run commands and reactions atomically" }
+    Executor { writable: true }
+}
+node query {
+    Unit { name: "QueryEngine", layer: "execution", role: "Run a query against a fixed revision" }
+    Executor { writable: false }
+}
+
+// Shared program and access control
+node packs {
+    Unit { name: "CompiledPackSet", layer: "program", role: "Supply action, query and expression plans" }
+}
+node vm {
+    Unit { name: "ScalarVm", layer: "program", role: "Evaluate expressions within budget" }
+}
+node view {
+    Unit { name: "RedactingView", layer: "access", role: "Filter entities, components and fields by authority" }
+}
+
+// State
+node working {
+    Unit { name: "WorkingSetOverlay", layer: "state", role: "Keep changes private to one transaction" }
+}
+node snapshot {
+    Unit { name: "Snapshot", layer: "state", role: "Expose committed data at one revision" }
+}
+node store {
+    Unit { name: "WorldStore", layer: "state", role: "Open snapshots and commit changes with a receipt" }
+}
+
+// Request dispatch
+edge selectProgram from py to store { Uses { operation: "open_snapshot" } }
+edge request from py to engine { Uses { operation: "request" } }
+edge apply from engine to tx { Uses { operation: "run_action" } }
+edge pinRevision from engine to store { Uses { operation: "open_snapshot" } }
+edge runQuery from engine to query { Uses { operation: "run_query" } }
+
+// Write path
+edge actionPlan from tx to packs { Uses { operation: "read_plan" } }
+edge receipt from tx to store { Uses { operation: "get_receipt" } }
+edge checkRevision from tx to store { Uses { operation: "open_snapshot" } }
+edge txRead from tx to view { Uses { operation: "authorized_read" } }
+edge guardEval from tx to vm { Uses { operation: "evaluate" } }
+edge stage from tx to working { Uses { operation: "stage_changes" } }
+edge commit from tx to store {
+    Uses { operation: "commit" }
+    Publishes {}
+}
+
+// Read path
+edge viewPlan from query to packs { Uses { operation: "read_plan" } }
+edge queryRead from query to view { Uses { operation: "authorized_read" } }
+edge project from query to vm { Uses { operation: "evaluate" } }
+
+// Shared access to the graph
+edge evalContext from vm to view { Uses { operation: "authorized_read" } }
+edge readWorking from view to working { Uses { operation: "read_staged" } }
+edge readSnapshot from view to snapshot { Uses { operation: "read_snapshot" } }
+
+// Suspended writes and reads return to their own executor.
+edge barrier from tx to engine { Uses { operation: "suspend" } }
+edge externalData from query to engine { Uses { operation: "suspend" } }
+edge checkContinuation from engine to store { Uses { operation: "open_snapshot" } }
+edge resumeWrite from engine to tx { Uses { operation: "resume" } }
+edge resumeRead from engine to query { Uses { operation: "resume" } }
+
+// Optional experiment: run after Initialize in the SAME batch, before publication.
+action Probe(writer: node, store: node) requires write {
+    guard writer has Executor and writer:Executor.writable
+    barrier must_complete before_commit {
+        visibleInTx: exists writer -[link:Uses]-> store
+            where link:Uses.operation == "commit" and link has Publishes
+    }
+}
+
+index by_name on Unit order by (name, entity_id)
+
+view Catalog() {
+    scan by_name limit 32
+    project { unit: node, name: node:Unit.name, layer: node:Unit.layer, role: node:Unit.role }
+}
+
+view Dependencies(consumer: node) {
+    scan by_name limit 32
+    project where exists consumer -[:Uses]-> node { name: node:Unit.name }
+}
+
+view Consumers(provider: node, operation: Operation) {
+    scan by_name limit 32
+    project where exists node -[link:Uses]-> provider where link:Uses.operation == operation {
+        name: node:Unit.name
+    }
+}

@@ -1,4 +1,5 @@
 import type { MwDraft, MwRawBlock } from './mwModel.ts'
+import { blockStatements, componentRecords, parseEntity } from './mwEntity.ts'
 
 export interface ScenePlace {
   /** Local MW variable / entity id (e.g. "ward", "hall"). */
@@ -17,6 +18,7 @@ export interface SceneRoute {
   open: boolean
   /** Event name used when emitting the route (defaults to "LinkScenes"). */
   linkEvent: string
+  sourceIndex?: number
 }
 
 export interface SceneMap {
@@ -28,14 +30,10 @@ export interface SceneMap {
   linkEvent: string
   places: ScenePlace[]
   routes: SceneRoute[]
-  /** Header / guard / guide / extra statements kept verbatim on save. */
-  headerLines: string[]
+  /** Other statements shown in the map's source preview. */
   extraBodyLines: string[]
 }
 
-const CREATE_NODE_RE = /^create\s+node\s+as\s+([\p{L}_][\p{L}\p{N}_]*)\s+id\s+"([^"]+)"$/u
-const PATCH_SCENE_RE = /^patch\s+([\p{L}_][\p{L}\p{N}_]*):(?:[A-Za-z0-9_.]+::)?Scene\s*\{\s*name\s*:\s*"((?:\\.|[^"\\])*)"\s*,?\s*\}$/u
-const PATCH_LANDMARK_RE = /^patch\s+([\p{L}_][\p{L}\p{N}_]*):Landmark\s*\{\s*root\s*:\s*([\p{L}_][\p{L}\p{N}_]*)\s*,\s*note\s*:\s*"((?:\\.|[^"\\])*)"\s*,?\s*\}$/u
 const EMIT_ROUTE_RE = /^emit\s+([\p{L}_][\p{L}\p{N}_]*)\s*\{\s*a\s*:\s*([\p{L}_][\p{L}\p{N}_]*)\s*,\s*b\s*:\s*([\p{L}_][\p{L}\p{N}_]*)\s*,\s*route_id\s*:\s*"((?:\\.|[^"\\])*)"\s*,\s*open\s*:\s*(true|false)\s*,?\s*\}$/u
 
 function unesc(s: string): string {
@@ -46,195 +44,115 @@ function esc(s: string): string {
   return JSON.stringify(s)
 }
 
-function splitActionLines(source: string): { header: string[]; body: string[]; trailingComments: string[] } | null {
-  const openIdx = source.indexOf('{')
-  const closeIdx = source.lastIndexOf('}')
-  if (openIdx === -1 || closeIdx <= openIdx) return null
-  const headPart = source.slice(0, openIdx + 1)
-  const inner = source.slice(openIdx + 1, closeIdx)
-  const lines = inner.split(/\r?\n/)
-  const headerLines = headPart.split(/\r?\n/)
-  const body: string[] = []
-  let i = 0
-  // Keep leading guide { ... } and guard lines in header verbatim.
-  let inGuide = false
-  let guideDepth = 0
-  while (i < lines.length) {
-    const raw = lines[i]
-    const trimmed = raw.trim()
-    if (!trimmed) { i += 1; continue }
-    if (inGuide) {
-      headerLines.push(raw)
-      guideDepth += (trimmed.match(/\{/g) ?? []).length
-      guideDepth -= (trimmed.match(/\}/g) ?? []).length
-      if (guideDepth <= 0) inGuide = false
-      i += 1
-      continue
-    }
-    if (/^guide\s*\{/.test(trimmed)) {
-      inGuide = true
-      guideDepth = (trimmed.match(/\{/g) ?? []).length - (trimmed.match(/\}/g) ?? []).length
-      headerLines.push(raw)
-      if (guideDepth <= 0) inGuide = false
-      i += 1
-      continue
-    }
-    if (/^guard\b/.test(trimmed)) {
-      headerLines.push(raw)
-      i += 1
-      continue
-    }
-    break
-  }
-  for (; i < lines.length; i += 1) body.push(lines[i])
-  return { header: headerLines, body, trailingComments: [] }
-}
-
-/** Collect multi-line statements cleanly while keeping comment/blank lines as extra lines. */
-function groupStatements(lines: string[]): string[] {
-  const out: string[] = []
-  let buf = ''
-  let depth = 0
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (!buf) {
-      if (!trimmed) continue
-      if (trimmed.startsWith('//')) { out.push(line); continue }
-      buf = line
-      depth = (trimmed.match(/\{/g) ?? []).length - (trimmed.match(/\}/g) ?? []).length
-      if (depth <= 0) { out.push(buf); buf = '' }
-    } else {
-      buf += '\n' + line
-      depth += (trimmed.match(/\{/g) ?? []).length - (trimmed.match(/\}/g) ?? []).length
-      if (depth <= 0) { out.push(buf); buf = '' }
-    }
-  }
-  if (buf) out.push(buf)
-  return out
-}
-
-export function extractSceneMap(draft: MwDraft): SceneMap | null {
-  const hasSpatialUse = draft.uses.some(u => u.id === 'std.spatial')
-  const hasLandmark = draft.components.some(c => c.name === 'Landmark')
-  const candidate = draft.rawBlocks.find(b =>
-    b.kind === 'action'
-    && /requires\s+author\b/.test(b.source)
-    && (PATCH_SCENE_RE.test(b.source.split(/\r?\n/).map(l => l.trim()).join('\n'))
-      || /:.*Scene\s*\{/.test(b.source)),
-  )
-  if (!candidate) return null
-
-  const split = splitActionLines(candidate.source)
-  if (!split) return null
-
-  const paramMatch = candidate.source.match(/action\s+[\p{L}_][\p{L}\p{N}_]*\s*\(\s*([\p{L}_][\p{L}\p{N}_]*)\s*:\s*node/u)
-  const rootParam = paramMatch ? paramMatch[1] : 'root'
-
-  const placeMap = new Map<string, ScenePlace>()
-  const placeOrder: string[] = []
+function scanScene(source: string) {
+  const body = blockStatements(source)
+  if (!body) return null
+  const names = new Map<string, { value: string; start: number }>()
+  const notes = new Map<string, { value: string; start: number }>()
   const routes: SceneRoute[] = []
-  const extraBodyLines: string[] = []
-  let linkEvent = 'LinkScenes'
-
-  const ensurePlace = (id: string, isRoot = false): ScenePlace => {
-    let existing = placeMap.get(id)
-    if (!existing) {
-      existing = { id, name: id, note: '', isRoot }
-      placeMap.set(id, existing)
-      placeOrder.push(id)
+  const routeIndices = new Map<number, number>()
+  const owned = new Map<number, string>()
+  for (const { text, start } of body.statements) {
+    const entity = parseEntity(text)
+    if (entity?.kind === 'create_node') owned.set(start, entity.bind)
+    for (const record of componentRecords(text, entity)) {
+      const scene = /^(?:std\.spatial::)?Scene$/.test(record.component)
+      if (!scene && record.component !== 'Landmark') continue
+      const field = record.fields.find(f => f.key === (scene ? 'name' : 'note'))
+      if (!field || !/^"(?:\\.|[^"\\])*"$/.test(field.value)) continue
+      const fields = scene ? names : notes
+      fields.set(record.target, { value: field.value, start: start + field.start })
+      owned.set(start, record.target)
     }
-    if (isRoot) existing.isRoot = true
-    return existing
-  }
-
-  for (const stmt of groupStatements(split.body)) {
-    const t = stmt.trim()
-    const createM = t.match(CREATE_NODE_RE)
-    if (createM && createM[1] === createM[2]) {
-      ensurePlace(createM[1], false)
-      continue
-    }
-    const sceneM = t.match(PATCH_SCENE_RE)
-    if (sceneM) {
-      const p = ensurePlace(sceneM[1], sceneM[1] === rootParam)
-      p.name = unesc(sceneM[2])
-      continue
-    }
-    const landM = t.match(PATCH_LANDMARK_RE)
-    if (landM) {
-      const p = ensurePlace(landM[1], landM[1] === rootParam)
-      p.note = unesc(landM[3])
-      continue
-    }
-    const emitM = t.match(EMIT_ROUTE_RE)
+    const emitM = text.match(EMIT_ROUTE_RE)
     if (emitM) {
-      linkEvent = emitM[1]
+      routeIndices.set(start, routes.length)
       routes.push({
+        sourceIndex: routes.length,
         linkEvent: emitM[1],
         a: emitM[2],
         b: emitM[3],
         routeId: unesc(emitM[4]),
         open: emitM[5] === 'true',
       })
-      continue
-    }
-    extraBodyLines.push(stmt)
-  }
-
-  // Drop orphan create nodes that never got a Scene patch (e.g. signal pulses kept elsewhere).
-  const sceneIds = new Set<string>()
-  for (const stmt of groupStatements(split.body)) {
-    const m = stmt.trim().match(PATCH_SCENE_RE)
-    if (m) sceneIds.add(m[1])
-  }
-  const places: ScenePlace[] = []
-  for (const id of placeOrder) {
-    if (sceneIds.has(id)) places.push(placeMap.get(id)!)
-    else {
-      extraBodyLines.unshift(`    create node as ${id} id ${esc(id)}`)
     }
   }
-  if (places.length === 0) return null
+  const extraBodyLines = body.statements.filter(({ text, start }) => {
+    const id = owned.get(start)
+    return !(id && names.has(id)) && !routeIndices.has(start) && !/^(guide|guard)\b/.test(text)
+  }).map(s => s.text)
+  return { ...body, owned, names, notes, routes, routeIndices, extraBodyLines }
+}
 
-  return {
-    blockId: candidate.id,
-    actionName: candidate.name,
-    rootParam,
-    hasLandmark,
-    hasSpatialUse,
-    linkEvent,
-    places,
-    routes,
-    headerLines: split.header,
-    extraBodyLines,
+export function extractSceneMap(draft: MwDraft): SceneMap | null {
+  for (const block of draft.rawBlocks) {
+    if (block.kind !== 'action' || !/requires\s+author\b/.test(block.source)) continue
+    const scene = scanScene(block.source)
+    if (!scene?.names.size) continue
+    const rootParam = block.source.match(/action\s+[\p{L}_][\p{L}\p{N}_]*\s*\(\s*([\p{L}_][\p{L}\p{N}_]*)\s*:\s*node/u)?.[1] ?? 'root'
+    return {
+      blockId: block.id,
+      actionName: block.name,
+      rootParam,
+      hasLandmark: draft.components.some(c => c.name === 'Landmark'),
+      hasSpatialUse: draft.uses.some(u => u.id === 'std.spatial'),
+      linkEvent: scene.routes[0]?.linkEvent ?? 'LinkScenes',
+      places: [...scene.names].map(([id, field]) => ({
+        id, isRoot: id === rootParam, name: unesc(field.value.slice(1, -1)),
+        note: unesc(scene.notes.get(id)?.value.slice(1, -1) ?? ''),
+      })),
+      routes: scene.routes,
+      extraBodyLines: scene.extraBodyLines,
+    }
   }
+  return null
 }
 
 export function applySceneMap(draft: MwDraft, map: SceneMap): MwDraft {
-  const lines: string[] = [...map.headerLines]
+  const source = draft.rawBlocks.find(b => b.id === map.blockId)?.source
+  const scene = source && scanScene(source)
+  if (!scene) return draft
+  // Edit literals in place: moving a creation can break references in IDs or initializers.
+  const edits: Array<{ start: number; length: number; text: string }> = []
+  const additions: string[] = []
+  const update = (field: { start: number; value: string }, value: string) => {
+    if (unesc(field.value.slice(1, -1)) !== value) edits.push({ start: field.start, length: field.value.length, text: esc(value) })
+  }
   for (const place of map.places) {
-    if (!place.isRoot && place.id !== map.rootParam) {
-      lines.push(`    create node as ${place.id} id ${esc(place.id)}`)
-    }
-    lines.push(`    patch ${place.id}:std.spatial::Scene { name: ${esc(place.name)} }`)
-  }
-  if (map.hasLandmark) {
-    for (const place of map.places) {
-      lines.push(`    patch ${place.id}:Landmark { root: ${map.rootParam}, note: ${esc(place.note)} }`)
-    }
-  }
-  if (map.extraBodyLines.length > 0) {
-    lines.push('')
-    for (const extra of map.extraBodyLines) lines.push(extra)
-  }
-  if (map.routes.length > 0) {
-    lines.push('')
-    for (const r of map.routes) {
-      lines.push(`    emit ${r.linkEvent || map.linkEvent} { a: ${r.a}, b: ${r.b}, route_id: ${esc(r.routeId)}, open: ${r.open ? 'true' : 'false'} }`)
+    const name = scene.names.get(place.id)
+    const note = scene.notes.get(place.id)
+    const landmark = `Landmark { root: ${map.rootParam}, note: ${esc(place.note)} }`
+    if (name) {
+      update(name, place.name)
+      if (note) update(note, place.note)
+      else if (map.hasLandmark && place.note) additions.push(`patch ${place.id}:${landmark}`)
+    } else {
+      additions.push(`node ${place.id} { std.spatial::Scene { name: ${esc(place.name)} }${map.hasLandmark ? ` ${landmark}` : ''} }`)
     }
   }
-  lines.push('}')
-  const updatedSource = lines.join('\n')
+  const routeText = (r: SceneRoute) => `emit ${r.linkEvent || map.linkEvent} { a: ${r.a}, b: ${r.b}, route_id: ${esc(r.routeId)}, open: ${r.open} }`
+  const places = new Set(map.places.map(p => p.id))
+  const routes = new Map(map.routes.map(r => [r.sourceIndex, r]))
+  for (const { start, text } of scene.statements) {
+    const id = scene.owned.get(start)
+    if (id && scene.names.has(id) && !places.has(id)) edits.push({ start, length: text.length, text: '' })
+    const index = scene.routeIndices.get(start)
+    if (index !== undefined) {
+      const original = scene.routes[index]
+      const route = routes.get(index)
+      if (!route || routeText(original) !== routeText(route)) {
+        edits.push({ start, length: text.length, text: route ? routeText(route) : '' })
+      }
+    }
+  }
+  for (const route of map.routes) {
+    if (route.sourceIndex === undefined) additions.push(routeText(route))
+  }
+  if (additions.length) edits.push({ start: scene.close, length: 0, text: `\n    ${additions.join('\n    ')}\n` })
+  let updatedSource = source
+  for (const { start, length, text } of edits.sort((a, b) => b.start - a.start)) {
+    updatedSource = updatedSource.slice(0, start) + text + updatedSource.slice(start + length)
+  }
 
   return {
     ...draft,
@@ -268,9 +186,10 @@ export function enableStarterSceneMap(draft: MwDraft): MwDraft {
       name: 'LinkScenes',
       preview: 'on LinkScenes { ... }',
       source: `on LinkScenes {
-    create edge from event.a to event.b as door id event.route_id
-    patch door:std.spatial::Passage { open: event.open }
-    patch door:std.spatial::Route { a: event.a, b: event.b, bidirectional: true }
+    edge door from event.a to event.b id event.route_id {
+        std.spatial::Passage { open: event.open }
+        std.spatial::Route { a: event.a, b: event.b, bidirectional: true }
+    }
 }`,
     })
   }
@@ -284,12 +203,10 @@ export function enableStarterSceneMap(draft: MwDraft): MwDraft {
     guide {
         label: "开局布置"
         summary: "建立初始地点与通路。"
-        when: root lacks std.spatial::Scene
     }
     guard root lacks std.spatial::Scene
     patch root:std.spatial::Scene { name: "起点房间" }
-    create node as plaza id "plaza"
-    patch plaza:std.spatial::Scene { name: "广场" }
+    node plaza { std.spatial::Scene { name: "广场" } }
 
     emit LinkScenes { a: root, b: plaza, route_id: "front_door", open: true }
 }`,

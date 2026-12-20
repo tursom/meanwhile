@@ -55,9 +55,10 @@ action KnockOnWall(investigator: node, tapped_cell: int) requires write {
     let sheet_id = match knock_number {
         1 => "wet1", 2 => "wet2", 3 => "wet3", 4 => "wet4", 5 => "wet5", _ => "wet6"
     }
-    create node as imprint id sheet_id
-    patch imprint:WallPrint {
-        surveyor: investigator, knock_number, alley_weather, tapped_cell, imprint_cell, echo
+    node imprint id sheet_id {
+        WallPrint {
+            surveyor: investigator, knock_number, alley_weather, tapped_cell, imprint_cell, echo
+        }
     }
     patch investigator:SurveyLedger {
         count: knock_number, sheets_left: investigator:SurveyLedger.sheets_left - 1,

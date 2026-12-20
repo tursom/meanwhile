@@ -14,7 +14,7 @@ code --install-extension ./meanwhile-language-tools-linux-x64-0.1.0.vsix
 
 - **静态功能**：TextMate 着色、中文标识符、`//` 注释、括号与引号、缩进、按缩进及 `// #region` / `// #endregion` 折叠。输入 `mwcomponent`、`mwaction`、`mwevent`、`mwon` 或 `mwquery` 插入片段；`mwpack`、`mwuse` 只用于旧单文件。
 - **检查**：受信任时启动一份内置服务。打开、编辑、保存或候选依赖变化后查看问题面板。状态栏 `MW` 显示当前文件状态，悬停查看详细结果。单击或执行 **Meanwhile: 检查当前蓝图**，对当前内存快照和依赖闭包执行完整检查，不必保存。
-- **编辑**：按服务端能力启用大纲、悬浮、F12、补全和签名提示。跨包使用 `包名::声明`；`use` 不导入短名。缺少精确位置时不保证能跳转。不会运行蓝图、改写源码或访问存档。
+- **编辑**：按服务端能力启用大纲、悬浮、F12、补全和签名提示。跨包使用限定名，如 `std.math::min`；`use` 不导入短名。缺少精确位置时不保证能跳转。不会运行蓝图、改写源码或访问存档。
 - **降级**：未受信任的工作区仅有静态功能。服务缺失、不兼容、启动失败或退出时状态为“未检查”，不自动循环重启。查看状态提示及输出面板 **Meanwhile**（扩展版本、打包时的 Git HEAD 和服务版本），排除问题后执行 **Meanwhile: 重启语言服务**。不从工作区选择可执行文件，也不会联网下载服务。
 
 ## 新建目录包
@@ -32,43 +32,67 @@ version = 1
 
 ```mw
 // model.mw
-component 钱包 on node { 余额: int }
+component Wallet on node { availableCents: int min 0 }
 ```
 
 ```mw
 // read.mw
-fn 余额开方(账户: node) -> int { return std.math::isqrt(账户:钱包.余额) }
+fn withdrawableCents(account: node, limitCents: int) -> int {
+    return std.math::min(account:Wallet.availableCents, limitCents)
+}
 ```
 
 `std.math` 需在工作区依赖目录中。成员不写 `pack`、`use`。所有直属 `.mw` 都参与检查，按 UTF-8 文件名排序；草稿放子目录。不要混放 `blueprint.yaml` 或使用链接。`blueprint.mw` 也只是普通成员。没有清单时仍可用旧单文件格式。
 
 - 打开清单或成员即可执行 **Meanwhile: 检查当前蓝图**。清单保留原有 TOML 文件关联。未保存的清单和成员一起参与检查；关闭未保存的文档后恢复磁盘内容。增删、重命名和清单变化会刷新检查并清除过期诊断。
-- 在 `read.mw` 中输入 `账户:钱包.` 可以补全 `余额`，按 F12 跳到 `model.mw`。大纲仍只列当前文件。在依赖键或包限定名上按 F12 可跳到依赖包的清单或旧 MW 包头。
+- 在 `read.mw` 中输入 `account:Wallet.` 可以补全 `availableCents`，按 F12 跳到 `model.mw`。大纲仍只列当前文件。在依赖键或包限定名上按 F12 可跳到依赖包的清单或旧 MW 包头。
 
 ## MW 0.2 试写（旧单文件入口）
 
 ```mw
 pack demo.wallet @1
-component 钱包 on node { 余额: int }
-fn 足够(账户: node, 金额: int) -> bool { return 账户:钱包.余额 >= 金额 }
-fn 提示() on 钱包 -> str {
-    return match { self:钱包.余额 > 0 => "可用", _ => "余额不足" }
+component Wallet on node { availableCents: int min 0 }
+fn hasEnoughFunds(account: node, requestedCents: int) -> bool {
+    return account:Wallet.availableCents >= requestedCents
+}
+fn balanceHint() on Wallet -> str {
+    return match { self:Wallet.availableCents > 0 => "可用", _ => "余额不足" }
+}
+
+enum WithdrawalStatus { "pending", "processing", "failed", "rejected", "paid" }
+component Withdrawal on node { status: WithdrawalStatus }
+fn statusLabel() on Withdrawal -> str {
+    return match self:Withdrawal.status {
+        "pending" | "processing" => "处理中",
+        "failed" => "打款失败",
+        "rejected" => "已驳回",
+        "paid" => "已打款",
+    }
 }
 ```
 
-包 ID 保持 ASCII。`mwfn` 插入普通函数，`mwmethod` 插入组件函数。调用使用声明顺序，如 `足够(账户, 金额)`；输入 `账户:钱包.` 可选字段 `余额` 或函数 `提示()`，即便无参也保留括号。`mwmatch` / `mwmatchvalue` 插入条件或值匹配表达式，替代 `choose`。
+包 ID 保持 ASCII，也支持在包内使用中文标识符。示例中组件和枚举类型用 PascalCase，字段、函数和变量用 lowerCamelCase。`Withdrawal.status` 存储英文枚举值，`statusLabel()` 返回中文显示文案。
+
+`mwfn` 插入普通函数，`mwmethod` 插入组件函数。调用使用声明顺序，如 `hasEnoughFunds(account, requestedCents)`；输入 `account:Wallet.` 可选字段 `availableCents` 或函数 `balanceHint()`，即便无参也保留括号。`mwmatch` / `mwmatchvalue` 插入条件或值匹配表达式，替代 `choose`。
 
 动作内用 `mwguard` 插入带拒绝原因的守卫，`mwlet` 绑定局部值。`mwexists` 的边变量只在 `where` 中可用。`mwforedge` 逐边遍历，边引用的 `source()` / `target()` 始终按原方向取端点；原有 `for node in …` 仍遍历邻居。
 
-`mwcreate` / `mwedge` 分别插入节点或边的创建语句及配套的 `patch`，编辑 `as` 后的占位符会同步更新 `patch` 目标。节点可省略 `patch`；边的下一条语句必须是对同一变量的 `patch`，且这次挂载的字段值不能读取新边。更多组件用 `mwpatch` 逐个挂载。比如在事件反应中：
+`mwnode` / `mwedge` 插入节点或边，适用于顶层、`action`、`on` 和循环体。按 Tab 选中整个 `id` 子句后可删除，省略时用绑定名作为 ID。花括号内可以连续写多个组件，节点可以为空，边至少要有一个组件。端点、ID 和字段值都接受表达式。后续挂载或更新组件仍用 `mwpatch`。
 
 ```mw
-create node as hall id "hall"
-patch hall:std.spatial::Scene { name: "东厅" }
-create edge from event.a to event.b as door id event.route_id
-patch door:std.spatial::Passage { open: event.open }
-patch door:std.spatial::Route { a: event.a, b: event.b, bidirectional: true }
+component Scene on node { name: str }
+component Passage on edge { open: bool }
+component Exit on edge {}
+
+node eastHall { Scene { name: "东厅" } }
+node courtyard { Scene { name: "庭院" } }
+edge gate from eastHall to courtyard id "east-gate" {
+    Passage { open: true }
+    Exit {}
+}
 ```
+
+名字只对当前作用域的后续语句可见，不能前向引用或在初值中读取自身。上例按顺序创建两个节点再连边。在 `eastHall` 的引用上按 F12 可跳到对应节点。在清单包里也可把节点放在 `01-rooms.mw`，边放在 `02-doors.mw`。同包顶层语句按成员文件名和文件内顺序合为无参数、要求 `write` 的 `Initialize` 动作，需显式调用。其他动作和事件反应不能直接使用这些局部名字。
 
 ## 多根工作区与依赖
 

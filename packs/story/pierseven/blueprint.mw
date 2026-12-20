@@ -127,11 +127,12 @@ action AdvanceOneMinute(investigator: node) requires write {
         east_distance == 0 => "无处交割，原货掉头",
         minute == 8 => "随潮返港，药留船上", _ => "",
     }
-    create node as entry id entry_id(minute)
-    patch entry:SignalLogEntry {
-        owner: investigator, minute_reached: minute, previous_task: investigator:SignalDesk.current_task,
-        west_sent: investigator:SignalDesk.west_sent, east_sent: investigator:SignalDesk.east_sent,
-        west_display, east_display, west_distance, east_distance, west_advancing, east_clearance_count,
+    node entry id entry_id(minute) {
+        SignalLogEntry {
+            owner: investigator, minute_reached: minute, previous_task: investigator:SignalDesk.current_task,
+            west_sent: investigator:SignalDesk.west_sent, east_sent: investigator:SignalDesk.east_sent,
+            west_display, east_display, west_distance, east_distance, west_advancing, east_clearance_count,
+        }
     }
     patch investigator:VesselStatus {
         west_advancing, east_clearance_count, west_distance, east_distance, west_vessel_outcome, east_vessel_outcome

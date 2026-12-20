@@ -53,9 +53,10 @@ action OverlayPages(investigator: node, top_page: PageType, bottom_page: PageTyp
     let handwriting = read_handwriting(top_page, forward_order)
     let negative_number = investigator:TaskForce.negative_count + 1
     let negative_id = match negative_number { 1 => "lilac1", 2 => "lilac2", 3 => "lilac3", _ => "lilac4" }
-    create node as negative id negative_id
-    patch negative:FilmNegative {
-        investigator, negative_number, top_page, bottom_page, layer, handwriting
+    node negative id negative_id {
+        FilmNegative {
+            investigator, negative_number, top_page, bottom_page, layer, handwriting
+        }
     }
     patch investigator:TaskForce {
         negative_count: negative_number, seals_remaining: investigator:TaskForce.seals_remaining - 1,

@@ -1,5 +1,7 @@
 # Meanwhile 蓝图语言 `.mw` · 0.2
 
+**作者约定：代码标识符统一用英文 ASCII。** 组件、枚举类型、事件、动作和视图用 `PascalCase`，函数、参数、字段与局部变量用 `lowerCamelCase` 或沿用所在包的英文风格。用 `Withdrawal.status` 和 `"pending"` 表示内部状态，用 `guide` 或视图输出「待审核」等中文文案。此约定同样适用于 AI 生成的示例。
+
 目录包和独立文件都生成一个 [BlueprintDoc](../../native/v2/crates/blueprint/src/ast.rs)，不经过 YAML，不引入第二套执行器。下文独立文件的 `@1` 是包版本，不是语言版本。资源库和工作区仍使用标准文档，不会自动替换已有锁。
 
 0.2 用 `fn` 统一纯计算，用 `match` 表达分支，优先用 ECS 建模业务。第 8 节以[提现与审核打款](meanwhile_withdrawal.md)说明关系、状态和工具边界。旧源码见[迁移说明](meanwhile_domain_language.md#从-01-迁移源码)。
@@ -14,8 +16,8 @@ mwc export tests/sdk/fixtures/battle.mw > battle.json
 mwc check --packs packs --summary
 mwc check docs/v2/examples/survey/reading.mw --dep packs/std/math/blueprint.mw
 mwc check docs/v2/examples/withdrawal.mw
-mwc inspect docs/v2/examples/withdrawal.mw --field 提现单.状态
-mwc diagram docs/v2/examples/withdrawal.mw --field 提现单.状态
+mwc inspect docs/v2/examples/withdrawal.mw --field Withdrawal.status
+mwc diagram docs/v2/examples/withdrawal.mw --field Withdrawal.status
 ```
 
 `mwc syntax -` 读取标准输入，只检查语法，可在声明边界恢复后继续报告语法错误。`mwc check` 严格检查完整包集，可加 `--summary` 输出编译摘要。存在依赖时应先用 `mwc check FILE --dep ...` 检查源文件和跨包函数签名。`check --packs DIR` 和 `export --packs DIR` 分别检查或导出整个两级包目录，采用与宿主相同的排序和冲突检查。
@@ -87,7 +89,7 @@ query Inventory(actor: node) {
 ## 2. 源码约定
 
 - UTF-8，`//` 到行末为注释。缩进仅用于排版。块用 `{}`；参数、字段、集合元素用逗号分隔，允许尾逗号。语句由起始关键字和各自的语法定界，不用分号；换行等价于空格。表达式可以跨行。
-- 标识符区分大小写，允许 ASCII 字母、下划线、汉字（统一汉字及扩展 A、B），非首位还允许 ASCII 数字。单个名称最多 128 个 UTF-8 字节。包名用点分段且仍限 ASCII。关键字按上下文识别，`at`、`end` 等可以是字段名。禁止参数遮蔽隐式绑定及布尔、空值和逻辑运算关键字。
+- 标识符区分大小写。仓库代码用 ASCII 字母、下划线和非首位数字。编译器也兼容汉字（统一汉字及扩展 A、B），包名用点分段且仍限 ASCII。单个名称最多 128 个 UTF-8 字节。关键字按上下文识别，`at`、`end` 等可以是字段名。禁止参数遮蔽隐式绑定及布尔、空值和逻辑运算关键字。
 - 字符串可用单引号或双引号，支持转义当前引号以及 `\\`、`\n`、`\r`、`\t`。`true`、`false`、`null` 是字面量。整数为有符号 64 位十进制，`1.25`、`-2e-3`、`1E+6` 为 `float`，精确数用 `decimal("1.25")`、`rational("1/3")`。
 - 表达式直接跨行书写，不支持用行尾反斜杠续行。输出时按字符串的实际值重新转义，统一使用双引号。例如 `'it\'s "ok"'` 和 `"it's \"ok\""` 都输出为 `"it's \"ok\""`。
 - 同一命名空间内重复声明、重复字段、重复形参均报错，不取最后一个。允许前向引用；保留各反应的源码顺序，不按名称重排。
@@ -108,7 +110,7 @@ component Garment on node requires std.inventory::Item {
     note: str? = null,
 }
 
-fn Wearable(item: node) -> bool { return item has Garment }
+fn wearable(item: node) -> bool { return item has Garment }
 ```
 
 `use` 声明精确依赖，不导入短名。`std.inventory::Item` 写入标准文档时是 `std.inventory.Item`。本包用短名。跨包字段访问写 `item:std.inventory::Item.name`，其中 `:` 选择组件，`::` 分隔包路径和声明名。依赖可见性仍由 v2 检查。
@@ -123,7 +125,7 @@ fn Wearable(item: node) -> bool { return item has Garment }
 | `on node`、`on edge`、`on any` | 组件适用目标。`on edge indexed` 对应 `edge_index: true`，不是有序索引 |
 | `requires A, B` | 同一实体需要这些组件，不会自动创建它们 |
 
-字段按 `名称: 类型 [min 下界] [max 上界] [= 默认值]` 书写。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。枚举语法针对当前工作树中的枚举模型，未支持枚举的编译器应明确拒绝。
+字段按 `name: type [min lower] [max upper] [= defaultValue]` 书写。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。枚举语法针对当前工作树中的枚举模型，未支持枚举的编译器应明确拒绝。
 
 作用域槽复用字段声明，必须明确选择 `ordinary` 或 `privileged`，对应 `scope_facets` 中的 `privileged` 标志。声明不授予访问权限，也不创建绑定。参见 [std.cognition](../../packs/std/cognition/blueprint.mw)。
 
@@ -146,7 +148,7 @@ fn Wearable(item: node) -> bool { return item has Garment }
 
 运算符从高到低：字段访问、调用及括号；一元 `-`；`* / %`；`+ -`；`== != < <= > >= has lacks`；`not`；`and`；`or`。算术同级左结合，比较不连写，`has/lacks` 右侧是组件名。`and/or` 短路。前端按解析树、优先级和结合性输出必要的括号。例如 `((a * b) + c)` 输出为 `a * b + c`，而 `(a + b) * c`、`a - (b - c)` 和 `(a < b) == (b < c)` 保留括号。
 
-普通函数和成员函数均使用位置参数。前端以 `p00000`、`p00001` 等内部参数名保留声明顺序，避免底层有序映射改变参数含义。跨包普通函数用 `包名::函数名(...)`；多参依赖若没有明确的位置签名则拒绝调用。不支持递归。
+普通函数和成员函数均使用位置参数。前端以 `p00000`、`p00001` 等内部参数名保留声明顺序，避免底层有序映射改变参数含义。跨包普通函数用 `demo.base::canReview(operator, order)` 这样的全名；多参依赖若没有明确的位置签名则拒绝调用。不支持递归。
 
 ### 数学标准库
 
@@ -283,7 +285,7 @@ action Finish(item: node, result: str) requires write {
 ```
 
 - 本例的 `item` 默认指向已有节点 `a`，不会创建节点。假设工作区锁定了这个根包，唯一作用域中有裸节点 `a`。`client/mw look` 展示入口 `Status`、提示“尚未核对。”和 `finish`。`client/mw act finish --info` 可查看参数；完成核对并提交后，提示和动作从入口消失，`client/mw lens detail` 可查看结果。
-- 入口和视角中的必填参数必须能从焦点绑定。同名兼容参数自动绑定；异名写 `bind: { 参数名: 焦点名 }`。直接查询时需显式传异名参数，如 `client/mw query memo target=a`。动作别名在动作中唯一，查询与视图共用另一张别名表。
+- 入口和视角中的必填参数必须能从焦点绑定。同名兼容参数自动绑定；异名写 `bind: { target: item }`，把焦点 `item` 绑定到参数 `target`。直接查询时需显式传异名参数，如 `client/mw query memo target=a`。动作别名在动作中唯一，查询与视图共用另一张别名表。
 - `when` 在授权快照上求值，只用合并后的焦点变量作为参数，结果必须是 `bool`。它控制引导展示，不替代权限和 `guard`。`confirm: true` 要求 [Go 客户端](../../client/README.md)在提交前取得明确确认，不是新的服务端权限。
 
 包级还可写职责 `role`、规则 `rules` 和组件说明 `components`。引导文本和规范化的条件表达式参与包摘要；编译摘要只提供静态信息，不代表当前可操作列表。详见[引导元数据契约](v2_frozen_contracts.md#启发式提示词元数据增补)。
@@ -292,36 +294,53 @@ action Finish(item: node, result: str) requires write {
 
 ### 创建实体与挂载组件
 
-`create` 只指定实体种类、局部绑定和字符串 ID。创建边还要指定两个已有节点作为端点。组件一律用 `patch` 挂载，首次挂载时须给出全部没有默认值的字段。
+`node` 创建节点，`edge` 创建有向边。两种语句都可以写在顶层、动作、反应或其循环体中。花括号内是随实体一起创建的组件，`patch` 是创建后单独执行的挂载或更新。
 
 ```mw
-create node as hall id "hall"
-patch hall:std.spatial::Scene { name: "东厅" }
+pack demo.rooms @1
 
-create edge from ward to hall as door id "sliding"
-patch door:std.spatial::Passage { open: false }
-patch door:std.spatial::Route { a: ward, b: hall, bidirectional: true }
-```
+component Name on node { label: str }
+component Next on node requires Name { room: node }
+component Passage on edge indexed { open: bool = true }
+component Locked on edge requires Passage {}
 
-节点可以暂不挂组件。**边的下一条语句必须直接 `patch` 这条边**，且这次初始化的字段值不能读取新边本身。编译器把这次挂载合入 `CreateEdge`，不会产生可见的裸边。之后可以读取新边，例如 `door.source()`。
+node kitchen { Name { label: "Kitchen" } }
+node hall { Name { label: "Hall" } Next { room: kitchen } }
+edge front from hall to kitchen { Passage { open: false } Locked {} }
+edge back from hall to kitchen { Passage {} }
 
-节点和边都可把紧邻的初次挂载编译进同一条创建指令。上例的 `Passage` 和 `Route` 都进入 `CreateEdge.components`。再次更新同一组件、读取新实体、切换目标或插入其他语句后，后续 `patch` 按原顺序独立执行。旧的 `create 组件 as …` 和 `create 起点 -[变量:组件]-> 终点 …` 写法不再接受；`exists` 的关系匹配语法不变。YAML / JSON 的创建指令不变。
-
-### 事务随机数
-
-在动作或反应里用独立的 `let 名称 = random(下界, 上界)` 取得一个**均匀分布的整数**，两端都可取。上下界可以是参数、组件字段或已有局部量的整数表达式。下界等于上界则结果固定，下界更大则整批失败。要在多个地方使用同一个结果，引用同一个变量；要独立抽取多次，分开写多条 `let`，结果可以相同。
-
-```mw
-pack demo.weather @1
-action Forecast(最短: int, 最长: int, 降雨百分比: int) requires write {
-    guard 最短 >= 0 and 最短 <= 最长 and 降雨百分比 >= 0 and 降雨百分比 <= 100
-    let 等待分钟 = random(最短, 最长)
-    let 样本 = random(1, 100)
-    deliver 天气预报 { 等待分钟, 下雨: 样本 <= 降雨百分比 }
+action Extend(origin: node, roomId: str, doorId: str, label: str) requires write {
+    node room id roomId { Name { label } }
+    edge door from origin to room id doorId { Passage {} }
+    patch origin:Next { room }
 }
 ```
 
-`random` 不是纯函数。不能放进查询、视图、守卫、普通 `fn`、迁移、`requires read` 动作，也不能嵌在算术或 `match` 分支里。例如求两次抽取之和，写 `let a = random(1, 6)`、`let b = random(1, 6)`、`let 合计 = a + b`。已有本包自定义 `fn random` 的调用保留原语义，使用新语法前先改名。YAML / JSON 等价语句为 `{op: random, name: a, low: '1', high: '6'}`。使用新语句需同步更新 `mwc` 和运行时。
+**绑定名和 ID。** `node hall { ... }` 等价于 `node hall id "hall" { ... }`，边同理。不加包名前缀，不生成随机 ID。`node room id roomId` 中 `room` 是局部引用，`roomId` 是持久 ID 的字符串表达式。显式 ID 可以来自参数、事件或计算结果。多次执行或循环创建时要提供不同 ID；用新请求创建已有 ID 会使整批回滚，不会覆盖它。
+
+**执行顺序。** 端点、ID 和组件初值只能读取已经可见的绑定，新实体从下一条语句起可见；不会为前向引用重排语句。节点允许空块，边至少要有一个组件，可以有自环、双向边和平行边。组件可以来自依赖包，例如 `demo.base::Name`。同一创建块内组件名不能重复，字段支持表达式、同名简写和默认值。需读取新实体或建立互相引用时，在动作中先创建，再 `patch`。
+
+**顶层初始化。** 只要有顶层创建语句，编译器就把它们按源码顺序合并成包内一个无参数 `Initialize` 写动作。目录包按成员文件名排序。上例在目标作用域显式执行 `demo.rooms.Initialize`，之后即可调用 `demo.rooms.Extend`。初始化的局部名不是其他动作的全局变量。包内没有顶层创建语句时不生成入口，可以自行定义同名动作；两者并存时报重名错误。
+
+编译、安装、升级、打开工作区均不自动执行 `Initialize`。初始化沿用普通结构编辑的完整读写权限、预算、索引、预演、回滚和回执规则。参见[运行时自描述示例](examples/runtime.md)。
+
+**源码迁移。** 不再接受 `graph Name { ... }` 和 `create node/edge ... as ...`。要保留原来具名的入口，把创建语句放在 `action Name() requires write { ... }` 中。迁移旧 `create` 时，把原先合入创建指令的初始化组件移进花括号；后续 `patch` 不再隐式合并。YAML / JSON 的 `create_node`、`create_edge` 和 `exists` 关系匹配语法不变。
+
+### 事务随机数
+
+在动作或反应里用独立的 `let value = random(low, high)` 取得一个**均匀分布的整数**，两端都可取。上下界可以是参数、组件字段或已有局部量的整数表达式。下界等于上界则结果固定，下界更大则整批失败。要在多个地方使用同一个结果，引用同一个变量；要独立抽取多次，分开写多条 `let`，结果可以相同。
+
+```mw
+pack demo.weather @1
+action Forecast(minMinutes: int, maxMinutes: int, rainPercent: int) requires write {
+    guard minMinutes >= 0 and minMinutes <= maxMinutes and rainPercent >= 0 and rainPercent <= 100
+    let waitMinutes = random(minMinutes, maxMinutes)
+    let roll = random(1, 100)
+    deliver forecast { waitMinutes, raining: roll <= rainPercent }
+}
+```
+
+`random` 不是纯函数。不能放进查询、视图、守卫、普通 `fn`、迁移、`requires read` 动作，也不能嵌在算术或 `match` 分支里。例如求两次抽取之和，写 `let a = random(1, 6)`、`let b = random(1, 6)`、`let total = a + b`。已有本包自定义 `fn random` 的调用保留原语义，使用新语法前先改名。YAML / JSON 等价语句为 `{op: random, name: a, low: '1', high: '6'}`。使用新语句需同步更新 `mwc` 和运行时。
 
 抽取顺序属于本事务，不是工作区共享的游标。锁、修订、分支、授权、请求 ID、命令与其他请求内容不变时，预演与提交沿用相同序列；屏障续算从原处继续，已提交请求重放原回执。另一个请求 ID 会产生另一个序列，**不保证数值不同**。请求方可以换稿预演，这不是防作弊服务，也不要用来生成密钥。结果只在本帧有效，需要留档时由蓝图显式写组件或投递，例如[两团的检定记录](../../packs/rules/investigation/blueprint.mw)。
 
@@ -441,8 +460,10 @@ name      = [ path "::" ] id ;
 type      = ( name | "[" type "]" ) [ "?" ] ;
 params    = "(" [ list(id ":" type) ] ")" ;
 record    = "{" [ list(id [ ":" expr ]) ] "}" ;
-decl      = component | facet | enum | index | hook | event
+decl      = component | facet | enum | index | hook | event | entity
           | function | native | action | reaction | query | packGuide ;
+entity    = "node" id [ "id" expr ] "{" { name record } "}"
+          | "edge" id "from" expr "to" expr [ "id" expr ] "{" name record { name record } "}" ;
 native    = "native" "fn" id params "->" type ;
 component = "component" id "on" ("node" | "edge" | "any") [ "indexed" ]
             [ "requires" list(name) ] "{" [ list(field) ] "}" ;
@@ -466,7 +487,7 @@ refExpr   = access ;
 slot      = refExpr member ;
 stmt      = "check" expr | "patch" refExpr ":" name record | "set" slot "=" expr
           | "let" id "=" expr
-          | "create" ( "node" | "edge" "from" expr "to" expr ) "as" id "id" expr
+          | entity
           | "for" id "in" expr ("->" | "<-") name "scan" uint "limit" uint block
           | "call" refExpr member args
           | "transfer" expr "from" expr "to" expr "field" name "." id
@@ -515,73 +536,69 @@ bounds    = [ "prefix" "(" list(expr) ")" ] [ "gt" expr ] [ "lte" expr ] ;
 
 | 写法 | 含义 |
 | --- | --- |
-| `单:提现单.状态` | 读取存储字段，可作为写入目标 |
-| `可审核(操作人, 单)` | 调用普通纯函数，无隐式接收者 |
-| `单:提现单.申请结果()` | 调用组件的无参纯函数，结果不存储 |
-| `单:提现单.金额提示(可提分)` | 调用组件的有参纯函数 |
-| `call 账户:钱包.冻结(申请分)` | 调用组件动作，沿用权限与事务检查 |
-| `授权.source()`、`授权.target()` | 调用 `edge` 引用的内建纯函数，分别返回起点、终点 `node` |
+| `order:Withdrawal.status` | 读取存储字段，可作为写入目标 |
+| `canReview(operator, order)` | 调用普通纯函数，无隐式接收者 |
+| `order:Withdrawal.resultText()` | 调用组件的无参纯函数，结果不存储 |
+| `order:Withdrawal.amountHint(availableCents)` | 调用组件的有参纯函数 |
+| `call account:Wallet.Freeze(amountCents)` | 调用组件动作，沿用权限与事务检查 |
+| `grant.source()`、`grant.target()` | 调用 `edge` 引用的内建纯函数，分别返回起点、终点 `node` |
 
 **业务函数只有两种声明形式。** `on` 后只能写具体组件名。两种形式都显式声明返回类型，函数体只返回一个纯表达式；不能写字段、发事件或调用动作。
 
 ```mw
-// 普通函数：资格取决于操作人和单据，不假设操作人已经有审核岗。
-fn 可审核(操作人: node, 单: node) -> bool {
-    return 操作人 has 审核岗 and 操作人:审核岗.商家 == 单:提现单.账户:钱包.商家
+fn canReview(operator: node, order: node) -> bool {
+    return operator has Reviewer and operator:Reviewer.merchant == order:Withdrawal.account:Wallet.merchant
 }
 
-// 组件成员：调用者明确选择钱包组件，self 是挂载该组件的实体。
-fn 余额充足(申请分: int) on 钱包 -> bool {
-    return self:钱包.可提分 >= 申请分
+fn hasBalance(amountCents: int) on Wallet -> bool {
+    return self:Wallet.availableCents >= amountCents
 }
 ```
 
-普通函数没有 `self`，适合跨实体规则和需要先检查组件是否存在的判断。仅检查存在时直接写 `操作人 has 审核岗`。不能把它机械改为成员调用：缺少审核岗时，前者可返回假，后者要求该组件已存在且可见。特定组件负责的计算写为成员函数，必须用 `账户:钱包.余额充足(申请分)` 显式选择实现。
+普通函数没有 `self`，适合跨实体规则和需要先检查组件是否存在的判断。仅检查存在时直接写 `operator has Reviewer`。不能把它机械改为成员调用：缺少审核岗时，前者可返回假，后者要求该组件已存在且可见。特定组件负责的计算写为成员函数，必须用 `account:Wallet.hasBalance(amountCents)` 显式选择实现。
 
-两种函数均按**源码声明顺序**传位置实参，零参数也必须写 `()`。不把 `可审核(操作人, 单)` 改写为 `操作人.可审核(单)`，也不从实体当前拥有的组件中搜索同名函数。只有成员动作使用 `call`。名称解析和迁移见[静态调用设计](meanwhile_domain_language.md#02-函数归属与迁移)。
+两种函数均按**源码声明顺序**传位置实参，零参数也必须写 `()`。不把 `canReview(operator, order)` 改写为 `operator.canReview(order)`，也不从实体当前拥有的组件中搜索同名函数。只有成员动作使用 `call`。名称解析和迁移见[静态调用设计](meanwhile_domain_language.md#02-函数归属与迁移)。
 
 #### 基础类型只提供内建成员
 
 `node` 和 `edge` 的成员由语言定义，业务包不能写 `fn … on node`、`fn … on edge` 或在基础类型上声明动作。首轮只需要 `edge.source()` 和 `edge.target()`，不为对称性给 `node` 增加方法。以下是**边授权**建模示例，与提现试写中单商家岗位的做法不同：
 
 ```mw
-component 审核授权 on edge indexed { 启用: bool, 上限分: int min 0 }
+component ReviewGrant on edge indexed { enabled: bool, limitCents: int min 0 }
 
-fn 允许审核(操作人: node, 商家: node, 申请分: int) on 审核授权 -> bool {
-    return self:审核授权.启用 and self.source() == 操作人
-        and self.target() == 商家 and 申请分 <= self:审核授权.上限分
+fn allows(operator: node, merchant: node, amountCents: int) on ReviewGrant -> bool {
+    return self:ReviewGrant.enabled and self.source() == operator
+        and self.target() == merchant and amountCents <= self:ReviewGrant.limitCents
 }
 
-// 动作入口节选：同一条边必须同时满足端点、启用状态和额度要求。
-guard 授权 has 审核授权 and 授权:审核授权.允许审核(操作人, 商家, 申请分)
+// Action guard: check the endpoints, flag and limit on the same edge.
+guard grant has ReviewGrant and grant:ReviewGrant.allows(operator, merchant, amountCents)
 ```
 
-端点属于边本身，不属于某个组件。因此只有这两个内建调用直接写在 `edge` 引用后，业务成员仍须显式选组件。反向遍历不交换起终点，可以继续写 `授权.target():商户.平台`。端点函数无参数、不可赋值；不能在 `node` 或未确定为边的 `ref` 上调用。读取受授权视图约束，不通过不可见端点泄露身份。此能力需执行层支持，不要求作者把端点再存一份。
+端点属于边本身，不属于某个组件。因此只有这两个内建调用直接写在 `edge` 引用后，业务成员仍须显式选组件。反向遍历不交换起终点，可以继续写 `grant.target():Merchant.platform`。端点函数无参数、不可赋值；不能在 `node` 或未确定为边的 `ref` 上调用。读取受授权视图约束，不通过不可见端点泄露身份。此能力需执行层支持，不要求作者把端点再存一份。
 
 #### 单跳关系判断和边遍历
 
-单值指向仍用引用字段。需要多对多、独立额度或撤销历史时才建边。创建用 `create edge from … to …`，判断关系用 `exists`。两端直接接受已有的 `node` 表达式。以下分别是三个动作的节选。
+单值指向仍用引用字段。需要多对多、独立额度或撤销历史时才建边。创建用 `edge … from … to …`，判断关系用 `exists`。两端直接接受已有的 `node` 表达式。以下分别是三个动作的节选。
 
 ```mw
-// 授权：先绑定新边，再挂载审核授权。
-create edge from 操作人 to 商家 as 授权 id 授权编号
-patch 授权:审核授权 {
-    启用: true, 上限分: 额度分,
+edge grant from operator to merchant id grantId {
+    ReviewGrant { enabled: true, limitCents }
 }
 
-// 审核：where 内的条件必须由同一条边满足。
-guard exists 操作人 -[授权:审核授权]-> 单:提现单.账户:钱包.商家
-    where 授权:审核授权.启用 and 授权:审核授权.上限分 >= 单:提现单.申请分
+// Review: a single grant must meet both conditions.
+guard exists operator -[grant:ReviewGrant]-> order:Withdrawal.account:Wallet.merchant
+    where grant:ReviewGrant.enabled and grant:ReviewGrant.limitCents >= order:Withdrawal.amountCents
     else "无有效审核授权"
 
-// 另一个动作的循环体：逐边撤销，循环只引入一个 edge 绑定。
-for 授权 in 操作人 -> 审核授权 scan 101 limit 100 {
-    set 授权:审核授权.启用 = false
+// Revoke: bind each outgoing edge, including parallel grants.
+for grant in operator -> ReviewGrant scan 101 limit 100 {
+    set grant:ReviewGrant.enabled = false
 }
 ```
 
-- `exists` 不引入新节点，只在过滤条件中绑定候选边；无需引用边时写 `-[:审核授权]->`。命中即可短路，只有在授权视图内完整排除候选后才能返回假。预算耗尽而结果未定时拒绝执行，不能让 `not exists` 因截断而放行。
-- 边遍历用索引组件选边，沿 `->` 取出边，沿 `<-` 取入边。相同端点间的不同边分别处理，需要对端时显式调用 `授权.target()` 或 `授权.source()`。保留 `scan`、`limit` 和不完整结果拒绝执行的规则。0.1 的 `for node in …` 是邻居遍历，不得悄悄改为按边执行；边绑定使用非保留的变量名。
+- `exists` 不引入新节点，只在过滤条件中绑定候选边；无需引用边时写 `-[:ReviewGrant]->`。命中即可短路，只有在授权视图内完整排除候选后才能返回假。预算耗尽而结果未定时拒绝执行，不能让 `not exists` 因截断而放行。
+- 边遍历用索引组件选边，沿 `->` 取出边，沿 `<-` 取入边。相同端点间的不同边分别处理，需要对端时显式调用 `grant.target()` 或 `grant.source()`。保留 `scan`、`limit` 和不完整结果拒绝执行的规则。0.1 的 `for node in …` 是邻居遍历，不得悄悄改为按边执行；边绑定使用非保留的变量名。
 - 只支持单跳存在性判断，不支持嵌套 `exists`、在索引条件中读取关系、完整 Cypher、基础类型扩展、Trait 或泛型。按边执行使用独立循环指令，不从邻居去重后的结果还原边。
 
 ### 8.2 条件分支统一用 `match`
@@ -591,21 +608,21 @@ for 授权 in 操作人 -> 审核授权 scan 101 limit 100 {
 值匹配用于分类，条件匹配用于按优先级判断。两者共用分支规则，不另设 `if / else if / else`、`switch` 或三元表达式。`guard` / `check` 表达拒绝事务，`on … when` 表达是否运行某个反应，均不替代分支选择。
 
 ```mw
-enum 进度 { "待审核", "打款中", "打款失败", "已驳回", "已打款" }
-component 提现单 on node { 状态: 进度, 申请分: int min 0 }
+enum WithdrawalStatus { "pending", "processing", "failed", "rejected", "paid" }
+component Withdrawal on node { status: WithdrawalStatus, amountCents: int min 0 }
 
-fn 申请结果() on 提现单 -> str {
-    return match self:提现单.状态 {
-        "待审核" | "打款中" | "打款失败" => "审核中",
-        "已驳回" => "审核未通过",
-        "已打款" => "已打款",
+fn resultText() on Withdrawal -> str {
+    return match self:Withdrawal.status {
+        "pending" | "processing" | "failed" => "审核中",
+        "rejected" => "审核未通过",
+        "paid" => "已打款",
     }
 }
 
-fn 金额提示(可提分: int) on 提现单 -> str {
+fn amountHint(availableCents: int) on Withdrawal -> str {
     return match {
-        self:提现单.申请分 < 200 or self:提现单.申请分 > 1000000 => "超出单笔限额",
-        self:提现单.申请分 > 可提分 => "可提余额不足",
+        self:Withdrawal.amountCents < 200 or self:Withdrawal.amountCents > 1000000 => "超出单笔限额",
+        self:Withdrawal.amountCents > availableCents => "可提余额不足",
         _ => "可申请",
     }
 }
@@ -629,13 +646,13 @@ condition = "_" | expr ;
 
 **暂缓：动作块。** 如确需分支内的不同写入，每项为动作块，只在原本允许写入的位置使用；空块 `{}` 表示显式无操作。命中后在当前事务继续，失败按原动作规则回滚，不再尝试下一项。不得混合返回值和动作块。
 
-```mw
-// 动作体节选：选择一条路径；同一事件有多个订阅者时仍使用 on。
-match 有流水号 {
-    true => { emit 有号确认 { 单, 流水号 } },
+```text
+// Proposed syntax, not executable in MW 0.2.
+match hasTransferId {
+    true => { emit ConfirmedWithId { order, transferId } },
     false => {
-        check 已核实二次确认
-        emit 无号确认 { 单 }
+        check confirmationVerified
+        emit ConfirmedWithoutId { order }
     },
 }
 ```
@@ -647,16 +664,16 @@ match 有流水号 {
 [提现试写](examples/withdrawal.mw)中，自动打款只写一个动作。下例省略了岗位核验和尝试记录，完整逻辑见样例。
 
 ```mw
-action 自动打款(操作人: node, 单: node, 尝试号: str, 选定渠道: 渠道) requires approve {
-    guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
-    // 创建并绑定本次尝试……
-    set 单:提现单.状态 = "打款中"
+action StartPayout(operator: node, order: node, attemptId: str, channel: Channel) requires approve {
+    guard order:Withdrawal.status == "pending" or order:Withdrawal.status == "failed"
+    // Create and bind the payout attempt here.
+    set order:Withdrawal.status = "processing"
 }
 ```
 
-`单:提现单.状态` 是普通封闭枚举字段。初次与重试共用守卫和一次写入，不需要再给「流程」赋予身份或运行能力。动作负责合法性，图只负责解释。建议工具按以下顺序工作：
+`order:Withdrawal.status` 是普通封闭枚举字段。初次与重试共用守卫和一次写入，不需要再给「流程」赋予身份或运行能力。动作负责合法性，图只负责解释。建议工具按以下顺序工作：
 
-1. 选定组件字段，按绑定后的实体引用找写入点。合入创建指令的 `patch` 字面量初值给出起点；同一实体的显式来源等式、`or` 和无条件常量写入给出候选边。此例两条边分别从待审核、打款失败出发，都指向打款中。只有读取或只写其他组件不构成迁移。
+1. 选定组件字段，按绑定后的实体引用找写入点。`node` 创建块内的字面量初值给出起点；同一实体的显式来源等式、`or` 和无条件常量写入给出候选边。此例两条边分别从待审核（`pending`）、打款失败（`failed`）出发，都指向打款中（`processing`）。只有读取或只写其他组件不构成迁移。
 2. 保留入口名、其他守卫和源码范围。不能把 `requires approve` 猜成某个具体岗位，也不能把可能迁移说成对所有人开放。解析角色、回调或页面顺序超出已知事实时留空。
 3. 遇到动态状态、间接写入、不能解析的反应、别名或依赖，报告具体未知点和分析范围。没有已知出边最多表示候选终点，不生成拒绝规则，也不对不完整的图作不可达性保证。
 4. 暂不引入 `flow`。只有后续样例证明需要静态禁止未声明迁移，且普通动作与分析不能满足时，才重新评估显式迁移约束。
@@ -665,12 +682,12 @@ action 自动打款(操作人: node, 单: node, 尝试号: str, 选定渠道: �
 
 | 试写形式 | 语义与边界 |
 | --- | --- |
-| 中文标识符 | 包 ID 保留 ASCII，符号解析、冲突检测、诊断和编辑器位置统一处理 Unicode |
-| `fn 名(参数) [on 组件] -> 类型` | 统一普通函数和组件函数，保留显式接收者和返回类型；`has` 仍是存在性检查 |
+| 英文标识符 | 本仓库使用英文命名；符号解析、冲突检测、诊断和编辑器位置仍兼容 Unicode |
+| `fn name(params) [on Component] -> type` | 统一普通函数和组件函数，保留显式接收者和返回类型；`has` 仍是存在性检查 |
 | `match` 表达式 | 见 8.2；本例用于多端开关、账期、计费、凭证依据和文案，不承担事务编排 |
-| `let 名 = 表达式` | 局部不可变绑定，在声明处求值一次。不能把可变实体上的读取推迟到写入之后 |
-| `create node as 单 id 单号`，再 `patch 单:提现单 { … }` | `单号` 是宿主稳定分配的字符串 ID，`单` 是随后可用的节点引用。不猜 ID、不自动重建已有实体 |
-| `guard 条件 else "拒绝原因"` | 使用 `require` 保存原因，拒绝时仍返回 `GuardRejected`，不执行替代分支 |
+| `let name = expr` | 局部不可变绑定，在声明处求值一次。不能把可变实体上的读取推迟到写入之后 |
+| `node order id orderId { Withdrawal { … } }` | `orderId` 是宿主稳定分配的字符串 ID，`order` 是随后可用的节点引用。不自动重建已有实体 |
+| `guard condition else "拒绝原因"` | 使用 `require` 保存原因，拒绝时仍返回 `GuardRejected`，不执行替代分支 |
 
 ### 8.5 工具与验收
 

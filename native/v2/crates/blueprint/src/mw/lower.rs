@@ -160,7 +160,7 @@ impl<'a> Lower<'a> {
                     self.charge(e.span, expr.chars().count())?;
                     Value::String(expr)
                 }
-                Node::Body(_) => unreachable!(),
+                Node::Body(_) | Node::Components(_) => unreachable!(),
             };
             result.insert(key.clone(), value);
         }

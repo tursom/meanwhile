@@ -1,4 +1,5 @@
 import { JSON_SCHEMA, dump, load } from 'js-yaml'
+import { extractLabel } from './mwBlocks.ts'
 import type { MwDraft } from './mwModel.ts'
 
 export interface StudioActionSummary {
@@ -60,6 +61,7 @@ function collectLayoutModules(layout: unknown): string[] {
 function knownLocalOps(draft: MwDraft): Set<string> {
   const ops = new Set<string>()
   for (const b of draft.rawBlocks) {
+    if (b.kind === 'node' || b.kind === 'edge') ops.add('Initialize')
     if (b.kind === 'action' || b.kind === 'view') {
       ops.add(b.name)
     }
@@ -198,11 +200,14 @@ export function createStarterStudioYaml(draft: MwDraft): string {
   const modules: Record<string, { kind: string; title: string; source: { op: string }; viz: { type: string } }> = {}
   const children: Array<{ module: string }> = []
 
+  if (draft.rawBlocks.some(b => b.kind === 'node' || b.kind === 'edge')) {
+    actions.initialize = { op: `${pkg}.Initialize`, label: 'Initialize' }
+    toolbar.push('initialize')
+  }
   for (const b of draft.rawBlocks) {
     if (b.kind === 'action' && toolbar.length < 8) {
-      const labelMatch = b.source.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/)
       const key = b.name.toLowerCase()
-      actions[key] = { op: `${pkg}.${b.name}`, label: labelMatch ? labelMatch[1] : b.name }
+      actions[key] = { op: `${pkg}.${b.name}`, label: extractLabel(b.source) || b.name }
       toolbar.push(key)
     }
     if (b.kind === 'view' && children.length < 4) {

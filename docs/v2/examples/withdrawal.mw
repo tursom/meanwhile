@@ -1,325 +1,331 @@
 // 0.2 试写，非生产包。金额单位：分；时间单位：秒。身份、时钟、回执由可信宿主绑定。
-pack yuanyoumao.withdrawal @1
+pack demo.withdrawal @1
 
 guide {
     title: "提现审核"
     role: "按操作人办理提现。申请人选择本人账户，审核岗从审核池选单并核验收益和打款结果。"
     rules: ["金额单位为分。自动打款只登记代付意图，不能当作已到账。"]
-    focus: { 操作人: node, 账户: node?, 单: node?, 进度值: 进度 default "待审核" }
-    entry: [审核池, 提现入口, 申请结果页]
+    focus: { operator: node, account: node?, order: node?, statusFilter: WithdrawalStatus default "pending" }
+    entry: [ReviewPool, WithdrawalEntry, WithdrawalResult]
     // 可选焦点先判空；短路后 coalesce 只用于把非空值收窄为 node。
     lenses: {
         audit: {
             label: "核验出售" summary: "查本单账户的出售收益和入账情况"
-            when: 单 != null and 可审核(操作人, coalesce(单, 操作人))
-            views: [核验出售]
+            when: order != null and canReview(operator, coalesce(order, operator))
+            views: [ReviewSales]
         },
         payout: {
             label: "在途代付" summary: "按单号核对可见范围内的待处理尝试"
-            when: 单 != null and 可审核(操作人, coalesce(单, 操作人))
-            views: [待处理尝试]
+            when: order != null and canReview(operator, coalesce(order, operator))
+            views: [PendingAttempts]
         },
     }
-    note when 操作人 has 审核岗 and 单 == null:
-        "尚未选中具体提现单。请将审核池中的单号设为「单」焦点，或调整「进度值」筛选。"
-    note when 单 != null and 可审核(操作人, coalesce(单, 操作人)) and coalesce(单, 操作人):提现单.状态 == "打款中":
+    note when operator has Reviewer and order == null:
+        "尚未选中具体提现单。请将审核池中的单号设为 order 焦点，或用 statusFilter 筛选状态。"
+    note when order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == "processing":
         "等待外部通道回执，不可重复打款。"
-    note when 单 != null and 可审核(操作人, coalesce(单, 操作人)) and coalesce(单, 操作人):提现单.状态 == "打款失败":
+    note when order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == "failed":
         "通道已明确返回失败，款项仍冻结。核对失败原因后可重新处理。"
 }
 
-enum 进度 { "待审核", "打款中", "打款失败", "已驳回", "已打款" }
-enum 渠道 { "支付宝", "微信" }
-enum 端别 { "C端", "B端" }
+enum WithdrawalStatus { "pending", "processing", "failed", "rejected", "paid" }
+enum Channel { "alipay", "wechat" }
+enum AccountType { "consumer", "business" }
 
-component 实名 on node { 姓名: str }
-component 审核岗 on node { 商家: node }
-component 配置岗 on node { 平台: node }
-component 商户 on node { 平台: node }
-component 业务模块 on node { 平台: node }
-component 提现开关 on node { C端: bool, B端: bool }
-component 账期 on node { 秒数: int min 0 }
+component VerifiedIdentity on node { name: str }
+component Reviewer on node { merchant: node }
+component ConfigAdmin on node { platform: node }
+component Merchant on node { platform: node }
+component BusinessModule on node { platform: node }
+component WithdrawalSettings on node { consumerEnabled: bool, businessEnabled: bool }
+component SettlementPeriod on node { seconds: int min 0 }
 // 试验参数，必须由夹具显式提供，绝无生产默认值。偏移 0/50/99 分别表示舍去/四舍五入/进一。
-component 计费口径 on node { 从申请额扣: bool, 舍入偏移: int min 0 max 99 }
-component 钱包 on node {
-    户主: node, 商家: node, 端: 端别, 可提分: int min 0, 冻结分: int min 0,
+component FeePolicy on node { deductFromAmount: bool, roundingOffset: int min 0 max 99 }
+component Wallet on node {
+    owner: node, merchant: node, accountType: AccountType, availableCents: int min 0, frozenCents: int min 0,
 }
-component 出售收益 on node {
-    账户: node, 模块: node, 金额分: int min 1, 到期秒: int, 已入账: bool,
+component SaleProceeds on node {
+    account: node, module: node, amountCents: int min 1, dueAt: int, credited: bool,
 }
-component 提现单 on node {
-    账户: node, 申请分: int min 200 max 1000000, 手续费分: int min 100,
-    实付分: int min 1, 状态: 进度, 轮次: int min 0,
+component Withdrawal on node {
+    account: node, amountCents: int min 200 max 1000000, feeCents: int min 100,
+    netCents: int min 1, status: WithdrawalStatus, round: int min 0,
 }
-component 收款资料 on node requires 提现单 { 账号: str, 姓名: str }
-component 冻结记录 on node requires 提现单 { 剩余分: int min 0 }
-component 驳回记录 on node requires 提现单 { 操作人: node, 原因: str }
-component 当前代付 on node requires 提现单 { 尝试: node }
-component 打款尝试 on node {
-    单: node, 尝试号: str, 选定渠道: 渠道, 金额分: int min 1, 操作人: node, 待处理: bool,
+component PayeeDetails on node requires Withdrawal { payoutAccount: str, name: str }
+component FundsHold on node requires Withdrawal { remainingCents: int min 0 }
+component Rejection on node requires Withdrawal { operator: node, reason: str }
+component CurrentPayout on node requires Withdrawal { attempt: node }
+component PayoutAttempt on node {
+    order: node, attemptId: str, channel: Channel, amountCents: int min 1, operator: node, pending: bool,
 }
-component 失败记录 on node requires 打款尝试 { 原因: str }
-component 无号确认 on node requires 提现单 { 操作人: node, 选定渠道: 渠道, 轮次: int, 凭据号: str }
-component 人工登记 on node requires 提现单 { 操作人: node }
-component 打款凭证 on node requires 提现单 { 实际渠道: 渠道, 依据: str }
-component 转账流水 on node requires 打款凭证 { 流水号: str }
+component PayoutFailure on node requires PayoutAttempt { reason: str }
+component MissingReferenceConfirmation on node requires Withdrawal { operator: node, channel: Channel, round: int, proofId: str }
+component ManualEntry on node requires Withdrawal { operator: node }
+component PaymentProof on node requires Withdrawal { actualChannel: Channel, evidence: str }
+component TransferRecord on node requires PaymentProof { transferId: str }
 
-index 待入账 on 出售收益 where 已入账 == false order by (到期秒, entity_id)
-index 按账户查出售 on 出售收益 order by (账户, 到期秒, entity_id)
-index 按状态查单 on 提现单 order by (状态, entity_id)
-index 待代付 on 打款尝试 where 待处理 == true order by (entity_id)
+index UncreditedSales on SaleProceeds where credited == false order by (dueAt, entity_id)
+index SalesByAccount on SaleProceeds order by (account, dueAt, entity_id)
+index WithdrawalsByStatus on Withdrawal order by (status, entity_id)
+index PendingPayouts on PayoutAttempt where pending == true order by (entity_id)
 
 // 1. 规则和账期。平台和商家共用开关组件，平台和模块共用账期组件。
-action 配置开关(操作人: node, 目标: node, C端: bool, B端: bool) requires approve {
+action ConfigureWithdrawals(operator: node, target: node, consumerEnabled: bool, businessEnabled: bool) requires approve {
     guide {
         alias: "switches" label: "配置提现开关"
-        when: 操作人 has 配置岗 and 单 == null
-        params: { 目标: "本平台或所属商家" }
+        when: operator has ConfigAdmin and order == null
+        params: { target: "本平台或所属商家" }
     }
-    guard 操作人 has 配置岗
-    guard 目标 == 操作人:配置岗.平台 or (目标 has 商户 and 目标:商户.平台 == 操作人:配置岗.平台)
-    patch 目标:提现开关 { C端, B端 }
+    guard operator has ConfigAdmin
+    guard target == operator:ConfigAdmin.platform or (target has Merchant and target:Merchant.platform == operator:ConfigAdmin.platform)
+    patch target:WithdrawalSettings { consumerEnabled, businessEnabled }
 }
 
-action 配置账期(操作人: node, 目标: node, 秒数: int) requires approve {
+action SetSettlementPeriod(operator: node, target: node, seconds: int) requires approve {
     guide {
         alias: "period" label: "配置账期"
-        when: 操作人 has 配置岗 and 单 == null
-        params: { 目标: "本平台或所属业务模块", 秒数: "从收益起算到允许结算的秒数" }
+        when: operator has ConfigAdmin and order == null
+        params: { target: "本平台或所属业务模块", seconds: "从收益起算到允许结算的秒数" }
     }
-    guard 操作人 has 配置岗
-    guard 目标 == 操作人:配置岗.平台 or (目标 has 业务模块 and 目标:业务模块.平台 == 操作人:配置岗.平台)
-    patch 目标:账期 { 秒数 }
+    guard operator has ConfigAdmin
+    guard target == operator:ConfigAdmin.platform or (target has BusinessModule and target:BusinessModule.platform == operator:ConfigAdmin.platform)
+    patch target:SettlementPeriod { seconds }
 }
 
-fn 入口开启(账户: node) -> bool {
-    return 账户:钱包.商家 has 提现开关 and 账户:钱包.商家:商户.平台 has 提现开关 and
-        match 账户:钱包.端 {
-            "C端" => 账户:钱包.商家:提现开关.C端 and 账户:钱包.商家:商户.平台:提现开关.C端,
-            "B端" => 账户:钱包.商家:提现开关.B端 and 账户:钱包.商家:商户.平台:提现开关.B端,
+fn withdrawalsEnabled(account: node) -> bool {
+    return account:Wallet.merchant has WithdrawalSettings and account:Wallet.merchant:Merchant.platform has WithdrawalSettings and
+        match account:Wallet.accountType {
+            "consumer" => account:Wallet.merchant:WithdrawalSettings.consumerEnabled and account:Wallet.merchant:Merchant.platform:WithdrawalSettings.consumerEnabled,
+            "business" => account:Wallet.merchant:WithdrawalSettings.businessEnabled and account:Wallet.merchant:Merchant.platform:WithdrawalSettings.businessEnabled,
         }
 }
 
-view 提现入口(账户: node) {
+view WithdrawalEntry(account: node) {
     guide {
         alias: "wallet" label: "提现入口"
-        when: 账户 != null and coalesce(账户, 操作人):钱包.户主 == 操作人
-        fields: { 显示: "入口开启", 可提分: "可提余额（分）" }
+        when: account != null and coalesce(account, operator):Wallet.owner == operator
+        fields: { visible: "入口开启", availableCents: "可提余额（分）" }
     }
-    project { 显示: 入口开启(账户), 可提分: 账户:钱包.可提分 }
+    project { visible: withdrawalsEnabled(account), availableCents: account:Wallet.availableCents }
 }
 
-action 登记收益(收益号: str, 账户: node, 模块: node, 起算秒: int, 金额分: int) requires system_sync {
-    guard 模块:业务模块.平台 == 账户:钱包.商家:商户.平台
-    let 账期秒 = match {
-        模块 has 账期 => 模块:账期.秒数,
-        _ => 模块:业务模块.平台:账期.秒数,
+action RecordSale(saleId: str, account: node, module: node, startAt: int, amountCents: int) requires system_sync {
+    guard module:BusinessModule.platform == account:Wallet.merchant:Merchant.platform
+    let periodSeconds = match {
+        module has SettlementPeriod => module:SettlementPeriod.seconds,
+        _ => module:BusinessModule.platform:SettlementPeriod.seconds,
     }
-    create node as 收益 id 收益号
-    patch 收益:出售收益 {
-        账户, 模块, 金额分, 到期秒: 起算秒 + 账期秒, 已入账: false,
+    node sale id saleId {
+        SaleProceeds {
+            account, module, amountCents, dueAt: startAt + periodSeconds, credited: false,
+        }
     }
 }
 
-query 到期收益(当前秒: int) {
-    scan 待入账 lte 当前秒 limit 128
-    project { 收益: node }
+query DueSales(now: int) {
+    scan UncreditedSales lte now limit 128
+    project { sale: node }
 }
 
-action 结算收益(收益: node, 当前秒: int) requires system_sync {
-    guard not 收益:出售收益.已入账 and 当前秒 >= 收益:出售收益.到期秒
-    let 账户 = 收益:出售收益.账户
-    set 账户:钱包.可提分 = 账户:钱包.可提分 + 收益:出售收益.金额分
-    set 收益:出售收益.已入账 = true
+action SettleSale(sale: node, now: int) requires system_sync {
+    guard not sale:SaleProceeds.credited and now >= sale:SaleProceeds.dueAt
+    let account = sale:SaleProceeds.account
+    set account:Wallet.availableCents = account:Wallet.availableCents + sale:SaleProceeds.amountCents
+    set sale:SaleProceeds.credited = true
 }
 
 // 2. 提交与冻结。单号由宿主为同一次提交稳定分配。权威余额在事务内再次核对。
-action 提交提现(单号: str, 申请人: node, 账户: node, 账号: str, 姓名: str, 申请分: int) requires write {
+action SubmitWithdrawal(orderId: str, applicant: node, account: node, payoutAccount: str, name: str, amountCents: int) requires write {
     guide {
         alias: "submit" label: "提交提现" summary: "提交后冻结申请金额，等待商家审核。"
-        bind: { 申请人: 操作人 }
-        when: 单 == null and 账户 != null and coalesce(账户, 操作人):钱包.户主 == 操作人
-            and 入口开启(coalesce(账户, 操作人))
-        params: { 单号: "本次提交的稳定单号", 账号: "收款账号", 姓名: "申请人实名", 申请分: "申请金额（分）" }
+        bind: { applicant: operator }
+        when: order == null and account != null and coalesce(account, operator):Wallet.owner == operator
+            and withdrawalsEnabled(coalesce(account, operator))
+        params: { orderId: "本次提交的稳定单号", payoutAccount: "收款账号", name: "申请人实名", amountCents: "申请金额（分）" }
     }
-    guard 申请人 == 账户:钱包.户主
-    guard 入口开启(账户) else "提现已关闭"
-    guard 申请分 >= 200 and 申请分 <= 1000000 else "超出单笔限额"
-    guard len(账号) > 0 and len(姓名) > 0 and 姓名 == 申请人:实名.姓名 else "请核对收款资料"
-    guard 账户:钱包.可提分 >= 申请分 else "可提余额不足"
-    guard 账户:钱包.商家:商户.平台 has 计费口径 else "计费口径未确认"
+    guard applicant == account:Wallet.owner
+    guard withdrawalsEnabled(account) else "提现已关闭"
+    guard amountCents >= 200 and amountCents <= 1000000 else "超出单笔限额"
+    guard len(payoutAccount) > 0 and len(name) > 0 and name == applicant:VerifiedIdentity.name else "请核对收款资料"
+    guard account:Wallet.availableCents >= amountCents else "可提余额不足"
+    guard account:Wallet.merchant:Merchant.platform has FeePolicy else "计费口径未确认"
 
-    let 平台 = 账户:钱包.商家:商户.平台
-    let 手续费分 = match {
-        申请分 <= 10000 => 100,
-        _ => (申请分 + 平台:计费口径.舍入偏移) / 100,
+    let platform = account:Wallet.merchant:Merchant.platform
+    let feeCents = match {
+        amountCents <= 10000 => 100,
+        _ => (amountCents + platform:FeePolicy.roundingOffset) / 100,
     }
-    let 实付分 = match { 平台:计费口径.从申请额扣 => 申请分 - 手续费分, _ => 申请分 }
-    create node as 单 id 单号
-    patch 单:提现单 {
-        账户, 申请分, 手续费分, 实付分, 状态: "待审核", 轮次: 0,
+    let netCents = match { platform:FeePolicy.deductFromAmount => amountCents - feeCents, _ => amountCents }
+    node order id orderId {
+        Withdrawal {
+            account, amountCents, feeCents, netCents, status: "pending", round: 0,
+        }
+        PayeeDetails { payoutAccount, name }
+        FundsHold { remainingCents: amountCents }
     }
-    patch 单:收款资料 { 账号, 姓名 }
-    patch 单:冻结记录 { 剩余分: 申请分 }
-    patch 账户:钱包 {
-        可提分: 账户:钱包.可提分 - 申请分,
-        冻结分: 账户:钱包.冻结分 + 申请分,
+    patch account:Wallet {
+        availableCents: account:Wallet.availableCents - amountCents,
+        frozenCents: account:Wallet.frozenCents + amountCents,
     }
 }
 
-fn 申请结果() on 提现单 -> str {
-    return match self:提现单.状态 {
-        "待审核" | "打款中" | "打款失败" => "审核中",
-        "已驳回" => "审核未通过",
-        "已打款" => "已打款",
+fn resultText() on Withdrawal -> str {
+    return match self:Withdrawal.status {
+        "pending" | "processing" | "failed" => "审核中",
+        "rejected" => "审核未通过",
+        "paid" => "已打款",
     }
 }
 
-view 申请结果页(单: node) {
+view WithdrawalResult(order: node) {
     guide {
         alias: "result" label: "申请结果页"
-        when: 单 != null and (可审核(操作人, coalesce(单, 操作人))
-            or coalesce(单, 操作人):提现单.账户:钱包.户主 == 操作人)
+        when: order != null and (canReview(operator, coalesce(order, operator))
+            or coalesce(order, operator):Withdrawal.account:Wallet.owner == operator)
     }
-    project { 结果: 单:提现单.申请结果(), 申请分: 单:提现单.申请分, 手续费分: 单:提现单.手续费分, 实付分: 单:提现单.实付分 }
+    project {
+        result: order:Withdrawal.resultText(), amountCents: order:Withdrawal.amountCents,
+        feeCents: order:Withdrawal.feeCents, netCents: order:Withdrawal.netCents,
+    }
 }
 
 // 3. 审核。单和账户的可读范围由宿主授权，岗位守卫另行检查操作人所属商家。
-fn 可审核(操作人: node, 单: node) -> bool {
-    return 操作人 has 审核岗 and 操作人:审核岗.商家 == 单:提现单.账户:钱包.商家
+fn canReview(operator: node, order: node) -> bool {
+    return operator has Reviewer and operator:Reviewer.merchant == order:Withdrawal.account:Wallet.merchant
 }
 
-query 审核池(操作人: node, 进度值: 进度) {
+query ReviewPool(operator: node, statusFilter: WithdrawalStatus) {
     guide {
         alias: "pool" label: "审核池"
-        when: 操作人 has 审核岗
-        fields: { 单: "提现单号", 申请分: "申请金额（分）" }
+        when: operator has Reviewer
+        fields: { order: "提现单号", amountCents: "申请金额（分）" }
     }
-    scan 按状态查单 prefix (进度值) limit 128
-    project where 可审核(操作人, node) { 单: node, 账户: node:提现单.账户, 申请分: node:提现单.申请分 }
+    scan WithdrawalsByStatus prefix (statusFilter) limit 128
+    project where canReview(operator, node) { order: node, account: node:Withdrawal.account, amountCents: node:Withdrawal.amountCents }
 }
 
-query 核验出售(操作人: node, 单: node) {
+query ReviewSales(operator: node, order: node) {
     guide { alias: "sales" label: "出售收益" }
-    scan 按账户查出售 prefix (单:提现单.账户) limit 128
-    project where 可审核(操作人, 单) { 收益: node, 金额分: node:出售收益.金额分, 已入账: node:出售收益.已入账 }
+    scan SalesByAccount prefix (order:Withdrawal.account) limit 128
+    project where canReview(operator, order) { sale: node, amountCents: node:SaleProceeds.amountCents, credited: node:SaleProceeds.credited }
 }
 
-action 驳回(操作人: node, 单: node, 原因: str) requires approve {
+action RejectWithdrawal(operator: node, order: node, reason: str) requires approve {
     guide {
         alias: "reject" label: "驳回" summary: "退回本单冻结金额并记录原因。"
-        when: 单 != null and 可审核(操作人, coalesce(单, 操作人)) and coalesce(单, 操作人):提现单.状态 == "待审核"
+        when: order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == "pending"
         confirm: true
-        params: { 原因: "填写核验未通过的具体原因" }
+        params: { reason: "填写核验未通过的具体原因" }
     }
-    guard 可审核(操作人, 单)
-    guard 单:提现单.状态 == "待审核"
-    guard 单:冻结记录.剩余分 == 单:提现单.申请分
-    let 账户 = 单:提现单.账户
-    patch 账户:钱包 {
-        可提分: 账户:钱包.可提分 + 单:冻结记录.剩余分,
-        冻结分: 账户:钱包.冻结分 - 单:冻结记录.剩余分,
+    guard canReview(operator, order)
+    guard order:Withdrawal.status == "pending"
+    guard order:FundsHold.remainingCents == order:Withdrawal.amountCents
+    let account = order:Withdrawal.account
+    patch account:Wallet {
+        availableCents: account:Wallet.availableCents + order:FundsHold.remainingCents,
+        frozenCents: account:Wallet.frozenCents - order:FundsHold.remainingCents,
     }
-    set 单:冻结记录.剩余分 = 0
-    patch 单:驳回记录 { 操作人, 原因 }
-    set 单:提现单.状态 = "已驳回"
+    set order:FundsHold.remainingCents = 0
+    patch order:Rejection { operator, reason }
+    set order:Withdrawal.status = "rejected"
 }
 
 // 4. 首次自动打款和失败后重试共用动作。尝试实体是提交后才可见的代付意图。
-action 自动打款(操作人: node, 单: node, 尝试号: str, 选定渠道: 渠道) requires approve {
+action StartPayout(operator: node, order: node, attemptId: str, channel: Channel) requires approve {
     guide {
         alias: "pay" label: "自动打款" summary: "按实付金额发起一次代付。"
-        when: 单 != null and 可审核(操作人, coalesce(单, 操作人))
-            and (coalesce(单, 操作人):提现单.状态 == "待审核" or coalesce(单, 操作人):提现单.状态 == "打款失败")
-        params: { 尝试号: "每次代付使用新的唯一编号", 选定渠道: "本次代付渠道" }
+        when: order != null and canReview(operator, coalesce(order, operator))
+            and (coalesce(order, operator):Withdrawal.status == "pending" or coalesce(order, operator):Withdrawal.status == "failed")
+        params: { attemptId: "每次代付使用新的唯一编号", channel: "本次代付渠道" }
         after: "请切换到「在途代付」，核对尝试号、渠道与实付金额。"
     }
-    guard 可审核(操作人, 单)
-    guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
-    guard 单:冻结记录.剩余分 == 单:提现单.申请分 and len(尝试号) > 0
-    create node as 尝试 id 尝试号
-    patch 尝试:打款尝试 {
-        单, 尝试号, 选定渠道, 金额分: 单:提现单.实付分, 操作人, 待处理: true,
+    guard canReview(operator, order)
+    guard order:Withdrawal.status == "pending" or order:Withdrawal.status == "failed"
+    guard order:FundsHold.remainingCents == order:Withdrawal.amountCents and len(attemptId) > 0
+    node attempt id attemptId {
+        PayoutAttempt {
+            order, attemptId, channel, amountCents: order:Withdrawal.netCents, operator, pending: true,
+        }
     }
-    patch 单:当前代付 { 尝试 }
-    set 单:提现单.轮次 = 单:提现单.轮次 + 1
-    set 单:提现单.状态 = "打款中"
+    patch order:CurrentPayout { attempt }
+    set order:Withdrawal.round = order:Withdrawal.round + 1
+    set order:Withdrawal.status = "processing"
 }
 
-query 待处理尝试() {
+query PendingAttempts() {
     guide { alias: "pending" label: "待处理尝试" }
-    scan 待代付 limit 128
-    project { 尝试: node, 单: node:打款尝试.单, 尝试号: node:打款尝试.尝试号,
-              选定渠道: node:打款尝试.选定渠道, 金额分: node:打款尝试.金额分 }
+    scan PendingPayouts limit 128
+    project { attempt: node, order: node:PayoutAttempt.order, attemptId: node:PayoutAttempt.attemptId,
+              channel: node:PayoutAttempt.channel, amountCents: node:PayoutAttempt.amountCents }
 }
 
-fn 匹配回执(单: node, 尝试: node, 实际渠道: 渠道, 金额分: int) -> bool {
-    return 单:当前代付.尝试 == 尝试 and 尝试:打款尝试.单 == 单 and 尝试:打款尝试.待处理
-        and 尝试:打款尝试.选定渠道 == 实际渠道 and 尝试:打款尝试.金额分 == 金额分
+fn matchesReceipt(order: node, attempt: node, actualChannel: Channel, amountCents: int) -> bool {
+    return order:CurrentPayout.attempt == attempt and attempt:PayoutAttempt.order == order and attempt:PayoutAttempt.pending
+        and attempt:PayoutAttempt.channel == actualChannel and attempt:PayoutAttempt.amountCents == amountCents
 }
 
-action 代付明确失败(单: node, 尝试: node, 实际渠道: 渠道, 金额分: int, 原因: str) requires system_sync {
-    guard 单:提现单.状态 == "打款中"
-    guard 匹配回执(单, 尝试, 实际渠道, 金额分)
-    set 尝试:打款尝试.待处理 = false
-    patch 尝试:失败记录 { 原因 }
-    set 单:提现单.状态 = "打款失败"
-    deliver 通知运营 { 单, 原因, 操作: "重新处理" }
+action RecordPayoutFailure(order: node, attempt: node, actualChannel: Channel, amountCents: int, reason: str) requires system_sync {
+    guard order:Withdrawal.status == "processing"
+    guard matchesReceipt(order, attempt, actualChannel, amountCents)
+    set attempt:PayoutAttempt.pending = false
+    patch attempt:PayoutFailure { reason }
+    set order:Withdrawal.status = "failed"
+    deliver NotifyOperations { order, reason, action: "重新处理" }
 }
 
-event 付款已确认(单: node, 实际渠道: 渠道, 依据: str, 流水号: str)
+event PaymentConfirmed(order: node, actualChannel: Channel, evidence: str, transferId: str)
 
-action 代付成功(单: node, 尝试: node, 实际渠道: 渠道, 金额分: int, 流水号: str) requires system_sync {
-    guard 单:提现单.状态 == "打款中"
-    guard 匹配回执(单, 尝试, 实际渠道, 金额分)
-    guard len(流水号) > 0
-    set 尝试:打款尝试.待处理 = false
-    set 单:提现单.状态 = "已打款"
-    emit 付款已确认 { 单, 实际渠道, 依据: "通道回执", 流水号 }
+action RecordPayoutSuccess(order: node, attempt: node, actualChannel: Channel, amountCents: int, transferId: str) requires system_sync {
+    guard order:Withdrawal.status == "processing"
+    guard matchesReceipt(order, attempt, actualChannel, amountCents)
+    guard len(transferId) > 0
+    set attempt:PayoutAttempt.pending = false
+    set order:Withdrawal.status = "paid"
+    emit PaymentConfirmed { order, actualChannel, evidence: "通道回执", transferId }
 }
 
 // 5. 无号时，宿主仅在本人点「是」并验证本次挑战后记录凭据；点「否」不发命令。
-action 记录二次确认(操作人: node, 单: node, 选定渠道: 渠道, 轮次: int, 凭据号: str) requires system_sync {
-    guard 可审核(操作人, 单)
-    guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
-    guard 单:提现单.轮次 == 轮次 and len(凭据号) > 0
-    patch 单:无号确认 { 操作人, 选定渠道, 轮次, 凭据号 }
+action RecordSecondConfirmation(operator: node, order: node, channel: Channel, round: int, proofId: str) requires system_sync {
+    guard canReview(operator, order)
+    guard order:Withdrawal.status == "pending" or order:Withdrawal.status == "failed"
+    guard order:Withdrawal.round == round and len(proofId) > 0
+    patch order:MissingReferenceConfirmation { operator, channel, round, proofId }
 }
 
-action 确认线下已付(操作人: node, 单: node, 选定渠道: 渠道, 流水号: str, 凭据号: str) requires approve {
+action ConfirmOfflinePayment(operator: node, order: node, channel: Channel, transferId: str, proofId: str) requires approve {
     guide {
         alias: "offline" label: "确认线下已付" summary: "仅登记已实际完成的线下付款，不发起转账。"
-        when: 单 != null and 可审核(操作人, coalesce(单, 操作人))
-            and (coalesce(单, 操作人):提现单.状态 == "待审核" or coalesce(单, 操作人):提现单.状态 == "打款失败")
+        when: order != null and canReview(operator, coalesce(order, operator))
+            and (coalesce(order, operator):Withdrawal.status == "pending" or coalesce(order, operator):Withdrawal.status == "failed")
         confirm: true
-        params: { 流水号: "实际转账流水号，无号时留空", 凭据号: "无流水时须提供宿主核验的本轮二次确认凭据，有流水时留空" }
+        params: { transferId: "实际转账流水号，无号时留空", proofId: "无流水时须提供宿主核验的本轮二次确认凭据，有流水时留空" }
         when_blocked: "请核对审核岗位、单据状态和线下付款依据。"
     }
-    guard 可审核(操作人, 单)
-    guard 单:提现单.状态 == "待审核" or 单:提现单.状态 == "打款失败"
-    guard len(流水号) > 0 or (单 has 无号确认 and 单:无号确认.操作人 == 操作人
-        and 单:无号确认.选定渠道 == 选定渠道 and 单:无号确认.轮次 == 单:提现单.轮次
-        and 单:无号确认.凭据号 == 凭据号) else "请确认已完成线下打款"
-    let 依据 = match { len(流水号) > 0 => "运营填报流水", _ => "无号二次确认" }
-    patch 单:人工登记 { 操作人 }
-    set 单:提现单.状态 = "已打款"
-    emit 付款已确认 { 单, 实际渠道: 选定渠道, 依据, 流水号 }
+    guard canReview(operator, order)
+    guard order:Withdrawal.status == "pending" or order:Withdrawal.status == "failed"
+    guard len(transferId) > 0 or (order has MissingReferenceConfirmation and order:MissingReferenceConfirmation.operator == operator
+        and order:MissingReferenceConfirmation.channel == channel and order:MissingReferenceConfirmation.round == order:Withdrawal.round
+        and order:MissingReferenceConfirmation.proofId == proofId) else "请确认已完成线下打款"
+    let evidence = match { len(transferId) > 0 => "运营填报流水", _ => "无号二次确认" }
+    patch order:ManualEntry { operator }
+    set order:Withdrawal.status = "paid"
+    emit PaymentConfirmed { order, actualChannel: channel, evidence, transferId }
 }
 
 // 6. 同一事务内共同结清。任何检查失败，状态、凭证、扣款和通知均不提交。
-on 付款已确认 {
-    check event.单 lacks 打款凭证
-    check event.单:冻结记录.剩余分 == event.单:提现单.申请分
-    let 账户 = event.单:提现单.账户
-    set 账户:钱包.冻结分 = 账户:钱包.冻结分 - event.单:冻结记录.剩余分
-    set event.单:冻结记录.剩余分 = 0
-    patch event.单:打款凭证 { 实际渠道: event.实际渠道, 依据: event.依据 }
+on PaymentConfirmed {
+    check event.order lacks PaymentProof
+    check event.order:FundsHold.remainingCents == event.order:Withdrawal.amountCents
+    let account = event.order:Withdrawal.account
+    set account:Wallet.frozenCents = account:Wallet.frozenCents - event.order:FundsHold.remainingCents
+    set event.order:FundsHold.remainingCents = 0
+    patch event.order:PaymentProof { actualChannel: event.actualChannel, evidence: event.evidence }
 }
 
-on 付款已确认 when len(event.流水号) > 0 {
-    patch event.单:转账流水 { 流水号: event.流水号 }
+on PaymentConfirmed when len(event.transferId) > 0 {
+    patch event.order:TransferRecord { transferId: event.transferId }
 }
 
-on 付款已确认 {
-    deliver 通知申请人 { 单: event.单, 消息: "已打款" }
+on PaymentConfirmed {
+    deliver NotifyApplicant { order: event.order, message: "已打款" }
 }

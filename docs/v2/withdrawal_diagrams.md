@@ -10,58 +10,58 @@
 flowchart TB
     subgraph PRE[01 · 规则与可提余额]
         direction TB
-        Switch["配置开关<br/>平台及商家 · C / B 端分开"]
-        Period["配置账期<br/>模块优先，未配置则用平台"]
-        Period --> Income["登记收益 · 保存到期时间"]
-        Income --> Settle["到期收益 → 结算收益<br/>仅已到期且未入账的收益"]
-        Settle --> Balance["钱包 · 增加可提余额"]
+        ConfigureWithdrawals["配置开关<br/>平台及商家 · C / B 端分开"]
+        SetSettlementPeriod["配置账期<br/>模块优先，未配置则用平台"]
+        SetSettlementPeriod --> RecordSale["登记收益 · 保存到期时间"]
+        RecordSale --> SettleSale["到期收益 → 结算收益<br/>仅已到期且未入账的收益"]
+        SettleSale --> Wallet["钱包 · 增加可提余额"]
     end
     subgraph APPLY[02 · 申请与冻结]
         direction TB
-        Open["申请人打开钱包或商家中心"] --> Show{"本端两个开关<br/>都开启？"}
-        Show -->|否| Hide([隐藏提现入口])
-        Show -->|是| Submit["提交提现 · 收款账号、姓名、申请额"]
-        Submit --> Check{"户主、开关、实名、余额<br/>金额 ¥2 至 ¥10,000<br/>计费口径均合格？"}
+        Open["申请人打开钱包或商家中心"] --> withdrawalsEnabled{"本端两个开关<br/>都开启？"}
+        withdrawalsEnabled -->|否| Hide([隐藏提现入口])
+        withdrawalsEnabled -->|是| SubmitWithdrawal["提交提现 · 收款账号、姓名、申请额"]
+        SubmitWithdrawal --> Check{"户主、开关、实名、余额<br/>金额 ¥2 至 ¥10,000<br/>计费口径均合格？"}
         Check -->|否| Block([拒绝提交 · 不建单、不冻结])
         Check -->|是| Freeze["核算手续费 1%，最低 ¥1<br/>保存实付额，建单并冻结全部申请额"]
-        Freeze --> Pending["待审核 · 用户看到审核中"]
+        Freeze --> pending["待审核 · 用户看到审核中"]
     end
-    Switch -.-> Show
-    Balance -.-> Check
+    ConfigureWithdrawals -.-> withdrawalsEnabled
+    Wallet -.-> Check
     subgraph REVIEW[03 · 审核与付款]
         direction TB
-        Review["运营查看审核池，可核验出售记录<br/>操作时校验商家审核权限"] --> Decision{审核决定}
-        Decision -->|驳回| Return([已驳回 · 全额解冻<br/>用户看到审核未通过])
+        ReviewPool["运营查看审核池，可核验出售记录<br/>操作时校验商家审核权限"] --> Decision{审核决定}
+        Decision -->|驳回| RejectWithdrawal([已驳回 · 全额解冻<br/>用户看到审核未通过])
         Decision -->|通过| Pick{"选支付宝或微信<br/>选择打款方式"}
-        Pick -->|自动| Auto["自动打款 · 新建尝试，轮次加一<br/>打款中 · 用户仍看到审核中"]
-        Auto -.-> Result{"当前尝试的<br/>可信通道结果？"}
+        Pick -->|自动| StartPayout["自动打款 · 新建尝试，轮次加一<br/>打款中 · 用户仍看到审核中"]
+        StartPayout -.-> Result{"当前尝试的<br/>可信通道结果？"}
         Result -->|无有效结果| Wait["保持打款中<br/>等待核实，不改手动"]
         Wait -.-> Result
-        Result -->|明确失败| Fail["打款失败 · 保留冻结<br/>仅通知运营，用户仍看到审核中"]
-        Fail -->|重选方式，不再冻结| Pick
-        Result -->|成功且有流水号| Success["代付成功 · 记录通道依据"]
+        Result -->|明确失败| RecordPayoutFailure["打款失败 · 保留冻结<br/>仅通知运营，用户仍看到审核中"]
+        RecordPayoutFailure -->|重选方式，不再冻结| Pick
+        Result -->|成功且有流水号| RecordPayoutSuccess["代付成功 · 记录通道依据"]
         Pick -->|手动| Manual{"线下已付<br/>填写了流水号？"}
         Manual -->|否| Confirm{"二次确认<br/>已打款成功？"}
         Confirm -->|否，不发命令| Manual
-        Confirm -->|是| Proof["记录二次确认<br/>绑定单、操作人、渠道、轮次和凭据号"]
-        Proof --> Register["确认线下已付 · 不再代付"]
-        Manual -->|是| Register
+        Confirm -->|是| RecordSecondConfirmation["记录二次确认<br/>绑定单、操作人、渠道、轮次和凭据号"]
+        RecordSecondConfirmation --> ConfirmOfflinePayment["确认线下已付 · 不再代付"]
+        Manual -->|是| ConfirmOfflinePayment
     end
-    Pending --> Review
+    pending --> ReviewPool
     subgraph CLOSE[04 · 同一事务结清]
         direction TB
-        Event["付款已确认 · 检查无旧凭证且本单冻结足额"] --> Clear["扣减钱包冻结额，本单冻结清零<br/>保存凭证，有号才记转账流水"]
-        Clear --> Paid([已打款 · 生成通知申请人的投递记录])
+        PaymentConfirmed["付款已确认 · 检查无旧凭证且本单冻结足额"] --> Clear["扣减钱包冻结额，本单冻结清零<br/>保存凭证，有号才记转账流水"]
+        Clear --> paid([已打款 · 生成通知申请人的投递记录])
     end
-    Success --> Event
-    Register --> Event
-    classDef pending fill:#fff3db,stroke:#b36a00,color:#793d00
+    RecordPayoutSuccess --> PaymentConfirmed
+    ConfirmOfflinePayment --> PaymentConfirmed
+    classDef inProgress fill:#fff3db,stroke:#b36a00,color:#793d00
     classDef stop fill:#ffeded,stroke:#c54141,color:#852329
     classDef done fill:#dcf7ed,stroke:#148267,color:#075641
     classDef neutral fill:#f0f3f7,stroke:#8996a7,color:#394b61
-    class Pending,Auto,Wait pending
-    class Fail,Block stop
-    class Balance,Paid,Return done
+    class pending,StartPayout,Wait inProgress
+    class RecordPayoutFailure,Block stop
+    class Wallet,paid,RejectWithdrawal done
     class Hide neutral
 ```
 
@@ -123,13 +123,13 @@ sequenceDiagram
     Note over U,M: 可提 ¥200，本单冻结 ¥0，结清一次
 ```
 
-**读图边界。** `MW 业务与账务` 代表同一运行时，不假设独立的钱包微服务。图中对 MW 的调用表示经宿主授权后的业务入口。身份绑定、弹窗、外部转账、回执验真与实际消息送达不由 `.mw` 执行。`deliver` 只说明写入了投递记录。每个动作单独提交，等待通道、确认和后续查询期间都不保持上一次事务。
+**读图边界。** 「MW 业务与账务」代表同一运行时，不假设独立的钱包微服务。图中对 MW 的调用表示经宿主授权后的业务入口。身份绑定、弹窗、外部转账、回执验真与实际消息送达不由 `.mw` 执行。`deliver` 只说明写入了投递记录。每个动作单独提交，等待通道、确认和后续查询期间都不保持上一次事务。
 
-| 要核对的业务行为 | 对应源码 |
-| --- | --- |
-| 平台与商家开关、模块账期、收益结算 | [配置与入账](examples/withdrawal.mw#L45-L91) |
-| 前置拦截、费率、建单冻结、用户文案 | [提交与展示](examples/withdrawal.mw#L93-L129) |
-| 审核范围、核验出售、驳回全退 | [审核动作](examples/withdrawal.mw#L131-L158) |
-| 新尝试、当前回执校验、失败和成功 | [自动代付](examples/withdrawal.mw#L160-L202) |
-| 两次提交与无流水号凭据 | [手动登记](examples/withdrawal.mw#L204-L222) |
-| 付款事件触发的三个事务内反应 | [共同结清](examples/withdrawal.mw#L224-L240) |
+| 要核对的业务行为 | MW 入口 | 对应源码 |
+| --- | --- | --- |
+| 平台与商家开关、模块账期、收益结算 | `ConfigureWithdrawals`、`SetSettlementPeriod`、`RecordSale`、`DueSales`、`SettleSale` | [配置与入账](examples/withdrawal.mw#L72-L135) |
+| 提现入口、前置拦截、费率、建单冻结、用户文案 | `WithdrawalEntry`、`SubmitWithdrawal`、`WithdrawalResult` | [入口](examples/withdrawal.mw#L95-L110) · [提交与展示](examples/withdrawal.mw#L137-L190) |
+| 审核范围、核验出售、驳回全退 | `ReviewPool`、`ReviewSales`、`RejectWithdrawal` | [审核动作](examples/withdrawal.mw#L192-L231) |
+| 新尝试、当前回执校验、失败和成功 | `StartPayout`、`PendingAttempts`、`RecordPayoutFailure`、`RecordPayoutSuccess` | [自动代付](examples/withdrawal.mw#L233-L285) |
+| 两次提交与无流水号凭据 | `RecordSecondConfirmation`、`ConfirmOfflinePayment` | [手动登记](examples/withdrawal.mw#L287-L313) |
+| 付款事件触发的三个事务内反应 | `on PaymentConfirmed` | [共同结清](examples/withdrawal.mw#L315-L331) |

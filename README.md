@@ -71,7 +71,7 @@ client/mw look
 client/mw query std.time_stepped.Clock clock=clock
 ```
 
-`look` 展示当前修订、焦点、获准数据和下一步建议。蓝图可用 [`guide`](docs/v2/meanwhile_language.md#用-guide-引导操作) 声明入口视图、条件提示和操作别名。用 `act 操作名 --info` 查参数，填齐参数后 `act` 只预演，核对后才用 `commit` 提交。会话、确认、续算与恢复见[客户端说明](client/README.md)。
+`look` 展示当前修订、焦点、获准数据和下一步建议。蓝图可用 [`guide`](docs/v2/meanwhile_language.md#用-guide-引导操作) 声明入口视图、条件提示和操作别名。用 `act std.time_stepped.Initialize --info` 查参数，填齐参数后 `act` 只预演，核对后才用 `commit` 提交。会话、确认、续算与恢复见[客户端说明](client/README.md)。
 
 ### 离线与蓝图开发
 
@@ -79,7 +79,7 @@ client/mw query std.time_stepped.Clock clock=clock
 
 #### 用 `.mw` 编写蓝图
 
-仓库内置的 `packs/` 脚本统一用英文命名组件、事件、动作、视图、函数、字段和变量。剧情、玩家选项和注释可以用中文。`mw` 的操作名、参数和结果字段说明可写在 `guide` 的 `label`、`params` 和 `fields` 中；Studio 的显示名写在 `studio.yaml` 的 `labels.ops`、`labels.params` 和 `viz` 的 `label` 中。这只是内置包的约定，不限制自编蓝图。
+**代码标识符用英文，显示文案用中文。** 仓库里的蓝图、文档示例和 AI 生成的代码都遵守这一约定。例如动作写 `StartPayout`，在 `guide` 里写 `label: "自动打款"`。参数和结果字段说明用 `params` 和 `fields`；Studio 显示名用 `studio.yaml` 的 `labels.ops`、`labels.params` 和 `viz` 的 `label`。剧情、玩家选项和注释可以用中文。
 
 调查规则与剧本改用英文标识符后，新建工作区使用新名称（如 `rules.investigation.CheckHistory`）。旧工作区仍按原锁定版本调用，请以该分支锁定的蓝图为准，可在「蓝图图谱」核对，不要直接替换旧包。
 
@@ -92,6 +92,8 @@ mwc check docs/v2/examples/survey --dep packs/std/math/blueprint.mw
 mwc export docs/v2/examples/survey/reading.mw  # 导出整个包
 ```
 
+**创建节点和边**：[`node`、`edge`](docs/v2/meanwhile_language.md#创建实体与挂载组件) 可以用在顶层、动作或反应里，`id` 省略时使用绑定名。顶层语句合并为 `Initialize` 写动作，在目标作用域显式执行。旧的 `create ... as ...` 源码需迁移并更新 `mwc`。参见 [Meanwhile 自身的运行时架构](docs/v2/examples/runtime.md)。
+
 **独立文件**仍可在文件头声明一个包。参阅[语言说明](docs/v2/meanwhile_language.md)和[组件成员示例](tests/sdk/fixtures/battle.mw)。例如将以下内容保存为 `label.mw`：
 
 ```mw
@@ -102,12 +104,13 @@ component Label on node { name: str }
 ```sh
 mwc export label.mw > label.json
 mwc check label.mw
+mwc check docs/v2/examples/runtime.mw
 mwc check docs/v2/examples/withdrawal.mw
-mwc inspect docs/v2/examples/withdrawal.mw --field 提现单.状态
-mwc diagram docs/v2/examples/withdrawal.mw --field 提现单.状态
+mwc inspect docs/v2/examples/withdrawal.mw --field Withdrawal.status
+mwc diagram docs/v2/examples/withdrawal.mw --field Withdrawal.status
 ```
 
-[MW 0.2](docs/v2/meanwhile_language.md) 支持中文标识符、位置参数 `fn`、`match` 表达式、`let`、节点及边创建、单跳关系判断与逐边遍历。旧 `.mw` 源码见[迁移说明](docs/v2/meanwhile_domain_language.md#从-01-迁移源码)。`inspect` 输出指定枚举字段的 JSON 分析结果，`diagram` 输出 Mermaid 候选图；它们不执行动作，也不推断未声明的交互和外部服务时序。
+[MW 0.2](docs/v2/meanwhile_language.md) 支持位置参数 `fn`、`match` 表达式、`let`、节点及边创建、单跳关系判断与逐边遍历。旧 `.mw` 源码见[迁移说明](docs/v2/meanwhile_domain_language.md#从-01-迁移源码)。`inspect` 输出指定枚举字段的 JSON 分析结果，`diagram` 输出 Mermaid 候选图；它们不执行动作，也不推断未声明的交互和外部服务时序。
 
 `mwc` 是独立的 Rust 程序，不需要 Python、原生扩展或存档服务。`export` 输出可导入的 `meanwhile.blueprint/2` JSON；`check` 做语义检查，成功时默认静默，加 `--summary` 输出编译摘要。若 `item.mw` 声明了 `use demo.label @1`，可运行 `mwc check item.mw --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。`mwc syntax -` 可直接从标准输入检查未保存的文本。
 
@@ -115,7 +118,7 @@ mwc diagram docs/v2/examples/withdrawal.mw --field 提现单.状态
 
 Python SDK、宿主、离线 CLI 和 `tools/codegen.py` 使用同版本 `mwc`，先查找 Python 环境的脚本目录，再查 `PATH`。修改 Rust 后执行 `python -m pip install ./native/v2/crates/py ./native/v2/crates/compiler` 更新两者。`python -m meanwhile.sdk.mw label.mw --check` 等旧命令仍可使用。
 
-服务端和离线 CLI 按路径排序读取 `packs/<分组>/<包目录>/`。有 `pack.toml` 时只收集直属 `.mw`，包括名为 `blueprint.mw` 的普通成员；无清单时只识别原有 `blueprint.mw` 或 `blueprint.yaml` 入口。`blueprint.yaml` 不能与清单或旧 MW 入口共存。
+服务端和离线 CLI 按路径排序读取 `packs/<group>/<package>/`。有 `pack.toml` 时只收集直属 `.mw`，包括名为 `blueprint.mw` 的普通成员；无清单时只识别原有 `blueprint.mw` 或 `blueprint.yaml` 入口。`blueprint.yaml` 不能与清单或旧 MW 入口共存。
 
 `std.*` 标准库的 12 个包以 `packs/std` 和 `packs/rpg` 中的 `blueprint.mw` 为唯一源码，`km.*` 可继续使用 YAML。可从[步进时钟](packs/std/time_stepped/blueprint.mw)、[背包](packs/rpg/inventory/blueprint.mw)和[声音传播](packs/rpg/speech/blueprint.mw)开始阅读。Rust 测试直接读取 `.mw`，不需要先生成 JSON；`vectors.yaml` 仍是行为测试数据。
 

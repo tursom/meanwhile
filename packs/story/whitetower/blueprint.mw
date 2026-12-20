@@ -23,15 +23,24 @@ index registers_by_supervisor on WingRegister order by (supervisor, wing_order, 
 action Start(investigator: node, name: str) requires author {
     guard investigator lacks rules.investigation::Sheet and len(name) > 0
     patch investigator:rules.investigation::Sheet { name, spot: 55, sanity: 60 }
-    create node as east id "east"
-    patch east:WingRegister { supervisor: investigator, wing_order: 1, wing: "东", headcount: 11, witness: "谷青", actual_role: "病人",
-        wish: "楼下等车的人都看得见橱窗。能不能只送数，不送名字？" }
-    create node as south id "south"
-    patch south:WingRegister { supervisor: investigator, wing_order: 2, wing: "南", headcount: 12, witness: "柳渔", actual_role: "护士",
-        wish: "西楼有人托我让那声音停一停。南册上那块铅，我想把它卸了。" }
-    create node as west id "west"
-    patch west:WingRegister { supervisor: investigator, wing_order: 3, wing: "西", headcount: 12, witness: "程阔", actual_role: "医生",
-        wish: "西册得有医生担责。除非你能让我看见，字会落在别处。" }
+    node east {
+        WingRegister {
+            supervisor: investigator, wing_order: 1, wing: "东", headcount: 11, witness: "谷青", actual_role: "病人",
+            wish: "楼下等车的人都看得见橱窗。能不能只送数，不送名字？"
+        }
+    }
+    node south {
+        WingRegister {
+            supervisor: investigator, wing_order: 2, wing: "南", headcount: 12, witness: "柳渔", actual_role: "护士",
+            wish: "西楼有人托我让那声音停一停。南册上那块铅，我想把它卸了。"
+        }
+    }
+    node west {
+        WingRegister {
+            supervisor: investigator, wing_order: 3, wing: "西", headcount: 12, witness: "程阔", actual_role: "医生",
+            wish: "西册得有医生担责。除非你能让我看见，字会落在别处。"
+        }
+    }
     patch investigator:NightShift { east, south, west }
 }
 fn on_duty(person: node) -> bool { return person has NightShift and person:NightShift.case_resolution == "" }

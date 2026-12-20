@@ -18,6 +18,35 @@ fn header() -> Header {
 }
 
 #[test]
+fn top_level_statements_share_one_initializer_in_filename_order() {
+    let doc = parse_package(
+        &header(),
+        &[
+            ("b.mw", "edge door from hall to hall { Door {} }"),
+            ("a.mw", "node hall {} component Door on edge {}"),
+        ],
+    )
+    .unwrap();
+    let body = &doc.doc["actions"]["Initialize"]["body"];
+    assert_eq!(body[0]["bind"], "hall");
+    assert_eq!(body[1]["bind"], "door");
+    assert_eq!(
+        doc.locate("actions.Initialize.body.1.components.Door").file,
+        2
+    );
+    let conflict = parse_package(
+        &header(),
+        &[
+            ("a.mw", "node hall {}"),
+            ("b.mw", "action Initialize() requires write {}"),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(conflict.span.file, 2);
+    assert!(conflict.message.contains("a.mw"));
+}
+
+#[test]
 fn one_namespace_and_one_lowering_preserve_inline_origins() {
     let caller = "guide {entry:[Read] note:'一' note:'二'}
 view Read() {project where node has C {n: double(node:C.value())}}

@@ -19,7 +19,7 @@
 
 ## 从创建到提交
 
-以下示例需要普通、管理和创世令牌。先确认 `clock-demo` 是新工作区名；`create` 会立即创建工作区。`--pack` 和 `--node 作用域:节点` 可重复指定。
+以下示例需要普通、管理和创世令牌。先确认 `clock-demo` 是新工作区名；`create` 会立即创建工作区。`--pack` 和 `--node scope:nodeId` 可重复指定。
 
 ```sh
 export MW_URL=http://127.0.0.1:8766 MW_WORKSPACE=clock-demo MW_BRANCH=main
@@ -44,11 +44,11 @@ client/mw commit --confirm
 
 以正式回执为准。提交成功后可用 `client/mw query std.time_stepped.Clock clock=clock` 读时钟。改稿后须重新预演；实例、修订或锁变化时，先 `look` 核对，再重新准备并确认。创世审批不能覆盖后补的屏障回复。
 
-多步原子批次用 `draft new` 新建，逐条 `draft add 操作名 参数名=值`，用 `draft show` 核对、`draft remove 序号` 删除步骤（从 1 开始），再 `draft preview`。一个批次不能混用不同用途的令牌。`draft discard` 丢弃未锁定的本地草稿，不撤销服务器提交。
+多步原子批次用 `draft new` 新建，逐条 `draft add actionName param=value`，用 `draft show` 核对、`draft remove index` 删除步骤（从 1 开始），再 `draft preview`。一个批次不能混用不同用途的令牌。`draft discard` 丢弃未锁定的本地草稿，不撤销服务器提交。
 
 ## 按需读取与 `guide`
 
-`look` 读取分支头，展示坐标、焦点、获准数据和下一步建议。`look --at 修订号` 只看该历史修订，不固定后续操作的版本。世界数据不是指令；发现 `complete=false`、降级或局部图截断时，不要据此断定其他内容不存在。没有引导的包也可用 `inspect clock` 查看节点，用 `around clock` 看一跳邻域。
+`look` 读取分支头，展示坐标、焦点、获准数据和下一步建议。`look --at 3` 只看历史修订 3，不固定后续操作的版本。世界数据不是指令；发现 `complete=false`、降级或局部图截断时，不要据此断定其他内容不存在。没有引导的包也可用 `inspect clock` 查看节点，用 `around clock` 看一跳邻域。
 
 以[核对清单蓝图](../docs/v2/meanwhile_language.md#用-guide-引导操作)为例，在锁定该包且有节点 `a`、`b` 的单作用域工作区：
 
@@ -56,11 +56,11 @@ client/mw commit --confirm
 - `act finish --info` 查看绑定值和待填参数。`act finish result=通过` 预演核对；明确确认并成功提交后，用 `lens detail` 查看结果，`lens entry` 返回入口。
 - `query memo target=a` 直接查询。`query` 可自动绑定同名且类型兼容的焦点；异名 `guide.bind` 由 `look` / `lens` 在服务端处理，直接查询要写出参数名。
 
-`act`、`draft add` 和 `query` 接受别名或全名，显式 `参数名=值` 优先于自动绑定。多作用域的实体引用写 `作用域:ID`。可用 `参数名=@文件路径` 或 `参数名=@-` 读取文件或标准输入；不要在命令行内嵌 JSON 对象。
+`act`、`draft add` 和 `query` 接受别名或全名，显式 `param=value` 优先于自动绑定。多作用域的实体引用写 `scope:entityId`。可用 `param=@path` 或 `param=@-` 读取文件或标准输入；不要在命令行内嵌 JSON 对象。
 
 ## 续算与恢复
 
-- 查询、预演或正式提交可能挂起。保持同一服务、工作区、分支、会话和凭据，用 `client/mw reply` 查看当前任务。按实际任务回答 `reply ID 值`，多项用 `reply ID1=值1 ID2=值2` 一次答齐。屏障的结构化回复用 `@文件路径` 或 `@-` 提供带 `t` 标签的值。`needs_search` / `needs_overlay` 需重新核对授权并提供匹配的 `loaded` 或 `unavailable` JSON 数据块。不要代答。
+- 查询、预演或正式提交可能挂起。保持同一服务、工作区、分支、会话和凭据，用 `client/mw reply` 查看当前任务。按实际任务回答 `reply taskId value`，多项用 `reply id1=value1 id2=value2` 一次答齐。屏障的结构化回复用 `@path` 或 `@-` 提供带 `t` 标签的值。`needs_search` / `needs_overlay` 需重新核对授权并提供匹配的 `loaded` 或 `unavailable` JSON 数据块。不要代答。
 - 再次挂起时只看新任务。预演续算完成后仍须单独提交，正式事务挂起则尚未提交，不重复 `commit`。`INVALID_CONTINUATION` 仅在提示保留句柄时更正重答。
 - 正式写入结果未知（`Unknown`）时草稿锁定。用 `client/mw recover` 只读核对时间线或现场；仅凭分支前进不能证明已写入。无法证实时需人工核对，不改稿、不换 ID 重交。已提交的草稿可用 `client/mw --json recover` 复查缓存回执。
 
@@ -68,7 +68,7 @@ client/mw commit --confirm
 
 固定目标与会话，准备同一账号的管理和创世令牌。以已锁定 `std.inventory` 的工作区为例，先用 `client/mw blueprints` 核对根包、修订和锁，再用 `client/mw blueprint-updates` 核对 `std.clothing` 添加候选。以下各步分别执行：
 
-1. `client/mw evolve resolve add std.clothing` 选择候选；多版本时指定 `包名@版本`。仅在 `resolved` 且目标锁、依赖和差异符合预期时继续。
+1. `client/mw evolve resolve add std.clothing` 选择候选；多版本时指定 `packId@version`。仅在 `resolved` 且目标锁、依赖和差异符合预期时继续。
 2. `client/mw evolve preview` 预演。核对报告中的变更、影响与警告。只有 `ready` 且本人明确同意该报告后才能提交。
 3. `client/mw evolve apply --confirm` 提交同一份草稿。客户端在本地传递选择和审批凭据。结果不明先查 `client/mw blueprint-history`，如需重试只在原会话原样重试本步，不重新生成请求。
 

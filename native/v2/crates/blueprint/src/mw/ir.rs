@@ -32,6 +32,7 @@ pub(super) enum Node {
     Json(Value),
     Expr(Expr),
     Object(Object),
+    Components(Vec<(Span, String, Node)>),
     List(Vec<Node>),
     Body(Body),
 }

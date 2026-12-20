@@ -13,47 +13,49 @@
   },
   "普通函数": {
     "prefix": "mwfn",
-    "body": ["fn ${1:可审核}(${2:操作人}: ${3:node}) -> ${4:bool} {", "\treturn ${5:${2} has 审核岗}", "}$0"]
+    "body": ["fn ${1:canReview}(${2:actor}: ${3:node}) -> ${4:bool} {", "\treturn ${5:${2} has Reviewer}", "}$0"]
   },
   "组件函数": {
     "prefix": "mwmethod",
-    "body": ["fn ${1:余额充足}(${2:申请分: int}) on ${3:钱包} -> ${4:bool} {", "\treturn ${5:self:${3}.可提分 >= 申请分}", "}$0"]
+    "body": ["fn ${1:hasEnoughFunds}(${2:requestedCents}: ${3:int}) on ${4:Wallet} -> ${5:bool} {", "\treturn ${6:self:${4}.availableCents >= ${2}}", "}$0"]
   },
   "条件匹配": {
     "prefix": "mwmatch",
-    "body": ["match {", "\t${1:可审核(操作人)} => ${2:true},", "\t_ => ${3:false},", "}$0"]
+    "body": ["match {", "\t${1:canReview(actor)} => ${2:true},", "\t_ => ${3:false},", "}$0"]
   },
   "值匹配": {
     "prefix": "mwmatchvalue",
-    "body": ["match ${1:单:提现单.状态} {", "\t${2:\"待审核\" | \"打款中\"} => ${3:\"处理中\"},", "\t_ => ${4:\"已结束\"},", "}$0"]
+    "body": ["match ${1:withdrawal:Withdrawal.status} {", "\t${2:\"pending\" | \"processing\"} => ${3:\"处理中\"},", "\t_ => ${4:\"已结束\"},", "}$0"]
   },
   "不可变绑定": {
     "prefix": "mwlet",
-    "body": "let ${1:余额} = ${2:账户:钱包.可提分}$0"
+    "body": "let ${1:availableCents} = ${2:account:Wallet.availableCents}$0"
   },
   "带拒绝原因的守卫": {
     "prefix": "mwguard",
-    "body": "guard ${1:可审核(操作人)} else \"${2:无审核权限}\"$0"
+    "body": "guard ${1:canReview(actor)} else \"${2:无审核权限}\"$0"
   },
   "创建节点": {
-    "prefix": "mwcreate",
-    "body": ["create node as ${1:单} id ${2:单号}", "patch ${1}:${3:提现单} {", "\t${4:状态}: ${5:\"待审核\"},", "}$0"]
+    "prefix": "mwnode",
+    "description": "创建节点，id 表达式可省略",
+    "body": ["node ${1:room}${2: id ${3:roomId}} {", "\t${4:Name} { ${5:label}: ${6:\"Hall\"} }", "\t$0", "}"]
   },
   "创建边": {
     "prefix": "mwedge",
-    "body": ["create edge from ${1:操作人} to ${2:商家} as ${3:授权} id ${4:授权编号}", "patch ${3}:${5:审核授权} {", "\t${6:启用}: ${7:true},", "}$0"]
+    "description": "创建边，id 表达式可省略",
+    "body": ["edge ${1:door} from ${2:origin} to ${3:room}${4: id ${5:doorId}} {", "\t${6:Passage} { ${7:open}: ${8:true} }", "\t$0", "}"]
   },
   "挂载或更新组件": {
     "prefix": "mwpatch",
-    "body": ["patch ${1:单}:${2:提现单} {", "\t${3:状态}: ${4:\"待审核\"},", "}$0"]
+    "body": ["patch ${1:withdrawal}:${2:Withdrawal} {", "\t${3:status}: ${4:\"pending\"},", "}$0"]
   },
   "单跳关系判断": {
     "prefix": "mwexists",
-    "body": "exists ${1:操作人} -[${2:授权}:${3:审核授权}]-> ${4:商家} where ${2}:${3}.${5:启用}$0"
+    "body": "exists ${1:actor} -[${2:grant}:${3:ReviewGrant}]-> ${4:merchant} where ${2}:${3}.${5:enabled}$0"
   },
   "逐边遍历": {
     "prefix": "mwforedge",
-    "body": ["for ${1:授权} in ${2:操作人} ${3|->,<-|} ${4:审核授权} scan ${5:101} limit ${6:100} {", "\tlet ${7:起点} = ${1}.source()", "\tlet ${8:终点} = ${1}.target()", "\t$0", "}"]
+    "body": ["for ${1:grant} in ${2:actor} ${3|->,<-|} ${4:ReviewGrant} scan ${5:101} limit ${6:100} {", "\tlet ${7:source} = ${1}.source()", "\tlet ${8:target} = ${1}.target()", "\t$0", "}"]
   },
   "动作": {
     "prefix": "mwaction",

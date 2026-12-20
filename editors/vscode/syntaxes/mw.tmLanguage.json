@@ -42,9 +42,23 @@
       }
     },
     {
-      "match": "(?<!\\.)\\b(let|as|for)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "match": "(?<!\\.)\\b(let|for)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
       "captures": {
         "1": { "name": "keyword.control.mw" },
+        "2": { "name": "variable.other.definition.mw" }
+      }
+    },
+    {
+      "match": "(?<!\\.)\\b(on)\\s+(node|edge|any)\\b",
+      "captures": {
+        "1": { "name": "keyword.control.mw" },
+        "2": { "name": "support.type.mw" }
+      }
+    },
+    {
+      "match": "(?<![.:])\\b(node|edge)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)(?=\\s*(?:\\{|//|$)|\\s+(?:from|id)\\b)",
+      "captures": {
+        "1": { "name": "support.type.mw" },
         "2": { "name": "variable.other.definition.mw" }
       }
     },
@@ -55,7 +69,7 @@
     { "name": "variable.language.mw", "match": "\\b(?:self|event)\\b" },
     { "name": "support.type.mw", "match": "\\b(?:int|float|bool|str|ref|node|edge|any|decimal|rational)\\b" },
     { "name": "storage.modifier.mw", "match": "\\b(?:native|open|extend|indexed|ordinary|privileged|requires|reduce)\\b" },
-    { "name": "keyword.control.mw", "match": "(?<!\\.)\\b(?:on|when|guard|else|check|let|create|as|id|match|exists|emit|call|set|patch|transfer|from|to|field|claim|path|deliver|barrier|yield|step|using|for|in|via|where|depth|limit|scan|first|prefix|project|order|by|return)\\b(?!\\s*:)" },
+    { "name": "keyword.control.mw", "match": "(?<!\\.)\\b(?:on|when|guard|else|check|let|id|match|exists|emit|call|set|patch|transfer|from|to|field|claim|path|deliver|barrier|yield|step|using|for|in|via|where|depth|limit|scan|first|prefix|project|order|by|return)\\b(?!\\s*:)" },
     { "name": "keyword.control.wildcard.mw", "match": "\\b_(?=\\s*=>)" },
     { "name": "variable.function.mw", "match": "\\b[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\()" },
     { "name": "keyword.operator.logical.mw", "match": "\\b(?:and|or|not|has|lacks)\\b" },

@@ -11,6 +11,8 @@ test('builds deterministic event/action/reaction flow graph from nightbus', () =
   assert.ok(graph.nodes.some(n => n.kind === 'action' && n.name === 'InitStation'))
   assert.ok(graph.nodes.some(n => n.kind === 'event' && n.name === 'LinkScenes'))
   assert.ok(graph.nodes.some(n => n.kind === 'on' && n.name === 'LinkScenes'))
+  assert.deepEqual(graph.nodes.find(n => n.kind === 'on' && n.name === 'LinkScenes')?.touches,
+    ['std.spatial::Passage', 'std.spatial::Route'])
   assert.ok(graph.edges.some(e => e.kind === 'emit'))
   assert.ok(graph.edges.some(e => e.kind === 'trigger'))
 })

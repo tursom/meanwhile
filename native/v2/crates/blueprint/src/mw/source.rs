@@ -36,6 +36,9 @@ pub enum SourceRole {
     Hook,
     OrderField,
     Body,
+    /// Local binding and component block of a node or edge statement.
+    Entity,
+    EntityBody,
     Statement,
     /// First token after a call/update target, before any value expression.
     TargetEnd,
