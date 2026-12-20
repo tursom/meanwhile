@@ -12,11 +12,13 @@ from .workspace import MeanwhileError, canonical, digest
 
 
 class VersionedLibrary(LibraryService):
-    def __init__(self, engine: EnginePort, documents: list[dict] | dict):
+    def __init__(self, engine: EnginePort, documents: list[dict] | dict, *,
+                 builtin_ids: frozenset[str] = frozenset(),
+                 source_ids: frozenset[str] = frozenset()):
         # Legacy libraries and bundled defaults are just the active list.
         if isinstance(documents, list):
             documents = {'active': documents, 'history': []}
-        super().__init__(engine, documents['active'])
+        super().__init__(engine, documents['active'], builtin_ids=builtin_ids, source_ids=source_ids)
         self.versions = {key: {doc['pack']['version']: doc} for key, doc in self.packs.items()}
         for doc in documents['history']:
             key, version = doc['pack']['id'], doc['pack']['version']
@@ -55,7 +57,9 @@ class VersionedLibrary(LibraryService):
             pending.extend((d['id'], d['version']) for d in doc.get('requires', []))
         return [deepcopy(selected[key]) for key in sorted(selected)]
 
-    def edit(self, pkg: str, document: dict | None, expected_revision: str) -> 'VersionedLibrary':
+    def edit(self, pkg: str, document: dict | None, expected_revision: str, *,
+             source_ids: frozenset[str] | None = None) -> 'VersionedLibrary':
+        self.check_writable(pkg, removing=document is None)
         if self.catalog()['revision'] != expected_revision:
             raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'library changed')
         active = self.packs.copy()
@@ -71,7 +75,11 @@ class VersionedLibrary(LibraryService):
         # A deletion removes all versions. Replacing a version withdraws its old digest.
         history = [doc for key, versions in self.versions.items() if key in active
                    for version, doc in versions.items() if version != active[key]['pack']['version']]
-        revised = VersionedLibrary(self.engine, {'active': list(active.values()), 'history': history})
+        next_sources = self.source_ids if source_ids is None else source_ids
+        if document is None:
+            next_sources = next_sources - {pkg}
+        revised = VersionedLibrary(self.engine, {'active': list(active.values()), 'history': history},
+                                   builtin_ids=self.builtin_ids, source_ids=next_sources)
         split = any(d['id'] in active and active[d['id']]['pack']['version'] != d['version']
                     for doc in active.values() for d in doc.get('requires', []))
         if split:

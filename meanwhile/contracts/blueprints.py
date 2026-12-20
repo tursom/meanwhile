@@ -189,3 +189,24 @@ class BlueprintCommit(DTO):
     target_lock_id: Digest
     report_digest: Digest
     replayed: bool
+
+
+LibraryPackOrigin = Literal['builtin', 'user']
+
+
+class LibraryPackSummary(BlueprintPackage):
+    origin: LibraryPackOrigin
+    editable: bool
+    has_mw_source: bool = False
+    title: str | None = None
+
+
+class LibraryCatalog(DTO):
+    revision: str
+    packs: list[LibraryPackSummary]
+
+
+class LibraryPackDetail(LibraryPackSummary):
+    document: dict
+    mw_source: str | None = None
+    studio_yaml: str | None = None

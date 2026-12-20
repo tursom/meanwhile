@@ -2398,18 +2398,46 @@
         "additionalProperties": false,
         "properties": {
           "document": {
-            "additionalProperties": true,
-            "title": "Document",
-            "type": "object"
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document"
           },
           "expected_revision": {
             "title": "Expected Revision",
             "type": "string"
+          },
+          "mw_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mw Source"
+          },
+          "studio_yaml": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Studio Yaml"
           }
         },
         "required": [
-          "expected_revision",
-          "document"
+          "expected_revision"
         ],
         "title": "EditPack",
         "type": "object"
@@ -3521,6 +3549,192 @@
           "summary"
         ],
         "title": "LensSummary",
+        "type": "object"
+      },
+      "LibraryCatalog": {
+        "additionalProperties": false,
+        "properties": {
+          "packs": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryPackSummary"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "packs"
+        ],
+        "title": "LibraryCatalog",
+        "type": "object"
+      },
+      "LibraryPackDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "document": {
+            "additionalProperties": true,
+            "title": "Document",
+            "type": "object"
+          },
+          "editable": {
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "has_mw_source": {
+            "default": false,
+            "title": "Has Mw Source",
+            "type": "boolean"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "mw_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mw Source"
+          },
+          "origin": {
+            "enum": [
+              "builtin",
+              "user"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "requires": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintDependency"
+            },
+            "title": "Requires",
+            "type": "array"
+          },
+          "studio_yaml": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Studio Yaml"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "version": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "digest",
+          "requires",
+          "origin",
+          "editable",
+          "document"
+        ],
+        "title": "LibraryPackDetail",
+        "type": "object"
+      },
+      "LibraryPackSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "editable": {
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "has_mw_source": {
+            "default": false,
+            "title": "Has Mw Source",
+            "type": "boolean"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "builtin",
+              "user"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "requires": {
+            "items": {
+              "$ref": "#/components/schemas/BlueprintDependency"
+            },
+            "title": "Requires",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "version": {
+            "exclusiveMaximum": 4294967296.0,
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "digest",
+          "requires",
+          "origin",
+          "editable"
+        ],
+        "title": "LibraryPackSummary",
         "type": "object"
       },
       "LoadedOverlay": {
@@ -6045,7 +6259,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryCatalog"
+                }
               }
             },
             "description": "Successful Response"
@@ -6092,7 +6308,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryCatalog"
+                }
               }
             },
             "description": "Successful Response"
@@ -6109,6 +6327,43 @@
           }
         },
         "summary": "Remove Pack"
+      },
+      "get": {
+        "operationId": "pack_detail_api_v2_library_packs__pkg__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pkg",
+            "required": true,
+            "schema": {
+              "title": "Pkg",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryPackDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Pack Detail"
       },
       "put": {
         "operationId": "put_pack_api_v2_library_packs__pkg__put",
@@ -6137,7 +6392,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryCatalog"
+                }
               }
             },
             "description": "Successful Response"

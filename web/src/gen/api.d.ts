@@ -75,7 +75,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Pack Detail */
+        get: operations["pack_detail_api_v2_library_packs__pkg__get"];
         /** Put Pack */
         put: operations["put_pack_api_v2_library_packs__pkg__put"];
         post?: never;
@@ -1519,11 +1520,15 @@ export interface components {
         /** EditPack */
         EditPack: {
             /** Document */
-            document: {
+            document?: {
                 [key: string]: unknown;
-            };
+            } | null;
             /** Expected Revision */
             expected_revision: string;
+            /** Mw Source */
+            mw_source?: string | null;
+            /** Studio Yaml */
+            studio_yaml?: string | null;
         };
         /** EntityId */
         EntityId: {
@@ -1890,6 +1895,71 @@ export interface components {
             label: string | null;
             /** Summary */
             summary: string | null;
+        };
+        /** LibraryCatalog */
+        LibraryCatalog: {
+            /** Packs */
+            packs: components["schemas"]["LibraryPackSummary"][];
+            /** Revision */
+            revision: string;
+        };
+        /** LibraryPackDetail */
+        LibraryPackDetail: {
+            /** Digest */
+            digest: string;
+            /** Document */
+            document: {
+                [key: string]: unknown;
+            };
+            /** Editable */
+            editable: boolean;
+            /**
+             * Has Mw Source
+             * @default false
+             */
+            has_mw_source?: boolean;
+            /** Id */
+            id: string;
+            /** Mw Source */
+            mw_source?: string | null;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "builtin" | "user";
+            /** Requires */
+            requires: components["schemas"]["BlueprintDependency"][];
+            /** Studio Yaml */
+            studio_yaml?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Version */
+            version: number;
+        };
+        /** LibraryPackSummary */
+        LibraryPackSummary: {
+            /** Digest */
+            digest: string;
+            /** Editable */
+            editable: boolean;
+            /**
+             * Has Mw Source
+             * @default false
+             */
+            has_mw_source?: boolean;
+            /** Id */
+            id: string;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "builtin" | "user";
+            /** Requires */
+            requires: components["schemas"]["BlueprintDependency"][];
+            /** Title */
+            title?: string | null;
+            /** Version */
+            version: number;
         };
         /** LoadedOverlay */
         LoadedOverlay: {
@@ -2785,7 +2855,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["LibraryCatalog"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pack_detail_api_v2_library_packs__pkg__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pkg: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryPackDetail"];
                 };
             };
             /** @description Default Response */
@@ -2820,7 +2921,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["LibraryCatalog"];
                 };
             };
             /** @description Default Response */
@@ -2855,7 +2956,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["LibraryCatalog"];
                 };
             };
             /** @description Default Response */

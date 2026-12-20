@@ -56,7 +56,8 @@ class Deployment:
         with self.lock:
             if uid not in self.tenants:
                 host = LocalWorkspaces(folder(self.root, uid), NativeEngine(meanwhile_v2, msgpack),
-                                       read_packs(self.packs), quota=lambda: self.quota, backend=self.backend)
+                                       read_packs(self.packs), quota=lambda: self.quota, backend=self.backend,
+                                       packs_dir=self.packs)
                 self.tenants[uid] = Tenant(host, EventBus())
             return self.tenants[uid]
 

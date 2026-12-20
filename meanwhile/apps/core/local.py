@@ -6,25 +6,30 @@ from functools import partial
 import hmac
 import json
 from pathlib import Path
+import re
 from secrets import token_bytes
 import shutil
 from tempfile import TemporaryDirectory
 from threading import RLock
 from time import sleep
+import tomllib
 from typing import Annotated
 from uuid import uuid4
 
 from pydantic import Field
+import yaml
 
 from meanwhile.contracts import AuthorityToken, CompiledSummary, ErrorCode, ScopeGrant, StoreOptions
 from meanwhile.contracts.protocol import DTO, Permission, U64
-from meanwhile.sdk.mw import read_packs as read_packs
+from meanwhile.sdk.mw import MwError, compile_mw, parse_mw, read_packs as read_packs
 from meanwhile.sdk.sources import BlueprintLoader as BlueprintLoader
 
 from .library import StudioService
 from .library_versions import VersionedLibrary
 from .native import NativeEngine
 from .workspace import MeanwhileError, WorkspaceService, canonical, digest, management
+
+_PACK_DECL_RE = re.compile(r'^\s*pack\s+([^\s@]+)\s+@', re.M)
 
 Name = Annotated[str, Field(min_length=1, max_length=128)]
 DEFAULT_BACKEND = 'blobdb'
@@ -146,11 +151,14 @@ class DiskQuota:
 
 class LocalWorkspaces:
     """Lives as long as the host so native continuation handles survive requests."""
-    def __init__(self, root: Path, engine: NativeEngine, defaults: list[dict], *, quota=None, backend=DEFAULT_BACKEND):
+    def __init__(self, root: Path, engine: NativeEngine, defaults: list[dict], *, quota=None,
+                 backend=DEFAULT_BACKEND, packs_dir: Path | None = None):
         if backend not in ('sqlite', 'blobdb'):
             raise ValueError('unknown workspace backend')
         self.backend = backend
         self.root, self.engine, self.defaults = root, engine, defaults
+        self.builtin_ids = frozenset(doc['pack']['id'] for doc in defaults)
+        self.packs_dir = packs_dir
         self.quota = quota
         self.lock = RLock()
         if quota is not None:
@@ -159,19 +167,208 @@ class LocalWorkspaces:
         self.studio = StudioService(engine)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
 
+    def _source_dir(self) -> Path:
+        return self.root / 'library_sources'
+
+    def _source_path(self, pkg: str) -> Path:
+        return folder(self._source_dir(), pkg).with_suffix('.json')
+
+    def _builtin_mw_ids(self) -> frozenset[str]:
+        if self.packs_dir is None or not self.packs_dir.is_dir():
+            return frozenset()
+        ids: set[str] = set()
+        for directory in sorted(self.packs_dir.glob('*/*')):
+            if not directory.is_dir() or directory.is_symlink() or directory.parent.is_symlink():
+                continue
+            bp_mw = directory / 'blueprint.mw'
+            if (directory / 'pack.toml').is_file(follow_symlinks=False) or not bp_mw.is_file(follow_symlinks=False):
+                continue
+            try:
+                match = _PACK_DECL_RE.search(bp_mw.read_text(encoding='utf8'))
+                if match:
+                    ids.add(match.group(1))
+            except (OSError, UnicodeDecodeError):
+                continue
+        return frozenset(ids)
+
+    def _user_source_ids(self) -> frozenset[str]:
+        directory = self._source_dir()
+        if not directory.is_dir():
+            return frozenset()
+        ids: set[str] = set()
+        for path in directory.glob('*.json'):
+            try:
+                data = json.loads(path.read_bytes())
+                if isinstance(data, dict) and isinstance(data.get('id'), str):
+                    ids.add(data['id'])
+            except (OSError, ValueError):
+                continue
+        return frozenset(ids)
+
+    def _builtin_source(self, pkg: str) -> tuple[str | None, str | None]:
+        if self.packs_dir is None or not self.packs_dir.is_dir():
+            return None, None
+        for directory in sorted(self.packs_dir.glob('*/*')):
+            if not directory.is_dir() or directory.is_symlink() or directory.parent.is_symlink():
+                continue
+            found_id: str | None = None
+            mw_text: str | None = None
+            manifest = directory / 'pack.toml'
+            bp_mw = directory / 'blueprint.mw'
+            bp_yaml = directory / 'blueprint.yaml'
+            if manifest.is_file(follow_symlinks=False):
+                try:
+                    info = tomllib.loads(manifest.read_text(encoding='utf8'))
+                    name = info.get('package', {}).get('name')
+                    if isinstance(name, str):
+                        found_id = name
+                except (OSError, ValueError):
+                    continue
+            elif bp_mw.is_file(follow_symlinks=False):
+                try:
+                    text = bp_mw.read_text(encoding='utf8')
+                    match = _PACK_DECL_RE.search(text)
+                    if match:
+                        found_id = match.group(1)
+                        mw_text = text
+                except (OSError, UnicodeDecodeError):
+                    continue
+            elif bp_yaml.is_file(follow_symlinks=False):
+                try:
+                    doc = yaml.load(bp_yaml.read_text(encoding='utf8'), Loader=BlueprintLoader)
+                    if isinstance(doc, dict) and isinstance(doc.get('pack'), dict):
+                        name = doc['pack'].get('id')
+                        if isinstance(name, str):
+                            found_id = name
+                except (OSError, UnicodeDecodeError, yaml.YAMLError):
+                    continue
+            if found_id == pkg:
+                studio_path = directory / 'studio.yaml'
+                studio_text = None
+                if studio_path.is_file(follow_symlinks=False):
+                    try:
+                        studio_text = studio_path.read_text(encoding='utf8')
+                    except (OSError, UnicodeDecodeError):
+                        studio_text = None
+                return mw_text, studio_text
+        return None, None
+
     def library(self) -> VersionedLibrary:
         path = self.root / 'library.json'
         docs = json.loads(path.read_bytes()) if path.exists() else self.defaults
-        return VersionedLibrary(self.engine, docs)
+        return VersionedLibrary(self.engine, docs, builtin_ids=self.builtin_ids,
+                                source_ids=self._user_source_ids() | self._builtin_mw_ids())
+
+    def pack_detail(self, pkg: str) -> dict:
+        lib = self.library()
+        doc = lib.packs.get(pkg)
+        if doc is None:
+            raise MeanwhileError(ErrorCode.NOT_FOUND, f'unknown package {pkg}')
+        is_builtin = lib.is_builtin(pkg)
+        mw_source: str | None = None
+        studio_yaml: str | None = None
+        if is_builtin:
+            mw_source, studio_yaml = self._builtin_source(pkg)
+        else:
+            sidecar = self._source_path(pkg)
+            if sidecar.is_file(follow_symlinks=False):
+                try:
+                    data = json.loads(sidecar.read_bytes())
+                    if isinstance(data, dict) and data.get('id') == pkg:
+                        mw_source = data.get('mw_source') if isinstance(data.get('mw_source'), str) else None
+                        studio_yaml = data.get('studio_yaml') if isinstance(data.get('studio_yaml'), str) else None
+                except (OSError, ValueError):
+                    pass
+        guide = doc.get('guide')
+        title = guide['title'].strip() if isinstance(guide, dict) and isinstance(guide.get('title'), str) and guide['title'].strip() else None
+        return {
+            **doc['pack'],
+            'requires': doc.get('requires', []),
+            'digest': digest(doc),
+            'origin': 'builtin' if is_builtin else 'user',
+            'editable': not is_builtin,
+            'has_mw_source': mw_source is not None,
+            'title': title,
+            'document': doc,
+            'mw_source': mw_source,
+            'studio_yaml': studio_yaml,
+        }
 
     def edit(self, pkg: str, document: dict | None, expected_revision: str) -> dict:
-        revised = self.library().edit(pkg, document, expected_revision)
-        return self.publish_library(revised)
+        lib = self.library()
+        next_sources = lib.source_ids - {pkg}
+        revised = lib.edit(pkg, document, expected_revision, source_ids=next_sources)
+        result = self.publish_library(revised)
+        self._source_path(pkg).unlink(missing_ok=True)
+        return result
 
-    def publish_library(self, revised: VersionedLibrary) -> dict:
+    def edit_mw(self, pkg: str, mw_source: str, expected_revision: str,
+                studio_yaml: str | None = None) -> dict:
+        lib = self.library()
+        lib.check_writable(pkg)
+        try:
+            parsed = parse_mw(mw_source, filename=f'{pkg}.mw')
+        except MwError as exc:
+            raise MeanwhileError(
+                ErrorCode.COMPILE_ERROR, str(exc),
+                context={'filename': exc.filename, 'line': exc.line, 'col': exc.col},
+            ) from None
+        except (ValueError, RuntimeError, FileNotFoundError) as exc:
+            raise MeanwhileError(ErrorCode.COMPILE_ERROR, str(exc)) from None
+        header = parsed.get('pack')
+        if not isinstance(header, dict) or header.get('id') != pkg:
+            raise MeanwhileError(ErrorCode.SCHEMA_INVALID, 'package id mismatch')
+        deps = self._resolve_exact_deps(lib, parsed)
+        try:
+            compile_mw(mw_source, filename=f'{pkg}.mw', dependencies=deps)
+        except MwError as exc:
+            raise MeanwhileError(
+                ErrorCode.COMPILE_ERROR, str(exc),
+                context={'filename': exc.filename, 'line': exc.line, 'col': exc.col},
+            ) from None
+        plain_doc = dict(parsed)
+        next_sources = lib.source_ids | {pkg}
+        revised = lib.edit(pkg, plain_doc, expected_revision, source_ids=next_sources)
+        sidecar_bytes = canonical({
+            'id': pkg,
+            'version': header['version'],
+            'mw_source': mw_source,
+            'studio_yaml': studio_yaml,
+        })
+        result = self.publish_library(revised, extra_bytes=len(sidecar_bytes))
+        self._source_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+        publish(self._source_path(pkg), sidecar_bytes)
+        return result
+
+    @staticmethod
+    def _resolve_exact_deps(lib: VersionedLibrary, doc: dict) -> list[dict]:
+        selected: dict[str, dict] = {}
+        pending = [(d['id'], d['version']) for d in doc.get('requires', [])]
+        while pending:
+            dep_id, dep_ver = pending.pop()
+            target = lib.versions.get(dep_id, {}).get(dep_ver)
+            if target is None:
+                raise MeanwhileError(
+                    ErrorCode.COMPILE_ERROR,
+                    f'unknown dependency {dep_id} @{dep_ver}',
+                    context={'dependency': dep_id, 'version': dep_ver},
+                )
+            if dep_id in selected:
+                if selected[dep_id] is not target:
+                    raise MeanwhileError(
+                        ErrorCode.COMPILE_ERROR,
+                        f'conflicting versions for {dep_id}',
+                        context={'dependency': dep_id},
+                    )
+                continue
+            selected[dep_id] = target
+            pending.extend((d['id'], d['version']) for d in target.get('requires', []))
+        return [selected[k] for k in sorted(selected)]
+
+    def publish_library(self, revised: VersionedLibrary, *, extra_bytes: int = 0) -> dict:
         """Publish once, after all changes have validated under the owner's writer lock."""
         data = revised.encode()
-        if self.quota is not None and usage(self.root, reserve=True) + len(data) > self.quota():
+        if self.quota is not None and usage(self.root, reserve=True) + len(data) + extra_bytes > self.quota():
             raise MeanwhileError(ErrorCode.BUDGET_EXCEEDED, 'insufficient disk quota')
         publish(self.root / 'library.json', data)
         return revised.catalog()

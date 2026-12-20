@@ -30,8 +30,19 @@ export function useLibrary() {
   const { sdk } = useSession()
   return useResource({ resource: 'library', topics: ['library.packs'] }, async signal => {
     const data = record(await unwrap(sdk.GET(routes.LibraryPacks, { signal })))
-    const packs = list(data.packs).map(p => ({ ...pack(p), digest: text(record(p).digest),
-      requires: list(record(p).requires).map(pack) }))
+    const packs = list(data.packs).map(p => {
+      const row = record(p)
+      const origin: 'builtin' | 'user' = row.origin === 'builtin' ? 'builtin' : 'user'
+      return {
+        ...pack(p),
+        digest: text(row.digest),
+        requires: list(row.requires).map(pack),
+        origin,
+        editable: typeof row.editable === 'boolean' ? row.editable : origin === 'user',
+        has_mw_source: Boolean(row.has_mw_source),
+        title: typeof row.title === 'string' && row.title.trim() ? row.title : undefined,
+      }
+    })
     return { revision: text(data.revision), packs }
   })
 }

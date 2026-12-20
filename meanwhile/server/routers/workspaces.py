@@ -1,12 +1,13 @@
 import json
 
 from fastapi import Depends, FastAPI, Request
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from meanwhile.apps.core import MeanwhileError
 from meanwhile.apps.core.local import Create, Delete, NamedPosition, Position, RestorePosition
 from meanwhile.apps.core.studio import StudioConfigurations
 from meanwhile.contracts import CompiledSummary, ErrorCode
+from meanwhile.contracts.blueprints import LibraryCatalog, LibraryPackDetail
 from meanwhile.contracts.protocol import DTO, Timeline, U64
 from meanwhile.contracts.studio import MAX_SOURCE_BYTES, StudioConfigResult, StudioConfigUpdate, StudioViewBundle, ViewId
 from meanwhile.server.host import tenant, workspace, write
@@ -15,14 +16,28 @@ from meanwhile.server.policy import accept_tokens, policy
 
 class EditPack(DTO):
     expected_revision: str
-    document: dict
+    document: dict | None = None
+    mw_source: str | None = None
+    studio_yaml: str | None = None
 
     @field_validator('document')
     @classmethod
     def finite_defaults(cls, document):
+        if document is None:
+            return document
         # Blueprint defaults are untyped here. Reject non-finite numbers before quota accounting.
         json.dumps(document, allow_nan=False)
         return document
+
+    @model_validator(mode='after')
+    def check_payload(self):
+        if (self.document is None) == (self.mw_source is None):
+            raise ValueError('provide exactly one of document or mw_source')
+        if self.mw_source is not None and len(self.mw_source.encode('utf-8')) > MAX_SOURCE_BYTES:
+            raise ValueError('mw_source too large')
+        if self.studio_yaml is not None and len(self.studio_yaml.encode('utf-8')) > MAX_SOURCE_BYTES:
+            raise ValueError('studio_yaml too large')
+        return self
 
 
 class RemovePack(DTO):
@@ -161,17 +176,25 @@ def register(app: FastAPI):
         with workspace(request, id) as owner:
             return write(request, body, commit, key=id, branch=body.branch)['settings']
 
-    @app.get('/api/v2/library/packs')
+    @app.get('/api/v2/library/packs', response_model=LibraryCatalog)
     @policy(scope='manage')
     def packs(request: Request):
         return tenant(request).host.library().catalog()
 
-    @app.put('/api/v2/library/packs/{pkg}')
+    @app.get('/api/v2/library/packs/{pkg}', response_model=LibraryPackDetail)
+    @policy(scope='manage')
+    def pack_detail(request: Request, pkg: str):
+        return tenant(request).host.pack_detail(pkg)
+
+    @app.put('/api/v2/library/packs/{pkg}', response_model=LibraryCatalog)
     @policy(scope='manage', change_topic='library.packs')
     def put_pack(request: Request, pkg: str, body: EditPack):
+        if body.mw_source is not None:
+            return write(request, body, lambda: tenant(request).host.edit_mw(
+                pkg, body.mw_source, body.expected_revision, body.studio_yaml))
         return write(request, body, lambda: tenant(request).host.edit(pkg, body.document, body.expected_revision))
 
-    @app.delete('/api/v2/library/packs/{pkg}')
+    @app.delete('/api/v2/library/packs/{pkg}', response_model=LibraryCatalog)
     @policy(scope='manage', change_topic='library.packs')
     def remove_pack(request: Request, pkg: str, body: RemovePack):
         return write(request, body, lambda: tenant(request).host.edit(pkg, None, body.expected_revision))

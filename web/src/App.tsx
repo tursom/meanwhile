@@ -51,7 +51,10 @@ function Workspace({ connection }: { connection: ReactNode }) {
         <SavesPage studio={studio} selected={selected} choose={select} list={{ data: saves, loading, error }}
           leave={leave} navigate={navigate}/>
       </div>
-      {libraryVisited && <div hidden={tab !== 'library'}><LocalWorkshop/></div>}
+      {libraryVisited && <div hidden={tab !== 'library'}><LocalWorkshop onOpenWorkspace={id => {
+        select(id)
+        navigate('studio')
+      }}/></div>}
       {tab === 'account' && <Account/>}
     </main>
   </div>
