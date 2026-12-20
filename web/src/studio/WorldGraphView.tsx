@@ -115,7 +115,7 @@ export function WorldGraphView({
   const [offsets, setOffsets] = useState<Record<string, { x: number; y: number }>>({})
 
   const panDrag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
-  const nodeDrag = useRef<{ key: string; startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null)
+  const nodeDrag = useRef<{ key: string; pointerId: number; captured: boolean; startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null)
   const dragMovedRef = useRef(false)
   const svgRef = useRef<SVGSVGElement>(null)
 
@@ -305,10 +305,17 @@ export function WorldGraphView({
   function onSvgPointerMove(e: PointerEvent<SVGSVGElement>) {
     if (nodeDrag.current) {
       const drag = nodeDrag.current
+      const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY)
+      if (!drag.moved) {
+        if (dist <= 4) return
+        drag.moved = true
+        if (!drag.captured) {
+          try { svgRef.current?.setPointerCapture(drag.pointerId); drag.captured = true } catch { /* ignore */ }
+        }
+      }
       const s = svgPointScale()
       const dx = (e.clientX - drag.startX) * s
       const dy = (e.clientY - drag.startY) * s
-      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 4) drag.moved = true
       setOffsets(prev => ({ ...prev, [drag.key]: { x: drag.origX + dx, y: drag.origY + dy } }))
       return
     }
@@ -321,8 +328,13 @@ export function WorldGraphView({
     }
   }
 
-  function onSvgPointerUp() {
-    if (nodeDrag.current?.moved) dragMovedRef.current = true
+  function onSvgPointerUp(e: PointerEvent<SVGSVGElement>) {
+    if (nodeDrag.current) {
+      if (nodeDrag.current.moved) dragMovedRef.current = true
+      if (nodeDrag.current.captured) {
+        try { svgRef.current?.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
+      }
+    }
     panDrag.current = null
     nodeDrag.current = null
   }
@@ -477,7 +489,7 @@ export function WorldGraphView({
               onClick={() => handleEdgeClick(edge.raw)}>
               <title>{edge.raw.id.id.id} ({edge.raw.comps.join(', ')})</title>
               <path d={d} markerEnd="url(#wg-arrow)"/>
-              <path d={d} style={{ stroke: 'transparent', strokeWidth: 12, fill: 'none' }}/>
+              <path d={d} style={{ stroke: 'transparent', strokeWidth: 18, fill: 'none' }}/>
               {edge.label && <text x={lx} y={ly} textAnchor="middle">{edge.label}</text>}
             </g>
           })}
@@ -500,9 +512,9 @@ export function WorldGraphView({
               onPointerDown={e => {
                 if (e.button !== 0) return
                 e.stopPropagation()
+                dragMovedRef.current = false
                 const cur = offsets[node.key] ?? { x: 0, y: 0 }
-                nodeDrag.current = { key: node.key, startX: e.clientX, startY: e.clientY, origX: cur.x, origY: cur.y, moved: false }
-                svgRef.current?.setPointerCapture(e.pointerId)
+                nodeDrag.current = { key: node.key, pointerId: e.pointerId, captured: false, startX: e.clientX, startY: e.clientY, origX: cur.x, origY: cur.y, moved: false }
               }}
               onClick={e => {
                 e.stopPropagation()

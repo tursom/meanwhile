@@ -218,7 +218,8 @@
   paint-order: stroke;
   stroke: var(--bg-input);
   stroke-width: 3.5px;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
 }
 .wg-node {
   cursor: pointer;

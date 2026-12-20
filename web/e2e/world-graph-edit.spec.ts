@@ -62,9 +62,13 @@ test('世界图支持新建任意节点和边、无引号编辑字段及级联�
   await inspector.getByRole('button', { name: '保存修改' }).click()
   await expect(inspector.getByText(/已保存 · 修订/)).toBeVisible()
 
-  // Refresh the graph and confirm the updated label appears.
+  // Refresh the graph and confirm clicking the node & edge directly on the SVG opens the editor.
   await page.getByRole('button', { name: '刷新世界图' }).click()
   await expect(page.locator('.wg-node', { hasText: '夜班茶室' })).toBeVisible()
+  await page.locator('.wg-edge text').first().click()
+  await expect(inspector.locator('h3')).toContainText('route_tea_ward')
+  await page.locator('.wg-node', { hasText: '夜班茶室' }).click()
+  await expect(inspector.getByLabel('name', { exact: true })).toHaveValue('夜班茶室')
 
   // Cascade delete tea_room along with its incident edge.
   await inspector.getByRole('button', { name: '删除此节点' }).click()
