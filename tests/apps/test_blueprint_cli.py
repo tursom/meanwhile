@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse
 
 from meanwhile.cli.main import main
 from meanwhile.server.testing import ephemeral_server
-from meanwhile.server.testing_story import client
+from meanwhile.server.testing_story import client, client_env
 
 
 def test_mw_blueprint_review_apply_replay_and_undo(tmp_path):
@@ -27,8 +27,8 @@ def test_mw_blueprint_review_apply_replay_and_undo(tmp_path):
 
     with ephemeral_server(store_backend='sqlite') as server:
         server.app.middleware_stack = BaseHTTPMiddleware(server.app.middleware_stack, dispatch=drop_first)
-        env = dict(MW_URL=server.url, MW_WORKSPACE='demo', MW_BRANCH='trial', MW_SESSION_DIR=str(tmp_path / 'sessions'),
-                   MW_MANAGE_TOKEN=server.tokens['manage'], MW_AUTHOR_TOKEN=server.tokens['author'])
+        env = client_env(tmp_path, server.url, MW_WORKSPACE='demo', MW_BRANCH='trial',
+                         MW_MANAGE_TOKEN=server.tokens['manage'], MW_AUTHOR_TOKEN=server.tokens['author'])
 
         def mw(*args, error=None, draft=None):
             proc = subprocess.run([client(), '--json', *args], cwd=tmp_path, input=json.dumps(draft) if draft else '',

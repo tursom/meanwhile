@@ -43,6 +43,14 @@ def client():
     return _build()[1]
 
 
+def client_env(root, url, **settings):
+    env = dict(MW_URL=url, MW_SESSION_DIR=str(root / 'sessions'), **settings)
+    if os.name == 'nt':
+        # Winsock needs SystemRoot to load providers, even for loopback connections.
+        env['SystemRoot'] = os.environ['SystemRoot']
+    return env
+
+
 def node(name):
     return dict(t='ref', v=dict(origin='persistent', scope='s', id=dict(kind='node', id=name)))
 
@@ -236,8 +244,7 @@ class StoryServer(RunningServer):
     def mw(self, *args, token='game', fail=False):
         if token not in ('game', 'manage', 'author'):
             raise ValueError('unsupported fixture credential')
-        env = dict(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / 'config'), MW_URL=self.url,
-                   MW_SESSION=token)
+        env = client_env(self.root, self.url, MW_SESSION=token)
         if token == 'manage':
             env['MW_MANAGE_TOKEN'] = self.tokens['manage']
         else:

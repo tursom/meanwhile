@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from meanwhile.server.testing import ephemeral_server
-from meanwhile.server.testing_story import client
+from meanwhile.server.testing_story import client, client_env
 
 
 @pytest.fixture
@@ -17,8 +17,8 @@ def server():
 @pytest.fixture
 def mw_client(server, tmp_path):
     def connect(workspace, *purposes, session='default', token=None):
-        env = dict(MW_URL=server.url, MW_WORKSPACE=workspace, MW_BRANCH='main', MW_SESSION=session,
-                   MW_SESSION_DIR=str(tmp_path / 'sessions'), MW_TOKEN=token or server.tokens['game'])
+        env = client_env(tmp_path, server.url, MW_WORKSPACE=workspace, MW_BRANCH='main', MW_SESSION=session,
+                         MW_TOKEN=token or server.tokens['game'])
         env.update({f'MW_{purpose.upper()}_TOKEN': server.tokens[purpose] for purpose in purposes})
 
         def run(*args, human=False, error=None):
