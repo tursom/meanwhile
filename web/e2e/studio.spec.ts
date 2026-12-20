@@ -356,8 +356,25 @@ test('工坊提交完整文档并使用最新版本删除临时包', async ({ pa
   await login(page)
   await button(page, '资源库').click()
   await page.getByLabel('蓝图 YAML / JSON').fill('format: meanwhile.blueprint/2\npack: {id: demo.local, version: 1}')
-  await button(page, '编译并保存').click()
-  await expect(page.getByText('demo.local 已通过编译并保存')).toBeVisible()
+  // Hold the real catalog refresh after PUT to exercise the stale revision window.
+  const refresh = Promise.withResolvers<void>()
+  await page.route(`**${routes.LibraryPacks}`, async route => {
+    await refresh.promise
+    await route.continue()
+  })
+  try {
+    await button(page, '编译并保存').click()
+    await expect(page.getByText('demo.local 已通过编译并保存')).toBeVisible()
+    await expect(page.getByLabel('蓝图 YAML / JSON')).toBeDisabled()
+    await button(page, '存档').click()
+    await button(page, '新建工作区').click()
+    await expect(button(page, '创建工作区')).toBeDisabled()
+  } finally {
+    refresh.resolve()
+  }
+  await expect(page.getByRole('checkbox', { name: /demo\.local/ })).toBeVisible()
+  await expect(button(page, '创建工作区')).toBeEnabled()
+  await button(page, '资源库').click()
   page.once('dialog', d => d.accept())
   await button(page, '删除 demo.local').click()
   await expect(page.getByText('demo.local 已删除')).toBeVisible()

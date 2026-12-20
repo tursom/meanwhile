@@ -6,14 +6,14 @@ import { unwrap, useSession } from '../session'
 
 export function NewWorkspace({ created, cancel }: { created: (id: string) => void; cancel: () => void }) {
   const { sdk, cache } = useSession()
-  const { data, error } = useLibrary()
+  const { data, error, loading } = useLibrary()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [filter, setFilter] = useState('')
   const search = filter.trim().toLowerCase()
   return <form className="panel stack" onSubmit={async event => {
     event.preventDefault()
-    if (!data || busy) return
+    if (!data || loading || busy) return
     const form = new FormData(event.currentTarget)
     const id = String(form.get('name')).trim()
     const scope = String(form.get('scope')).trim()
@@ -47,7 +47,7 @@ export function NewWorkspace({ created, cancel }: { created: (id: string) => voi
       </label>
     })}</div>
     {(error || failure) && <p role="alert" className="error">{error || failure}</p>}
-    <div className="row"><button disabled={busy || !data} className="primary">创建工作区</button>
+    <div className="row"><button disabled={busy || loading || !data} className="primary">创建工作区</button>
       <button type="button" disabled={busy} onClick={cancel}>取消</button></div>
   </form>
 }

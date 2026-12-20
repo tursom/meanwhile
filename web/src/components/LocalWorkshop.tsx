@@ -19,13 +19,15 @@ type ActiveTarget =
 
 export function LocalWorkshop({ onOpenWorkspace }: { onOpenWorkspace?: (id: string) => void } = {}) {
   const { sdk, cache } = useSession()
-  const { data, error } = useLibrary()
+  const { data, error, loading } = useLibrary()
   const [tab, setTab] = useState<WorkshopTab>('catalog')
   const [editorTarget, setEditorTarget] = useState<ActiveTarget | null>(null)
   const [loadingPack, setLoadingPack] = useState('')
   const [draft, setDraft] = useState('')
   const [base, setBase] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
+  // A refresh keeps the previous catalog visible, but its revision is stale.
+  const busy = saving || loading
   const [failure, setFailure] = useState('')
   const [success, setSuccess] = useState('')
   const [filter, setFilter] = useState('')
@@ -39,7 +41,7 @@ export function LocalWorkshop({ onOpenWorkspace }: { onOpenWorkspace?: (id: stri
 
   async function change(remove?: string) {
     if (!data || busy) return
-    setBusy(true); setFailure(''); setSuccess('')
+    setSaving(true); setFailure(''); setSuccess('')
     try {
       const document = remove ? {} : record(load(draft, { schema: JSON_SCHEMA }))
       const pkg = remove ?? text(record(document.pack).id)
@@ -55,7 +57,7 @@ export function LocalWorkshop({ onOpenWorkspace }: { onOpenWorkspace?: (id: stri
       }
       cache.invalidate({ topic: 'library.packs', workspace_id: '', branch: 'main' })
       setSuccess(`${pkg} 已${remove ? '删除' : '通过编译并保存'}`)
-    } catch (e) { setFailure(String(e)) } finally { setBusy(false) }
+    } catch (e) { setFailure(String(e)) } finally { setSaving(false) }
   }
 
   async function openInEditor(pkg: string) {
@@ -260,7 +262,7 @@ export function LocalWorkshop({ onOpenWorkspace }: { onOpenWorkspace?: (id: stri
             const file = e.target.files?.[0]
             if (file) try { edit(await file.text()) } catch { setFailure('无法读取文件') }
           }}/></label>
-          <label>蓝图 YAML / JSON<textarea rows={12} spellCheck={false} disabled={busy || !data}
+          <label>蓝图 YAML / JSON<textarea rows={12} spellCheck={false} disabled={saving || !data || (loading && !draft)}
             placeholder={'format: meanwhile.blueprint/2\npack: {id: demo.local, version: 1}'}
             value={draft} onChange={e => edit(e.target.value)}/></label>
           {draft && base !== data?.revision && <p className="error">资源库已变更。请核对新版，再重新载入文档。</p>}
