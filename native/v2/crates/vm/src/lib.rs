@@ -303,7 +303,7 @@ impl ScalarVm {
                         .copied()
                         .map(read)
                         .collect::<Result<Vec<_>, _>>()?;
-                    (d, Cow::Owned(builtin::call(f, &values)?))
+                    (d, Cow::Owned(builtin::call(f, &values, budget)?))
                 }
             };
             numeric::validate(&value)?;

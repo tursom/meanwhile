@@ -544,9 +544,8 @@ impl<'a> Parser<'a, '_> {
                 self.expect(",")?;
             }
         }
-        // Before binary64, a standard blueprint could already call a predicate
-        // named `float`. Never silently reinterpret a locked call as a cast.
-        if name == "float" {
+        // Never silently reinterpret an existing predicate call as a cast.
+        if matches!(name, "float" | "str") {
             if let Scope::Rules(packs) = self.out.scope {
                 if packs
                     .resolve(self.doc, name, |d, n| {

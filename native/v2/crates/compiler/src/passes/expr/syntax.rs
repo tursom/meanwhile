@@ -101,6 +101,10 @@ pub(super) fn binary(
         (Ty::UnboundOld, t) | (t, Ty::UnboundOld) => (t.clone(), t),
         pair => pair,
     };
+    let strings = Ty::Str.accepts(&left, enums) && Ty::Str.accepts(&right, enums);
+    if op == "+" && strings {
+        return Ok((CallBuiltin(a, PureBuiltin::Concat, vec![a, b]), Ty::Str));
+    }
     if matches!(op, "==" | "!=") {
         if left != Ty::Null
             && right != Ty::Null
@@ -114,7 +118,7 @@ pub(super) fn binary(
             return Err(bad("incompatible equality operands"));
         }
     } else if !(left == right && (left.numeric() || left == Ty::UnboundOld)
-        || precedence(op) == 4 && Ty::Str.accepts(&left, enums) && Ty::Str.accepts(&right, enums))
+        || precedence(op) == 4 && strings)
     {
         return Err(bad(format!("invalid operands {left:?} {op} {right:?}")));
     }
@@ -211,6 +215,12 @@ pub(super) fn builtin(
     Ok(Some(match (name, args) {
         ("float", [Int | UnboundOld]) => (Math(MathFn::Float), Float),
         ("float", _) => return Err(bad("float expects one int")),
+        ("str", [x])
+            if x.numeric() || matches!(x, Bool | Str | Literals(_) | Enum(_) | UnboundOld) =>
+        {
+            (ToStr, Str)
+        }
+        ("str", _) => return Err(bad("str expects one number, bool, str or enum")),
         ("clamp", [a, b, c]) if a.numeric() && a == b && b == c => (Clamp, a.clone()),
         ("abs", [x]) if x.numeric() => (Abs, x.clone()),
         ("len", [Str | Literals(_) | List(_)]) => (Len, Int),

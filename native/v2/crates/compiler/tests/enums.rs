@@ -164,6 +164,9 @@ actions:
         ("contains(values, 'done')", "contains(values, 'typo')"),
         ("choose(true, 'pending', 'done')", "slot"),
         ("choose(true, 'pending', 'done')", "t"),
+        ("choose(true, 'pending', 'done')", "'pen' + 'ding'"),
+        ("choose(true, 'pending', 'done')", "str(s)"),
+        ("'pending' == s", "s + '' == t"),
         ("'pending', 'done'", "'pending', 'typo'"),
     ] {
         assert!(

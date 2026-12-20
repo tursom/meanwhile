@@ -5,6 +5,10 @@
 
 ---
 
+## MW 0.2 基础字符串增补
+
+§3.2 的 `PureBuiltin` 白名单末尾追加 `Concat` 和 `ToStr`，复用 `CallBuiltin`。`str + str` 降为二元 `Concat`，`str(value)` 降为一元 `ToStr`，结果均为动态 `str`。`Add` 和数值归约仍只接受同域数值，不做隐式转换。每次执行新内建按结果 UTF-8 字节数累计计入 `BudgetKind::Bytes`，超限报 `BudgetExceeded`。具体类型与格式见[语言说明](meanwhile_language.md#字符串拼接与转换)。已有指令标签、标准文档格式、HTTP 信封和六入口 ABI 不变。
+
 ## 事务随机数增补
 
 §3、§6 增加 `ActionStmt::Random { name: String, low: E, high: E }`，在 `meanwhile.blueprint/2` 表示为 `{op: random, name: n, low: '1', high: '100'}`。`.mw` 写作 `let n = random(1, 100)`。上下界为包含端点的 `int` 表达式，先按顺序求值，再向当前帧追加一个 `Int` 局部量。下界大于上界时 `SchemaInvalid`，事务整体回滚。两个表达式均参与规范化摘要。只允许可执行效果的动作及反应，不增加 `PureBuiltin`、`ExprOp`、权限、HTTP 字段、依赖或 PyO3 入口。
@@ -448,7 +452,7 @@ views: { ... }                 # ViewSpec：只读结构化投影
   - `JumpIfFalse(Reg, u16)` | `JumpIfTrue(Reg, u16)` | `Jump(u16)`（仅允许**前向跳转** `target > pc`，从字节码层根绝表达式死循环！）
   - `CallBuiltin(Reg, PureBuiltin, SmallArgs)` | `Return(Reg)`
 - **冻结的 `PureBuiltin` 白名单**（禁止随意扩展）：
-  `Clamp`, `MinNonNull`, `MaxNonNull`, `Abs`, `Coalesce`, `Len`, `Contains`, `StartsWith`, `MergeRankRrf`, `Math(MathFn)`。
+  `Clamp`, `MinNonNull`, `MaxNonNull`, `Abs`, `Coalesce`, `Len`, `Contains`, `StartsWith`, `MergeRankRrf`, `Math(MathFn)`, `Concat`, `ToStr`。
 - **编译入口与跨层产物（`meanwhile-compiler` → `vm`/`index`/`compute`/`runtime` 协作接口）**：
   ```rust
   pub type ExprPlanId = u32;

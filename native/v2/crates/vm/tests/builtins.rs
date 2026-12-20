@@ -37,6 +37,53 @@ fn floats(f: MathFn, args: &[f64]) -> Result<Value, KernelError> {
 }
 
 #[test]
+fn scalar_text_is_exact_and_does_not_expand_extreme_decimal_scales() {
+    for (input, expected) in [
+        (Bool(true), "true"),
+        (Int(i64::MIN), "-9223372036854775808"),
+        (float(-0.0), "0"),
+        (float(1.25), "1.25"),
+        (Decimal("-0.0050".parse().unwrap()), "-0.005"),
+        (Decimal("12.30".parse().unwrap()), "12.3"),
+        (Decimal("1200".parse().unwrap()), "1200"),
+        (Decimal("1e-2147483648".parse().unwrap()), "1e-2147483648"),
+        (Decimal("1e2147483647".parse().unwrap()), "1e2147483647"),
+        (
+            Rational(BigRational::new_raw(6.into(), (-9).into())),
+            "-2/3",
+        ),
+        (Rational(BigRational::new(8.into(), 4.into())), "2"),
+        (Str("λ\n".into()), "λ\n"),
+    ] {
+        assert_eq!(call(ToStr, vec![input]), Ok(Str(expected.into())));
+    }
+    assert!(call(ToStr, vec![Null]).is_err());
+    assert!(call(Concat, vec![Str(String::new()), Int(1)]).is_err());
+}
+
+#[test]
+fn string_operations_charge_each_utf8_result_against_the_request_budget() {
+    use meanwhile_model::{BudgetLimit, BudgetMeter};
+    use meanwhile_vm::ScalarVm;
+    let plan = common::plan(vec![
+        LoadConst(Reg(0), Str("猫".into())),
+        LoadConst(Reg(1), Int(42)),
+        CallBuiltin(Reg(1), ToStr, vec![Reg(1)]),
+        CallBuiltin(Reg(0), Concat, vec![Reg(0), Reg(1)]),
+        Return(Reg(0)),
+    ]);
+    let eval = |max_bytes| {
+        let mut budget = BudgetMeter::new(BudgetLimit {
+            max_bytes,
+            ..Default::default()
+        });
+        ScalarVm::eval(&plan, &common::Context::default(), &mut budget)
+    };
+    assert_eq!(eval(7), Ok(Str("猫42".into())));
+    assert_eq!(eval(6).unwrap_err().code, ErrorCode::BudgetExceeded);
+}
+
+#[test]
 fn clamp_and_abs_preserve_numeric_domains() {
     for (x, expected) in [(-7, 1), (2, 2), (7, 3)] {
         assert_eq!(call(Clamp, vec![Int(x), Int(1), Int(3)]), Ok(Int(expected)));

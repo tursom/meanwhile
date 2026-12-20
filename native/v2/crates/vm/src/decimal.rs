@@ -8,6 +8,26 @@ use num_traits::{Signed, Zero};
 
 const PRECISION: u32 = 40;
 
+pub(super) fn text(value: &Decimal40) -> String {
+    // Bound zero padding even for an exponent at either i32 limit.
+    if value.scale.unsigned_abs() > PRECISION {
+        return format!("{}e{}", value.coeff, value.scale);
+    }
+    let mut digits = value.coeff.magnitude().to_string();
+    let places = value.scale.unsigned_abs() as usize;
+    if value.scale >= 0 {
+        digits.extend(std::iter::repeat_n('0', places));
+    } else if places < digits.len() {
+        digits.insert(digits.len() - places, '.');
+    } else {
+        digits = format!("0.{}{}", "0".repeat(places - digits.len()), digits);
+    }
+    if value.coeff.is_negative() {
+        digits.insert(0, '-');
+    }
+    digits
+}
+
 fn ten(n: u32) -> BigInt {
     BigInt::from(10).pow(n)
 }

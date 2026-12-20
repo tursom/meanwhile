@@ -80,6 +80,25 @@ def query(service, rev, name, **params):
     return unpack_value(result['data'])
 
 
+def test_string_expressions_build_node_ids_and_messages():
+    doc, _ = load_mw('strings.mw', '''pack demo.orders @1
+        enum Status { "pending", "paid" }
+        component Receipt on node { message: str, status: Status }
+        fn orderId(sequence: int) -> str { return "order_" + str(sequence) }
+        action Issue(sequence: int, name: str) requires write {
+            let message = name + "，金额：" + str(decimal("12.50")) + " 元"
+            node order id orderId(sequence) { Receipt { message, status: "paid" } }
+        }
+        view Read(order: node) {
+            project { text: order:Receipt.message + " (" + str(order:Receipt.status) + ")" }
+        }
+    ''')
+    service = workspace(doc)
+    commit(service, 0, 'demo.orders.Issue', sequence=number(42), name=dict(t='str', v='小林'))
+    assert query(service, 1, 'demo.orders.Read', order=node('order_42')) == [
+        {'text': '小林，金额：12.5 元 (paid)'}]
+
+
 def test_math_v1_binary64_vectors_and_rollback():
     math = parse_mw((ROOT / 'packs/std/math/blueprint.mw').read_text(encoding='utf-8'))
     source = '''pack demo @1

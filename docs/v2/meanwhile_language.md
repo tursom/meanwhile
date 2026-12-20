@@ -150,6 +150,34 @@ fn wearable(item: node) -> bool { return item has Garment }
 
 普通函数和成员函数均使用位置参数。前端以 `p00000`、`p00001` 等内部参数名保留声明顺序，避免底层有序映射改变参数含义。跨包普通函数用 `demo.base::canReview(operator, order)` 这样的全名；多参依赖若没有明确的位置签名则拒绝调用。不支持递归。
 
+### 字符串拼接与转换
+
+用 `+` 拼接两个 `str`，用 `str(value)` 显式转换其他标量。两者都不需要 `use`。
+
+```mw
+pack demo.orders @1
+
+fn orderId(sequence: int) -> str { return "order_" + str(sequence) }
+
+fn receipt(name: str, amount: decimal) -> str {
+    return name + "，金额：" + str(amount) + " 元"
+}
+```
+
+`orderId(42)` 得到 `"order_42"`，可以直接用于 `node order id orderId(sequence) {}`。`"order_" + 42` 编译失败，不做隐式转换。`+` 从左到右结合；要先求和，写 `"合计：" + str(a + b)`。
+
+| `str(value)` 输入 | 结果 |
+| --- | --- |
+| `str`、枚举 | 原文、枚举成员值，不加引号 |
+| `bool` | `"true"` 或 `"false"` |
+| `int`、`float` | 十进制文本，`str(1.0)` 得到 `"1"`，负零为 `"0"` |
+| `decimal` | 不保留小数末尾的零，如 `decimal("12.50")` 转为 `"12.5"`。规范化系数的十进制指数绝对值超过 40 时输出 `系数e指数`，避免展开海量零 |
+| `rational` | 约分后输出 `"2/3"` 这样的分数，分母为 1 时只输出整数 |
+
+`null`、可空值、列表和实体引用不能直接转换。可空值先给出默认值，例如 `str(coalesce(count, 0))`。枚举参与拼接要显式转换。拼接和转换结果都是动态 `str`，不能当成枚举字面量赋值。每次拼接或转换按结果的 UTF-8 字节数计入预算，包括链式拼接的中间结果。
+
+已有本包 `fn str` 优先于内建转换；要使用内建转换先改名。使用新表达式需同步更新 `mwc` 和运行时。
+
 ### 数学标准库
 
 ```mw

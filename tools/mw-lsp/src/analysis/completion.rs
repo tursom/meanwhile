@@ -466,6 +466,7 @@ impl Context<'_> {
                 "max_non_null",
                 "decimal",
                 "float",
+                "str",
                 "rational",
             ]);
         }

@@ -36,6 +36,9 @@ fn type_domains_optional_promotion_and_pure_builtins() {
         "contains(z,'λ')",
         "contains(l,z)",
         "starts_with(z, 'x')",
+        "'s' + 'z'",
+        "z + ' ' + str(n + 1) + str(b) + str(z) + str(d) + str(r) + str(1.25)",
+        "str(coalesce(a, 0)) + choose(b, 'a', 'b')",
         "has(node, C) and get(node,p.C.n) > 0",
         "get(node,C.s) != 'x'",
         "self == node",
@@ -70,7 +73,16 @@ fn type_domains_optional_promotion_and_pure_builtins() {
         "1 and true",
         "b or 0",
         "n / r",
-        "'s' + 'z'",
+        "z + n",
+        "1 + 'x'",
+        "z - 'x'",
+        "z + choose(b, 'x', null)",
+        "str()",
+        "str(n, b)",
+        "str(null)",
+        "str(a)",
+        "str(l)",
+        "str(node)",
         "abs('z')",
         "contains(l, n)",
         "clamp(1,2)",
@@ -92,6 +104,17 @@ fn type_domains_optional_promotion_and_pure_builtins() {
         let err = expression(source).expect_err(source);
         assert_eq!(err.span.unwrap().rule, "predicates.P.expr", "{source}");
     }
+}
+
+#[test]
+fn local_str_function_keeps_its_original_meaning() {
+    let doc = mw::parse(
+        "pack demo @1
+         fn str(n: int) -> int { return n + 1 }
+         fn next(n: int) -> int { return str(n) + 1 }",
+    )
+    .unwrap();
+    meanwhile_compiler::compile_mw(&[doc]).unwrap();
 }
 
 #[test]

@@ -28,6 +28,8 @@ pub enum PureBuiltin {
     StartsWith,
     MergeRankRrf,
     Math(MathFn),
+    Concat,
+    ToStr,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ExprOp {

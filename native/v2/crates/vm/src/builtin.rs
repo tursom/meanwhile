@@ -1,14 +1,42 @@
 use crate::{compare, invalid, numeric};
 use meanwhile_blueprint::PureBuiltin;
-use meanwhile_model::{KernelError, Value};
+use meanwhile_model::{BudgetKind, BudgetMeter, KernelError, Value};
 use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn call(f: PureBuiltin, args: &[&Value]) -> Result<Value, KernelError> {
+pub(super) fn call(
+    f: PureBuiltin,
+    args: &[&Value],
+    budget: &mut BudgetMeter,
+) -> Result<Value, KernelError> {
     use PureBuiltin::*;
     use Value::*;
     match (f, args) {
         (Math(func), args) => crate::math::call(func, args),
+        (Concat, [Str(left), Str(right)]) => {
+            let bytes = left.len() + right.len();
+            budget.charge(BudgetKind::Bytes, bytes as u64)?;
+            let mut text = String::with_capacity(bytes);
+            text.push_str(left);
+            text.push_str(right);
+            Ok(Str(text))
+        }
+        (ToStr, [value]) => {
+            let text = match value {
+                Str(s) => {
+                    budget.charge(BudgetKind::Bytes, s.len() as u64)?;
+                    return Ok(Str(s.clone()));
+                }
+                Bool(b) => b.to_string(),
+                Int(n) => n.to_string(),
+                Float(n) => n.get().to_string(),
+                Decimal(n) => crate::decimal::text(n),
+                Rational(n) => n.reduced().to_string(),
+                _ => return Err(invalid("expected a number, bool or string")),
+            };
+            budget.charge(BudgetKind::Bytes, text.len() as u64)?;
+            Ok(Str(text))
+        }
         (Clamp, [x, lo, hi]) if numeric::is_numeric(x) => {
             if compare(lo, hi)?.is_gt() {
                 return Err(invalid("inverted clamp bounds"));

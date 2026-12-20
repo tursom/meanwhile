@@ -72,6 +72,10 @@ impl Lower<'_> {
             });
         } else if !builtin(name) && self.doc.doc["natives"].get(name).is_none() {
             let Some(symbol) = self.symbols.get(name) else {
+                // Existing local functions named str take priority over the cast.
+                if name == "str" {
+                    return Ok(());
+                }
                 return Err(e.span.error(format!(
                     "unknown local function {name}; qualify dependency names with ::"
                 )));
