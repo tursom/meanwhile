@@ -511,6 +511,71 @@
   padding: 4px 10px;
   font-size: 12px;
 }
+.lib-param-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  font-size: 12px;
+  color: var(--text);
+}
+.lib-type-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.lib-type-pill.type-str { color: var(--ok); border-color: rgb(82 196 140 / 35%); background: var(--ok-soft); }
+.lib-type-pill.type-int,
+.lib-type-pill.type-float { color: var(--info); border-color: rgb(110 168 254 / 35%); background: var(--info-soft); }
+.lib-type-pill.type-bool { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.lib-type-pill.type-node { color: #67d4c0; border-color: rgb(103 212 192 / 40%); background: rgb(103 212 192 / 14%); }
+.lib-type-pill.type-edge { color: #c792ea; border-color: rgb(199 146 234 / 40%); background: rgb(199 146 234 / 14%); }
+.lib-type-pill.type-expr { color: var(--muted); border-color: var(--border-strong); background: var(--bg-input); }
+.lib-typed-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-input);
+  flex: 1;
+}
+.lib-typed-input input,
+.lib-typed-input select {
+  border: none;
+  background: transparent;
+  padding: 4px 4px;
+  min-width: 0;
+  flex: 1;
+}
+.lib-typed-input input:focus-visible,
+.lib-typed-input select:focus-visible {
+  outline: none;
+}
+.lib-typed-input:focus-within {
+  border-color: var(--info);
+}
+.lib-mode-chip {
+  flex: none;
+  padding: 2px 6px;
+  font-size: 10px;
+  border-radius: 5px;
+  border-color: var(--border);
+  color: var(--muted);
+  background: var(--bg-card);
+}
 @media (max-width: 960px) {
   .lib-editor-grid.with-source,
   .lib-comp-layout,

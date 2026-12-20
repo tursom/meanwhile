@@ -3,6 +3,7 @@
 // so existing hand-written scripts are never corrupted on round-trip.
 
 import type { MwDraft } from './mwModel.ts'
+import { displayRawValue, type TypedVar } from './mwTypedValue.ts'
 
 export type LogicOp = '==' | '!=' | '>=' | '<=' | '>' | '<'
 
@@ -422,37 +423,50 @@ export function buildCardCatalog(draft: MwDraft): CardCatalogEntry[] {
   }))
 }
 
-export function collectAvailableVars(block: LogicBlock, draft: MwDraft, beforeIndex: number): string[] {
-  const vars: string[] = []
+export function collectTypedVars(block: LogicBlock, draft: MwDraft, beforeIndex: number): TypedVar[] {
+  const vars: TypedVar[] = []
+  const push = (name: string, type: string) => {
+    const t = name.trim()
+    if (t && !vars.some(v => v.name === t)) vars.push({ name: t, type })
+  }
   if (block.blockKind === 'action') {
-    for (const p of block.params) {
-      if (p.name.trim() && !vars.includes(p.name.trim())) vars.push(p.name.trim())
-    }
+    for (const p of block.params) push(p.name, p.type)
   } else {
-    // Look up event signature from rawBlocks (skipping any leading comment lines).
     const ev = draft.rawBlocks.find(b => b.kind === 'event' && b.name === block.name)
     const eventLine = ev?.source.split(/\r?\n/).find(l => /^event\s+/.test(l.trim())) ?? ''
     const sigM = eventLine.trim().match(/^event\s+[\p{L}_][\p{L}\p{N}_]*\s*\(([^)]*)\)/u)
     if (sigM) {
-      for (const p of parseParams(sigM[1])) {
-        const ref = `event.${p.name}`
-        if (!vars.includes(ref)) vars.push(ref)
-      }
+      for (const p of parseParams(sigM[1])) push(`event.${p.name}`, p.type)
     }
   }
   for (let i = 0; i < beforeIndex; i += 1) {
     const step = block.steps[i]
     if (!step) continue
-    if ((step.kind === 'let_random' || step.kind === 'let_value'
-        || step.kind === 'create_node' || step.kind === 'create_edge') && step.bind.trim()) {
-      if (!vars.includes(step.bind.trim())) vars.push(step.bind.trim())
-    }
-    if (step.kind === 'raw') {
-      const m = step.source.match(/^create\s+(?:node|edge)\s+.*?\bas\s+([\p{L}_][\p{L}\p{N}_]*)\b/u)
-      if (m && !vars.includes(m[1])) vars.push(m[1])
+    if (step.kind === 'let_random') push(step.bind, 'int')
+    else if (step.kind === 'let_value') push(step.bind, 'expr')
+    else if (step.kind === 'create_node') push(step.bind, 'node')
+    else if (step.kind === 'create_edge') push(step.bind, 'edge')
+    else if (step.kind === 'raw') {
+      const m = step.source.match(/^create\s+(node|edge)\s+.*?\bas\s+([\p{L}_][\p{L}\p{N}_]*)\b/u)
+      if (m) push(m[2], m[1])
     }
   }
   return vars
+}
+
+export function collectAvailableVars(block: LogicBlock, draft: MwDraft, beforeIndex: number): string[] {
+  return collectTypedVars(block, draft, beforeIndex).map(v => v.name)
+}
+
+export function getEventParamTypes(draft: MwDraft, eventName: string): Map<string, string> {
+  const map = new Map<string, string>()
+  const ev = draft.rawBlocks.find(b => b.kind === 'event' && b.name === eventName)
+  const eventLine = ev?.source.split(/\r?\n/).find(l => /^event\s+/.test(l.trim())) ?? ''
+  const sigM = eventLine.trim().match(/^event\s+[\p{L}_][\p{L}\p{N}_]*\s*\(([^)]*)\)/u)
+  if (sigM) {
+    for (const p of parseParams(sigM[1])) map.set(p.name, p.type)
+  }
+  return map
 }
 
 /** Gently detect references to a `let` variable that is defined later in the action. */
@@ -488,8 +502,8 @@ export function summarizeCondition(cond: LogicCondition): string {
     case 'has': return `「${cond.target}」拥有「${cond.component}」`
     case 'lacks': return `「${cond.target}」缺少「${cond.component}」`
     case 'nonempty': return `「${cond.target}」不为空`
-    case 'compare': return `「${cond.target}」的 ${cond.component}.${cond.field} ${opText[cond.op]} ${cond.value}`
-    case 'var_compare': return `「${cond.left}」${opText[cond.op]} ${cond.right}`
+    case 'compare': return `「${cond.target}」的 ${cond.component}.${cond.field} ${opText[cond.op]} ${displayRawValue(cond.value)}`
+    case 'var_compare': return `「${cond.left}」${opText[cond.op]} ${displayRawValue(cond.right)}`
     case 'raw': return cond.source
   }
 }
@@ -506,11 +520,11 @@ export function summarizeLogicStep(step: LogicStep): string {
     case 'let_value':
       return `计算 ${step.expr}，记作「${step.bind}」`
     case 'create_node':
-      return `创建新对象（编号 ${step.idExpr}），记作「${step.bind}」`
+      return `创建新对象（编号 ${displayRawValue(step.idExpr)}），记作「${step.bind}」`
     case 'create_edge':
-      return `从「${step.from}」到「${step.to}」建立连线（编号 ${step.idExpr}），记作「${step.bind}」`
+      return `从「${step.from}」到「${step.to}」建立连线（编号 ${displayRawValue(step.idExpr)}），记作「${step.bind}」`
     case 'set':
-      return `把「${step.target}」的 ${step.component}.${step.field} 设为 ${step.value}`
+      return `把「${step.target}」的 ${step.component}.${step.field} 设为 ${displayRawValue(step.value)}`
     case 'patch':
       return `给「${step.target}」写入卡片「${step.component}」（${step.fields.length} 栏）`
     case 'emit':

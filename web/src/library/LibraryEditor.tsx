@@ -14,6 +14,7 @@ import { SceneCanvas } from './SceneCanvas'
 import { RulesBuilder } from './RulesBuilder'
 import { StudioPreviewTab } from './StudioPreviewTab'
 import { forkStudioYaml, suggestFocusNodes } from './mwStudio'
+import { TypeBadge, TypedValueInput } from './TypedValueInput'
 import './library.css'
 
 export interface EditorTarget {
@@ -514,7 +515,11 @@ export function LibraryEditor({
                   ) : (
                     <div className="lib-field-card" key={fIdx}>
                       <div className="between">
-                        <small className="muted">{field.name || '未命名'} · {formatFieldSummary(field)}</small>
+                        <span className="row" style={{ gap: 6 }}>
+                          <small className="muted">{field.name || '未命名'}</small>
+                          <TypeBadge type={field.type}/>
+                          <small className="muted">{formatFieldSummary(field)}</small>
+                        </span>
                         <button aria-label={`删除属性 ${field.name}`} onClick={() => removeField(selectedComp, fIdx)}>
                           <Trash2 size={14}/>
                         </button>
@@ -537,8 +542,14 @@ export function LibraryEditor({
                             onChange={e => patchField(selectedComp, fIdx, { min: e.target.value || undefined })}/>
                         </label>
                         <label>默认值（可选）
-                          <input value={field.defaultVal ?? ''} placeholder='如 "" 或 0 或 false'
-                            onChange={e => patchField(selectedComp, fIdx, { defaultVal: e.target.value || undefined })}/>
+                          <TypedValueInput
+                            value={field.defaultVal ?? ''}
+                            expectedType={field.type}
+                            allowVarToggle={false}
+                            ariaLabel={`${field.name} 默认值`}
+                            placeholder={field.type === 'str' ? '直接输入默认文字' : '默认数值'}
+                            onChange={nextRaw => patchField(selectedComp, fIdx, { defaultVal: nextRaw || undefined })}
+                          />
                         </label>
                       </div>
                     </div>

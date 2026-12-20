@@ -5,10 +5,11 @@ import {
 } from 'lucide-react'
 import type { MwDraft } from './mwModel'
 import {
-  buildCardCatalog, checkStepOrderWarnings, collectAvailableVars, nextStepId,
+  buildCardCatalog, checkStepOrderWarnings, collectTypedVars, getEventParamTypes, nextStepId,
   parseLogicBlock, serializeLogicBlock, summarizeLogicStep,
   type LogicBlock, type LogicCondition, type LogicOp, type LogicStep,
 } from './mwLogic'
+import { TypeBadge, TypedValueInput } from './TypedValueInput'
 
 const OP_OPTIONS: Array<{ value: LogicOp; label: string }> = [
   { value: '==', label: '等于' },
@@ -92,7 +93,7 @@ export function LogicFlowEditor({
   }
 
   function addStep(kind: Exclude<LogicStep['kind'], 'raw'>) {
-    const vars = collectAvailableVars(block!, draft, block!.steps.length)
+    const vars = collectTypedVars(block!, draft, block!.steps.length).map(v => v.name)
     const defaultTarget = vars[0] || 'actor'
     const defaultCard = catalog[0]?.name || ''
     const defaultField = catalog[0]?.fields[0]?.name || ''
@@ -138,6 +139,11 @@ export function LogicFlowEditor({
     return local ? local.fields.map(f => f.name) : []
   }
 
+  function fieldTypeOf(componentName: string, fieldName: string): string | undefined {
+    const local = catalog.find(c => c.name === componentName)
+    return local?.fields.find(f => f.name === fieldName)?.type
+  }
+
   return <div className="stack" style={{ gap: 12 }}>
     <div className="lib-action-head">
       <div className="row" style={{ flexWrap: 'wrap', gap: 8, flex: 1 }}>
@@ -157,7 +163,14 @@ export function LogicFlowEditor({
           <span className="lib-badge user">触发源：当事件「{block.name}」发生时</span>
         )}
         {block.params.length > 0 && (
-          <small className="muted">参数：{block.params.map(p => `${p.name}:${p.type}`).join('、')}</small>
+          <span className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+            {block.params.map(p => (
+              <span className="lib-param-chip" key={p.name}>
+                <span>{p.name}</span>
+                <TypeBadge type={p.type}/>
+              </span>
+            ))}
+          </span>
         )}
       </div>
       <button aria-pressed={showCode} onClick={() => setShowCode(v => !v)}>
@@ -170,7 +183,8 @@ export function LogicFlowEditor({
         {block.steps.length === 0 && <p className="muted">还没有逻辑步骤，点击下方按钮添加。</p>}
         {block.steps.map((step, idx) => {
           const meta = STEP_META[step.kind]
-          const vars = collectAvailableVars(block, draft, idx)
+          const typedVars = collectTypedVars(block, draft, idx)
+          const vars = typedVars.map(v => v.name)
           const warning = warnings.get(step.id)
           const targetListId = `vars-${step.id}`
           return <div className="lib-step-wrap" key={step.id}>
@@ -251,8 +265,13 @@ export function LogicFlowEditor({
                       <select value={cond.op} onChange={e => setCond({ ...cond, op: e.target.value as LogicOp })}>
                         {OP_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                       </select>
-                      <input list={targetListId} value={cond.value} style={{ width: 88 }} placeholder="值"
-                        onChange={e => setCond({ ...cond, value: e.target.value })}/>
+                      <TypedValueInput
+                        value={cond.value}
+                        expectedType={fieldTypeOf(cond.component, cond.field)}
+                        vars={typedVars}
+                        ariaLabel="条件对比值"
+                        onChange={nextVal => setCond({ ...cond, value: nextVal })}
+                      />
                     </>}
                     {cond.kind === 'var_compare' && <>
                       <input list={targetListId} value={cond.left} style={{ width: 96 }} placeholder="左侧"
@@ -260,8 +279,13 @@ export function LogicFlowEditor({
                       <select value={cond.op} onChange={e => setCond({ ...cond, op: e.target.value as LogicOp })}>
                         {OP_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                       </select>
-                      <input list={targetListId} value={cond.right} style={{ width: 96 }} placeholder="右侧"
-                        onChange={e => setCond({ ...cond, right: e.target.value })}/>
+                      <TypedValueInput
+                        value={cond.right}
+                        expectedType={typedVars.find(v => v.name === cond.left)?.type}
+                        vars={typedVars}
+                        ariaLabel="右侧对比值"
+                        onChange={nextVal => setCond({ ...cond, right: nextVal })}
+                      />
                     </>}
                     {cond.kind === 'raw' && (
                       <input value={cond.source} style={{ flex: 1 }} placeholder="原样保留的高级条件"
@@ -276,14 +300,16 @@ export function LogicFlowEditor({
 
               {step.kind === 'let_random' && <div className="lib-block-row">
                 <span className="muted">从</span>
-                <input value={step.min} style={{ width: 70 }} aria-label="最小值"
+                <TypeBadge type="int"/>
+                <input type="number" step={1} value={step.min} style={{ width: 70 }} aria-label="最小值"
                   onChange={e => updateStep(idx, s => (s.kind === 'let_random' ? { ...s, min: e.target.value } : s))}/>
                 <span className="muted">到</span>
-                <input value={step.max} style={{ width: 70 }} aria-label="最大值"
+                <input type="number" step={1} value={step.max} style={{ width: 70 }} aria-label="最大值"
                   onChange={e => updateStep(idx, s => (s.kind === 'let_random' ? { ...s, max: e.target.value } : s))}/>
                 <span className="muted">随机取整数，记作</span>
                 <input value={step.bind} style={{ width: 96 }} aria-label="随机变量名"
                   onChange={e => updateStep(idx, s => (s.kind === 'let_random' ? { ...s, bind: e.target.value } : s))}/>
+                <TypeBadge type="int"/>
               </div>}
 
               {step.kind === 'let_value' && <div className="lib-block-row">
@@ -297,32 +323,58 @@ export function LogicFlowEditor({
 
               {step.kind === 'create_node' && <div className="lib-block-row">
                 <span className="muted">对象编号</span>
-                <input list={targetListId} value={step.idExpr} style={{ flex: 1, minWidth: 120 }} placeholder='"scene_new" 或变量'
-                  aria-label="创建对象编号"
-                  onChange={e => updateStep(idx, s => (s.kind === 'create_node' ? { ...s, idExpr: e.target.value } : s))}/>
+                <TypedValueInput
+                  value={step.idExpr}
+                  expectedType="str"
+                  vars={typedVars}
+                  ariaLabel="创建对象编号"
+                  placeholder="scene_new"
+                  minWidth={170}
+                  onChange={nextRaw => updateStep(idx, s => (s.kind === 'create_node' ? { ...s, idExpr: nextRaw } : s))}
+                />
                 <span className="muted">记作</span>
                 <input value={step.bind} style={{ width: 96 }} placeholder="引用名"
                   aria-label="对象引用名"
                   onChange={e => updateStep(idx, s => (s.kind === 'create_node' ? { ...s, bind: e.target.value } : s))}/>
+                <TypeBadge type="node"/>
               </div>}
 
               {step.kind === 'create_edge' && <div className="lib-block-row">
                 <span className="muted">从</span>
-                <input list={targetListId} value={step.from} style={{ width: 96 }} placeholder="起点"
-                  aria-label="连线起点"
-                  onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, from: e.target.value } : s))}/>
+                <TypedValueInput
+                  value={step.from}
+                  expectedType="node"
+                  vars={typedVars}
+                  ariaLabel="连线起点"
+                  allowVarToggle={false}
+                  minWidth={120}
+                  onChange={nextRaw => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, from: nextRaw } : s))}
+                />
                 <span className="muted">到</span>
-                <input list={targetListId} value={step.to} style={{ width: 96 }} placeholder="终点"
-                  aria-label="连线终点"
-                  onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, to: e.target.value } : s))}/>
+                <TypedValueInput
+                  value={step.to}
+                  expectedType="node"
+                  vars={typedVars}
+                  ariaLabel="连线终点"
+                  allowVarToggle={false}
+                  minWidth={120}
+                  onChange={nextRaw => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, to: nextRaw } : s))}
+                />
                 <span className="muted">编号</span>
-                <input list={targetListId} value={step.idExpr} style={{ width: 120 }} placeholder='"route_1" 或变量'
-                  aria-label="连线编号"
-                  onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, idExpr: e.target.value } : s))}/>
+                <TypedValueInput
+                  value={step.idExpr}
+                  expectedType="str"
+                  vars={typedVars}
+                  ariaLabel="连线编号"
+                  placeholder="route_1"
+                  minWidth={155}
+                  onChange={nextRaw => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, idExpr: nextRaw } : s))}
+                />
                 <span className="muted">记作</span>
                 <input value={step.bind} style={{ width: 88 }} placeholder="引用名"
                   aria-label="连线引用名"
                   onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, bind: e.target.value } : s))}/>
+                <TypeBadge type="edge"/>
               </div>}
 
               {step.kind === 'set' && <div className="lib-block-row">
@@ -335,8 +387,14 @@ export function LogicFlowEditor({
                 <input value={step.field} style={{ width: 92 }} placeholder="属性"
                   onChange={e => updateStep(idx, s => (s.kind === 'set' ? { ...s, field: e.target.value } : s))}/>
                 <span className="muted">设为</span>
-                <input list={targetListId} value={step.value} style={{ flex: 1, minWidth: 90 }} placeholder="新值或变量"
-                  onChange={e => updateStep(idx, s => (s.kind === 'set' ? { ...s, value: e.target.value } : s))}/>
+                <TypedValueInput
+                  value={step.value}
+                  expectedType={fieldTypeOf(step.component, step.field)}
+                  vars={typedVars}
+                  ariaLabel="新值"
+                  minWidth={160}
+                  onChange={nextVal => updateStep(idx, s => (s.kind === 'set' ? { ...s, value: nextVal } : s))}
+                />
               </div>}
 
               {step.kind === 'patch' && <div className="stack" style={{ gap: 6 }}>
@@ -357,48 +415,63 @@ export function LogicFlowEditor({
                       ...s, fields: s.fields.map((x, j) => (j === fIdx ? { ...x, key: e.target.value } : x)),
                     } : s))}/>
                   <span className="muted">=</span>
-                  <input list={targetListId} value={f.value} style={{ flex: 1, minWidth: 90 }} placeholder="值或变量"
-                    onChange={e => updateStep(idx, s => (s.kind === 'patch' ? {
-                      ...s, fields: s.fields.map((x, j) => (j === fIdx ? { ...x, value: e.target.value } : x)),
-                    } : s))}/>
+                  <TypedValueInput
+                    value={f.value}
+                    expectedType={fieldTypeOf(step.component, f.key)}
+                    vars={typedVars}
+                    ariaLabel={`字段 ${f.key} 的值`}
+                    minWidth={165}
+                    onChange={nextVal => updateStep(idx, s => (s.kind === 'patch' ? {
+                      ...s, fields: s.fields.map((x, j) => (j === fIdx ? { ...x, value: nextVal } : x)),
+                    } : s))}
+                  />
                   <button aria-label={`删除字段 ${fIdx + 1}`} onClick={() => updateStep(idx, s => (s.kind === 'patch' ? {
                     ...s, fields: s.fields.filter((_, j) => j !== fIdx),
                   } : s))}><Trash2 size={12}/></button>
                 </div>)}
               </div>}
 
-              {step.kind === 'emit' && <div className="stack" style={{ gap: 6 }}>
-                <div className="lib-block-row">
-                  <span className="muted">触发事件</span>
-                  <select value={step.event}
-                    onChange={e => updateStep(idx, s => (s.kind === 'emit' ? { ...s, event: e.target.value } : s))}>
-                    {!eventNames.includes(step.event) && step.event && <option value={step.event}>{step.event}</option>}
-                    {eventNames.map(ev => <option key={ev} value={ev}>{ev}</option>)}
-                  </select>
-                  <button onClick={() => updateStep(idx, s => (s.kind === 'emit' ? {
-                    ...s, args: [...s.args, { key: 'arg', value: vars[0] || '""' }],
-                  } : s))}><Plus size={12}/>加参数</button>
-                  {onJumpToEvent && reactionNames.has(step.event) && (
-                    <button onClick={() => onJumpToEvent(step.event)}>
-                      查看响应联动 <ArrowRight size={12}/>
-                    </button>
-                  )}
+              {step.kind === 'emit' && (() => {
+                const evTypes = getEventParamTypes(draft, step.event)
+                return <div className="stack" style={{ gap: 6 }}>
+                  <div className="lib-block-row">
+                    <span className="muted">触发事件</span>
+                    <select value={step.event}
+                      onChange={e => updateStep(idx, s => (s.kind === 'emit' ? { ...s, event: e.target.value } : s))}>
+                      {!eventNames.includes(step.event) && step.event && <option value={step.event}>{step.event}</option>}
+                      {eventNames.map(ev => <option key={ev} value={ev}>{ev}</option>)}
+                    </select>
+                    <button onClick={() => updateStep(idx, s => (s.kind === 'emit' ? {
+                      ...s, args: [...s.args, { key: 'arg', value: vars[0] || '""' }],
+                    } : s))}><Plus size={12}/>加参数</button>
+                    {onJumpToEvent && reactionNames.has(step.event) && (
+                      <button onClick={() => onJumpToEvent(step.event)}>
+                        查看响应联动 <ArrowRight size={12}/>
+                      </button>
+                    )}
+                  </div>
+                  {step.args.map((a, aIdx) => <div className="lib-block-row" key={aIdx}>
+                    <input value={a.key} style={{ width: 100 }} placeholder="参数名"
+                      onChange={e => updateStep(idx, s => (s.kind === 'emit' ? {
+                        ...s, args: s.args.map((x, j) => (j === aIdx ? { ...x, key: e.target.value } : x)),
+                      } : s))}/>
+                    <span className="muted">=</span>
+                    <TypedValueInput
+                      value={a.value}
+                      expectedType={evTypes.get(a.key)}
+                      vars={typedVars}
+                      ariaLabel={`参数 ${a.key} 的值`}
+                      minWidth={165}
+                      onChange={nextVal => updateStep(idx, s => (s.kind === 'emit' ? {
+                        ...s, args: s.args.map((x, j) => (j === aIdx ? { ...x, value: nextVal } : x)),
+                      } : s))}
+                    />
+                    <button aria-label={`删除参数 ${aIdx + 1}`} onClick={() => updateStep(idx, s => (s.kind === 'emit' ? {
+                      ...s, args: s.args.filter((_, j) => j !== aIdx),
+                    } : s))}><Trash2 size={12}/></button>
+                  </div>)}
                 </div>
-                {step.args.map((a, aIdx) => <div className="lib-block-row" key={aIdx}>
-                  <input value={a.key} style={{ width: 100 }} placeholder="参数名"
-                    onChange={e => updateStep(idx, s => (s.kind === 'emit' ? {
-                      ...s, args: s.args.map((x, j) => (j === aIdx ? { ...x, key: e.target.value } : x)),
-                    } : s))}/>
-                  <span className="muted">=</span>
-                  <input list={targetListId} value={a.value} style={{ flex: 1, minWidth: 90 }} placeholder="传入值"
-                    onChange={e => updateStep(idx, s => (s.kind === 'emit' ? {
-                      ...s, args: s.args.map((x, j) => (j === aIdx ? { ...x, value: e.target.value } : x)),
-                    } : s))}/>
-                  <button aria-label={`删除参数 ${aIdx + 1}`} onClick={() => updateStep(idx, s => (s.kind === 'emit' ? {
-                    ...s, args: s.args.filter((_, j) => j !== aIdx),
-                  } : s))}><Trash2 size={12}/></button>
-                </div>)}
-              </div>}
+              })()}
 
               {step.kind === 'raw' && (
                 <textarea rows={Math.min(6, step.source.split('\n').length + 1)} value={step.source} spellCheck={false}
