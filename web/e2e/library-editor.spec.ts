@@ -67,6 +67,12 @@ test('从内置剧本只读打开并另存为用户资源包，原标准包保�
   await effRow.getByPlaceholder('新值').fill('端起热茶')
   await button(page, '加入操作列表').click()
 
+  // Batch 1 实际逻辑可视化：在新建的 PourTea 操作里直接用竖向步骤流加「掷骰随机」。
+  const pourCard = page.locator('.lib-block-card').filter({ hasText: 'PourTea' })
+  await expect(pourCard).toBeVisible()
+  await pourCard.getByRole('button', { name: '掷骰随机' }).click()
+  await expect(pourCard.getByText(/从 1 到 100 随机取一个整数/)).toBeVisible()
+
   await button(page, '保存').click()
   await expect(page.getByText('my.nightbus 已通过编译并保存')).toBeVisible()
 
@@ -81,6 +87,7 @@ test('从内置剧本只读打开并另存为用户资源包，原标准包保�
   await expect(page.getByLabel('源码预览')).toContainText('component NewCard on node')
   await expect(page.getByLabel('源码预览')).toContainText('山茶歇室')
   await expect(page.getByLabel('源码预览')).toContainText('action PourTea')
+  await expect(page.getByLabel('源码预览')).toContainText('let roll = random(1, 100)')
 
   // 阶段 4：一键试运行临时沙盒并跳转世界工作台。
   await button(page, '试运行').click()

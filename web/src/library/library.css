@@ -451,6 +451,65 @@
   border-color: rgb(229 107 111 / 40%);
   background: var(--danger-soft);
 }
+.lib-flow-steps {
+  display: grid;
+}
+.lib-step-wrap {
+  display: grid;
+}
+.lib-step-connector {
+  width: 2px;
+  height: 14px;
+  margin-left: 22px;
+  background: var(--border-strong);
+}
+.lib-step-card {
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  background: var(--bg-elev);
+}
+.lib-step-card.step-guard { border-left-color: var(--accent); }
+.lib-step-card.step-random { border-left-color: var(--info); }
+.lib-step-card.step-let { border-left-color: var(--muted); }
+.lib-step-card.step-write { border-left-color: var(--ok); }
+.lib-step-card.step-emit { border-left-color: #c792ea; }
+.lib-step-card.step-raw { border-left-color: var(--dim); }
+.lib-step-num {
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--bg);
+  background: var(--muted);
+}
+.lib-step-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.lib-add-step-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-input);
+}
+.lib-add-step-bar button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
 @media (max-width: 960px) {
   .lib-editor-grid.with-source,
   .lib-comp-layout,

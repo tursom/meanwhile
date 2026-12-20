@@ -6,6 +6,8 @@ import {
   type BuilderCondition, type BuilderEffect, type SimpleActionSpec,
 } from './mwBlocks'
 import { ActionVisualView } from './ActionVisualView'
+import { LogicFlowEditor } from './LogicFlowEditor'
+import { isBulkInitAction } from './mwLogic'
 
 const EMPTY_COND: BuilderCondition = { kind: 'has', target: 'actor', component: '', field: '', value: '' }
 const EMPTY_EFF: BuilderEffect = { kind: 'set_field', target: 'actor', component: '', field: '', value: '', eventName: '' }
@@ -20,6 +22,7 @@ export function RulesBuilder({
   const flow = useMemo(() => buildFlowGraph(draft), [draft])
   const [selectedBlockId, setSelectedBlockId] = useState('')
   const [builderOpen, setBuilderOpen] = useState(false)
+  const [viewModeOverrides, setViewModeOverrides] = useState<Record<string, 'cards' | 'logic'>>({})
 
   const componentNames = useMemo(() => draft.components.map(c => c.name), [draft.components])
   const eventNames = useMemo(() => draft.rawBlocks.filter(b => b.kind === 'event').map(b => b.name), [draft.rawBlocks])
@@ -231,22 +234,51 @@ export function RulesBuilder({
         {items.map(block => {
           const labelMatch = block.kind === 'action' ? block.source.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/) : null
           const displayLabel = labelMatch ? labelMatch[1] : ''
+          const supportsLogic = block.kind === 'action' || block.kind === 'on'
+          const defaultMode: 'cards' | 'logic' = block.kind === 'action' && isBulkInitAction(block.source) ? 'cards' : 'logic'
+          const mode = viewModeOverrides[block.id] ?? defaultMode
+          const jumpToEvent = (eventName: string) => {
+            const target = draft.rawBlocks.find(b => b.kind === 'on' && b.name === eventName)
+            if (target) setSelectedBlockId(target.id)
+          }
+          const updateSource = (nextSource: string) => onChange(prev => ({
+            ...prev,
+            rawBlocks: prev.rawBlocks.map(b => (b.id === block.id ? { ...b, source: nextSource } : b)),
+          }))
           return <details className="lib-block-card" key={block.id} open={selectedBlockId === block.id}>
             <summary className="between">
               <span className="row" style={{ gap: 8 }}>
                 <strong>{displayLabel || block.name}</strong>
                 {displayLabel && <span className="chip">{block.name}</span>}
               </span>
-              <small className="muted">{block.kind === 'action' ? '展开可视化编辑' : block.preview}</small>
+              <small className="muted">
+                {block.kind === 'action'
+                  ? (mode === 'cards' ? '实体卡片视图' : '逻辑步骤流')
+                  : block.kind === 'on'
+                    ? '事件联动步骤流'
+                    : block.preview}
+              </small>
             </summary>
-            {block.kind === 'action' ? (
-              <ActionVisualView
-                source={block.source}
-                onUpdateSource={nextSource => onChange(prev => ({
-                  ...prev,
-                  rawBlocks: prev.rawBlocks.map(b => (b.id === block.id ? { ...b, source: nextSource } : b)),
-                }))}
-              />
+            {supportsLogic ? (
+              <div className="stack" style={{ gap: 10 }}>
+                {block.kind === 'action' && isBulkInitAction(block.source) && (
+                  <div className="row" style={{ gap: 6 }}>
+                    <button className="lib-filter-pill" aria-pressed={mode === 'cards'}
+                      onClick={() => setViewModeOverrides(m => ({ ...m, [block.id]: 'cards' }))}>
+                      实体卡片视图
+                    </button>
+                    <button className="lib-filter-pill" aria-pressed={mode === 'logic'}
+                      onClick={() => setViewModeOverrides(m => ({ ...m, [block.id]: 'logic' }))}>
+                      逻辑步骤流
+                    </button>
+                  </div>
+                )}
+                {mode === 'cards' ? (
+                  <ActionVisualView source={block.source} onUpdateSource={updateSource}/>
+                ) : (
+                  <LogicFlowEditor source={block.source} draft={draft} onUpdateSource={updateSource} onJumpToEvent={jumpToEvent}/>
+                )}
+              </div>
             ) : (
               <pre>{block.source}</pre>
             )}
