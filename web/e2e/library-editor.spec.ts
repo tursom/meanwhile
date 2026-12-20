@@ -91,3 +91,50 @@ test('从内置剧本只读打开并另存为用户资源包，原标准包保�
   await expect(page.locator('.active-save')).toContainText('试玩-nightbus-')
   await expect(page.getByRole('button', { name: '世界工作台' })).toHaveAttribute('aria-current', 'page')
 })
+
+test('无 .mw 源码的 YAML 用户包也可以直接用可视化编辑器打开并保存', async ({ page }) => {
+  await login(page)
+  await button(page, '资源库').click()
+  await page.getByLabel('蓝图 YAML / JSON').fill(`format: meanwhile.blueprint/2
+pack: {id: my.yaml_story, version: 1}
+requires: [{id: std.spatial, version: 1}]
+components:
+  Character:
+    target: node
+    fields:
+      role: {type: str}
+actions:
+  Start:
+    required_perm: write
+    body:
+      - op: create_node
+        bind: n0
+        id: '"scene_gate"'
+        components:
+          std.spatial.Scene: {name: '"山门"'}
+      - op: create_node
+        bind: n1
+        id: '"scene_hall"'
+        components:
+          std.spatial.Scene: {name: '"大殿"'}
+      - op: create_edge
+        bind: e0
+        id: '"route_gate_hall"'
+        from: n0
+        to: n1
+        components:
+          std.spatial.Passage: {open: 'true'}
+          std.spatial.Route: {a: n0, b: n1, bidirectional: 'true'}
+`)
+  await button(page, '编译并保存').click()
+  await expect(page.getByText('my.yaml_story 已通过编译并保存')).toBeVisible()
+
+  const card = page.locator('.lib-pack-card').filter({ hasText: 'my.yaml_story' })
+  await card.getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(page.getByRole('img', { name: '开局地点与路线画布' })).toBeVisible()
+  await button(page, '新增地点').click()
+  await page.getByRole('tab', { name: /简介与主持手册/ }).click()
+  await page.getByLabel('故事中文标题').fill('山门旧事')
+  await button(page, '保存').click()
+  await expect(page.getByText('my.yaml_story 已通过编译并保存')).toBeVisible()
+})
