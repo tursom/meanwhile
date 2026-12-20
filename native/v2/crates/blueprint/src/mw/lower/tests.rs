@@ -2,6 +2,148 @@ use crate::mw::{check_calls, parse, Document};
 use serde_json::json;
 
 #[test]
+fn enum_declarations_and_typed_defaults_keep_the_legacy_wire_shape() {
+    let source = r#"pack demo.ui @1 use base.data @1
+        enum State { idle, active, "old-value", }
+        open enum Kind { basic }
+        extend enum base.data::Slot { hat, 'old slot' }
+        component Job on node {
+            state: State = .idle,
+            kind: Kind? = demo.ui::Kind.basic,
+            slots: [base.data::Slot?]? = [.hat, null, base.data::Slot.head, "old slot"],
+            label: str = "State.active"
+        }
+        facet Context ordinary { state: demo.ui::State = State.active }
+        guide { focus: { current: State? default State.idle } }"#;
+    let doc = parse(source).unwrap();
+    assert_eq!(
+        doc.doc["enums"]["State"]["values"],
+        json!(["idle", "active", "old-value"])
+    );
+    assert_eq!(
+        doc.doc["enums"]["Kind"],
+        json!({"open":true, "values":["basic"]})
+    );
+    assert_eq!(
+        doc.doc["extend_enums"]["base.data.Slot"]["values"],
+        json!(["hat", "old slot"])
+    );
+    let fields = &doc.doc["components"]["Job"]["fields"];
+    assert_eq!(fields["state"]["default"], "idle");
+    assert_eq!(fields["kind"]["default"], "basic");
+    assert_eq!(
+        fields["slots"]["default"],
+        json!(["hat", null, "head", "old slot"])
+    );
+    assert_eq!(fields["label"]["default"], "State.active");
+    assert_eq!(
+        doc.doc["scope_facets"]["Context"]["fields"]["state"]["default"],
+        "active"
+    );
+    assert_eq!(doc.doc["guide"]["focus"]["current"]["default"], "idle");
+    doc.blueprint().unwrap();
+}
+
+#[test]
+fn enum_defaults_reject_type_erasure_including_list_items_and_focus() {
+    for declaration in [
+        "component Job on node { state: State = Other.idle }",
+        "component Job on node { state: State? = other.ui::State.idle }",
+        "component Job on node { state: other.ui::State = State.idle }",
+        "component Job on node { states: [a::State?] = [null, b::State.idle] }",
+        "component Job on node { states: [State] = .idle }",
+        "component Job on node { label: str = .idle }",
+        "component Job on node { labels: [str?] = [State.idle] }",
+        "facet Context ordinary { state: State = Other.idle }",
+        "guide { focus: { current: State? default Other.idle } }",
+        "guide { focus: { current: node default .idle } }",
+    ] {
+        let source =
+            format!("pack demo.ui @1 enum State {{ idle }} enum Other {{ idle }} {declaration}");
+        let error = parse(&source).unwrap_err();
+        assert!(error.message.contains("enum"), "{declaration}: {error}");
+    }
+}
+
+#[test]
+fn enum_symbols_are_reserved_expressions_even_inside_match_patterns() {
+    let doc = parse(
+        r#"pack demo.ui @1 use base.data @1
+           enum State { idle, active }
+           fn next(state: State) -> State {
+               return match state { .idle | State.active => State.idle, _ => .active }
+           }
+           view V(slot: base.data::Slot) { project {
+               code: match slot { base.data::Slot.head | "old slot" => 1, _ => 0 },
+               ok: slot == base.data::Slot.head,
+               legacy: "State.idle"
+           } }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        doc.doc["predicates"]["next"]["expr"],
+        r#"__mw_resultnext(__mw_match(p00000, __mw_case(__mw_enum("", "idle"), __mw_enum("State", "active")), __mw_enum("State", "idle"), __mw_case(), __mw_enum("", "active")))"#
+    );
+    let fields = &doc.doc["views"]["V"]["body"][0]["fields"];
+    assert_eq!(
+        fields["code"],
+        r#"__mw_match(slot, __mw_case(__mw_enum("base.data.Slot", "head"), "old slot"), 1, __mw_case(), 0)"#
+    );
+    assert_eq!(
+        fields["ok"],
+        r#"slot == __mw_enum("base.data.Slot", "head")"#
+    );
+    assert_eq!(fields["legacy"], r#""State.idle""#);
+    assert!(doc.external_calls.is_empty());
+    doc.blueprint().unwrap();
+}
+
+#[test]
+fn enum_initializers_and_inline_arguments_preserve_symbol_identity() {
+    let doc = parse(
+        "pack p @1
+         enum State { source, target }
+         component Job on node { state: State }
+         node job { Job { state: .source } }
+         action Change(state: State) on Job requires write { set self:Job.state = state }
+         action Run(job: node) requires write { call job:Job.Change(State.target) }
+         event Changed(state: State)
+         on Changed when event.state == .target { check true }",
+    )
+    .unwrap();
+    let actions = &doc.doc["actions"];
+    assert_eq!(
+        actions["Initialize"]["body"][0]["components"]["Job"]["state"],
+        r#"__mw_enum("", "source")"#
+    );
+    assert_eq!(
+        actions["Run"]["body"][1]["value"],
+        r#"__mw_enum("State", "target")"#
+    );
+    assert_eq!(
+        doc.doc["reactions"][0]["where"],
+        r#"event.state == __mw_enum("", "target")"#
+    );
+}
+
+#[test]
+fn enum_patterns_are_not_arbitrary_expressions_or_source_calls() {
+    for expr in [
+        "match state { .idle | .idle => 1 }",
+        "match state { State.idle => 1, State.idle => 2 }",
+        "match state { next(state) => 1 }",
+        "match state { event.state => 1 }",
+        "match state { .idle + 1 => 1 }",
+        "__mw_enum('State', 'idle')",
+        "other::__mw_enum('State', 'idle')",
+        "State.idle()",
+    ] {
+        let source = format!("pack p @1 view V(state: State) {{ project {{ value: {expr} }} }}");
+        assert!(parse(&source).is_err(), "{expr}");
+    }
+}
+
+#[test]
 fn forward_members_keep_positional_order_and_inline_at_the_use_site() {
     let doc = parse(
         "pack p @1

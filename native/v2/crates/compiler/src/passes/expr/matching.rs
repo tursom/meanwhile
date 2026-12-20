@@ -15,6 +15,8 @@ impl Coverage {
     fn complete(&self, ty: &Ty, enums: &EnumTable) -> bool {
         match ty {
             Ty::Bool => self.booleans == [true, true],
+            // Only the second migration pass has the source member set.
+            Ty::UnboundOld => true,
             Ty::Enum(kind) => enums
                 .get(&kind.name)
                 .is_some_and(|spec| !spec.open && spec.values == self.strings),
@@ -35,11 +37,25 @@ impl Coverage {
                     !std::mem::replace(&mut self.booleans[flag as usize], true),
                 )
             }
-            _ if token.starts_with(['\'', '"']) => {
-                let text = string(token)?;
+            _ if token == "__mw_enum" || token.starts_with(['\'', '"']) => {
+                let (text, explicit) = if token == "__mw_enum" {
+                    parser.expect("(")?;
+                    parser.enum_symbol()?
+                } else {
+                    (string(token)?, None)
+                };
                 match ty.required() {
-                    Ty::Str | Ty::Literals(_) => {}
+                    Ty::UnboundOld => {}
+                    Ty::Str | Ty::Literals(_) if token != "__mw_enum" => {}
                     Ty::Enum(kind) => {
+                        if let Some(name) = explicit {
+                            if name != kind.name {
+                                return Err(bad(format!(
+                                    "expected enum {}, got {name}",
+                                    kind.name
+                                )));
+                            }
+                        }
                         if !parser
                             .comparison_enums(ty.source_enum())
                             .get(&kind.name)
@@ -50,6 +66,9 @@ impl Coverage {
                                 kind.name
                             )));
                         }
+                    }
+                    _ if token == "__mw_enum" => {
+                        return Err(bad("enum pattern requires an enum subject"))
                     }
                     _ => return Err(bad("string pattern does not match subject type")),
                 }
@@ -90,13 +109,20 @@ impl Coverage {
 
 impl Parser<'_, '_> {
     pub(super) fn match_arms(&mut self, has_subject: bool, dst: Reg, depth: usize) -> Parsed<Ty> {
+        let start = self.out.ops.len();
         let subject = if has_subject {
             let ty = self.expression(dst, 1, depth)?;
+            if matches!(ty.required(), Ty::EnumSymbols(_)) {
+                return Err(bad("cannot infer enum type of match subject"));
+            }
             self.expect(",")?;
             Some(ty)
         } else {
             None
         };
+        let packed = subject
+            .as_ref()
+            .and_then(|ty| packed_field(&mut self.out.ops[start..], ty));
         let mut coverage = Coverage::default();
         let mut exits = Vec::new();
         let mut result: Option<Ty> = None;
@@ -113,7 +139,12 @@ impl Parser<'_, '_> {
                     let scratch = reg(dst, 1)?;
                     loop {
                         let value = coverage.literal(self, ty)?;
-                        self.out.emit(LoadConst(scratch, value))?;
+                        self.out.emit(match (packed, value) {
+                            (Some((comp, idx)), Value::Str(member)) => {
+                                EnumLiteral(scratch, comp, idx, member)
+                            }
+                            (_, value) => LoadConst(scratch, value),
+                        })?;
                         self.out.emit(Eq(scratch, dst, scratch))?;
                         hits.push(self.out.ops.len());
                         self.out.emit(JumpIfTrue(scratch, 0))?;

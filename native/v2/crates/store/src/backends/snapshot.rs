@@ -73,6 +73,15 @@ impl ColdSnapshot {
     }
 }
 impl Snapshot for ColdSnapshot {
+    fn enum_codec(&self) -> Option<&crate::EnumCodec> {
+        self.root.enum_codec()
+    }
+    fn packed_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Arc<Node>>> {
+        self.read(|l| self.root.packed_node_at(scope, id, l))
+    }
+    fn packed_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Arc<Edge>>> {
+        self.read(|l| self.root.packed_edge_at(scope, id, l))
+    }
     fn blueprint_lock(&self) -> Option<&crate::BlueprintLock> {
         self.root.blueprint_lock()
     }
@@ -108,13 +117,13 @@ impl Snapshot for ColdSnapshot {
         self.root.scope_root_hash(scope)
     }
     fn read_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Node>> {
-        Ok(self.read_node_arc(scope, id)?.as_deref().cloned())
+        Ok(self.read_node_arc(scope, id)?.map(Arc::unwrap_or_clone))
     }
     fn read_node_arc(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Arc<Node>>> {
         self.read(|l| self.root.node_at(scope, id, l))
     }
     fn read_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Edge>> {
-        Ok(self.read_edge_arc(scope, id)?.as_deref().cloned())
+        Ok(self.read_edge_arc(scope, id)?.map(Arc::unwrap_or_clone))
     }
     fn read_edge_arc(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Arc<Edge>>> {
         self.read(|l| self.root.edge_at(scope, id, l))

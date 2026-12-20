@@ -362,20 +362,77 @@ impl<'t, 'a> Parser<'t, 'a> {
         Ok(())
     }
 
-    fn literal(&mut self, depth: usize) -> PResult<Value> {
-        match self.text() {
-            "[" => {
-                if depth >= MAX_DEPTH {
-                    return Err(self.here().span.error("source nesting limit exceeded"));
-                }
-                self.pos += 1;
-                let mut values = Vec::new();
-                self.items("]", |p, _| {
-                    values.push(p.literal(depth + 1)?);
-                    Ok(())
-                })?;
-                Ok(Value::Array(values))
+    // Shared by expressions, match alternatives and typed defaults. Leave
+    // event fields, endpoint calls and ordinary qualified calls to primary().
+    fn enum_symbol(&mut self) -> PResult<Option<(String, &'a str)>> {
+        if self.eat(".") {
+            return Ok(Some((String::new(), self.ident()?)));
+        }
+        if !is_ident(self.text()) || !matches!(self.peek(1).text, "." | "::") {
+            return Ok(None);
+        }
+        let start = self.pos;
+        let name = self.name()?;
+        if name == "event" || self.text() != "." || self.peek(2).text == "(" {
+            self.pos = start;
+            return Ok(None);
+        }
+        self.pos += 1;
+        Ok(Some((name, self.ident()?)))
+    }
+
+    // Defaults have no expression slot on the wire. Check nominal identity
+    // before storing a string; only the compiler has the merged member set.
+    fn default_value(&mut self, ty: &str, depth: usize) -> PResult<Value> {
+        let ty = ty
+            .strip_prefix("optional(")
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(ty);
+        let span = self.here().span;
+        if self.eat("[") {
+            if depth >= MAX_DEPTH {
+                return Err(span.error("source nesting limit exceeded"));
             }
+            let element = ty
+                .strip_prefix("list(")
+                .and_then(|s| s.strip_suffix(')'))
+                .ok_or_else(|| span.error("list default requires a list type"))?;
+            let mut values = Vec::new();
+            self.items("]", |p, _| {
+                values.push(p.default_value(element, depth + 1)?);
+                Ok(())
+            })?;
+            return Ok(Value::Array(values));
+        }
+        let Some((name, member)) = self.enum_symbol()? else {
+            return self.literal();
+        };
+        if ty.contains('(')
+            || matches!(
+                ty,
+                "str" | "bool" | "int" | "float" | "decimal" | "rational" | "ref"
+            )
+        {
+            return Err(span.error(format!("enum default requires an enum type, got {ty}")));
+        }
+        if !name.is_empty() && name != ty {
+            // A short type always denotes the current package, never an import.
+            let package = self.unit.parsed.header["pack"]["id"].as_str();
+            // Isolated editor recovery has no manifest; defer the owner check.
+            let same = |qualified: &str, short: &str| {
+                qualified.rsplit_once('.').is_some_and(|(owner, local)| {
+                    package.is_none_or(|p| p == owner) && local == short
+                })
+            };
+            if !same(&name, ty) && !same(ty, &name) {
+                return Err(span.error(format!("expected enum {ty}, got {name}")));
+            }
+        }
+        Ok(member.into())
+    }
+
+    fn literal(&mut self) -> PResult<Value> {
+        match self.text() {
             s if s.starts_with(['\'', '"']) => Ok(self.string()?.into()),
             s @ ("true" | "false" | "null") => {
                 self.pos += 1;

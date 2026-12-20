@@ -1,9 +1,63 @@
 use super::*;
+use crate::blueprint::enum_layout_for;
 use crate::indexes::Row;
 use crate::BlueprintLock;
-use meanwhile_blueprint::BlueprintDoc;
+use meanwhile_blueprint::{is_identifier, BlueprintDoc, CompiledEnum, EnumTable};
 use sha2::Digest;
 use std::collections::BTreeSet;
+
+// Locks store documents by pack ID, not in dependency order. Merge extensions
+// after all declarations, including when loading without a compiled program.
+#[derive(Default)]
+struct LockEnums {
+    declared: EnumTable,
+    extensions: Vec<(String, Vec<String>)>,
+}
+
+impl LockEnums {
+    fn collect(&mut self, doc: &mut BlueprintDoc) -> Result<(), KernelError> {
+        for (name, spec) in std::mem::take(&mut doc.enums) {
+            let count = spec.values.len();
+            let item = CompiledEnum {
+                open: spec.open,
+                values: spec.values.into_iter().collect(),
+            };
+            let key = format!("{}.{name}", doc.pack.id);
+            if !is_identifier(&name)
+                || count == 0
+                || item.values.len() != count
+                || self.declared.insert(key, item).is_some()
+            {
+                return Err(invalid("invalid locked enum"));
+            }
+        }
+        for (name, ext) in std::mem::take(&mut doc.extend_enums) {
+            if ext.values.is_empty()
+                || name
+                    .rsplit_once('.')
+                    .is_none_or(|(owner, _)| owner == doc.pack.id)
+            {
+                return Err(invalid("invalid locked enum extension"));
+            }
+            self.extensions.push((name, ext.values));
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<EnumTable, KernelError> {
+        for (name, values) in self.extensions {
+            let target = self
+                .declared
+                .get_mut(&name)
+                .filter(|item| item.open)
+                .ok_or_else(|| invalid("unknown or closed locked enum"))?;
+            if values.into_iter().any(|value| !target.values.insert(value)) {
+                return Err(invalid("duplicate locked enum member"));
+            }
+        }
+        Ok(self.declared)
+    }
+}
 
 impl Metadata {
     pub fn lock_id(&self) -> Option<Hash32> {
@@ -21,12 +75,20 @@ impl Metadata {
                 "target blueprint mismatch",
             ));
         }
-        Self::new(packs, bridges).bind(lock)
+        Self::new(packs, bridges).bind_checked(lock, Some(&packs.enums))
+    }
+
+    pub fn bind(self, lock: BlueprintLock) -> Result<Arc<Self>, KernelError> {
+        self.bind_checked(lock, None)
     }
 
     /// Both fresh and restored locks go through these structural checks. The
     /// compiler remains responsible for verifying the program digest at use.
-    pub fn bind(mut self, lock: BlueprintLock) -> Result<Arc<Self>, KernelError> {
+    fn bind_checked(
+        mut self,
+        lock: BlueprintLock,
+        compiled: Option<&EnumTable>,
+    ) -> Result<Arc<Self>, KernelError> {
         let bad = || invalid("inconsistent blueprint lock");
         let names: BTreeMap<_, _> = self
             .locks
@@ -48,8 +110,10 @@ impl Metadata {
         }
         let mut dependencies = BTreeMap::new();
         let mut components = 0;
+        let mut enums = LockEnums::default();
         for raw in &lock.docs {
-            let doc = BlueprintDoc::from_json(raw)?;
+            let mut doc = BlueprintDoc::from_json(raw)?;
+            enums.collect(&mut doc)?;
             if names.get(doc.pack.id.as_str()) != Some(&doc.pack.version)
                 || doc
                     .requires
@@ -90,6 +154,38 @@ impl Metadata {
         if !dependencies.is_empty() || components != lock.layout.len() {
             return Err(bad());
         }
+        let enums = enums.finish()?;
+        if compiled.is_some_and(|table| table != &enums) {
+            return Err(KernelError::new(
+                ErrorCode::VersionConflict,
+                "target enum mismatch",
+            ));
+        }
+        // Only inherited locks may contain retired members or whole enums.
+        // Without the predecessor we can verify coverage, but not their origin.
+        for (name, values) in &lock.enum_layout {
+            let active = enums.get(name);
+            let mut seen = BTreeSet::new();
+            if name
+                .rsplit_once('.')
+                .is_none_or(|(owner, local)| !names.contains_key(owner) || !is_identifier(local))
+                || values.is_empty()
+                || values
+                    .iter()
+                    .any(|v| v.trim().is_empty() || !seen.insert(v))
+                || active.is_some_and(|spec| spec.values.iter().any(|v| !seen.contains(v)))
+                || (!lock.inherited && active.is_none_or(|spec| spec.values.iter().ne(values)))
+            {
+                return Err(bad());
+            }
+        }
+        if enums
+            .keys()
+            .any(|name| !lock.enum_layout.contains_key(name))
+        {
+            return Err(bad());
+        }
+        self.set_enum_layout(&lock.enum_layout, &enums)?;
         // The metadata cache is derived from compilation. Bind its exact
         // contents to every root, including the schema used for adjacency.
         let bytes = rmp_serde::to_vec(&self).map_err(|_| bad())?;
@@ -129,6 +225,15 @@ impl Metadata {
             })
         {
             return Err(invalid("incompatible blueprint layout or component target"));
+        }
+        if old.enum_layout != new.enum_layout {
+            let mut enums = LockEnums::default();
+            for raw in &new.docs {
+                enums.collect(&mut BlueprintDoc::from_json(raw)?)?;
+            }
+            if enum_layout_for(&enums.finish()?, Some(&old.enum_layout)) != new.enum_layout {
+                return Err(invalid("incompatible blueprint enum layout"));
+            }
         }
         Ok(())
     }

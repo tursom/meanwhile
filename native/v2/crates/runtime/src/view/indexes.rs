@@ -55,7 +55,7 @@ impl View<'_> {
         }
         plan.ops.iter().all(|op| match op {
             ExprOp::HasComp(_, _, comp) => !g.hidden_comps.contains(comp),
-            ExprOp::GetField(_, _, comp, i) => plan
+            ExprOp::GetField(_, _, comp, i) | ExprOp::GetEnumField(_, _, comp, i) => plan
                 .fields
                 .get(usize::from(*i))
                 .is_some_and(|name| field_allowed(g, *comp, name)),

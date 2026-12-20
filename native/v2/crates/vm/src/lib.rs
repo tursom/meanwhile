@@ -32,6 +32,23 @@ pub trait EvalContext {
         comp: CompTypeId,
         field: &str,
     ) -> Result<Value, KernelError>;
+    /// Local contexts without a storage dictionary compare logical names.
+    fn get_enum_field(
+        &self,
+        target: EntityRef,
+        comp: CompTypeId,
+        field: &str,
+    ) -> Result<Value, KernelError> {
+        self.get_field(target, comp, field)
+    }
+    fn enum_literal(
+        &self,
+        _comp: CompTypeId,
+        _field: &str,
+        member: &str,
+    ) -> Result<Value, KernelError> {
+        Ok(Value::Str(member.to_owned()))
+    }
     /// Must authorize both endpoints as well as the edge itself.
     fn edge_endpoints(&self, _edge: EntityRef) -> Result<(EntityRef, EntityRef), KernelError> {
         Err(KernelError::new(
@@ -374,7 +391,14 @@ impl ScalarVm {
                     let has = ctx.has_comp(entity(read(r)?)?, comp)?;
                     (d, Cow::Owned(Value::Bool(has)))
                 }
-                GetField(d, r, comp, i) => {
+                EnumLiteral(d, comp, i, ref member) => {
+                    let field = plan
+                        .fields
+                        .get(usize::from(i))
+                        .ok_or_else(|| invalid("unknown field index"))?;
+                    (d, Cow::Owned(ctx.enum_literal(comp, field, member)?))
+                }
+                GetField(d, r, comp, i) | GetEnumField(d, r, comp, i) => {
                     index(d)?;
                     let field = plan
                         .fields
@@ -382,7 +406,11 @@ impl ScalarVm {
                         .ok_or_else(|| invalid("unknown field index"))?;
                     (
                         d,
-                        Cow::Owned(ctx.get_field(entity(read(r)?)?, comp, field)?),
+                        Cow::Owned(if matches!(op, GetEnumField(..)) {
+                            ctx.get_enum_field(entity(read(r)?)?, comp, field)?
+                        } else {
+                            ctx.get_field(entity(read(r)?)?, comp, field)?
+                        }),
                     )
                 }
                 Add(d, a, b) => (d, Cow::Owned(add(read(a)?, read(b)?)?)),

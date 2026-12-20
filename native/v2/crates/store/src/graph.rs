@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod adjacency;
+mod enums;
+pub use enums::Codec as EnumCodec;
 mod evolution;
 mod migration;
 mod patches;
@@ -26,6 +28,11 @@ pub(crate) struct Metadata {
     pub bridges: Vec<BridgeSpec>,
     bridges_hash: Hash32,
     schemas: BTreeMap<CompTypeId, CompiledCompSchema>,
+    // Unlocked stores also compare the serialized metadata on reopen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enum_encoding: Option<u8>,
+    #[serde(skip)]
+    enums: enums::Codec,
     #[serde(skip)]
     pub blueprint: Option<Binding>,
 }
@@ -159,6 +166,12 @@ impl Metadata {
             bridges_hash: bridges.digest(),
             bridges,
             schemas: packs.comp_schemas.clone(),
+            enum_encoding: (!packs.enums.is_empty()).then_some(1),
+            enums: enums::Codec::new(
+                &packs.comp_schemas,
+                &crate::BlueprintLock::enum_layout_for(packs, None),
+                &packs.enums,
+            ),
             blueprint: None,
         }
     }
@@ -203,7 +216,8 @@ impl Root {
         let staged = patches::prepare(base, &meta.schemas, std::mem::take(&mut changes.patches))?;
         for ((scope, id), node) in staged.nodes {
             let nodes = &mut self.scope(scope).nodes;
-            if let Some(node) = node {
+            if let Some(mut node) = node {
+                meta.enums.encode(&mut node.components)?;
                 nodes.insert(id, Arc::new(node));
             } else {
                 nodes.resolve_key(&id, true, loader)?;
@@ -212,7 +226,8 @@ impl Root {
         }
         for ((scope, id), edge) in staged.edges {
             let graph = self.scope(scope);
-            if let Some(edge) = edge {
+            if let Some(mut edge) = edge {
+                meta.enums.encode(&mut edge.components)?;
                 graph.put_edge(edge, &meta, loader)?;
             } else {
                 graph.edges.resolve_key(&id, true, loader)?;

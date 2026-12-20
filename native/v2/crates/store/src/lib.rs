@@ -16,7 +16,8 @@ mod read_cache;
 #[cfg(feature = "graph-metrics")]
 pub use metrics::{graph_metrics, graph_profile, patch_bytes, BlockStats, GraphProfile};
 
-pub use blueprint::{BlueprintChange, BlueprintLock};
+pub use blueprint::{BlueprintChange, BlueprintLock, EnumLayout};
+pub use graph::EnumCodec;
 pub use meanwhile_model::{Direction, IndexHit};
 pub use memory::backends::migration;
 #[cfg(feature = "graph-metrics")]
@@ -82,6 +83,17 @@ fn unsupported() -> KernelError {
 }
 
 pub trait Snapshot: Send + Sync {
+    /// When present, packed reads keep component enum fields as integer IDs.
+    /// Use only with this snapshot's codec; ordinary reads expose member names.
+    fn enum_codec(&self) -> Option<&EnumCodec> {
+        None
+    }
+    fn packed_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Arc<Node>>, KernelError> {
+        self.read_node_arc(scope, id)
+    }
+    fn packed_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Arc<Edge>>, KernelError> {
+        self.read_edge_arc(scope, id)
+    }
     fn blueprint_lock(&self) -> Option<&BlueprintLock> {
         None
     }

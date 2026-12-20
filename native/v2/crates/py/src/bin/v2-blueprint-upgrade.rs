@@ -39,6 +39,7 @@ fn genesis(raw: &[Value], packs: &CompiledPackSet) -> Result<BlueprintLock, Kern
         docs,
         roots,
         layout: packs.comp_by_name.clone(),
+        enum_layout: BlueprintLock::enum_layout_for(packs, None),
         digest: packs.pack_digest,
         inherited: false,
     })

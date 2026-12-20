@@ -78,7 +78,8 @@ impl Parser<'_, '_> {
             let field = p.ident()?;
             p.mark(format!("{owner}.fields.{field}"), t.span)?;
             p.expect(":")?;
-            let mut schema = json!({"type": p.type_name()?});
+            let ty = p.type_name()?;
+            let mut schema = json!({"type": ty});
             for bound in ["min", "max"] {
                 if p.eat(bound) {
                     schema[bound] = p.integer()?.into();
@@ -86,8 +87,8 @@ impl Parser<'_, '_> {
             }
             if p.eat("=") {
                 let start = p.here().span;
-                schema["default"] = p.literal(0)?;
-                if schema["type"] == "int" && schema["default"].is_f64() {
+                schema["default"] = p.default_value(&ty, 0)?;
+                if ty == "int" && schema["default"].is_f64() {
                     return Err(start.error("expected integer default"));
                 }
             }
@@ -125,8 +126,12 @@ impl Parser<'_, '_> {
         self.note(SourceRole::Body);
         self.expect("{")?;
         let mut values = Vec::new();
-        self.items("}", |p, _| {
-            values.push(p.string()?);
+        self.items("}", |p, t| {
+            values.push(if is_ident(t.text) {
+                p.ident()?.to_owned()
+            } else {
+                p.string()?
+            });
             Ok(())
         })?;
         if values.is_empty() {
@@ -200,9 +205,10 @@ impl Parser<'_, '_> {
         if self.text() == "[" {
             return Err(self.here().span.error("expected scalar focus type"));
         }
-        let mut spec = json!({"type": self.type_name()?});
+        let ty = self.type_name()?;
+        let mut spec = json!({"type": ty});
         if self.eat("default") {
-            spec["default"] = self.literal(0)?;
+            spec["default"] = self.default_value(&ty, 0)?;
         }
         if self.eat("from") {
             self.mark(format!("guide.focus.{name}.from_query"), self.here().span)?;

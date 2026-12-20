@@ -241,7 +241,11 @@ struct Fixture {
     snapshot: Box<dyn Snapshot>,
 }
 
-fn lock(docs: &[BlueprintDoc], packs: &CompiledPackSet, inherited: bool) -> BlueprintLock {
+fn lock(
+    docs: &[BlueprintDoc],
+    packs: &CompiledPackSet,
+    source: Option<&BlueprintLock>,
+) -> BlueprintLock {
     BlueprintLock {
         docs: docs
             .iter()
@@ -249,8 +253,9 @@ fn lock(docs: &[BlueprintDoc], packs: &CompiledPackSet, inherited: bool) -> Blue
             .collect(),
         roots: docs.iter().map(|d| d.pack.id.clone()).collect(),
         layout: packs.comp_by_name.clone(),
+        enum_layout: BlueprintLock::enum_layout_for(packs, source.map(|lock| &lock.enum_layout)),
         digest: packs.pack_digest,
-        inherited,
+        inherited: source.is_some(),
     }
 }
 
@@ -262,7 +267,7 @@ impl Fixture {
     fn with_items(source: &str, node: Option<Value>, edge: Option<Value>) -> Self {
         let docs = [doc(1, source)];
         let before = compile_pack_set(&docs).unwrap();
-        let db = MemoryBackend::new_locked(&before, vec![], lock(&docs, &before, false)).unwrap();
+        let db = MemoryBackend::new_locked(&before, vec![], lock(&docs, &before, None)).unwrap();
         let comp = before.comp_by_name["test.pkg.Item"];
         let scope = ScopeId("s".into());
         let mut patches = Vec::new();
@@ -334,6 +339,80 @@ impl Fixture {
     fn upgrade(&self, body: &str) -> ResultOf<Prepared> {
         self.prepare(&[doc(2, body)], &Options::default(), &token())
     }
+}
+
+#[test]
+fn packed_enum_fields_do_not_leak_through_views_or_bypass_permissions() {
+    use crate::view::{view, WorkingSetOverlay};
+    use meanwhile_compute::GraphView;
+    let source = "enums:
+  Status: {values: [ready, paused]}
+components:
+  Item:
+    target: any
+    fields: {state: {type: Status}, label: {type: str}}";
+    let item = |state| {
+        Value::Map(Fields::from([
+            ("state".into(), state),
+            ("label".into(), Value::Str("ready".into())),
+        ]))
+    };
+    let logical = item(Value::Str("ready".into()));
+    let f = Fixture::with_items(source, Some(logical.clone()), Some(logical.clone()));
+    let comp = f.before.comp_by_name["test.pkg.Item"];
+    let scope = ScopeId("s".into());
+    let id = NodeId("isolated".into());
+    let target = EntityRef::Persistent {
+        scope: scope.clone(),
+        id: EntityId::Node(id.clone()),
+    };
+    let edge = EdgeId("loop".into());
+    let packed = item(Value::Int(1));
+    let snap = f.snapshot.as_ref();
+    assert_eq!(
+        snap.packed_node(&scope, &id).unwrap().unwrap().components[&comp],
+        packed
+    );
+    assert_eq!(
+        snap.packed_edge(&scope, &edge).unwrap().unwrap().components[&comp],
+        packed
+    );
+    assert_eq!(
+        snap.read_edge(&scope, &edge).unwrap().unwrap().components[&comp],
+        logical
+    );
+    let mut auth = token();
+    let mut working = WorkingSetOverlay::new();
+    let check = |auth: &AuthorityToken, working: &WorkingSetOverlay, state, component| {
+        let v = view(snap, &f.before, auth, working, &[]).unwrap();
+        assert_eq!(v.enum_field(&target, comp, "state").unwrap(), state);
+        assert_eq!(v.component(target.clone(), comp).unwrap(), component);
+    };
+    check(&auth, &working, Some(Value::Int(1)), Some(logical.clone()));
+    auth.scope_grants.get_mut(&scope).unwrap().allowed_tags =
+        Some([("state".into(), ["ready".into()].into())].into());
+    check(&auth, &working, Some(Value::Int(1)), Some(logical));
+    let paused = item(Value::Str("paused".into()));
+    working
+        .components
+        .insert(target.clone(), [(comp, paused.clone())].into());
+    check(&auth, &working, None, None);
+    auth.scope_grants.get_mut(&scope).unwrap().allowed_tags = None;
+    check(&auth, &working, Some(Value::Int(0)), Some(paused));
+    auth.scope_grants
+        .get_mut(&scope)
+        .unwrap()
+        .redacted_fields
+        .insert(comp, ["state".into()].into());
+    check(
+        &auth,
+        &working,
+        None,
+        Some(Value::Map(Fields::from([(
+            "label".into(),
+            Value::Str("ready".into()),
+        )]))),
+    );
 }
 
 #[test]
@@ -703,7 +782,7 @@ fn store_publishes_transforms_and_attachments_with_all_target_indexes() {
             expected: f.snapshot.revision(),
             source: f.snapshot.blueprint_lock().unwrap().id(),
             packs: &after,
-            lock: lock(&docs, &after, true),
+            lock: lock(&docs, &after, f.snapshot.blueprint_lock()),
             patches: prepared.patches,
             rows: prepared.rows,
             rebuild: prepared.rebuild,

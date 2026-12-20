@@ -75,8 +75,9 @@ fn enum_params_and_overlays_use_the_locked_merged_members() {
 
 #[test]
 fn enum_writes_validate_parameters_and_computed_fields_before_publication() {
-    let c = Case::new(&[BASE, EXT]);
-    // Seed directly to simulate a malformed source independently of argument checks.
+    // A store cannot encode an unknown name. Give the source a real code,
+    // then simulate a malformed computed value by narrowing the runtime table.
+    let mut c = Case::new(&[BASE, &EXT.replace("[paused]", "[paused, bad]")]);
     c.seed(vec![
         c.put("a", []),
         c.put(
@@ -87,6 +88,12 @@ fn enum_writes_validate_parameters_and_computed_fields_before_publication() {
             )],
         ),
     ]);
+    assert!(Arc::make_mut(&mut c.packs)
+        .enums
+        .get_mut("test.base.Status")
+        .unwrap()
+        .values
+        .remove("bad"));
     let set = |state| {
         call(
             "test.base.Set",

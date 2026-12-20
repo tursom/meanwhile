@@ -31,7 +31,8 @@ impl Root {
         }
         let mut nodes = nodes(scope)?;
         nodes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        for node in nodes {
+        for mut node in nodes {
+            self.decode_node(&mut node)?;
             let entity = EntityRef::Persistent {
                 scope: scope.clone(),
                 id: EntityId::Node(node.id.clone()),
@@ -40,7 +41,8 @@ impl Root {
         }
         let mut edges = edges(scope)?;
         edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        for edge in edges {
+        for mut edge in edges {
+            self.decode_edge(&mut edge)?;
             let entity = EntityRef::Persistent {
                 scope: scope.clone(),
                 id: EntityId::Edge(edge.id.clone()),
@@ -60,7 +62,17 @@ impl Root {
         }
         Ok(())
     }
-    pub fn node_at(
+    fn decode_node(&self, node: &mut Arc<Node>) -> Result<(), KernelError> {
+        self.meta
+            .enums
+            .decode(node, |n| &n.components, |n| &mut n.components)
+    }
+    fn decode_edge(&self, edge: &mut Arc<Edge>) -> Result<(), KernelError> {
+        self.meta
+            .enums
+            .decode(edge, |e| &e.components, |e| &mut e.components)
+    }
+    pub fn packed_node_at(
         &self,
         scope: &ScopeId,
         id: &NodeId,
@@ -71,7 +83,7 @@ impl Root {
         };
         loader.load(s)?.nodes.read(id, loader)
     }
-    pub fn edge_at(
+    pub fn packed_edge_at(
         &self,
         scope: &ScopeId,
         id: &EdgeId,
@@ -81,6 +93,30 @@ impl Root {
             return Ok(None);
         };
         loader.load(s)?.edges.read(id, loader)
+    }
+    pub fn node_at(
+        &self,
+        scope: &ScopeId,
+        id: &NodeId,
+        loader: &mut impl Loader,
+    ) -> Result<Option<Arc<Node>>, KernelError> {
+        let mut result = self.packed_node_at(scope, id, loader)?;
+        if let Some(node) = &mut result {
+            self.decode_node(node)?;
+        }
+        Ok(result)
+    }
+    pub fn edge_at(
+        &self,
+        scope: &ScopeId,
+        id: &EdgeId,
+        loader: &mut impl Loader,
+    ) -> Result<Option<Arc<Edge>>, KernelError> {
+        let mut result = self.packed_edge_at(scope, id, loader)?;
+        if let Some(edge) = &mut result {
+            self.decode_edge(edge)?;
+        }
+        Ok(result)
     }
     pub fn audit_at(
         &self,
@@ -155,6 +191,15 @@ impl Root {
 }
 
 impl Snapshot for Block<Root> {
+    fn enum_codec(&self) -> Option<&crate::EnumCodec> {
+        (!self.meta.enums.is_empty()).then_some(&self.meta.enums)
+    }
+    fn packed_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Arc<Node>>, KernelError> {
+        self.packed_node_at(scope, id, &mut Resident)
+    }
+    fn packed_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Arc<Edge>>, KernelError> {
+        self.packed_edge_at(scope, id, &mut Resident)
+    }
     fn blueprint_lock(&self) -> Option<&crate::BlueprintLock> {
         self.meta.blueprint.as_ref().map(|b| &b.lock)
     }
@@ -190,32 +235,24 @@ impl Snapshot for Block<Root> {
         Ok(self.scopes.get(scope).map(Block::hash))
     }
     fn read_node(&self, scope: &ScopeId, id: &NodeId) -> Result<Option<Node>, KernelError> {
-        Ok(self.read_node_arc(scope, id)?.as_deref().cloned())
+        Ok(self.read_node_arc(scope, id)?.map(Arc::unwrap_or_clone))
     }
     fn read_node_arc(
         &self,
         scope: &ScopeId,
         id: &NodeId,
     ) -> Result<Option<Arc<Node>>, KernelError> {
-        Ok(self
-            .scopes
-            .get(scope)
-            .and_then(|s| s.nodes.get(id))
-            .cloned())
+        self.node_at(scope, id, &mut Resident)
     }
     fn read_edge(&self, scope: &ScopeId, id: &EdgeId) -> Result<Option<Edge>, KernelError> {
-        Ok(self.read_edge_arc(scope, id)?.as_deref().cloned())
+        Ok(self.read_edge_arc(scope, id)?.map(Arc::unwrap_or_clone))
     }
     fn read_edge_arc(
         &self,
         scope: &ScopeId,
         id: &EdgeId,
     ) -> Result<Option<Arc<Edge>>, KernelError> {
-        Ok(self
-            .scopes
-            .get(scope)
-            .and_then(|s| s.edges.get(id))
-            .cloned())
+        self.edge_at(scope, id, &mut Resident)
     }
     fn scan_adj(
         &self,

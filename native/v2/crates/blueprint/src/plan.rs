@@ -72,6 +72,10 @@ pub enum ExprOp {
         project: u16,
         resume: u16,
     },
+    /// Paired, comparison-only instructions. Resolve both operands in the
+    /// same snapshot dictionary; never return a physical code to a caller.
+    GetEnumField(Reg, Reg, CompTypeId, FieldIdx),
+    EnumLiteral(Reg, CompTypeId, FieldIdx, String),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

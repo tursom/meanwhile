@@ -86,6 +86,24 @@ impl EvalContext for Frame<'_, '_> {
     fn has_comp(&self, target: EntityRef, comp: CompTypeId) -> Result<bool, KernelError> {
         Ok(self.view.component(target, comp)?.is_some())
     }
+    fn get_enum_field(
+        &self,
+        target: EntityRef,
+        comp: CompTypeId,
+        field: &str,
+    ) -> Result<Value, KernelError> {
+        self.view
+            .enum_field(&target, comp, field)?
+            .ok_or_else(missing)
+    }
+    fn enum_literal(
+        &self,
+        comp: CompTypeId,
+        field: &str,
+        member: &str,
+    ) -> Result<Value, KernelError> {
+        self.view.enum_literal(comp, field, member)
+    }
     fn get_field(
         &self,
         target: EntityRef,

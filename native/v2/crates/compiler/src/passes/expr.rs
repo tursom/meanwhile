@@ -5,6 +5,7 @@ mod canonical;
 mod collections;
 mod matching;
 mod relations;
+mod symbols;
 mod syntax;
 pub(super) use canonical::normalize;
 
@@ -267,6 +268,30 @@ struct Parser<'a, 'p> {
     out: &'a mut Emitter<'p>,
 }
 
+// Specialize only a direct field read: a branch could jump past the last
+// GetField of a more complex expression and leave a logical name in dst.
+fn packed_field(ops: &mut [ExprOp], ty: &Ty) -> Option<(CompTypeId, FieldIdx)> {
+    if !matches!(ty.required(), Ty::Enum(_)) {
+        return None;
+    }
+    match ops {
+        [LoadSlot(..) | CallBuiltin(_, PureBuiltin::Coalesce, _), GetField(d, r, c, f)] => {
+            let field = (*c, *f);
+            ops[1] = GetEnumField(*d, *r, *c, *f);
+            Some(field)
+        }
+        _ => None,
+    }
+}
+
+fn packed_comparison(field: &mut [ExprOp], ty: &Ty, literal: &mut [ExprOp]) {
+    if let [LoadConst(reg, Value::Str(member))] = literal {
+        if let Some((comp, idx)) = packed_field(field, ty) {
+            literal[0] = EnumLiteral(*reg, comp, idx, std::mem::take(member));
+        }
+    }
+}
+
 fn reg(dst: Reg, increment: usize) -> Parsed<Reg> {
     let idx = dst.0 as usize + increment;
     if idx >= 64 {
@@ -305,6 +330,7 @@ impl<'a> Parser<'a, '_> {
         if depth > MAX_DEPTH {
             return Err(exhausted().into());
         }
+        let start = self.out.ops.len();
         let mut ty = self.atom(dst, depth + 1)?;
         let mut compared = false;
         while let Some(&op) = self.input.first() {
@@ -330,7 +356,13 @@ impl<'a> Parser<'a, '_> {
                 }
                 compared |= p == 4;
                 let rhs = reg(dst, 1)?;
+                let split = self.out.ops.len();
                 let other = self.expression(rhs, p + 1, depth + 1)?;
+                if matches!(op, "==" | "!=") {
+                    let (left, right) = self.out.ops[start..].split_at_mut(split - start);
+                    packed_comparison(left, &ty, right);
+                    packed_comparison(right, &other, left);
+                }
                 let enums = self.comparison_enums(ty.source_enum() || other.source_enum());
                 let (inst, result) = binary(op, dst, rhs, ty, other, enums)?;
                 self.out.emit(inst)?;
@@ -473,6 +505,7 @@ impl<'a> Parser<'a, '_> {
 
     fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Parsed<Ty> {
         match name {
+            "__mw_enum" => return self.enum_literal(dst),
             "__mw_collect" => return self.collection(dst, depth),
             "__mw_match" | "__mw_when" => return self.match_arms(name == "__mw_match", dst, depth),
             "__mw_source" | "__mw_target" | "__mw_exists" => {
@@ -644,10 +677,14 @@ impl<'a> Parser<'a, '_> {
             for ((param, ty), (actual, r)) in pred.params.iter().zip(types.into_iter().zip(&regs)) {
                 let expected = Ty::parse(ty)?;
                 expected.expect_in(&actual, &self.out.plan.enums)?;
-                let binding = if matches!(actual, Ty::Literals(_)) {
-                    expected.required().clone()
-                } else {
-                    actual
+                // Bind contextual literals to the parameter's nominal type.
+                // MW also enforces declared return types via identity calls.
+                let binding = match &actual {
+                    Ty::Literals(_) | Ty::EnumSymbols(_) => expected.required().clone(),
+                    Ty::Null | Ty::Optional(_) if matches!(expected.required(), Ty::Enum(_)) => {
+                        expected
+                    }
+                    _ => actual,
                 };
                 env.bindings.insert(param.clone(), (binding, *r));
             }

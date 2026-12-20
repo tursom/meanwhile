@@ -318,7 +318,7 @@ impl Lower<'_> {
         if call
             .args
             .iter()
-            .any(|e| !matches!(e.kind, "var" | "literal"))
+            .any(|e| !matches!(e.kind, "var" | "literal" | "enum"))
         {
             return Err(call
                 .span
@@ -327,7 +327,27 @@ impl Lower<'_> {
         let args = call
             .args
             .iter()
-            .map(|e| self.render(e, scope))
+            .enumerate()
+            .map(|(i, e)| {
+                // Bind shorthand at the call site. Otherwise textual substitution
+                // lets a field in the body infer a different same-spelled enum.
+                if i > 0 && e.kind == "enum" && e.name.starts_with('.') {
+                    let ty = &m.params[i - 1].1;
+                    let ty = ty
+                        .strip_prefix("optional(")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .unwrap_or(ty);
+                    let bound = Expr {
+                        span: e.span,
+                        kind: "enum",
+                        name: format!("{ty}{}", e.name),
+                        args: vec![],
+                    };
+                    self.render(&bound, scope)
+                } else {
+                    self.render(e, scope)
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
         if args.iter().any(|a| {
             matches!(

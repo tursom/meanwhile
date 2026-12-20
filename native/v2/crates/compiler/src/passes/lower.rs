@@ -72,6 +72,21 @@ impl<'a> Lower<'a, '_> {
     }
 
     fn infer(&mut self, env: &Env, path: &str, source: &str) -> Check<(ExprPlanId, Ty)> {
+        let (id, ty) = self.expression(env, path, source)?;
+        if matches!(ty.required(), Ty::EnumSymbols(_)) {
+            return Err(at(
+                error(
+                    ErrorCode::CompileError,
+                    "cannot infer enum type; use Enum.member",
+                ),
+                self.doc,
+                path,
+            ));
+        }
+        Ok((id, ty))
+    }
+
+    fn expression(&mut self, env: &Env, path: &str, source: &str) -> Check<(ExprPlanId, Ty)> {
         let locate = |e| at(e, self.doc, path);
         let (expr, ty) = expr::compile(
             expr::Scope::Rules(self.packs),
@@ -102,7 +117,7 @@ impl<'a> Lower<'a, '_> {
     }
 
     fn typed(&mut self, env: &Env, path: &str, source: &str, expected: Ty) -> Check<ExprPlanId> {
-        let (id, ty) = self.infer(env, path, source)?;
+        let (id, ty) = self.expression(env, path, source)?;
         expected
             .expect_in(&ty, &self.plan.enums)
             .map_err(|e| at(e, self.doc, path))?;
@@ -222,12 +237,14 @@ impl<'a> Lower<'a, '_> {
                 LoadSlot(_, SlotRef::CurrentNode | SlotRef::SelfEntity) => {}
                 LoadSlot(_, SlotRef::CurrentEdge) if schema.target == TargetKind::Edge => {}
                 LoadSlot(..) => return Err(unsupported("unbound slot in index filter")),
-                HasComp(_, _, id) | GetField(_, _, id, _) if id != target => {
+                HasComp(_, _, id) | GetField(_, _, id, _) | GetEnumField(_, _, id, _)
+                    if id != target =>
+                {
                     return Err(unsupported(
                         "index filters can only read the target component",
                     ));
                 }
-                GetField(_, _, _, field) => {
+                GetField(_, _, _, field) | GetEnumField(_, _, _, field) => {
                     // References can be redacted independently of writes to this
                     // row. Excluding them also rules out reads on other entities.
                     if field_type(schema, &plan.fields[usize::from(field)])?.contains_ref() {

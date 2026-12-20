@@ -3,7 +3,7 @@
 //! live in separate immutable namespaces and are shared across revisions.
 use super::*;
 use crate::blueprint::{doc_id, ABI};
-use crate::CompTypeId;
+use crate::{CompTypeId, EnumLayout};
 
 pub(super) const CONFIG_V4: &[u8] = b"config/4";
 
@@ -62,6 +62,25 @@ struct Manifest {
     layout: BTreeMap<String, CompTypeId>,
     digest: Hash32,
     inherited: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    enum_layout: EnumLayout,
+}
+
+#[cfg(test)]
+#[test]
+fn non_enum_manifest_keeps_the_six_field_wire_format() -> Result<()> {
+    let legacy = encode(&(
+        ABI,
+        vec![Hash32([1; 32])],
+        ["test"],
+        BTreeMap::from([("test.Item", CompTypeId(138))]),
+        Hash32([2; 32]),
+        false,
+    ))?;
+    let manifest: Manifest = decode(&legacy)?;
+    assert!(manifest.enum_layout.is_empty());
+    assert_eq!(encode(&manifest)?, legacy);
+    Ok(())
 }
 
 fn put_object(kv: &mut dyn Kv, address: Vec<u8>, bytes: &[u8]) -> Result<()> {
@@ -101,6 +120,7 @@ pub(super) fn write_objects(
         layout: lock.layout.clone(),
         digest: lock.digest,
         inherited: lock.inherited,
+        enum_layout: lock.enum_layout.clone(),
     };
     put_object(kv, key(b'l', &binding.id.0), &encode(&(manifest, meta))?)
 }
@@ -126,6 +146,7 @@ pub(super) fn load_lock(kv: &dyn Kv, id: Hash32, initial: &Root) -> Result<Arc<M
         layout: manifest.layout,
         digest: manifest.digest,
         inherited: manifest.inherited,
+        enum_layout: manifest.enum_layout,
     };
     let meta = meta.bind(lock).map_err(|_| corrupt())?;
     if meta.lock_id() != Some(id) {

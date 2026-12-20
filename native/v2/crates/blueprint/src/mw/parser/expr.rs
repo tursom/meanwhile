@@ -16,7 +16,7 @@ impl Tree {
                 kind,
                 name: name.into(),
                 args: Vec::with_capacity(match kind {
-                    "literal" | "var" | "candidate" | "item" | "call" => 0,
+                    "literal" | "enum" | "var" | "candidate" | "item" | "call" => 0,
                     "binary" => 2,
                     "collect" | "exists" => 3,
                     _ => 1,
@@ -24,6 +24,10 @@ impl Tree {
             },
             height: 0,
         }
+    }
+
+    fn symbol(span: Span, ty: &str, member: &str) -> Self {
+        Self::new(span, "enum", format!("{ty}.{member}"))
     }
 
     fn push(&mut self, child: Tree) -> PResult<()> {
@@ -73,7 +77,7 @@ impl<'a> Parser<'_, 'a> {
                 Ok(Tree::new(t.span, "literal", self.integer()?.to_string()))
             }
             _ if t.kind == crate::mw::TokenKind::Float => {
-                Ok(Tree::new(t.span, "literal", self.literal(0)?.to_string()))
+                Ok(Tree::new(t.span, "literal", self.literal()?.to_string()))
             }
             "not" | "-" => {
                 self.pos += 1;
@@ -91,6 +95,9 @@ impl<'a> Parser<'_, 'a> {
                 Ok(Tree::new(t.span, "literal", t.text))
             }
             _ => {
+                if let Some((ty, member)) = self.enum_symbol()? {
+                    return Ok(Tree::symbol(t.span, &ty, member));
+                }
                 let name = self.name()?;
                 if name == "event" && self.eat(".") {
                     Ok(Tree::new(t.span, "var", format!("event.{}", self.ident()?)))
@@ -184,15 +191,18 @@ impl<'a> Parser<'_, 'a> {
             } else if subject {
                 loop {
                     let start = p.here();
-                    let literal = p.literal(0)?;
-                    if literal.is_array() {
+                    if start.text == "[" {
                         return Err(start.span.error("expected scalar match pattern"));
                     }
-                    let text = literal.to_string();
-                    if !seen.insert(text.clone()) {
+                    let literal = if let Some((ty, member)) = p.enum_symbol()? {
+                        Tree::symbol(start.span, &ty, member)
+                    } else {
+                        Tree::new(start.span, "literal", p.literal()?.to_string())
+                    };
+                    if !seen.insert(literal.expr.name.clone()) {
                         return Err(start.span.error("duplicate match pattern"));
                     }
-                    test.push(Tree::new(start.span, "literal", text))?;
+                    test.push(literal)?;
                     if !p.eat("|") {
                         break;
                     }

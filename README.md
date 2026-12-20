@@ -12,6 +12,8 @@ Meanwhile 用同一套图运行时主持文字角色扮演，也能记录团队�
 
 **蓝图摘要已切换到 [expr-ast/v1](docs/v2/component_ids.md)**。必须重建 `meanwhile_v2` 并使用配套客户端。仅改变表达式排版不会改变新编译摘要。此前按原始表达式文本计算的旧摘要不再接受；即使同为 `config/4` 也不能直接复用旧锁。请使用新工作区，历史存档保留配套版本。
 
+**枚举存储已改为数字编号**。请同时重建 `mwc` 和 `meanwhile_v2`。含枚举的旧锁不能直接复用，请新建工作区，旧存档保留配套版本。MW 可写 `enum State { pending, paid }` 和 `order:Order.state == .paid`，外部接口仍传成员名。详见[枚举成员](docs/v2/meanwhile_language.md#枚举成员)。
+
 **从早期 v2 升级**时，请先停服备份。`config/2`、旧编号或不兼容的蓝图声明先按[索引兼容性检查与副本迁移](docs/v2/index_migration.md)处理。已有 `config/3` 工作区请用[离线转换工具](docs/v2/blueprint_conversion.md)检查并生成 `config/4` 副本，旧索引将在核验后重建。新工作区默认采用 `config/4`。请在新目录完成验证后再切换服务。
 
 ## 安装发行版

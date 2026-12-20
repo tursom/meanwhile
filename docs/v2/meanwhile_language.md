@@ -1,6 +1,6 @@
 # Meanwhile 蓝图语言 `.mw` · 0.2
 
-**作者约定：代码标识符统一用英文 ASCII。** 组件、枚举类型、事件、动作和视图用 `PascalCase`，函数、参数、字段与局部变量用 `lowerCamelCase` 或沿用所在包的英文风格。用 `Withdrawal.status` 和 `"pending"` 表示内部状态，用 `guide` 或视图输出「待审核」等中文文案。此约定同样适用于 AI 生成的示例。
+**作者约定：代码标识符统一用英文 ASCII。** 组件、枚举类型、事件、动作和视图用 `PascalCase`，枚举成员、函数、参数、字段与局部变量用 `lowerCamelCase` 或沿用所在包的英文风格。用 `Withdrawal.status` 和 `WithdrawalStatus.pending` 表示内部状态，用 `guide` 或视图输出「待审核」等中文文案。此约定同样适用于 AI 生成的示例。
 
 目录包和独立文件都生成一个 [BlueprintDoc](../../native/v2/crates/blueprint/src/ast.rs)，不经过 YAML，不引入第二套执行器。下文独立文件的 `@1` 是包版本，不是语言版本。资源库和工作区仍使用标准文档，不会自动替换已有锁。
 
@@ -16,6 +16,7 @@ mwc export tests/sdk/fixtures/battle.mw > battle.json
 mwc check --packs packs --summary
 mwc check docs/v2/examples/survey/reading.mw --dep packs/std/math/blueprint.mw
 mwc check docs/v2/examples/withdrawal.mw
+mwc check docs/v2/examples/withdrawal_checks.mw --dep docs/v2/examples/withdrawal.mw
 mwc inspect docs/v2/examples/withdrawal.mw --field Withdrawal.status
 mwc diagram docs/v2/examples/withdrawal.mw --field Withdrawal.status
 ```
@@ -100,12 +101,12 @@ query Inventory(actor: node) {
 pack demo.wardrobe @1
 use std.inventory @1
 
-open enum Slot { "coat", "shoes" }
-enum State { "clean", "dirty" }
+open enum Slot { coat, shoes }
+enum State { clean, dirty }
 
 component Garment on node requires std.inventory::Item {
     slot: Slot,
-    state: State = "clean",
+    state: State = .clean,
     wear: int min 0 max 100 = 0,
     note: str? = null,
 }
@@ -120,12 +121,12 @@ fn wearable(item: node) -> bool { return item has Garment }
 | `node`、`edge`、`ref` 作为值类型 | `ref(node)`、`ref(edge)`、`ref`；是实体引用，不是 ID 字符串 |
 | `int`、`float`、`bool`、`str`、`decimal`、`rational` | 保持原类型，不隐式转型 |
 | `T?`、`[T]`、`[T?]` | `optional(T)`、`list(T)`、`list(optional(T))`；拒绝 `T??` |
-| `enum`、`open enum` | 封闭或开放的具名枚举；值写字符串，由目标类型校验 |
-| `extend enum demo.wardrobe::Slot { "hat" }` | 扩展已依赖包中的开放枚举；不得重复成员 |
+| `enum`、`open enum` | 分别声明封闭、开放的具名枚举；成员直接写标识符 |
+| `extend enum demo.wardrobe::Slot { hat }` | 扩展已依赖包中的开放枚举；不得重复成员 |
 | `on node`、`on edge`、`on any` | 组件适用目标。`on edge indexed` 对应 `edge_index: true`，不是有序索引 |
 | `requires A, B` | 同一实体需要这些组件，不会自动创建它们 |
 
-字段按 `name: type [min lower] [max upper] [= defaultValue]` 书写。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。枚举语法针对当前工作树中的枚举模型，未支持枚举的编译器应明确拒绝。
+字段按 `name: type [min lower] [max upper] [= defaultValue]` 书写。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。
 
 作用域槽复用字段声明，必须明确选择 `ordinary` 或 `privileged`，对应 `scope_facets` 中的 `privileged` 标志。声明不授予访问权限，也不创建绑定。参见 [std.cognition](../../packs/std/cognition/blueprint.mw)。
 
@@ -149,6 +150,14 @@ fn wearable(item: node) -> bool { return item has Garment }
 运算符从高到低：字段访问、调用及括号；一元 `-`；`* / %`；`+ -`；`== != < <= > >= has lacks`；`not`；`and`；`or`。算术同级左结合，比较不连写，`has/lacks` 右侧是组件名。`and/or` 短路。前端按解析树、优先级和结合性输出必要的括号。例如 `((a * b) + c)` 输出为 `a * b + c`，而 `(a + b) * c`、`a - (b - c)` 和 `(a < b) == (b < c)` 保留括号。
 
 普通函数和成员函数均使用位置参数。前端以 `p00000`、`p00001` 等内部参数名保留声明顺序，避免底层有序映射改变参数含义。跨包普通函数用 `demo.base::canReview(operator, order)` 这样的全名；多参依赖若没有明确的位置签名则拒绝调用。不支持递归。
+
+### 枚举成员
+
+**声明时写 `clean`，使用时写 `.clean` 或 `State.clean`。** 裸名 `clean` 在表达式中是普通名字，不会自动查找同名枚举成员。
+
+- 已知枚举类型时可以省略类型名，保留点号。例如 `item:Garment.state == .clean`、`set item:Garment.state = .dirty`。字段和 `guide` 焦点的默认值也有声明类型，如 `statusFilter: WithdrawalStatus default .pending`。
+- 没有预期类型时要写明枚举，如 `let initial = State.clean`。跨包显式引用写 `demo.wardrobe::Slot.hat`。编译器检查类型和成员，即使成员同名，不同枚举也不能混用。
+- 旧源码中的引号写法仍受支持，如 `enum State { "clean", "dirty" }` 和 `item:Garment.state == "clean"`。普通字符串仍用引号，动态 `str` 不能当作枚举值。
 
 ### 集合查询与聚合
 
@@ -532,8 +541,10 @@ native    = "native" "fn" id params "->" type ;
 component = "component" id "on" ("node" | "edge" | "any") [ "indexed" ]
             [ "requires" list(name) ] "{" [ list(field) ] "}" ;
 facet     = "facet" id ("ordinary" | "privileged") "{" [ list(field) ] "}" ;
-field     = id ":" type [ "min" int ] [ "max" int ] [ "=" literal ] ;
-enum      = ( [ "open" ] "enum" id | "extend" "enum" name ) "{" list(string) "}" ;
+field     = id ":" type [ "min" int ] [ "max" int ] [ "=" (literal | enumValue) ] ;
+enum      = ( [ "open" ] "enum" id | "extend" "enum" name ) "{" list(enumItem) "}" ;
+enumItem  = id | string ;
+enumValue = [ name ] "." id ;
 index     = "index" id "on" name [ "where" expr ] "order" "by" "(" list(id) ")" ;
 hook      = "hook" id params "->" type "reduce" id ;
 event     = "event" id params ;
@@ -544,7 +555,7 @@ reaction  = "on" name [ "when" expr ] block ;
 block     = "{" { stmt } "}" ;
 args      = "(" [ list(expr) ] ")" ;
 member    = ":" name "." id ;
-access    = ( id | name args | "event" "." id | "(" expr ")" )
+access    = ( id | name args | "event" "." id | enumValue | "(" expr ")" )
             { member [ args ] | "." ("source" | "target") "(" ")" } ;
 exists    = "exists" expr "-[" [id] ":" name "]->" expr [ "where" expr ] ;
 collection = ("exists" | "count") candidates
@@ -675,14 +686,14 @@ for grant in operator -> ReviewGrant scan 101 limit 100 {
 值匹配用于分类，条件匹配用于按优先级判断。两者共用分支规则，不另设 `if / else if / else`、`switch` 或三元表达式。`guard` / `check` 表达拒绝事务，`on … when` 表达是否运行某个反应，均不替代分支选择。
 
 ```mw
-enum WithdrawalStatus { "pending", "processing", "failed", "rejected", "paid" }
+enum WithdrawalStatus { pending, processing, failed, rejected, paid }
 component Withdrawal on node { status: WithdrawalStatus, amountCents: int min 0 }
 
 fn resultText() on Withdrawal -> str {
     return match self:Withdrawal.status {
-        "pending" | "processing" | "failed" => "审核中",
-        "rejected" => "审核未通过",
-        "paid" => "已打款",
+        .pending | .processing | .failed => "审核中",
+        .rejected => "审核未通过",
+        .paid => "已打款",
     }
 }
 
@@ -695,6 +706,8 @@ fn amountHint(availableCents: int) on Withdrawal -> str {
 }
 ```
 
+`match` 从被匹配值确定枚举类型。上例的 `.paid` 也可以显式写成 `WithdrawalStatus.paid`，旧写法 `"paid"` 仍有效。三种写法表示同一成员，在同一次匹配中重复列出会报错。箭头右侧的 `"已打款"` 是返回给用户的字符串。
+
 首轮只需要表达式。动作块的 `matchStmt` 是后续候选，不作为本轮语法或验收前提。以下只列增量，`expr`、`block` 见第 6 节：
 
 ```ebnf
@@ -702,7 +715,8 @@ matchExpr = "match" ( expr "{" list(pattern "=>" expr) "}"
                     |      "{" list(condition "=>" expr) "}" ) ;
 matchStmt = "match" ( expr "{" list(pattern "=>" block) "}"
                     |      "{" list(condition "=>" block) "}" ) ;
-pattern   = "_" | literal { "|" literal } ;
+pattern   = "_" | caseValue { "|" caseValue } ;
+caseValue = literal | enumValue ;
 condition = "_" | expr ;
 ```
 
@@ -732,9 +746,9 @@ match hasTransferId {
 
 ```mw
 action StartPayout(operator: node, order: node, attemptId: str, channel: Channel) requires approve {
-    guard order:Withdrawal.status == "pending" or order:Withdrawal.status == "failed"
+    guard order:Withdrawal.status == .pending or order:Withdrawal.status == .failed
     // Create and bind the payout attempt here.
-    set order:Withdrawal.status = "processing"
+    set order:Withdrawal.status = .processing
 }
 ```
 

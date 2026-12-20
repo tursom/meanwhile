@@ -11,6 +11,7 @@ from meanwhile.apps.core.local import read_packs
 from meanwhile.apps.core.native import NativeEngine, unpack_value
 from meanwhile.contracts import ApplyRequest, AuthorityToken, QueryRequest, ScopeGrant, StoreOptions
 from meanwhile.sdk import Blueprint, compile_blueprint, field, statement
+from meanwhile.sdk.mw import parse_mw
 
 
 def ref(scope, name):
@@ -41,6 +42,44 @@ def query(service, scope, name, **params):
     result = service.query('test', QueryRequest(token=token(scope), query=name, params=params))
     assert result['complete'] and result['status'] == 'done'
     return unpack_value(result['data'])
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'blobdb'])
+def test_mw_enum_storage_and_symbolic_projection_after_reopen(tmp_path, backend):
+    doc = parse_mw('''pack demo.orders @1
+        enum State { pending, paid }
+        component Order on node { state: State = .pending, label: str }
+        action Create() requires write {
+            node order id "order" { Order { state: .pending, label: "pending" } }
+        }
+        action Pay(order: node) requires write {
+            guard State.pending == order:Order.state
+            set order:Order.state = .paid
+            check order:Order.state == .paid
+        }
+        view Read(order: node) {
+            project { state: order:Order.state, label: order:Order.label,
+                paid: order:Order.state == State.paid,
+                code: match order:Order.state { .pending => 10, .paid => 20 } }
+        }
+    ''')
+    engine = NativeEngine(meanwhile_v2, msgpack)
+    service = WorkspaceService(engine)
+    uri = f'{backend}:{tmp_path / "orders"}'
+    options = StoreOptions(docs=[doc])
+    order = ref('s', 'order')
+    engine.open('test', uri, options)
+    try:
+        submit(service, 's', 0, [('demo.orders.Create', {})])
+        for rev, state in enumerate(('pending', 'paid'), 1):
+            engine.close('test')
+            engine.open('test', uri, options)
+            assert query(service, 's', 'demo.orders.Read', order=order) == [
+                dict(state=state, label='pending', paid=rev == 2, code=10 * rev)]
+            if rev == 1:
+                submit(service, 's', rev, [('demo.orders.Pay', dict(order=order))])
+    finally:
+        engine.close('test')
 
 
 def test_context_scope_switch_and_interrupted_preview(tmp_path):

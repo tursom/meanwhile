@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write;
 
 const ITEM_SLOT: &str = "__mw_item";
 
@@ -124,6 +125,11 @@ impl Lower<'_> {
         }
         match e.kind {
             "literal" => out.push_str(name),
+            "enum" => {
+                // Both parts contain only identifiers and package separators.
+                let (ty, member) = name.rsplit_once('.').expect("enum member");
+                write!(out, "__mw_enum(\"{ty}\", \"{member}\")").unwrap();
+            }
             "var" | "item" => out.push_str(self.variable(e, scope)?),
             "candidate" => out.push_str("edge"),
             "endpoint" => {

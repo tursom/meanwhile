@@ -63,6 +63,13 @@ extend_enums:
 - 字段和参数使用相同的类型语法。表达式可用 `status == 'pending'`，按枚举校验字面量；不同枚举和动态 `str` 不可混用。线上值仍为 `Value::Str`，例如 `{"t":"str","v":"pending"}`，开放枚举同样拒绝未知成员。
 - `CompiledPackSet.enums` 和 Studio 的可选 `enums` 按全名列出 `open` 及本次锁定的合并成员，字段和参数类型使用全名。升级收紧成员时检查受影响的存量组件；迁移可按旧集合匹配 `old` 字段，写入按新集合校验。
 
+### MW 枚举符号与数字存储（破坏性升级）
+
+- `.mw` 推荐 `enum Status { pending, done }`。`.pending` 从上下文确定类型，`Status.pending` 显式指定类型，跨包用 `demo.tasks::Status.pending`。表达式降级为保留形式 `__mw_enum("", "pending")` 或 `__mw_enum("Status", "pending")`，不向 MW 开放同名函数。符号不能隐式当作 `str`。旧的带引号声明和字面量仍可编译；YAML、Studio、HTTP、Python 和六入口 ABI 保持名称表示。
+- [BlueprintLock](../../native/v2/crates/store/src/blueprint.rs) 增加 `enum_layout: EnumLayout`（`BTreeMap<String, Vec<String>>`），非空布局参与锁 ID。每个全名枚举独立编号，初次按合并成员的字符串序确定从零开始的 `u32`；升级仅追加新增成员。移除后保留槽位，其他成员不能复用。授权和类型检查以当前编译成员集为准，不以历史槽位为准。分支、历史快照和撤销使用其各自的锁。**旧的含枚举蓝图锁不能直接复用，请使用新工作区。**
+- [存储编码](../../native/v2/crates/store/src/graph/enums.rs)仅在节点、边组件的已知枚举字段中用 `Value::Int` 保存成员编号，递归处理 `optional`、`list`，不改变 `null`、普通字符串、索引排序键、回执或事件。`Snapshot` 新增 `enum_codec`、`packed_node`、`packed_edge`，默认无字典且返回逻辑值；物理值只能与同一快照的字典一起使用。普通读取和迁移遍历返回名称。授权标签按名称检查。
+- `ExprOp` 末尾追加 `GetEnumField(Reg, Reg, CompTypeId, FieldIdx)`、`EnumLiteral(Reg, CompTypeId, FieldIdx, String)`。两者配对用于直接字段与成员比较、`match` 模式，分别通过 `EvalContext::get_enum_field` 和 `enum_literal` 在同一字典域中读值、解析常量。使用数字的优化路径也必须检查组件和字段可见性；无字典上下文默认用名称。物理编号不作为表达式结果、参数或对外可见值。
+
 ## 存档蓝图管理增补
 
 本节将[存档蓝图管理](blueprint_evolution.md)对下列原始契约的变更集中列出。六个 PyO3 函数、现有错误码、事件信封及分层边界保持不变。

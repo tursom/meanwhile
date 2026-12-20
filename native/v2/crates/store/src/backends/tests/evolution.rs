@@ -1,8 +1,8 @@
 use super::*;
 use crate::{Direction, Edge, EdgeId, EntityId, EntityRef};
 use meanwhile_blueprint::{
-    CompiledCompSchema, CompiledIndexSpec, CompiledSearchSpec, ComponentRole, FieldSchema,
-    TargetKind,
+    BlueprintDoc, CompiledCompSchema, CompiledEnum, CompiledIndexSpec, CompiledSearchSpec,
+    ComponentRole, FieldSchema, TargetKind,
 };
 use ManageCommand::*;
 
@@ -77,6 +77,7 @@ impl Program {
             roots,
             digest: packs.pack_digest,
             layout: packs.comp_by_name.clone(),
+            enum_layout: BlueprintLock::enum_layout_for(&packs, None),
             inherited: v > 1,
         };
         Self { packs, lock }
@@ -389,6 +390,171 @@ fn schemes() -> impl Iterator<Item = &'static str> {
         "blobdb",
     ]
     .into_iter()
+}
+
+const STATE: &str = "test.pkg.State";
+
+fn enum_program(version: u8, previous: Option<&Program>) -> Program {
+    let (members, extension) = match version {
+        1 => (["waiting", "ready"], "paused"),
+        2 => (["ready", "busy"], "active"),
+        _ => unreachable!(),
+    };
+    let owner = BlueprintDoc::from_yaml(&format!(
+        "format: meanwhile.blueprint/2
+pack: {{id: test.pkg, version: {version}}}
+enums: {{State: {{open: true, values: {members:?}}}}}
+components: {{Item: {{target: node, fields: {{state: {{type: {STATE}}}}}}}}}"
+    ))
+    .unwrap();
+    let addon = BlueprintDoc::from_yaml(&format!(
+        "format: meanwhile.blueprint/2
+pack: {{id: addon, version: {version}}}
+requires: [{{id: test.pkg, version: {version}}}]
+extend_enums: {{{STATE}: {{values: [{extension}]}}}}"
+    ))
+    .unwrap();
+    let mut packs = CompiledPackSet {
+        pack_digest: Hash32([version; 32]),
+        pack_order: vec![
+            ("test.pkg".into(), version.into()),
+            ("addon".into(), version.into()),
+        ],
+        comp_by_name: [("test.pkg.Item".into(), ITEM)].into(),
+        ..Default::default()
+    };
+    packs.comp_schemas.insert(
+        ITEM,
+        CompiledCompSchema {
+            target: TargetKind::Node,
+            ephemeral: false,
+            edge_index: false,
+            role: ComponentRole::Primary,
+            fields: owner.components["Item"].fields.clone(),
+            requires: vec![],
+        },
+    );
+    packs.enums.insert(
+        STATE.into(),
+        CompiledEnum {
+            open: true,
+            values: members
+                .into_iter()
+                .chain([extension])
+                .map(String::from)
+                .collect(),
+        },
+    );
+    let lock = BlueprintLock {
+        // The extension sorts before its owner in the manifest.
+        docs: [addon, owner]
+            .into_iter()
+            .map(|doc| String::from_utf8(doc.canonical_bytes()).unwrap())
+            .collect(),
+        roots: vec!["addon".into()],
+        layout: packs.comp_by_name.clone(),
+        enum_layout: BlueprintLock::enum_layout_for(&packs, previous.map(|p| &p.lock.enum_layout)),
+        inherited: previous.is_some(),
+        digest: packs.pack_digest,
+    };
+    Program { packs, lock }
+}
+
+#[test]
+fn enum_layout_is_append_only_across_extensions_removals_and_reopen() -> Result<()> {
+    let one = enum_program(1, None);
+    let two = enum_program(2, Some(&one));
+    assert_eq!(one.lock.enum_layout[STATE], ["paused", "ready", "waiting"]);
+    assert_eq!(
+        two.lock.enum_layout[STATE],
+        ["paused", "ready", "waiting", "active", "busy"]
+    );
+    let removed =
+        BlueprintLock::enum_layout_for(&CompiledPackSet::default(), Some(&two.lock.enum_layout));
+    assert_eq!(
+        BlueprintLock::enum_layout_for(&one.packs, Some(&removed)),
+        two.lock.enum_layout
+    );
+    for scheme in schemes() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = format!("{scheme}:{}/store", dir.path().display());
+        let state = |v| Value::Map([("state".into(), v)].into());
+        let ready = state(Value::Str("ready".into()));
+        let db = one.open(&uri)?;
+        let patch = PatchOp::PutNode {
+            scope: s(),
+            node: Node {
+                id: x(),
+                generation: Generation(1),
+                components: [(ITEM, ready.clone())].into(),
+            },
+        };
+        db.commit(
+            "main",
+            Revision(0),
+            ScopedChangeSet {
+                patches: vec![patch],
+                outbox: vec![],
+            },
+            update(1).1,
+        )?;
+        // No migration patches: the same page must decode with either lock.
+        db.evolve(two.change(&one, 1, 2))?;
+        drop(db);
+        let db = one.open(&uri)?;
+        for (rev, lock) in [(1, &one.lock), (2, &two.lock)] {
+            let snap = db.open_snapshot("main", Some(Revision(rev)))?;
+            assert_eq!(snap.blueprint_lock(), Some(lock));
+            assert_eq!(
+                snap.packed_node(&s(), &x())?.unwrap().components[&ITEM],
+                state(Value::Int(1))
+            );
+            assert_eq!(
+                snap.read_node(&s(), &x())?.unwrap().components[&ITEM],
+                ready
+            );
+        }
+        db.evolve(BlueprintChange {
+            undo: true,
+            ..one.change(&two, 2, 3)
+        })?;
+        assert_eq!(
+            db.open_snapshot("main", None)?.blueprint_lock(),
+            Some(&one.lock)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_enum_layouts_and_inconsistent_compiled_input() -> Result<()> {
+    let one = enum_program(1, None);
+    let two = enum_program(2, Some(&one));
+    let mut reordered = one.lock.clone();
+    reordered.enum_layout.get_mut(STATE).unwrap().swap(0, 1);
+    assert_ne!(one.lock.id(), reordered.id());
+    assert!(MemoryBackend::new_locked(&one.packs, vec![], reordered).is_err());
+    let mut wrong = one.packs.clone();
+    wrong.enums.get_mut(STATE).unwrap().values.remove("paused");
+    assert!(MemoryBackend::new_locked(&wrong, vec![], one.lock.clone()).is_err());
+    let db = MemoryBackend::new_locked(&one.packs, vec![], one.lock.clone())?;
+    for members in [
+        vec!["active", "busy", "ready"], // dropped retired members
+        vec!["ready", "paused", "waiting", "active", "busy"],
+        vec!["paused", "ready", "waiting", "busy", "active"],
+        vec!["paused", "ready", "waiting", "busy"], // missing extension
+        vec!["paused", "ready", "waiting", "active", "busy", "ready"],
+        vec!["paused", "ready", "waiting", "active", "busy", "unknown"],
+    ] {
+        let mut change = two.change(&one, 0, 1);
+        change.lock.enum_layout.insert(
+            STATE.into(),
+            members.into_iter().map(String::from).collect(),
+        );
+        assert!(db.evolve(change).is_err());
+    }
+    assert_eq!(db.evolve(two.change(&one, 0, 1))?, Revision(1));
+    Ok(())
 }
 
 #[test]

@@ -53,7 +53,7 @@ fn withdrawal_checks_require_an_exhaustive_cross_pack_match() {
         ),
     ];
     ok(&args, source);
-    let missing = run(&args, &source.replacen(r#" | "failed""#, "", 1));
+    let missing = run(&args, &source.replacen(" | .failed", "", 1));
     let message = String::from_utf8(missing.stderr).unwrap();
     assert!(
         !missing.status.success() && message.contains("non-exhaustive match"),

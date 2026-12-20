@@ -175,7 +175,26 @@ struct LinkedEdge<'a> {
 }
 
 impl<'a> CompositeGraphView<'a> {
-    fn node(&self, entity: &EntityRef) -> Result<Option<Shared<'a, Node>>, KernelError> {
+    // Tags and staged components use logical names. Never merge a staged
+    // component into a packed entity or run a tag check on integer IDs.
+    fn packed(
+        &self,
+        entity: &EntityRef,
+        grant: &ScopeGrant,
+    ) -> Option<&'a meanwhile_store::EnumCodec> {
+        let codec = self.snapshot.enum_codec()?;
+        (matches!(entity, EntityRef::Persistent { .. })
+            && grant.allowed_tags.is_none()
+            && !self.working.components.contains_key(entity)
+            && !self.working.created.contains_key(entity))
+        .then_some(codec)
+    }
+
+    fn node(
+        &self,
+        entity: &EntityRef,
+        grant: &ScopeGrant,
+    ) -> Result<Option<Shared<'a, Node>>, KernelError> {
         let EntityId::Node(id) = entity_id(entity) else {
             return Ok(None);
         };
@@ -190,6 +209,8 @@ impl<'a> CompositeGraphView<'a> {
                         generation: meanwhile_model::Generation(1),
                         components: Components::new(),
                     }))
+                } else if self.packed(entity, grant).is_some() {
+                    self.snapshot.packed_node(scope, id)?
                 } else {
                     self.snapshot.read_node_arc(scope, id)?
                 };
@@ -207,7 +228,11 @@ impl<'a> CompositeGraphView<'a> {
         }
     }
 
-    fn edge(&self, entity: &EntityRef) -> Result<Option<Arc<LinkedEdge<'a>>>, KernelError> {
+    fn edge(
+        &self,
+        entity: &EntityRef,
+        grant: &ScopeGrant,
+    ) -> Result<Option<Arc<LinkedEdge<'a>>>, KernelError> {
         let EntityId::Edge(id) = entity_id(entity) else {
             return Ok(None);
         };
@@ -225,10 +250,14 @@ impl<'a> CompositeGraphView<'a> {
                             src: src.clone(),
                             dst: dst.clone(),
                         })
-                    } else if let Some(edge) = self.snapshot.read_edge_arc(scope, id)? {
-                        edge
                     } else {
-                        return Ok(None);
+                        let stored = if self.packed(entity, grant).is_some() {
+                            self.snapshot.packed_edge(scope, id)?
+                        } else {
+                            self.snapshot.read_edge_arc(scope, id)?
+                        };
+                        let Some(edge) = stored else { return Ok(None) };
+                        edge
                     };
                 if let Some(changes) = self.working.components.get(entity) {
                     Arc::make_mut(&mut edge).components.extend(changes.clone());
@@ -298,6 +327,62 @@ impl<'a> View<'a> {
         })
     }
 
+    pub(crate) fn enum_literal(
+        &self,
+        comp: CompTypeId,
+        field: &str,
+        name: &str,
+    ) -> Result<Value, KernelError> {
+        match self.inner.snapshot.enum_codec() {
+            Some(codec) => codec.code(comp, field, name).map(Value::Int),
+            None => Ok(Value::Str(name.to_owned())),
+        }
+    }
+
+    // The compiler only emits this read for scalar enum comparisons. Apply
+    // the same visibility rules as component(), without copying the whole map.
+    pub(crate) fn enum_field(
+        &self,
+        id: &EntityRef,
+        comp: CompTypeId,
+        field: &str,
+    ) -> Result<Option<Value>, KernelError> {
+        let Some((_, g)) = self.authority(id) else {
+            return Ok(None);
+        };
+        if g.hidden_comps.contains(&comp)
+            || g.redacted_fields
+                .get(&comp)
+                .is_some_and(|set| set.contains(field))
+        {
+            return Ok(None);
+        }
+        let read = |components: &Components| {
+            let Some(Value::Map(fields)) = components.get(&comp) else {
+                return Ok(None);
+            };
+            match (fields.get(field), self.inner.packed(id, g)) {
+                (Some(Value::Str(name)), None) => self.enum_literal(comp, field, name).map(Some),
+                (Some(Value::Int(code)), Some(codec)) => {
+                    codec.validate_code(comp, field, *code)?;
+                    Ok(Some(Value::Int(*code)))
+                }
+                (Some(Value::Null), _) => Ok(Some(Value::Null)),
+                _ => Ok(None),
+            }
+        };
+        match entity_id(id) {
+            EntityId::Node(_) => match self.readable_node(id)? {
+                Some((node, _)) => read(&node.components),
+                None => Ok(None),
+            },
+            EntityId::Edge(_) => match self.readable_edge(id)? {
+                Some((link, _)) => read(&link.edge.components),
+                None => Ok(None),
+            },
+        }
+    }
+
     pub(crate) fn charge_overlays(&self, budget: &mut BudgetMeter) -> Result<(), KernelError> {
         for entity in self.inner.overlays.nodes.keys() {
             if self.visible(entity)? {
@@ -328,7 +413,7 @@ impl<'a> View<'a> {
         };
         let result = self
             .inner
-            .node(entity)?
+            .node(entity, g)?
             .filter(|node| allows(g, &node.components))
             .map(|node| (node, g));
         self.inner
@@ -349,7 +434,7 @@ impl<'a> View<'a> {
         let Some((_, g)) = self.authority(entity) else {
             return Ok(None);
         };
-        let result = match self.inner.edge(entity)? {
+        let result = match self.inner.edge(entity, g)? {
             Some(link)
                 if !link.edge.components.is_empty()
                     && allows(g, &link.edge.components)
@@ -379,22 +464,31 @@ impl<'a> View<'a> {
             .map(|(link, _)| (link.src.clone(), link.dst.clone())))
     }
 
-    fn redact(&self, g: &ScopeGrant, components: &mut Components) -> Result<(), KernelError> {
+    fn redact(
+        &self,
+        id: &EntityRef,
+        g: &ScopeGrant,
+        components: &mut Components,
+    ) -> Result<(), KernelError> {
         components.retain(|comp, _| !g.hidden_comps.contains(comp));
         for (comp, value) in components {
-            self.redact_component(g, *comp, value)?;
+            self.redact_component(id, g, *comp, value)?;
         }
         Ok(())
     }
 
     fn redact_component(
         &self,
+        id: &EntityRef,
         g: &ScopeGrant,
         comp: CompTypeId,
         value: &mut Value,
     ) -> Result<(), KernelError> {
         if let (Some(hidden), Value::Map(fields)) = (g.redacted_fields.get(&comp), &mut *value) {
             fields.retain(|name, _| !hidden.contains(name));
+        }
+        if let Some(codec) = self.inner.packed(id, g) {
+            codec.unpack(comp, value)?;
         }
         self.redact_refs(value)?;
         Ok(())
@@ -441,7 +535,7 @@ impl GraphView for View<'_> {
             return Ok(None);
         };
         let mut node = (*node).clone();
-        self.redact(g, &mut node.components)?;
+        self.redact(&id, g, &mut node.components)?;
         Ok(Some(node))
     }
 
@@ -450,7 +544,7 @@ impl GraphView for View<'_> {
             return Ok(None);
         };
         let mut edge = (*link.edge).clone();
-        self.redact(g, &mut edge.components)?;
+        self.redact(&id, g, &mut edge.components)?;
         Ok(Some(edge))
     }
 
@@ -471,7 +565,7 @@ impl GraphView for View<'_> {
                 .and_then(|(e, _)| e.edge.components.get(&comp).cloned()),
         };
         if let Some(v) = &mut value {
-            self.redact_component(g, comp, v)?;
+            self.redact_component(&id, g, comp, v)?;
         }
         Ok(value)
     }

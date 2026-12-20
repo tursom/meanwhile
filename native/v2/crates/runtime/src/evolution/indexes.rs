@@ -40,7 +40,11 @@ fn same_op(a: &ExprOp, b: &ExprOp) -> bool {
                 )
         }
         (HasComp(d, l, c), HasComp(e, r, k)) => (d.0, l.0, c) == (e.0, r.0, k),
-        (GetField(d, l, c, i), GetField(e, r, k, j)) => (d.0, l.0, c, i) == (e.0, r.0, k, j),
+        (GetField(d, l, c, i), GetField(e, r, k, j))
+        | (GetEnumField(d, l, c, i), GetEnumField(e, r, k, j)) => {
+            (d.0, l.0, c, i) == (e.0, r.0, k, j)
+        }
+        (EnumLiteral(d, c, i, s), EnumLiteral(e, k, j, t)) => (d.0, c, i, s) == (e.0, k, j, t),
         (Not(d, l), Not(e, r)) => (d.0, l.0) == (e.0, r.0),
         (JumpIfFalse(l, i), JumpIfFalse(r, j)) | (JumpIfTrue(l, i), JumpIfTrue(r, j)) => {
             (l.0, i) == (r.0, j)

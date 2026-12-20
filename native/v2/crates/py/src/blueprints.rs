@@ -41,15 +41,16 @@ fn make_lock(
     docs: Vec<Json>,
     mut roots: Vec<String>,
     packs: &CompiledPackSet,
-    inherited: bool,
+    source: Option<&BlueprintLock>,
 ) -> BlueprintLock {
     roots.sort();
     BlueprintLock {
         docs: document_strings(docs),
         roots,
         layout: packs.comp_by_name.clone(),
+        enum_layout: BlueprintLock::enum_layout_for(packs, source.map(|lock| &lock.enum_layout)),
         digest: packs.pack_digest,
-        inherited,
+        inherited: source.is_some(),
     }
 }
 
@@ -72,7 +73,7 @@ impl Programs {
             .clone()
             .unwrap_or_else(|| packs.pack_order.iter().map(|p| p.0.clone()).collect());
         Ok(Self {
-            genesis: make_lock(raw.docs, roots, packs, false),
+            genesis: make_lock(raw.docs, roots, packs, None),
             recent: Mutex::default(),
         })
     }
@@ -337,7 +338,10 @@ impl StoreHandle {
                 previous = packs.clone();
                 stages.push(transitions::Stage { docs, packs });
             }
-            (make_lock(req.docs, req.roots, &previous, true), previous)
+            (
+                make_lock(req.docs, req.roots, &previous, Some(source)),
+                previous,
+            )
         };
         let target_id = hex(target.id());
         if matches!(req.cmd, Op::BlueprintResolve) {

@@ -44,7 +44,9 @@ impl Field<'_> {
 
     fn reads_in(&self, plan: &ExprPlan, ops: &[ExprOp]) -> bool {
         ops.iter().any(|op| match op {
-            GetField(_, _, id, i) => *id == self.component && plan.fields[*i as usize] == self.name,
+            GetField(_, _, id, i) | GetEnumField(_, _, id, i) => {
+                *id == self.component && plan.fields[*i as usize] == self.name
+            }
             _ => false,
         })
     }
@@ -105,6 +107,10 @@ impl Field<'_> {
             };
         }
         let (receiver, component, field, value) = match ops {
+            [LoadSlot(Reg(0), SlotRef::Param(r)), GetEnumField(Reg(0), Reg(0), c, f), EnumLiteral(Reg(1), _, _, s), Eq(Reg(0), Reg(0), Reg(1))]
+            | [EnumLiteral(Reg(0), _, _, s), LoadSlot(Reg(1), SlotRef::Param(r)), GetEnumField(Reg(1), Reg(1), c, f), Eq(Reg(0), Reg(0), Reg(1))] => {
+                (r, c, f, s)
+            }
             [LoadSlot(Reg(0), SlotRef::Param(r)), GetField(Reg(0), Reg(0), c, f), LoadConst(Reg(1), Value::Str(s)), Eq(Reg(0), Reg(0), Reg(1))]
             | [LoadConst(Reg(0), Value::Str(s)), LoadSlot(Reg(1), SlotRef::Param(r)), GetField(Reg(1), Reg(1), c, f), Eq(Reg(0), Reg(0), Reg(1))] => {
                 (r, c, f, s)

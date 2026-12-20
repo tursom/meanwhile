@@ -87,6 +87,24 @@ pub(super) fn precedence(op: &str) -> u8 {
     }
 }
 
+fn equality(left: &Ty, right: &Ty, enums: &EnumTable) -> Parsed<()> {
+    match (left.required(), right.required()) {
+        // The source field will be checked again with the old schema bound.
+        (Ty::UnboundOld, _) | (_, Ty::UnboundOld) => Ok(()),
+        // Either side can supply context, but neither another shorthand nor
+        // null identifies an enum. A nullable expression still has a domain.
+        (symbol @ Ty::EnumSymbols(_), other) | (other, symbol @ Ty::EnumSymbols(_)) => {
+            if !matches!(other, Ty::Enum(_)) {
+                return Err(bad("cannot infer enum type in comparison"));
+            }
+            Ok(other.expect_in(symbol, enums)?)
+        }
+        (Ty::Literals(_), Ty::Literals(_)) | (Ty::Null, _) | (_, Ty::Null) => Ok(()),
+        _ if left.accepts(right, enums) || right.accepts(left, enums) => Ok(()),
+        _ => Err(bad("incompatible equality operands")),
+    }
+}
+
 pub(super) fn binary(
     op: &str,
     a: Reg,
@@ -96,6 +114,11 @@ pub(super) fn binary(
     enums: &EnumTable,
 ) -> Parsed<(ExprOp, Ty)> {
     use ExprOp::*;
+    if matches!(op, "==" | "!=") {
+        equality(&left, &right, enums)?;
+        let inst = if op == "==" { Eq } else { Ne };
+        return Ok((inst(a, a, b), Ty::Bool));
+    }
     // A known operand fixes the domain of an as-yet unbound source field.
     let (left, right) = match (left, right) {
         (Ty::UnboundOld, t) | (t, Ty::UnboundOld) => (t.clone(), t),
@@ -105,19 +128,7 @@ pub(super) fn binary(
     if op == "+" && strings {
         return Ok((CallBuiltin(a, PureBuiltin::Concat, vec![a, b]), Ty::Str));
     }
-    if matches!(op, "==" | "!=") {
-        if left != Ty::Null
-            && right != Ty::Null
-            && !left.accepts(&right, enums)
-            && !right.accepts(&left, enums)
-            && !matches!(
-                (left.required(), right.required()),
-                (Ty::Literals(_), Ty::Literals(_))
-            )
-        {
-            return Err(bad("incompatible equality operands"));
-        }
-    } else if !(left == right && (left.numeric() || left == Ty::UnboundOld)
+    if !(left == right && (left.numeric() || left == Ty::UnboundOld)
         || precedence(op) == 4 && strings)
     {
         return Err(bad(format!("invalid operands {left:?} {op} {right:?}")));
@@ -128,8 +139,6 @@ pub(super) fn binary(
         "*" => Mul,
         "/" => Div,
         "%" => Mod,
-        "==" => Eq,
-        "!=" => Ne,
         "<" => Lt,
         "<=" => Le,
         ">" => Gt,
@@ -156,6 +165,12 @@ pub(super) fn join(a: &Ty, b: &Ty, enums: &EnumTable) -> Parsed<Ty> {
     } else if let (Ty::Literals(left), Ty::Literals(right)) = (a, b) {
         let literals = Ty::Literals(Arc::new(left.union(right).cloned().collect()));
         Ok(literals)
+    } else if let (Ty::EnumSymbols(left), Ty::EnumSymbols(right) | Ty::Literals(right))
+    | (Ty::Literals(left), Ty::EnumSymbols(right)) = (a, b)
+    {
+        Ok(Ty::EnumSymbols(Arc::new(
+            left.union(right).cloned().collect(),
+        )))
     } else if a.accepts(b, enums) {
         Ok(a.clone())
     } else if b.accepts(a, enums) {

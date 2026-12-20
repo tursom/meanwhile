@@ -11,8 +11,8 @@ view MissingHold(order: node) {
 
 fn expectedHold(order: node) -> int {
     return match order:demo.withdrawal::Withdrawal.status {
-        "pending" | "processing" | "failed" => order:demo.withdrawal::Withdrawal.amountCents,
-        "paid" | "rejected" => 0,
+        .pending | .processing | .failed => order:demo.withdrawal::Withdrawal.amountCents,
+        .paid | .rejected => 0,
     }
 }
 
@@ -43,7 +43,7 @@ view WalletTotal(account: node) {
 // 检查的是提交后的内部凭证，不代表外部通道已经付款。
 view PaidWithoutProof(order: node) {
     project where order has demo.withdrawal::Withdrawal
-        and order:demo.withdrawal::Withdrawal.status == "paid"
+        and order:demo.withdrawal::Withdrawal.status == .paid
         and order lacks demo.withdrawal::PaymentProof {
         subject: order, reason: "missing_proof", amount: order:demo.withdrawal::Withdrawal.netCents,
     }
@@ -51,7 +51,7 @@ view PaidWithoutProof(order: node) {
 
 view ProofBeforePayment(order: node) {
     project where order has demo.withdrawal::Withdrawal and order has demo.withdrawal::PaymentProof
-        and order:demo.withdrawal::Withdrawal.status != "paid" {
+        and order:demo.withdrawal::Withdrawal.status != .paid {
         subject: order, reason: "premature_proof", status: order:demo.withdrawal::Withdrawal.status,
     }
 }
@@ -81,7 +81,7 @@ fn proofIssue(order: node) -> str {
 
 view InvalidProof(order: node) {
     project where order has demo.withdrawal::Withdrawal and order has demo.withdrawal::PaymentProof
-        and order:demo.withdrawal::Withdrawal.status == "paid" and proofIssue(order) != "" {
+        and order:demo.withdrawal::Withdrawal.status == .paid and proofIssue(order) != "" {
         subject: order, reason: proofIssue(order), channel: order:demo.withdrawal::PaymentProof.actualChannel,
         expected: order:demo.withdrawal::Withdrawal.netCents,
         actual: match {

@@ -5,7 +5,7 @@ guide {
     title: "提现审核"
     role: "按操作人办理提现。申请人选择本人账户，审核岗从审核池选单并核验收益和打款结果。"
     rules: ["金额单位为分。自动打款只登记代付意图，不能当作已到账。"]
-    focus: { operator: node, account: node?, order: node?, statusFilter: WithdrawalStatus default "pending" }
+    focus: { operator: node, account: node?, order: node?, statusFilter: WithdrawalStatus default .pending }
     entry: [ReviewPool, WithdrawalEntry, WithdrawalResult]
     // 可选焦点先判空；短路后 coalesce 只用于把非空值收窄为 node。
     lenses: {
@@ -22,15 +22,15 @@ guide {
     }
     note when operator has Reviewer and order == null:
         "尚未选中具体提现单。请将审核池中的单号设为 order 焦点，或用 statusFilter 筛选状态。"
-    note when order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == "processing":
+    note when order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == .processing:
         "等待外部通道回执，不可重复打款。"
-    note when order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == "failed":
+    note when order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == .failed:
         "通道已明确返回失败，款项仍冻结。核对失败原因后可重新处理。"
 }
 
-enum WithdrawalStatus { "pending", "processing", "failed", "rejected", "paid" }
-enum Channel { "alipay", "wechat" }
-enum AccountType { "consumer", "business" }
+enum WithdrawalStatus { pending, processing, failed, rejected, paid }
+enum Channel { alipay, wechat }
+enum AccountType { consumer, business }
 
 component VerifiedIdentity on node { name: str }
 component Reviewer on node { merchant: node }
@@ -95,8 +95,8 @@ action SetSettlementPeriod(operator: node, target: node, seconds: int) requires 
 fn withdrawalsEnabled(account: node) -> bool {
     return account:Wallet.merchant has WithdrawalSettings and account:Wallet.merchant:Merchant.platform has WithdrawalSettings and
         match account:Wallet.accountType {
-            "consumer" => account:Wallet.merchant:WithdrawalSettings.consumerEnabled and account:Wallet.merchant:Merchant.platform:WithdrawalSettings.consumerEnabled,
-            "business" => account:Wallet.merchant:WithdrawalSettings.businessEnabled and account:Wallet.merchant:Merchant.platform:WithdrawalSettings.businessEnabled,
+            AccountType.consumer => account:Wallet.merchant:WithdrawalSettings.consumerEnabled and account:Wallet.merchant:Merchant.platform:WithdrawalSettings.consumerEnabled,
+            AccountType.business => account:Wallet.merchant:WithdrawalSettings.businessEnabled and account:Wallet.merchant:Merchant.platform:WithdrawalSettings.businessEnabled,
         }
 }
 
@@ -158,7 +158,7 @@ action SubmitWithdrawal(orderId: str, applicant: node, account: node, payoutAcco
     let netCents = match { platform:FeePolicy.deductFromAmount => amountCents - feeCents, _ => amountCents }
     node order id orderId {
         Withdrawal {
-            account, amountCents, feeCents, netCents, status: "pending", round: 0,
+            account, amountCents, feeCents, netCents, status: WithdrawalStatus.pending, round: 0,
         }
         PayeeDetails { payoutAccount, name }
         FundsHold { remainingCents: amountCents }
@@ -171,9 +171,9 @@ action SubmitWithdrawal(orderId: str, applicant: node, account: node, payoutAcco
 
 fn resultText() on Withdrawal -> str {
     return match self:Withdrawal.status {
-        "pending" | "processing" | "failed" => "审核中",
-        "rejected" => "审核未通过",
-        "paid" => "已打款",
+        .pending | .processing | .failed => "审核中",
+        .rejected => "审核未通过",
+        .paid => "已打款",
     }
 }
 
@@ -213,12 +213,12 @@ query ReviewSales(operator: node, order: node) {
 action RejectWithdrawal(operator: node, order: node, reason: str) requires approve {
     guide {
         alias: "reject" label: "驳回" summary: "退回本单冻结金额并记录原因。"
-        when: order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == "pending"
+        when: order != null and canReview(operator, coalesce(order, operator)) and coalesce(order, operator):Withdrawal.status == .pending
         confirm: true
         params: { reason: "填写核验未通过的具体原因" }
     }
     guard canReview(operator, order)
-    guard order:Withdrawal.status == "pending"
+    guard order:Withdrawal.status == .pending
     guard order:FundsHold.remainingCents == order:Withdrawal.amountCents
     let account = order:Withdrawal.account
     patch account:Wallet {
@@ -227,7 +227,7 @@ action RejectWithdrawal(operator: node, order: node, reason: str) requires appro
     }
     set order:FundsHold.remainingCents = 0
     patch order:Rejection { operator, reason }
-    set order:Withdrawal.status = "rejected"
+    set order:Withdrawal.status = .rejected
 }
 
 // 4. 首次自动打款和失败后重试共用动作。尝试实体是提交后才可见的代付意图。
@@ -235,12 +235,12 @@ action StartPayout(operator: node, order: node, attemptId: str, channel: Channel
     guide {
         alias: "pay" label: "自动打款" summary: "按实付金额发起一次代付。"
         when: order != null and canReview(operator, coalesce(order, operator))
-            and (coalesce(order, operator):Withdrawal.status == "pending" or coalesce(order, operator):Withdrawal.status == "failed")
+            and (coalesce(order, operator):Withdrawal.status == .pending or coalesce(order, operator):Withdrawal.status == .failed)
         params: { attemptId: "每次代付使用新的唯一编号", channel: "本次代付渠道" }
         after: "请切换到「在途代付」，核对尝试号、渠道与实付金额。"
     }
     guard canReview(operator, order)
-    guard order:Withdrawal.status == "pending" or order:Withdrawal.status == "failed"
+    guard order:Withdrawal.status == .pending or order:Withdrawal.status == .failed
     guard order:FundsHold.remainingCents == order:Withdrawal.amountCents and len(attemptId) > 0
     node attempt id attemptId {
         PayoutAttempt {
@@ -249,7 +249,7 @@ action StartPayout(operator: node, order: node, attemptId: str, channel: Channel
     }
     patch order:CurrentPayout { attempt }
     set order:Withdrawal.round = order:Withdrawal.round + 1
-    set order:Withdrawal.status = "processing"
+    set order:Withdrawal.status = .processing
 }
 
 query PendingAttempts() {
@@ -265,29 +265,29 @@ fn matchesReceipt(order: node, attempt: node, actualChannel: Channel, amountCent
 }
 
 action RecordPayoutFailure(order: node, attempt: node, actualChannel: Channel, amountCents: int, reason: str) requires system_sync {
-    guard order:Withdrawal.status == "processing"
+    guard order:Withdrawal.status == .processing
     guard matchesReceipt(order, attempt, actualChannel, amountCents)
     set attempt:PayoutAttempt.pending = false
     patch attempt:PayoutFailure { reason }
-    set order:Withdrawal.status = "failed"
+    set order:Withdrawal.status = .failed
     deliver NotifyOperations { order, reason, action: "重新处理" }
 }
 
 event PaymentConfirmed(order: node, actualChannel: Channel, evidence: str, transferId: str)
 
 action RecordPayoutSuccess(order: node, attempt: node, actualChannel: Channel, amountCents: int, transferId: str) requires system_sync {
-    guard order:Withdrawal.status == "processing"
+    guard order:Withdrawal.status == .processing
     guard matchesReceipt(order, attempt, actualChannel, amountCents)
     guard len(transferId) > 0
     set attempt:PayoutAttempt.pending = false
-    set order:Withdrawal.status = "paid"
+    set order:Withdrawal.status = .paid
     emit PaymentConfirmed { order, actualChannel, evidence: "通道回执", transferId }
 }
 
 // 5. 无号时，宿主仅在本人点「是」并验证本次挑战后记录凭据；点「否」不发命令。
 action RecordSecondConfirmation(operator: node, order: node, channel: Channel, round: int, proofId: str) requires system_sync {
     guard canReview(operator, order)
-    guard order:Withdrawal.status == "pending" or order:Withdrawal.status == "failed"
+    guard order:Withdrawal.status == .pending or order:Withdrawal.status == .failed
     guard order:Withdrawal.round == round and len(proofId) > 0
     patch order:MissingReferenceConfirmation { operator, channel, round, proofId }
 }
@@ -296,19 +296,19 @@ action ConfirmOfflinePayment(operator: node, order: node, channel: Channel, tran
     guide {
         alias: "offline" label: "确认线下已付" summary: "仅登记已实际完成的线下付款，不发起转账。"
         when: order != null and canReview(operator, coalesce(order, operator))
-            and (coalesce(order, operator):Withdrawal.status == "pending" or coalesce(order, operator):Withdrawal.status == "failed")
+            and (coalesce(order, operator):Withdrawal.status == .pending or coalesce(order, operator):Withdrawal.status == .failed)
         confirm: true
         params: { transferId: "实际转账流水号，无号时留空", proofId: "无流水时须提供宿主核验的本轮二次确认凭据，有流水时留空" }
         when_blocked: "请核对审核岗位、单据状态和线下付款依据。"
     }
     guard canReview(operator, order)
-    guard order:Withdrawal.status == "pending" or order:Withdrawal.status == "failed"
+    guard order:Withdrawal.status == .pending or order:Withdrawal.status == .failed
     guard len(transferId) > 0 or (order has MissingReferenceConfirmation and order:MissingReferenceConfirmation.operator == operator
         and order:MissingReferenceConfirmation.channel == channel and order:MissingReferenceConfirmation.round == order:Withdrawal.round
         and order:MissingReferenceConfirmation.proofId == proofId) else "请确认已完成线下打款"
     let evidence = match { len(transferId) > 0 => "运营填报流水", _ => "无号二次确认" }
     patch order:ManualEntry { operator }
-    set order:Withdrawal.status = "paid"
+    set order:Withdrawal.status = .paid
     emit PaymentConfirmed { order, actualChannel: channel, evidence, transferId }
 }
 

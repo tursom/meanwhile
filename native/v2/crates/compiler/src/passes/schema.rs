@@ -29,6 +29,9 @@ pub(super) enum Ty {
     // Preserve possible literal values across choose/coalesce until the
     // surrounding expression supplies a nominal enum type.
     Literals(Arc<BTreeSet<String>>),
+    // At least one branch used `.member`. Unlike quoted literals these
+    // values must acquire an enum type, even if every branch spells a string.
+    EnumSymbols(Arc<BTreeSet<String>>),
     Ref(TargetKind),
     Optional(Box<Ty>),
     List(Box<Ty>),
@@ -118,7 +121,8 @@ impl Ty {
                 }
                 Self::Str => matches!(actual, Self::Literals(_)),
                 Self::Enum(ty) => {
-                    matches!(actual, Self::Literals(values) if enums.get(&ty.name).is_some_and(|spec| values.is_subset(&spec.values)))
+                    matches!(actual, Self::Literals(values) | Self::EnumSymbols(values)
+                        if enums.get(&ty.name).is_some_and(|spec| values.is_subset(&spec.values)))
                 }
                 Self::Ref(TargetKind::Any) => matches!(actual, Self::Ref(_)),
                 _ => false,
