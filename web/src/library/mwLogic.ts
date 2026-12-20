@@ -18,6 +18,8 @@ export type LogicStep =
   | { id: string; kind: 'guard'; combinator: 'and' | 'or'; conditions: LogicCondition[] }
   | { id: string; kind: 'let_random'; bind: string; min: string; max: string }
   | { id: string; kind: 'let_value'; bind: string; expr: string }
+  | { id: string; kind: 'create_node'; bind: string; idExpr: string }
+  | { id: string; kind: 'create_edge'; from: string; to: string; bind: string; idExpr: string }
   | { id: string; kind: 'set'; target: string; component: string; field: string; value: string }
   | { id: string; kind: 'patch'; target: string; component: string; fields: Array<{ key: string; value: string }> }
   | { id: string; kind: 'emit'; event: string; args: Array<{ key: string; value: string }> }
@@ -297,6 +299,23 @@ export function parseLogicBlock(source: string): LogicBlock | null {
       steps.push({ id: nextStepId('l'), kind: 'let_value', bind: letM[1], expr: letM[2].trim() })
       continue
     }
+    const createNodeM = stmt.match(/^create\s+node\s+as\s+([\p{L}_][\p{L}\p{N}_]*)\s+id\s+(.+)$/u)
+    if (createNodeM && !stmt.includes('\n')) {
+      steps.push({ id: nextStepId('cn'), kind: 'create_node', bind: createNodeM[1], idExpr: createNodeM[2].trim() })
+      continue
+    }
+    const createEdgeM = stmt.match(/^create\s+edge\s+from\s+([\p{L}_][\p{L}\p{N}_.]*)\s+to\s+([\p{L}_][\p{L}\p{N}_.]*)\s+as\s+([\p{L}_][\p{L}\p{N}_]*)\s+id\s+(.+)$/u)
+    if (createEdgeM && !stmt.includes('\n')) {
+      steps.push({
+        id: nextStepId('ce'),
+        kind: 'create_edge',
+        from: createEdgeM[1],
+        to: createEdgeM[2],
+        bind: createEdgeM[3],
+        idExpr: createEdgeM[4].trim(),
+      })
+      continue
+    }
     const setM = stmt.match(/^set\s+([\p{L}_][\p{L}\p{N}_.]*):([A-Za-z0-9_.:]+)\.([\p{L}_][\p{L}\p{N}_]*)\s*=\s*(.+)$/u)
     if (setM && !stmt.includes('\n')) {
       steps.push({ id: nextStepId('s'), kind: 'set', target: setM[1], component: setM[2], field: setM[3], value: setM[4].trim() })
@@ -340,6 +359,10 @@ export function serializeLogicStep(step: LogicStep): string {
       return `let ${step.bind || 'roll'} = random(${step.min || '1'}, ${step.max || '100'})`
     case 'let_value':
       return `let ${step.bind || 'temp'} = ${step.expr || '0'}`
+    case 'create_node':
+      return `create node as ${step.bind || 'obj'} id ${step.idExpr || '"new_node"'}`
+    case 'create_edge':
+      return `create edge from ${step.from || 'a'} to ${step.to || 'b'} as ${step.bind || 'edge'} id ${step.idExpr || '"new_edge"'}`
     case 'set':
       return `set ${step.target}:${step.component}.${step.field} = ${step.value}`
     case 'patch': {
@@ -406,9 +429,10 @@ export function collectAvailableVars(block: LogicBlock, draft: MwDraft, beforeIn
       if (p.name.trim() && !vars.includes(p.name.trim())) vars.push(p.name.trim())
     }
   } else {
-    // Look up event signature from rawBlocks
+    // Look up event signature from rawBlocks (skipping any leading comment lines).
     const ev = draft.rawBlocks.find(b => b.kind === 'event' && b.name === block.name)
-    const sigM = ev?.source.match(/^event\s+[\p{L}_][\p{L}\p{N}_]*\s*\(([^)]*)\)/u)
+    const eventLine = ev?.source.split(/\r?\n/).find(l => /^event\s+/.test(l.trim())) ?? ''
+    const sigM = eventLine.trim().match(/^event\s+[\p{L}_][\p{L}\p{N}_]*\s*\(([^)]*)\)/u)
     if (sigM) {
       for (const p of parseParams(sigM[1])) {
         const ref = `event.${p.name}`
@@ -419,7 +443,8 @@ export function collectAvailableVars(block: LogicBlock, draft: MwDraft, beforeIn
   for (let i = 0; i < beforeIndex; i += 1) {
     const step = block.steps[i]
     if (!step) continue
-    if ((step.kind === 'let_random' || step.kind === 'let_value') && step.bind.trim()) {
+    if ((step.kind === 'let_random' || step.kind === 'let_value'
+        || step.kind === 'create_node' || step.kind === 'create_edge') && step.bind.trim()) {
       if (!vars.includes(step.bind.trim())) vars.push(step.bind.trim())
     }
     if (step.kind === 'raw') {
@@ -435,7 +460,8 @@ export function checkStepOrderWarnings(block: LogicBlock): Map<string, string> {
   const warnings = new Map<string, string>()
   const laterBinds = new Map<string, number>()
   block.steps.forEach((step, idx) => {
-    if ((step.kind === 'let_random' || step.kind === 'let_value') && step.bind.trim()) {
+    if ((step.kind === 'let_random' || step.kind === 'let_value'
+        || step.kind === 'create_node' || step.kind === 'create_edge') && step.bind.trim()) {
       laterBinds.set(step.bind.trim(), idx)
     }
   })
@@ -479,6 +505,10 @@ export function summarizeLogicStep(step: LogicStep): string {
       return `从 ${step.min} 到 ${step.max} 随机取一个整数，记作「${step.bind}」`
     case 'let_value':
       return `计算 ${step.expr}，记作「${step.bind}」`
+    case 'create_node':
+      return `创建新对象（编号 ${step.idExpr}），记作「${step.bind}」`
+    case 'create_edge':
+      return `从「${step.from}」到「${step.to}」建立连线（编号 ${step.idExpr}），记作「${step.bind}」`
     case 'set':
       return `把「${step.target}」的 ${step.component}.${step.field} 设为 ${step.value}`
     case 'patch':

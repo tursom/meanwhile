@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
   AlertTriangle, ArrowDown, ArrowRight, ArrowUp, Bell, Calculator, Code2,
-  Dices, PencilLine, Plus, ShieldCheck, Trash2,
+  Dices, GitCommitHorizontal, PencilLine, Plus, PlusSquare, ShieldCheck, Trash2,
 } from 'lucide-react'
 import type { MwDraft } from './mwModel'
 import {
@@ -23,6 +23,8 @@ const STEP_META: Record<LogicStep['kind'], { title: string; cls: string }> = {
   guard: { title: '条件检查', cls: 'step-guard' },
   let_random: { title: '掷骰 / 随机', cls: 'step-random' },
   let_value: { title: '记住临时值', cls: 'step-let' },
+  create_node: { title: '创建对象', cls: 'step-create' },
+  create_edge: { title: '建立连线', cls: 'step-create' },
   set: { title: '修改属性', cls: 'step-write' },
   patch: { title: '写入卡片', cls: 'step-write' },
   emit: { title: '发出事件', cls: 'step-emit' },
@@ -34,6 +36,8 @@ function StepIcon({ kind }: { kind: LogicStep['kind'] }) {
     case 'guard': return <ShieldCheck size={14}/>
     case 'let_random': return <Dices size={14}/>
     case 'let_value': return <Calculator size={14}/>
+    case 'create_node': return <PlusSquare size={14}/>
+    case 'create_edge': return <GitCommitHorizontal size={14}/>
     case 'set':
     case 'patch': return <PencilLine size={14}/>
     case 'emit': return <Bell size={14}/>
@@ -102,6 +106,19 @@ export function LogicFlowEditor({
         break
       case 'let_value':
         step = { id: nextStepId('l'), kind: 'let_value', bind: 'temp', expr: '0' }
+        break
+      case 'create_node':
+        step = { id: nextStepId('cn'), kind: 'create_node', bind: 'obj', idExpr: '"new_node"' }
+        break
+      case 'create_edge':
+        step = {
+          id: nextStepId('ce'),
+          kind: 'create_edge',
+          from: defaultTarget,
+          to: vars[1] || defaultTarget,
+          bind: 'link',
+          idExpr: '"new_route"',
+        }
         break
       case 'set':
         step = { id: nextStepId('s'), kind: 'set', target: defaultTarget, component: defaultCard, field: defaultField, value: '""' }
@@ -278,6 +295,36 @@ export function LogicFlowEditor({
                   onChange={e => updateStep(idx, s => (s.kind === 'let_value' ? { ...s, expr: e.target.value } : s))}/>
               </div>}
 
+              {step.kind === 'create_node' && <div className="lib-block-row">
+                <span className="muted">对象编号</span>
+                <input list={targetListId} value={step.idExpr} style={{ flex: 1, minWidth: 120 }} placeholder='"scene_new" 或变量'
+                  aria-label="创建对象编号"
+                  onChange={e => updateStep(idx, s => (s.kind === 'create_node' ? { ...s, idExpr: e.target.value } : s))}/>
+                <span className="muted">记作</span>
+                <input value={step.bind} style={{ width: 96 }} placeholder="引用名"
+                  aria-label="对象引用名"
+                  onChange={e => updateStep(idx, s => (s.kind === 'create_node' ? { ...s, bind: e.target.value } : s))}/>
+              </div>}
+
+              {step.kind === 'create_edge' && <div className="lib-block-row">
+                <span className="muted">从</span>
+                <input list={targetListId} value={step.from} style={{ width: 96 }} placeholder="起点"
+                  aria-label="连线起点"
+                  onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, from: e.target.value } : s))}/>
+                <span className="muted">到</span>
+                <input list={targetListId} value={step.to} style={{ width: 96 }} placeholder="终点"
+                  aria-label="连线终点"
+                  onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, to: e.target.value } : s))}/>
+                <span className="muted">编号</span>
+                <input list={targetListId} value={step.idExpr} style={{ width: 120 }} placeholder='"route_1" 或变量'
+                  aria-label="连线编号"
+                  onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, idExpr: e.target.value } : s))}/>
+                <span className="muted">记作</span>
+                <input value={step.bind} style={{ width: 88 }} placeholder="引用名"
+                  aria-label="连线引用名"
+                  onChange={e => updateStep(idx, s => (s.kind === 'create_edge' ? { ...s, bind: e.target.value } : s))}/>
+              </div>}
+
               {step.kind === 'set' && <div className="lib-block-row">
                 <input list={targetListId} value={step.target} style={{ width: 92 }} placeholder="对象"
                   onChange={e => updateStep(idx, s => (s.kind === 'set' ? { ...s, target: e.target.value } : s))}/>
@@ -370,6 +417,8 @@ export function LogicFlowEditor({
         <button onClick={() => addStep('guard')}><ShieldCheck size={13}/>条件检查</button>
         <button onClick={() => addStep('let_random')}><Dices size={13}/>掷骰随机</button>
         <button onClick={() => addStep('let_value')}><Calculator size={13}/>临时值</button>
+        <button onClick={() => addStep('create_node')}><PlusSquare size={13}/>创建对象</button>
+        <button onClick={() => addStep('create_edge')}><GitCommitHorizontal size={13}/>建立连线</button>
         <button onClick={() => addStep('set')}><PencilLine size={13}/>修改属性</button>
         <button onClick={() => addStep('patch')}><PencilLine size={13}/>写入卡片</button>
         <button onClick={() => addStep('emit')}><Bell size={13}/>发出事件</button>

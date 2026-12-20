@@ -71,5 +71,14 @@ test('parses real nightbus WakePassenger and LinkScenes reaction, and detects bu
   const linkBlock = parseLogicBlock(linkOn.source)
   assert.ok(linkBlock)
   assert.equal(linkBlock.blockKind, 'on')
+  assert.equal(linkBlock.steps[0].kind, 'create_edge')
+  assert.deepEqual(collectAvailableVars(linkBlock, draft, 1), ['event.a', 'event.b', 'event.route_id', 'event.open', 'door'])
   assert.ok(linkBlock.steps.some(s => s.kind === 'patch'))
+
+  const expand = draft.rawBlocks.find(b => b.name === 'ExpandPlace')!
+  const expandBlock = parseLogicBlock(expand.source)!
+  assert.ok(expandBlock.steps.some(s => s.kind === 'create_node'))
+  const cnIdx = expandBlock.steps.findIndex(s => s.kind === 'create_node')
+  assert.ok(collectAvailableVars(expandBlock, draft, cnIdx + 1).includes('place'))
+  assert.match(serializeLogicBlock(expandBlock), /create node as place id place_id/)
 })
