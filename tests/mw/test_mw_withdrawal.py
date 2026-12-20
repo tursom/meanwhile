@@ -7,7 +7,7 @@ from meanwhile.server.testing_story import ROOT, command, node, unpack, value
 
 
 SOURCE = ROOT / 'docs/v2/examples/withdrawal.mw'
-PACK = 'yuanyoumao.withdrawal.'
+PACK = 'demo.withdrawal.'
 
 
 def rows(frame, name):

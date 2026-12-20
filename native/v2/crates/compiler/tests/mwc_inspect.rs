@@ -241,7 +241,7 @@ fn validates_before_analysis_and_rejects_bad_selectors() {
 #[test]
 fn a_dependency_is_validated_but_not_silently_included_in_the_graph() {
     let source = r#"pack local @1
-        use yuanyoumao.withdrawal @1
+        use demo.withdrawal @1
         enum State { "x", "y" }
         component Withdrawal on node { status: State }
         action Change(x: node) requires write {

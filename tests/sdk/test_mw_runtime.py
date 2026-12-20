@@ -482,7 +482,7 @@ def test_runtime_architecture_describes_its_own_transaction():
 def test_withdrawal_example_freezes_once_and_rejects_late_receipts():
     path = ROOT / 'docs/v2/examples/withdrawal.mw'
     doc, _ = load_mw(path, path.read_text(encoding='utf8'))
-    pack = 'yuanyoumao.withdrawal.'
+    pack = 'demo.withdrawal.'
     user, wallet, merchant, platform, operator, order = map(node, ['user', 'wallet', 'shop', 'site', 'op', 'order'])
 
     def text(s):
