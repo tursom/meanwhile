@@ -24,6 +24,8 @@
 
 [团队知识管理设计稿](team_knowledge_design.md)接续团队沟通与 API 协作场景，记录金额变更回放、现有蓝图边界和多人试点方案。
 
+[启发式提示词系统与通用客户端 `mw` 设计](heuristic_client_design.md)说明 `.mw` 原生 `guide` 声明、Rust `RedactingView` 授权求值、服务端 `/horizon` 与 `/affordances` 接口、跨领域通用 Go 客户端 `client/mw` 重构规范以及 `WP-H1`–`WP-H5` 实施任务卡。
+
 图存储的实施范围见[邻接设计](graph_adjacency_design.md)，实测结果与后续阶段的启用条件见[多跳基准报告](graph_adjacency_results.md)。升级 `config/2` 时请使用[离线副本迁移](graph_adjacency_migration.md)。
 
 ## 阅读与使用顺序

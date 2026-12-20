@@ -1,10 +1,12 @@
 {
   "蓝图包": {
     "prefix": "mwpack",
+    "description": "旧单文件包头；清单包请在 pack.toml 中写 [package]",
     "body": ["pack ${1:demo.example} @${2:1}", "", "$0"]
   },
   "精确依赖": {
     "prefix": "mwuse",
+    "description": "旧单文件依赖；清单包请在 pack.toml 中写 [dependencies]",
     "body": "use ${1:std.inventory} @${2:1}$0"
   },
   "组件": {
