@@ -190,3 +190,206 @@ def test_nightbus_world_graph_pruning_bfs_and_studio_preset():
             search='菜棚',
         )
         assert probe_field['nodes'] == []
+
+
+def test_world_graph_edit_crud_and_guards():
+    defaults = read_packs(PACKS)
+    with ephemeral_server(store_backend='sqlite') as s:
+        s.app.state.deployment.packs = PACKS
+        _owner(s).host.defaults = defaults
+        s.call(ROOT, {
+            'id': 'world',
+            'packs': ['story.nightbus'],
+            'initial_nodes': {'main': ['ward', 'passenger']},
+        }, 'manage')
+
+        cfg = s.call(W + '/studio-config', token='manage')
+        rev = cfg['at']
+        lock_id = cfg['lock_id']
+
+        # Game-only token cannot edit the graph directly.
+        try:
+            s.call(W + '/graph/edit', {
+                'branch': 'main',
+                'expected_rev': rev,
+                'request_id': 'edit-denied',
+                'ops': [{'op': 'create_node', 'scope': 'main', 'id': 'tea_room', 'components': {}}],
+            }, 'game')
+            assert False, 'expected 403 UNAUTHORIZED'
+        except Exception as exc:
+            assert '403' in str(exc) or 'UNAUTHORIZED' in str(exc)
+
+        # Create node with std.spatial.Scene component and defaults.
+        r1 = s.call(W + '/graph/edit', {
+            'branch': 'main',
+            'expected_rev': rev,
+            'expected_lock_id': lock_id,
+            'request_id': 'edit-create-node',
+            'ops': [{
+                'op': 'create_node',
+                'scope': 'main',
+                'id': 'tea_room',
+                'components': {
+                    'std.spatial.Scene': {
+                        'name': {'t': 'str', 'v': '山茶歇室'},
+                    },
+                },
+            }],
+        }, 'author')
+        assert r1['replayed'] is False
+        assert r1['applied_ops'] == 1
+        assert r1['revision'] == rev + 1
+
+        # Idempotent replay returns same revision with replayed=True.
+        replay = s.call(W + '/graph/edit', {
+            'branch': 'main',
+            'expected_rev': rev,
+            'expected_lock_id': lock_id,
+            'request_id': 'edit-create-node',
+            'ops': [{
+                'op': 'create_node',
+                'scope': 'main',
+                'id': 'tea_room',
+                'components': {
+                    'std.spatial.Scene': {
+                        'name': {'t': 'str', 'v': '山茶歇室'},
+                    },
+                },
+            }],
+        }, 'author')
+        assert replay['replayed'] is True
+        assert replay['revision'] == r1['revision']
+
+        # Stale expected_rev fails with VERSION_CONFLICT.
+        try:
+            s.call(W + '/graph/edit', {
+                'branch': 'main',
+                'expected_rev': rev,
+                'request_id': 'edit-stale',
+                'ops': [{'op': 'create_node', 'scope': 'main', 'id': 'stale_node', 'components': {}}],
+            }, 'author')
+            assert False, 'expected VERSION_CONFLICT'
+        except Exception as exc:
+            assert 'VERSION_CONFLICT' in str(exc)
+
+        rev = r1['revision']
+
+        # Create edge with std.spatial.Passage + std.spatial.Route connecting ward -> tea_room.
+        r2 = s.call(W + '/graph/edit', {
+            'branch': 'main',
+            'expected_rev': rev,
+            'request_id': 'edit-create-edge',
+            'ops': [{
+                'op': 'create_edge',
+                'scope': 'main',
+                'id': 'route_ward_tea',
+                'src': 'ward',
+                'dst': 'tea_room',
+                'components': {
+                    'std.spatial.Passage': {
+                        'open': {'t': 'bool', 'v': True},
+                    },
+                    'std.spatial.Route': {
+                        'a': _ref_val('ward'),
+                        'b': _ref_val('tea_room'),
+                        'bidirectional': {'t': 'bool', 'v': True},
+                    },
+                },
+            }],
+        }, 'author')
+        rev = r2['revision']
+
+        # Update node component field & edge field in one atomic batch.
+        r3 = s.call(W + '/graph/edit', {
+            'branch': 'main',
+            'expected_rev': rev,
+            'request_id': 'edit-patch',
+            'ops': [
+                {
+                    'op': 'set_component',
+                    'target': _ref('tea_room'),
+                    'comp': 'std.spatial.Scene',
+                    'fields': {'name': {'t': 'str', 'v': '夜班茶室'}},
+                },
+                {
+                    'op': 'set_component',
+                    'target': _ref('route_ward_tea', 'edge'),
+                    'comp': 'std.spatial.Passage',
+                    'fields': {'open': {'t': 'bool', 'v': False}},
+                },
+            ],
+        }, 'author')
+        rev = r3['revision']
+
+        graph = s.call(W + '/graph', {'branch': 'main'}, 'game')
+        tea = next(n for n in graph['nodes'] if n['id']['id']['id'] == 'tea_room')
+        assert tea['props']['std.spatial.Scene']['name'] == {'t': 'str', 'v': '夜班茶室'}
+        edge = next(e for e in graph['edges'] if e['id']['id']['id'] == 'route_ward_tea')
+        assert edge['props']['std.spatial.Passage']['open'] == {'t': 'bool', 'v': False}
+
+        # Remove Route (keeping Passage succeeds), then cannot remove the last component Passage.
+        r3b = s.call(W + '/graph/edit', {
+            'branch': 'main',
+            'expected_rev': rev,
+            'request_id': 'edit-rm-route',
+            'ops': [{
+                'op': 'remove_component',
+                'target': _ref('route_ward_tea', 'edge'),
+                'comp': 'std.spatial.Route',
+            }],
+        }, 'author')
+        rev = r3b['revision']
+
+        try:
+            s.call(W + '/graph/edit', {
+                'branch': 'main',
+                'expected_rev': rev,
+                'request_id': 'edit-rm-last',
+                'ops': [{
+                    'op': 'remove_component',
+                    'target': _ref('route_ward_tea', 'edge'),
+                    'comp': 'std.spatial.Passage',
+                }],
+            }, 'author')
+            assert False, 'expected GUARD_REJECTED'
+        except Exception as exc:
+            assert 'GUARD_REJECTED' in str(exc)
+
+        # Cannot delete node with attached edge without cascade_edges=True.
+        try:
+            s.call(W + '/graph/edit', {
+                'branch': 'main',
+                'expected_rev': rev,
+                'request_id': 'edit-del-attached',
+                'ops': [{'op': 'delete_node', 'scope': 'main', 'id': 'tea_room', 'cascade_edges': False}],
+            }, 'author')
+            assert False, 'expected GUARD_REJECTED'
+        except Exception as exc:
+            assert 'GUARD_REJECTED' in str(exc)
+
+        # Cascade delete removes the node and its incident edge atomically.
+        r4 = s.call(W + '/graph/edit', {
+            'branch': 'main',
+            'expected_rev': rev,
+            'request_id': 'edit-del-cascade',
+            'ops': [{'op': 'delete_node', 'scope': 'main', 'id': 'tea_room', 'cascade_edges': True}],
+        }, 'author')
+        assert len(r4['deleted_edges']) == 1
+        assert r4['deleted_edges'][0]['id']['id'] == 'route_ward_tea'
+        rev = r4['revision']
+
+        after = s.call(W + '/graph', {'branch': 'main'}, 'game')
+        assert all(n['id']['id']['id'] != 'tea_room' for n in after['nodes'])
+        assert all(e['id']['id']['id'] != 'route_ward_tea' for e in after['edges'])
+
+        # Retired IDs cannot be reused.
+        try:
+            s.call(W + '/graph/edit', {
+                'branch': 'main',
+                'expected_rev': rev,
+                'request_id': 'edit-reuse',
+                'ops': [{'op': 'create_node', 'scope': 'main', 'id': 'tea_room', 'components': {}}],
+            }, 'author')
+            assert False, 'expected GUARD_REJECTED'
+        except Exception as exc:
+            assert 'GUARD_REJECTED' in str(exc)

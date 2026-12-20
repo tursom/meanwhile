@@ -499,6 +499,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/workspaces/{id}/graph/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Edit World Graph */
+        post: operations["edit_world_graph_api_v2_workspaces__id__graph_edit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/workspaces/{id}/horizon": {
         parameters: {
             query?: never;
@@ -1633,6 +1650,134 @@ export interface components {
             size?: "auto" | "sm" | "md" | "lg";
             /** Title */
             title: string;
+        };
+        /** GraphCreateEdgeOp */
+        GraphCreateEdgeOp: {
+            /** Components */
+            components: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["Value"];
+                };
+            };
+            /** Dst */
+            dst: string;
+            /** Id */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "create_edge";
+            /** Scope */
+            scope: string;
+            /** Src */
+            src: string;
+        };
+        /** GraphCreateNodeOp */
+        GraphCreateNodeOp: {
+            /** Components */
+            components?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["Value"];
+                };
+            };
+            /** Id */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "create_node";
+            /** Scope */
+            scope: string;
+        };
+        /** GraphDeleteEdgeOp */
+        GraphDeleteEdgeOp: {
+            /** Id */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "delete_edge";
+            /** Scope */
+            scope: string;
+        };
+        /** GraphDeleteNodeOp */
+        GraphDeleteNodeOp: {
+            /**
+             * Cascade Edges
+             * @default false
+             */
+            cascade_edges?: boolean;
+            /** Id */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "delete_node";
+            /** Scope */
+            scope: string;
+        };
+        /** GraphEditRequest */
+        GraphEditRequest: {
+            /**
+             * Branch
+             * @default main
+             */
+            branch?: string;
+            /** Expected Lock Id */
+            expected_lock_id?: string | null;
+            /** Expected Rev */
+            expected_rev: number;
+            /** Ops */
+            ops: (components["schemas"]["GraphCreateNodeOp"] | components["schemas"]["GraphDeleteNodeOp"] | components["schemas"]["GraphCreateEdgeOp"] | components["schemas"]["GraphDeleteEdgeOp"] | components["schemas"]["GraphSetComponentOp"] | components["schemas"]["GraphRemoveComponentOp"])[];
+            /** Request Id */
+            request_id: string;
+        };
+        /** GraphEditResult */
+        GraphEditResult: {
+            /** Applied Ops */
+            applied_ops: number;
+            /** Branch */
+            branch: string;
+            /** Deleted Edges */
+            deleted_edges?: (components["schemas"]["Persistent"] | components["schemas"]["Ephemeral"])[];
+            /** Lock Id */
+            lock_id?: string | null;
+            /** Replayed */
+            replayed: boolean;
+            /** Revision */
+            revision: number;
+        };
+        /** GraphRemoveComponentOp */
+        GraphRemoveComponentOp: {
+            /** Comp */
+            comp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "remove_component";
+            /** Target */
+            target: components["schemas"]["Persistent"] | components["schemas"]["Ephemeral"];
+        };
+        /** GraphSetComponentOp */
+        GraphSetComponentOp: {
+            /** Comp */
+            comp: string;
+            /** Fields */
+            fields?: {
+                [key: string]: components["schemas"]["Value"];
+            };
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "set_component";
+            /** Target */
+            target: components["schemas"]["Persistent"] | components["schemas"]["Ephemeral"];
         };
         /** GraphViz */
         GraphViz: {
@@ -3897,6 +4042,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorldGraphResult"];
+                };
+            };
+            /** @description Default Response */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    edit_world_graph_api_v2_workspaces__id__graph_edit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GraphEditRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphEditResult"];
                 };
             };
             /** @description Default Response */

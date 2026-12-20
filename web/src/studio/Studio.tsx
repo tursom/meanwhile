@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react'
-import { Check, ChevronDown, Copy, FileText, Globe2, Layers3, Network, Search, Settings2, Share2, SlidersHorizontal, Terminal, TimerReset, TriangleAlert, X } from 'lucide-react'
+import { ChevronDown, FileText, Globe2, Layers3, Network, Search, Settings2, Share2, SlidersHorizontal, Terminal, TimerReset, TriangleAlert, X } from 'lucide-react'
 import { QueryCache } from '../cache'
 import type { components } from '../gen/api'
 import { HistoryView } from '../components/Timeline'
@@ -11,10 +11,11 @@ import { StudioContext, useStudio, type InspectedEntity, type StudioState } from
 import { IdeShell, useDocks, type WindowBadges } from './IdeShell'
 import { composeStudio, type StudioConfig, type ToolWindowSpec } from './schema'
 import { layoutKey, canvasKey } from './storage'
-import { display } from './studioData'
 import { tabTitle } from './tabs'
 import { VariableInput, Widget } from './widgets'
 import { WorldGraphView } from './WorldGraphView'
+import { GraphEntityEditor } from './GraphEntityEditor'
+import { GraphCreateModal } from './GraphCreateModal'
 import type { Value } from './workbenchValues'
 import './studio.css'
 
@@ -113,6 +114,9 @@ function Desktop(props: Bound & {
   const [selection, setSelection] = useState<Value>()
   const [inspected, setInspected] = useState<InspectedEntity>()
   const [graphSeed, setGraphSeed] = useState<components['schemas']['WorldGraphNode']['id']>()
+  const [graphNonce, setGraphNonce] = useState(0)
+  const [knownNodes, setKnownNodes] = useState<components['schemas']['WorldGraphNode'][]>([])
+  const [createModal, setCreateModal] = useState<{ mode: 'node' | 'edge'; scope?: string; src?: string } | null>(null)
   const atlas = useAtlas(schema, () => {
     setSelection(undefined)
     setInspected(undefined)
@@ -132,10 +136,23 @@ function Desktop(props: Bound & {
   const { openPage, memory, dirty } = canvas
   const studio: StudioState = {
     client, reads: runner.reads, showTasks: () => docks.reveal('builtin.resume'),
-    branch, scope, revision: lock.revision, lock: lock.lock_id, config, schema,
+    branch, scope, scopes, revision: lock.revision, lock: lock.lock_id, config, schema,
     principal: props.principal, views: settings?.views ?? [],
     variables, setVariable: (key, value) => setVariables(previous => ({ ...previous, [key]: value })),
     selection, inspected, select(value, details) { setSelection(value); setInspected(details); docks.reveal('builtin.inspector') },
+    graphNonce, knownNodes, setKnownNodes,
+    committed: props.committed,
+    notifyGraphMutated(_rev, selectAfter) {
+      setGraphNonce(n => n + 1)
+      props.committed()
+      if (!selectAfter) {
+        setSelection(undefined)
+        setInspected(undefined)
+      }
+    },
+    openCreateEdge(srcNodeId, edgeScope) {
+      setCreateModal({ mode: 'edge', src: srcNodeId, scope: edgeScope })
+    },
     openAction(op, defaults, source) {
       const origin = source && canvas.active && page ? tabTitle(canvas.active, page) : undefined
       runner.openAction(op, defaults, origin)
@@ -160,7 +177,6 @@ function Desktop(props: Bound & {
     docks.reveal('builtin.inspector')
   }, [graph])
 
-  const [copied, setCopied] = useState(false)
   const badges: WindowBadges = {
     'builtin.receipts': runner.receiptCount ? { count: runner.receiptCount, tone: 'ok' } : undefined,
     'builtin.resume': runner.taskCount ? { count: runner.taskCount, tone: runner.blocked ? 'danger' : 'accent' } : undefined,
@@ -172,37 +188,11 @@ function Desktop(props: Bound & {
       case 'builtin.variables': return <Outline active={canvas.active?.page} packages={lock.packages}
         open={name => { openPage(name); if (docks.compact) docks.collapse('left') }}/>
       case 'builtin.atlas_dir': return atlas.directory
-      case 'builtin.inspector': return selection ? <div className="sc-entity-inspector stack">
-        <div className="between">
-          <h3>{inspected?.kind === 'edge' ? '边引用' : '实体引用'} · {display(selection)}</h3>
-          <button type="button" className="sc-mini-btn" title="复制 JSON" onClick={() => {
-            navigator.clipboard?.writeText(JSON.stringify(selection, null, 2))
-            setCopied(true); setTimeout(() => setCopied(false), 1500)
-          }}>{copied ? <Check size={13}/> : <Copy size={13}/>}{copied ? '已复制' : '复制'}</button>
-        </div>
-        {inspected?.src && inspected?.dst && <small>{display(inspected.src)} → {display(inspected.dst)}</small>}
-        {inspected && inspected.comps.length > 0 && <div className="wg-inspector-comps">
-          {inspected.comps.map(comp => {
-            const fields = inspected.props[comp] ?? {}
-            const entries = Object.entries(fields)
-            return <div className="wg-comp-card" key={comp}>
-              <strong>{comp}</strong>
-              {entries.length > 0 ? <div className="wg-comp-fields">
-                {entries.map(([k, v]) => <div className="wg-comp-row" key={k}>
-                  <span>{k}</span><code>{display(v)}</code>
-                </div>)}
-              </div> : <small>标记组件（无字段）</small>}
-            </div>
-          })}
-        </div>}
-        {inspected?.kind === 'node' && selection.t === 'ref' && <button type="button" onClick={() => {
-          setGraphSeed(selection.v as components['schemas']['WorldGraphNode']['id'])
+      case 'builtin.inspector': return selection ? <div className="stack">
+        <GraphEntityEditor onExpandSeed={seed => {
+          setGraphSeed(seed)
           openPage('builtin.world_graph')
-        }}><Share2 size={13}/>在世界图中以此为种子展开</button>}
-        <details open={!inspected}>
-          <summary><small>原始引用 JSON</small></summary>
-          <pre>{JSON.stringify(selection, null, 2)}</pre>
-        </details>
+        }}/>
         <button type="button" onClick={() => { setSelection(undefined); setInspected(undefined) }}>返回定义检查器</button>
       </div> :
         atlas.inspector ?? <p className="sc-empty-hint">尚未选中定义或实体。点击看板中的实体芯片或在蓝图图谱中选择定义即可检查。</p>
@@ -251,6 +241,20 @@ function Desktop(props: Bound & {
     {popup === 'warnings' && <Dialog title="配置提示" close={() => show(undefined)}>
       {warnings.map((text, i) => <p className="bp-warning" key={i}>{text}</p>)}
     </Dialog>}
+    {createModal && <GraphCreateModal
+      mode={createModal.mode}
+      initialScope={createModal.scope}
+      initialSrc={createModal.src}
+      close={() => setCreateModal(null)}
+      created={(rev, ref, details) => {
+        setSelection({ t: 'ref', v: ref })
+        setInspected({ kind: details.kind, id: { t: 'ref', v: ref }, comps: details.comps, props: details.props, src: details.src, dst: details.dst })
+        docks.reveal('builtin.inspector')
+        setGraphNonce(n => n + 1)
+        props.committed()
+        void rev
+      }}
+    />}
   </StudioContext.Provider>
 }
 

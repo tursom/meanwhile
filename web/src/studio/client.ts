@@ -61,6 +61,7 @@ export interface StudioClient {
   saveSettings(body: SaveSettings): Promise<StudioSettings>
   view?(branch: string, at: number, viewId: string, signal?: AbortSignal): Promise<StudioViewBundle>
   graph?(body: S['WorldGraphQuery'], signal?: AbortSignal): Promise<S['WorldGraphResult']>
+  editGraph?(body: S['GraphEditRequest']): Promise<S['GraphEditResult']>
 }
 
 export class StudioError extends Error {

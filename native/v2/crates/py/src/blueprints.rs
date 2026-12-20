@@ -91,6 +91,7 @@ enum Op {
     BlueprintState,
     BlueprintStudio,
     BlueprintGraph,
+    BlueprintGraphEdit,
     BlueprintHorizon,
     BlueprintAffordance,
     BlueprintReceipt,
@@ -133,6 +134,7 @@ pub(super) struct Request {
     #[serde(default)]
     options: evolution::Options,
     graph: Option<meanwhile_runtime::graph_inspect::GraphInspectRequest>,
+    graph_edit: Option<meanwhile_runtime::graph_edit::GraphEditRequest>,
     horizon: Option<horizon::HorizonEvalRequest>,
     affordance: Option<horizon::AffordanceEvalRequest>,
     expected_lock_id: Option<String>,
@@ -241,6 +243,19 @@ impl StoreHandle {
                     &packs,
                     graph_req,
                 )?);
+            }
+            Op::BlueprintGraphEdit => {
+                let snap = db.open_snapshot(&req.branch, None)?;
+                let lock = snap.blueprint_lock().unwrap_or(&self.programs.genesis);
+                let lock_id = hex(lock.id());
+                if req.expected_lock_id.is_some_and(|id| id != lock_id) {
+                    return Err(conflict("blueprint lock changed"));
+                }
+                let packs = self.program(snap.as_ref())?;
+                let edit_req = req
+                    .graph_edit
+                    .ok_or_else(|| invalid("missing graph_edit request"))?;
+                return encode(&self.runtime.edit_graph(db, &packs, edit_req)?);
             }
             Op::BlueprintState | Op::BlueprintStudio => {
                 let snap = db.open_snapshot(&req.branch, req.at)?;

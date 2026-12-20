@@ -1,5 +1,7 @@
-"""Wire contracts for bounded, permission-redacted world graph inspection."""
+"""Wire contracts for bounded, permission-redacted world graph inspection and editing."""
 from __future__ import annotations
+
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -49,3 +51,73 @@ class WorldGraphResult(DTO):
     truncated: bool
     omitted_nodes: int = Field(0, ge=0)
     omitted_edges: int = Field(0, ge=0)
+
+
+class GraphCreateNodeOp(DTO):
+    op: Literal['create_node']
+    scope: str
+    id: str = Field(min_length=1)
+    components: dict[str, dict[str, Value]] = Field(default_factory=dict)
+
+
+class GraphDeleteNodeOp(DTO):
+    op: Literal['delete_node']
+    scope: str
+    id: str = Field(min_length=1)
+    cascade_edges: bool = False
+
+
+class GraphCreateEdgeOp(DTO):
+    op: Literal['create_edge']
+    scope: str
+    id: str = Field(min_length=1)
+    src: str = Field(min_length=1)
+    dst: str = Field(min_length=1)
+    components: dict[str, dict[str, Value]] = Field(min_length=1)
+
+
+class GraphDeleteEdgeOp(DTO):
+    op: Literal['delete_edge']
+    scope: str
+    id: str = Field(min_length=1)
+
+
+class GraphSetComponentOp(DTO):
+    op: Literal['set_component']
+    target: EntityRef
+    comp: str = Field(min_length=1)
+    fields: dict[str, Value] = Field(default_factory=dict)
+
+
+class GraphRemoveComponentOp(DTO):
+    op: Literal['remove_component']
+    target: EntityRef
+    comp: str = Field(min_length=1)
+
+
+GraphEditOp = Annotated[
+    GraphCreateNodeOp
+    | GraphDeleteNodeOp
+    | GraphCreateEdgeOp
+    | GraphDeleteEdgeOp
+    | GraphSetComponentOp
+    | GraphRemoveComponentOp,
+    Field(discriminator='op'),
+]
+
+
+class GraphEditRequest(DTO):
+    branch: str = 'main'
+    expected_rev: U64
+    expected_lock_id: str | None = None
+    request_id: str = Field(min_length=1)
+    ops: list[GraphEditOp] = Field(min_length=1, max_length=256)
+
+
+class GraphEditResult(DTO):
+    branch: str
+    revision: U64
+    lock_id: str | None = None
+    replayed: bool
+    applied_ops: int = Field(ge=0)
+    deleted_edges: list[EntityRef] = Field(default_factory=list)

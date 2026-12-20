@@ -98,5 +98,6 @@ export function httpStudioClient(id: string, sdk: SDK, cache: QueryCache): Studi
       })))
     },
     graph: (body, signal) => unwrap(sdk.POST(routes.WorkspacesIdGraph, { params, body, signal })).then(required),
+    editGraph: body => unwrap(sdk.POST(routes.WorkspacesIdGraphEdit, { params, body })).then(required),
   }
 }

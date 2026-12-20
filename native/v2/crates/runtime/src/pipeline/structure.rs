@@ -3,7 +3,7 @@ use super::*;
 
 // EntityRef carries no generation. Retire the identity in this branch's history
 // so a surviving field or a delivered reference can never resolve to a new object.
-fn retired_key(entity: &EntityRef) -> String {
+pub(crate) fn retired_key(entity: &EntityRef) -> String {
     let digest = Sha256::digest(Value::Ref(entity.clone()).canonical_bytes());
     format!("retired/{}", hex::encode(digest))
 }

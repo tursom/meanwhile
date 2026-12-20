@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 mod continuation_tests;
 mod eval;
 pub mod evolution;
+pub mod graph_edit;
 pub mod graph_inspect;
 pub mod horizon;
 pub mod transitions;
@@ -23,7 +24,7 @@ mod protocol;
 mod query;
 mod view;
 pub use pipeline::migration::rebuild_index_rows;
-use pipeline::TransactionPipeline;
+pub(crate) use pipeline::TransactionPipeline;
 pub use protocol::*;
 use query::QueryEngine;
 

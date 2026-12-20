@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
 import {
-  Crosshair, GitFork, Maximize2, RefreshCw, Search, Share2, TriangleAlert, X, ZoomIn, ZoomOut,
+  Crosshair, GitFork, Maximize2, Plus, RefreshCw, Search, Share2, TriangleAlert, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import type { components } from '../gen/api'
 import { useStudio } from './context'
 import type { WorldGraphDisplay, WorldGraphFilter, OpenPageAction } from './schema'
 import { bindings, canonical, display, own, partialArgs, variableValue, type Row } from './studioData'
 import { buildWorldGraphLayout, entityKey, shortComp, type LayoutMode, type PositionedNode } from './worldGraphLayout'
+import { GraphCreateModal } from './GraphCreateModal'
 import type { Value } from './workbenchValues'
 import './worldGraph.css'
 
@@ -102,6 +103,7 @@ export function WorldGraphView({
   const [manualSeed, setManualSeed] = useState<EntityRef | undefined>(() => initialSeed)
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() => presetDisplay?.layout ?? 'force')
   const [nonce, setNonce] = useState(0)
+  const [createMode, setCreateMode] = useState<'node' | 'edge' | null>(null)
 
   const [result, setResult] = useState<S['WorldGraphResult']>()
   const [loading, setLoading] = useState(false)
@@ -163,6 +165,7 @@ export function WorldGraphView({
     studio.client.graph(body, controller.signal).then(data => {
       if (controller.signal.aborted) return
       setResult(data)
+      studio.setKnownNodes?.(data.nodes)
       setOffsets({})
       setLoading(false)
     }).catch(err => {
@@ -175,7 +178,7 @@ export function WorldGraphView({
     studio.client, studio.branch, studio.revision, studio.lock, studio.scope,
     canonical(seedList), effectiveHops, reqIsolated,
     canonical(reqNodeInc), canonical(reqNodeExc), canonical(reqEdgeInc), canonical(reqEdgeExc),
-    search, presetFilter?.max_nodes, presetFilter?.max_edges, nonce,
+    search, presetFilter?.max_nodes, presetFilter?.max_edges, nonce, studio.graphNonce,
   ])
 
   const layout = useMemo(() => buildWorldGraphLayout(result?.nodes ?? [], result?.edges ?? [], {
@@ -358,6 +361,14 @@ export function WorldGraphView({
             onClick={() => { setManualSeed(undefined); setHops(0) }}><X size={11}/></button>}
         </span>}
         <div className="wg-tools-right">
+          {studio.client.editGraph && !lockFilters && <>
+            <button type="button" className="wg-add-btn" title="新建节点" onClick={() => setCreateMode('node')}>
+              <Plus size={12}/>节点
+            </button>
+            <button type="button" className="wg-add-btn" title="新建边" onClick={() => setCreateMode('edge')}>
+              <Plus size={12}/>边
+            </button>
+          </>}
           <button type="button" aria-pressed={layoutMode === 'force'} title="力导向布局（适合环图与路网）"
             onClick={() => { setLayoutMode('force'); setOffsets({}) }}><Share2 size={12}/>力导向</button>
           <button type="button" aria-pressed={layoutMode === 'layered'} title="分层布局（适合树与流程）"
@@ -415,6 +426,7 @@ export function WorldGraphView({
         <span>
           {loading ? '正在加载世界图…' : `${layout.nodes.length} 节点 · ${layout.edges.length} 边`}
           {result ? ` · 修订 ${result.revision}` : ''}
+          {studio.client.editGraph ? ' · 点击节点或边可编辑' : ''}
           {!lockFilters && ' · 双击节点展开邻接'}
         </span>
         <div className="wg-legend">
@@ -510,5 +522,21 @@ export function WorldGraphView({
         </g>
       </svg>}
     </div>
+    {createMode && <GraphCreateModal
+      mode={createMode}
+      initialScope={studio.scope}
+      initialSrc={createMode === 'edge' && studio.selection?.t === 'ref' && (studio.selection.v as EntityRef).id.kind === 'node'
+        ? (studio.selection.v as EntityRef).id.id
+        : ''}
+      close={() => setCreateMode(null)}
+      created={(rev, ref, details) => {
+        studio.select({ t: 'ref', v: ref }, {
+          kind: details.kind, id: { t: 'ref', v: ref }, comps: details.comps,
+          props: details.props, src: details.src, dst: details.dst,
+        })
+        setNonce(n => n + 1)
+        studio.notifyGraphMutated?.(rev, { t: 'ref', v: ref })
+      }}
+    />}
   </div>
 }

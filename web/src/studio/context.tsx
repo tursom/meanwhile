@@ -20,6 +20,7 @@ export interface StudioState {
   showTasks(): void
   branch: string
   scope: string
+  scopes?: string[]
   revision: number
   lock: string
   schema: components['schemas']['CompiledSummary']
@@ -31,6 +32,12 @@ export interface StudioState {
   selection?: Value
   inspected?: InspectedEntity
   select(value: Value, details?: InspectedEntity): void
+  graphNonce?: number
+  knownNodes?: components['schemas']['WorldGraphNode'][]
+  setKnownNodes?(nodes: components['schemas']['WorldGraphNode'][]): void
+  committed?(): void
+  notifyGraphMutated?(revision: number, selectAfter?: Value): void
+  openCreateEdge?(srcNodeId: string, scope: string): void
   openPage(page: string, params?: Record<string, unknown>): void
   openAction(op: string, defaults: Record<string, unknown>, source?: string): void
   memory: Map<string, unknown>

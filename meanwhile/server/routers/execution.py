@@ -11,7 +11,7 @@ from meanwhile.contracts import (
     ApplyOutcome, ApplyRequest, AuthorityToken, BudgetLimit, CommandBatch, ErrorCode, HorizonFrame,
     HorizonRequest, QueryOutcome, QueryRequest, ResumeRequest, Value,
 )
-from meanwhile.contracts.graph import WorldGraphQuery, WorldGraphResult
+from meanwhile.contracts.graph import GraphEditRequest, GraphEditResult, WorldGraphQuery, WorldGraphResult
 from meanwhile.contracts.protocol import BarrierReplies, Committed, DTO, EphemeralBatch, Overlays, Search, Suspended, U64
 from meanwhile.server.host import tenant, workspace, write
 from meanwhile.server.policy import accept_tokens, policy
@@ -284,6 +284,36 @@ def register(app: FastAPI):
                 'branch': body.branch,
                 'lock_id': state['lock_id'],
             })
+
+    @app.post(item + '/graph/edit')
+    @policy(scope='author', change_topic='workspace.commit')
+    def edit_world_graph(request: Request, id: str, body: GraphEditRequest) -> GraphEditResult:
+        with workspace(request, id) as owner:
+            def commit():
+                owner.host.open(id)
+                token = authority(request, id, writing=True, author=True)
+                state = owner.host.engine.blueprint(id, {'cmd': 'blueprint_state', 'branch': body.branch})
+                if body.expected_lock_id is not None and body.expected_lock_id != state['lock_id']:
+                    raise MeanwhileError(ErrorCode.VERSION_CONFLICT, 'blueprint lock changed')
+                edit_req = {
+                    'branch': body.branch,
+                    'expected_rev': body.expected_rev,
+                    'request_id': body.request_id,
+                    'token': token.model_dump(),
+                    'ops': [op.model_dump(by_alias=True) for op in body.ops],
+                }
+                raw = owner.host.engine.blueprint(id, {
+                    'cmd': 'blueprint_graph_edit',
+                    'branch': body.branch,
+                    'expected_lock_id': body.expected_lock_id,
+                    'graph_edit': edit_req,
+                })
+                return GraphEditResult.model_validate({
+                    **raw,
+                    'lock_id': state['lock_id'],
+                }).model_dump(mode='json')
+
+            return write(request, body, commit, key=id, branch=body.branch)
 
     @app.post(item + '/resume')
     @policy(scope='game', change_topic='workspace.commit')

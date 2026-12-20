@@ -2745,6 +2745,378 @@
         "title": "FormModule",
         "type": "object"
       },
+      "GraphCreateEdgeOp": {
+        "additionalProperties": false,
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/Value"
+              },
+              "type": "object"
+            },
+            "minProperties": 1,
+            "title": "Components",
+            "type": "object"
+          },
+          "dst": {
+            "minLength": 1,
+            "title": "Dst",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "op": {
+            "const": "create_edge",
+            "title": "Op",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "src": {
+            "minLength": 1,
+            "title": "Src",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "scope",
+          "id",
+          "src",
+          "dst",
+          "components"
+        ],
+        "title": "GraphCreateEdgeOp",
+        "type": "object"
+      },
+      "GraphCreateNodeOp": {
+        "additionalProperties": false,
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/Value"
+              },
+              "type": "object"
+            },
+            "title": "Components",
+            "type": "object"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "op": {
+            "const": "create_node",
+            "title": "Op",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "scope",
+          "id"
+        ],
+        "title": "GraphCreateNodeOp",
+        "type": "object"
+      },
+      "GraphDeleteEdgeOp": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "op": {
+            "const": "delete_edge",
+            "title": "Op",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "scope",
+          "id"
+        ],
+        "title": "GraphDeleteEdgeOp",
+        "type": "object"
+      },
+      "GraphDeleteNodeOp": {
+        "additionalProperties": false,
+        "properties": {
+          "cascade_edges": {
+            "default": false,
+            "title": "Cascade Edges",
+            "type": "boolean"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "op": {
+            "const": "delete_node",
+            "title": "Op",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "scope",
+          "id"
+        ],
+        "title": "GraphDeleteNodeOp",
+        "type": "object"
+      },
+      "GraphEditRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "title": "Branch",
+            "type": "string"
+          },
+          "expected_lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Lock Id"
+          },
+          "expected_rev": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Expected Rev",
+            "type": "integer"
+          },
+          "ops": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "create_edge": "#/components/schemas/GraphCreateEdgeOp",
+                  "create_node": "#/components/schemas/GraphCreateNodeOp",
+                  "delete_edge": "#/components/schemas/GraphDeleteEdgeOp",
+                  "delete_node": "#/components/schemas/GraphDeleteNodeOp",
+                  "remove_component": "#/components/schemas/GraphRemoveComponentOp",
+                  "set_component": "#/components/schemas/GraphSetComponentOp"
+                },
+                "propertyName": "op"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/GraphCreateNodeOp"
+                },
+                {
+                  "$ref": "#/components/schemas/GraphDeleteNodeOp"
+                },
+                {
+                  "$ref": "#/components/schemas/GraphCreateEdgeOp"
+                },
+                {
+                  "$ref": "#/components/schemas/GraphDeleteEdgeOp"
+                },
+                {
+                  "$ref": "#/components/schemas/GraphSetComponentOp"
+                },
+                {
+                  "$ref": "#/components/schemas/GraphRemoveComponentOp"
+                }
+              ]
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Ops",
+            "type": "array"
+          },
+          "request_id": {
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_rev",
+          "request_id",
+          "ops"
+        ],
+        "title": "GraphEditRequest",
+        "type": "object"
+      },
+      "GraphEditResult": {
+        "additionalProperties": false,
+        "properties": {
+          "applied_ops": {
+            "minimum": 0.0,
+            "title": "Applied Ops",
+            "type": "integer"
+          },
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "deleted_edges": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "ephemeral": "#/components/schemas/Ephemeral",
+                  "persistent": "#/components/schemas/Persistent"
+                },
+                "propertyName": "origin"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/Persistent"
+                },
+                {
+                  "$ref": "#/components/schemas/Ephemeral"
+                }
+              ]
+            },
+            "title": "Deleted Edges",
+            "type": "array"
+          },
+          "lock_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lock Id"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "revision": {
+            "exclusiveMaximum": 1.8446744073709552e+19,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "branch",
+          "revision",
+          "replayed",
+          "applied_ops"
+        ],
+        "title": "GraphEditResult",
+        "type": "object"
+      },
+      "GraphRemoveComponentOp": {
+        "additionalProperties": false,
+        "properties": {
+          "comp": {
+            "minLength": 1,
+            "title": "Comp",
+            "type": "string"
+          },
+          "op": {
+            "const": "remove_component",
+            "title": "Op",
+            "type": "string"
+          },
+          "target": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "op",
+          "target",
+          "comp"
+        ],
+        "title": "GraphRemoveComponentOp",
+        "type": "object"
+      },
+      "GraphSetComponentOp": {
+        "additionalProperties": false,
+        "properties": {
+          "comp": {
+            "minLength": 1,
+            "title": "Comp",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Value"
+            },
+            "title": "Fields",
+            "type": "object"
+          },
+          "op": {
+            "const": "set_component",
+            "title": "Op",
+            "type": "string"
+          },
+          "target": {
+            "discriminator": {
+              "mapping": {
+                "ephemeral": "#/components/schemas/Ephemeral",
+                "persistent": "#/components/schemas/Persistent"
+              },
+              "propertyName": "origin"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Persistent"
+              },
+              {
+                "$ref": "#/components/schemas/Ephemeral"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "op",
+          "target",
+          "comp"
+        ],
+        "title": "GraphSetComponentOp",
+        "type": "object"
+      },
       "GraphViz": {
         "additionalProperties": false,
         "properties": {
@@ -7762,6 +8134,55 @@
           }
         },
         "summary": "World Graph"
+      }
+    },
+    "/api/v2/workspaces/{id}/graph/edit": {
+      "post": {
+        "operationId": "edit_world_graph_api_v2_workspaces__id__graph_edit_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphEditRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphEditResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "summary": "Edit World Graph"
       }
     },
     "/api/v2/workspaces/{id}/horizon": {

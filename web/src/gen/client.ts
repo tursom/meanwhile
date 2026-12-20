@@ -32,6 +32,7 @@ export const routes = {
   "WorkspacesIdCopy": "/api/v2/workspaces/{id}/copy",
   "WorkspacesIdFork": "/api/v2/workspaces/{id}/fork",
   "WorkspacesIdGraph": "/api/v2/workspaces/{id}/graph",
+  "WorkspacesIdGraphEdit": "/api/v2/workspaces/{id}/graph/edit",
   "WorkspacesIdHorizon": "/api/v2/workspaces/{id}/horizon",
   "WorkspacesIdQuery": "/api/v2/workspaces/{id}/query",
   "WorkspacesIdRestore": "/api/v2/workspaces/{id}/restore",

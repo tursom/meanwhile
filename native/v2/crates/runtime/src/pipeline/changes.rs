@@ -180,7 +180,7 @@ impl TransactionPipeline {
         Ok(())
     }
 
-    pub(super) fn merge_fields(
+    pub(crate) fn merge_fields(
         schema: &meanwhile_blueprint::CompiledCompSchema,
         graph: &View<'_>,
         current: Option<Value>,
@@ -301,7 +301,7 @@ impl TransactionPipeline {
         }
         Ok(())
     }
-    pub(super) fn index_rows(
+    pub(crate) fn index_rows(
         packs: &CompiledPackSet,
         graph: &View<'_>,
         budget: &mut BudgetMeter,

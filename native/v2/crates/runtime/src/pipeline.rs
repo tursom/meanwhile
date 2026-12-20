@@ -12,7 +12,8 @@ mod delivery;
 pub(crate) mod migration;
 mod steps;
 mod structure;
-pub(crate) use changes::search_document;
+pub(crate) use self::changes::search_document;
+pub(crate) use self::structure::retired_key;
 use steps::Step;
 
 type Stmt = ActionStmt<ExprPlanId, CompTypeId, GraphSpecId>;
