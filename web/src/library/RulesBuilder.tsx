@@ -7,6 +7,7 @@ import {
 } from './mwBlocks'
 import { ActionVisualView } from './ActionVisualView'
 import { LogicFlowEditor } from './LogicFlowEditor'
+import { ViewVisualEditor } from './ViewVisualEditor'
 import { isBulkInitAction } from './mwLogic'
 
 const EMPTY_COND: BuilderCondition = { kind: 'has', target: 'actor', component: '', field: '', value: '' }
@@ -232,7 +233,9 @@ export function RulesBuilder({
       groupedBlocks.map(([kind, items]) => <div className="lib-group" key={kind}>
         <div className="lib-group-title">{BLOCK_KIND_LABELS[kind]} · {items.length}</div>
         {items.map(block => {
-          const labelMatch = block.kind === 'action' ? block.source.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/) : null
+          const labelMatch = (block.kind === 'action' || block.kind === 'view')
+            ? block.source.match(/\blabel\s*:\s*"((?:\\.|[^"\\])*)"/)
+            : null
           const displayLabel = labelMatch ? labelMatch[1] : ''
           const supportsLogic = block.kind === 'action' || block.kind === 'on'
           const defaultMode: 'cards' | 'logic' = block.kind === 'action' && isBulkInitAction(block.source) ? 'cards' : 'logic'
@@ -256,7 +259,9 @@ export function RulesBuilder({
                   ? (mode === 'cards' ? '实体卡片视图' : '逻辑步骤流')
                   : block.kind === 'on'
                     ? '事件联动步骤流'
-                    : block.preview}
+                    : block.kind === 'view'
+                      ? '可视化视图配置'
+                      : block.preview}
               </small>
             </summary>
             {supportsLogic ? (
@@ -279,6 +284,8 @@ export function RulesBuilder({
                   <LogicFlowEditor source={block.source} draft={draft} onUpdateSource={updateSource} onJumpToEvent={jumpToEvent}/>
                 )}
               </div>
+            ) : block.kind === 'view' ? (
+              <ViewVisualEditor source={block.source} draft={draft} onUpdateSource={updateSource}/>
             ) : (
               <pre>{block.source}</pre>
             )}
