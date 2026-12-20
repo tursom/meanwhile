@@ -264,7 +264,7 @@ fn operation_guides_are_metadata_not_guards_or_query_steps() {
     let doc = parse(
         "pack p @1
          action A(a:int) requires write {
-             guide {alias:'a' label:'A' summary:'go' when: ready(x) when_blocked:'no'
+             guide {alias:'a' label:'A' summary:'go' when: ready(x) when_blocked:'no' after:'next'
                     confirm:false lens:'main' bind:{a:x,} params:{a:'value'}}
              guard a > 0 let b = a
          }
@@ -282,7 +282,7 @@ fn operation_guides_are_metadata_not_guards_or_query_steps() {
         action["guide"],
         json!({
             "alias":"a", "label":"A", "summary":"go", "when":"ready(x)", "when_blocked":"no",
-            "confirm":false, "lens":"main", "bind":{"a":"x"}, "params":{"a":"value"}
+            "after":"next", "confirm":false, "lens":"main", "bind":{"a":"x"}, "params":{"a":"value"}
         })
     );
     assert_eq!(action["guards"], json!(["a > 0"]));
@@ -300,6 +300,10 @@ fn operation_guides_are_metadata_not_guards_or_query_steps() {
     assert_eq!(doc.locate("queries.Q.guide.when").line, 8);
     assert_eq!(doc.locate("views.V.body.0").line, 12);
     let ast = doc.blueprint().unwrap();
+    assert_eq!(
+        ast.actions["A"].guide.as_ref().unwrap().after.as_deref(),
+        Some("next")
+    );
     assert_eq!(
         ast.views["V"].guide.as_ref().unwrap().when.as_deref(),
         Some("ready(x)")

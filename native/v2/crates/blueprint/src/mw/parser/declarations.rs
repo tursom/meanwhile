@@ -352,7 +352,7 @@ impl Parser<'_, '_> {
             self.expect(":")?;
             let value = match key {
                 "alias" | "label" | "summary" => plain(self.string()?),
-                "when_blocked" | "lens" if action => plain(self.string()?),
+                "when_blocked" | "after" | "lens" if action => plain(self.string()?),
                 "when" => Node::Expr(self.expr()?),
                 "confirm" if action => self.guide_bool()?,
                 "hide_empty" if !action => self.guide_bool()?,

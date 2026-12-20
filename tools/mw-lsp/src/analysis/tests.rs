@@ -168,6 +168,7 @@ fn guide_focus_is_not_an_operation_parameter_or_a_body_local() {
     assert_eq!(labels("pack p @1 gui|"), ["guide"]);
     assert_eq!(labels("pack p @1 guide { ent|"), ["entry"]);
     assert_eq!(labels(&format!("{action}con|")), ["confirm"]);
+    assert_eq!(labels(&format!("{action}af|")), ["after"]);
     let outline = request("textDocument/documentSymbol", head, 0, &[]);
     assert_eq!(outline[1]["name"], "guide");
     assert_eq!(outline[1]["children"][1]["detail"], "guide: bool");

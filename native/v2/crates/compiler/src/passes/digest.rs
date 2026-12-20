@@ -314,7 +314,7 @@ guide:
   notes: [{text: 'x + y', when: 'x > 0'}]
   lenses: {detail: {label: Detail, views: [demo.V], when: 'x > 1'}}
 actions:
-  A: {required_perm: write, body: [], guide: {label: Run, alias: run, when: 'x > 2'}}
+  A: {required_perm: write, body: [], guide: {label: Run, alias: run, after: 'a + b', when: 'x > 2'}}
 views:
   V: {body: [{op: project, fields: {title: '1'}}], guide: {alias: read, when: 'x > 3'}}
 queries:
@@ -332,6 +332,10 @@ queries:
         assert_ne!(
             plan.pack_digest,
             compile(&source.replace("x + y", "x+y")).pack_digest
+        );
+        assert_ne!(
+            plan.pack_digest,
+            compile(&source.replace("a + b", "a+b")).pack_digest
         );
         let summary = compiled_summary(&plan);
         let guide = &summary["guide"];

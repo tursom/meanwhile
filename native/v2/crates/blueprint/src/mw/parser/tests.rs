@@ -184,6 +184,8 @@ fn guide_rejects_duplicate_unknown_misplaced_and_malformed_items() {
         "view V() {guide {confirm:true} project {}}",
         "query Q() {guide {bind:{x:a,x:b}} project {}}",
         "query Q() {guide {when_blocked:'no'} project {}}",
+        "query Q() {guide {after:'next'} project {}}",
+        "view V() {guide {after:'next'} project {}}",
         "query Q() {scan i limit 1 guide {} project {}}",
     ] {
         let source = format!("pack p @1 {decl}");

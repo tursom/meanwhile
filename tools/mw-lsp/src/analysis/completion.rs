@@ -334,7 +334,7 @@ impl Context<'_> {
                 _ => {
                     out.keywords(&["alias", "label", "summary", "when", "bind", "params"]);
                     if self.decl.kind == "action" {
-                        out.keywords(&["when_blocked", "confirm", "lens"]);
+                        out.keywords(&["when_blocked", "after", "confirm", "lens"]);
                     } else {
                         out.keywords(&["hide_empty", "fields"]);
                     }

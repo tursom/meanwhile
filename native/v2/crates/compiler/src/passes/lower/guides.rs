@@ -57,6 +57,7 @@ impl Lower<'_, '_> {
             summary: g.summary.clone(),
             when: self.when(&format!("{path}.guide"), &g.when)?,
             when_blocked: g.when_blocked.clone(),
+            after: g.after.clone(),
             confirm: g.confirm,
             lens: g.lens.clone(),
             bind: g.bind.clone(),

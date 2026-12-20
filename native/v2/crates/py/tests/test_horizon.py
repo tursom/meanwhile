@@ -67,7 +67,8 @@ def test_hidden_component_indistinguishable_from_absent_including_graph_and_deta
                           'body': [project(flag=when)]},
                'NeedsChoice': {'params': {'choice': 'int'}, 'guide': {'when': when}, 'body': []}},
         actions={'Reveal': action(guide={'when': when, 'alias': 'reveal', 'label': 'future action',
-                                         'when_blocked': 'wait', 'params': {'payload': 'future hint'}},
+                                         'when_blocked': 'wait', 'after': 'future after',
+                                         'params': {'payload': 'future hint'}},
                                   params={'payload': 'str'}),
                  'Fallback': action(params={'subject': 'ref(node)'}, guards=[when]),
                  'Common': action()})
@@ -105,6 +106,8 @@ def test_hidden_component_indistinguishable_from_absent_including_graph_and_deta
     assert unlocked['skipped_views'] == [{'op': 'demo.NeedsChoice', 'missing_focus': ['choice']}]
     assert evaluate(on, op='reveal')['available']
     assert evaluate(on, lens='future')['views'][0]['op'] == 'demo.Future'
+    state = msgpack.unpackb(native.manage(on, msgpack.packb({'cmd': 'blueprint_state', 'branch': 'main'})))
+    assert state['docs'][0]['actions']['Reveal']['guide']['after'] == 'future after'
 
 
 def test_focus_roots_bindings_lens_and_parameter_contract():

@@ -61,7 +61,7 @@ actions:
     params: {active: int, who: 'ref(node)'}
     guards: ['active > 0']
     body: []
-    guide: {alias: list, lens: extra, when: active, confirm: true, when_blocked: wait}
+    guide: {alias: list, lens: extra, when: active, confirm: true, when_blocked: wait, after: done}
 "#,
     );
     let root = doc(
@@ -101,6 +101,7 @@ queries:
         let action = plan.actions["z.dep.Run"].guide.as_ref().unwrap();
         assert_eq!(action.confirm, Some(true));
         assert_eq!(action.when_blocked.as_deref(), Some("wait"));
+        assert_eq!(action.after.as_deref(), Some("done"));
         assert_eq!(action.bind["who"], "who");
         assert!(!action.bind.contains_key("active"));
         let view = plan.views["z.dep.Show"].guide.as_ref().unwrap();

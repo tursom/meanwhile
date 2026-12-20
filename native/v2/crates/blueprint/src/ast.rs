@@ -276,6 +276,8 @@ pub struct ActionGuide<E = ExprAst> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when_blocked: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens: Option<String>,
