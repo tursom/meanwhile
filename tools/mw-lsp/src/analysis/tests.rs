@@ -597,6 +597,28 @@ fn loop_entities_bind_after_their_body_and_stay_in_scope() {
 }
 
 #[test]
+fn collection_candidates_keep_outer_parameters_and_end_with_the_projection() {
+    let head = "pack p @1 component Lot on node { qty: int } fn total(cap: int) -> int { return sum item has Lot where ";
+    for suffix in ["|", "item:Lot.qty < cap { |"] {
+        let names = labels(&format!("{head}{suffix}"));
+        assert!(
+            names.contains(&"cap".into()) && names.contains(&"item".into()),
+            "{names:?}"
+        );
+    }
+    assert_eq!(
+        marked(
+            "definition",
+            &format!("{head}it|em:Lot.qty < cap {{ 1 }} }}"),
+            &[]
+        ),
+        location(CURRENT, head, "item has", "item".len())
+    );
+    let after = labels(&format!("{head}true {{ 1 }} + |"));
+    assert!(after.contains(&"cap".into()) && !after.contains(&"item".into()));
+}
+
+#[test]
 fn mw02_edge_scopes_and_builtin_endpoints() {
     let chained = "pack p @1 component C on node { link: edge } fn 读取(n: node) -> edge { return n:C.link } fn 终点(n: node) -> node { return ";
     for receiver in ["n:C.link", "读取(n)"] {

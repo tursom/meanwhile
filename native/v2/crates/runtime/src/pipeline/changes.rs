@@ -11,6 +11,7 @@ pub(super) fn ordered_key(
     fields: &Fields,
 ) -> ResultOf<Option<Vec<Value>>> {
     if let Some(expr) = spec.filter_expr {
+        crate::eval::reject_collections(packs.expr_plans.get(expr as usize).ok_or_else(bad)?)?;
         if eval(packs, graph, budget, expr, &[], &[], Some(entity), None)? != Value::Bool(true) {
             return Ok(None);
         }

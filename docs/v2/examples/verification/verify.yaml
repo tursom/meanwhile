@@ -1,0 +1,45 @@
+# Tool input only. Paths for fault packs are relative to this file.
+model: withdrawal
+max_states: 128
+rules:
+  - id: MissingHold
+    view: demo.withdrawal_checks.MissingHold
+    bind: {order: demo.withdrawal.Withdrawal}
+    expect: empty
+    severity: error
+  - id: WrongHold
+    view: demo.withdrawal_checks.WrongHold
+    bind: {order: demo.withdrawal.Withdrawal}
+    expect: empty
+    severity: error
+  - id: PaidWithoutProof
+    view: demo.withdrawal_checks.PaidWithoutProof
+    bind: {order: demo.withdrawal.Withdrawal}
+    expect: empty
+    severity: error
+  - id: ProofBeforePayment
+    view: demo.withdrawal_checks.ProofBeforePayment
+    bind: {order: demo.withdrawal.Withdrawal}
+    expect: empty
+    severity: error
+  - id: InvalidProof
+    view: demo.withdrawal_checks.InvalidProof
+    bind: {order: demo.withdrawal.Withdrawal}
+    expect: empty
+    severity: error
+  - id: WalletTotal
+    view: demo.withdrawal_checks.WalletTotal
+    bind: {account: demo.withdrawal.Wallet}
+    expect: empty
+    severity: error
+reachability:
+  - component: demo.withdrawal.Withdrawal
+    field: status
+    values: [pending, processing, failed, paid, rejected]
+mutations:
+  - id: residual_fee
+    file: mutations/residual_fee.mw
+    expected_rules: [WrongHold, WalletTotal]
+  - id: incorrect_attempt_amount
+    file: mutations/incorrect_attempt_amount.mw
+    expected_rules: [InvalidProof]

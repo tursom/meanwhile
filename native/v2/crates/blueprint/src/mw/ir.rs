@@ -37,6 +37,9 @@ pub(super) enum Node {
     Body(Body),
 }
 
+// A `collect` names the reduction and holds [source, filter, projection].
+// The source kind is nodes/out/in/both; it names the component and holds
+// the seed. Only the filter and projection can contain bound `item` leaves.
 pub(super) struct Expr {
     pub span: Span,
     pub kind: &'static str,

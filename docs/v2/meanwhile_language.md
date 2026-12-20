@@ -150,6 +150,42 @@ fn wearable(item: node) -> bool { return item has Garment }
 
 普通函数和成员函数均使用位置参数。前端以 `p00000`、`p00001` 等内部参数名保留声明顺序，避免底层有序映射改变参数含义。跨包普通函数用 `demo.base::canReview(operator, order)` 这样的全名；多参依赖若没有明确的位置签名则拒绝调用。不支持递归。
 
+### 集合查询与聚合
+
+集合表达式在当前授权视图上计算**一个标量**。例如下面的独立包既能按组件选取所有批次，也能沿货架的出边统计重量：
+
+```mw
+pack demo.stock @1
+component Lot on node { grams: int min 0 }
+component Holds on edge indexed {}
+
+view Summary(rack: node, threshold: int) {
+    project {
+        found: exists lot has Lot where lot:Lot.grams > threshold,
+        valid: forall lot has Lot { lot:Lot.grams >= 0 },
+        batches: count lot has Lot,
+        weight: sum lot in rack -> Holds where lot has Lot { lot:Lot.grams },
+        smallest: min lot has Lot { lot:Lot.grams },
+        largest: max lot has Lot { lot:Lot.grams },
+    }
+}
+```
+
+| 运算 | 投影与结果 | 空集（含全部被过滤） |
+|---|---|---|
+| `exists` | 无投影，首个符合条件的候选使结果为真 | `false` |
+| `forall` | 布尔投影，首个假值使结果为假 | `true` |
+| `count` | 无投影，返回 `int` | `0` |
+| `sum` | 非空数值投影，返回同域数值 | 对应 `int`、`float`、`decimal` 或 `rational` 的零 |
+| `min`、`max` | 非空数值投影，返回同域可空值，如 `int?` | `null` |
+
+- `x has C` 对所有可读作用域中具有可见组件 `C` 的节点各绑定一次。`x in seed -> Link` 逐条已授权的索引边绑定对端节点，支持 `<-` 和 `<->`。自环按边一次，平行边不合并。不是按对端 ID 去重。旧式 `exists a -[e:Link]-> b` 仍判断指定端点之间是否有边。
+- `where` 是可选的布尔条件，先过滤再投影。可以捕获外层参数，候选只在当前过滤、投影中可用。不向调用方暴露集合、函数值或迭代器。`count`、`exists` 的 `where` 后没有投影分隔符；和外层表达式组合时用括号明确范围，如 `(count x has Lot where x:Lot.grams > 0) >= 2`。
+- 不允许集合与关系存在性扫描嵌套，包括通过 `fn` 间接嵌套。不允许在索引条件、迁移表达式或图计算算子内部启动集合扫描。可在动作、反应、纯函数及普通查询投影中使用。动作看到执行到该处的工作集，独立查询读已提交快照。
+- 逐候选计入 `Scans`、`Nodes`，包括被 `where` 排除的可见候选；表达式按实际执行计 `VmOps`。短路以外必须完整遍历，预算耗尽、非法字段读取或算术溢出不返回部分值。当前组件来源可能扫描整个可读作用域，预算不是物理存储访问次数上限。可见集合不等于全世界；全局规则必须另外保证检查权限和覆盖完整。
+
+实际跨包例子见 [WalletTotal](examples/withdrawal_checks.mw) 和[验证工具](examples/verification/README.md)。
+
 ### 字符串拼接与转换
 
 用 `+` 拼接两个 `str`，用 `str(value)` 显式转换其他标量。两者都不需要 `use`。
@@ -511,6 +547,9 @@ member    = ":" name "." id ;
 access    = ( id | name args | "event" "." id | "(" expr ")" )
             { member [ args ] | "." ("source" | "target") "(" ")" } ;
 exists    = "exists" expr "-[" [id] ":" name "]->" expr [ "where" expr ] ;
+collection = ("exists" | "count") candidates
+           | ("forall" | "sum" | "min" | "max") candidates "{" expr "}" ;
+candidates = id ("has" name | "in" expr ("->" | "<-" | "<->") name) [ "where" expr ] ;
 refExpr   = access ;
 slot      = refExpr member ;
 stmt      = "check" expr | "patch" refExpr ":" name record | "set" slot "=" expr

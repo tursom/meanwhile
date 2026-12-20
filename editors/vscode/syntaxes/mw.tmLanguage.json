@@ -69,6 +69,7 @@
     { "name": "variable.language.mw", "match": "\\b(?:self|event)\\b" },
     { "name": "support.type.mw", "match": "\\b(?:int|float|bool|str|ref|node|edge|any|decimal|rational)\\b" },
     { "name": "storage.modifier.mw", "match": "\\b(?:native|open|extend|indexed|ordinary|privileged|requires|reduce)\\b" },
+    { "name": "keyword.control.mw", "match": "\\b(?:forall|sum|count|min|max)\\b(?=\\s+\\w+\\s+(?:has|in)\\b)" },
     { "name": "keyword.control.mw", "match": "(?<!\\.)\\b(?:on|when|guard|else|check|let|id|match|exists|emit|call|set|patch|transfer|from|to|field|claim|path|deliver|barrier|yield|step|using|for|in|via|where|depth|limit|scan|first|prefix|project|order|by|return)\\b(?!\\s*:)" },
     { "name": "keyword.control.wildcard.mw", "match": "\\b_(?=\\s*=>)" },
     { "name": "variable.function.mw", "match": "\\b[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\()" },

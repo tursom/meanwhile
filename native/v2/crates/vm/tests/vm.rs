@@ -162,6 +162,34 @@ fn contexts_without_graph_access_deny_relation_reads() {
 }
 
 #[test]
+fn collection_rejects_invalid_blocks_and_unavailable_sources() {
+    use meanwhile_blueprint::AggregateKind;
+    for (project, resume, expected) in [
+        (3, 3, ErrorCode::Unauthorized),
+        (1, 3, ErrorCode::SchemaInvalid),
+        (4, 3, ErrorCode::SchemaInvalid),
+        (3, 4, ErrorCode::SchemaInvalid),
+    ] {
+        let err = run(vec![
+            Collect {
+                dst: A,
+                source: None,
+                component: COMP,
+                reducer: AggregateKind::Count,
+                initial: Int(0),
+                project,
+                resume,
+            },
+            LoadConst(A, Bool(true)),
+            Return(A),
+            Return(A),
+        ])
+        .unwrap_err();
+        assert_eq!(err.code, expected);
+    }
+}
+
+#[test]
 fn malformed_plans_fail_without_panics_or_loops() {
     for ops in [
         vec![],

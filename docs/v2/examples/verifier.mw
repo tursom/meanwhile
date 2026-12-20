@@ -1,0 +1,99 @@
+// MW 0.2：手动推进一次有限模型检查的工作协议，不是搜索引擎。
+// 每个空工作区运行一次 Initialize。宿主提供状态身份、检查结果和候选数。
+pack demo.verifier @1
+
+enum Verdict { "running", "pass", "fail", "inconclusive" }
+enum StopReason { "budget", "incomplete", "unsupported", "engine_error" }
+
+// 队列中仍有 size - head 个状态。序号只表示发现顺序，不是状态身份。
+component Search on node {
+    verdict: Verdict, head: int min 0, size: int min 1,
+    rejected: int min 0, revisited: int min 0,
+}
+component State on node { position: int min 0, depth: int min 0 }
+component Predecessor on node requires State { parent: node, command: str }
+component Expansion on node requires State { remaining: int min 0 }
+component Finding on node requires Search { witness: node, rule: str }
+component Interruption on node requires Search { reason: StopReason }
+
+node search { Search { verdict: "running", head: 0, size: 1, rejected: 0, revisited: 0 } }
+node initial { State { position: 0, depth: 0 } }
+
+fn atHead(run: node, current: node) -> bool {
+    return run:Search.verdict == "running" and current:State.position == run:Search.head
+}
+
+// 只有当前状态的全部不变量检查通过，才登记候选数，包含将被拒绝的命令。
+action Accept(run: node, current: node, candidates: int) requires write {
+    guard atHead(run, current) and current lacks Expansion and candidates >= 0
+    patch current:Expansion { remaining: candidates }
+}
+
+// 以下三个动作各消费一个候选。只有新状态分配序号并记录首次到达的路径。
+fn canStep(run: node, current: node) -> bool {
+    return atHead(run, current) and current has Expansion and current:Expansion.remaining > 0
+}
+
+action Discover(run: node, current: node, stateId: str, command: str) requires write {
+    guard canStep(run, current) and len(command) > 0
+    node nextState id stateId {
+        State { position: run:Search.size, depth: current:State.depth + 1 }
+        Predecessor { parent: current, command }
+    }
+    set run:Search.size = run:Search.size + 1
+    set current:Expansion.remaining = current:Expansion.remaining - 1
+}
+
+action Revisit(run: node, current: node, known: node) requires write {
+    guard canStep(run, current) and known has State
+    set run:Search.revisited = run:Search.revisited + 1
+    set current:Expansion.remaining = current:Expansion.remaining - 1
+}
+
+action Reject(run: node, current: node) requires write {
+    guard canStep(run, current)
+    set run:Search.rejected = run:Search.rejected + 1
+    set current:Expansion.remaining = current:Expansion.remaining - 1
+}
+
+// 只有候选全部处理且队列耗尽才通过。这里检查安全性，不判断死锁或活性。
+action Close(run: node, current: node) requires write {
+    guard atHead(run, current) and current has Expansion and current:Expansion.remaining == 0
+    set run:Search.head = run:Search.head + 1
+    set run:Search.verdict = match { run:Search.head == run:Search.size => "pass", _ => "running" }
+}
+
+// 初态也可能是反例。拿不到完整检查结果时，不要调用 Accept 或 Reject。
+action Violate(run: node, current: node, rule: str) requires write {
+    guard atHead(run, current) and current lacks Expansion and len(rule) > 0
+    patch run:Finding { witness: current, rule }
+    set run:Search.verdict = "fail"
+}
+
+action Stop(run: node, reason: StopReason) requires write {
+    guard run:Search.verdict == "running"
+    patch run:Interruption { reason }
+    set run:Search.verdict = "inconclusive"
+}
+
+view Report(run: node) {
+    project {
+        verdict: run:Search.verdict, discovered: run:Search.size, closed: run:Search.head,
+        queued: run:Search.size - run:Search.head,
+        rejected: run:Search.rejected, revisited: run:Search.revisited,
+    }
+}
+
+view Counterexample(run: node) {
+    project where run has Finding { witness: run:Finding.witness, rule: run:Finding.rule }
+}
+
+view TraceStep(current: node) {
+    project where current has Predecessor {
+        depth: current:State.depth, parent: current:Predecessor.parent, command: current:Predecessor.command,
+    }
+}
+
+view Stopped(run: node) {
+    project where run has Interruption { reason: run:Interruption.reason }
+}

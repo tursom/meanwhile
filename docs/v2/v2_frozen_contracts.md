@@ -5,6 +5,14 @@
 
 ---
 
+## MW 0.2 集合表达式增补（已确认）
+
+按[集合与验证增补范围](mw_collections_contract_proposal.md)扩展 §3、§4.1、§6。原指令和槽位序号、`meanwhile.blueprint/2` 外层字段、图算子、依赖白名单、HTTP 及 PyO3 六入口均不变。新表达式须配套编译器和运行时，旧工具不支持时必须拒绝，不得忽略。
+
+- 保留 `__mw_collect(reducer, source, component, seed, filter, projection)` 和块内候选名 `__mw_item`。来源 `nodes` 使用 `true` 占位种子；`out/in/both` 使用节点种子和带索引的边组件。无过滤条件以及 `count/exists` 的投影使用 `true`。完整表达式参与规范化摘要。拒绝嵌套遍历及在索引条件、迁移中读取集合。
+- `SlotRef` 末尾追加 `CollectionItem`；`ExprOp` 末尾追加 `Collect { dst: Reg, source: Option<(Reg, Direction)>, component: CompTypeId, reducer: AggregateKind, initial: Value, project: u16, resume: u16 }`。种子在执行过滤前捕获。过滤块和非空投影块各以 `Return` 结束，`project == resume` 表示无投影。`max_ops` 计单次最长路径，所有实际执行共享请求预算。读取依赖可从来源组件以及块内 `HasComp`、`GetField` 等指令提取。
+- `EvalContext` 增加默认拒绝的 `visit_collection(&self, source: Option<(EntityRef, Direction)>, comp: CompTypeId, visit: &mut dyn FnMut(&EntityRef) -> Result<bool, KernelError>) -> Result<(), KernelError>`。`Frame` 在当前授权视图逐项访问，回调返回真则短路，错误立即传播。VM 对每个候选计扫描、节点和实际指令预算；单跳另验跳数。不可把未完成的扫描当成空集或返回部分归约值。已有图聚合的上限语义不变。
+
 ## MW 0.2 基础字符串增补
 
 §3.2 的 `PureBuiltin` 白名单末尾追加 `Concat` 和 `ToStr`，复用 `CallBuiltin`。`str + str` 降为二元 `Concat`，`str(value)` 降为一元 `ToStr`，结果均为动态 `str`。`Add` 和数值归约仍只接受同域数值，不做隐式转换。每次执行新内建按结果 UTF-8 字节数累计计入 `BudgetKind::Bytes`，超限报 `BudgetExceeded`。具体类型与格式见[语言说明](meanwhile_language.md#字符串拼接与转换)。已有指令标签、标准文档格式、HTTP 信封和六入口 ABI 不变。

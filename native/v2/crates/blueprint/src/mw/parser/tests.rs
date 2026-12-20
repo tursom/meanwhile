@@ -83,6 +83,56 @@ fn functions_require_explicit_pure_returns_and_positional_calls() {
 }
 
 #[test]
+fn collection_syntax_requires_one_source_and_the_right_projection_shape() {
+    for expr in [
+        "sum x has C",
+        "min x has C where true",
+        "max x has C {}",
+        "forall x has C { true, false }",
+        "count x has C { 1 }",
+        "exists x has C where true { true }",
+        "sum x in a C { 1 }",
+        "count x in a -> C -> D",
+        "exists node has C",
+        "count __mw_item has C",
+    ] {
+        let src = format!("pack p @1 fn f() -> int {{ return {expr} }}");
+        assert!(parse(&significant(&src).unwrap()).is_err(), "{expr}");
+    }
+}
+
+#[test]
+fn collections_cannot_nest_in_sources_filters_or_projections() {
+    for expr in [
+        "count x in f(count y has C) -> Link",
+        "exists x has C where not (exists y has D)",
+        "sum x has C { match { true => count y has D, _ => 0 } }",
+        "forall x has C { exists x -[:Link]-> a }",
+        "exists a -[:Link]-> b where count x has C > 0",
+        "exists (sum x has C { 1 }) -[:Link]-> b",
+        "exists a -[:Link]-> b where exists a -[:Link]-> b",
+    ] {
+        let src = format!("pack p @1 fn f() -> int {{ return {expr} }}");
+        let error = parse(&significant(&src).unwrap()).err().unwrap();
+        assert!(error.message.contains("nested"), "{expr}: {error}");
+    }
+}
+
+#[test]
+fn collection_context_is_restored_after_parser_recovery() {
+    let syntax = crate::mw::analyze_source(
+        "pack p @1
+         index i on C where not (exists x has C) order by (n)
+         fn broken() -> int { return sum x has C { count y has D } }
+         fn ok() -> int { return count y has C where y has D }",
+    );
+    assert_eq!(syntax.diagnostics.len(), 2);
+    assert!(syntax.diagnostics[0].message.contains("index filters"));
+    assert!(syntax.diagnostics[1].message.contains("nested"));
+    assert!(syntax.items.last().unwrap().complete);
+}
+
+#[test]
 fn truncated_argument_lookahead_is_safe() {
     let tokens = significant("pack p @1 fn p() -> int { return f(x:a.b::C.value) }").unwrap();
     for end in 0..tokens.len() - 1 {

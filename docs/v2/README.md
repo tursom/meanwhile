@@ -16,6 +16,8 @@
 
 [语言 0.2](meanwhile_language.md#8-02用-ecs-表达业务用-match-做选择)说明[普通函数、组件函数与内建成员](meanwhile_domain_language.md#02-函数归属与迁移)、单跳关系与边遍历，并以[提现与审核打款](meanwhile_withdrawal.md)演示 ECS 建模、`match` 分支和单向生成候选状态图。
 
+[MW 业务模型检查](mw_model_checking.md)用 [verifier.mw](examples/verifier.mw) 演示搜索协议，用 [withdrawal_checks.mw](examples/withdrawal_checks.mw) 检查资金与凭证。参见[集合表达式](meanwhile_language.md#集合查询与聚合)和[单订单验证与故障包运行说明](examples/verification/README.md)。
+
 [Meanwhile 语言工具设计](mw_language_tools_design.md)说明 [VS Code 插件](../../editors/vscode/README.md)与 [Rust 语言服务](../../tools/mw-lsp/README.md)如何复用 `mwc` 的前端和编译器，处理未完成源码、跨包导航及未保存的依赖。
 
 [存档蓝图管理设计](blueprint_evolution.md)说明修订级蓝图锁、依赖解析、数据迁移、初始化、分支撤销和验收方案。使用方法见[宿主说明](../../meanwhile/server/README.md#存档蓝图管理)，单锁旧库见[离线转换](blueprint_conversion.md)。

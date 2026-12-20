@@ -1,6 +1,6 @@
 //! A continuation owns the request and the intermediate rows. No reader,
 //! snapshot, or reference into a compiled plan survives suspension.
-use crate::eval::{args, eval};
+use crate::eval::{args, Frame};
 use crate::view::{view, view_version, View, WorkingSetOverlay};
 use crate::{
     bad_reply, EphemeralBatch, OverlayRequest, Pending, QueryOutcome, QueryRequest, ResumePayload,
@@ -47,6 +47,9 @@ struct Cursor {
     text: Option<SearchRequest>,
     preloaded: usize,
     resolved: BTreeSet<(ScopeId, String)>,
+    // Independent of row limits or degraded search: only missing overlay
+    // replies make the mounted set an incomplete collection source.
+    overlays_complete: bool,
     complete: bool,
     degraded: Option<String>,
 }
@@ -71,6 +74,7 @@ struct Context<'a> {
     view: &'a View<'a>,
     params: Vec<Value>,
     overlays: &'a [EphemeralBatch],
+    overlays_complete: bool,
     revision: Revision,
 }
 
@@ -81,16 +85,15 @@ impl Context<'_> {
         id: ExprPlanId,
         row: Option<&Row>,
     ) -> Result<Value, KernelError> {
-        eval(
-            self.packs,
-            self.view,
-            budget,
-            id,
-            &self.params,
-            &[],
-            row.map(|r| &r.0),
-            row.and_then(|r| r.1.as_ref()),
-        )
+        Frame {
+            view: self.view,
+            params: &self.params,
+            event: &[],
+            node: row.map(|r| &r.0),
+            acc: row.and_then(|r| r.1.as_ref()),
+            overlays_complete: self.overlays_complete,
+        }
+        .eval(self.packs, budget, id)
     }
 }
 
@@ -104,6 +107,7 @@ impl Cursor {
             text: None,
             preloaded,
             resolved: BTreeSet::new(),
+            overlays_complete: true,
             complete: true,
             degraded: None,
         }
@@ -134,12 +138,13 @@ impl EmbeddedQuery<'_> {
         limit: usize,
     ) -> Result<EmbeddedRows, KernelError> {
         let params = args(&plan.params, values, self.view)?;
-        let cx = Context {
+        let mut cx = Context {
             engine: self.engine,
             packs: self.packs,
             view: self.view,
             params,
             overlays: &[],
+            overlays_complete: true,
             revision: self.revision,
         };
         // Cursor owns its meter for normal resumable reads. Always hand the
@@ -158,6 +163,7 @@ impl EmbeddedQuery<'_> {
                         Next::Search(request, chunk)
                     }
                     Wait::Overlay { requests, .. } => {
+                        cx.overlays_complete = false;
                         cursor.resolved.extend(
                             requests
                                 .into_iter()
@@ -259,6 +265,7 @@ impl QueryEngine {
             (Wait::Overlay { requests, replay }, Reply::Overlays(loaded, complete, budget)) => {
                 cursor.budget = budget;
                 cursor.complete &= complete;
+                cursor.overlays_complete &= complete;
                 cursor.resolved.extend(
                     requests
                         .into_iter()
@@ -335,6 +342,7 @@ impl Cursor {
             view: &reader,
             params,
             overlays: &req.overlays[..self.preloaded],
+            overlays_complete: self.overlays_complete,
             revision: snapshot.revision(),
         };
         if let Some(wait) = self.advance(&cx, plan, next, usize::MAX)? {

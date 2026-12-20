@@ -308,6 +308,67 @@ fn explicit_expansion_deduplicates_and_remembers_unavailable() {
 }
 
 #[test]
+fn collection_requires_complete_overlay_replies_across_resume() {
+    use ExprOp::*;
+    let mut f = Fixture::new(vec![
+        range(3),
+        expand(),
+        QueryStmt::Project {
+            filter_expr: None,
+            fields: [("count".into(), 4)].into(),
+        },
+    ]);
+    let r = Reg(0);
+    f.packs.expr_plans.push(expression(vec![
+        LoadSlot(r, SlotRef::CurrentNode),
+        Collect {
+            dst: r,
+            source: Some((r, Direction::Outgoing)),
+            component: LINK,
+            reducer: meanwhile_blueprint::AggregateKind::Count,
+            initial: Value::Int(0),
+            project: 4,
+            resume: 4,
+        },
+        LoadConst(r, Value::Bool(true)),
+        Return(r),
+        Return(r),
+    ]));
+    let run = |second| {
+        let QueryOutcome::NeedsOverlay { continuation, .. } = f.start() else {
+            panic!()
+        };
+        f.resume(
+            continuation,
+            ResumePayload::Overlays {
+                chunks: vec![
+                    OverlayChunk::Loaded {
+                        evidence_ref: "alpha".into(),
+                        batch: overlay(1, "a"),
+                    },
+                    second,
+                ],
+            },
+        )
+    };
+    let err = run(OverlayChunk::Unavailable {
+        evidence_ref: "beta".into(),
+        reason: "missing".into(),
+    })
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::GuardRejected);
+    let result = run(OverlayChunk::Loaded {
+        evidence_ref: "beta".into(),
+        batch: overlay(2, "c"),
+    })
+    .unwrap();
+    assert_eq!(
+        done(result, true),
+        [1, 0, 1].map(|n| Value::Map([("count".into(), Value::Int(n))].into()))
+    );
+}
+
+#[test]
 fn reject_missing_extra_repeated_wrong_scope_and_reused_overlay_ids() {
     let f = Fixture::new(vec![range(3), expand()]);
     let loaded = |key: &str, batch| OverlayChunk::Loaded {

@@ -1,15 +1,16 @@
 use super::*;
 use crate::view::View;
-use meanwhile_blueprint::{EdgeFilter, EnumTable, ExprPlanId, Params};
+use meanwhile_blueprint::{EdgeFilter, EnumTable, ExprOp, ExprPlan, ExprPlanId, Params, SlotRef};
 use meanwhile_compute::GraphView;
 use meanwhile_vm::{EvalContext, ScalarVm};
 
-struct Frame<'a, 'v> {
-    view: &'a View<'v>,
-    params: &'a [Value],
-    event: &'a [Value],
-    node: Option<&'a EntityRef>,
-    acc: Option<&'a Value>,
+pub(crate) struct Frame<'a, 'v> {
+    pub view: &'a View<'v>,
+    pub params: &'a [Value],
+    pub event: &'a [Value],
+    pub node: Option<&'a EntityRef>,
+    pub acc: Option<&'a Value>,
+    pub overlays_complete: bool,
 }
 impl EvalContext for Frame<'_, '_> {
     fn param(&self, i: u16) -> Option<&Value> {
@@ -67,6 +68,18 @@ impl EvalContext for Frame<'_, '_> {
             Err(Some(e)) => Err(e),
         }
     }
+    fn visit_collection(
+        &self,
+        source: Option<(EntityRef, Direction)>,
+        comp: CompTypeId,
+        visit: &mut dyn FnMut(&EntityRef) -> Result<bool, KernelError>,
+    ) -> Result<(), KernelError> {
+        // The VM meters each visible candidate and its expression, including
+        // candidates rejected by `where`. The callback has no meter for raw
+        // storage misses; never expose denied rows as billable candidates.
+        self.view
+            .visit_collection(source, comp, self.overlays_complete, visit)
+    }
     fn accumulator(&self) -> Option<&Value> {
         self.acc
     }
@@ -85,6 +98,24 @@ impl EvalContext for Frame<'_, '_> {
         fields.remove(field).ok_or_else(missing)
     }
 }
+
+// Index maintenance and evolution may only use their local inputs. Check the
+// whole plan, even if control flow would skip the offending instruction.
+pub(crate) fn reject_collections(plan: &ExprPlan) -> Result<(), KernelError> {
+    if plan.ops.iter().any(|op| {
+        matches!(
+            op,
+            ExprOp::Collect { .. } | ExprOp::LoadSlot(_, SlotRef::CollectionItem)
+        )
+    }) {
+        return Err(KernelError::new(
+            ErrorCode::SchemaInvalid,
+            "collection not allowed in a local expression",
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval(
     packs: &CompiledPackSet,
@@ -96,22 +127,30 @@ pub(crate) fn eval(
     node: Option<&EntityRef>,
     acc: Option<&Value>,
 ) -> Result<Value, KernelError> {
-    let plan = packs.expr_plans.get(id as usize).ok_or_else(missing)?;
-    ScalarVm::eval(
-        plan,
-        &Frame {
-            view,
-            params,
-            event,
-            node,
-            acc,
-        },
-        budget,
-    )
-    .map_err(|mut e| {
-        e.span = packs.source_map.get(&id).cloned();
-        e
-    })
+    Frame {
+        view,
+        params,
+        event,
+        node,
+        acc,
+        overlays_complete: true,
+    }
+    .eval(packs, budget, id)
+}
+
+impl Frame<'_, '_> {
+    pub(crate) fn eval(
+        &self,
+        packs: &CompiledPackSet,
+        budget: &mut BudgetMeter,
+        id: ExprPlanId,
+    ) -> Result<Value, KernelError> {
+        let plan = packs.expr_plans.get(id as usize).ok_or_else(missing)?;
+        ScalarVm::eval(plan, self, budget).map_err(|mut e| {
+            e.span = packs.source_map.get(&id).cloned();
+            e
+        })
+    }
 }
 
 pub(crate) fn args(

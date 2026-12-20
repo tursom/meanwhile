@@ -1,0 +1,6 @@
+pack demo.fault @1
+use demo.withdrawal @1
+
+on demo.withdrawal::PaymentConfirmed {
+    set event.order:demo.withdrawal::FundsHold.remainingCents = 100
+}

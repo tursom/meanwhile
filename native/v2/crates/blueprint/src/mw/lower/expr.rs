@@ -1,7 +1,15 @@
 use super::*;
 
+const ITEM_SLOT: &str = "__mw_item";
+
 impl Lower<'_> {
     fn variable<'s>(&mut self, e: &'s Expr, scope: &'s Scope<'_>) -> Result<&'s str> {
+        if e.kind == "item" {
+            return Ok(ITEM_SLOT);
+        }
+        if e.name == ITEM_SLOT {
+            return Err(e.span.error("reserved collection binding"));
+        }
         let Some(bindings) = scope.bindings else {
             // An inlined action's generated slots are not caller variables.
             if e.name.starts_with("__mw_local") {
@@ -38,7 +46,7 @@ impl Lower<'_> {
             if e.kind == "binary" && e.name == "and" {
                 stack.push(&e.args[1]);
                 stack.push(&e.args[0]);
-            } else if e.kind == "has" && e.args[0].kind == "var" {
+            } else if e.kind == "has" && matches!(e.args[0].kind, "var" | "item") {
                 let fact = (self.variable(&e.args[0], scope)?.to_owned(), e.name.clone());
                 if scope.present.insert(fact.clone()) {
                     added.push(fact);
@@ -116,7 +124,7 @@ impl Lower<'_> {
         }
         match e.kind {
             "literal" => out.push_str(name),
-            "var" => out.push_str(self.variable(e, scope)?),
+            "var" | "item" => out.push_str(self.variable(e, scope)?),
             "candidate" => out.push_str("edge"),
             "endpoint" => {
                 out.push_str(if name == "source" {
@@ -127,6 +135,7 @@ impl Lower<'_> {
                 self.render_into(&e.args[0], scope, 0, out)?;
                 out.push(')');
             }
+            "collect" => self.render_collection(e, scope, out)?,
             "exists" => {
                 out.push_str("__mw_exists(");
                 self.render_into(&e.args[0], scope, 0, out)?;
@@ -227,6 +236,44 @@ impl Lower<'_> {
         if prec < minimum {
             out.push(')');
         }
+        Ok(())
+    }
+
+    fn render_collection(
+        &mut self,
+        e: &Expr,
+        scope: &mut Scope<'_>,
+        out: &mut String,
+    ) -> Result<()> {
+        let [source, filter, value] = e.args.as_slice() else {
+            unreachable!()
+        };
+        out.push_str("__mw_collect(");
+        out.push_str(&e.name);
+        out.push_str(", ");
+        out.push_str(source.kind);
+        out.push_str(", ");
+        out.push_str(&source.name);
+        out.push_str(", ");
+        self.render_into(&source.args[0], scope, 0, out)?;
+        out.push_str(", ");
+
+        // A relation binds the opposite node, not the edge carrying the component.
+        let mut added = Vec::new();
+        if source.kind == "nodes" {
+            let fact = (ITEM_SLOT.to_owned(), source.name.clone());
+            if scope.present.insert(fact.clone()) {
+                added.push(fact);
+            }
+        }
+        self.render_into(filter, scope, 0, out)?;
+        out.push_str(", ");
+        added.extend(self.assume(filter, scope)?);
+        self.render_into(value, scope, 0, out)?;
+        for fact in added {
+            scope.present.remove(&fact);
+        }
+        out.push(')');
         Ok(())
     }
 

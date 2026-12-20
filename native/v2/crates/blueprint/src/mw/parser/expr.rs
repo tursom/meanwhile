@@ -16,8 +16,9 @@ impl Tree {
                 kind,
                 name: name.into(),
                 args: Vec::with_capacity(match kind {
-                    "literal" | "var" | "call" => 0,
+                    "literal" | "var" | "candidate" | "item" | "call" => 0,
                     "binary" => 2,
+                    "collect" | "exists" => 3,
                     _ => 1,
                 }),
             },
@@ -35,7 +36,7 @@ impl Tree {
     }
 }
 
-impl Parser<'_, '_> {
+impl<'a> Parser<'_, 'a> {
     fn arguments(&mut self, call: &mut Tree, depth: usize) -> PResult<()> {
         self.note(SourceRole::Arguments);
         self.expect("(")?;
@@ -55,6 +56,12 @@ impl Parser<'_, '_> {
         let t = self.here();
         match t.text {
             "match" => self.match_expression(depth),
+            // Keep ordinary names and calls such as count() contextual.
+            "exists" | "count" | "forall" | "sum" | "min" | "max"
+                if is_ident(self.peek(1).text) && matches!(self.peek(2).text, "has" | "in") =>
+            {
+                self.collection_expression(depth)
+            }
             "exists" => self.exists_expression(depth),
             "(" => {
                 self.pos += 1;
@@ -99,7 +106,12 @@ impl Parser<'_, '_> {
                 } else if name.contains('.') {
                     Err(t.span.error("expected a qualified call"))
                 } else {
-                    Ok(Tree::new(t.span, "var", name))
+                    let kind = match self.expr_context {
+                        ExprContext::EdgeFilter(binding) if name == binding => "candidate",
+                        ExprContext::CollectionItem(binding) if name == binding => "item",
+                        _ => "var",
+                    };
+                    Ok(Tree::new(t.span, kind, name))
                 }
             }
         }
@@ -198,10 +210,88 @@ impl Parser<'_, '_> {
         Ok(tree)
     }
 
+    // Restore the outer context even when recovering from a broken declaration.
+    fn scoped_expression(
+        &mut self,
+        context: ExprContext<'a>,
+        minimum: u8,
+        depth: usize,
+    ) -> PResult<Tree> {
+        let outer = std::mem::replace(&mut self.expr_context, context);
+        let result = self.expression(minimum, depth);
+        self.expr_context = outer;
+        result
+    }
+
+    pub(super) fn index_filter(&mut self) -> PResult<Expr> {
+        Ok(self.scoped_expression(ExprContext::IndexFilter, 1, 0)?.expr)
+    }
+
+    fn check_collection_context(&self) -> PResult<()> {
+        let message = match self.expr_context {
+            ExprContext::Ordinary => return Ok(()),
+            ExprContext::IndexFilter => "collection reads are forbidden in index filters",
+            _ => "nested collection expressions are unsupported",
+        };
+        Err(self.here().span.error(message))
+    }
+
+    fn collection_expression(&mut self, depth: usize) -> PResult<Tree> {
+        self.check_collection_context()?;
+        let op = self.here();
+        self.pos += 1;
+        let span = self.here().span;
+        let binding = self.ident()?;
+        if super::declarations::reserved(binding) {
+            return Err(span.error("reserved collection binding"));
+        }
+        let (direction, seed) = if self.eat("has") {
+            ("nodes", Tree::new(span, "literal", "true"))
+        } else {
+            self.expect("in")?;
+            let seed = self.scoped_expression(ExprContext::CollectionSource, 1, depth + 1)?;
+            let direction = match self.text() {
+                "->" => "out",
+                "<-" => "in",
+                "<->" => "both",
+                _ => return Err(self.here().span.error("expected ->, <- or <->")),
+            };
+            self.pos += 1;
+            (direction, seed)
+        };
+        let mut source = Tree::new(
+            self.here().span,
+            direction,
+            self.reference(SourceRole::Component)?,
+        );
+        source.push(seed)?;
+        let mut tree = Tree::new(op.span, "collect", op.text);
+        tree.push(source)?;
+        let context = ExprContext::CollectionItem(binding);
+        tree.push(if self.eat("where") {
+            // Unlike a graph operator's NodeFilter this inherits the outer frame.
+            self.scoped_expression(context, 1, depth + 1)?
+        } else {
+            Tree::new(span, "literal", "true")
+        })?;
+        // For exists/count a following brace belongs to the enclosing production
+        // (e.g. `project where exists x has C { ... }`), not to a projection.
+        tree.push(if matches!(op.text, "exists" | "count") {
+            Tree::new(span, "literal", "true")
+        } else {
+            self.expect("{")?;
+            let value = self.scoped_expression(context, 1, depth + 1)?;
+            self.expect("}")?;
+            value
+        })?;
+        Ok(tree)
+    }
+
     fn exists_expression(&mut self, depth: usize) -> PResult<Tree> {
+        self.check_collection_context()?;
         let span = self.here().span;
         self.pos += 1;
-        let start = self.expression(1, depth + 1)?;
+        let start = self.scoped_expression(ExprContext::CollectionSource, 1, depth + 1)?;
         self.expect("-[")?;
         let binding = if self.text() == ":" {
             ""
@@ -215,24 +305,13 @@ impl Parser<'_, '_> {
         let mut tree = Tree::new(span, "exists", self.reference(SourceRole::Component)?);
         self.expect("]->")?;
         tree.push(start)?;
-        tree.push(self.expression(5, depth + 1)?)?;
-        let mut filter = if self.eat("where") {
+        tree.push(self.scoped_expression(ExprContext::CollectionSource, 5, depth + 1)?)?;
+        let filter = if self.eat("where") {
             self.note(SourceRole::EdgeFilter);
-            self.expression(1, depth + 1)?
+            self.scoped_expression(ExprContext::EdgeFilter(binding), 1, depth + 1)?
         } else {
             Tree::new(span, "literal", "true")
         };
-        // Bind only references in the filter, never either endpoint.
-        let mut pending = vec![&mut filter.expr];
-        while let Some(e) = pending.pop() {
-            if e.kind == "exists" {
-                return Err(e.span.error("nested exists filters are unsupported"));
-            }
-            if e.kind == "var" && e.name == binding {
-                e.kind = "candidate";
-            }
-            pending.extend(&mut e.args);
-        }
         tree.push(filter)?;
         Ok(tree)
     }

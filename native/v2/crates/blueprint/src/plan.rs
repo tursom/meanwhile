@@ -15,6 +15,7 @@ pub enum SlotRef {
     Accumulator,
     EventField(u16),
     Local(u8),
+    CollectionItem,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum PureBuiltin {
@@ -60,6 +61,17 @@ pub enum ExprOp {
     /// (result, source, target, indexed component, resume PC). The intervening
     /// instructions are a boolean filter ending in Return, run per matching edge.
     EdgeExists(Reg, Reg, Reg, CompTypeId, u16),
+    /// Filter and projection are separate forward blocks ending in Return.
+    /// A relation seed is captured before either block reuses the output register.
+    Collect {
+        dst: Reg,
+        source: Option<(Reg, Direction)>,
+        component: CompTypeId,
+        reducer: AggregateKind,
+        initial: Value,
+        project: u16,
+        resume: u16,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -75,6 +75,104 @@ fn ordinary_and_component_functions_share_ordered_slots_and_result_checks() {
 }
 
 #[test]
+fn collection_reductions_preserve_outer_slots_and_qualified_components() {
+    let doc = parse(
+        "pack p @1 use demo.base @1
+         fn total(account:node) -> int {
+             return sum order has Withdrawal where order:Withdrawal.account == account {
+                 order:FundsHold.remainingCents
+             }
+         }
+         view V(account:node) {
+             project where exists x has demo.base::Order {
+                 n: count x has Withdrawal where x:Withdrawal.account == account,
+                 all: forall x has Withdrawal { x has FundsHold },
+                 low: min x has demo.base::Order { x:demo.base::Order.amount },
+                 high: max x has FundsHold { x:FundsHold.remainingCents }
+             }
+         }",
+    )
+    .unwrap();
+    assert_eq!(
+        doc.doc["predicates"]["total"]["expr"],
+        "__mw_resulttotal(__mw_collect(sum, nodes, Withdrawal, true, get(__mw_item, Withdrawal.account) == p00000, get(__mw_item, FundsHold.remainingCents)))"
+    );
+    let project = &doc.doc["views"]["V"]["body"][0];
+    assert_eq!(
+        project["where"],
+        "__mw_collect(exists, nodes, demo.base.Order, true, true, true)"
+    );
+    assert_eq!(
+        project["fields"],
+        json!({
+            "n": "__mw_collect(count, nodes, Withdrawal, true, get(__mw_item, Withdrawal.account) == account, true)",
+            "all": "__mw_collect(forall, nodes, Withdrawal, true, true, has(__mw_item, FundsHold))",
+            "low": "__mw_collect(min, nodes, demo.base.Order, true, true, get(__mw_item, demo.base.Order.amount))",
+            "high": "__mw_collect(max, nodes, FundsHold, true, true, get(__mw_item, FundsHold.remainingCents))"
+        })
+    );
+    doc.blueprint().unwrap();
+}
+
+#[test]
+fn collection_bindings_do_not_capture_seeds_outer_slots_or_legacy_edges() {
+    let doc = parse(
+        "pack p @1 use demo.base @1
+         fn count() -> int { return 7 }
+         fn weight(item:node) -> int {
+             return count() + sum item in item:Bag.owner -> demo.base::Carries
+                 where item has Load { item:Load.weight } + item:Load.weight
+         }
+         view V(actor:node) { project {
+             incoming: exists x in actor <- Carries where x == node,
+             both: count x in actor <-> Carries,
+             old: exists actor -[link:demo.base::Carries]-> node where link.source() == actor,
+             anonymous: exists actor -[:Carries]-> node
+         } }",
+    )
+    .unwrap();
+    assert_eq!(
+        doc.doc["predicates"]["weight"]["expr"],
+        "__mw_resultweight(count() + __mw_collect(sum, out, demo.base.Carries, get(p00000, Bag.owner), has(__mw_item, Load), get(__mw_item, Load.weight)) + get(p00000, Load.weight))"
+    );
+    assert_eq!(
+        doc.doc["views"]["V"]["body"][0]["fields"],
+        json!({
+            "incoming": "__mw_collect(exists, in, Carries, actor, __mw_item == node, true)",
+            "both": "__mw_collect(count, both, Carries, actor, true, true)",
+            "old": "__mw_exists(actor, node, demo.base.Carries, __mw_source(edge) == actor)",
+            "anonymous": "__mw_exists(actor, node, Carries, true)"
+        })
+    );
+}
+
+#[test]
+fn collection_presence_facts_are_scoped_to_each_candidate() {
+    let base = "pack p @1 component C on node {} fn ok() on C -> bool { return true }";
+    let view = |expr| format!("{base} view V(a:node) {{ project {{ ok: {expr} }} }}");
+    parse(&view("forall x has C where x:C.ok() { x:C.ok() }")).unwrap();
+    parse(&view(
+        "forall x in a -> Link where x has C and x:C.ok() { x:C.ok() }",
+    ))
+    .unwrap();
+    for expr in [
+        "forall x in a -> C { x:C.ok() }",
+        "(exists x has C) and forall y has D { y:C.ok() }",
+        "(count x has D where a has C) > 0 and a:C.ok()",
+    ] {
+        let err = parse(&view(expr)).unwrap_err();
+        assert!(err.message.contains("guard the receiver"), "{expr}: {err}");
+    }
+    for expr in [
+        "exists x has C where __mw_item == a",
+        "__mw_collect(count, nodes, C, true, true, true)",
+        "sum x has C { random(1, 2) }",
+    ] {
+        assert!(parse(&view(expr)).is_err(), "{expr}");
+    }
+}
+
+#[test]
 fn qualified_calls_require_unambiguous_parameter_order() {
     let source = "pack p @1 use demo.base @1\nfn n() -> int { return demo.base::sub(9, 3) }";
     let user = parse(source).unwrap();

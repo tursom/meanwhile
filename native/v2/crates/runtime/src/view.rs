@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 mod adjacency;
+mod collections;
 mod indexes;
 mod overlay;
 #[cfg(test)]

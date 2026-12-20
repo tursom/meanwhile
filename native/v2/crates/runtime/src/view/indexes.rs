@@ -50,6 +50,9 @@ impl View<'_> {
         let Some(plan) = self.inner.packs.expr_plans.get(id as usize) else {
             return false;
         };
+        if crate::eval::reject_collections(plan).is_err() {
+            return false;
+        }
         plan.ops.iter().all(|op| match op {
             ExprOp::HasComp(_, _, comp) => !g.hidden_comps.contains(comp),
             ExprOp::GetField(_, _, comp, i) => plan

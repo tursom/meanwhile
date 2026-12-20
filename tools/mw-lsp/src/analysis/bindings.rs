@@ -197,6 +197,49 @@ impl<'a> Context<'a> {
         (self.text(name) != ":").then_some(name)
     }
 
+    // A collection binds a node after the source (not in the seed). Unlike a
+    // graph operator's filter, both the predicate and projection capture locals.
+    fn collection_item(&self) -> Option<usize> {
+        let start = self.item.roles.iter().rev().find_map(|&(i, role)| {
+            (role == Role::Primary
+                && i + 2 < self.at
+                && matches!(
+                    self.text(i),
+                    "sum" | "count" | "exists" | "forall" | "min" | "max"
+                )
+                && matches!(self.text(i + 2), "has" | "in"))
+            .then_some(i)
+        })?;
+        let projects = !matches!(self.text(start), "count" | "exists");
+        let mut depth = 0usize;
+        let mut active = false;
+        let mut projection = false;
+        for i in start + 3..self.at {
+            match self.text(i) {
+                "where" if depth == 0 => active = true,
+                "{" if depth == 0 && self.before(i) != "match" && !self.has(i, Role::Body) => {
+                    if !projects {
+                        return None;
+                    }
+                    projection = true;
+                    active = true;
+                    depth += 1;
+                }
+                "(" | "{" | "[" => depth += 1,
+                ")" | "}" | "]" => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 && projection {
+                        return None;
+                    }
+                }
+                "," | "=>" | "else" | "guard" if depth == 0 => return None,
+                _ if depth == 0 && self.has(i, Role::Statement) => return None,
+                _ => {}
+            }
+        }
+        active.then_some(start + 1)
+    }
+
     fn statement_locals(&self, locals: &mut Vec<Binding<'a>>) {
         // Stop at the current statement: never expose its binding to its own
         // initializer. Ignore statements inside blocks already closed.
@@ -319,6 +362,10 @@ impl<'a> Context<'a> {
             }
         }
         self.statement_locals(&mut locals);
+        if let Some(i) = self.collection_item() {
+            locals.retain(|s| s.name != self.text(i));
+            locals.push(implicit(self.text(i), "node", i));
+        }
         if let Some(i) = self.candidate() {
             locals.retain(|s| s.name != self.text(i));
             locals.push(implicit(self.text(i), "edge", i));

@@ -498,6 +498,159 @@ def test_runtime_architecture_describes_its_own_transaction():
         {'name': 'Snapshot'}, {'name': 'WorkingSetOverlay'}]
 
 
+@pytest.mark.parametrize('verdict', ['pass', 'fail', 'inconclusive'])
+def test_verifier_protocol(verdict):
+    path = ROOT / 'docs/v2/examples/verifier.mw'
+    doc, _ = load_mw(path, path.read_text(encoding='utf8'))
+    service = workspace(doc)
+    pack = 'demo.verifier.'
+    run, root, child = map(node, ['search', 'initial', 'submitted'])
+    commit(service, 0, pack + 'Initialize')
+    commit(service, 1, pack + 'Accept', run=run, current=root, candidates=number(3))
+    commit(service, 2, pack + 'Discover', run=run, current=root,
+           stateId=dict(t='str', v='submitted'), command=dict(t='str', v='SubmitWithdrawal'))
+    with pytest.raises(MeanwhileError) as early:
+        apply(service, 3, pack + 'Close', run=run, current=root)
+    assert early.value.code == ErrorCode.GUARD_REJECTED
+    commit(service, 3, pack + 'Reject', run=run, current=root)
+    commit(service, 4, pack + 'Revisit', run=run, current=root, known=root)
+    commit(service, 5, pack + 'Close', run=run, current=root)
+    assert query(service, 6, pack + 'Report', run=run) == [
+        dict(verdict='running', discovered=2, closed=1, queued=1, rejected=1, revisited=1)]
+    if verdict == 'fail':
+        commit(service, 6, pack + 'Violate', run=run, current=child, rule=dict(t='str', v='WrongHold'))
+        assert query(service, 7, pack + 'Counterexample', run=run) == [dict(witness=child['v'], rule='WrongHold')]
+        assert query(service, 7, pack + 'TraceStep', current=child) == [
+            dict(depth=1, parent=root['v'], command='SubmitWithdrawal')]
+        assert query(service, 7, pack + 'TraceStep', current=root) == []
+    elif verdict == 'inconclusive':
+        commit(service, 6, pack + 'Stop', run=run, reason=dict(t='str', v='budget'))
+        assert query(service, 7, pack + 'Stopped', run=run) == [dict(reason='budget')]
+    else:
+        commit(service, 6, pack + 'Accept', run=run, current=child, candidates=number(0))
+        commit(service, 7, pack + 'Close', run=run, current=child)
+    report, = query(service, 8 if verdict == 'pass' else 7, pack + 'Report', run=run)
+    assert report['verdict'] == verdict
+
+
+def test_withdrawal_checks_distinguish_missing_and_incorrect_holds():
+    examples = ROOT / 'docs/v2/examples'
+    business, checks = read_documents([examples / 'withdrawal.mw', examples / 'withdrawal_checks.mw'])
+    # Indexed components must be created by an action, not injected through initial_components.
+    fixture = parse_mw('''pack demo.fixture @1
+        use demo.withdrawal @1
+        action Seed(wallet: node, orderId: str, status: demo.withdrawal::WithdrawalStatus) requires write {
+            node order id orderId {
+                demo.withdrawal::Withdrawal {
+                    account: wallet, status, amountCents: 10000, feeCents: 100, netCents: 9900, round: 1,
+                }
+            }
+        }
+        action Freeze(order: node) requires write {
+            patch order:demo.withdrawal::FundsHold { remainingCents: 10000 }
+        }
+        action AttachProof(order: node, evidence: str) requires write {
+            patch order:demo.withdrawal::PaymentProof { actualChannel: "wechat", evidence }
+        }
+    ''')
+    service = workspace(checks, business, fixture, initial_nodes={'s': ['wallet']})
+    orders = {'missing': 'pending', 'retry': 'failed', 'stale': 'paid'}
+    for revision, (name, status) in enumerate(orders.items(), 1):
+        commit(service, revision, 'demo.fixture.Seed', wallet=node('wallet'),
+               orderId=dict(t='str', v=name), status=dict(t='str', v=status))
+    commit(service, 4, 'demo.fixture.Freeze', order=node('retry'))
+    commit(service, 5, 'demo.fixture.Freeze', order=node('stale'))
+    for rule, expected in [('MissingHold', ['missing']), ('WrongHold', ['stale']), ('PaidWithoutProof', ['stale'])]:
+        rows = [row for name in orders for row in query(service, 6, 'demo.withdrawal_checks.' + rule, order=node(name))]
+        assert [row['subject'] for row in rows] == [node(name)['v'] for name in expected]
+        assert all(row['reason'] for row in rows)
+        if rule == 'WrongHold':
+            assert (rows[0]['expected'], rows[0]['actual']) == (0, 10000)
+    assert query(service, 6, 'demo.withdrawal_checks.WrongHold', order=node('wallet')) == []
+    commit(service, 6, 'demo.fixture.AttachProof', order=node('retry'), evidence=dict(t='str', v='wire'))
+    assert query(service, 7, 'demo.withdrawal_checks.ProofBeforePayment', order=node('retry')) == [
+        dict(subject=node('retry')['v'], reason='premature_proof', status='failed')]
+    commit(service, 7, 'demo.fixture.AttachProof', order=node('stale'), evidence=dict(t='str', v='wire'))
+    assert query(service, 8, 'demo.withdrawal_checks.ProofBeforePayment', order=node('stale')) == []
+    # A nonempty proof without either a manual entry or a current payout is insufficient.
+    assert query(service, 8, 'demo.withdrawal_checks.InvalidProof', order=node('stale')) == [
+        dict(subject=node('stale')['v'], reason='missing_current_payout', channel='wechat', expected=9900, actual=None)]
+
+
+def test_withdrawal_checks_sum_only_the_bound_wallet_and_report_attempt_evidence():
+    examples = ROOT / 'docs/v2/examples'
+    business, checks = read_documents([examples / 'withdrawal.mw', examples / 'withdrawal_checks.mw'])
+    fixture = parse_mw('''pack demo.proofs @1
+        use demo.withdrawal @1
+        node owner {}
+        node first { demo.withdrawal::Wallet {
+            owner, merchant: owner, accountType: "consumer", availableCents: 0, frozenCents: 400,
+        } }
+        node other { demo.withdrawal::Wallet {
+            owner, merchant: owner, accountType: "consumer", availableCents: 0, frozenCents: 0,
+        } }
+        action Add(account: node, key: str) requires write {
+            node item id key {
+                demo.withdrawal::Withdrawal {
+                    account, status: "pending", amountCents: 200, netCents: 100, feeCents: 100, round: 0,
+                }
+                demo.withdrawal::FundsHold { remainingCents: 200 }
+            }
+        }
+        action Pay(order: node, evidence: str, attempt: node) requires write {
+            set order:demo.withdrawal::Withdrawal.status = "paid"
+            set order:demo.withdrawal::FundsHold.remainingCents = 0
+            patch order:demo.withdrawal::PaymentProof { actualChannel: "wechat", evidence }
+            patch order:demo.withdrawal::CurrentPayout { attempt }
+        }
+        action SetAttempt(attempt: node, order: node, pending: bool, amountCents: int, channel: demo.withdrawal::Channel) requires write {
+            patch attempt:demo.withdrawal::PayoutAttempt {
+                order, channel, amountCents, operator: order, pending, attemptId: "test",
+            }
+        }
+        action Fail(attempt: node) requires write {
+            patch attempt:demo.withdrawal::PayoutFailure { reason: "declined" }
+        }
+        action Manual(order: node) requires write {
+            patch order:demo.withdrawal::ManualEntry { operator: order }
+        }
+    ''')
+    service = workspace(checks, business, fixture)
+    prefix = 'demo.proofs.'
+    account, other, order, attempt = map(node, ['first', 'other', 'one', 'owner'])
+
+    def text(value):
+        return dict(t='str', v=value)
+
+    commit(service, 0, prefix + 'Initialize')
+    for rev, (wallet, key) in enumerate([(account, 'one'), (account, 'two'), (other, 'three')], 1):
+        commit(service, rev, prefix + 'Add', account=wallet, key=text(key))
+    assert query(service, 4, 'demo.withdrawal_checks.WalletTotal', account=account) == []
+    assert query(service, 4, 'demo.withdrawal_checks.WalletTotal', account=other) == [
+        dict(subject=other['v'], reason='wallet_total_mismatch', expected=200, actual=0)]
+
+    def check(rev, reason, actual=None):
+        rows = query(service, rev, 'demo.withdrawal_checks.InvalidProof', order=order)
+        assert rows == ([] if reason is None else [dict(subject=order['v'], reason=reason, channel='wechat',
+                                                       expected=100, actual=actual)])
+
+    commit(service, 4, prefix + 'Pay', order=order, evidence=text(''), attempt=attempt)
+    check(5, 'empty_evidence')
+    commit(service, 5, prefix + 'Pay', order=order, evidence=text('wire'), attempt=attempt)
+    check(6, 'missing_attempt')
+    cases = [('two', False, 'wechat', 100, 'wrong_order'), ('one', True, 'wechat', 100, 'still_pending'),
+             ('one', False, 'alipay', 100, 'channel_mismatch'), ('one', False, 'wechat', 99, 'amount_mismatch'),
+             ('one', False, 'wechat', 100, None)]
+    for rev, (key, pending, channel, amount, reason) in enumerate(cases, 6):
+        commit(service, rev, prefix + 'SetAttempt', attempt=attempt, order=node(key), pending=dict(t='bool', v=pending),
+               channel=text(channel), amountCents=number(amount))
+        check(rev + 1, reason, amount)
+    commit(service, 11, prefix + 'Fail', attempt=attempt)
+    check(12, 'already_failed', 100)
+    commit(service, 12, prefix + 'Manual', order=order)
+    check(13, None)
+
+
 def test_withdrawal_example_freezes_once_and_rejects_late_receipts():
     path = ROOT / 'docs/v2/examples/withdrawal.mw'
     doc, _ = load_mw(path, path.read_text(encoding='utf8'))

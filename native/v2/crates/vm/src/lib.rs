@@ -9,9 +9,10 @@ mod draw;
 mod math;
 mod numeric;
 
-use meanwhile_blueprint::{ExprOp, ExprPlan, Reg, SlotRef};
+use meanwhile_blueprint::{AggregateKind, ExprOp, ExprPlan, Reg, SlotRef};
 use meanwhile_model::{
-    BudgetKind, BudgetMeter, CompTypeId, EntityId, EntityRef, ErrorCode, KernelError, Value,
+    BudgetKind, BudgetMeter, CompTypeId, Direction, EntityId, EntityRef, ErrorCode, KernelError,
+    Value,
 };
 use std::{borrow::Cow, cmp::Ordering};
 
@@ -51,16 +52,35 @@ pub trait EvalContext {
             "edge scans unavailable",
         ))
     }
+    /// Visit visible nodes with `comp`, or opposite endpoints per indexed
+    /// `comp` edge. Return success only after exhaustion or requested stop.
+    fn visit_collection(
+        &self,
+        _source: Option<(EntityRef, Direction)>,
+        _comp: CompTypeId,
+        _visit: &mut dyn FnMut(&EntityRef) -> Result<bool, KernelError>,
+    ) -> Result<(), KernelError> {
+        Err(KernelError::new(
+            ErrorCode::Unauthorized,
+            "collection reads unavailable",
+        ))
+    }
 }
 
 fn invalid(message: &str) -> KernelError {
     KernelError::new(ErrorCode::SchemaInvalid, message)
 }
 
+#[derive(Clone, Copy)]
+enum Candidate<'a> {
+    Edge(&'a EntityRef),
+    Item(&'a EntityRef),
+}
+
 fn slot<'a>(
     ctx: &'a dyn EvalContext,
     source: SlotRef,
-    candidate: Option<&EntityRef>,
+    candidate: Option<Candidate<'_>>,
 ) -> Cow<'a, Value> {
     use SlotRef::*;
     let value = match source {
@@ -72,8 +92,17 @@ fn slot<'a>(
             return Cow::Owned(ctx.current_node().map_or(Value::Null, Value::Ref))
         }
         CurrentEdge => {
-            let edge = candidate.cloned().or_else(|| ctx.current_edge());
+            let edge = match candidate {
+                Some(Candidate::Edge(edge)) => Some(edge.clone()),
+                _ => ctx.current_edge(),
+            };
             return Cow::Owned(edge.map_or(Value::Null, Value::Ref));
+        }
+        CollectionItem => {
+            return Cow::Owned(match candidate {
+                Some(Candidate::Item(item)) => Value::Ref(item.clone()),
+                _ => Value::Null,
+            })
         }
     };
     Cow::Borrowed(value.unwrap_or(&Value::Null))
@@ -161,7 +190,7 @@ impl ScalarVm {
         budget: &mut BudgetMeter,
         regs: &mut [Option<Cow<'a, Value>>; REGISTERS],
         block: std::ops::Range<usize>,
-        candidate: Option<&EntityRef>,
+        candidate: Option<Candidate<'_>>,
         remaining: &mut u32,
     ) -> Result<Value, KernelError> {
         use ExprOp::*;
@@ -243,13 +272,100 @@ impl ScalarVm {
                             budget,
                             regs,
                             pc + 1..resume,
-                            Some(edge),
+                            Some(Candidate::Edge(edge)),
                             &mut left,
                         )?;
                         *remaining = (*remaining).min(left);
                         boolean(&result)
                     })?;
                     regs[output] = Some(Cow::Owned(Value::Bool(found)));
+                    pc = resume;
+                    continue;
+                }
+                Collect {
+                    dst,
+                    source,
+                    component,
+                    reducer,
+                    ref initial,
+                    project,
+                    resume,
+                } => {
+                    use AggregateKind::*;
+                    let output = index(dst)?;
+                    let resume = jump(resume)?;
+                    let project = usize::from(project);
+                    if candidate.is_some()
+                        || project <= pc + 1
+                        || project > resume
+                        || !matches!(plan.ops[project - 1], Return(_))
+                        || !matches!(plan.ops[resume - 1], Return(_))
+                        || matches!(reducer, Count | Exists) != (project == resume)
+                    {
+                        return Err(invalid("invalid or nested collection block"));
+                    }
+                    let source = if let Some((seed, direction)) = source {
+                        budget.charge(BudgetKind::Hops, 1)?;
+                        Some((node(read(seed)?)?, direction))
+                    } else {
+                        None
+                    };
+                    let allowance = *remaining;
+                    let mut total = initial.clone();
+                    ctx.visit_collection(source, component, &mut |item| {
+                        budget.charge(BudgetKind::Scans, 1)?;
+                        budget.charge(BudgetKind::Nodes, 1)?;
+                        let mut left = allowance;
+                        let mut eval = |range| {
+                            let value = Self::run(
+                                plan,
+                                ctx,
+                                budget,
+                                regs,
+                                range,
+                                Some(Candidate::Item(item)),
+                                &mut left,
+                            )?;
+                            *remaining = (*remaining).min(left);
+                            Ok::<_, KernelError>(value)
+                        };
+                        if !boolean(&eval(pc + 1..project)?)? {
+                            return Ok(false);
+                        }
+                        match reducer {
+                            Exists => {
+                                total = Value::Bool(true);
+                                return Ok(true);
+                            }
+                            Count => total = add(&total, &Value::Int(1))?,
+                            All => {
+                                if !boolean(&eval(project..resume)?)? {
+                                    total = Value::Bool(false);
+                                    return Ok(true);
+                                }
+                            }
+                            Sum => total = add(&total, &eval(project..resume)?)?,
+                            Min | Max => {
+                                let value = eval(project..resume)?;
+                                if !numeric::is_numeric(&value) {
+                                    return Err(invalid("expected numeric collection item"));
+                                }
+                                if total == Value::Null
+                                    || compare(&value, &total)?
+                                        == (if reducer == Min {
+                                            Ordering::Less
+                                        } else {
+                                            Ordering::Greater
+                                        })
+                                {
+                                    total = value;
+                                }
+                            }
+                            Any => return Err(invalid("unsupported collection reducer")),
+                        }
+                        Ok(false)
+                    })?;
+                    regs[output] = Some(Cow::Owned(total));
                     pc = resume;
                     continue;
                 }

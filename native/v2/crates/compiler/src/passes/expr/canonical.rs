@@ -76,6 +76,7 @@ impl<'a> Tree<'a> {
                     loop {
                         if (arity == 1 && matches!(token, "has" | "get"))
                             || (arity == 2 && token == "__mw_exists")
+                            || (arity < 3 && token == "__mw_collect")
                         {
                             // A selector is a name, even if it spells a keyword.
                             let name = self.take()?;

@@ -131,6 +131,15 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
+#[derive(Clone, Copy)]
+enum ExprContext<'a> {
+    Ordinary,
+    IndexFilter,
+    CollectionSource,
+    EdgeFilter(&'a str),
+    CollectionItem(&'a str),
+}
+
 struct Parser<'t, 'a> {
     tokens: &'t [Token<'a>],
     pos: usize,
@@ -142,6 +151,7 @@ struct Parser<'t, 'a> {
     query_open: Option<String>,
     query_guide: Object,
     note_condition: bool,
+    expr_context: ExprContext<'a>,
     // A malformed declaration must not reserve field names during recovery.
     pending: BTreeMap<String, Span>,
     source_items: Option<&'t mut Vec<SourceItem>>,
@@ -162,6 +172,7 @@ impl<'t, 'a> Parser<'t, 'a> {
             query_open: None,
             query_guide: Object::new(),
             note_condition: false,
+            expr_context: ExprContext::Ordinary,
             pending: BTreeMap::new(),
             source_items: None,
         })

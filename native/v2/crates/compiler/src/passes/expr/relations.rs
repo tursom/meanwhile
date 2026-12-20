@@ -21,10 +21,10 @@ impl Parser<'_, '_> {
             return Ok(Ty::Ref(TargetKind::Node));
         }
 
-        if self.out.in_exists {
+        if self.out.in_scan {
             return Err(bad("nested exists is not supported"));
         }
-        self.out.in_exists = true;
+        self.out.in_scan = true;
         let target = reg(dst, 1)?;
         for arg in [dst, target] {
             Ty::Ref(TargetKind::Node).expect(&self.expression(arg, 1, depth)?)?;
@@ -47,7 +47,7 @@ impl Parser<'_, '_> {
         self.expect(")")?;
         self.out.emit(Return(dst))?;
         self.out.ops[op] = EdgeExists(dst, dst, target, comp, self.out.pc());
-        self.out.in_exists = false;
+        self.out.in_scan = false;
         Ok(Ty::Bool)
     }
 }

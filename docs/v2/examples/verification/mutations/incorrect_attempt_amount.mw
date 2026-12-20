@@ -1,0 +1,7 @@
+pack demo.fault @1
+use demo.withdrawal @1
+
+on demo.withdrawal::PaymentConfirmed when event.order lacks demo.withdrawal::ManualEntry {
+    let attempt = event.order:demo.withdrawal::CurrentPayout.attempt
+    set attempt:demo.withdrawal::PayoutAttempt.amountCents = 9899
+}

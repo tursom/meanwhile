@@ -2,6 +2,7 @@
 //! result to `dst` and may use only higher registers as scratch. Both paths of
 //! a short circuit therefore agree on the result register without a phi op.
 mod canonical;
+mod collections;
 mod matching;
 mod relations;
 mod syntax;
@@ -165,7 +166,7 @@ pub(super) fn compile(
         fields: vec![],
         calls: BTreeSet::new(),
         index_filter: env.index.is_some(),
-        in_exists: false,
+        in_scan: false,
         meter,
     };
     let result = out.parse(doc, env, source, Reg(0), 0).map_err(|e| *e)?;
@@ -178,6 +179,16 @@ pub(super) fn compile(
             Return(_) => 0,
             // Longest single pass. Repeated filter runs share the global VM meter.
             EdgeExists(_, _, _, _, resume) => cost[i + 1] + cost[resume as usize],
+            Collect {
+                project, resume, ..
+            } => {
+                let projection = if project == resume {
+                    0
+                } else {
+                    cost[project as usize]
+                };
+                cost[i + 1] + projection + cost[resume as usize]
+            }
             Jump(target) => cost[target as usize],
             JumpIfFalse(_, target) | JumpIfTrue(_, target) => {
                 cost[i + 1].max(cost[target as usize])
@@ -202,7 +213,7 @@ struct Emitter<'a> {
     fields: Vec<String>,
     calls: BTreeSet<String>,
     index_filter: bool,
-    in_exists: bool,
+    in_scan: bool,
     meter: &'a mut BudgetMeter,
 }
 
@@ -236,6 +247,7 @@ impl Emitter<'_> {
             env,
             input: &input,
             edge_filter: false,
+            collection_body: false,
             out: self,
         };
         let result = parser.expression(dst, 1, depth)?;
@@ -251,6 +263,7 @@ struct Parser<'a, 'p> {
     env: &'a Env,
     input: &'a [&'a str],
     edge_filter: bool,
+    collection_body: bool,
     out: &'a mut Emitter<'p>,
 }
 
@@ -409,6 +422,10 @@ impl<'a> Parser<'a, '_> {
             self.out.emit(LoadSlot(dst, CurrentEdge))?;
             return Ok(Ty::Ref(TargetKind::Edge));
         }
+        if self.collection_body && name == "__mw_item" {
+            self.out.emit(LoadSlot(dst, CollectionItem))?;
+            return Ok(Ty::Ref(TargetKind::Node));
+        }
         if let Some((ty, src)) = self.env.bindings.get(name) {
             // Unary coalesce is identity even for null. No Move opcode exists.
             self.out
@@ -456,6 +473,7 @@ impl<'a> Parser<'a, '_> {
 
     fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Parsed<Ty> {
         match name {
+            "__mw_collect" => return self.collection(dst, depth),
             "__mw_match" | "__mw_when" => return self.match_arms(name == "__mw_match", dst, depth),
             "__mw_source" | "__mw_target" | "__mw_exists" => {
                 return self.relation(name, dst, depth)

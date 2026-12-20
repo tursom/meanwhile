@@ -1,0 +1,94 @@
+// 只读验证包。工具按订单或钱包绑定参数，每条返回行是一份违规证据。
+pack demo.withdrawal_checks @1
+use demo.withdrawal @1
+
+// 终态也必须保留冻结记录；缺失不能按余额为零处理。
+view MissingHold(order: node) {
+    project where order has demo.withdrawal::Withdrawal and order lacks demo.withdrawal::FundsHold {
+        subject: order, reason: "missing_hold", status: order:demo.withdrawal::Withdrawal.status,
+    }
+}
+
+fn expectedHold(order: node) -> int {
+    return match order:demo.withdrawal::Withdrawal.status {
+        "pending" | "processing" | "failed" => order:demo.withdrawal::Withdrawal.amountCents,
+        "paid" | "rejected" => 0,
+    }
+}
+
+view WrongHold(order: node) {
+    project where order has demo.withdrawal::Withdrawal and order has demo.withdrawal::FundsHold
+        and order:demo.withdrawal::FundsHold.remainingCents != expectedHold(order) {
+        subject: order, reason: "hold_amount_mismatch", status: order:demo.withdrawal::Withdrawal.status,
+        expected: expectedHold(order), actual: order:demo.withdrawal::FundsHold.remainingCents,
+    }
+}
+
+// MissingHold 单独报告缺失的冻结记录。这里核对的是已存在的记录总额。
+fn frozenTotal(account: node) -> int {
+    return sum order has demo.withdrawal::Withdrawal
+        where order:demo.withdrawal::Withdrawal.account == account and order has demo.withdrawal::FundsHold {
+            order:demo.withdrawal::FundsHold.remainingCents
+        }
+}
+
+view WalletTotal(account: node) {
+    project where account has demo.withdrawal::Wallet
+        and account:demo.withdrawal::Wallet.frozenCents != frozenTotal(account) {
+        subject: account, reason: "wallet_total_mismatch",
+        expected: frozenTotal(account), actual: account:demo.withdrawal::Wallet.frozenCents,
+    }
+}
+
+// 检查的是提交后的内部凭证，不代表外部通道已经付款。
+view PaidWithoutProof(order: node) {
+    project where order has demo.withdrawal::Withdrawal
+        and order:demo.withdrawal::Withdrawal.status == "paid"
+        and order lacks demo.withdrawal::PaymentProof {
+        subject: order, reason: "missing_proof", amount: order:demo.withdrawal::Withdrawal.netCents,
+    }
+}
+
+view ProofBeforePayment(order: node) {
+    project where order has demo.withdrawal::Withdrawal and order has demo.withdrawal::PaymentProof
+        and order:demo.withdrawal::Withdrawal.status != "paid" {
+        subject: order, reason: "premature_proof", status: order:demo.withdrawal::Withdrawal.status,
+    }
+}
+
+// PaymentProof 的 evidence 是说明，不是唯一流水号。金额只能与自动代付尝试核对。
+fn attemptIssue(order: node, attempt: node) -> str {
+    return match {
+        attempt lacks demo.withdrawal::PayoutAttempt => "missing_attempt",
+        attempt:demo.withdrawal::PayoutAttempt.order != order => "wrong_order",
+        attempt:demo.withdrawal::PayoutAttempt.pending => "still_pending",
+        attempt has demo.withdrawal::PayoutFailure => "already_failed",
+        attempt:demo.withdrawal::PayoutAttempt.channel != order:demo.withdrawal::PaymentProof.actualChannel => "channel_mismatch",
+        attempt:demo.withdrawal::PayoutAttempt.amountCents != order:demo.withdrawal::Withdrawal.netCents => "amount_mismatch",
+        _ => "",
+    }
+}
+
+fn proofIssue(order: node) -> str {
+    return match {
+        len(order:demo.withdrawal::PaymentProof.evidence) == 0 => "empty_evidence",
+        // 失败转人工仍可能保留失败的 CurrentPayout，它不是线下打款依据。
+        order has demo.withdrawal::ManualEntry => "",
+        order lacks demo.withdrawal::CurrentPayout => "missing_current_payout",
+        _ => attemptIssue(order, order:demo.withdrawal::CurrentPayout.attempt),
+    }
+}
+
+view InvalidProof(order: node) {
+    project where order has demo.withdrawal::Withdrawal and order has demo.withdrawal::PaymentProof
+        and order:demo.withdrawal::Withdrawal.status == "paid" and proofIssue(order) != "" {
+        subject: order, reason: proofIssue(order), channel: order:demo.withdrawal::PaymentProof.actualChannel,
+        expected: order:demo.withdrawal::Withdrawal.netCents,
+        actual: match {
+            order lacks demo.withdrawal::ManualEntry and order has demo.withdrawal::CurrentPayout
+                and order:demo.withdrawal::CurrentPayout.attempt has demo.withdrawal::PayoutAttempt =>
+                order:demo.withdrawal::CurrentPayout.attempt:demo.withdrawal::PayoutAttempt.amountCents,
+            _ => null,
+        },
+    }
+}

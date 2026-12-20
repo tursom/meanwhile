@@ -41,6 +41,27 @@ fn facts(source: &str, field: &str) -> Document {
 }
 
 #[test]
+fn withdrawal_checks_require_an_exhaustive_cross_pack_match() {
+    let source = include_str!("../../../../../docs/v2/examples/withdrawal_checks.mw");
+    let args = [
+        "check",
+        "-",
+        "--dep",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../../docs/v2/examples/withdrawal.mw"
+        ),
+    ];
+    ok(&args, source);
+    let missing = run(&args, &source.replacen(r#" | "failed""#, "", 1));
+    let message = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        !missing.status.success() && message.contains("non-exhaustive match"),
+        "{message}"
+    );
+}
+
+#[test]
 fn withdrawal_gives_eight_candidates_from_six_entries() {
     let source = include_str!("../../../../../docs/v2/examples/withdrawal.mw");
     let report = facts(source, "Withdrawal.status");

@@ -1,3 +1,4 @@
+mod collections;
 mod relations;
 
 use super::*;
@@ -167,6 +168,7 @@ struct Data {
     hits: Vec<IndexHit>,
     documents: Vec<(EntityRef, String)>,
     indexes_open: bool,
+    fail_after_nodes: bool,
 }
 impl Data {
     fn add(&mut self, n: Node) {
@@ -185,6 +187,30 @@ impl Snapshot for Data {
     }
     fn bridges(&self) -> &[BridgeSpec] {
         &[]
+    }
+    fn visit_scope_entities(
+        &self,
+        s: &ScopeId,
+        visit: &mut meanwhile_store::EntityVisitor<'_>,
+    ) -> Result<(), KernelError> {
+        assert_eq!(*s, scope("a"));
+        for node in self.nodes.values() {
+            visit(
+                &persistent_node(s, &node.id),
+                &node.components,
+                node.generation.0,
+            )?;
+        }
+        if self.fail_after_nodes {
+            return Err(KernelError::new(
+                ErrorCode::StorageCorrupt,
+                "incomplete scan",
+            ));
+        }
+        for edge in self.edges.values() {
+            visit(&edge_ref(&edge.id.0), &edge.components, edge.generation.0)?;
+        }
+        Ok(())
     }
     fn scope_root_hash(&self, s: &ScopeId) -> Result<Option<Hash32>, KernelError> {
         Ok(match s.0.as_str() {

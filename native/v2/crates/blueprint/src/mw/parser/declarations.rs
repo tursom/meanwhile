@@ -143,7 +143,7 @@ impl Parser<'_, '_> {
         self.expect("on")?;
         let mut spec = object([("target", plain(self.reference(SourceRole::Component)?))]);
         if self.eat("where") {
-            spec.insert("where".into(), Node::Expr(self.expr()?));
+            spec.insert("where".into(), Node::Expr(self.index_filter()?));
         }
         self.expect("order")?;
         self.expect("by")?;

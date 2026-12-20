@@ -107,6 +107,62 @@ fn type_domains_optional_promotion_and_pure_builtins() {
 }
 
 #[test]
+fn collection_lowering_tracks_sources_blocks_types_and_inline_boundaries() {
+    let source = r#"pack demo @1
+        component Lot on node { qty: int }
+        component Link on edge {}
+        fn available() -> bool { return exists lot has Lot }
+        fn lookup() -> int? { return min lot has Lot { lot:Lot.qty } }
+        view Totals() { project { total: sum lot has Lot where lot:Lot.qty > 0 { lot:Lot.qty } } }
+    "#;
+    let compile = |s: &str| meanwhile_compiler::compile_mw(&[mw::parse(s).unwrap()]);
+    let plan = compile(source).unwrap();
+    let lot = plan.comp_by_name["demo.Lot"];
+    let sum = plan
+        .expr_plans
+        .iter()
+        .find(|expr| {
+            matches!(expr.ops[0],
+        ExprOp::Collect { component, reducer: AggregateKind::Sum, .. } if component == lot)
+        })
+        .unwrap();
+    assert!(sum
+        .ops
+        .iter()
+        .any(|op| matches!(op, ExprOp::LoadSlot(_, SlotRef::CollectionItem))));
+    assert_eq!(sum.max_ops as usize, sum.ops.len());
+    assert_eq!(
+        plan.pack_digest,
+        compile(&source.replace("lot", "batch"))
+            .unwrap()
+            .pack_digest
+    );
+    assert_ne!(
+        plan.pack_digest,
+        compile(&source.replace("> 0", "> 1")).unwrap().pack_digest
+    );
+    for (from, to) in [
+        ("-> int?", "-> int"),
+        ("exists lot has Lot", "exists lot has Link"),
+        (
+            "available() -> bool { return exists lot has Lot",
+            "available(seed: node) -> bool { return exists lot in seed -> Link",
+        ),
+        ("sum lot", "forall lot"),
+        ("where lot:Lot.qty > 0", "where 42"),
+        ("where lot:Lot.qty > 0", "where available()"),
+        ("{ lot:Lot.qty }", "{ true }"),
+    ] {
+        let bad = source.replace(from, to);
+        compile(&bad).expect_err(&bad);
+    }
+    let index =
+        format!("{source}\nindex visible on Lot where available() order by (qty, entity_id)");
+    let (_, diagnostic) = compile(&index).unwrap_err();
+    assert!(diagnostic.message.contains("index filters"), "{diagnostic}");
+}
+
+#[test]
 fn local_str_function_keeps_its_original_meaning() {
     let doc = mw::parse(
         "pack demo @1

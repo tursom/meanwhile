@@ -7,6 +7,9 @@ mod memory {
         c
     }
     include!("slice/suite.rs");
+    mod withdrawal {
+        include!("slice/withdrawal.rs");
+    }
 }
 macro_rules! disk_suite {
     ($scheme:ident) => {

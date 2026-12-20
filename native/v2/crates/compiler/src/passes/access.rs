@@ -82,6 +82,12 @@ pub(super) fn graph_slots(expr: &ExprPlan) -> Check<()> {
     // Compute only supplies the entity pair and accumulator. Check the emitted
     // instructions too, including inlined predicates and short-circuit arms.
     for op in &expr.ops {
+        if matches!(op, ExprOp::Collect { .. }) {
+            return Err(error(
+                ErrorCode::CompileError,
+                "collection scans are unavailable inside graph operators",
+            ));
+        }
         if matches!(
             op,
             ExprOp::LoadSlot(

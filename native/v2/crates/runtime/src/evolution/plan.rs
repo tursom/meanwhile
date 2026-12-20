@@ -1,5 +1,6 @@
 //! Resolve exactly one hop and check compatibility before touching instances.
 use super::*;
+use crate::eval::reject_collections;
 use meanwhile_blueprint::EnumTable;
 use meanwhile_compiler::evolution::{
     compile_installation, compile_migration, InstallationPlan, MigrationPlan,
@@ -188,6 +189,16 @@ impl Plan {
         budget: &mut BudgetMeter,
     ) -> ResultOf<Self> {
         let mut plan = Self::default();
+        // Check before traversing any instances, including when the target
+        // is empty. Evolution's VM frame also has no graph traversal methods.
+        for id in after.indexes.values().filter_map(|spec| spec.filter_expr) {
+            reject_collections(
+                after
+                    .expr_plans
+                    .get(id as usize)
+                    .ok_or_else(|| invalid("unknown index filter"))?,
+            )?;
+        }
         let mut sources: BTreeMap<_, _> =
             before.pack_order.iter().map(|(id, v)| (id, *v)).collect();
         let mut targets: BTreeMap<_, _> = docs.iter().map(|d| (&d.pack.id, d)).collect();
@@ -238,8 +249,14 @@ impl Plan {
                         args.and_then(|m| m.get(&migration.id)),
                         budget,
                     )?;
-                    plan.migrations
-                        .push((compile_migration(doc, migration, before, after)?, values));
+                    let compiled = compile_migration(doc, migration, before, after)?;
+                    for step in &compiled.steps {
+                        step.fields.values().try_for_each(reject_collections)?;
+                    }
+                    for assertion in &compiled.assertions {
+                        reject_collections(&assertion.expr)?;
+                    }
+                    plan.migrations.push((compiled, values));
                 }
             }
             if let Some(choice) = installs.remove(id) {
@@ -256,6 +273,8 @@ impl Plan {
                     .ok_or_else(|| invalid(format!("no installation declared for {id}")))?;
                 let compiled = compile_installation(doc, installation, after)?;
                 for step in &compiled.steps {
+                    reject_collections(&step.select)?;
+                    step.fields.values().try_for_each(reject_collections)?;
                     plan.counts.entry(step.component).or_default();
                 }
                 plan.installations.push(Install {
