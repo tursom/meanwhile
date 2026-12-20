@@ -150,17 +150,22 @@ struct Scan<'a> {
     catalog: Catalog,
 }
 
-// Do not resolve links in any component, even for overlays. A missing tail is
-// allowed: editors can open an entire new package before its first save.
-fn safe_directory(path: &Path) -> bool {
-    let mut prefix = PathBuf::new();
-    for part in path.components() {
+// The editor may open the workspace through a link. Keep its lexical URI and
+// reject links below that boundary, including for overlays. Standalone files
+// have an empty root, so every component is checked as before.
+fn safe_directory(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut prefix = root.to_owned();
+    for part in relative.components() {
         if part == Component::ParentDir {
             return false;
         }
         prefix.push(part);
         match fs::symlink_metadata(&prefix) {
             Ok(meta) if meta.is_dir() => (),
+            // A new package may be open before its first save.
             Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
             _ => return false,
         }
@@ -219,7 +224,7 @@ impl Scan<'_> {
             .folder
             .roots
             .iter()
-            .filter(|p| self.owns(p) && safe_directory(p))
+            .filter(|p| self.owns(p) && safe_directory(&self.folder.root, p))
             .cloned()
             .collect();
         for root in &roots {
@@ -263,7 +268,7 @@ impl Scan<'_> {
             selection.paths.entry(path.clone()).or_insert(false);
         }
         for (dir, selection) in dirs {
-            if !safe_directory(&dir) {
+            if !safe_directory(&self.folder.root, &dir) {
                 for path in selection.paths.keys() {
                     if let Some(source) = self.workspace.buffers.get(path) {
                         self.catalog.units.insert(

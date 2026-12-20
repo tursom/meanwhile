@@ -276,6 +276,36 @@ fn nested_and_standalone_buffers_do_not_leak_candidates() {
 
 #[cfg(unix)]
 #[test]
+fn linked_workspace_root_preserves_editor_paths_but_does_not_trust_nested_links() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir().unwrap();
+    let real = dir.path().join("dev/chat");
+    let root = dir.path().join("chat");
+    fs::create_dir_all(&real).unwrap();
+    symlink(&real, &root).unwrap();
+    let text = "pack demo.runtime @1 use base @1";
+    let current = file(&root, "docs/v2/examples/runtime.mw", text);
+    let dep = file(&root, "packs/g/base/blueprint.mw", "pack base @1");
+    symlink(real.join("packs/g/base"), root.join("alias")).unwrap();
+    let linked = uri::from_path(&root.join("alias/blueprint.mw"));
+    let mut ws = workspace(&root);
+    open(&mut ws, &[(&current, text), (&linked, "pack other @1")]);
+    passes(&ws, &current);
+    assert_eq!(
+        ws.visible(&current),
+        [(&*current, text), (&*dep, "pack base @1")]
+    );
+    assert!(ws.check(&linked)[0].3.contains("linked package directory"));
+
+    let mut standalone = Workspace::default();
+    open(&mut standalone, &[(&current, text)]);
+    assert!(standalone.check(&current)[0]
+        .3
+        .contains("linked package directory"));
+}
+
+#[cfg(unix)]
+#[test]
 fn escaping_symlinks_are_not_read_or_indexed_even_with_overlays() {
     use std::os::unix::fs::symlink;
     let dir = tempdir().unwrap();
