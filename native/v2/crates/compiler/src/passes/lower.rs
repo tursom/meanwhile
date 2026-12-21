@@ -72,7 +72,7 @@ impl<'a> Lower<'a, '_> {
     }
 
     fn infer(&mut self, env: &Env, path: &str, source: &str) -> Check<(ExprPlanId, Ty)> {
-        let (id, ty) = self.expression(env, path, source)?;
+        let (id, ty) = self.expression(env, path, source, None)?;
         if matches!(ty.required(), Ty::EnumSymbols(_)) {
             return Err(at(
                 error(
@@ -86,7 +86,13 @@ impl<'a> Lower<'a, '_> {
         Ok((id, ty))
     }
 
-    fn expression(&mut self, env: &Env, path: &str, source: &str) -> Check<(ExprPlanId, Ty)> {
+    fn expression(
+        &mut self,
+        env: &Env,
+        path: &str,
+        source: &str,
+        expected: Option<&Ty>,
+    ) -> Check<(ExprPlanId, Ty)> {
         let locate = |e| at(e, self.doc, path);
         let (expr, ty) = expr::compile(
             expr::Scope::Rules(self.packs),
@@ -94,6 +100,7 @@ impl<'a> Lower<'a, '_> {
             self.doc,
             env,
             source,
+            expected,
             self.meter,
         )
         .map_err(locate)?;
@@ -117,7 +124,7 @@ impl<'a> Lower<'a, '_> {
     }
 
     fn typed(&mut self, env: &Env, path: &str, source: &str, expected: Ty) -> Check<ExprPlanId> {
-        let (id, ty) = self.expression(env, path, source)?;
+        let (id, ty) = self.expression(env, path, source, Some(&expected))?;
         expected
             .expect_in(&ty, &self.plan.enums)
             .map_err(|e| at(e, self.doc, path))?;
@@ -283,7 +290,11 @@ impl<'a> Lower<'a, '_> {
             for (i, key) in spec.order_by.iter().enumerate() {
                 if !seen.insert(key)
                     || (key == "entity_id" && i + 1 != spec.order_by.len())
-                    || (key != "entity_id" && !comp.fields.contains_key(key))
+                    || (key != "entity_id"
+                        && comp
+                            .fields
+                            .get(key)
+                            .is_none_or(|f| f.ty.contains("record(")))
                 {
                     return Err(at(
                         invalid(format!("invalid order field {key}")),

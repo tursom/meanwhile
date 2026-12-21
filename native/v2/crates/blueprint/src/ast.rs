@@ -94,6 +94,12 @@ pub struct Predicate {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ValueSchema {
+    #[serde(deserialize_with = "crate::wire::unique_map")]
+    pub fields: BTreeMap<String, FieldSchema>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScopeFacet {
     pub privileged: bool,
     pub fields: BTreeMap<String, FieldSchema>,
@@ -348,6 +354,12 @@ pub struct BlueprintDoc {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub extend_enums: BTreeMap<String, EnumExtension>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub value_types: BTreeMap<String, ValueSchema>,
     #[serde(default)]
     pub components: BTreeMap<String, ComponentSchema>,
     #[serde(default)]

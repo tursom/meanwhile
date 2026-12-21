@@ -180,6 +180,8 @@ struct Parser<'t, 'a> {
     source_items: Option<&'t mut Vec<SourceItem>>,
     // 只在泛型声明的类型位置替换，绝不改写同名字段、变量或字符串。
     type_args: Vec<(String, &'static str)>,
+    // `param.field` 与枚举符号的词法形状相同；参数名在声明体内优先。
+    parameters: BTreeSet<String>,
 }
 
 impl<'t, 'a> Parser<'t, 'a> {
@@ -202,6 +204,7 @@ impl<'t, 'a> Parser<'t, 'a> {
             models: None,
             source_items: None,
             type_args: Vec::new(),
+            parameters: BTreeSet::new(),
         })
     }
 
@@ -243,7 +246,7 @@ impl<'t, 'a> Parser<'t, 'a> {
     fn reference(&mut self, role: SourceRole) -> PResult<String> {
         self.note(role);
         let name = self.name()?;
-        if role == SourceRole::Component && self.text() == "<" {
+        if matches!(role, SourceRole::Component | SourceRole::Type) && self.text() == "<" {
             self.specialization(&name)
         } else {
             Ok(name)

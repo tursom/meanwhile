@@ -2,7 +2,7 @@
 //! by actions so query indexes and the transaction scheduler remain consistent.
 use super::*;
 use meanwhile_model::{CompTypeId, Edge, EntityId, EntityRef, Generation, Node, Value};
-use meanwhile_runtime::validate_value_in;
+use meanwhile_runtime::validate_value_with_schema;
 use meanwhile_store::initialize_graph;
 
 type Fields = BTreeMap<String, Value>;
@@ -47,7 +47,7 @@ impl Options {
                 fields.insert(key.clone(), default);
             }
             let value = &fields[key];
-            validate_value_in(value, &spec.ty, &packs.enums, &|entity| {
+            validate_value_with_schema(value, &spec.ty, packs, &|entity| {
                 Ok(match entity {
                     EntityRef::Persistent {
                         scope,

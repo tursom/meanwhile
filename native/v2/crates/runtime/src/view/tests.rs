@@ -758,6 +758,47 @@ fn overlay_directions_and_budget_use_only_visible_nodes() {
 }
 
 #[test]
+fn overlay_checks_bounds_inside_value_components() {
+    let data = Data::default();
+    let mut packs = packs();
+    let auth = token();
+    let working = WorkingSetOverlay::new();
+    let label_schema = packs
+        .comp_schemas
+        .get_mut(&TEMP)
+        .unwrap()
+        .fields
+        .get_mut("label")
+        .unwrap();
+    label_schema.ty = "record(demo.Price)".into();
+    packs.value_types.insert(
+        "demo.Price".into(),
+        meanwhile_blueprint::ValueSchema {
+            fields: [(
+                "cents".into(),
+                FieldSchema {
+                    ty: "int".into(),
+                    min: Some(0),
+                    max: None,
+                    default: None,
+                },
+            )]
+            .into(),
+        },
+    );
+    let check = |cents| {
+        let mut b = batch();
+        for n in &mut b.nodes {
+            let value = fields([("cents", Value::Int(cents))]);
+            n.components.insert(TEMP, fields([("label", value)]));
+        }
+        view(&data, &packs, &auth, &working, &[b]).map(|_| ())
+    };
+    check(0).unwrap();
+    assert_eq!(check(-1).unwrap_err().code, ErrorCode::SchemaInvalid);
+}
+
+#[test]
 fn malformed_overlays_are_rejected_before_traversal() {
     let data = Data::default();
     let mut packs = packs();

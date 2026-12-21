@@ -162,6 +162,27 @@ impl TransactionPipeline {
                 }
             },
         };
+        // 仅静态 SetField 可以产生点分路径。完成授权后，在事务内的最新值上修改，
+        // 将完整根字段送回普通合并入口，保留其余子字段并重新校验所有约束和引用。
+        let edits = if edits.len() == 1 && edits.keys().next().unwrap().contains('.') {
+            let (path, value) = edits.into_iter().next().unwrap();
+            let (root, tail) = path.split_once('.').unwrap();
+            let Some(Value::Map(fields)) = &current else {
+                return Err(missing());
+            };
+            let mut updated = fields.get(root).ok_or_else(missing)?.clone();
+            let mut cursor = &mut updated;
+            for key in tail.split('.') {
+                let Value::Map(children) = cursor else {
+                    return Err(bad());
+                };
+                cursor = children.get_mut(key).ok_or_else(missing)?;
+            }
+            *cursor = value;
+            Fields::from([(root.to_owned(), updated)])
+        } else {
+            edits
+        };
         let value = Self::merge_fields(schema, &graph, current, edits)?;
         if let Some((src, dst)) = new_membership {
             self.working.track_edge(scope, e, &src, &dst);

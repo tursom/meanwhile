@@ -156,7 +156,7 @@ fn validate(
             || !schema.fields.iter().all(|(key, field)| {
                 fields.get(key).is_some_and(|v| {
                     // Mount checks reference kinds; visibility is resolved on read.
-                    crate::validate_value_in(v, &field.ty, &packs.enums, &|_| Ok(true)).is_ok()
+                    crate::validate_value_with_schema(v, &field.ty, packs, &|_| Ok(true)).is_ok()
                         && field.in_bounds(v)
                 })
             })

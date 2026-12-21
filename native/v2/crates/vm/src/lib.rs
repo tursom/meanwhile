@@ -249,6 +249,40 @@ impl ScalarVm {
                         .ok_or_else(|| invalid("uninitialized return register"));
                 }
                 LoadConst(d, ref v) => (d, Cow::Borrowed(v)),
+                // 先读完全部源寄存器再覆盖 dst；复制值而不是把图中对象的可变引用带出帧。
+                MakeRecord(d, ref entries) => {
+                    let mut fields = std::collections::BTreeMap::new();
+                    for (key, slot) in entries {
+                        let value = read(*slot)?;
+                        budget.charge(
+                            BudgetKind::Bytes,
+                            (key.len() + value.canonical_bytes().len()) as u64,
+                        )?;
+                        if fields.insert(key.clone(), value.clone()).is_some() {
+                            return Err(invalid("duplicate record field"));
+                        }
+                    }
+                    (d, Cow::Owned(Value::Map(fields)))
+                }
+                MakeList(d, ref slots) => {
+                    let mut values = Vec::new();
+                    for slot in slots {
+                        let value = read(*slot)?;
+                        budget.charge(BudgetKind::Bytes, value.canonical_bytes().len() as u64)?;
+                        values.push(value.clone());
+                    }
+                    (d, Cow::Owned(Value::List(values)))
+                }
+                Member(d, r, ref key) => {
+                    let Value::Map(fields) = read(r)? else {
+                        return Err(invalid("expected record"));
+                    };
+                    let value = fields
+                        .get(key)
+                        .ok_or_else(|| invalid("missing record field"))?;
+                    budget.charge(BudgetKind::Bytes, value.canonical_bytes().len() as u64)?;
+                    (d, Cow::Owned(value.clone()))
+                }
                 LoadSlot(d, s) => {
                     index(d)?;
                     (d, slot(ctx, s, candidate))

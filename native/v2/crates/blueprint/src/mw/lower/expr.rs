@@ -131,6 +131,11 @@ impl Lower<'_> {
         }
         match e.kind {
             "literal" => out.push_str(name),
+            "member" => {
+                out.push_str("__mw_member(");
+                self.render_into(&e.args[0], scope, 0, out)?;
+                write!(out, ", \"{name}\")").unwrap();
+            }
             "enum" => {
                 // Both parts contain only identifiers and package separators.
                 let (ty, member) = name.rsplit_once('.').expect("enum member");
@@ -196,9 +201,17 @@ impl Lower<'_> {
                 out.push_str(name);
                 out.push(')');
             }
-            "call" => {
-                self.check_call(e)?;
-                out.push_str(name);
+            "call" | "record" | "list" => {
+                if e.kind == "call" {
+                    self.check_call(e)?;
+                    out.push_str(name);
+                } else {
+                    out.push_str(if e.kind == "record" {
+                        "__mw_record"
+                    } else {
+                        "__mw_list"
+                    });
+                }
                 out.push('(');
                 for (i, arg) in e.args.iter().enumerate() {
                     if i != 0 {

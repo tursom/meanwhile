@@ -731,7 +731,26 @@ fn parameter_bounds(packs: &CompiledPackSet, action: &ActionPlan) -> BTreeMap<us
         if reg.0 != out.0 {
             return;
         }
-        let schema = &packs.comp_schemas[component].fields[field];
+        let mut path = field.split('.');
+        let Some(mut schema) = packs.comp_schemas[component]
+            .fields
+            .get(path.next().unwrap())
+        else {
+            return;
+        };
+        for key in path {
+            let Some(name) = schema
+                .ty
+                .strip_prefix("record(")
+                .and_then(|s| s.strip_suffix(')'))
+            else {
+                return;
+            };
+            let Some(next) = packs.value_types.get(name).and_then(|v| v.fields.get(key)) else {
+                return;
+            };
+            schema = next;
+        }
         let bounds: &mut Bounds = result.entry(usize::from(*i)).or_default();
         bounds.0 = bounds.0.max(schema.min);
         bounds.1 = bounds.1.into_iter().chain(schema.max).min();

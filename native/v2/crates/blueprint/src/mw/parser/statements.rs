@@ -197,7 +197,7 @@ impl Parser<'_, '_> {
     }
 
     fn update(&mut self, op: &str, span: Span, shadows_step: bool) -> PResult<Object> {
-        let path = self.atom()?;
+        let mut path = self.atom()?;
         if op == "patch" {
             if path.kind != "component" {
                 return Err(span.error("expected patch entity:Component { ... }"));
@@ -210,6 +210,12 @@ impl Parser<'_, '_> {
                 ("fields", self.record()?),
             ]));
         }
+        // 先剥离值投影，再拆最外层实体字段，避免把依赖包名中的点当成路径。
+        let mut tail = Vec::new();
+        while op == "set" && path.kind == "member" {
+            tail.push(path.name);
+            path = path.args.into_iter().next().expect("value receiver");
+        }
         if path.kind != "field" {
             return Err(span.error("expected entity:Component.field"));
         }
@@ -217,6 +223,11 @@ impl Parser<'_, '_> {
         let receiver = path.args.into_iter().next().expect("field receiver");
         if op == "set" {
             self.expect("=")?;
+            let mut field = field.to_owned();
+            for key in tail.into_iter().rev() {
+                field.push('.');
+                field.push_str(&key);
+            }
             return Ok(object([
                 ("op", plain("set_field")),
                 ("target", Node::Expr(receiver)),

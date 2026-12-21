@@ -179,7 +179,12 @@ fn parameters(
     for (name, field) in params {
         let locate = |e| at(e, doc, &format!("{path}.params.{name}"));
         schema::validate_field(field, enums).map_err(locate)?;
-        if !ident(name) || matches!(Ty::parse(&field.ty)?.required(), Ty::Ref(_) | Ty::List(_)) {
+        if !ident(name)
+            || matches!(
+                Ty::parse(&field.ty)?.required(),
+                Ty::Ref(_) | Ty::List(_) | Ty::Record(_)
+            )
+        {
             return Err(locate(invalid("expected a named scalar parameter")));
         }
     }
@@ -202,8 +207,10 @@ impl Compiler<'_> {
         ty: Ty,
     ) -> Check<ExprPlan> {
         let locate = |e| at(e, self.doc, path);
-        let (plan, actual) = expr::compile(scope, self.after, self.doc, params, source, self.meter)
-            .map_err(locate)?;
+        let (plan, actual) = expr::compile(
+            scope, self.after, self.doc, params, source, None, self.meter,
+        )
+        .map_err(locate)?;
         ty.expect_in(&actual, &self.after.enums).map_err(locate)?;
         self.meter
             .charge(BudgetKind::VmOps, plan.ops.len() as u64)

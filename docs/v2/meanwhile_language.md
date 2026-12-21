@@ -126,10 +126,39 @@ fn wearable(item: node) -> bool { return item has Garment }
 | `extend enum demo.wardrobe::Slot { hat }` | 扩展已依赖包中的开放枚举；不得重复成员 |
 | `on node`、`on edge`、`on any` | 组件适用目标。`on edge indexed` 对应 `edge_index: true`，不是有序索引 |
 | `requires A, B` | 同一实体需要这些组件，不会自动创建它们 |
+| `component Price { ... }` | 不带 `on` 的组件定义一种值类型，不占用实体组件槽 |
 
 字段按 `name: type [min lower] [max upper] [= defaultValue]` 书写。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。
 
 作用域槽复用字段声明，必须明确选择 `ordinary` 或 `privileged`，对应 `scope_facets` 中的 `privileged` 标志。声明不授予访问权限，也不创建绑定。参见 [std.cognition](../../packs/std/cognition/blueprint.mw)。
+
+### 组件值与局部定义
+
+**定义的位置决定名字在哪里可见，字段的类型决定数据如何存储。** 例如售价、原价是两个独立的值，不需要为每个价格创建节点。可直接运行 `mwc check docs/v2/examples/values.mw`，完整的[商品与递归菜单示例](examples/values.mw)还包括匿名类型、复制和读回。
+
+```mw
+pack demo.shop @1
+component Price { cents: int min 0, currency: str = "CNY" }
+component Offer on node {
+    component Window { begin: int, end: int }
+    window: Window,
+    sale: Price,
+    original: Price,
+}
+node item {
+    Offer { window: { begin: 1, end: 7 }, sale: { cents: 600 }, original: { cents: 900 } }
+}
+action Discount(item: node, cents: int) requires write {
+    set item:Offer.original = item:Offer.sale
+    set item:Offer.sale.cents = cents
+}
+```
+
+- **定义与作用域**：顶层 `Price` 可在本包使用，也可由显式依赖方写作 `demo.shop::Price`。`Window` 只在 `Offer` 与其局部定义中可见，允许前向引用和内层遮蔽。写 `component Window` 不创建字段；只用一次也可以写 `window: component { begin: int, end: int }`。两个父组件下同名同形的局部类型仍是不同类型。局部声明不能带 `on`。实体组件不能作为值类型，值类型不能挂载、`has`、`requires` 或声明实体成员。
+- **构造与更新**：创建、`patch` 和 `set` 中的 `{ ... }` 与 `[ ... ]` 由目标字段提供类型，不做通用记录推断。构造按声明补默认值；`Price?` 允许传 `null`，只有 `Price? = null` 才能在构造时省略。整体赋值替换旧对象，不递归合并。宿主传入的记录是完整的 `map` 值，必须包含所有键。`set item:Offer.sale.cents = cents` 仅更新该子字段，再按根字段校验和写回；失败回滚整笔事务。复制记录内的 `node` 仍是复制引用，不会复制被引用的实体。
+- **读取**：`item:Offer.sale.cents` 连续读取值字段；`price: Price` 参数可以写 `price.cents`。在点选表达式中，同名参数优先于枚举类型名。可空记录和列表不支持直接点选或下标更新。`component Menu { children: [Menu] = [] }` 合法；`component Loop { next: Loop }` 没有有限实例，编译时报错。
+- **导出**：用 `mwc export` 或 `parse_mw` 查看 `value_types` 的完整模式，例如 `Price`、`Offer::Window`。字段中的短名由声明作用域解析；编译后是 `record(demo.shop.Price)`、`record(demo.shop.Offer::Window)`。`::` 在导出的局部路径中表示归属，不能用来从外部引用私有类型。`--summary` 仍只给出摘要，不代替完整模式。运行时使用嵌套 `map` 和 `list`，不是扁平的 `sale__cents`。
+- **边界**：局部定义最多嵌套 32 层，类型字符串受 128 字节限制；值验证最多嵌套 64 层。构造表达式共享 VM 的 64 个寄存器槽位，过宽的字面量会被拒绝，这不是声明字段数的上限。记录不作有序索引键或索引过滤输入；暂不支持原地更改已锁定的值类型布局。旧工具不能读取新模式，编译器和运行时需一起更新。没有新增组件级 `check` 挂载，数值边界仍可写 `min` / `max`。
 
 ## 3. 表达式与名字
 

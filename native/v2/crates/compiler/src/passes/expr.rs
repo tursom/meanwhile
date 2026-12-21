@@ -7,6 +7,7 @@ mod matching;
 mod relations;
 mod symbols;
 mod syntax;
+mod values;
 pub(super) use canonical::normalize;
 
 use super::{
@@ -158,6 +159,7 @@ pub(super) fn compile(
     doc: &BlueprintDoc,
     env: &Env,
     source: &str,
+    expected: Option<&Ty>,
     meter: &mut BudgetMeter,
 ) -> Check<(ExprPlan, Ty)> {
     let mut out = Emitter {
@@ -170,7 +172,9 @@ pub(super) fn compile(
         in_scan: false,
         meter,
     };
-    let result = out.parse(doc, env, source, Reg(0), 0).map_err(|e| *e)?;
+    let result = out
+        .parse(doc, env, source, Reg(0), 0, expected)
+        .map_err(|e| *e)?;
     out.emit(Return(Reg(0))).map_err(|e| *e)?;
     // Forward-only control flow is a DAG. Compute the exact longest path,
     // including the return instruction and the jump past a choose branch.
@@ -238,6 +242,7 @@ impl Emitter<'_> {
         source: &str,
         dst: Reg,
         depth: usize,
+        expected: Option<&Ty>,
     ) -> Parsed<Ty> {
         // Count each expansion, not just the unique predicate source. This
         // limits repeated tokenization and literal copying during inlining.
@@ -251,7 +256,7 @@ impl Emitter<'_> {
             collection_body: false,
             out: self,
         };
-        let result = parser.expression(dst, 1, depth)?;
+        let result = parser.value(dst, depth, expected)?;
         if !parser.input.is_empty() {
             return Err(bad("unexpected trailing token"));
         }
@@ -505,6 +510,14 @@ impl<'a> Parser<'a, '_> {
 
     fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Parsed<Ty> {
         match name {
+            "__mw_member" => {
+                let ty = self.expression(dst, 1, depth)?;
+                self.expect(",")?;
+                let key = string(self.take()?)?;
+                self.expect(")")?;
+                return self.member(dst, &ty, key);
+            }
+            "__mw_record" | "__mw_list" => return Err(bad("value constructor needs a field type")),
             "__mw_enum" => return self.enum_literal(dst),
             "__mw_collect" => return self.collection(dst, depth),
             "__mw_match" | "__mw_when" => return self.match_arms(name == "__mw_match", dst, depth),
@@ -690,7 +703,7 @@ impl<'a> Parser<'a, '_> {
             }
         }
         let result = reg(dst, regs.len())?;
-        let ty = self.out.parse(doc, &env, &pred.expr, result, depth)?;
+        let ty = self.out.parse(doc, &env, &pred.expr, result, depth, None)?;
         self.out.calls.remove(&full);
         if !regs.is_empty() {
             self.out

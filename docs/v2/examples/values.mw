@@ -1,0 +1,51 @@
+// mwc check docs/v2/examples/values.mw
+pack demo.values @1
+
+// 值没有单独的节点 ID。两个字段即使来自同一个 Price，也不会共享可变状态。
+component Price { cents: int min 0, currency: str = "CNY" }
+component Menu { title: str, children: [Menu] = [] }
+
+component Offer on node {
+    component Window { begin: int, end: int }
+    window: Window,
+    sale: Price,
+    original: Price,
+    last: Price? = null,
+    menu: Menu,
+}
+component Banner on node {
+    component Window { width: int, height: int }
+    window: Window,
+    offset: component { x: int, y: int },
+}
+
+node item {
+    Offer {
+        window: { begin: 1, end: 7 },
+        original: { cents: 900 },
+        sale: { cents: 800 },
+        menu: { title: "Store", children: [{ title: "Games" }] },
+    }
+    Banner { window: { width: 320, height: 180 }, offset: { x: 5, y: 9 } }
+}
+
+action Reprice(item: node, cents: int) requires write {
+    set item:Offer.last = item:Offer.sale
+    set item:Offer.sale.cents = cents
+}
+
+action Replace(item: node, price: Price) requires write {
+    patch item:Offer { sale: price }
+}
+
+view Detail(item: node) {
+    project where item has Offer and item has Banner {
+        sale: item:Offer.sale,
+        original: item:Offer.original,
+        last: item:Offer.last,
+        menu: item:Offer.menu,
+        starts: item:Offer.window.begin,
+        width: item:Banner.window.width,
+        offset: item:Banner.offset.x,
+    }
+}

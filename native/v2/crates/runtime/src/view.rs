@@ -322,7 +322,7 @@ impl<'a> View<'a> {
     }
 
     pub(crate) fn validate(&self, value: &Value, ty: &str) -> Result<(), KernelError> {
-        crate::validate_value_in(value, ty, &self.inner.packs.enums, &|entity| {
+        crate::validate_value_with_schema(value, ty, self.inner.packs, &|entity| {
             self.visible(entity)
         })
     }

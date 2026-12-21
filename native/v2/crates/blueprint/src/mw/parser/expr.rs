@@ -62,6 +62,26 @@ impl<'a> Parser<'_, 'a> {
         self.note(SourceRole::Primary);
         let t = self.here();
         match t.text {
+            "{" | "[" => {
+                self.pos += 1;
+                let record = t.text == "{";
+                let mut value = Tree::new(t.span, if record { "record" } else { "list" }, "");
+                let mut keys = BTreeSet::new();
+                self.items(if record { "}" } else { "]" }, |p, token| {
+                    if record {
+                        let key = p.ident()?;
+                        if !keys.insert(key) {
+                            return Err(token.span.error(format!("duplicate field {key}")));
+                        }
+                        value.push(Tree::new(token.span, "literal", json!(key).to_string()))?;
+                        if !p.eat(":") {
+                            return value.push(Tree::new(token.span, "var", key));
+                        }
+                    }
+                    value.push(p.expression(1, depth + 1)?)
+                })?;
+                Ok(value)
+            }
             "match" => self.match_expression(depth),
             // Keep ordinary names and calls such as count() contextual.
             "exists" | "count" | "forall" | "sum" | "min" | "max"
@@ -99,6 +119,11 @@ impl<'a> Parser<'_, 'a> {
             }
             _ => {
                 if let Some((ty, member)) = self.enum_symbol()? {
+                    if self.parameters.contains(&ty) {
+                        let mut access = Tree::new(t.span, "member", member);
+                        access.push(Tree::new(t.span, "var", ty))?;
+                        return Ok(access);
+                    }
                     return Ok(Tree::symbol(t.span, &ty, member));
                 }
                 let mut name = self.name()?;
@@ -132,13 +157,26 @@ impl<'a> Parser<'_, 'a> {
 
     fn selectors(&mut self, mut lhs: Tree, depth: usize) -> PResult<Tree> {
         loop {
-            if self.text() == "." && matches!(self.peek(1).text, "source" | "target") {
+            if self.text() == "."
+                && matches!(self.peek(1).text, "source" | "target")
+                && self.peek(2).text == "("
+            {
                 self.pos += 1;
                 let endpoint = self.here();
                 self.pos += 1;
                 self.expect("(")?;
                 self.expect(")")?;
                 let mut access = Tree::new(endpoint.span, "endpoint", endpoint.text);
+                access.push(lhs)?;
+                lhs = access;
+                continue;
+            }
+            if self.text() == "."
+                && matches!(lhs.expr.kind, "field" | "member" | "enum" | "call" | "var")
+                && self.peek(2).text != "("
+            {
+                self.pos += 1;
+                let mut access = Tree::new(self.here().span, "member", self.ident()?);
                 access.push(lhs)?;
                 lhs = access;
                 continue;

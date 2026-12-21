@@ -202,7 +202,34 @@ pub fn validate_value_in(
     enums: &EnumTable,
     visible: &impl Fn(&EntityRef) -> Result<bool, KernelError>,
 ) -> Result<(), KernelError> {
+    validate_nested(value, ty, enums, None, visible, 0)
+}
+
+/// 所有持有蓝图锁的写入入口共享同一套递归检查；无锁校验不接受记录。
+pub fn validate_value_with_schema(
+    value: &Value,
+    ty: &str,
+    packs: &CompiledPackSet,
+    visible: &impl Fn(&EntityRef) -> Result<bool, KernelError>,
+) -> Result<(), KernelError> {
+    validate_nested(value, ty, &packs.enums, Some(packs), visible, 0)
+}
+
+fn validate_nested(
+    value: &Value,
+    ty: &str,
+    enums: &EnumTable,
+    packs: Option<&CompiledPackSet>,
+    visible: &impl Fn(&EntityRef) -> Result<bool, KernelError>,
+    depth: usize,
+) -> Result<(), KernelError> {
     let bad = || KernelError::new(ErrorCode::SchemaInvalid, "type mismatch");
+    if depth > 64 {
+        return Err(KernelError::new(
+            ErrorCode::BudgetExceeded,
+            "value nesting limit exceeded",
+        ));
+    }
     if let Some(inner) = ty
         .strip_prefix("optional(")
         .and_then(|s| s.strip_suffix(')'))
@@ -210,17 +237,36 @@ pub fn validate_value_in(
         return if value == &Value::Null {
             Ok(())
         } else {
-            validate_value_in(value, inner, enums, visible)
+            validate_nested(value, inner, enums, packs, visible, depth)
         };
     }
     match value {
+        Value::Map(fields) => {
+            let name = ty
+                .strip_prefix("record(")
+                .and_then(|s| s.strip_suffix(')'))
+                .ok_or_else(bad)?;
+            let spec = packs
+                .and_then(|p| p.value_types.get(name))
+                .ok_or_else(bad)?;
+            if fields.keys().ne(spec.fields.keys()) {
+                return Err(bad());
+            }
+            for (key, field) in &spec.fields {
+                let child = &fields[key];
+                validate_nested(child, &field.ty, enums, packs, visible, depth + 1)?;
+                if !field.in_bounds(child) {
+                    return Err(bad());
+                }
+            }
+        }
         Value::List(items) => {
             let inner = ty
                 .strip_prefix("list(")
                 .and_then(|s| s.strip_suffix(')'))
                 .ok_or_else(bad)?;
             for v in items {
-                validate_value_in(v, inner, enums, visible)?;
+                validate_nested(v, inner, enums, packs, visible, depth + 1)?;
             }
         }
         Value::Ref(entity) => {

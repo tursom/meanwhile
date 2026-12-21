@@ -18,7 +18,7 @@ pub mod graph_edit;
 pub mod graph_inspect;
 pub mod horizon;
 pub mod transitions;
-pub use eval::{validate_value, validate_value_in};
+pub use eval::{validate_value, validate_value_in, validate_value_with_schema};
 mod pipeline;
 mod protocol;
 mod query;

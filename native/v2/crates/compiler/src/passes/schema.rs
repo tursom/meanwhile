@@ -26,6 +26,7 @@ pub(super) enum Ty {
     Rational,
     Str,
     Enum(Arc<EnumType>),
+    Record(String),
     // Preserve possible literal values across choose/coalesce until the
     // surrounding expression supplies a nominal enum type.
     Literals(Arc<BTreeSet<String>>),
@@ -60,6 +61,8 @@ impl Ty {
                     Optional(Box::new(ty))
                 } else if let Some(inner) = wrapped("list(") {
                     List(Box::new(Self::parse(inner)?))
+                } else if let Some(name) = wrapped("record(") {
+                    Record(name.to_owned())
                 } else if s.contains('.') && s.split('.').all(ident) {
                     // All source names have already been bound by enums::bind.
                     Enum(Arc::new(EnumType {
@@ -99,7 +102,8 @@ impl Ty {
 
     pub fn contains_ref(&self) -> bool {
         match self {
-            Self::Ref(_) => true,
+            // 值内部也可能含引用；索引过滤器不得绕过引用可见性限制。
+            Self::Ref(_) | Self::Record(_) => true,
             Self::Optional(inner) | Self::List(inner) => inner.contains_ref(),
             _ => false,
         }
@@ -143,6 +147,20 @@ impl Ty {
             ))
         }
     }
+}
+
+pub(super) fn member_type(plan: &CompiledPackSet, ty: &Ty, key: &str) -> Check<Ty> {
+    let Ty::Record(name) = ty else {
+        return Err(invalid(format!(
+            "field {key} requires a non-null value component, got {ty:?}"
+        )));
+    };
+    let field = plan
+        .value_types
+        .get(name)
+        .and_then(|spec| spec.fields.get(key))
+        .ok_or_else(|| invalid(format!("undeclared field {name}.{key}")))?;
+    Ty::parse(&field.ty)
 }
 
 pub(super) fn field_type(comp: &CompiledCompSchema, field: &str) -> Check<Ty> {
@@ -268,6 +286,40 @@ pub(super) fn layout(
 
 pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()> {
     let mut components = BTreeMap::new();
+    // 只对必填单值边拓扑排序：列表可以为空，可空字段可以为 null，
+    // 两者都为递归提供终点，不在编译时展开整个类型图。
+    let mut required = BTreeMap::new();
+    for (name, spec) in &plan.value_types {
+        let (owner, path) = name.rsplit_once('.').unwrap();
+        fields(
+            packs.docs[owner],
+            &format!("value_types.{path}"),
+            &spec.fields,
+            &plan.enums,
+        )?;
+        let mut next = BTreeSet::new();
+        for field in spec.fields.values() {
+            if let Some(target) = field
+                .ty
+                .strip_prefix("record(")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                next.insert(target);
+            }
+        }
+        required.insert(name.as_str(), next);
+    }
+    dag::topo(&required).map_err(|(from, to)| {
+        let (owner, path) = from.rsplit_once('.').unwrap();
+        at(
+            error(
+                ErrorCode::CycleDetected,
+                format!("required value cycle: {from} -> {to}"),
+            ),
+            packs.docs[owner],
+            &format!("value_types.{path}"),
+        )
+    })?;
     for &doc in &packs.order {
         for (path, names) in [
             ("components", doc.components.keys().collect::<Vec<_>>()),

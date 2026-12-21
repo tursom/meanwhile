@@ -254,7 +254,11 @@ impl<'a> Lower<'a, '_> {
             } => {
                 let id = self.component(component)?;
                 let comp = &self.plan.comp_schemas[&id];
-                let ty = field_type(comp, field)?;
+                let mut path = field.split('.');
+                let mut ty = field_type(comp, path.next().unwrap())?;
+                for key in path {
+                    ty = schema::member_type(self.plan, &ty, key)?;
+                }
                 SetField {
                     component: id,
                     field: field.clone(),

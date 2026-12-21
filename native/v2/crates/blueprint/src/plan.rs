@@ -76,6 +76,9 @@ pub enum ExprOp {
     /// same snapshot dictionary; never return a physical code to a caller.
     GetEnumField(Reg, Reg, CompTypeId, FieldIdx),
     EnumLiteral(Reg, CompTypeId, FieldIdx, String),
+    MakeRecord(Reg, Vec<(String, Reg)>),
+    MakeList(Reg, SmallArgs),
+    Member(Reg, Reg, String),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,6 +232,8 @@ pub struct CompiledPackSet {
     pub pack_order: Vec<(String, u32)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub enums: EnumTable,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub value_types: BTreeMap<String, ValueSchema>,
     pub comp_by_name: BTreeMap<String, CompTypeId>,
     pub comp_schemas: BTreeMap<CompTypeId, CompiledCompSchema>,
     pub expr_plans: Vec<ExprPlan>,
@@ -250,6 +255,7 @@ impl Default for CompiledPackSet {
             pack_digest: Hash32([0; 32]),
             pack_order: vec![],
             enums: EnumTable::new(),
+            value_types: BTreeMap::new(),
             comp_by_name: BTreeMap::new(),
             comp_schemas: BTreeMap::new(),
             expr_plans: vec![],

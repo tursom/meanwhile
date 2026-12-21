@@ -66,36 +66,77 @@ impl Parser<'_, '_> {
             params.push((name.to_owned(), p.type_name()?));
             Ok(())
         })?;
+        self.parameters = params.iter().map(|(key, _)| key.clone()).collect();
         Ok(params)
     }
 
-    fn fields(&mut self, owner: &str) -> PResult<Map<String, Value>> {
+    // 局部类型使用独立的路径空间，既不占父组件字段，也不创建实体组件。
+    // 此处不查找类型，交给包绑定阶段处理前向引用和同名遮蔽。
+    fn local_value(&mut self, owner: &str, name: &str, span: Span, depth: usize) -> PResult<()> {
+        let parent = owner.split_once('.').unwrap().1;
+        let path = format!("{parent}::{name}");
+        if depth >= 32 || path.len() > 128 {
+            return Err(span.error("local component nesting or name limit exceeded"));
+        }
+        self.mark_declaration("value_types", &path, span)?;
+        let fields = self.fields(&format!("value_types.{path}"), depth + 1)?;
+        self.unit.parsed.declarations.push(Declaration {
+            section: "value_types".into(),
+            name: path,
+            spec: object([("fields", plain(fields))]),
+        });
+        Ok(())
+    }
+
+    fn fields(&mut self, owner: &str, depth: usize) -> PResult<Map<String, Value>> {
         self.note(SourceRole::Body);
         self.expect("{")?;
         let mut fields = Map::new();
-        self.items("}", |p, t| {
-            p.note(SourceRole::Field);
-            let field = p.ident()?;
-            p.mark(format!("{owner}.fields.{field}"), t.span)?;
-            p.expect(":")?;
-            let ty = p.type_name()?;
+        let local = !owner.starts_with("scope_facets.");
+        while !self.eat("}") {
+            let t = self.here();
+            if local && self.peek(1).text != ":" && self.eat("component") {
+                let name = self.ident()?;
+                if reserved(name) || self.type_arg(name).is_some() {
+                    return Err(t.span.error("reserved local component name"));
+                }
+                self.local_value(owner, name, t.span, depth)?;
+                self.eat(",");
+                continue;
+            }
+            self.note(SourceRole::Field);
+            let field = self.ident()?;
+            self.mark(format!("{owner}.fields.{field}"), t.span)?;
+            self.expect(":")?;
+            let ty = if local && self.peek(1).text == "{" && self.eat("component") {
+                let name = format!("__mw_field_{field}");
+                self.local_value(owner, &name, t.span, depth)?;
+                self.note(SourceRole::TypeEnd);
+                name
+            } else {
+                self.type_name()?
+            };
             let mut schema = json!({"type": ty});
             for bound in ["min", "max"] {
-                if p.eat(bound) {
-                    schema[bound] = p.integer()?.into();
+                if self.eat(bound) {
+                    schema[bound] = self.integer()?.into();
                 }
             }
-            if p.eat("=") {
-                let start = p.here().span;
-                schema["default"] = p.default_value(&ty, 0)?;
+            if self.eat("=") {
+                let start = self.here().span;
+                schema["default"] = self.default_value(&ty, 0)?;
                 if ty == "int" && schema["default"].is_f64() {
                     return Err(start.error("expected integer default"));
                 }
             }
-            p.note(SourceRole::FieldEnd);
+            self.note(SourceRole::FieldEnd);
             fields.insert(field.to_owned(), schema);
-            Ok(())
-        })?;
+            if !self.eat("}") {
+                self.expect(",")?;
+            } else {
+                break;
+            }
+        }
         Ok(fields)
     }
 
@@ -115,7 +156,7 @@ impl Parser<'_, '_> {
             }
             spec.insert("requires".into(), plain(requires));
         }
-        let fields = self.fields(&format!("components.{name}"))?;
+        let fields = self.fields(&format!("components.{name}"), 0)?;
         if !fields.is_empty() {
             spec.insert("fields".into(), plain(fields));
         }
@@ -443,6 +484,7 @@ impl Parser<'_, '_> {
     }
 
     fn declaration(&mut self) -> PResult<()> {
+        self.parameters.clear();
         let span = self.here().span;
         let kind = self.ident()?;
         if kind == "guide" {
@@ -499,6 +541,11 @@ impl Parser<'_, '_> {
         span: Span,
         first_instance: bool,
     ) -> PResult<()> {
+        let section = if kind == "component" && self.text() == "{" {
+            "value_types"
+        } else {
+            section
+        };
         let mut name = base.to_owned();
         let mut owner = None;
         let mut params = Vec::new();
@@ -514,6 +561,10 @@ impl Parser<'_, '_> {
             self.mark_declaration(section, &name, span)?;
         }
         let spec = match kind {
+            "component" if section == "value_types" => object([(
+                "fields",
+                plain(self.fields(&format!("{section}.{name}"), 0)?),
+            )]),
             "component" => self.component(&name)?,
             "facet" => {
                 if !matches!(self.text(), "privileged" | "ordinary") {
@@ -524,7 +575,10 @@ impl Parser<'_, '_> {
                 }
                 object([
                     ("privileged", plain(self.ident()? == "privileged")),
-                    ("fields", plain(self.fields(&format!("{section}.{name}"))?)),
+                    (
+                        "fields",
+                        plain(self.fields(&format!("{section}.{name}"), 0)?),
+                    ),
                 ])
             }
             "enum" | "open" | "extend" => self.enumeration(span, kind == "open")?,

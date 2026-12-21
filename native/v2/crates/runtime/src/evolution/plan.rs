@@ -306,6 +306,22 @@ impl Plan {
         after: &CompiledPackSet,
         budget: &mut BudgetMeter,
     ) -> ResultOf<()> {
+        // 同名值类型的布局变化不会改变外层字段的类型字符串，不能误判为兼容升级。
+        for (name, old) in &before.value_types {
+            if after
+                .value_types
+                .get(name)
+                .is_none_or(|spec| spec.fields != old.fields)
+            {
+                return Err(invalid(format!(
+                    "changing value component {name} is unsupported"
+                )));
+            }
+            self.scan |= old
+                .fields
+                .values()
+                .any(|f| enum_narrowed(&f.ty, &before.enums, &after.enums));
+        }
         let transformed: BTreeSet<_> = self
             .migrations
             .iter()

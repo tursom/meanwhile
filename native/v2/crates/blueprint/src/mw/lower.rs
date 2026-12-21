@@ -124,7 +124,7 @@ fn member_key(m: &Member) -> String {
 // A leading stored-field read already fails if the component is absent.
 fn first_read(mut e: &Expr, owner: &str, fields: &Value) -> bool {
     // Only the subject of a value match is guaranteed to run before its arms.
-    while matches!(e.kind, "binary" | "unary" | "call" | "match") && !e.args.is_empty() {
+    while matches!(e.kind, "binary" | "unary" | "call" | "match" | "member") && !e.args.is_empty() {
         e = &e.args[0];
     }
     e.kind == "field"

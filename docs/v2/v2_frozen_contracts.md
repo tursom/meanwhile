@@ -5,6 +5,12 @@
 
 ---
 
+## MW 组件值与局部定义增补（已确认）
+
+按[组件值评审](mw_value_components_contract_proposal.md)增补 §3、§4.1、§6。`BlueprintDoc` 和 `CompiledPackSet` 增加 `value_types: BTreeMap<String, ValueSchema>`，空表省略；`ValueSchema.fields` 复用字段表。局部路径用 `::` 分隔；编译时绑定为 `record(包名.类型路径)`，不分配实体组件 ID。原有文档摘要保持不变。
+
+`ExprOp` 末尾追加 `MakeRecord(Reg, Vec<(String, Reg)>)`、`MakeList(Reg, SmallArgs)` 和 `Member(Reg, Reg, String)`。表达式保留 `__mw_record`、`__mw_list`、`__mw_member`。`SetField.field` 允许点分静态路径，按根字段授权、校验和写回。值复用 `Map`、`List`；不改变存储标签、HTTP 信封、六入口和依赖。新文档要求配套工具链。
+
 ## MW 0.2 集合表达式增补（已确认）
 
 按[集合与验证增补范围](mw_collections_contract_proposal.md)扩展 §3、§4.1、§6。原指令和槽位序号、`meanwhile.blueprint/2` 外层字段、图算子、依赖白名单、HTTP 及 PyO3 六入口均不变。新表达式须配套编译器和运行时，旧工具不支持时必须拒绝，不得忽略。
