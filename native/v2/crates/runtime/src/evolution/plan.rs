@@ -295,7 +295,12 @@ impl Plan {
                 "missing blueprint or unused migration or installation choice",
             ));
         }
-        plan.scan = !plan.migrations.is_empty() || !plan.installations.is_empty();
+        // 同一调用表达式的依赖函数也可能已经改变。目标锁带规则时不靠文本比较
+        // 推断兼容，按现有演进预算扫描历史数据并以目标计划重新验证。
+        plan.scan = !plan.migrations.is_empty()
+            || !plan.installations.is_empty()
+            || !after.component_checks.is_empty()
+            || !after.value_checks.is_empty();
         plan.compatibility(before, after, budget)?;
         Ok(plan)
     }

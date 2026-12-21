@@ -38,25 +38,39 @@ component ConfigAdmin on node { platform: node }
 component Merchant on node { platform: node }
 component BusinessModule on node { platform: node }
 component WithdrawalSettings on node { consumerEnabled: bool, businessEnabled: bool }
-component SettlementPeriod on node { seconds: int min 0 }
+component SettlementPeriod on node { seconds: int, check SecondsRange: seconds >= 0 }
 // 试验参数，必须由夹具显式提供，绝无生产默认值。偏移 0/50/99 分别表示舍去/四舍五入/进一。
-component FeePolicy on node { deductFromAmount: bool, roundingOffset: int min 0 max 99 }
+component FeePolicy on node {
+    deductFromAmount: bool, roundingOffset: int,
+    check RoundingOffsetRange: roundingOffset >= 0 and roundingOffset <= 99
+}
 component Wallet on node {
-    owner: node, merchant: node, accountType: AccountType, availableCents: int min 0, frozenCents: int min 0,
+    owner: node, merchant: node, accountType: AccountType, availableCents: int, frozenCents: int,
+    check AvailableCentsRange: availableCents >= 0
+    check FrozenCentsRange: frozenCents >= 0
 }
 component SaleProceeds on node {
-    account: node, module: node, amountCents: int min 1, dueAt: int, credited: bool,
+    account: node, module: node, amountCents: int, dueAt: int, credited: bool,
+    check AmountCentsRange: amountCents >= 1
 }
 component Withdrawal on node {
-    account: node, amountCents: int min 200 max 1000000, feeCents: int min 100,
-    netCents: int min 1, status: WithdrawalStatus, round: int min 0,
+    account: node, amountCents: int, feeCents: int,
+    netCents: int, status: WithdrawalStatus, round: int,
+    check AmountCentsRange: amountCents >= 200 and amountCents <= 1000000
+    check FeeCentsRange: feeCents >= 100
+    check NetCentsRange: netCents >= 1
+    check RoundRange: round >= 0
 }
 component PayeeDetails on node requires Withdrawal { payoutAccount: str, name: str }
-component FundsHold on node requires Withdrawal { remainingCents: int min 0 }
+component FundsHold on node requires Withdrawal {
+    remainingCents: int,
+    check RemainingCentsRange: remainingCents >= 0
+}
 component Rejection on node requires Withdrawal { operator: node, reason: str }
 component CurrentPayout on node requires Withdrawal { attempt: node }
 component PayoutAttempt on node {
-    order: node, attemptId: str, channel: Channel, amountCents: int min 1, operator: node, pending: bool,
+    order: node, attemptId: str, channel: Channel, amountCents: int, operator: node, pending: bool,
+    check AmountCentsRange: amountCents >= 1
 }
 component PayoutFailure on node requires PayoutAttempt { reason: str }
 component MissingReferenceConfirmation on node requires Withdrawal { operator: node, channel: Channel, round: int, proofId: str }

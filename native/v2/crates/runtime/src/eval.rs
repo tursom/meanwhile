@@ -175,13 +175,15 @@ pub(crate) fn args(
     schema: &Params,
     values: &BTreeMap<String, Value>,
     view: &View<'_>,
+    budget: &mut BudgetMeter,
 ) -> Result<Vec<Value>, KernelError> {
     let bad = || KernelError::new(ErrorCode::SchemaInvalid, "invalid parameters");
     if !values.keys().eq(schema.keys()) {
         return Err(bad());
     }
-    for (value, ty) in values.values().zip(schema.values()) {
+    for ((key, value), ty) in values.iter().zip(schema.values()) {
         view.validate(value, ty)?;
+        crate::checks::check_argument(view.packs(), key, value, ty, budget)?;
     }
     Ok(values.values().cloned().collect())
 }

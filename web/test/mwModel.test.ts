@@ -27,7 +27,9 @@ guide {
 
 component Card on node requires std.spatial::Spatial {
     name: str = "",
-    hp: int min 0 max 100 = 10,
+    hp: int = 10,
+    check HpRange: hp >= 0 and hp <= 100
+    check HasName: len(name) > 0
 }
 
 event Arrived(actor: node)
@@ -45,14 +47,18 @@ on Arrived {
   assert.deepEqual(draft.guide.rawRest, ['focus: { actor: node default "player" }'])
   assert.equal(draft.components.length, 1)
   assert.equal(draft.components[0].requires, 'std.spatial::Spatial')
-  assert.equal(draft.components[0].fields[1].min, '0')
-  assert.equal(draft.components[0].fields[1].max, '100')
+  assert.equal(draft.components[0].fields.length, 2)
+  assert.equal(draft.components[0].fields[1].defaultVal, '10')
+  assert.match(draft.components[0].checks!, /check HpRange: hp >= 0 and hp <= 100/)
+  draft.components[0].fields.push({ name: 'active', type: 'bool' })
   assert.equal(draft.rawBlocks.length, 2)
   assert.equal(draft.rawBlocks[0].kind, 'event')
   assert.equal(draft.rawBlocks[1].kind, 'on')
 
   const serialized = serializeMwDraft(draft)
   assert.match(serialized, /pack story\.sample @1/)
+  assert.match(serialized, /active: bool,\s+check HpRange:/)
+  assert.equal(parseMwDraft(serialized).components[0].checks, draft.components[0].checks)
   assert.match(serialized, /focus: \{ actor: node default "player" \}/)
   assert.match(serialized, /on Arrived \{/)
   assert.match(serialized, /set event\.actor:Card\.name = "已抵达"/)

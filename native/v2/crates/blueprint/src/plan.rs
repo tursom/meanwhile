@@ -234,6 +234,10 @@ pub struct CompiledPackSet {
     pub enums: EnumTable,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub value_types: BTreeMap<String, ValueSchema>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub component_checks: BTreeMap<CompTypeId, BTreeMap<String, ExprPlanId>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub value_checks: BTreeMap<String, BTreeMap<String, ExprPlanId>>,
     pub comp_by_name: BTreeMap<String, CompTypeId>,
     pub comp_schemas: BTreeMap<CompTypeId, CompiledCompSchema>,
     pub expr_plans: Vec<ExprPlan>,
@@ -256,6 +260,8 @@ impl Default for CompiledPackSet {
             pack_order: vec![],
             enums: EnumTable::new(),
             value_types: BTreeMap::new(),
+            component_checks: BTreeMap::new(),
+            value_checks: BTreeMap::new(),
             comp_by_name: BTreeMap::new(),
             comp_schemas: BTreeMap::new(),
             expr_plans: vec![],

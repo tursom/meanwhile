@@ -4,11 +4,14 @@ use rules.investigation @1
 enum CallSign { "甲", "乙", "丙" }
 enum LoopDecision { "烧断", "留线" }
 component NightShift on node requires rules.investigation::Sheet {
-    chapter: int min 1 max 4 = 1, beats_elapsed: int min 0 max 3 = 0, distortion: int min 0 max 2 = 0,
+    chapter: int = 1, beats_elapsed: int = 0, distortion: int = 0,
     returning_echo: str = "", has_ground_wire: bool = false, has_relay: bool = false,
     alpha_warned: bool = false, bravo_warned: bool = false, charlie_warned: bool = false, feedback: str = "",
     ridge_station: str = "", cable_station: str = "", wax_cylinder_hall: str = "", wellhead: str = "",
     outcome: str = "",
+    check ChapterRange: chapter >= 1 and chapter <= 4
+    check BeatsElapsedRange: beats_elapsed >= 0 and beats_elapsed <= 3
+    check DistortionRange: distortion >= 0 and distortion <= 2
 }
 
 action Start(investigator: node, name: str) requires author {

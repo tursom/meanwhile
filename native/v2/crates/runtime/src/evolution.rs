@@ -352,6 +352,7 @@ impl Run<'_> {
                 ));
             }
             self.validate_fields(schema, fields)?;
+            crate::check_component(self.after, *comp, value, &mut self.budget)?;
             if self.result.rebuild {
                 self.result.index_component(
                     self.after,

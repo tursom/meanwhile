@@ -72,6 +72,14 @@ pub(super) fn lower(parsed: Parsed, files: &[(&str, &str)]) -> Result<Document, 
         }
     }
     lower.declare_members(&parsed.members, files)?;
+    // 模式先于函数声明建立，约束表达式则必须等函数符号表完整后再解析调用。
+    for d in &parsed.declarations {
+        if let Some(checks) = d.spec.get("checks") {
+            let path = format!("{}.{}.checks", d.section, d.name);
+            let value = lower.value(checks, &path, &mut Scope::default())?;
+            lower.doc.doc[&d.section][&d.name]["checks"] = value;
+        }
+    }
     for section in SECTIONS {
         for d in parsed.declarations.iter().filter(|d| d.section == section) {
             if section == "guide" {

@@ -6,9 +6,11 @@ enum SoundSource { "静默", "正钟", "副钟" }
 enum SignatoryChoice { "靛袖续任", "白袖续任", "两人联署", "封存工号" }
 enum BellDisposition { "留钟", "拆簧" }
 component BellRoom on node requires rules.investigation::Sheet {
-    fingerprint_comparison: str = "", supporting_evidence: str = "", charge_remaining: int min 0 = 5,
-    completed_trials: int min 0 = 0,
+    fingerprint_comparison: str = "", supporting_evidence: str = "", charge_remaining: int = 5,
+    completed_trials: int = 0,
     slip_recipient: SleeveColor = "靛袖", secret_word: str = "",
+    check ChargeRemainingRange: charge_remaining >= 0
+    check CompletedTrialsRange: completed_trials >= 0
 }
 component AnswerSheet on node {
     investigator: node, trial_number: int, slip_recipient: SleeveColor, secret_word: str,

@@ -33,7 +33,7 @@ fn exported_types_are_nominal_and_do_not_allocate_component_slots() {
         plan.pack_digest,
         compile_pack_set(&[wire]).unwrap().pack_digest
     );
-    let changed = parse(&SOURCE.replace("min 0", "min 1")).unwrap();
+    let changed = parse(&SOURCE.replace("cents >= 0", "cents >= 1")).unwrap();
     assert_ne!(
         plan.pack_digest,
         compile_mw(&[changed]).unwrap().pack_digest
@@ -152,8 +152,8 @@ fn entity_and_local_type_boundaries_are_enforced_even_for_unused_definitions() {
         ("component X {} component X on node {}", "conflicting"),
         ("component X {} enum X { yes }", "conflicting"),
         (
-            "component X { value: int min 5 max 2 }",
-            "invalid field bounds",
+            "component X { value: int, check Positive: value }",
+            "expected Bool",
         ),
     ] {
         reject(bad, expected);

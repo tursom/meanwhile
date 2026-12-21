@@ -4,8 +4,9 @@ use rules.investigation @1
 enum MyShift { "装便当", "听夜赛", "捏饭团", "留空" }
 enum HousemateProposal { "装便当", "听夜赛" }
 component DiningTable on node requires rules.investigation::Sheet {
-    carbon_sheets: int min 0 = 3, draft_number: int = 0, indentations: str = "", proposals: str = "",
+    carbon_sheets: int = 3, draft_number: int = 0, indentations: str = "", proposals: str = "",
     my_shift: MyShift = "留空", housemate_shift: HousemateProposal = "装便当",
+    check CarbonSheetsRange: carbon_sheets >= 0
 }
 component CarbonCopy on node {
     investigator: node, draft_number: int, my_shift: MyShift, housemate_shift: HousemateProposal, rice_cooker: str,

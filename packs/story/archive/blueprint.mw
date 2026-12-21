@@ -7,12 +7,15 @@ enum PledgeScope { "一景", "整段" }
 enum HandoffChoice { "藏人", "引荐", "遮名", "联署", "互证会", "衬页社", "独行" }
 enum Verdict { "公证", "接席", "拆订" }
 component LibraryCard on node requires rules.investigation::Sheet {
-    chapter: int min 1 max 4 = 1, access_level: int min 1 max 4 = 1, rubbings: int = 0,
-    clipped_corners: int min 0 = 0,
+    chapter: int = 1, access_level: int = 1, rubbings: int = 0,
+    clipped_corners: int = 0,
     has_developed_sample: bool = false, has_blank_sample: bool = false, imprint: str = "",
     verification_notes: str = "", file_text: str = "", annotation: str = "",
     umbrella_shop: str = "", translation_office: str = "", alliance: str = "", outcome: str = "",
     yin_sui: str = "", luo_fei: str = "", su_mian: str = "", du_cen: str = "",
+    check ChapterRange: chapter >= 1 and chapter <= 4
+    check AccessLevelRange: access_level >= 1 and access_level <= 4
+    check ClippedCornersRange: clipped_corners >= 0
 }
 
 action Start(investigator: node, name: str) requires author {

@@ -9,7 +9,7 @@ const MATH: &str = include_str!("../../../../../packs/std/math/blueprint.mw");
 fn native_calls_lower_directly_and_keep_types_and_dependency_scope() {
     let source = r#"pack demo @1
         use std.math @1
-        component Sample on node { x: float min -1 max 1 = -2e-1 }
+        component Sample on node { x: float = -2e-1, check XRange: x >= -1.0 and x <= 1.0 }
         view Results(x: float) {
             project {
                 distance: std.math::hypot(x, float(4)),

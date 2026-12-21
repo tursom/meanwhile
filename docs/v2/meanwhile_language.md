@@ -16,6 +16,7 @@ mwc export tests/sdk/fixtures/battle.mw > battle.json
 mwc check --packs packs --summary
 mwc check docs/v2/examples/survey/reading.mw --dep packs/std/math/blueprint.mw
 mwc check docs/v2/examples/generics.mw --dep packs/std/checks/blueprint.mw
+mwc check docs/v2/examples/checks.mw --dep packs/std/checks/blueprint.mw
 mwc check docs/v2/examples/withdrawal.mw
 mwc check docs/v2/examples/withdrawal_checks.mw --dep docs/v2/examples/withdrawal.mw
 mwc inspect docs/v2/examples/withdrawal.mw --field Withdrawal.status
@@ -108,8 +109,9 @@ enum State { clean, dirty }
 component Garment on node requires std.inventory::Item {
     slot: Slot,
     state: State = .clean,
-    wear: int min 0 max 100 = 0,
+    wear: int = 0,
     note: str? = null,
+    check WearRange: wear >= 0 and wear <= 100
 }
 
 fn wearable(item: node) -> bool { return item has Garment }
@@ -128,7 +130,7 @@ fn wearable(item: node) -> bool { return item has Garment }
 | `requires A, B` | 同一实体需要这些组件，不会自动创建它们 |
 | `component Price { ... }` | 不带 `on` 的组件定义一种值类型，不占用实体组件槽 |
 
-字段按 `name: type [min lower] [max upper] [= defaultValue]` 书写。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。
+字段只写 `name: type [= defaultValue]`。数值范围与其他条件统一写为组件级具名 `check`；不再接受字段修饰符 `min`、`max`。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。默认值参与合并后再校验，不将任意谓词反推成字段上下界。
 
 作用域槽复用字段声明，必须明确选择 `ordinary` 或 `privileged`，对应 `scope_facets` 中的 `privileged` 标志。声明不授予访问权限，也不创建绑定。参见 [std.cognition](../../packs/std/cognition/blueprint.mw)。
 
@@ -138,7 +140,7 @@ fn wearable(item: node) -> bool { return item has Garment }
 
 ```mw
 pack demo.shop @1
-component Price { cents: int min 0, currency: str = "CNY" }
+component Price { cents: int, currency: str = "CNY", check CentsRange: cents >= 0 }
 component Offer on node {
     component Window { begin: int, end: int }
     window: Window,
@@ -158,7 +160,36 @@ action Discount(item: node, cents: int) requires write {
 - **构造与更新**：创建、`patch` 和 `set` 中的 `{ ... }` 与 `[ ... ]` 由目标字段提供类型，不做通用记录推断。构造按声明补默认值；`Price?` 允许传 `null`，只有 `Price? = null` 才能在构造时省略。整体赋值替换旧对象，不递归合并。宿主传入的记录是完整的 `map` 值，必须包含所有键。`set item:Offer.sale.cents = cents` 仅更新该子字段，再按根字段校验和写回；失败回滚整笔事务。复制记录内的 `node` 仍是复制引用，不会复制被引用的实体。
 - **读取**：`item:Offer.sale.cents` 连续读取值字段；`price: Price` 参数可以写 `price.cents`。在点选表达式中，同名参数优先于枚举类型名。可空记录和列表不支持直接点选或下标更新。`component Menu { children: [Menu] = [] }` 合法；`component Loop { next: Loop }` 没有有限实例，编译时报错。
 - **导出**：用 `mwc export` 或 `parse_mw` 查看 `value_types` 的完整模式，例如 `Price`、`Offer::Window`。字段中的短名由声明作用域解析；编译后是 `record(demo.shop.Price)`、`record(demo.shop.Offer::Window)`。`::` 在导出的局部路径中表示归属，不能用来从外部引用私有类型。`--summary` 仍只给出摘要，不代替完整模式。运行时使用嵌套 `map` 和 `list`，不是扁平的 `sale__cents`。
-- **边界**：局部定义最多嵌套 32 层，类型字符串受 128 字节限制；值验证最多嵌套 64 层。构造表达式共享 VM 的 64 个寄存器槽位，过宽的字面量会被拒绝，这不是声明字段数的上限。记录不作有序索引键或索引过滤输入；暂不支持原地更改已锁定的值类型布局。旧工具不能读取新模式，编译器和运行时需一起更新。没有新增组件级 `check` 挂载，数值边界仍可写 `min` / `max`。
+- **边界**：局部定义最多嵌套 32 层，类型字符串受 128 字节限制；值验证最多嵌套 64 层。构造表达式共享 VM 的 64 个寄存器槽位，过宽的字面量会被拒绝，这不是声明字段数的上限。记录不作有序索引键或索引过滤输入；暂不支持原地更改已锁定的值类型布局。旧工具不能读取新模式，编译器和运行时需一起更新。
+
+### 组件级 `check`：每次写入都要满足的规则
+
+在字段后写 `check 规则名: 布尔表达式`。例如，历史价格的查询范围是 1 至 7300 天，默认 365 天。把规则放在请求值上，不必在每个使用它的动作里重复校验。
+
+```mw
+pack demo.history @1
+use std.checks @1
+
+component HistoryRequest {
+    days: int = 365,
+    check ValidDays: customBusinessRule(days)
+}
+fn customBusinessRule(days: int) -> bool {
+    return std.checks::within<int>(days, 1, 7300)
+}
+component Search on node {
+    request: HistoryRequest,
+    key: str,
+    check KeyRequired: std.checks::nonEmpty(key)
+}
+node sample { Search { request: {}, key: "game" } }
+```
+
+- **挂在哪里**：实体组件、顶层值、具名或匿名局部值、有限域泛型组件都支持。每条规则在所属类型内有唯一名称，必须返回非空 `bool`。先声明字段和局部类型，再写规则；最后一个字段与第一条规则之间用逗号分隔，规则之间可以省略逗号。`check: bool` 仍是普通字段。组件级规则不改变动作里的 `guard` 和 `check expr`。
+- **能读什么**：直接引用当前候选值的字段，例如 `sale.cents <= original.cents`。可以调用本包或依赖包的纯函数，包括 `std.checks::ordered<int>(sale.cents, original.cents)`。编译器会检查内联后的所有分支，拒绝读图、实体存在性、端点、集合扫描和隐式上下文。`std.checks::accepts<int>` 需要读取规则节点，不能挂载；身份、库存和跨实体条件仍在动作中判断。
+- **何时生效**：先合并默认值和本次编辑，完成类型与边界检查；再按字段名和列表下标检查非空子值，最后按规则名检查父组件。每次 `set` 单独生效，一次 `patch` 只看合并后的完整候选值。需要一起成立的改动应放进同一个 `patch`。[商品示例](examples/checks.mw)中原售价 600、原价 900，同时改为 1200 和 1300 合法；先单独改售价则被 `PriceOrder` 拒绝。
+- **执行边界**：动作和查询收到的具名值参数、动作写入、反应、直接图编辑、初始数据、临时覆盖层接收和演进校验均检查规则。宿主输入的 `map` 仍需传完整键集合。规则返回假报 `SchemaInvalid`，提供子路径、规则名和定义位置，不回显候选值；求值出错和预算耗尽保留原错误。预演和提交都不会留下部分写入。目标蓝图有规则时，升级会在演进预算内重新检查历史值，即使只改了被调用的函数。
+- **如何导出**：`mwc export docs/v2/examples/checks.mw` 中 `value_types.HistoryRequest.checks.ValidDays` 为 `customBusinessRule(days)`，实体规则在 `components.Offer.checks`。导出保留规则名和标准表达式；泛型实例名和字段投影使用编译器内部编码。它不会把任意函数自动反推为 `minimum` / `maximum`。`mwc check` 只做静态校验，实际候选值是否满足规则由运行时决定。
 
 ## 3. 表达式与名字
 
@@ -195,7 +226,7 @@ action Discount(item: node, cents: int) requires write {
 
 ```mw
 pack demo.stock @1
-component Lot on node { grams: int min 0 }
+component Lot on node { grams: int, check GramsRange: grams >= 0 }
 component Holds on edge indexed {}
 
 view Summary(rack: node, threshold: int) {
@@ -270,7 +301,7 @@ view Measure(x: float, y: float, samples: int) {
 }
 ```
 
-`float` 是有限 IEEE 754 binary64，适合近似计算。小数点两侧均须有数字；没有小数点和指数的 `1` 仍是整数。`float(n)` 显式转换 `int`，超过 2⁵³ 的整数可能舍入。表达式不隐式混合数值类型，`==` 和 `match` 按实际值比较。字段 `min` / `max` 仍用整数界。协议示例：`{"t":"float","v":1.25}`；负零归一为正零，非有限数、除零、越界转换和产生非有限结果的运算报错。低于表示范围的极小数可能舍入为零。
+`float` 是有限 IEEE 754 binary64，适合近似计算。小数点两侧均须有数字；没有小数点和指数的 `1` 仍是整数。`float(n)` 显式转换 `int`，超过 2⁵³ 的整数可能舍入。表达式不隐式混合数值类型，`==` 和 `match` 按实际值比较。范围检查也用同域字面量，例如 `check RatioRange: ratio >= 0.0 and ratio <= 1.0`。协议示例：`{"t":"float","v":1.25}`；负零归一为正零，非有限数、除零、越界转换和产生非有限结果的运算报错。低于表示范围的极小数可能舍入为零。
 
 完整签名见 [std.math @1](../../packs/std/math/blueprint.mw)。使用 `mwc check file.mw --dep packs/std/math/blueprint.mw` 检查上述示例。
 
@@ -311,7 +342,7 @@ view Test(item: node, days: int) {
 
 - `T: number` 限定为 `int`、`float`、`decimal`、`rational`；`T` 不写约束时还包括 `str`、`bool`、`node`、`edge`。`number` 本身不是字段类型。`Pair<A, B: number>` 中只有 B 限定为数值。实参按声明次序绑定，不隐式转换，也不从值参数猜测类型。
 - 可以在声明体中用 `T?`、`[T]`、`[T?]`，或将 `T` 传给另一项泛型。`Range<int>` 和 `Range<float>` 是两种组件，可挂在同一实体，不共享值。类型实参不接受列表、可空类型、枚举、另一个泛型实例或组件值；`node` 仍是引用。`action`、`event`、`view` 等未增加类型形参。
-- 接收组件决定成员实现。例中的 `.covers(days)` 已经选定 `Window<int>`，不用给成员再传类型实参。跨包仍以 `包::函数<类型>(...)` 或 `包::组件<类型>` 引用，不允许跨包调用成员。`std.checks::accepts<int>(rule, days)` 在节点没有 `Range<int>` 时返回假；`within<int>(days, 1, null)` 只有下界。普通函数不自动拦截写入，也不取代存储字段 `min/max`。
+- 接收组件决定成员实现。例中的 `.covers(days)` 已经选定 `Window<int>`，不用给成员再传类型实参。跨包仍以 `包::函数<类型>(...)` 或 `包::组件<类型>` 引用，不允许跨包调用成员。`std.checks::accepts<int>(rule, days)` 在节点没有 `Range<int>` 时返回假；`within<int>(days, 1, null)` 只有下界。普通函数只有显式挂在 `check` 上才会自动拦截写入。
 - `mwc` 检查全部允许的具体实例，包括未调用的实例。每项声明最多 64 个实例，每个包按泛型体展开后的有效词元累计上限 200,000。类型参数只在类型位置替换。`__mw_generic_` 保留给内部符号；具体短名受 128 字节上限约束。
 - `mwc export` 仍输出普通 `meanwhile.blueprint/2`，实例名由声明名和有序类型实参确定，和调用顺序无关。工具读标准文档中的实际名称，不自行拼接内部名称。旧编译器不能解析新源码；处理源码、打包或生成协议时使用新 `mwc`。这不是运行时泛型或新的值编码。已有工作区锁不会自动升级。
 
@@ -329,8 +360,8 @@ view Test(item: node, days: int) {
 | `action` | `call actor:Warrior.Attack(target)` | 动作语句，不产生表达式值 |
 
 ```mw
-component Health on node { hp: int min 0 }
-component Warrior on node requires Health { strength: int min 1 }
+component Health on node { hp: int, check HpRange: hp >= 0 }
+component Warrior on node requires Health { strength: int, check StrengthRange: strength >= 1 }
 event Damaged(source: node, target: node, amount: int)
 
 fn alive() on Health -> bool {
@@ -501,8 +532,9 @@ action Forecast(minMinutes: int, maxMinutes: int, rainPercent: int) requires wri
 pack std.time_stepped @1
 
 component SteppedClock on node {
-    now: int min 0 = 0,
+    now: int = 0,
     unit: str = "minute",
+    check NowRange: now >= 0
 }
 
 component DueAt on node {
@@ -623,10 +655,13 @@ property  = ("invariant" | "cover") id [ bindings ] ":" expr
 entity    = "node" id [ "id" expr ] "{" { name record } "}"
           | "edge" id "from" expr "to" expr [ "id" expr ] "{" name record { name record } "}" ;
 native    = "native" "fn" id params "->" type ;
-component = "component" id [ typeVars ] "on" ("node" | "edge" | "any") [ "indexed" ]
-            [ "requires" list(compName) ] "{" [ list(field) ] "}" ;
+component = "component" id [ typeVars ] [ "on" ("node" | "edge" | "any") [ "indexed" ]
+            [ "requires" list(compName) ] ] schema ;
+schema    = "{" { "component" id schema [ "," ] | componentField "," } [ componentField | checks ] "}" ;
+checks    = "check" id ":" expr [ "," ] [ checks ] ;
+componentField = field | id ":" "component" schema ;
 facet     = "facet" id ("ordinary" | "privileged") "{" [ list(field) ] "}" ;
-field     = id ":" type [ "min" int ] [ "max" int ] [ "=" (literal | enumValue) ] ;
+field     = id ":" type [ "=" (literal | enumValue) ] ;
 enum      = ( [ "open" ] "enum" id | "extend" "enum" name ) "{" list(enumItem) "}" ;
 enumItem  = id | string ;
 enumValue = [ name ] "." id ;
@@ -727,7 +762,10 @@ fn hasBalance(amountCents: int) on Wallet -> bool {
 `node` 和 `edge` 的成员由语言定义，业务包不能写 `fn … on node`、`fn … on edge` 或在基础类型上声明动作。首轮只需要 `edge.source()` 和 `edge.target()`，不为对称性给 `node` 增加方法。以下是**边授权**建模示例，与提现试写中单商家岗位的做法不同：
 
 ```mw
-component ReviewGrant on edge indexed { enabled: bool, limitCents: int min 0 }
+component ReviewGrant on edge indexed {
+    enabled: bool, limitCents: int,
+    check LimitCentsRange: limitCents >= 0
+}
 
 fn allows(operator: node, merchant: node, amountCents: int) on ReviewGrant -> bool {
     return self:ReviewGrant.enabled and self.source() == operator
@@ -772,7 +810,10 @@ for grant in operator -> ReviewGrant scan 101 limit 100 {
 
 ```mw
 enum WithdrawalStatus { pending, processing, failed, rejected, paid }
-component Withdrawal on node { status: WithdrawalStatus, amountCents: int min 0 }
+component Withdrawal on node {
+    status: WithdrawalStatus, amountCents: int,
+    check AmountCentsRange: amountCents >= 0
+}
 
 fn resultText() on Withdrawal -> str {
     return match self:Withdrawal.status {

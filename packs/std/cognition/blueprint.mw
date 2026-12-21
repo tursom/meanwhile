@@ -10,15 +10,17 @@ facet memory ordinary {
 // Neither the objective identity nor the binding is a searchable component.
 facet EpistemicBindingTable privileged {
     objective: node,
-    objective_generation: int min 1,
+    objective_generation: int,
     subjective: node,
-    subjective_generation: int min 1,
+    subjective_generation: int,
 }
 
 component Mind on node {
     execution_mode: str = "passive",
-    perceptions: int min 0 = 0,
-    reactions: int min 0 = 0,
+    perceptions: int = 0,
+    reactions: int = 0,
+    check PerceptionsRange: perceptions >= 0
+    check ReactionsRange: reactions >= 0
 }
 
 // A host can reserve a fresh page slot for the next perception. No memory
@@ -31,10 +33,12 @@ component PendingPage on node {
 
 component Memory on node {
     owner: node,
-    ordinal: int min 1,
-    strength: int min 0 max 100,
+    ordinal: int,
+    strength: int,
     detail: str,
     summary: str,
+    check OrdinalRange: ordinal >= 1
+    check StrengthRange: strength >= 0 and strength <= 100
 }
 
 index episodes on Memory where strength >= 30 order by (owner, ordinal, entity_id)

@@ -5,13 +5,17 @@ enum Contact { "林棹", "贝娜" }
 enum DispatchType { "声册", "时谱" }
 enum FinalOrder { "断轴", "渡盟独播", "量局独播", "盟声局谱", "局声盟谱" }
 component WestwardJourney on node requires rules.investigation::Sheet {
-    station_number: int min 1 max 4 = 1, silver_cores: int min 0 = 3, dual_rescue_count: int min 0 = 0,
-    clues: str = "", attempts: int min 0 = 0, dial_seconds: int = 0, residual_offset: int = -8,
+    station_number: int = 1, silver_cores: int = 3, dual_rescue_count: int = 0,
+    clues: str = "", attempts: int = 0, dial_seconds: int = 0, residual_offset: int = -8,
     alliance_has_voice_register: bool = false, alliance_has_time_chart: bool = false,
     bureau_has_voice_register: bool = false, bureau_has_time_chart: bool = false,
     conch_bay_dispatch: str = "", conch_bay_outcome: str = "", red_islet_dispatch: str = "",
     red_islet_outcome: str = "",
     reed_tooth_dispatch: str = "", reed_tooth_outcome: str = "",
+    check StationNumberRange: station_number >= 1 and station_number <= 4
+    check SilverCoresRange: silver_cores >= 0
+    check DualRescueCountRange: dual_rescue_count >= 0
+    check AttemptsRange: attempts >= 0
 }
 component MeridianOutcome on node { command: FinalOrder, aftermath: str }
 

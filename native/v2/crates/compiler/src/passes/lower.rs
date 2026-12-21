@@ -1,4 +1,5 @@
 mod actions;
+mod checks;
 mod graph;
 mod guides;
 mod queries;
@@ -35,6 +36,7 @@ pub(super) fn lower_with_diagnostics(
             diagnostics: diagnostics.as_deref_mut(),
         };
         cx.declarations()?;
+        cx.checks()?;
         cx.pack_guide(&mut compiled)?;
         cx.actions()?;
         cx.queries()?;

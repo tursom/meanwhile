@@ -13,14 +13,21 @@ component State on node requires std.time_stepped::DueAt {
     clock: node,
     kind: str,
     status: str,
-    started_at: int min 0,
-    committed_until: int min 0,
-    deadline: int min 1,
-    finish_at: int min 1,
-    next_at: int min 1,
-    interval: int min 1,
-    checkpoints: int min 0 = 0,
+    started_at: int,
+    committed_until: int,
+    deadline: int,
+    finish_at: int,
+    next_at: int,
+    interval: int,
+    checkpoints: int = 0,
     review: bool,
+    check StartedAtRange: started_at >= 0
+    check CommittedUntilRange: committed_until >= 0
+    check DeadlineRange: deadline >= 1
+    check FinishAtRange: finish_at >= 1
+    check NextAtRange: next_at >= 1
+    check IntervalRange: interval >= 1
+    check CheckpointsRange: checkpoints >= 0
 }
 
 component Assignment on node {
@@ -29,8 +36,9 @@ component Assignment on node {
 }
 
 component Lease on node {
-    holders: int min 0,
+    holders: int,
     shared: bool,
+    check HoldersRange: holders >= 0
 }
 
 fn running(activity: node) -> bool {

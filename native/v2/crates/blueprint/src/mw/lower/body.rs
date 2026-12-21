@@ -40,7 +40,7 @@ impl Lower<'_> {
         };
         let mut spec = Map::new();
         for (key, node) in &d.spec {
-            if key != "guards" && key != "body" {
+            if key != "guards" && key != "body" && key != "checks" {
                 spec.insert(
                     key.clone(),
                     self.value(node, &format!("{path}.{key}"), &mut scope)?,
@@ -75,7 +75,12 @@ impl Lower<'_> {
         Ok(())
     }
 
-    fn value(&mut self, node: &Node, path: &str, scope: &mut Scope<'_>) -> Result<Value> {
+    pub(super) fn value(
+        &mut self,
+        node: &Node,
+        path: &str,
+        scope: &mut Scope<'_>,
+    ) -> Result<Value> {
         match node {
             Node::Json(v) => {
                 if let Some(call) = self.calls.last() {

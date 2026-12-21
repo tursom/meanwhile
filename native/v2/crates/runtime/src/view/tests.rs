@@ -758,6 +758,50 @@ fn overlay_directions_and_budget_use_only_visible_nodes() {
 }
 
 #[test]
+fn overlay_checks_share_request_budget_and_cover_edges() {
+    let data = Data::default();
+    let auth = token();
+    let working = WorkingSetOverlay::new();
+    let mut packs = packs();
+    let r = Reg(0);
+    for accepted in [true, false] {
+        packs.expr_plans.push(ExprPlan {
+            ops: vec![
+                ExprOp::LoadConst(r, Value::Bool(accepted)),
+                ExprOp::Return(r),
+            ],
+            fields: vec![],
+            max_ops: 2,
+        });
+    }
+    packs
+        .component_checks
+        .insert(TEMP, [("Valid".into(), 0)].into());
+    let batches = [batch()];
+    let accept = |p: &CompiledPackSet, max_vm_ops| {
+        let mut meter = BudgetMeter::new(BudgetLimit {
+            max_vm_ops,
+            ..Default::default()
+        });
+        view(&data, p, &auth, &working, &batches)
+            .unwrap()
+            .charge_overlays(&mut meter)
+    };
+    // 两个节点各两条指令。若按节点重置预算，第三条就不会被拒绝。
+    assert_eq!(
+        accept(&packs, 3).unwrap_err().code,
+        ErrorCode::BudgetExceeded
+    );
+    accept(&packs, 4).unwrap();
+    packs
+        .component_checks
+        .insert(TEMP_LINK, [("NoLink".into(), 1)].into());
+    let error = accept(&packs, 100).unwrap_err();
+    assert_eq!(error.code, ErrorCode::SchemaInvalid);
+    assert!(error.message.contains("NoLink"));
+}
+
+#[test]
 fn overlay_checks_bounds_inside_value_components() {
     let data = Data::default();
     let mut packs = packs();
@@ -774,6 +818,7 @@ fn overlay_checks_bounds_inside_value_components() {
     packs.value_types.insert(
         "demo.Price".into(),
         meanwhile_blueprint::ValueSchema {
+            checks: BTreeMap::new(),
             fields: [(
                 "cents".into(),
                 FieldSchema {

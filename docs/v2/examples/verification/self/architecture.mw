@@ -4,7 +4,7 @@
 pack self.architecture @1
 use demo.runtime @1
 
-component Crate on node { name: str, rank: int min 0 }
+component Crate on node { name: str, rank: int, check RankRange: rank >= 0 }
 component Tool on node requires Crate { binary: str }
 component DependsOn on edge indexed {}
 

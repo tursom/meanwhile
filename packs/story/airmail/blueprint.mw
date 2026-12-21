@@ -6,9 +6,12 @@ enum FlightManeuver { "左切", "直穿", "右绕" }
 enum TurnDirection { "左", "右" }
 enum MasterPlateDecision { "留版", "销版" }
 component FlightRecord on node requires rules.investigation::Sheet {
-    chapter: int min 1 max 4 = 1, fuel_remaining: int min 0 = 6, tooth_position: int min 1 max 3 = 1,
+    chapter: int = 1, fuel_remaining: int = 6, tooth_position: int = 1,
     wheel_inspection: str = "", mail_handoff: str = "", defection_chapter: int = 0,
     gorge_route: str = "", dock_route: str = "", test_print: str = "",
+    check ChapterRange: chapter >= 1 and chapter <= 4
+    check FuelRemainingRange: fuel_remaining >= 0
+    check ToothPositionRange: tooth_position >= 1 and tooth_position <= 3
 }
 component DeliveryReceipt on node {
     second_postmark: str, landing_site: str, aircraft: str, shore_deed: str, prosecution: str

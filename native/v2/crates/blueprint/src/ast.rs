@@ -49,6 +49,12 @@ pub struct ComponentSchema {
     pub role: ComponentRole,
     #[serde(default)]
     pub fields: BTreeMap<String, FieldSchema>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub checks: BTreeMap<String, ExprAst>,
     #[serde(default)]
     pub requires: Vec<CompRef>,
 }
@@ -97,6 +103,12 @@ pub struct Predicate {
 pub struct ValueSchema {
     #[serde(deserialize_with = "crate::wire::unique_map")]
     pub fields: BTreeMap<String, FieldSchema>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub checks: BTreeMap<String, ExprAst>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

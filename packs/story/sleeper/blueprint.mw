@@ -6,10 +6,13 @@ enum ClipMode { "回送", "留声" }
 component NightTrain on node requires rules.investigation::Sheet {
     first_record: node, second_record: node, third_record: node, fourth_record: node, final_record: node,
     cup_recipient: str = "岑玉",
-    pending_marker: int min 1 max 6 = 1, actions_left: int min 0 = 1, smelling_salts: int min 0 = 2,
+    pending_marker: int = 1, actions_left: int = 1, smelling_salts: int = 2,
     upper_six: str = "严苗", lower_six: str = "岑玉", upper_seven: str = "岑秋", lower_seven: str = "陆照",
     cup_berth: Berth = "六下", cup_traced: bool = false, awake_passenger: str = "", cup_base_clue: str = "",
     clip_berth: str = "", clip_mode: str = "", outcome: str = "", permanent_loss: str = "",
+    check PendingMarkerRange: pending_marker >= 1 and pending_marker <= 6
+    check ActionsLeftRange: actions_left >= 0
+    check SmellingSaltsRange: smelling_salts >= 0
 }
 component BellRecord on node {
     owner: node, bell_number: int, cup_recipient: str = "", upper_six: str = "", lower_six: str = "",

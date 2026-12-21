@@ -4,9 +4,10 @@ use rules.investigation @1
 enum CupPattern { "兔", "鲤", "鹭" }
 enum NotchDirection { "北", "东", "南", "西" }
 component TeaTable on node requires rules.investigation::Sheet {
-    ticks_left: int min 0 max 6 = 6, box_inscription: str = "", pinhole_positions: str = "",
+    ticks_left: int = 6, box_inscription: str = "", pinhole_positions: str = "",
     pinholes_identified: bool = false,
     test_strip: str = "", moon_face: str = "", rim_star: str = "",
+    check TicksLeftRange: ticks_left >= 0 and ticks_left <= 6
 }
 component LightSample on node {
     investigator: node, tick_number: int, first_cup: CupPattern, first_direction: NotchDirection,

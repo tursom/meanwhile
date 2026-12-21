@@ -4,9 +4,11 @@ use rules.investigation @1
 enum Visitor { "阮苇", "阮菱" }
 enum Rootstock { "南砧", "北砧" }
 component PearOrchard on node {
-    gate_register: str = "", damp_cloths: int min 0 = 0, round_number: int min 0 = 0,
+    gate_register: str = "", damp_cloths: int = 0, round_number: int = 0,
     wei_rootstock: Rootstock = "南砧", ling_rootstock: Rootstock = "南砧",
     south_queried: bool = false, north_queried: bool = false,
+    check DampClothsRange: damp_cloths >= 0
+    check RoundNumberRange: round_number >= 0
 }
 component InterviewRecord on node {
     owner: node, round_number: int, interviewee: Visitor, grafted_to: Rootstock, testimony: str

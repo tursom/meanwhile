@@ -5,6 +5,12 @@
 
 ---
 
+## MW 具名组件约束增补（已确认）
+
+按[组件约束评审](mw_component_checks_contract_proposal.md)增补 §3、§4.1、§6。`ComponentSchema`、`ValueSchema` 各增加 `checks: BTreeMap<String, ExprAst>`；`CompiledPackSet` 增加 `component_checks: BTreeMap<CompTypeId, BTreeMap<String, ExprPlanId>>` 和 `value_checks: BTreeMap<String, BTreeMap<String, ExprPlanId>>`。缺省为空，空表省略。规则参与规范化摘要，旧文档保持兼容。
+
+只绑定当前候选值的字段，按字段名顺序分配 `Param` 槽。编译后检查整个内联计划的纯度，求值使用受限帧和有界预算。完整写入先验子值后验父组件，规则按名称排序。返回假报 `SchemaInvalid`，不泄漏候选值；求值错误保留错误码。复用现有 VM 指令、错误码、存储标签、HTTP 和六入口 ABI。
+
 ## MW 组件值与局部定义增补（已确认）
 
 按[组件值评审](mw_value_components_contract_proposal.md)增补 §3、§4.1、§6。`BlueprintDoc` 和 `CompiledPackSet` 增加 `value_types: BTreeMap<String, ValueSchema>`，空表省略；`ValueSchema.fields` 复用字段表。局部路径用 `::` 分隔；编译时绑定为 `record(包名.类型路径)`，不分配实体组件 ID。原有文档摘要保持不变。

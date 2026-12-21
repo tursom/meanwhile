@@ -8,49 +8,77 @@ component Regulates on edge indexed {}
 
 component Rhythm on node {
     clock: node,
-    through: int min 0,
+    through: int,
+    check ThroughRange: through >= 0
 }
 
 component Reservoir on node {
     content: str,
-    current: int min 0,
-    capacity: int min 0,
-    fill_amount: int min 0,
-    fill_minutes: int min 1,
-    progress_minutes: int min 0,
+    current: int,
+    capacity: int,
+    fill_amount: int,
+    fill_minutes: int,
+    progress_minutes: int,
     overflowing: bool,
-    produced: int min 0 = 0,
-    leaked: int min 0 = 0,
+    produced: int = 0,
+    leaked: int = 0,
+    check CurrentRange: current >= 0
+    check CapacityRange: capacity >= 0
+    check FillAmountRange: fill_amount >= 0
+    check FillMinutesRange: fill_minutes >= 1
+    check ProgressMinutesRange: progress_minutes >= 0
+    check ProducedRange: produced >= 0
+    check LeakedRange: leaked >= 0
 }
 
 component Bladder on node {
-    current: int min 0,
-    capacity: int min 0,
-    urine_amount: int min 0,
-    cycle_minutes: int min 1,
-    progress_minutes: int min 0,
-    other_volume: int min 0,
+    current: int,
+    capacity: int,
+    urine_amount: int,
+    cycle_minutes: int,
+    progress_minutes: int,
+    other_volume: int,
     other_content: str,
     overflowing: bool,
-    produced: int min 0 = 0,
-    leaked: int min 0 = 0,
+    produced: int = 0,
+    leaked: int = 0,
+    check CurrentRange: current >= 0
+    check CapacityRange: capacity >= 0
+    check UrineAmountRange: urine_amount >= 0
+    check CycleMinutesRange: cycle_minutes >= 1
+    check ProgressMinutesRange: progress_minutes >= 0
+    check OtherVolumeRange: other_volume >= 0
+    check ProducedRange: produced >= 0
+    check LeakedRange: leaked >= 0
 }
 
 // Rate is in hundredths of a unit per minute. Accounting subscribers
 // receive integral output from both continuous production and bursts.
 component Secretion on node {
-    intensity: int min 0 max 100,
-    threshold: int min 0 max 100,
-    baseline_rate: int min 0,
-    response: int min 0,
-    max_rate: int min 0,
-    burst: int min 0,
-    burst_response: int min 0,
-    max_bolus: int min 0,
-    cooldown_minutes: int min 0,
-    cooldown_remaining: int min 0,
-    progress: int min 0 max 99,
-    produced: int min 0,
+    intensity: int,
+    threshold: int,
+    baseline_rate: int,
+    response: int,
+    max_rate: int,
+    burst: int,
+    burst_response: int,
+    max_bolus: int,
+    cooldown_minutes: int,
+    cooldown_remaining: int,
+    progress: int,
+    produced: int,
+    check IntensityRange: intensity >= 0 and intensity <= 100
+    check ThresholdRange: threshold >= 0 and threshold <= 100
+    check BaselineRateRange: baseline_rate >= 0
+    check ResponseRange: response >= 0
+    check MaxRateRange: max_rate >= 0
+    check BurstRange: burst >= 0
+    check BurstResponseRange: burst_response >= 0
+    check MaxBolusRange: max_bolus >= 0
+    check CooldownMinutesRange: cooldown_minutes >= 0
+    check CooldownRemainingRange: cooldown_remaining >= 0
+    check ProgressRange: progress >= 0 and progress <= 99
+    check ProducedRange: produced >= 0
 }
 
 fn capped(amount: int, limit: int) -> int {

@@ -137,7 +137,7 @@ impl EmbeddedQuery<'_> {
         budget: &mut BudgetMeter,
         limit: usize,
     ) -> Result<EmbeddedRows, KernelError> {
-        let params = args(&plan.params, values, self.view)?;
+        let params = args(&plan.params, values, self.view, budget)?;
         let mut cx = Context {
             engine: self.engine,
             packs: self.packs,
@@ -335,7 +335,7 @@ impl Cursor {
         if self.pc == 0 {
             reader.charge_overlays(&mut self.budget)?;
         }
-        let params = args(&plan.params, &req.params, &reader)?;
+        let params = args(&plan.params, &req.params, &reader, &mut self.budget)?;
         let cx = Context {
             engine,
             packs,

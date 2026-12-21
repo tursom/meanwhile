@@ -4,10 +4,11 @@ use rules.investigation @1
 enum Passage { "全闭", "前舱", "中舱", "后舱" }
 enum GangwayDecision { "留桥", "收桥" }
 component WatchDuty on node requires rules.investigation::Sheet {
-    bells_remaining: int min 0 = 8, active_passage: Passage = "全闭", forward_temperature: int = -18,
+    bells_remaining: int = 8, active_passage: Passage = "全闭", forward_temperature: int = -18,
     midship_temperature: int = -6, aft_temperature: int = -30,
     forward_pickup_complete: bool = false, midship_pickup_complete: bool = false, aft_pickup_complete: bool = false,
     carbon_copy: str = "", window_sighting: str = "",
+    check BellsRemainingRange: bells_remaining >= 0
 }
 component VoyageReport on node {
     people_rescued: int, gangway_decision: GangwayDecision, brought_frost_aboard: bool, aftermath: str

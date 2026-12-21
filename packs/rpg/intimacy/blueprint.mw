@@ -11,7 +11,8 @@ component Consent on node requires Participant {
     state: str,
     scope: str,
     note: str,
-    revision: int min 1,
+    revision: int,
+    check RevisionRange: revision >= 1
 }
 
 component Boundaries on node requires Participant {
@@ -28,8 +29,10 @@ component Aftercare on node requires Participant {
 }
 
 component Subspace on node requires Participant {
-    depth: int min 0 max 100,
-    drop_risk: int min 0 max 100,
+    depth: int,
+    drop_risk: int,
+    check DepthRange: depth >= 0 and depth <= 100
+    check DropRiskRange: drop_risk >= 0 and drop_risk <= 100
 }
 
 // The author pins the two endpoints on the edge. A changed consent revision
@@ -60,76 +63,101 @@ component RiskAgreement on edge requires Pair {
     stop_signal: str,
     recovery_plan: str,
     state: str,
-    first_revision: int min 0,
-    second_revision: int min 0,
+    first_revision: int,
+    second_revision: int,
+    check FirstRevisionRange: first_revision >= 0
+    check SecondRevisionRange: second_revision >= 0
 }
 
 component Part on node { owner: node }
 
-component PartUsage on node requires Part { uses: int min 0 max 9007199254740991 }
+component PartUsage on node requires Part {
+    uses: int,
+    check UsesRange: uses >= 0 and uses <= 9007199254740991
+}
 
 component Arousal on node {
-    arousal: int min 0 max 100,
-    pleasure: int min 0 max 100,
-    overstimulation: int min 0 max 100,
+    arousal: int,
+    pleasure: int,
+    overstimulation: int,
+    check ArousalRange: arousal >= 0 and arousal <= 100
+    check PleasureRange: pleasure >= 0 and pleasure <= 100
+    check OverstimulationRange: overstimulation >= 0 and overstimulation <= 100
 }
 
 component Climax on node {
     phase: str,
-    orgasms: int min 0,
+    orgasms: int,
+    check OrgasmsRange: orgasms >= 0
 }
 
 component Recovery on node {
-    fatigue: int min 0 max 100,
-    soreness: int min 0 max 100,
-    cooldown: int min 0,
+    fatigue: int,
+    soreness: int,
+    cooldown: int,
+    check FatigueRange: fatigue >= 0 and fatigue <= 100
+    check SorenessRange: soreness >= 0 and soreness <= 100
+    check CooldownRange: cooldown >= 0
 }
 
 component Dilation on node requires Part {
-    current: int min 0,
-    trained: int min 0,
-    elasticity: int min 0 max 100,
-    strain: int min 0 max 100,
+    current: int,
+    trained: int,
+    elasticity: int,
+    strain: int,
+    check CurrentRange: current >= 0
+    check TrainedRange: trained >= 0
+    check ElasticityRange: elasticity >= 0 and elasticity <= 100
+    check StrainRange: strain >= 0 and strain <= 100
 }
 
 component Insertable on node requires std.inventory::Item {
     kind: str,
-    length: int min 1,
-    girth: int min 1,
+    length: int,
+    girth: int,
     status: str,
+    check LengthRange: length >= 1
+    check GirthRange: girth >= 1
 }
 
 component DeviceControl on node requires std.inventory::Item {
     mode: str,
     state: str,
-    intensity: int min 0 max 100,
-    max_intensity: int min 0 max 100,
+    intensity: int,
+    max_intensity: int,
+    check IntensityRange: intensity >= 0 and intensity <= 100
+    check MaxIntensityRange: max_intensity >= 0 and max_intensity <= 100
 }
 
 component DeviceHygiene on node requires std.inventory::Item {
     state: str,
-    uses_since_clean: int min 0,
+    uses_since_clean: int,
     note: str,
+    check UsesSinceCleanRange: uses_since_clean >= 0
 }
 
 component Coupling on node requires std.inventory::Item {
     // An unoccupied end points to the device itself.
-    ends: int min 1 max 2,
+    ends: int,
     a: node,
     b: node,
     keyholder: node,
     locked: bool,
     through: bool,
     channel: str,
-    pressure: int min 0 max 100,
-    max_pressure: int min 0 max 100,
+    pressure: int,
+    max_pressure: int,
+    check EndsRange: ends >= 1 and ends <= 2
+    check PressureRange: pressure >= 0 and pressure <= 100
+    check MaxPressureRange: max_pressure >= 0 and max_pressure <= 100
 }
 
 component ToyAttachment on node requires Part {
     device: node,
     end: str,
     mode: str,
-    depth: int min 0,
+    depth: int,
+    check DepthRange: depth >= 0
 }
 
 // Equal endpoints retain production locally. External outlets bypass the
@@ -143,14 +171,22 @@ component Outlet on node requires std.physiology::Secretion {
 component Account on node {
     owner: node,
     substance: str,
-    current: int min 0 max 9007199254740991,
-    capacity: int min 0 max 9007199254740991,
-    produced: int min 0 max 9007199254740991,
-    received: int min 0 max 9007199254740991,
-    emitted: int min 0 max 9007199254740991,
-    leaked: int min 0 max 9007199254740991,
-    transferred_out: int min 0 max 9007199254740991,
-    removed: int min 0 max 9007199254740991,
+    current: int,
+    capacity: int,
+    produced: int,
+    received: int,
+    emitted: int,
+    leaked: int,
+    transferred_out: int,
+    removed: int,
+    check CurrentRange: current >= 0 and current <= 9007199254740991
+    check CapacityRange: capacity >= 0 and capacity <= 9007199254740991
+    check ProducedRange: produced >= 0 and produced <= 9007199254740991
+    check ReceivedRange: received >= 0 and received <= 9007199254740991
+    check EmittedRange: emitted >= 0 and emitted <= 9007199254740991
+    check LeakedRange: leaked >= 0 and leaked <= 9007199254740991
+    check TransferredOutRange: transferred_out >= 0 and transferred_out <= 9007199254740991
+    check RemovedRange: removed >= 0 and removed <= 9007199254740991
 }
 
 fn adult(actor: node) -> bool {

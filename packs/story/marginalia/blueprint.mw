@@ -4,7 +4,8 @@ use rules.investigation @1
 enum BookTitle { "燕巢", "报时", "缝边" }
 enum Decision { "送播", "封存", "换读" }
 component WritingDesk on node requires rules.investigation::Sheet {
-    minutes_remaining: int min 0 = 4, bookcase_base: str = "", loan_dates: str = "", arrangement_count: int = 0,
+    minutes_remaining: int = 4, bookcase_base: str = "", loan_dates: str = "", arrangement_count: int = 0,
+    check MinutesRemainingRange: minutes_remaining >= 0
 }
 component ReadingStrip on node {
     first_loan: BookTitle, second_loan: BookTitle, last_loan: BookTitle, first_line: str, second_line: str,

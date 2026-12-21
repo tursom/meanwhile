@@ -1,8 +1,9 @@
 //! Structural imports from the trusted adapter. Indexed components are attached
 //! by actions so query indexes and the transaction scheduler remain consistent.
 use super::*;
+use meanwhile_model::BudgetMeter;
 use meanwhile_model::{CompTypeId, Edge, EntityId, EntityRef, Generation, Node, Value};
-use meanwhile_runtime::validate_value_with_schema;
+use meanwhile_runtime::{check_component, validate_value_with_schema};
 use meanwhile_store::initialize_graph;
 
 type Fields = BTreeMap<String, Value>;
@@ -77,6 +78,7 @@ impl Options {
         &self,
         packs: &CompiledPackSet,
         components: &Components,
+        budget: &mut BudgetMeter,
     ) -> ResultOf<BTreeMap<CompTypeId, Value>> {
         components
             .iter()
@@ -93,10 +95,9 @@ impl Options {
                 {
                     return Err(invalid("indexed component requires an action"));
                 }
-                Ok((
-                    id,
-                    self.fields(packs, &packs.comp_schemas[&id].fields, fields.clone())?,
-                ))
+                let value = self.fields(packs, &packs.comp_schemas[&id].fields, fields.clone())?;
+                check_component(packs, id, &value, budget)?;
+                Ok((id, value))
             })
             .collect()
     }
@@ -140,6 +141,8 @@ impl Options {
         packs: &CompiledPackSet,
     ) -> ResultOf<BTreeSet<EntityRef>> {
         let mut protected = BTreeSet::new();
+        // 初始化没有调用方预算；整批节点与边共用一个有界计量器。
+        let mut budget = BudgetMeter::new(Default::default());
         if !self.initial_nodes.is_empty()
             || !self.initial_components.is_empty()
             || !self.initial_edges.is_empty()
@@ -161,7 +164,7 @@ impl Options {
                         .initial_components
                         .get(scope)
                         .and_then(|items| items.get(id))
-                        .map(|c| self.components(packs, c))
+                        .map(|c| self.components(packs, c, &mut budget))
                         .transpose()?
                         .unwrap_or_default();
                     nodes.push((
@@ -186,7 +189,7 @@ impl Options {
                             src: link.src.clone(),
                             dst: link.dst.clone(),
                             generation: Generation(1),
-                            components: self.components(packs, &link.components)?,
+                            components: self.components(packs, &link.components, &mut budget)?,
                         },
                     ));
                 }

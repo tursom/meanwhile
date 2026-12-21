@@ -32,7 +32,7 @@ version = 1
 
 ```mw
 // model.mw
-component Wallet on node { availableCents: int min 0 }
+component Wallet on node { availableCents: int, check AvailableCentsRange: availableCents >= 0 }
 ```
 
 ```mw
@@ -51,7 +51,7 @@ fn withdrawableCents(account: node, limitCents: int) -> int {
 
 ```mw
 pack demo.wallet @1
-component Wallet on node { availableCents: int min 0 }
+component Wallet on node { availableCents: int, check AvailableCentsRange: availableCents >= 0 }
 fn hasEnoughFunds(account: node, requestedCents: int) -> bool {
     return account:Wallet.availableCents >= requestedCents
 }

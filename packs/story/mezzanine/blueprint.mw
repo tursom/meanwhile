@@ -4,9 +4,12 @@ use rules.investigation @1
 enum Aisle { "池座", "楼座" }
 enum ExitMethod { "验票", "烧底单", "断索" }
 component Intermission on node requires rules.investigation::Sheet {
-    station: int min 0 max 3 = 0, is_usher: bool = false, stalls_extended: bool = false,
-    beats_remaining: int min 0 = 9, scene_changes: int min 0 = 0, tooth_marks: str = "",
+    station: int = 0, is_usher: bool = false, stalls_extended: bool = false,
+    beats_remaining: int = 9, scene_changes: int = 0, tooth_marks: str = "",
     has_seat_pin: bool = false, has_order_copy: bool = false, has_companion: bool = false,
+    check StationRange: station >= 0 and station <= 3
+    check BeatsRemainingRange: beats_remaining >= 0
+    check SceneChangesRange: scene_changes >= 0
 }
 component Epilogue on node { method: ExitMethod, exit_outcome: str, witness: str, physical_evidence: str }
 action Start(investigator: node, name: str) requires author {

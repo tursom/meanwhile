@@ -4,9 +4,12 @@ use rules.investigation @1
 enum Room { "茶厅", "浴室", "烫衣间" }
 enum TapeDisposition { "交带", "消磁" }
 component WallRecorder on node requires rules.investigation::Sheet {
-    current_room: Room = "茶厅", segments_remaining: int min 0 = 7, tape_splice: str = "",
-    sample_delay: int min 0 = 0, combined_delay: int min 0 = 0, playback_audio: str = "",
+    current_room: Room = "茶厅", segments_remaining: int = 7, tape_splice: str = "",
+    sample_delay: int = 0, combined_delay: int = 0, playback_audio: str = "",
     vent_open: bool = false, confession_recorded: bool = false,
+    check SegmentsRemainingRange: segments_remaining >= 0
+    check SampleDelayRange: sample_delay >= 0
+    check CombinedDelayRange: combined_delay >= 0
 }
 component ShutdownRecord on node { disposition: TapeDisposition, old_case: str, tonight: str }
 

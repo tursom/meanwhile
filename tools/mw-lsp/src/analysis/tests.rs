@@ -732,7 +732,7 @@ fn malformed_dependency_does_not_publish_incomplete_or_private_members() {
 
 #[test]
 fn independent_namespaces_and_scoped_definitions() {
-    let head = "pack p @1\r\n// 角色🙂\r\ncomponent Same on node { value: int min 0 = 1 }\n\
+    let head = "pack p @1\r\n// 角色🙂\r\ncomponent Same on node { value: int = 1, check Positive: value > 0 }\n\
               event Same(value: node)\nfn value() on Same -> int { return 2 }\n\
               fn Same(value: node) -> bool { return value has Same }\n";
     for (expr, needle, len) in [
@@ -772,10 +772,10 @@ fn independent_namespaces_and_scoped_definitions() {
     }
     assert!(marked("definition", &format!("{body}true }} check no|de"), &[]).is_null());
     let outline = request("textDocument/documentSymbol", head, 0, &[]);
-    let start = head.find("value: int min").unwrap();
+    let start = head.find("value: int =").unwrap();
     assert_eq!(
         outline[1]["children"][0]["range"],
-        range(head, start, start + "value: int min 0 = 1".len())
+        range(head, start, start + "value: int = 1".len())
     );
 }
 

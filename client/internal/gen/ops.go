@@ -2,7 +2,7 @@
 
 package gen
 
-const PackDigest = "sha256:e74c8d0f262b18cd83f4f747aa1d813728c7db3c7cecfd750a6d37731bc0e766"
+const PackDigest = "sha256:c7b75459b9f58b63edc276cc7ee1794cb210736b38a495650eb70b002eec0f73"
 
 type Operation struct {
 	Kind, RequiredPerm string

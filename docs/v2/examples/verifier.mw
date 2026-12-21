@@ -7,12 +7,20 @@ enum StopReason { "budget", "incomplete", "unsupported", "engine_error" }
 
 // 队列中仍有 size - head 个状态。序号只表示发现顺序，不是状态身份。
 component Search on node {
-    verdict: Verdict, head: int min 0, size: int min 1,
-    rejected: int min 0, revisited: int min 0,
+    verdict: Verdict, head: int, size: int,
+    rejected: int, revisited: int,
+    check HeadRange: head >= 0
+    check SizeRange: size >= 1
+    check RejectedRange: rejected >= 0
+    check RevisitedRange: revisited >= 0
 }
-component State on node { position: int min 0, depth: int min 0 }
+component State on node {
+    position: int, depth: int,
+    check PositionRange: position >= 0
+    check DepthRange: depth >= 0
+}
 component Predecessor on node requires State { parent: node, command: str }
-component Expansion on node requires State { remaining: int min 0 }
+component Expansion on node requires State { remaining: int, check RemainingRange: remaining >= 0 }
 component Finding on node requires Search { witness: node, rule: str }
 component Interruption on node requires Search { reason: StopReason }
 

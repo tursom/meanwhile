@@ -52,6 +52,14 @@ pub(super) fn inherited(docs: Hash32, layout: &BTreeMap<String, CompTypeId>) -> 
 // Only ExprAst slots are rewritten. Default strings, slot names, enum values,
 // permissions, claim paths and the order of effects are ordinary document data.
 fn normalize_doc(doc: &mut BlueprintDoc) -> Check<()> {
+    for checks in doc
+        .components
+        .values_mut()
+        .map(|s| &mut s.checks)
+        .chain(doc.value_types.values_mut().map(|s| &mut s.checks))
+    {
+        checks.values_mut().try_for_each(normalize)?;
+    }
     if let Some(guide) = nonempty(&mut doc.guide) {
         for note in &mut guide.notes {
             note.when.iter_mut().try_for_each(normalize)?;

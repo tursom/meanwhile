@@ -6,10 +6,11 @@ enum CupGesture { "无", "举", "落" }
 enum SettlementMethod { "按印", "烧票" }
 component BanquetTable on node requires rules.investigation::Sheet {
     my_seat: int = 1, apprentice_seat: int = 2, proprietor_seat: int = 4, empty_seat: int = 3,
-    matches_left: int min 0 = 7,
+    matches_left: int = 7,
     apprentice_memory: CupGesture = "无", proprietor_memory: CupGesture = "无", table_edge: str = "",
     apprentice_words: str = "", proprietor_words: str = "", message_path: str = "",
     bowl_inscription: str = "", contract_terms: str = "", banquet_outcome: str = "",
+    check MatchesLeftRange: matches_left >= 0
 }
 action Start(investigator: node, name: str) requires author {
     guard investigator lacks rules.investigation::Sheet and len(name) > 0

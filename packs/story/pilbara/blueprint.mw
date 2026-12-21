@@ -6,16 +6,26 @@ enum StartingScenario { "降落红土", "夜班哨声" }
 enum Occupation { "矿业安全审计员", "矿业事故调查员", "地球物理学家", "随队医生", "自由调查记者" }
 enum Site { "停机坪", "广场", "宿舍", "医务室", "调度室", "钻台", "岩芯库", "罐笼", "裂隙腔" }
 component AssignmentSheet on node requires rules.investigation::Sheet {
-    opening: StartingScenario, age: int min 18 max 75, occupation: Occupation, personality_traits: [str],
+    opening: StartingScenario, age: int, occupation: Occupation, personality_traits: [str],
     extra_equipment: [str], additional_notes: str,
-    listen: int min 20 max 85, geology_and_engineering: int min 15 max 85, dylan_present: bool,
+    listen: int, geology_and_engineering: int, dylan_present: bool,
+    check AgeRange: age >= 18 and age <= 75
+    check ListenRange: listen >= 20 and listen <= 85
+    check GeologyAndEngineeringRange: geology_and_engineering >= 15 and geology_and_engineering <= 85
 }
 component ShiftState on node requires AssignmentSheet {
-    location: Site, elapsed: int min 0 = 0, heat_exposure_minutes: int = 0, cool_rest_minutes: int = 0,
-    stamina: int min 0 max 100, hydration: int min 0 max 100, stress: int min 0 max 100,
-    temporal_displacement: int min 0 max 100,
-    seal_integrity: int min 0 max 100, pressure_difference: int min -45 max 0, shaft_assessment_basis: str = "初测",
+    location: Site, elapsed: int = 0, heat_exposure_minutes: int = 0, cool_rest_minutes: int = 0,
+    stamina: int, hydration: int, stress: int,
+    temporal_displacement: int,
+    seal_integrity: int, pressure_difference: int, shaft_assessment_basis: str = "初测",
     has_bright_light: bool = true, has_radio: bool = false, has_winch_access: bool = false, note_count: int = 0,
+    check ElapsedRange: elapsed >= 0
+    check StaminaRange: stamina >= 0 and stamina <= 100
+    check HydrationRange: hydration >= 0 and hydration <= 100
+    check StressRange: stress >= 0 and stress <= 100
+    check TemporalDisplacementRange: temporal_displacement >= 0 and temporal_displacement <= 100
+    check SealIntegrityRange: seal_integrity >= 0 and seal_integrity <= 100
+    check PressureDifferenceRange: pressure_difference >= -45 and pressure_difference <= 0
 }
 action CheckIn(investigator: node, opening: StartingScenario, name: str, age: int, occupation: Occupation, sanity: int, spot: int,
             listen: int, geology_and_engineering: int, personality_traits: [str], extra_equipment: [str],

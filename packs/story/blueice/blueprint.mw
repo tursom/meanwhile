@@ -7,10 +7,13 @@ enum HoistOption { "东笼", "西笼", "双吊" }
 enum BoreholeOperation { "取芯", "留标", "灌封" }
 enum ReturnRoute { "低桥", "高坡", "雪车" }
 component Expedition on node requires rules.investigation::Sheet {
-    station: int min 1 max 4 = 1, watch: int min 0 = 0, fuel: int min 0 = 6, tests_at_station: int = 0,
+    station: int = 1, watch: int = 0, fuel: int = 6, tests_at_station: int = 0,
     sled_underside: str = "", fuel_cache: str = "", cages_raised: str = "", a_wei: str = "失联",
     borehole_status: str = "", coring_watch: int = -1, first_last_inversion_seen: bool = false,
     first_pair_inversion_seen: bool = false,
+    check StationRange: station >= 1 and station <= 4
+    check WatchRange: watch >= 0
+    check FuelRange: fuel >= 0
 }
 component HydrophoneReading on node {
     sampling_station: str, sample_time: int, tide: str, tap_pattern: str, open_pipe: str, sealed_pipe: str,

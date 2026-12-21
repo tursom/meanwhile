@@ -2,9 +2,13 @@ pack story.falsecity @1
 use rules.investigation @1
 
 component StreetPhoto on node requires rules.investigation::Sheet {
-    near_stop: int min 1 max 3 = 1, power_remaining: int min 0 max 5 = 5, focus_shifts: int min 0 max 5 = 0,
+    near_stop: int = 1, power_remaining: int = 5, focus_shifts: int = 0,
     street_sign: str = "", driver_statement: str = "", east_warehouse_clue: str = "",
-    current_stop: int min 0 max 4 = 0,
+    current_stop: int = 0,
+    check NearStopRange: near_stop >= 1 and near_stop <= 3
+    check PowerRemainingRange: power_remaining >= 0 and power_remaining <= 5
+    check FocusShiftsRange: focus_shifts >= 0 and focus_shifts <= 5
+    check CurrentStopRange: current_stop >= 0 and current_stop <= 4
 }
 component FinalEdition on node { preserved_places: str, erased_places: str, whereabouts: str, cost: str }
 

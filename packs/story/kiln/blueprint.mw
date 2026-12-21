@@ -4,9 +4,10 @@ use rules.investigation @1
 enum Party { "窑东", "火班", "药号" }
 enum SubmissionMode { "联保", "散证" }
 component KilnLedger on node requires rules.investigation::Sheet {
-    shift_number: int min 1 max 7 = 1,
+    shift_number: int = 1,
     owners_ledger: str = "", workers_shed: str = "", pharmacy: str = "",
     owner_signed: bool = false, crew_signed: bool = false, pharmacy_signed: bool = false,
+    check ShiftNumberRange: shift_number >= 1 and shift_number <= 7
 }
 component SwornStatement on node { resolution: str, injured_worker: str, town: str, medical_levy: str }
 

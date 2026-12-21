@@ -537,10 +537,6 @@ export function LibraryEditor({
                             {FIELD_TYPE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                           </select>
                         </label>
-                        <label>最小值（可选）
-                          <input value={field.min ?? ''} placeholder="如 0"
-                            onChange={e => patchField(selectedComp, fIdx, { min: e.target.value || undefined })}/>
-                        </label>
                         <label>默认值（可选）
                           <TypedValueInput
                             value={field.defaultVal ?? ''}
@@ -554,6 +550,11 @@ export function LibraryEditor({
                       </div>
                     </div>
                   ))}
+                  <label>组件约束（可选）
+                    <textarea rows={3} spellCheck={false} value={activeComp.checks ?? ''}
+                      placeholder="check HpRange: hp >= 0 and hp <= 100"
+                      onChange={e => patchComponent(selectedComp, { checks: e.target.value })}/>
+                  </label>
                 </>}
               </div>}
             </div>

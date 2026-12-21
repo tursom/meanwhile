@@ -31,8 +31,6 @@ export interface MwGuide {
 export interface MwField {
   name: string
   type: string
-  min?: string
-  max?: string
   defaultVal?: string
   raw?: string
 }
@@ -42,6 +40,7 @@ export interface MwComponent {
   target: 'node' | 'edge'
   requires?: string
   fields: MwField[]
+  checks?: string
   comments?: string[]
   raw?: string
 }
@@ -400,22 +399,10 @@ function parseComponentField(entry: string): MwField | null {
   const match = rest.match(/^([A-Za-z_][A-Za-z0-9_]*)(.*)$/)
   if (!match) return { name, type: rest, raw: entry.trim() }
   const type = match[1]
-  let tail = match[2].trim()
-  let min: string | undefined
-  let max: string | undefined
-  let defaultVal: string | undefined
-
-  while (tail.length > 0) {
-    const minMatch = tail.match(/^min\s+(-?\d+(?:\.\d+)?)\b/)
-    if (minMatch) { min = minMatch[1]; tail = tail.slice(minMatch[0].length).trim(); continue }
-    const maxMatch = tail.match(/^max\s+(-?\d+(?:\.\d+)?)\b/)
-    if (maxMatch) { max = maxMatch[1]; tail = tail.slice(maxMatch[0].length).trim(); continue }
-    const eqMatch = tail.match(/^=\s*(.+)$/)
-    if (eqMatch) { defaultVal = eqMatch[1].trim(); tail = ''; continue }
-    // Unrecognized modifier (e.g. enum/constraint syntax): preserve verbatim.
-    return { name, type, raw: entry.trim() }
-  }
-  return { name, type, min, max, defaultVal }
+  const tail = match[2].trim()
+  const eq = tail.match(/^=\s*(.+)$/)
+  if (tail && !eq) return { name, type, raw: entry.trim() }
+  return { name, type, defaultVal: eq?.[1].trim() }
 }
 
 function parseComponent(stmt: string, comments: string[]): MwComponent | null {
@@ -426,7 +413,7 @@ function parseComponent(stmt: string, comments: string[]): MwComponent | null {
   if (closeBrace === -1) return null
   const body = stmt.slice(openBrace + 1, closeBrace)
   // If component contains nested member declarations (action/fn/on), preserve raw block verbatim.
-  if (/\b(?:action|fn|event|on|view)\s+[\p{L}_]/u.test(body)) {
+  if (/\b(?:action|fn|event|on|view|component)\s+[\p{L}_{]/u.test(body)) {
     return {
       name: header[1],
       target: header[2] as 'node' | 'edge',
@@ -437,15 +424,25 @@ function parseComponent(stmt: string, comments: string[]): MwComponent | null {
     }
   }
   const fields: MwField[] = []
+  // 规则可能包含多行表达式、嵌套调用和逗号。第一条具名规则起保留整个尾部，
+  // 不把规则当成属性，也不让新增属性落到规则后面。
+  let checks: string | undefined
+  let offset = 0
   for (const part of splitTopLevel(body, ',')) {
+    if (/^check\s+[\p{L}_]/u.test(part.slice(skipWsAndComments(part, 0)))) {
+      checks = body.slice(offset).trim()
+      break
+    }
     const parsed = parseComponentField(part)
     if (parsed) fields.push(parsed)
+    offset += part.length + 1
   }
   return {
     name: header[1],
     target: header[2] as 'node' | 'edge',
     requires: header[3],
     fields,
+    checks,
     comments: comments.length ? comments : undefined,
   }
 }
@@ -547,8 +544,6 @@ function serializeGuide(guide: MwGuide): string | null {
 function serializeField(field: MwField): string {
   if (field.raw) return field.raw
   const parts = [`${field.name}: ${field.type}`]
-  if (field.min !== undefined && field.min.trim() !== '') parts.push(`min ${field.min.trim()}`)
-  if (field.max !== undefined && field.max.trim() !== '') parts.push(`max ${field.max.trim()}`)
   if (field.defaultVal !== undefined && field.defaultVal.trim() !== '') parts.push(`= ${field.defaultVal.trim()}`)
   return parts.join(' ')
 }
@@ -557,12 +552,13 @@ function serializeComponent(comp: MwComponent): string {
   const prefix = comp.comments?.length ? `${comp.comments.join('\n')}\n` : ''
   if (comp.raw) return `${prefix}${comp.raw}`
   const req = comp.requires?.trim() ? ` requires ${comp.requires.trim()}` : ''
-  if (comp.fields.length === 0) return `${prefix}component ${comp.name} on ${comp.target}${req} {}`
+  if (comp.fields.length === 0 && !comp.checks?.trim()) return `${prefix}component ${comp.name} on ${comp.target}${req} {}`
   const lines = [`${prefix}component ${comp.name} on ${comp.target}${req} {`]
   for (const field of comp.fields) {
     if (!field.name.trim()) continue
     lines.push(`    ${serializeField(field)},`)
   }
+  if (comp.checks?.trim()) lines.push(`    ${comp.checks.trim()}`)
   lines.push('}')
   return lines.join('\n')
 }
@@ -649,6 +645,7 @@ export function forkDraft(draft: MwDraft, newPackId: string, newTitle?: string):
       ...comp,
       requires: comp.requires ? rewrite(comp.requires) : undefined,
       fields: comp.fields.map(f => ({ ...f, raw: f.raw ? rewrite(f.raw) : undefined })),
+      checks: comp.checks ? rewrite(comp.checks) : undefined,
       comments: comp.comments ? [...comp.comments] : undefined,
       raw: comp.raw ? rewrite(comp.raw) : undefined,
     })),
@@ -660,8 +657,6 @@ export function forkDraft(draft: MwDraft, newPackId: string, newTitle?: string):
 export function formatFieldSummary(field: MwField): string {
   const typeLabel = FIELD_TYPE_OPTIONS.find(o => o.value === field.type)?.label ?? field.type
   const bits = [typeLabel]
-  if (field.min !== undefined && field.min !== '') bits.push(`≥ ${field.min}`)
-  if (field.max !== undefined && field.max !== '') bits.push(`≤ ${field.max}`)
   if (field.defaultVal !== undefined && field.defaultVal !== '') bits.push(`默认 ${field.defaultVal}`)
   return bits.join(' · ')
 }

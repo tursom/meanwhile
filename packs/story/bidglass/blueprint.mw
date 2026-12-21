@@ -4,9 +4,11 @@ use rules.investigation @1
 enum PolicyBuyer { "窑会", "票号" }
 enum SettlementMethod { "照单", "摔碎", "截箱" }
 component BidderSeat on node requires rules.investigation::Sheet {
-    round_number: int = 1, silver_dollars: int min 0 = 7, fire_tokens: int min 0 = 1, insurance_policy: str = "在手",
+    round_number: int = 1, silver_dollars: int = 7, fire_tokens: int = 1, insurance_policy: str = "在手",
     condensation_marks: str = "", glimpsed_rival_bid: int = 0, my_bid: int = -1, hammer_price: int = 0,
     breathless_count: int = 0, glass_cup: str = "", air_cylinder: str = "", glass_pillow: str = "",
+    check SilverDollarsRange: silver_dollars >= 0
+    check FireTokensRange: fire_tokens >= 0
 }
 component MorningBulletin on node {
     revived_count: int, suffocated_count: int, cylinder_core: str, legal_action: str

@@ -4,10 +4,12 @@ use rules.investigation @1
 enum Tablemate { "闻杏", "罗婆", "邵准" }
 enum SeatingChoice { "举证同坐", "让出我的座", "让闻杏坐门边" }
 component Hearth on node requires rules.investigation::Sheet {
-    stove_heat: int min 0 = 5, charcoal_baskets: int min 0 = 2,
+    stove_heat: int = 5, charcoal_baskets: int = 2,
     wen_xing: str = "", granny_luo: str = "", shao_zhun: str = "", statement_count: int = 0,
     pending_stomps: int = 0, previous_print_count: int = 0, latest_print_count: int = 0, rope_spotted: bool = false,
     instrument_case: str = "",
+    check StoveHeatRange: stove_heat >= 0
+    check CharcoalBasketsRange: charcoal_baskets >= 0
 }
 component MorningLight on node {
     seating: SeatingChoice, by_the_door: str, remaining_heat: str, breakfast: str, instrument_sound: str

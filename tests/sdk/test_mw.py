@@ -34,8 +34,9 @@ def test_component_chain_defaults_enums_and_transfer():
     source = '''pack example @1
     open enum Kind { "grain", "water", }
     component Item on node {
-        parent: node, quantity: int min 0 max 100 = 0, kind: Kind = "grain",
+        parent: node, quantity: int = 0, kind: Kind = "grain",
         note: str? = null, tags: [Kind?] = ["water", null],
+        check QuantityRange: quantity >= 0 and quantity <= 100
     }
     action Move(src: node, dst: node, n: int) requires write {
         guard src has Item and dst has Item
@@ -223,7 +224,7 @@ def test_excessive_nesting_is_a_diagnostic():
 def test_scope_facets_claims_and_graph_limits_are_distinct():
     source = '''pack trail @1
     facet notes ordinary { text: str? = null }
-    facet keys privileged { generation: int min 1 }
+    facet keys privileged { generation: int }
     component Path on edge indexed { open: bool }
     component Place on node {}
     action Walk(origin: node, end: node) requires write {

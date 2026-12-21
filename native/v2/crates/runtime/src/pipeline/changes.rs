@@ -135,7 +135,13 @@ impl TransactionPipeline {
         {
             return Err(denied());
         }
-        let graph = self.view(cx)?;
+        let graph = view(
+            cx.snapshot,
+            cx.packs,
+            &self.req.token,
+            &self.working,
+            &self.req.batch.overlays,
+        )?;
         if !graph.visible(e)? {
             return Err(missing());
         }
@@ -183,7 +189,7 @@ impl TransactionPipeline {
         } else {
             edits
         };
-        let value = Self::merge_fields(schema, &graph, current, edits)?;
+        let value = Self::merge_fields(comp, &graph, current, edits, &mut self.budget)?;
         if let Some((src, dst)) = new_membership {
             self.working.track_edge(scope, e, &src, &dst);
         }
@@ -203,11 +209,13 @@ impl TransactionPipeline {
     }
 
     pub(crate) fn merge_fields(
-        schema: &meanwhile_blueprint::CompiledCompSchema,
+        comp: CompTypeId,
         graph: &View<'_>,
         current: Option<Value>,
         edits: Fields,
+        budget: &mut BudgetMeter,
     ) -> ResultOf<Value> {
+        let schema = graph.packs().comp_schemas.get(&comp).ok_or_else(bad)?;
         let mut fields = match current {
             Some(Value::Map(m)) => m,
             None => {
@@ -233,7 +241,10 @@ impl TransactionPipeline {
         if fields.keys().ne(schema.fields.keys()) {
             return Err(bad());
         }
-        Ok(Value::Map(fields))
+        // 按整次写入检查，不让 patch 中多个相互依赖字段的顺序影响结果。
+        let candidate = Value::Map(fields);
+        crate::check_component(graph.packs(), comp, &candidate, budget)?;
+        Ok(candidate)
     }
     pub(super) fn transfer(
         &mut self,

@@ -301,6 +301,10 @@ fn allows(g: &ScopeGrant, components: &Components) -> bool {
 }
 
 impl<'a> View<'a> {
+    pub(crate) fn packs(&self) -> &'a CompiledPackSet {
+        self.inner.packs
+    }
+
     pub(crate) fn scopes(&self) -> Vec<ScopeId> {
         readable_scopes(self.inner.token).cloned().collect()
     }
@@ -384,6 +388,22 @@ impl<'a> View<'a> {
     }
 
     pub(crate) fn charge_overlays(&self, budget: &mut BudgetMeter) -> Result<(), KernelError> {
+        // 初始请求和续算只在接收新批次时经过这里。不要在每次读取重建视图时
+        // 重放规则，否则一笔事务会按读取次数重复检查同一批数据。
+        let packs = self.packs();
+        if !packs.component_checks.is_empty() || !packs.value_checks.is_empty() {
+            let overlays = &self.inner.overlays;
+            for components in overlays
+                .nodes
+                .values()
+                .map(|n| &n.components)
+                .chain(overlays.edges.values().map(|link| &link.edge.components))
+            {
+                for (&id, value) in components {
+                    crate::check_component(packs, id, value, budget)?;
+                }
+            }
+        }
         for entity in self.inner.overlays.nodes.keys() {
             if self.visible(entity)? {
                 budget.charge(BudgetKind::Nodes, 1)?;

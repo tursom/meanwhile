@@ -3,13 +3,17 @@ use rules.investigation @1
 
 enum Chore { "翻柜", "落帘", "卷帘", "领路", "鸣车", "拷带" }
 component RainyNight on node requires rules.investigation::Sheet {
-    round_number: int = 0, power_remaining: int min 0 = 12, water_level: int min 0 = 5,
-    threat_proximity: int min 0 = 1,
+    round_number: int = 0, power_remaining: int = 12, water_level: int = 5,
+    threat_proximity: int = 1,
     hall_lights: bool = true, parking_lot_lights: bool = false, outdoor_speakers: bool = false,
     drainage_pump: bool = false,
-    curtains_drawn: bool = false, current_task: str = "空闲", frame_findings: str = "", remote_uses: int min 0 = 0,
+    curtains_drawn: bool = false, current_task: str = "空闲", frame_findings: str = "", remote_uses: int = 0,
     side_booth: str = "等信号", shang_heng: str = "找钥匙", ladder_bridge: bool = false, copy_made: bool = false,
     outcome: str = "",
+    check PowerRemainingRange: power_remaining >= 0
+    check WaterLevelRange: water_level >= 0
+    check ThreatProximityRange: threat_proximity >= 0
+    check RemoteUsesRange: remote_uses >= 0
 }
 component RainLogEntry on node {
     investigator: node, round_number: int, time: str, power_used: int, hall_lights: bool, parking_lot_lights: bool,

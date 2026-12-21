@@ -9,7 +9,7 @@ component Attire on node requires std.inventory::Carrier {
     slot: str,
     remaining: str,
     remaining_slot: str,
-    count: int min 0 max 32,
+    count: int,
     inner: node,
     top: node,
     coat: node,
@@ -17,6 +17,7 @@ component Attire on node requires std.inventory::Carrier {
     socks: node,
     left: node,
     right: node,
+    check CountRange: count >= 0 and count <= 32
 }
 
 component Garment on node requires std.inventory::Item {
@@ -35,22 +36,30 @@ component Fit on node requires Garment {
 }
 
 component FootLength on node {
-    left_low: int min 1,
-    left_high: int min 1,
-    right_low: int min 1,
-    right_high: int min 1,
+    left_low: int,
+    left_high: int,
+    right_low: int,
+    right_high: int,
+    check LeftLowRange: left_low >= 1
+    check LeftHighRange: left_high >= 1
+    check RightLowRange: right_low >= 1
+    check RightHighRange: right_high >= 1
 }
 
 component ShoeLimits on node requires Garment {
-    min_mm: int min 1,
-    max_mm: int min 1,
+    min_mm: int,
+    max_mm: int,
+    check MinMmRange: min_mm >= 1
+    check MaxMmRange: max_mm >= 1
 }
 
 component Exterior on node { wear: str }
 
 component Condition on node {
-    durability: int min 0,
-    capacity: int min 1,
+    durability: int,
+    capacity: int,
+    check DurabilityRange: durability >= 0
+    check CapacityRange: capacity >= 1
 }
 
 fn Wearable(actor: node) -> bool {

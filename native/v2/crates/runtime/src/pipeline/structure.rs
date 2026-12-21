@@ -130,7 +130,8 @@ impl TransactionPipeline {
                 ));
             }
             let edits = self.fields(cx, b, fields)?;
-            let value = Self::merge_fields(schema, &self.view(cx)?, None, edits)?;
+            let (graph, meter) = self.metered_view(cx)?;
+            let value = Self::merge_fields(comp, &graph, None, edits, meter)?;
             self.budget
                 .charge(BudgetKind::Bytes, value.canonical_bytes().len() as u64)?;
             components.insert(comp, value);

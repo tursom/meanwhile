@@ -8,7 +8,8 @@ component Scene on node {
 component Environment on node requires Scene {
     lighting: str = "daylight",
     temperature: int = 20,
-    humidity: int min 0 max 100 = 50,
+    humidity: int = 50,
+    check HumidityRange: humidity >= 0 and humidity <= 100
 }
 
 component Spatial on node {
@@ -34,8 +35,10 @@ component Lock on edge requires Passage {
 }
 
 component Transmission on edge requires Passage {
-    sound: int min 0 max 100,
-    smell: int min 0 max 100,
+    sound: int,
+    smell: int,
+    check SoundRange: sound >= 0 and sound <= 100
+    check SmellRange: smell >= 0 and smell <= 100
 }
 
 fn Located(actor: node) -> bool {

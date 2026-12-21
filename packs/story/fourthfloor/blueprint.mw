@@ -8,12 +8,14 @@ enum StairMethod { "量梯", "标门", "穿门", "搀扶" }
 enum StayMode { "等候", "睡觉" }
 enum CheckoutDecision { "核销", "公示", "续缴" }
 component NightShift on node requires rules.investigation::Sheet {
-    shift_number: int = 0, location: str = "三楼", stamina: int min 0 max 5 = 5,
-    camera: CameraPosition = "收起", battery_remaining: int min 0 = 4, qiao_zhen: Assignment = "自查",
+    shift_number: int = 0, location: str = "三楼", stamina: int = 5,
+    camera: CameraPosition = "收起", battery_remaining: int = 4, qiao_zhen: Assignment = "自查",
     shi_ping: Assignment = "自查", desk_visits: int = 0,
     east_door_mark: str = "", west_door_mark: str = "", room_door_mark: str = "", inspection_result: str = "",
     has_checkout_slip: bool = false,
     has_footage: bool = false, met_qiao_sang: bool = false, brought_qiao_sang_back: bool = false, outcome: str = "",
+    check StaminaRange: stamina >= 0 and stamina <= 5
+    check BatteryRemainingRange: battery_remaining >= 0
 }
 component ShiftStub on node {
     owner: node, shift_number: int, starting_location: str, activity: str, stairwell_side: str, watch_minutes: int,

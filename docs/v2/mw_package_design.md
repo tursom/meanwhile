@@ -52,7 +52,7 @@ view Reading() {
 `sample.mw`：
 
 ```mw
-component Sample on node { squared: int min 0 }
+component Sample on node { squared: int, check SquaredRange: squared >= 0 }
 
 fn distance(n: int) -> int {
     return std.math::isqrt(n)

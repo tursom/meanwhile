@@ -3,9 +3,10 @@ use rules.investigation @1
 
 enum RopeColor { "红", "蓝", "黄" }
 component MountainSaddle on node requires rules.investigation::Sheet {
-    attempts_used: int min 0 max 5 = 0, rope_marker: str = "", heard_full_name: bool = false,
+    attempts_used: int = 0, rope_marker: str = "", heard_full_name: bool = false,
     knot_count: int = 0, white_knot_positions: str = "", front_partner: RopeColor = "红",
     rear_partner: RopeColor = "黄",
+    check AttemptsUsedRange: attempts_used >= 0 and attempts_used <= 5
 }
 component KnotRubbing on node {
     team_member: node, attempt_number: int, leader: RopeColor, middle: RopeColor, last_climber: RopeColor,

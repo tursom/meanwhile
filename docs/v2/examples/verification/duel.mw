@@ -1,7 +1,7 @@
 // A closed encounter: a hero and a monster take turns until one falls.
 pack demo.duel @1
 
-component Fighter on node { hp: int min 0, ready: bool }
+component Fighter on node { hp: int, ready: bool, check HpRange: hp >= 0 }
 node hero { Fighter { hp: 3, ready: true } }
 node monster { Fighter { hp: 3, ready: false } }
 

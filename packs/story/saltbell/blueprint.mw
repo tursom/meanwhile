@@ -4,9 +4,11 @@ use rules.investigation @1
 enum HammerChoice { "铜锤", "铁锤", "停敲" }
 enum ReefDestination { "东礁", "西礁" }
 component BellRoom on node requires rules.investigation::Sheet {
-    time_slot: int min 0 max 8 = 0, bell_signal: HammerChoice = "停敲", oil_remaining: int min 0 = 3,
+    time_slot: int = 0, bell_signal: HammerChoice = "停敲", oil_remaining: int = 3,
     hidden_compartment: str = "", oil_collected: bool = false, survivor_retrieved: bool = false,
     position_reported: bool = false,
+    check TimeSlotRange: time_slot >= 0 and time_slot <= 8
+    check OilRemainingRange: oil_remaining >= 0
 }
 component ReturnOutcome on node { rescue_method: str, island_outcome: str, east_reef_outcome: str }
 

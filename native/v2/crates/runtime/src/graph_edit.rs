@@ -492,12 +492,13 @@ impl RuntimeEngine {
                     let mut built = BTreeMap::new();
                     let graph = view::view(snapshot.as_ref(), packs, &req.token, &working, &[])?;
                     for (name, fields) in components {
-                        let (comp, schema) = resolve_comp(packs, name, false)?;
+                        let (comp, _) = resolve_comp(packs, name, false)?;
                         let value = TransactionPipeline::merge_fields(
-                            schema,
+                            comp,
                             &graph,
                             None,
                             fields.clone(),
+                            &mut budget,
                         )?;
                         built.insert(comp, value);
                     }
@@ -547,12 +548,13 @@ impl RuntimeEngine {
                     }
                     let mut built = BTreeMap::new();
                     for (name, fields) in components {
-                        let (comp, schema) = resolve_comp(packs, name, true)?;
+                        let (comp, _) = resolve_comp(packs, name, true)?;
                         let value = TransactionPipeline::merge_fields(
-                            schema,
+                            comp,
                             &graph,
                             None,
                             fields.clone(),
+                            &mut budget,
                         )?;
                         built.insert(comp, value);
                     }
@@ -715,8 +717,13 @@ impl RuntimeEngine {
                             }
                         }
                     }
-                    let value =
-                        TransactionPipeline::merge_fields(schema, &graph, current, fields.clone())?;
+                    let value = TransactionPipeline::merge_fields(
+                        comp,
+                        &graph,
+                        current,
+                        fields.clone(),
+                        &mut budget,
+                    )?;
                     if let Some((src, dst)) = new_membership {
                         working.track_edge(scope, target, &src, &dst);
                     }

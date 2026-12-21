@@ -5,9 +5,10 @@ enum ItemKind { "提篮", "计数器" }
 enum ClaimRoute { "购货票", "青联", "黄联", "青联转签", "黄联转签", "留柜" }
 enum Signatory { "邢穗", "胡汛", "陆茂", "无人" }
 component InventoryLedger on node requires rules.investigation::Sheet {
-    stub: str = "", slots_remaining: int min 0 = 5, trial_count: int = 0, outside_guard: bool = false,
+    stub: str = "", slots_remaining: int = 5, trial_count: int = 0, outside_guard: bool = false,
     basket_claim: str = "", counter_claim: str = "", meal_deliverer: str = "邢穗", cold_store_entrant: str = "胡汛",
     case_outcome: str = "",
+    check SlotsRemainingRange: slots_remaining >= 0
 }
 component CarbonCopy on node {
     owner: node, trial_number: int, lost_item: ItemKind, claim_document: ClaimRoute, signature: Signatory,

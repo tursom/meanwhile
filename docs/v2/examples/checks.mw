@@ -1,0 +1,59 @@
+// mwc check docs/v2/examples/checks.mw --dep packs/std/checks/blueprint.mw
+pack demo.shop @1
+use std.checks @1
+
+component Price {
+    cents: int,
+    currency: str = "CNY",
+    check NonNegative: cents >= 0
+    check CurrencyRequired: std.checks::nonEmpty(currency)
+}
+
+component Offer on node {
+    component Window {
+        begin: int,
+        end: int,
+        check Ordered: begin <= end
+    }
+    key: str,
+    sale: Price,
+    original: Price,
+    history: [Price?] = [],
+    window: Window,
+    check KeyRequired: std.checks::nonEmpty(key)
+    check PriceOrder: std.checks::ordered<int>(sale.cents, original.cents)
+}
+
+// 自定义规则可以继续复用标准包；名字只在当前组件内要求唯一。
+component HistoryRequest {
+    days: int = 365,
+    check ValidDays: customBusinessRule(days)
+}
+fn customBusinessRule(days: int) -> bool {
+    return std.checks::within<int>(days, 1, 7300)
+}
+
+node item {
+    Offer {
+        key: "game",
+        sale: { cents: 600 },
+        original: { cents: 900 },
+        window: { begin: 1, end: 7 },
+    }
+}
+
+// 若把两项同时调高，单独写第一项可能暂时高于旧原价。patch 只校验合并后的值。
+action Reprice(item: node, sale: int, original: int) requires write {
+    patch item:Offer { sale: { cents: sale }, original: { cents: original } }
+}
+
+action SetSale(item: node, cents: int) requires write {
+    set item:Offer.sale.cents = cents
+}
+
+view Detail(item: node) {
+    project where item has Offer {
+        sale: item:Offer.sale.cents,
+        original: item:Offer.original.cents,
+    }
+}

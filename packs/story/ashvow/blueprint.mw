@@ -4,9 +4,10 @@ use rules.investigation @1
 enum EvidenceItem { "钱袋", "账页", "绣屏" }
 enum EmbroideryMotif { "梭", "尺", "剪" }
 component NineBeats on node requires rules.investigation::Sheet {
-    beats_remaining: int min 0 max 9 = 9, last_words: str = "", evidence_count: int = 0,
+    beats_remaining: int = 9, last_words: str = "", evidence_count: int = 0,
     coin_pouch: str = "", ledger_page: str = "", embroidered_screen: str = "",
     shuttle: str = "", ruler: str = "", scissors: str = "", response_count: int = 0, echo: str = "",
+    check BeatsRemainingRange: beats_remaining >= 0 and beats_remaining <= 9
 }
 component Signature on node { decision: str, burned_name: str, aftermath: str }
 

@@ -3,8 +3,10 @@ use rules.investigation @1
 
 enum HandoffChoice { "只展报站声", "撤下展项", "原状送审" }
 component CalculationDesk on node requires rules.investigation::Sheet {
-    lectern_cups: int min 0 max 6 = 3, sheets_remaining: int min 0 max 4 = 4, count: int = 0,
+    lectern_cups: int = 3, sheets_remaining: int = 4, count: int = 0,
     indentations: str = "", has_blank_row: bool = false, master_tape: bool = false, correction_slip: bool = false,
+    check LecternCupsRange: lectern_cups >= 0 and lectern_cups <= 6
+    check SheetsRemainingRange: sheets_remaining >= 0 and sheets_remaining <= 4
 }
 component HandoverForm on node { plan: HandoffChoice, receipt: str }
 

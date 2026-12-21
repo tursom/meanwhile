@@ -41,7 +41,8 @@ component PassengerCard on node requires std.spatial::Spatial {
     skill: str,
     promise: str,
     gesture: str,
-    note_count: int min 0 = 0,
+    note_count: int = 0,
+    check NoteCountRange: note_count >= 0
 }
 
 // 地图地标：挂在所有已落盘的场景节点上，供全图检索与沙盒扩图使用
@@ -52,8 +53,12 @@ component Landmark on node requires std.spatial::Scene {
 index all_landmarks on Landmark order by (root, entity_id)
 
 // 三类正交物理设施：发光蓄能菜盘、色散光讯接收台、正定度规精密对表台（钟楼/总站/发射场）
-component SeedTray on node { nutrient: int min 0 = 20, cycles: int min 0 = 0 }
-component SignalDesk on node { clock_ns: int min 0 }
+component SeedTray on node {
+    nutrient: int = 20, cycles: int = 0,
+    check NutrientRange: nutrient >= 0
+    check CyclesRange: cycles >= 0
+}
+component SignalDesk on node { clock_ns: int, check ClockNsRange: clock_ns >= 0 }
 component ClockBench on node {}
 
 // 建立双向可通行路线
@@ -360,10 +365,12 @@ view SeedBed(passenger: node) {
 component SignalPulse on node {
     desk: node,
     sent_at_ns: int,
-    dist_m: int min 1,
-    k_milli: int min 1,
+    dist_m: int,
+    k_milli: int,
     band: str,
     pattern: str,
+    check DistMRange: dist_m >= 1
+    check KMilliRange: k_milli >= 1
 }
 index pulses_by_desk on SignalPulse order by (desk, sent_at_ns, entity_id)
 
@@ -476,10 +483,12 @@ view SignalReadings(passenger: node) {
 // 最后一次性舍入到整数皮秒，不足半皮秒的正偏显示为 0。
 component ClockRun on node {
     bench: node,
-    speed_mps: int min 1,
-    round_s: int min 1,
+    speed_mps: int,
+    round_s: int,
     seal: str,
     unsealed: bool = false,
+    check SpeedMpsRange: speed_mps >= 1
+    check RoundSRange: round_s >= 1
 }
 index runs_by_bench on ClockRun order by (bench, entity_id)
 

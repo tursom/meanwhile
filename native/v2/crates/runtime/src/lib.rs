@@ -10,6 +10,7 @@ use std::collections::{hash_map::RandomState, BTreeMap, BTreeSet};
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
+mod checks;
 #[cfg(test)]
 mod continuation_tests;
 mod eval;
@@ -18,6 +19,7 @@ pub mod graph_edit;
 pub mod graph_inspect;
 pub mod horizon;
 pub mod transitions;
+pub use checks::check_component;
 pub use eval::{validate_value, validate_value_in, validate_value_with_schema};
 mod pipeline;
 mod protocol;

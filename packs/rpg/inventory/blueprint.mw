@@ -26,18 +26,23 @@ component Placement on node requires Item {
 component UseLock on node requires Item { active: bool }
 
 component Package on node {
-    mass_g: int min 0,
-    volume_ml: int min 0,
+    mass_g: int,
+    volume_ml: int,
+    check MassGRange: mass_g >= 0
+    check VolumeMlRange: volume_ml >= 0
 }
 
 component Container on node {
-    load_limit_g: int min 0,
-    capacity_ml: int min 0,
+    load_limit_g: int,
+    capacity_ml: int,
+    check LoadLimitGRange: load_limit_g >= 0
+    check CapacityMlRange: capacity_ml >= 0
 }
 
 component Lot on node {
     kind: str,
-    quantity: int min 1,
+    quantity: int,
+    check QuantityRange: quantity >= 1
 }
 
 component Seal on node { seal: str }

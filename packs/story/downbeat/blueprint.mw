@@ -5,9 +5,10 @@ enum FaderSetting { "正送", "静音", "反相" }
 enum BandMember { "主唱", "键盘", "鼓手" }
 enum ReleaseMode { "封存", "整轨公开", "剪段公开" }
 component MixingConsole on node requires rules.investigation::Sheet {
-    slots_remaining: int min 0 = 7, gain_label: str = "", playback_count: int = 0,
+    slots_remaining: int = 7, gain_label: str = "", playback_count: int = 0,
     lighting_cues_isolated: bool = false, speech_isolated: bool = false,
     singer_reply: str = "", keyboardist_reply: str = "", drummer_reply: str = "", edit_approval: str = "",
+    check SlotsRemainingRange: slots_remaining >= 0
 }
 component MonitorRecord on node {
     owner: node, mix_number: int, vocals: FaderSetting, keys: FaderSetting, drums: FaderSetting,

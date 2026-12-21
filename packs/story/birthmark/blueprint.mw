@@ -5,9 +5,10 @@ enum Witness { "佟姨", "余岸", "卢冬", "金檀" }
 enum TestimonyMethod { "当面作保", "播放录音" }
 enum RulingOption { "合证补生", "沿号续任", "公示全簿", "封存待查" }
 component Hearing on node requires rules.investigation::Sheet {
-    bell_count: int = 0, tokens_remaining: int min 0 = 7, public_record: str = "未调", original_holder: str = "唐袖",
+    bell_count: int = 0, tokens_remaining: int = 7, public_record: str = "未调", original_holder: str = "唐袖",
     aunt_tong: str = "红盆", yu_an: str = "红盆", lu_dong: str = "蓝盆", jin_tan: str = "蓝盆",
     testimony_changes: int = 0, latest_entry: str = "尚未传证",
+    check TokensRemainingRange: tokens_remaining >= 0
 }
 component Ruling on node { basis: RulingOption, legal_status: str, announcement: str, trunk_handover: str }
 

@@ -79,7 +79,7 @@ def test_value_projection_copy_and_atomic_validation():
 def test_bootstrap_nested_fields_are_checked_before_publication():
     doc = parse_mw('''pack demo.seed @1
         enum Currency { USD, CNY }
-        component Price { cents: int min 0, currency: Currency, owner: node }
+        component Price { cents: int, currency: Currency, owner: node, check NonNegative: cents >= 0 }
         component Offer on node { prices: [Price] }''')
     engine = NativeEngine(meanwhile_v2, msgpack)
 

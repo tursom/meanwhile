@@ -6,10 +6,13 @@ enum BoxType { "薪匣", "帖匣" }
 enum PactCopyHandling { "存联", "焚联" }
 enum SubmissionMode { "实证复核", "退经", "具名", "封存" }
 component TwinWarps on node requires rules.investigation::Sheet {
-    chapter: int min 1 max 4 = 1, spacers: int min 0 = 0, ash_traces: str = "",
+    chapter: int = 1, spacers: int = 0, ash_traces: str = "",
     primary_hole: int = 0, shadow_hole: int = 0, shuttle_response: str = "",
     gatehouse: str = "", depository: str = "", sample_matching_room: str = "", assembly_hall: str = "",
-    storage_method: str = "", claimed_box: str = "", old_pact: str = "", evidence_count: int min 0 = 0,
+    storage_method: str = "", claimed_box: str = "", old_pact: str = "", evidence_count: int = 0,
+    check ChapterRange: chapter >= 1 and chapter <= 4
+    check SpacersRange: spacers >= 0
+    check EvidenceCountRange: evidence_count >= 0
 }
 component Ruling on node {
     filing_method: SubmissionMode, four_workers: str, two_families: str, mothers_case: str, follow_up_inquiry: str

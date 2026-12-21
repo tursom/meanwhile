@@ -1,7 +1,7 @@
 // Two independent wallets. Transfers may not create coins.
 pack demo.trade @1
 
-component Wallet on node { balance: int min 0 }
+component Wallet on node { balance: int, check BalanceRange: balance >= 0 }
 
 action Transfer(sender: node, receiver: node, amount: int) requires write {
     guard sender != receiver

@@ -4,16 +4,19 @@ use rules.investigation @1
 enum ShoreSide { "东", "西" }
 enum FlashPattern { "长短", "短长", "短短长", "长短短" }
 component SignalDesk on node requires rules.investigation::Sheet {
-    minute: int = 0, battery_charges: int min 0 = 5, current_task: str = "", gangway_side: str = "",
+    minute: int = 0, battery_charges: int = 5, current_task: str = "", gangway_side: str = "",
     medicine_net_ready: bool = false,
     backing_sheet: str = "未查", west_sent: str = "", east_sent: str = "",
     west_sent_last_minute: str = "", east_sent_last_minute: str = "短长", west_sent_two_minutes_ago: str = "",
     east_sent_two_minutes_ago: str = "",
+    check BatteryChargesRange: battery_charges >= 0
 }
 component VesselStatus on node {
-    west_distance: int min 0 = 5, east_distance: int min 0 = 4, west_advancing: bool = true,
+    west_distance: int = 5, east_distance: int = 4, west_advancing: bool = true,
     east_clearance_count: int = 0,
     west_vessel_outcome: str = "", east_vessel_outcome: str = "",
+    check WestDistanceRange: west_distance >= 0
+    check EastDistanceRange: east_distance >= 0
 }
 component SignalLogEntry on node {
     owner: node, minute_reached: int, previous_task: str, west_sent: str, east_sent: str, west_display: str,

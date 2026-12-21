@@ -22,8 +22,10 @@ guide {
 enum Progress { "未拆", "待验", "没看清", "认出反刻", "已起样" }
 enum WaterType { "清水", "海水" }
 component Darkroom on node requires rules.investigation::Sheet {
-    stage: Progress = "未拆", sheets_remaining: int min 0 = 4, trial_count: int min 0 = 0,
+    stage: Progress = "未拆", sheets_remaining: int = 4, trial_count: int = 0,
     letter: str = "", engraving: str = "", proof_print: str = "",
+    check SheetsRemainingRange: sheets_remaining >= 0
+    check TrialCountRange: trial_count >= 0
 }
 component TestStrip on node {
     investigator: node, trial_number: int, porthole_number: int, water_used: WaterType, cabin_number: int,

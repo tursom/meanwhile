@@ -7,7 +7,8 @@ use std.inventory @1
 component Catalog on node {
     policy: str,
     strict: bool,
-    high_water: int min 0,
+    high_water: int,
+    check HighWaterRange: high_water >= 0
 }
 
 component Source on node {
@@ -17,40 +18,50 @@ component Source on node {
     name: str,
     device: bool,
     ambiguous: bool,
-    count: int min 0,
-    revision: int min 0,
+    count: int,
+    revision: int,
+    check CountRange: count >= 0
+    check RevisionRange: revision >= 0
 }
 
 component SourceTank on node requires Source {
-    water_ml: int min 0,
-    capacity_ml: int min 0,
+    water_ml: int,
+    capacity_ml: int,
+    check WaterMlRange: water_ml >= 0
+    check CapacityMlRange: capacity_ml >= 0
 }
 
 // An absolute deadline is supplied by the host's clock. Only unmodified,
 // loose ordinary items may return to their original detail or group.
 component Lifecycle on node requires std.inventory::Item {
     source: node,
-    due: int min 0,
+    due: int,
     state: str,
+    check DueRange: due >= 0
 }
 
 component Device on node requires std.inventory::Item { kind: str }
 
 component Reservoir on node requires Device {
-    water_ml: int min 0,
-    capacity_ml: int min 0,
+    water_ml: int,
+    capacity_ml: int,
+    check WaterMlRange: water_ml >= 0
+    check CapacityMlRange: capacity_ml >= 0
 }
 
 component Material on node requires std.inventory::Item {
     kind: str,
-    portions: int min 0,
+    portions: int,
+    check PortionsRange: portions >= 0
 }
 
 component Recipe on node {
     ingredient: str,
-    water_ml: int min 1,
-    portions: int min 1,
+    water_ml: int,
+    portions: int,
     product: str,
+    check WaterMlRange: water_ml >= 1
+    check PortionsRange: portions >= 1
 }
 
 fn demotable(item: node, source: node) -> bool {

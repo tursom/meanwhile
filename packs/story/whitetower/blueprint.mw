@@ -6,10 +6,11 @@ enum LeadType { "医生", "护士", "病人", "空框" }
 enum QuestionTopic { "称谓", "心愿", "出示走纸证据" }
 enum EvidenceDisposition { "封存", "递交匿名样张" }
 component NightShift on node requires rules.investigation::Sheet {
-    east: node, south: node, west: node, chime_number: int = 0, work_slots: int min 0 = 2,
+    east: node, south: node, west: node, chime_number: int = 0, work_slots: int = 2,
     sleeve_location: str = "架上",
     indentations: str = "", sample_sheet: str = "", unsleeved_proof: str = "", has_evidence: bool = false,
     case_resolution: str = "", morning_scene: str = "",
+    check WorkSlotsRange: work_slots >= 0
 }
 component WingRegister on node {
     supervisor: node, wing_order: int, wing: HospitalWing, headcount: int, witness: str, actual_role: str,

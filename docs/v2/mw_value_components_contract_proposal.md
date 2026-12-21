@@ -5,7 +5,7 @@
 ## 源码与值语义
 
 ```mw
-component Price { cents: int min 0, currency: str = "CNY", }
+component Price { cents: int, currency: str = "CNY", check CentsRange: cents >= 0 }
 component Offer on node {
     component Window { begin: int, end: int, }
     window: Window,

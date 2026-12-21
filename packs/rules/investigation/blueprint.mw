@@ -2,11 +2,17 @@ pack rules.investigation @1
 
 // 各团负责选择检定时机、目标和失败代价；档案只记已经发生的检定。
 component Sheet on node {
-    name: str, spot: int min 0 max 100, sanity: int min 0 max 100, count: int min 0 = 0,
+    name: str, spot: int, sanity: int, count: int = 0,
+    check SpotRange: spot >= 0 and spot <= 100
+    check SanityRange: sanity >= 0 and sanity <= 100
+    check CountRange: count >= 0
 }
 component CheckRecord on node {
     owner: node, sequence: int, skill: str, reason: str,
-    target: int min 0 max 100, roll: int min 1 max 100, lost_sanity: int min 0 max 100,
+    target: int, roll: int, lost_sanity: int,
+    check TargetRange: target >= 0 and target <= 100
+    check RollRange: roll >= 1 and roll <= 100
+    check LostSanityRange: lost_sanity >= 0 and lost_sanity <= 100
 }
 index by_investigator on CheckRecord order by (owner, sequence, entity_id)
 event CheckResolved(

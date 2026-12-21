@@ -1,8 +1,9 @@
 pack std.time_stepped @1
 
 component SteppedClock on node {
-    now: int min 0 = 0,
+    now: int = 0,
     unit: str = "minute",
+    check NowRange: now >= 0
 }
 
 component DueAt on node {

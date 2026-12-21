@@ -2,10 +2,11 @@ pack story.callbox @1
 use rules.investigation @1
 
 component Switchboard on node requires rules.investigation::Sheet {
-    slots_remaining: int min 0 = 8, call_log: str = "", originating_number: int = 0, dialed_number: int = 0,
+    slots_remaining: int = 8, call_log: str = "", originating_number: int = 0, dialed_number: int = 0,
     connected_number: int = 0,
     added_number: int = 0, caller_id: int = 0, borrowed_number: int = 0, diversion_verified: bool = false,
     headset_audio: str = "",
+    check SlotsRemainingRange: slots_remaining >= 0
 }
 component ShiftHandover on node { decision: str, cost: str }
 fn is_on_duty(person: node) -> bool { return person has Switchboard and person lacks ShiftHandover }

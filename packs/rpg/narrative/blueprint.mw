@@ -11,21 +11,25 @@ component Speaker on node { name: str }
 component Turn on node {
     controlled: node,
     style: str,
-    blocks: int min 0 max 256 = 0,
-    payments: int min 0 = 0,
+    blocks: int = 0,
+    payments: int = 0,
     sealed: bool = false,
+    check BlocksRange: blocks >= 0 and blocks <= 256
+    check PaymentsRange: payments >= 0
 }
 
 component Block on node {
     turn: node,
-    ordinal: int min 0,
+    ordinal: int,
     kind: str,
     text: str,
     speaker: str = "",
     language: str = "",
     translation: str = "",
     mode: str = "",
-    payment: int min -1 = -1,
+    payment: int = -1,
+    check OrdinalRange: ordinal >= 0
+    check PaymentRange: payment >= -1
 }
 
 component Format on node {
@@ -47,15 +51,18 @@ component Hearing on node {
     words: str,
 }
 
-component Wallet on node { cash: int min 0 }
+component Wallet on node { cash: int, check CashRange: cash >= 0 }
 
 component Payment on node {
     turn: node,
-    number: int min 0,
+    number: int,
     direction: str,
-    amount: int min 1,
+    amount: int,
     reason: str,
-    balance: int min 0,
+    balance: int,
+    check NumberRange: number >= 0
+    check AmountRange: amount >= 1
+    check BalanceRange: balance >= 0
 }
 
 component EventRef on node requires Block { receipt: node }

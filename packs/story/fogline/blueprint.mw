@@ -4,9 +4,12 @@ use rules.investigation @1
 enum WinchOperation { "收索", "接人" }
 enum EvacuationDestination { "雪窖", "风脊" }
 component Winch on node requires rules.investigation::Sheet {
-    calibration_result: str = "未校听", basket_station: int min 1 max 5 = 1, pursuer_station: int min 0 max 5 = 0,
-    transmission_count: int min 0 = 0, cen_dong: str = "一站候救", wu_zhao: str = "三站候救", last_beat: str = "",
+    calibration_result: str = "未校听", basket_station: int = 1, pursuer_station: int = 0,
+    transmission_count: int = 0, cen_dong: str = "一站候救", wu_zhao: str = "三站候救", last_beat: str = "",
     destination: str = "",
+    check BasketStationRange: basket_station >= 1 and basket_station <= 5
+    check PursuerStationRange: pursuer_station >= 0 and pursuer_station <= 5
+    check TransmissionCountRange: transmission_count >= 0
 }
 
 fn is_present(person: node) -> bool { return person has Winch and person:Winch.destination == "" }

@@ -223,7 +223,14 @@ impl TransactionPipeline {
                 Work::Command(i) => {
                     let call = &self.req.batch.commands[i];
                     let action = &packs.actions[&call.action];
-                    let params = args(&action.params, &call.args, &self.view(&cx)?)?;
+                    let reader = view(
+                        cx.snapshot,
+                        packs,
+                        &self.req.token,
+                        &self.working,
+                        &self.req.batch.overlays,
+                    )?;
+                    let params = args(&action.params, &call.args, &reader, &mut self.budget)?;
                     let b = Bindings {
                         scope: call.scope.clone(),
                         params,
@@ -290,7 +297,10 @@ impl TransactionPipeline {
             &self.req.batch.overlays,
         )
     }
-    fn value(&mut self, cx: &Execution<'_>, b: &Bindings, id: ExprPlanId) -> ResultOf<Value> {
+    fn metered_view<'a>(
+        &'a mut self,
+        cx: &'a Execution<'_>,
+    ) -> ResultOf<(View<'a>, &'a mut BudgetMeter)> {
         let graph = view(
             cx.snapshot,
             cx.packs,
@@ -298,10 +308,14 @@ impl TransactionPipeline {
             &self.working,
             &self.req.batch.overlays,
         )?;
+        Ok((graph, &mut self.budget))
+    }
+    fn value(&mut self, cx: &Execution<'_>, b: &Bindings, id: ExprPlanId) -> ResultOf<Value> {
+        let (graph, meter) = self.metered_view(cx)?;
         eval(
             cx.packs,
             &graph,
-            &mut self.budget,
+            meter,
             id,
             &b.params,
             &b.event,

@@ -4,8 +4,10 @@ use rules.investigation @1
 enum ContactChannel { "耳机", "通报" }
 component QueueMachine on node requires rules.investigation::Sheet {
     first_slot: int = 31, second_slot: int = 32, third_slot: int = 33,
-    slots_remaining: int min 0 = 4, rotation_vouchers: int min 0 = 0, paper_clue: str = "",
+    slots_remaining: int = 4, rotation_vouchers: int = 0, paper_clue: str = "",
     tao_man: str = "未到", ji_tang: str = "未到", wu_wangchuan: str = "未到",
+    check SlotsRemainingRange: slots_remaining >= 0
+    check RotationVouchersRange: rotation_vouchers >= 0
 }
 component HandoverSheet on node { tao_man: str, ji_tang: str, wu_wangchuan: str, voided_slots: int }
 
