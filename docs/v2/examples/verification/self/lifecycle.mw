@@ -1,0 +1,93 @@
+// Two requests, at most one attempt each. The model and the real commands
+// below run in DIFFERENT worlds. The native driver compares each prefix.
+pack self.lifecycle @1
+
+enum Phase { idle, waiting, previewed, committed, replayed, conflict }
+component Head on node { version: int, value: int }
+component Request on node {
+    branch: node, delta: int, phase: Phase, base: int = 0,
+    staged: int = 0, preview: bool = false, receipt: int = 0,
+}
+node branch { Head { version: 1, value: 0 } }
+node first { Request { branch, delta: 2, phase: .idle } }
+node second { Request { branch, delta: 5, phase: .idle } }
+
+action Begin(request: node, preview: bool) requires write {
+    guard request:Request.phase == .idle
+    let head = request:Request.branch
+    patch request:Request {
+        phase: .waiting, preview, base: head:Head.version,
+        staged: head:Head.value + request:Request.delta,
+    }
+}
+
+// A changed head invalidates even a suspended preview. Only a successful
+// real write publishes its staged value, one revision and one receipt.
+action Resolve(request: node) requires write {
+    guard request:Request.phase == .waiting
+    let head = request:Request.branch
+    let stale = request:Request.base != head:Head.version
+    let publish = not stale and not request:Request.preview
+    let nextVersion = match { publish => head:Head.version + 1, _ => head:Head.version }
+    patch head:Head {
+        version: nextVersion,
+        value: match { publish => request:Request.staged, _ => head:Head.value },
+    }
+    patch request:Request {
+        phase: match { stale => .conflict, request:Request.preview => .previewed, _ => .committed },
+        receipt: match { publish => nextVersion, _ => 0 },
+    }
+}
+
+action Repeat(request: node) requires write {
+    guard request:Request.receipt > 0
+    set request:Request.phase = .replayed
+}
+
+fn published(request: node) -> bool {
+    return request:Request.phase == .committed or request:Request.phase == .replayed
+}
+
+view Observe(request: node) {
+    project {
+        phase: request:Request.phase, version: request:Request.branch:Head.version,
+        value: request:Request.branch:Head.value, staged: request:Request.staged,
+        receipt: request:Request.receipt,
+    }
+}
+
+verify Publication {
+    domain Requests = nodes has Request
+    domain Heads = nodes has Head
+    domain Preview = [true, false]
+    explore Begin { request: Requests preview: Preview }
+    explore Resolve { request: Requests }
+    explore Repeat { request: Requests }
+    invariant OnlyPublished(h: Heads): h:Head.value == (sum r has Request where published(r) { r:Request.delta })
+    invariant OneVersionPerWrite(h: Heads): h:Head.version == 1 + (count r has Request where published(r))
+    invariant ReceiptMatches(r: Requests): (r:Request.receipt > 0) == published(r)
+    invariant NoPreviewReceipt(r: Requests): not r:Request.preview or r:Request.receipt == 0
+    invariant NoConflictReceipt(r: Requests): r:Request.phase != .conflict or r:Request.receipt == 0
+    invariant ReceiptSuccessor(r: Requests): not published(r) or r:Request.receipt == r:Request.base + 1
+    invariant SingleWinner(a: Requests, b: Requests): a == b or not published(a) or not published(b) or a:Request.base != b:Request.base
+    cover Concurrent(a: Requests, b: Requests): a != b and a:Request.phase == .waiting and b:Request.phase == .waiting
+    cover Conflict(r: Requests): r:Request.phase == .conflict and not r:Request.preview
+    cover StalePreview(r: Requests): r:Request.phase == .conflict and r:Request.preview
+    cover Previewed(r: Requests): r:Request.phase == .previewed
+    cover LateReplay(r: Requests): r:Request.phase == .replayed and r:Request.receipt < r:Request.branch:Head.version
+}
+
+// Native probe: use the actual working set, delivery, barrier and Store receipt.
+// The ordinary BFS never explores this action or handles host continuations.
+component Counter on node { value: int }
+node counter { Counter { value: 0 } }
+
+action Add(item: node, delta: int) requires write {
+    set item:Counter.value = item:Counter.value + delta
+    deliver Changed { value: item:Counter.value }
+    barrier must_complete publish { staged: item:Counter.value }
+}
+
+view Read(item: node) {
+    project { value: item:Counter.value }
+}

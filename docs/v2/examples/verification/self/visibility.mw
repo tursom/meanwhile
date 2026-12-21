@@ -1,0 +1,109 @@
+// Self-composition: two copies of the same public ranking (2, 4, 6).
+// Each copy may have one additional row. Its rank can precede, split or
+// follow the first page. The candidate must be filtered BEFORE ordering.
+pack self.visibility @1
+
+component Replica on node { present: bool, privateRank: int }
+node left { Replica { present: false, privateRank: 1 } }
+node right { Replica { present: false, privateRank: 1 } }
+
+action Vary(copy: node, present: bool, rank: int) requires write {
+    patch copy:Replica { present, privateRank: rank }
+}
+
+fn includePrivate(copy: node, granted: bool) -> bool {
+    return copy:Replica.present and granted
+}
+
+fn total(copy: node, granted: bool) -> int {
+    return 12 + match { includePrivate(copy, granted) => copy:Replica.privateRank, _ => 0 }
+}
+
+fn firstRank(copy: node, granted: bool) -> int {
+    return match {
+        includePrivate(copy, granted) and copy:Replica.privateRank < 2 => copy:Replica.privateRank,
+        _ => 2,
+    }
+}
+
+fn secondRank(copy: node, granted: bool) -> int {
+    return match {
+        includePrivate(copy, granted) and copy:Replica.privateRank < 2 => 2,
+        includePrivate(copy, granted) and copy:Replica.privateRank < 4 => copy:Replica.privateRank,
+        _ => 4,
+    }
+}
+
+// Read by the native harness in a separate world, never by the real probes.
+view Expected(copy: node, granted: bool) {
+    project {
+        total: total(copy, granted), first: firstRank(copy, granted), second: secondRank(copy, granted),
+    }
+}
+
+verify NonInterference {
+    domain Copy = nodes has Replica
+    domain Present = [false, true]
+    domain Rank = [1, 3, 7]
+    explore Vary { copy: Copy present: Present rank: Rank }
+    invariant SameTotal(a: Copy, b: Copy): total(a, false) == total(b, false)
+    invariant SamePage(a: Copy, b: Copy): firstRank(a, false) == firstRank(b, false) and secondRank(a, false) == secondRank(b, false)
+    cover DifferentTotals(a: Copy, b: Copy): total(a, true) != total(b, true)
+    cover EarlierRow(a: Copy, b: Copy): firstRank(a, true) != firstRank(b, true)
+    cover MiddleRow(a: Copy, b: Copy): firstRank(a, true) == firstRank(b, true) and secondRank(a, true) != secondRank(b, true)
+    cover LaterRow(a: Copy, b: Copy): secondRank(a, true) == secondRank(b, true) and total(a, true) != total(b, true)
+}
+
+// Native probes below have no access predicates. The actual Runtime must
+// enforce ScopeGrant before querying, sorting, aggregating and following links.
+component Item on node { team: str, rank: int, note: int }
+component Detail on node { team: str, amount: int }
+component Link on edge indexed { team: str }
+index Ranked on Item order by (rank, entity_id)
+index ByNote on Item order by (note, entity_id)
+index PositiveNote on Item where note > 0 order by (rank, entity_id)
+
+node alpha { Item { team: "blue", rank: 2, note: 0 } }
+node beta { Item { team: "blue", rank: 4, note: 0 } }
+node gamma { Item { team: "blue", rank: 6, note: 0 } }
+edge publicLink from alpha to beta { Link { team: "blue" } }
+
+action AddRow(rank: int, team: str) requires write {
+    node extra { Item { team, rank, note: 1 } }
+}
+
+action Attach(source: node, target: node, id: str, team: str) requires write {
+    edge relation from source to target id id { Link { team } }
+}
+
+action Annotate(item: node, amount: int) requires write {
+    set item:Item.note = amount
+    patch item:Detail { team: "blue", amount }
+}
+
+view Totals() {
+    project { rows: count item has Item, total: sum item has Item { item:Item.rank } }
+}
+view Page(after: int) {
+    scan Ranked gt after limit 2
+    project { item: node, rank: node:Item.rank }
+}
+view NoteOrder() {
+    scan ByNote limit 2
+    project { item: node }
+}
+view NoteFilter() {
+    scan PositiveNote limit 2
+    project { item: node }
+}
+view Neighbors(item: node) {
+    project {
+        incoming: count peer in item <- Link,
+        outgoing: count peer in item -> Link,
+        total: sum peer in item -> Link { peer:Item.rank },
+    }
+}
+view Rank(item: node) { project { rank: item:Item.rank } }
+view Note(item: node) { project { note: item:Item.note } }
+view HasDetail(item: node) { project { hasDetail: item has Detail } }
+view Relation(link: edge) { project { team: link:Link.team } }

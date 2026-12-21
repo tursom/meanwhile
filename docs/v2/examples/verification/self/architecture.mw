@@ -1,0 +1,90 @@
+// The MW workspace describes its own normal, internal Cargo dependencies.
+// The edge direction is consumer -> provider. Rank must strictly decrease.
+// demo.runtime supplies a second graph: calls, not crate dependencies.
+pack self.architecture @1
+use demo.runtime @1
+
+component Crate on node { name: str, rank: int min 0 }
+component Tool on node requires Crate { binary: str }
+component DependsOn on edge indexed {}
+
+node codec { Crate { name: "meanwhile-codec", rank: 0 } }
+node model { Crate { name: "meanwhile-model", rank: 0 } }
+node blueprint { Crate { name: "meanwhile-blueprint", rank: 1 } }
+node compiler { Crate { name: "meanwhile-compiler", rank: 2 } Tool { binary: "mwc" } }
+node evaluator { Crate { name: "meanwhile-vm", rank: 2 } }
+node indexing { Crate { name: "meanwhile-index", rank: 2 } }
+node storage { Crate { name: "meanwhile-store", rank: 2 } }
+node compute { Crate { name: "meanwhile-compute", rank: 3 } }
+node runtime { Crate { name: "meanwhile-runtime", rank: 4 } }
+node host { Crate { name: "meanwhile-py", rank: 5 } Tool { binary: "mwc-verify" } }
+
+edge blueprintModel from blueprint to model { DependsOn {} }
+edge compilerModel from compiler to model { DependsOn {} }
+edge compilerBlueprint from compiler to blueprint { DependsOn {} }
+edge evaluatorModel from evaluator to model { DependsOn {} }
+edge evaluatorBlueprint from evaluator to blueprint { DependsOn {} }
+edge indexingModel from indexing to model { DependsOn {} }
+edge indexingBlueprint from indexing to blueprint { DependsOn {} }
+edge storageModel from storage to model { DependsOn {} }
+edge storageBlueprint from storage to blueprint { DependsOn {} }
+edge computeModel from compute to model { DependsOn {} }
+edge computeBlueprint from compute to blueprint { DependsOn {} }
+edge computeVm from compute to evaluator { DependsOn {} }
+edge runtimeModel from runtime to model { DependsOn {} }
+edge runtimeBlueprint from runtime to blueprint { DependsOn {} }
+edge runtimeCompiler from runtime to compiler { DependsOn {} }
+edge runtimeVm from runtime to evaluator { DependsOn {} }
+edge runtimeIndex from runtime to indexing { DependsOn {} }
+edge runtimeStorage from runtime to storage { DependsOn {} }
+edge runtimeCompute from runtime to compute { DependsOn {} }
+edge hostModel from host to model { DependsOn {} }
+edge hostBlueprint from host to blueprint { DependsOn {} }
+edge hostCompiler from host to compiler { DependsOn {} }
+edge hostRuntime from host to runtime { DependsOn {} }
+edge hostStorage from host to storage { DependsOn {} }
+
+fn lowerDependencies(consumer: node) -> bool {
+    return forall provider in consumer -> DependsOn {
+        provider has Crate and provider:Crate.rank < consumer:Crate.rank
+    }
+}
+
+// Publication requires the writable executor, the store, and the commit
+// operation on the very same edge. A read or receipt edge cannot carry it.
+fn validPublication(source: node, target: node) -> bool {
+    return not (exists source -[link:demo.runtime::Uses]-> target where
+        (link has demo.runtime::Publishes or link:demo.runtime::Uses.operation == .commit) and not (
+            link has demo.runtime::Publishes and link:demo.runtime::Uses.operation == .commit
+            and source has demo.runtime::Executor and source:demo.runtime::Executor.writable
+            and source:demo.runtime::Unit.name == "TransactionPipeline"
+            and target:demo.runtime::Unit.name == "WorldStore"))
+}
+
+fn authorizedRead(executor: node, provider: node) -> bool {
+    return exists executor -[link:demo.runtime::Uses]-> provider where link:demo.runtime::Uses.operation == .authorized_read
+}
+
+verify Architecture {
+    domain Package = nodes has Crate
+    domain Authoring = nodes has Tool
+    domain Unit = nodes has demo.runtime::Unit
+    domain Executor = nodes has demo.runtime::Executor
+    // First check the dependency graph alone, then load the actual runtime diagram.
+    explore demo.runtime::Initialize {}
+    invariant AcyclicLayers(p: Package): lowerDependencies(p)
+    invariant UniqueNames(a: Package, b: Package): a == b or a:Crate.name != b:Crate.name
+    invariant StandaloneCompiler(t: Authoring): t:Tool.binary != "mwc" or
+        (forall dep in t -> DependsOn { dep:Crate.name == "meanwhile-blueprint" or dep:Crate.name == "meanwhile-model" })
+    cover NativeVerifier(t: Authoring, p: Package): t:Tool.binary == "mwc-verify" and
+        p:Crate.name == "meanwhile-runtime" and exists t -[:DependsOn]-> p
+    invariant PublicationBoundary(a: Unit, b: Unit): validPublication(a, b)
+    invariant ReadThroughView(e: Executor, u: Unit): (u:demo.runtime::Unit.name == "RedactingView") == authorizedRead(e, u)
+    invariant NoDirectSnapshotRead(e: Executor, u: Unit): not (exists e -[link:demo.runtime::Uses]-> u where
+        link:demo.runtime::Uses.operation == .read_snapshot or link:demo.runtime::Uses.operation == .read_staged)
+    invariant NoQueryStaging(e: Executor, u: Unit): e:demo.runtime::Executor.writable or
+        not (exists e -[link:demo.runtime::Uses]-> u where link:demo.runtime::Uses.operation == .stage_changes)
+    cover WriterPublishes(a: Unit, b: Unit): exists a -[link:demo.runtime::Uses]-> b where link has demo.runtime::Publishes
+    cover ReaderExists(e: Executor): not e:demo.runtime::Executor.writable
+    cover AuthorizedView(u: Unit): u:demo.runtime::Unit.name == "RedactingView"
+}

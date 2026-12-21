@@ -239,9 +239,15 @@ mod indexes {
 mod km {
     include!("km.rs");
 }
+mod lifecycle {
+    include!("lifecycle.rs");
+}
 mod rpg {
     include!("rpg.rs");
 }
 mod security {
     include!("security.rs");
+}
+mod visibility {
+    include!("visibility.rs");
 }

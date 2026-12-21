@@ -1,5 +1,7 @@
 # 用真实 Runtime 检查 MW 有限模型
 
+验证 **MW 自身**：运行 `python3 tools/mw_self_check.py`，见[架构、搜索协议、编译器、VM 和三种后端的事务与权限对照](self/README.md)。
+
 ## `mwc verify`：直接执行 MW 声明
 
 从仓库根目录构建。`mwc` 保持独立编译器的依赖边界，`verify` 子命令启动同目录的 `mwc-verify`。不假定已安装的独立编译器 wheel 包含这个可选工具。以下命令使用默认 Cargo 目标目录：

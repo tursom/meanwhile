@@ -5,18 +5,15 @@ from pathlib import Path
 
 import pytest
 
+from tools.mw_self_check import build_mwc
+
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / 'docs/v2/examples/verification'
 
 
 @pytest.fixture(scope='module')
 def mwc():
-    build = subprocess.run([
-        'cargo', 'build', '--quiet', '--locked', '--manifest-path', 'native/v2/Cargo.toml',
-        '--bin', 'mwc', '--bin', 'mwc-verify', '--message-format=json-render-diagnostics',
-    ], cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE)
-    binary = next(item['executable'] for item in map(json.loads, build.stdout.splitlines())
-                  if item.get('executable') and item['target']['name'] == 'mwc')
+    binary = build_mwc()
 
     def run(command, *args, source=None, code=0):
         files = ['-'] if source is not None else []

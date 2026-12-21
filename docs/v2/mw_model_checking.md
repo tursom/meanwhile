@@ -3,6 +3,7 @@
 **可运行的 MW 有限模型。** [运行说明](examples/verification/README.md)包含转账、战斗和提现三个例子。`mwc verify` 从主包的 `verify` 块编译输入域、动作和性质，直接执行 Rust BFS，无需为新模型写 Rust 适配器。`verify.yaml` 是旧版提现专用入口，保留其独立校验和变异计分。下文 §1.1 的额外回执断言和交叉求和特指该入口。自动推导任意业务的参数域、增量检查和时序验证仍是提案。
 
 - 想看**验证器如何工作**：读 [verifier.mw](examples/verifier.mw)。用 MW 自己的实体、动作和视图演示广度优先搜索的队列、去重、反例和中断。候选与检查结果由调用者提供。
+- 想看**验证器如何检查自己**：读 [search.mw](examples/verification/self/search.mw) 和[独立对照说明](examples/verification/self/README.md)。前者检查协议模型，后者用图上的最短距离核对真实搜索器的结论、预算行为及反例。
 - 想看**业务方怎么写规则**：读 [withdrawal_checks.mw](examples/withdrawal_checks.mw)。它依赖已有的 [withdrawal.mw](examples/withdrawal.mw)，只读、不修改业务包，能在真实 Runtime 上查出违规订单。
 
 - 想看**真正的搜索与反例回放**：读 [Rust BFS](../../native/v2/crates/runtime/examples/verification/mod.rs)、[声明模型](../../native/v2/crates/py/src/bin/verify/model.rs) 和[兼容的提现适配器](../../native/v2/crates/runtime/tests/slice/verification/withdrawal.rs)。它直接运行提现包和检查包，不调用教学模型的 `Accept`，也不把手工上报的候选数当作覆盖依据。

@@ -1,0 +1,73 @@
+// Exercise the real expression compiler and VM. The self-check driver adds
+// independent integer vectors; this small seed also runs directly with mwc.
+pack self.scalar @1
+
+enum Operation { quotient, remainder, composite }
+component Machine on node { op: Operation }
+component Vector on node { x: int, y: int, quotient: int, remainder: int, composite: int }
+
+node machine { Machine { op: .quotient } }
+node negative { Vector { x: -5, y: 2, quotient: -2, remainder: -1, composite: -15 } }
+node reversed { Vector { x: 5, y: -2, quotient: -2, remainder: 1, composite: 7 } }
+node zero { Vector { x: 6, y: 0, quotient: 0, remainder: 0, composite: 12 } }
+
+// Stage the write before the reaction. Rejection must roll it back, and a
+// successful reaction must observe the new operation, not the old snapshot.
+event Selected(target: node, op: Operation, accept: bool)
+action Select(target: node, op: Operation, accept: bool) requires write {
+    set target:Machine.op = op
+    emit Selected { target, op, accept }
+}
+on Selected {
+    check event.target:Machine.op == event.op
+    check event.accept
+}
+
+// Zero is a sentinel chosen by this model. Executing / or % on zero is an
+// error: an unselected match arm must never evaluate its expression.
+fn evaluate(op: Operation, x: int, y: int) -> int {
+    return match op {
+        .quotient => match { y == 0 => 0, _ => x / y },
+        .remainder => match { y == 0 => 0, _ => x % y },
+        .composite => x - (y - 2) * 3 + x * y,
+    }
+}
+
+fn expected(target: node, sample: node) -> int {
+    return match {
+        target:Machine.op == .quotient => sample:Vector.quotient,
+        target:Machine.op == .remainder => sample:Vector.remainder,
+        _ => sample:Vector.composite,
+    }
+}
+
+view Mismatch(target: node, sample: node) {
+    project where evaluate(target:Machine.op, sample:Vector.x, sample:Vector.y) != expected(target, sample) {
+        op: target:Machine.op, x: sample:Vector.x, y: sample:Vector.y,
+        expected: expected(target, sample), actual: evaluate(target:Machine.op, sample:Vector.x, sample:Vector.y),
+    }
+}
+
+verify ScalarVM {
+    domain Target = nodes has Machine
+    domain Sample = nodes has Vector
+    domain Choice = ["quotient", "remainder", "composite"]
+    domain Decision = [true, false]
+    explore Select { target: Target op: Choice accept: Decision }
+    invariant Arithmetic { expect empty Mismatch(target: Target, sample: Sample) }
+    invariant ShortOr(s: Sample): s:Vector.y == 0 or s:Vector.x / s:Vector.y == s:Vector.quotient
+    invariant ShortAnd(s: Sample): not (s:Vector.y != 0 and s:Vector.x % s:Vector.y != s:Vector.remainder)
+    cover Quotient(t: Target): t:Machine.op == .quotient
+    cover Remainder(t: Target): t:Machine.op == .remainder
+    cover Composite(t: Target): t:Machine.op == .composite
+}
+
+// Separating denied commands detects a reversed guard even if the total
+// number of commits and rejections in ScalarVM remains unchanged.
+verify RejectedWrite {
+    domain Target = nodes has Machine
+    domain Change = ["remainder", "composite"]
+    domain Deny = [false]
+    explore Select { target: Target op: Change accept: Deny }
+    invariant Unpublished(t: Target): t:Machine.op == .quotient
+}

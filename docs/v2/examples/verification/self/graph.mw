@@ -1,0 +1,12 @@
+// Fixture for the independent three-state graph oracle in tools/mw_self_check.py.
+// The driver appends one verify declaration per graph and forbidden state.
+pack self.graph @1
+component Cursor on node { pos: int min 0 max 2 }
+node cursorRoot { Cursor { pos: 0 } }
+
+// Edges have IDs 3 * source + destination. -1 denotes a rejected candidate
+// for the empty graph, since an action domain cannot be empty.
+action Follow(cursor: node, arc: int) requires write {
+    guard arc >= 0 and cursor:Cursor.pos == arc / 3
+    set cursor:Cursor.pos = arc % 3
+}

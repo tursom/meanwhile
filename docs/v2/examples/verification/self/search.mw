@@ -1,0 +1,68 @@
+// Check the MW search protocol, not the Rust implementation of the outer BFS.
+// Import the real protocol initializer; never copy the queue's initial state.
+pack self.search @1
+use demo.verifier @1
+
+fn completed(run: node, item: node) -> bool {
+    return item:demo.verifier::State.position >= run:demo.verifier::Search.head or
+        (item has demo.verifier::Expansion and item:demo.verifier::Expansion.remaining == 0)
+}
+
+fn traceValid(item: node) -> bool {
+    return match {
+        item:demo.verifier::State.position == 0 =>
+            item lacks demo.verifier::Predecessor and item:demo.verifier::State.depth == 0,
+        item lacks demo.verifier::Predecessor => false,
+        _ => len(item:demo.verifier::Predecessor.command) > 0 and
+            item:demo.verifier::Predecessor.parent:demo.verifier::State.position < item:demo.verifier::State.position and
+            item:demo.verifier::State.depth == item:demo.verifier::Predecessor.parent:demo.verifier::State.depth + 1,
+    }
+}
+
+fn verdictValid(run: node) -> bool {
+    return match run:demo.verifier::Search.verdict {
+        .running => run:demo.verifier::Search.head < run:demo.verifier::Search.size and
+            run lacks demo.verifier::Finding and run lacks demo.verifier::Interruption,
+        .pass => run:demo.verifier::Search.head == run:demo.verifier::Search.size and
+            run lacks demo.verifier::Finding and run lacks demo.verifier::Interruption,
+        .fail => run has demo.verifier::Finding and run lacks demo.verifier::Interruption and
+            len(run:demo.verifier::Finding.rule) > 0 and
+            run:demo.verifier::Finding.witness:demo.verifier::State.position == run:demo.verifier::Search.head and
+            run:demo.verifier::Finding.witness lacks demo.verifier::Expansion,
+        .inconclusive => run has demo.verifier::Interruption and run lacks demo.verifier::Finding and
+            run:demo.verifier::Search.head < run:demo.verifier::Search.size,
+    }
+}
+
+verify SearchProtocol {
+    domain Run = nodes has demo.verifier::Search
+    domain Item = nodes has demo.verifier::State
+    domain Count = [0, 1, 2]
+    domain NewId = fresh ["second"]
+    domain Command = ["step"]
+    domain Rule = ["invalid"]
+    domain Reason = ["budget"]
+
+    explore demo.verifier::Initialize {}
+    explore demo.verifier::Accept { run: Run current: Item candidates: Count }
+    explore demo.verifier::Discover { run: Run current: Item stateId: NewId command: Command }
+    explore demo.verifier::Revisit { run: Run current: Item known: Item }
+    explore demo.verifier::Reject { run: Run current: Item }
+    explore demo.verifier::Close { run: Run current: Item }
+    explore demo.verifier::Violate { run: Run current: Item rule: Rule }
+    explore demo.verifier::Stop { run: Run reason: Reason }
+
+    invariant QueueSize(r: Run): r:demo.verifier::Search.size == (count s has demo.verifier::State)
+    invariant PositionInRange(r: Run, s: Item): s:demo.verifier::State.position < r:demo.verifier::Search.size
+    invariant UniquePositions(a: Item, b: Item): a == b or a:demo.verifier::State.position != b:demo.verifier::State.position
+    invariant ExpandInOrder(r: Run, s: Item): s lacks demo.verifier::Expansion or s:demo.verifier::State.position <= r:demo.verifier::Search.head
+    invariant NoEarlyClose(r: Run, s: Item): completed(r, s)
+    invariant VerdictConsistency(r: Run): verdictValid(r)
+    invariant TraceDepth(s: Item): traceValid(s)
+
+    cover Passed(r: Run): r:demo.verifier::Search.verdict == .pass and r:demo.verifier::Search.size == 2
+    cover InitialFailure(r: Run): r:demo.verifier::Search.verdict == .fail and r:demo.verifier::Search.head == 0
+    cover DescendantFailure(r: Run): r:demo.verifier::Search.verdict == .fail and r:demo.verifier::Search.head == 1
+    cover Interrupted(r: Run): r:demo.verifier::Search.verdict == .inconclusive
+    cover MixedCandidates(r: Run): r:demo.verifier::Search.rejected > 0 and r:demo.verifier::Search.revisited > 0
+}
