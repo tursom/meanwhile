@@ -18,6 +18,70 @@ use std::fmt;
 // 命名在定义和跨包调用两端都必须可独立计算，不能依赖包的装载顺序。
 const GENERIC_PREFIX: &str = "__mw_generic_";
 
+/// 源码和标准文档使用同一套具体实例名；外部传来的应用名必须能由实参重新计算。
+pub fn value_symbol(base: &str, args: &[String]) -> Result<String, Diagnostic> {
+    let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    parser::generics::symbol(base, &refs, Span::START)
+}
+
+/// 返回单参数容器中叶类型的字节起点、文本；字段绑定与泛型实例化使用同一规则。
+pub fn value_leaf(arg: &str) -> (usize, &str) {
+    let mut leaf = arg;
+    let mut start = 0;
+    while let Some(inner) = leaf
+        .strip_prefix("optional(")
+        .or_else(|| leaf.strip_prefix("list("))
+        .or_else(|| leaf.strip_prefix("map(str,"))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        start += leaf.len() - inner.len() - 1;
+        leaf = inner;
+    }
+    (start, leaf)
+}
+
+/// 形参在模板包展开，实参则在原调用包查找。这里只转换叶类型，容器原样保留。
+pub fn value_argument(arg: &str, caller: &str, owner: &str) -> String {
+    let (start, leaf) = value_leaf(arg);
+    if matches!(
+        leaf,
+        "str"
+            | "int"
+            | "float"
+            | "decimal"
+            | "rational"
+            | "bool"
+            | "node"
+            | "edge"
+            | "ref"
+            | "ref(node)"
+            | "ref(edge)"
+            | "ref(any)"
+    ) {
+        return arg.to_owned();
+    }
+    let (pack, local) = leaf.rsplit_once('.').unwrap_or((caller, leaf));
+    let name = if pack == owner {
+        local.to_owned()
+    } else {
+        format!("{pack}.{local}")
+    };
+    let mut result = arg.to_owned();
+    result.replace_range(start..start + leaf.len(), &name);
+    result
+}
+
+// 从具体实例回到定义包的模板源码。跨包实例在链接时创建，没有前端发出的具体位置。
+pub(crate) fn template_path(path: &str) -> Option<String> {
+    let path = path
+        .strip_prefix("value_types.")?
+        .strip_prefix(GENERIC_PREFIX)?;
+    let (len, rest) = path.split_once('_')?;
+    let (base, suffix) = rest.split_at_checked(len.parse().ok()?)?;
+    let end = suffix.find([':', '.']).unwrap_or(suffix.len());
+    Some(format!("value_types.{base}{}", &suffix[end..]))
+}
+
 // 在调用点报告作者写的实例，避免让用户猜测内部符号的编码。外部文档也可能
 // 来自 SDK，不能假定长度或 UTF-8 边界有效。
 fn unknown_specialization(name: &str) -> Option<String> {
@@ -154,6 +218,11 @@ impl Document {
         let path = rule.replace('[', ".").replace(']', "");
         let local = path.strip_prefix(&format!("{}.", self.id()));
         for mut key in local.into_iter().chain([path.as_str()]) {
+            if let Some(span) =
+                template_path(key).and_then(|template| self.locations.get(&template))
+            {
+                return *span;
+            }
             while !key.is_empty() {
                 if let Some(&span) = self.locations.get(key) {
                     return span;

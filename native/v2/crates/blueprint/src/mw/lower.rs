@@ -67,11 +67,25 @@ pub(super) fn lower(parsed: Parsed, files: &[(&str, &str)]) -> Result<Document, 
     };
     // Make the entire local namespace visible before rendering any expressions.
     for d in &parsed.declarations {
-        if !SECTIONS.contains(&d.section.as_str()) {
+        if d.section != "value_templates" && !SECTIONS.contains(&d.section.as_str()) {
             lower.declaration(d)?;
         }
     }
     lower.declare_members(&parsed.members, files)?;
+    for d in parsed
+        .declarations
+        .iter()
+        .filter(|d| d.section == "value_templates")
+    {
+        for (key, node) in &d.spec {
+            let value = lower.value(
+                node,
+                &format!("value_templates.{}.{key}", d.name),
+                &mut Scope::default(),
+            )?;
+            lower.doc.doc["value_templates"][&d.name][key] = value;
+        }
+    }
     // 模式先于函数声明建立，约束表达式则必须等函数符号表完整后再解析调用。
     for d in &parsed.declarations {
         if let Some(checks) = d.spec.get("checks") {

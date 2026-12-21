@@ -69,12 +69,19 @@ impl<'a> Parser<'_, 'a> {
                 let mut keys = BTreeSet::new();
                 self.items(if record { "}" } else { "]" }, |p, token| {
                     if record {
-                        let key = p.ident()?;
-                        if !keys.insert(key) {
+                        let quoted = token.text.starts_with(['\'', '"']);
+                        let key = if quoted {
+                            p.string()?
+                        } else {
+                            p.ident()?.to_owned()
+                        };
+                        if !keys.insert(key.clone()) {
                             return Err(token.span.error(format!("duplicate field {key}")));
                         }
                         value.push(Tree::new(token.span, "literal", json!(key).to_string()))?;
-                        if !p.eat(":") {
+                        if quoted {
+                            p.expect(":")?;
+                        } else if !p.eat(":") {
                             return value.push(Tree::new(token.span, "var", key));
                         }
                     }
@@ -128,7 +135,7 @@ impl<'a> Parser<'_, 'a> {
                 }
                 let mut name = self.name()?;
                 if self.generic_call() {
-                    name = self.specialization(&name)?;
+                    name = self.specialization_at(&name, 0, false)?;
                 }
                 if name == "event" && self.eat(".") {
                     Ok(Tree::new(t.span, "var", format!("event.{}", self.ident()?)))
@@ -157,6 +164,14 @@ impl<'a> Parser<'_, 'a> {
 
     fn selectors(&mut self, mut lhs: Tree, depth: usize) -> PResult<Tree> {
         loop {
+            if self.eat("[") {
+                let mut access = Tree::new(self.here().span, "key", "");
+                access.push(lhs)?;
+                access.push(self.expression(1, depth + 1)?)?;
+                self.expect("]")?;
+                lhs = access;
+                continue;
+            }
             if self.text() == "."
                 && matches!(self.peek(1).text, "source" | "target")
                 && self.peek(2).text == "("
@@ -172,7 +187,10 @@ impl<'a> Parser<'_, 'a> {
                 continue;
             }
             if self.text() == "."
-                && matches!(lhs.expr.kind, "field" | "member" | "enum" | "call" | "var")
+                && matches!(
+                    lhs.expr.kind,
+                    "field" | "member" | "key" | "enum" | "call" | "var"
+                )
                 && self.peek(2).text != "("
             {
                 self.pos += 1;

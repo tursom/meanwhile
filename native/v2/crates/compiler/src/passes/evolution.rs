@@ -182,7 +182,7 @@ fn parameters(
         if !ident(name)
             || matches!(
                 Ty::parse(&field.ty)?.required(),
-                Ty::Ref(_) | Ty::List(_) | Ty::Record(_)
+                Ty::Ref(_) | Ty::List(_) | Ty::Map(_) | Ty::Record(_)
             )
         {
             return Err(locate(invalid("expected a named scalar parameter")));

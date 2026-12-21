@@ -110,6 +110,29 @@ pub struct ValueSchema {
     )]
     pub checks: BTreeMap<String, ExprAst>,
 }
+/// 开放值模板只包含已解析的模式，参数只在类型位置参与替换。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValueTemplate {
+    pub parameters: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub numeric: std::collections::BTreeSet<String>,
+    pub body: ValueSchema,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub locals: BTreeMap<String, ValueSchema>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValueApplication {
+    pub template: String,
+    pub arguments: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScopeFacet {
@@ -372,6 +395,24 @@ pub struct BlueprintDoc {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub value_types: BTreeMap<String, ValueSchema>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub value_templates: BTreeMap<String, ValueTemplate>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub value_applications: BTreeMap<String, ValueApplication>,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::unions",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub value_unions: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub components: BTreeMap<String, ComponentSchema>,
     #[serde(default)]

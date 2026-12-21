@@ -88,7 +88,7 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
-    fn fields(&mut self, owner: &str, depth: usize) -> PResult<Object> {
+    pub(super) fn fields(&mut self, owner: &str, depth: usize) -> PResult<Object> {
         self.note(SourceRole::Body);
         self.expect("{")?;
         let mut fields = Map::new();
@@ -133,7 +133,10 @@ impl Parser<'_, '_> {
                 self.note(SourceRole::TypeEnd);
                 name
             } else {
-                self.type_name()?
+                self.field_scope = owner.split_once('.').map(|(_, name)| name.to_owned());
+                let ty = self.type_name();
+                self.field_scope = None;
+                ty?
             };
             let mut schema = json!({"type": ty});
             if self.eat("=") {
@@ -228,7 +231,21 @@ impl Parser<'_, '_> {
 
     fn guide_ref(&mut self, role: SourceRole) -> PResult<String> {
         let span = self.here().span;
-        let name = self.reference(role)?;
+        self.note(role);
+        let mut name = self.name()?;
+        if role == SourceRole::Component && self.text() == "<" {
+            name = self.specialization_at(&name, 0, true)?;
+        }
+        // 说明中的 Owner.Local 只导航本包局部定义，不让其成为外部可引用的类型。
+        if role == SourceRole::Component {
+            while self.eat(".") {
+                name.push_str("::");
+                name.push_str(self.ident()?);
+                if name.len() > 128 {
+                    return Err(span.error("local guide path too long"));
+                }
+            }
+        }
         if name.contains('.') {
             return Ok(name);
         }
@@ -548,6 +565,31 @@ impl Parser<'_, '_> {
         };
         if matches!(kind, "component" | "fn") && self.text() == "<" {
             return self.generic_declaration(kind, section, &name, span);
+        }
+        if kind == "component" && self.eat("=") {
+            self.mark_declaration("value_unions", &name, span)?;
+            let mut branches = Map::new();
+            loop {
+                let start = self.here().span;
+                let ty = self.reference(SourceRole::Type)?;
+                let local = ty.rsplit('.').next().unwrap();
+                // 分支名保留缩写，只把首字母改成小写；同名冲突必须由作者消除。
+                let mut key = local.to_owned();
+                if let Some(first) = key.get_mut(..1) {
+                    first.make_ascii_lowercase();
+                }
+                if key.starts_with("__mw_") || branches.insert(key, json!(ty)).is_some() {
+                    return Err(start.error("duplicate or invalid union branch"));
+                }
+                if !self.eat("|") {
+                    break;
+                }
+            }
+            if branches.len() < 2 {
+                return Err(span.error("union requires at least two branches"));
+            }
+            self.unit.parsed.header["value_unions"][&name] = Value::Object(branches);
+            return Ok(());
         }
         self.named_declaration(kind, section, &name, span, false)
     }

@@ -79,6 +79,7 @@ pub enum ExprOp {
     MakeRecord(Reg, Vec<(String, Reg)>),
     MakeList(Reg, SmallArgs),
     Member(Reg, Reg, String),
+    MapGet(Reg, Reg, Reg),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -235,6 +236,8 @@ pub struct CompiledPackSet {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub value_types: BTreeMap<String, ValueSchema>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub value_unions: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub component_checks: BTreeMap<CompTypeId, BTreeMap<String, ExprPlanId>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub value_checks: BTreeMap<String, BTreeMap<String, ExprPlanId>>,
@@ -260,6 +263,7 @@ impl Default for CompiledPackSet {
             pack_order: vec![],
             enums: EnumTable::new(),
             value_types: BTreeMap::new(),
+            value_unions: BTreeMap::new(),
             component_checks: BTreeMap::new(),
             value_checks: BTreeMap::new(),
             comp_by_name: BTreeMap::new(),

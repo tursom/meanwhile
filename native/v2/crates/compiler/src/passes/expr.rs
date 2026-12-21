@@ -9,6 +9,7 @@ mod symbols;
 mod syntax;
 mod values;
 pub(super) use canonical::normalize;
+pub(super) use syntax::tokens as expression_tokens;
 
 use super::{
     schema::{field_type, Ty},
@@ -510,6 +511,23 @@ impl<'a> Parser<'a, '_> {
 
     fn call(&mut self, name: &str, dst: Reg, depth: usize) -> Parsed<Ty> {
         match name {
+            "__mw_key" => {
+                let Ty::Map(element) = self.expression(dst, 1, depth)? else {
+                    return Err(bad("key lookup requires a non-null Map"));
+                };
+                self.expect(",")?;
+                // 常量下标不多占寄存器。字符串拼接等复合键与字典分别求值一次。
+                if matches!(self.input, [s, ")", ..] if s.starts_with(['"', '\''])) {
+                    let key = string(self.take()?)?;
+                    self.out.emit(Member(dst, dst, key))?;
+                } else {
+                    let key = reg(dst, 1)?;
+                    Ty::Str.expect(&self.expression(key, 1, depth)?)?;
+                    self.out.emit(MapGet(dst, dst, key))?;
+                }
+                self.expect(")")?;
+                return Ok(*element);
+            }
             "__mw_member" => {
                 let ty = self.expression(dst, 1, depth)?;
                 self.expect(",")?;

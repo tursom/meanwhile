@@ -283,6 +283,16 @@ impl ScalarVm {
                     budget.charge(BudgetKind::Bytes, value.canonical_bytes().len() as u64)?;
                     (d, Cow::Owned(value.clone()))
                 }
+                MapGet(d, r, k) => {
+                    // 键来自不可信输入，缺失时不要在错误中拼接键名。显式 Null 仍是合法值。
+                    let (Value::Map(fields), Value::Str(key)) = (read(r)?, read(k)?) else {
+                        return Err(invalid("expected map and string key"));
+                    };
+                    budget.charge(BudgetKind::Bytes, key.len() as u64)?;
+                    let value = fields.get(key).ok_or_else(|| invalid("missing map key"))?;
+                    budget.charge(BudgetKind::Bytes, value.canonical_bytes().len() as u64)?;
+                    (d, Cow::Owned(value.clone()))
+                }
                 LoadSlot(d, s) => {
                     index(d)?;
                     (d, slot(ctx, s, candidate))

@@ -8,6 +8,7 @@ mod guide;
 mod lower;
 pub mod migration;
 mod schema;
+mod templates;
 pub mod verification;
 
 use crate::PlanCache;

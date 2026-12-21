@@ -57,6 +57,12 @@ fn normalize_doc(doc: &mut BlueprintDoc) -> Check<()> {
         .values_mut()
         .map(|s| &mut s.checks)
         .chain(doc.value_types.values_mut().map(|s| &mut s.checks))
+        .chain(
+            doc.value_templates
+                .values_mut()
+                .flat_map(|t| std::iter::once(&mut t.body).chain(t.locals.values_mut()))
+                .map(|s| &mut s.checks),
+        )
     {
         checks.values_mut().try_for_each(normalize)?;
     }

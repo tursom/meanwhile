@@ -13,6 +13,15 @@ impl CompiledPackSet {
         doc: &BlueprintDoc,
         mut visible: impl FnMut(&str) -> Result<(), KernelError>,
     ) -> Result<BlueprintDoc, KernelError> {
+        self.resolve_types_at(doc, |name, _| visible(name))
+    }
+
+    /// 模板实参仅在其替换的具体字段位置使用调用包的可见域，不对整个模板包开放反向依赖。
+    pub fn resolve_types_at(
+        &self,
+        doc: &BlueprintDoc,
+        mut visible: impl FnMut(&str, &str) -> Result<(), KernelError>,
+    ) -> Result<BlueprintDoc, KernelError> {
         let mut out = doc.clone();
         let mut bind =
             |ty: &mut String, path: String, scope: Option<&str>| -> Result<(), KernelError> {
@@ -25,16 +34,7 @@ impl CompiledPackSet {
                 if ty.len() > 128 {
                     return Err(invalid());
                 }
-                let mut leaf = ty.as_str();
-                let mut offset = 0;
-                while let Some(inner) = leaf
-                    .strip_prefix("optional(")
-                    .or_else(|| leaf.strip_prefix("list("))
-                    .and_then(|s| s.strip_suffix(')'))
-                {
-                    offset += leaf.len() - inner.len() - 1;
-                    leaf = inner;
-                }
+                let (offset, leaf) = mw::value_leaf(ty);
                 // 内部标记不是手写蓝图的逃生口。局部类型只能由当前声明的词法链找到，
                 // 不能通过限定名从其他组件或依赖包中取出。
                 if leaf.contains("record(") || leaf.contains("::") {
@@ -65,6 +65,7 @@ impl CompiledPackSet {
                 if !leaf.contains('.')
                     && !doc.enums.contains_key(leaf)
                     && !doc.value_types.contains_key(leaf)
+                    && !doc.value_unions.contains_key(leaf)
                 {
                     return Ok(());
                 }
@@ -73,11 +74,12 @@ impl CompiledPackSet {
                 } else {
                     format!("{}.{leaf}", doc.pack.id)
                 };
-                let record = self.value_types.contains_key(&name);
+                let record =
+                    self.value_types.contains_key(&name) || self.value_unions.contains_key(&name);
                 if !record && !self.enums.contains_key(&name) {
                     return Err(invalid());
                 }
-                visible(&name).map_err(|mut e| {
+                visible(&name, &path).map_err(|mut e| {
                     e.span = Some(doc.span(&path));
                     e
                 })?;

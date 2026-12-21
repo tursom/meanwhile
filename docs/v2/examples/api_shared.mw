@@ -1,0 +1,18 @@
+// 纯模板包：不需要预先知道使用方将要返回哪一种卡片。
+pack demo.shared @1
+
+component Response<T> {
+    code: int = 0,
+    data: T,
+    check Success: isSuccess(code)
+}
+
+fn isSuccess(code: int) -> bool { return code == 0 }
+
+component Page<T> {
+    items: [T],
+    total: int,
+    check Total: total >= len(items)
+}
+
+component Feed<T> { result: Response<Page<T>> }

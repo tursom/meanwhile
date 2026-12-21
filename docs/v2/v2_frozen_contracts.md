@@ -5,6 +5,10 @@
 
 ---
 
+## MW 跨包值模板、具名联合和字典取值增补（已确认）
+
+按[接口类型评审 A、B、C](mw_api_types_contract_proposal.md)增补 §3、§4.1、§6。`BlueprintDoc` 增加 `value_templates: BTreeMap<String, ValueTemplate>`、`value_applications: BTreeMap<String, ValueApplication>`；`ValueTemplate` 记录有序形参、数值约束、值模式及局部类型，`ValueApplication` 记录模板名和有序实参。`BlueprintDoc` 与 `CompiledPackSet` 各增加 `value_unions: BTreeMap<String, BTreeMap<String, String>>`，每个值显式选择唯一分支。新增表默认空、空表省略，参与摘要。`ExprOp` 末尾追加 `MapGet(Reg, Reg, Reg)`，按结果、字典、键排列，不更改其他指令编号。沿用值标签、依赖、存储格式、错误码、HTTP 信封和六入口 ABI。
+
 ## MW 具名组件约束增补（已确认）
 
 按[组件约束评审](mw_component_checks_contract_proposal.md)增补 §3、§4.1、§6。`ComponentSchema`、`ValueSchema` 各增加 `checks: BTreeMap<String, ExprAst>`；`CompiledPackSet` 增加 `component_checks: BTreeMap<CompTypeId, BTreeMap<String, ExprPlanId>>` 和 `value_checks: BTreeMap<String, BTreeMap<String, ExprPlanId>>`。缺省为空，空表省略。规则参与规范化摘要，旧文档保持兼容。

@@ -13,9 +13,46 @@ fn add_members(target: &mut CompiledEnum, values: &[String]) -> Check<()> {
 }
 
 pub(super) fn bind(packs: &Packages, plan: &mut CompiledPackSet) -> Check<Vec<BlueprintDoc>> {
+    let expanded = templates::expand(packs)?;
+    let expanded_packs;
+    let packs = if expanded.docs.is_empty() {
+        packs
+    } else {
+        expanded_packs = Packages::new(&expanded.docs)?;
+        &expanded_packs
+    };
     // Dependency order guarantees the owner precedes all its extenders. Resolve
     // defaults and expressions only after every extension has been merged.
     for &doc in &packs.order {
+        for (name, branches) in &doc.value_unions {
+            let path = format!("value_unions.{name}");
+            if !ident(name)
+                || schema::Ty::parse(name).is_ok()
+                || matches!(name.as_str(), "node" | "edge" | "Map" | "list" | "optional")
+                || doc.components.contains_key(name)
+                || doc.enums.contains_key(name)
+                || doc.value_types.contains_key(name)
+                || doc.value_templates.contains_key(name)
+                || branches.len() < 2
+            {
+                return Err(at(invalid("invalid or conflicting union"), doc, &path));
+            }
+            let mut bound = BTreeMap::new();
+            let mut seen = BTreeSet::new();
+            for (key, target) in branches {
+                let full = packs
+                    .resolve(doc, target, |d, n| {
+                        !n.contains("::") && d.value_types.contains_key(n)
+                    })
+                    .map_err(|e| at(e, doc, &path))?;
+                if !ident(key) || !seen.insert(full.clone()) {
+                    return Err(at(invalid("duplicate or invalid union branch"), doc, &path));
+                }
+                bound.insert(key.clone(), full);
+            }
+            plan.value_unions
+                .insert(format!("{}.{name}", doc.pack.id), bound);
+        }
         // 只先登记身份；所有包的名字可见后再绑定字段，避免依赖声明顺序。
         for (path, spec) in &doc.value_types {
             let (parent, name) = path
@@ -81,10 +118,20 @@ pub(super) fn bind(packs: &Packages, plan: &mut CompiledPackSet) -> Check<Vec<Bl
         .order
         .iter()
         .map(|doc| {
-            let mut bound = plan.resolve_types_with(doc, |name| {
+            let mut bound = plan.resolve_types_at(doc, |name, path| {
+                if expanded
+                    .arguments
+                    .get(&doc.pack.id)
+                    .and_then(|args| args.get(path))
+                    .is_some_and(|arg| arg == name)
+                {
+                    return Ok(());
+                }
                 packs
                     .resolve(doc, name, |d, n| {
-                        d.enums.contains_key(n) || d.value_types.contains_key(n)
+                        d.enums.contains_key(n)
+                            || d.value_types.contains_key(n)
+                            || d.value_unions.contains_key(n)
                     })
                     .map(|_| ())
             })?;

@@ -16,6 +16,8 @@ mwc export tests/sdk/fixtures/battle.mw > battle.json
 mwc check --packs packs --summary
 mwc check docs/v2/examples/survey/reading.mw --dep packs/std/math/blueprint.mw
 mwc check docs/v2/examples/generics.mw --dep packs/std/checks/blueprint.mw
+mwc check docs/v2/examples/api_types.mw
+mwc check docs/v2/examples/api_catalog.mw --dep docs/v2/examples/api_shared.mw
 mwc check docs/v2/examples/checks.mw --dep packs/std/checks/blueprint.mw
 mwc check docs/v2/examples/withdrawal.mw
 mwc check docs/v2/examples/withdrawal_checks.mw --dep docs/v2/examples/withdrawal.mw
@@ -129,6 +131,7 @@ fn wearable(item: node) -> bool { return item has Garment }
 | `on node`、`on edge`、`on any` | 组件适用目标。`on edge indexed` 对应 `edge_index: true`，不是有序索引 |
 | `requires A, B` | 同一实体需要这些组件，不会自动创建它们 |
 | `component Price { ... }` | 不带 `on` 的组件定义一种值类型，不占用实体组件槽 |
+| `Map<str, Price>` | 字符串键的字典；导出为 `map(str,Price)`，每项按 `Price` 校验 |
 
 字段只写 `name: type [= defaultValue]`。数值范围与其他条件统一写为组件级具名 `check`；不再接受字段修饰符 `min`、`max`。默认值只允许标准字段模式可接受的常量，省略默认值和显式 `null` 不等价。默认值参与合并后再校验，不将任意谓词反推成字段上下界。
 
@@ -185,7 +188,7 @@ component Search on node {
 node sample { Search { request: {}, key: "game" } }
 ```
 
-- **挂在哪里**：实体组件、顶层值、具名或匿名局部值、有限域泛型组件都支持。每条规则在所属类型内有唯一名称，必须返回非空 `bool`。先声明字段和局部类型，再写规则；最后一个字段与第一条规则之间用逗号分隔，规则之间可以省略逗号。`check: bool` 仍是普通字段。组件级规则不改变动作里的 `guard` 和 `check expr`。
+- **挂在哪里**：实体组件、顶层值、具名或匿名局部值、泛型组件都支持。每条规则在所属类型内有唯一名称，必须返回非空 `bool`。先声明字段和局部类型，再写规则；最后一个字段与第一条规则之间用逗号分隔，规则之间可以省略逗号。`check: bool` 仍是普通字段。组件级规则不改变动作里的 `guard` 和 `check expr`。
 - **能读什么**：直接引用当前候选值的字段，例如 `sale.cents <= original.cents`。可以调用本包或依赖包的纯函数，包括 `std.checks::ordered<int>(sale.cents, original.cents)`。编译器会检查内联后的所有分支，拒绝读图、实体存在性、端点、集合扫描和隐式上下文。`std.checks::accepts<int>` 需要读取规则节点，不能挂载；身份、库存和跨实体条件仍在动作中判断。
 - **何时生效**：先合并默认值和本次编辑，完成类型与边界检查；再按字段名和列表下标检查非空子值，最后按规则名检查父组件。每次 `set` 单独生效，一次 `patch` 只看合并后的完整候选值。需要一起成立的改动应放进同一个 `patch`。[商品示例](examples/checks.mw)中原售价 600、原价 900，同时改为 1200 和 1300 合法；先单独改售价则被 `PriceOrder` 拒绝。
 - **执行边界**：动作和查询收到的具名值参数、动作写入、反应、直接图编辑、初始数据、临时覆盖层接收和演进校验均检查规则。宿主输入的 `map` 仍需传完整键集合。规则返回假报 `SchemaInvalid`，提供子路径、规则名和定义位置，不回显候选值；求值出错和预算耗尽保留原错误。预演和提交都不会留下部分写入。目标蓝图有规则时，升级会在演进预算内重新检查历史值，即使只改了被调用的函数。
@@ -319,6 +322,43 @@ view Measure(x: float, y: float, samples: int) {
 
 `native fn` 没有函数体。只有注册包能声明匹配的函数，`number` 在原生签名中代表同一个数值域。标准文档以 `natives` 存储位置类型数组和返回类型；编译器检查完整签名和依赖可见性，直接生成 VM 内建调用，不查找外部代码。使用新语法需同步升级 `mwc`、`meanwhile_v2` 和客户端。
 
+### 泛型值组件与字典
+
+如果响应外层的字段固定、内部数据类型因接口而异，可写一个值组件模板。完整可运行的[目录示例](examples/api_types.mw)还包括字段说明、初始化、替换和读取。
+
+```mw
+pack demo.search @1
+component Response<T> { code: int, data: T }
+component Page<T> { items: [T], total: int, check Total: total >= len(items) }
+component Price { cents: int, check NonNegative: cents >= 0 }
+component GameCard { prices: Map<str, Price>, ratings: Map<str, Map<str, str>> = {} }
+component Result { body: Response<Page<GameCard>> }
+```
+
+- **何时展开**：不带 `on` 且至少有一个开放形参的组件按使用点展开。可前向引用。相同实参只生成一份具体模式；未引用的模板检查声明语法，不对假想实参检查规则。形参须在类型位置使用。包内展开共用 200,000 词元预算，开放模板重放的词元文本另限 8 MiB。链接阶段还限制模板展开字节和替换步数。
+- **类型边界**：开放形参可接收基础类型、枚举、顶层值组件、具名联合、列表、可空值、字典和具体泛型值。`Pair<T, N: number>` 的 `N` 仍只接收数值类型。不能捕获局部类型或把 `on node` 的组件当值。实例短名和字段类型分别受 128 字节限制，类型实参嵌套最多 16 层。
+- **跨包**：可写 `Page<other.pack::Card>`，也可在 `use demo.shared @1` 后写 `demo.shared::Response<demo.shared::Page<Card>>`。实参 `Card` 在使用包查找；模板中的局部类型、规则和函数在定义包查找。模板包不会因此获得任意读取业务包类型的权限。参见[模板包](examples/api_shared.mw)和[调用包](examples/api_catalog.mw)。
+- **导出**：`mwc export` 一次导出一个包。同包实例可直接沿字段 `type` 查找 `value_types`。`value_templates` 保留有序形参、数值限制、字段、局部定义和规则；`value_applications` 记录模板名与实参，也保存模板内尚待替换的嵌套应用。跨包实例在依赖集齐后才生成。工具应使用表中的关联，不拼接内部实例名。重新编译标准文档无需访问模板源码。
+- **字典与记录**：`{ "cn.web": { cents: 500 } }` 在 `Map<str, Price>` 位置构造字典。键可以是标识符或字符串，不能重复；键集合不固定，每个值必须同型。空字典写 `= {}`，标量、列表和字典可以作字典默认项；非空组件值在构造处提供。`Map<str, Price?>` 允许空值，`Map<str, Price>?` 允许整个字典为空。`?` 不代表 HTTP 字段可省略。
+- **操作**：`len(prices)` 统计键数；`contains(prices, region)` 判断键是否存在。`prices["cn.web"].cents`、`prices[region].cents` 接受字符串字面量或非空 `str` 表达式。缺键报错，不等同于键存在且值为 `null`；可写 `contains(prices, region) and prices[region].cents >= 0`。下标只读，写入时整体替换字典。字典不作有序索引键。底层复用 `BTreeMap<String, Value>`，按键序校验子值；规则错误中的 `[#0]` 表示该序列的第一项，不回显请求中的键。记录和字典共用 `map` 值编码，但前者必须包含模式中声明的完整字段集合。
+
+### 具名联合：只在形状确实互斥时使用
+
+相同字段、仅状态不同的情况优先用枚举，普通互斥条件用 `check`。必须在不同对象形状中选一个时，仍使用 `component`：
+
+```mw
+pack demo.assets @1
+component Image { url: str }
+component Video { seconds: int, check Duration: seconds > 0 }
+component Media = Image | Video
+component Card on node { preview: Media }
+node sample { Card { preview: { video: { seconds: 30 } } } }
+```
+
+`Media` 是值类型，不占实体组件槽。`value_unions.Media` 导出 `image → Image`、`video → Video`。分支须是至少两个不同的具名记录，键由短名的首个 ASCII 字母小写得到；重名会被拒绝。构造和宿主传参必须显式给出且只给出一个分支，按所选类型校验其字段与规则。不支持直接点选不确定的分支字段。递归联合必须有有限构造路径。
+
+这里的单键对象是 **MW 已解码值**，不要求外部接口改变 JSON。由接入层根据原协议决定分支，不能按声明顺序试到第一个成功为止。JSON Schema `anyOf`、对象内互斥字段及允许全部缺省的 protobuf `oneof` 不能直接等同于此语法。
+
 ### 有限类型集合上的泛型
 
 组件、普通函数和组件的纯成员函数可以声明一至两个类型参数，调用时显式指定。用 [std.checks](../../packs/std/checks/blueprint.mw) 的 `within` 复用上下界规则：
@@ -341,7 +381,7 @@ view Test(item: node, days: int) {
 ```
 
 - `T: number` 限定为 `int`、`float`、`decimal`、`rational`；`T` 不写约束时还包括 `str`、`bool`、`node`、`edge`。`number` 本身不是字段类型。`Pair<A, B: number>` 中只有 B 限定为数值。实参按声明次序绑定，不隐式转换，也不从值参数猜测类型。
-- 可以在声明体中用 `T?`、`[T]`、`[T?]`，或将 `T` 传给另一项泛型。`Range<int>` 和 `Range<float>` 是两种组件，可挂在同一实体，不共享值。类型实参不接受列表、可空类型、枚举、另一个泛型实例或组件值；`node` 仍是引用。`action`、`event`、`view` 等未增加类型形参。
+- 可以在声明体中用 `T?`、`[T]`、`[T?]`，或将 `T` 传给另一项泛型。`Range<int>` 和 `Range<float>` 是两种组件，可挂在同一实体，不共享值。带 `on` 的组件、函数和仅有数值形参的值组件仍采用有限展开，不接受复合实参；`node` 仍是引用。`action`、`event`、`view` 等未增加类型形参。
 - 接收组件决定成员实现。例中的 `.covers(days)` 已经选定 `Window<int>`，不用给成员再传类型实参。跨包仍以 `包::函数<类型>(...)` 或 `包::组件<类型>` 引用，不允许跨包调用成员。`std.checks::accepts<int>(rule, days)` 在节点没有 `Range<int>` 时返回假；`within<int>(days, 1, null)` 只有下界。普通函数只有显式挂在 `check` 上才会自动拦截写入。
 - `mwc` 检查全部允许的具体实例，包括未调用的实例。每项声明最多 64 个实例，每个包按泛型体展开后的有效词元累计上限 200,000。类型参数只在类型位置替换。`__mw_generic_` 保留给内部符号；具体短名受 128 字节上限约束。
 - `mwc export` 仍输出普通 `meanwhile.blueprint/2`，实例名由声明名和有序类型实参确定，和调用顺序无关。工具读标准文档中的实际名称，不自行拼接内部名称。旧编译器不能解析新源码；处理源码、打包或生成协议时使用新 `mwc`。这不是运行时泛型或新的值编码。已有工作区锁不会自动升级。
@@ -415,6 +455,8 @@ deliver alarm { message: item:TimedAlarm.message }
 `query` 与 `view` 共用只读语法，但保留不同的声明类别，不允许同名。查询体按书写顺序生成 `QueryStmt`，不自行移动过滤器。`scan` 对应 `index_range`，必须指定 `limit`；`first` 对应 `index_min`。`prefix` 按索引键顺序匹配，后续 `gt`、`lte` 分别是开下界和闭上界。`project` 输出一行的字段，不是提前退出的 `return`。
 
 ### 用 `guide` 引导操作
+
+`guide.components` 可为实体组件、值组件和具体泛型实例写字段说明。`Page<GameCard>: { fields: { total: "游戏总数" } }` 按具体实例校验；`Snapshot.Window` 指本包 `Snapshot` 声明的局部值组件，导出时写作 `Snapshot::Window`。字段名拼错会编译失败。该写法不改变局部类型的可见性。
 
 每个包至多声明一个顶层 `guide`。`action`、`query` 和 `view` 也可在体内开头各写一个，放在 `guard`、`scan` 或 `project` 之前。下面是独立文件 `checklist.mw`，可用 `mwc check checklist.mw --summary` 检查：
 
@@ -639,9 +681,9 @@ file      = "pack" path "@" uint { "use" path "@" uint } { decl } EOF ;
 path      = id { "." id } ;
 name      = [ path "::" ] id ;
 typeVars  = "<" list(id [ ":" "number" ]) ">" ;
-typeArgs  = "<" list(id) ">" ;
+typeArgs  = "<" list(type) ">" ;
 compName  = name [ typeArgs ] ;
-type      = ( name | "[" type "]" ) [ "?" ] ;
+type      = ( compName | "Map" "<" "str" "," type ">" | "[" type "]" ) [ "?" ] ;
 params    = "(" [ list(id ":" type) ] ")" ;
 record    = "{" [ list(id [ ":" expr ]) ] "}" ;
 decl      = component | facet | enum | index | hook | event | entity
@@ -656,7 +698,8 @@ entity    = "node" id [ "id" expr ] "{" { name record } "}"
           | "edge" id "from" expr "to" expr [ "id" expr ] "{" name record { name record } "}" ;
 native    = "native" "fn" id params "->" type ;
 component = "component" id [ typeVars ] [ "on" ("node" | "edge" | "any") [ "indexed" ]
-            [ "requires" list(compName) ] ] schema ;
+            [ "requires" list(compName) ] ] schema
+          | "component" id "=" name "|" name { "|" name } ;
 schema    = "{" { "component" id schema [ "," ] | componentField "," } [ componentField | checks ] "}" ;
 checks    = "check" id ":" expr [ "," ] [ checks ] ;
 componentField = field | id ":" "component" schema ;
@@ -676,7 +719,7 @@ block     = "{" { stmt } "}" ;
 args      = "(" [ list(expr) ] ")" ;
 member    = ":" compName "." id ;
 access    = ( id | name [ typeArgs ] args | "event" "." id | enumValue | "(" expr ")" )
-            { member [ args ] | "." ("source" | "target") "(" ")" } ;
+            { member [ args ] | "." id | "[" expr "]" | "." ("source" | "target") "(" ")" } ;
 exists    = "exists" expr "-[" [id] ":" name "]->" expr [ "where" expr ] ;
 collection = ("exists" | "count") candidates
            | ("forall" | "sum" | "min" | "max") candidates "{" expr "}" ;

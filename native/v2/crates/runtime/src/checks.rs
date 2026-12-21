@@ -176,10 +176,36 @@ impl Checks<'_> {
                 Ok(())
             }
             Value::Map(fields) => {
+                if let Some(inner) = ty
+                    .strip_prefix("map(str,")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    // 键来自请求，可能含隐私信息；诊断仅报告稳定键序中的位置，不回显键。
+                    for (index, child) in fields.values().enumerate() {
+                        let start = self.path.len();
+                        self.path.push_str(&format!("[#{index}]"));
+                        self.child(child, inner, depth + 1)?;
+                        self.path.truncate(start);
+                    }
+                    return Ok(());
+                }
                 let name = ty
                     .strip_prefix("record(")
                     .and_then(|t| t.strip_suffix(')'))
                     .ok_or_else(invalid)?;
+                if let Some(branches) = self.packs.value_unions.get(name) {
+                    if fields.len() != 1 {
+                        return Err(invalid());
+                    }
+                    let (key, child) = fields.first_key_value().ok_or_else(invalid)?;
+                    let target = branches.get(key).ok_or_else(invalid)?;
+                    let start = self.path.len();
+                    self.path.push('.');
+                    self.path.push_str(key);
+                    self.child(child, &format!("record({target})"), depth + 1)?;
+                    self.path.truncate(start);
+                    return Ok(());
+                }
                 let spec = self.packs.value_types.get(name).ok_or_else(invalid)?;
                 self.object(
                     fields,

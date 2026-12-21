@@ -113,6 +113,7 @@ fn enum_narrowed(mut ty: &str, before: &EnumTable, after: &EnumTable) -> bool {
     while let Some(inner) = ty
         .strip_prefix("optional(")
         .or_else(|| ty.strip_prefix("list("))
+        .or_else(|| ty.strip_prefix("map(str,"))
         .and_then(|s| s.strip_suffix(')'))
     {
         ty = inner;
@@ -312,6 +313,11 @@ impl Plan {
         budget: &mut BudgetMeter,
     ) -> ResultOf<()> {
         // 同名值类型的布局变化不会改变外层字段的类型字符串，不能误判为兼容升级。
+        for (name, branches) in &before.value_unions {
+            if after.value_unions.get(name) != Some(branches) {
+                return Err(invalid(format!("changing union {name} is unsupported")));
+            }
+        }
         for (name, old) in &before.value_types {
             if after
                 .value_types

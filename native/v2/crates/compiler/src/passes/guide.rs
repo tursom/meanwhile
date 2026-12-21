@@ -54,9 +54,19 @@ pub(super) fn resolve(packs: &Packages, doc: &BlueprintDoc, g: &mut PackGuide) -
     }
     for (name, guide) in std::mem::take(&mut g.components) {
         let path = format!("guide.components.{name}");
-        let full = packs.component(doc, &name).map_err(|e| at(e, doc, &path))?;
+        let full = packs
+            .resolve(doc, &name, |owner, local| {
+                owner.components.contains_key(local)
+                    || (owner.value_types.contains_key(local)
+                        && (!local.contains("::") || owner.pack.id == doc.pack.id))
+            })
+            .map_err(|e| at(e, doc, &path))?;
         let (owner, key) = full.rsplit_once('.').unwrap();
-        let fields = &packs.docs[owner].components[key].fields;
+        let owner = packs.docs[owner];
+        let fields = match owner.components.get(key) {
+            Some(component) => &component.fields,
+            None => &owner.value_types[key].fields,
+        };
         for field in guide.fields.keys() {
             if !fields.contains_key(field) {
                 return Err(at(

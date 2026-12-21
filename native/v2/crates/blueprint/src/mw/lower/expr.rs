@@ -59,6 +59,9 @@ impl Lower<'_> {
 
     fn check_call(&mut self, e: &Expr) -> Result<()> {
         let name = e.name.as_str();
+        if name.starts_with("__mw_generic_recipe_call_") {
+            return Ok(());
+        }
         if name == "random" && !self.symbols.contains_key(name) {
             return Err(e
                 .span
@@ -131,10 +134,17 @@ impl Lower<'_> {
         }
         match e.kind {
             "literal" => out.push_str(name),
+            "key" => {
+                out.push_str("__mw_key(");
+                self.render_into(&e.args[0], scope, 0, out)?;
+                out.push_str(", ");
+                self.render_into(&e.args[1], scope, 0, out)?;
+                out.push(')');
+            }
             "member" => {
                 out.push_str("__mw_member(");
                 self.render_into(&e.args[0], scope, 0, out)?;
-                write!(out, ", \"{name}\")").unwrap();
+                write!(out, ", {})", json!(name)).unwrap();
             }
             "enum" => {
                 // Both parts contain only identifiers and package separators.

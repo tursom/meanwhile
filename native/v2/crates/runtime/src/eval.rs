@@ -244,10 +244,35 @@ fn validate_nested(
     }
     match value {
         Value::Map(fields) => {
+            if let Some(inner) = ty
+                .strip_prefix("map(str,")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                // 字典没有固定键集合；不能跳过子项的枚举成员、值模式与引用可见性。
+                for child in fields.values() {
+                    validate_nested(child, inner, enums, packs, visible, depth + 1)?;
+                }
+                return Ok(());
+            }
             let name = ty
                 .strip_prefix("record(")
                 .and_then(|s| s.strip_suffix(')'))
                 .ok_or_else(bad)?;
+            if let Some(branches) = packs.and_then(|p| p.value_unions.get(name)) {
+                if fields.len() != 1 {
+                    return Err(bad());
+                }
+                let (key, child) = fields.first_key_value().ok_or_else(bad)?;
+                let target = branches.get(key).ok_or_else(bad)?;
+                return validate_nested(
+                    child,
+                    &format!("record({target})"),
+                    enums,
+                    packs,
+                    visible,
+                    depth + 1,
+                );
+            }
             let spec = packs
                 .and_then(|p| p.value_types.get(name))
                 .ok_or_else(bad)?;

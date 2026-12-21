@@ -1,0 +1,38 @@
+// mwc check docs/v2/examples/api_catalog.mw --dep docs/v2/examples/api_shared.mw
+pack demo.media @1
+use demo.shared @1
+
+component Image { url: str, check Link: len(url) > 0 }
+component Video { seconds: int, check Duration: seconds > 0 }
+component Media = Image | Video
+
+component Card {
+    preview: Media,
+    prices: Map<str, int?>,
+    region: str,
+    check RegionListed: contains(prices, region) and coalesce(prices[region], 0) >= 0
+}
+
+component Catalog on node {
+    feed: demo.shared::Feed<Card>,
+    featured: Card,
+}
+
+node catalog {
+    Catalog {
+        feed: { result: { data: { items: [], total: 0 } } },
+        featured: { preview: { image: { url: "cover" } }, prices: { east: 900, west: null }, region: "east" },
+    }
+}
+
+action Replace(catalog: node, featured: Card) requires write {
+    set catalog:Catalog.featured = featured
+}
+
+view Detail(catalog: node, region: str) {
+    project {
+        preview: catalog:Catalog.featured.preview,
+        price: catalog:Catalog.featured.prices[region],
+        total: catalog:Catalog.feed.result.data.total,
+    }
+}

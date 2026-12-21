@@ -70,6 +70,7 @@ fn candidate_only(op: &ExprOp) -> bool {
         LoadConst(..)
             | LoadSlot(_, SlotRef::Param(_))
             | Member(..)
+            | MapGet(..)
             | Add(..)
             | Sub(..)
             | Mul(..)

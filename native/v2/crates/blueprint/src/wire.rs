@@ -57,6 +57,18 @@ where
     d.deserialize_map(Unique(std::marker::PhantomData))
 }
 
+// 两层映射都要拒绝重复键；普通 BTreeMap 反序列化会静默覆盖同名分支。
+pub(super) fn unions<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Branches(#[serde(deserialize_with = "unique_map")] BTreeMap<String, String>);
+    Ok(unique_map::<D, Branches>(d)?
+        .into_iter()
+        .map(|(k, v)| (k, v.0))
+        .collect())
+}
+
 // Internally tagged enums buffer the map before decoding its fields. This loses
 // serde_json's usual conversion of decimal object keys back to CompTypeId.
 pub fn action_components<'de, D, C, E>(d: D) -> Result<BTreeMap<C, BTreeMap<String, E>>, D::Error>
@@ -106,6 +118,15 @@ fn invalid(message: impl Into<String>) -> KernelError {
     KernelError::new(ErrorCode::SchemaInvalid, message)
 }
 
+impl ValueTemplate {
+    /// 跨包展开按结构化蓝图的体积计费，调用方无需依赖具体的序列化库。
+    pub fn expansion_bytes(&self) -> Result<usize, KernelError> {
+        serde_json::to_vec(self)
+            .map(|data| data.len())
+            .map_err(|_| invalid("invalid value template"))
+    }
+}
+
 impl FieldSchema {
     pub fn in_bounds(&self, value: &Value) -> bool {
         if *value == Value::Null {
@@ -148,6 +169,15 @@ impl FieldSchema {
                 } else {
                     literal(t, v)
                 };
+            }
+            if let Some(t) = inner("map(str,") {
+                return v
+                    .as_object()
+                    .ok_or_else(bad)?
+                    .iter()
+                    .map(|(key, item)| Ok((key.clone(), literal(t, item)?)))
+                    .collect::<Result<BTreeMap<_, _>, _>>()
+                    .map(Value::Map);
             }
             if let Some(t) = inner("list(") {
                 return v
@@ -252,6 +282,11 @@ impl BlueprintDoc {
             .strip_prefix(&format!("{}.", self.pack.id))
             .unwrap_or(rule);
         let mut path = key.replace('[', ".").replace(']', "");
+        if let Some(template) = mw::template_path(&path) {
+            if self.spans.contains_key(&template) {
+                path = template;
+            }
+        }
         let (line, col) = loop {
             if let Some(pos) = self.spans.get(&path) {
                 break *pos;

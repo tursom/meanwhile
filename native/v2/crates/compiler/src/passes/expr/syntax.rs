@@ -4,7 +4,7 @@ pub(super) const MAX_DEPTH: usize = 64;
 pub(super) const NOT_POWER: u8 = 3;
 pub(super) const NEG_POWER: u8 = 7;
 
-pub(super) fn tokens(mut input: &str) -> Parsed<Vec<&str>> {
+pub(in crate::passes) fn tokens(mut input: &str) -> Parsed<Vec<&str>> {
     let mut result = vec![];
     while !input.is_empty() {
         input = input.trim_start();
@@ -238,7 +238,8 @@ pub(super) fn builtin(
         ("str", _) => return Err(bad("str expects one number, bool, str or enum")),
         ("clamp", [a, b, c]) if a.numeric() && a == b && b == c => (Clamp, a.clone()),
         ("abs", [x]) if x.numeric() => (Abs, x.clone()),
-        ("len", [Str | Literals(_) | List(_)]) => (Len, Int),
+        ("len", [Str | Literals(_) | List(_) | Map(_)]) => (Len, Int),
+        ("contains", [Map(_), Str | Literals(_)]) => (Contains, Bool),
         ("contains", [Str | Literals(_), Str | Literals(_)]) => (Contains, Bool),
         ("contains", [List(inner), x]) if inner.accepts(x, enums) => (Contains, Bool),
         ("starts_with", [Str | Literals(_), Str | Literals(_)]) => (StartsWith, Bool),

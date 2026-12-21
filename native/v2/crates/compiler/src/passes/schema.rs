@@ -36,6 +36,7 @@ pub(super) enum Ty {
     Ref(TargetKind),
     Optional(Box<Ty>),
     List(Box<Ty>),
+    Map(Box<Ty>),
 }
 
 impl Ty {
@@ -61,6 +62,8 @@ impl Ty {
                     Optional(Box::new(ty))
                 } else if let Some(inner) = wrapped("list(") {
                     List(Box::new(Self::parse(inner)?))
+                } else if let Some(inner) = wrapped("map(str,") {
+                    Map(Box::new(Self::parse(inner)?))
                 } else if let Some(name) = wrapped("record(") {
                     Record(name.to_owned())
                 } else if s.contains('.') && s.split('.').all(ident) {
@@ -87,7 +90,7 @@ impl Ty {
     pub fn mark_source(&mut self) {
         match self {
             Self::Enum(ty) => Arc::make_mut(ty).source = true,
-            Self::Optional(inner) | Self::List(inner) => inner.mark_source(),
+            Self::Optional(inner) | Self::List(inner) | Self::Map(inner) => inner.mark_source(),
             _ => {}
         }
     }
@@ -95,7 +98,7 @@ impl Ty {
     pub fn source_enum(&self) -> bool {
         match self {
             Self::Enum(ty) => ty.source,
-            Self::Optional(inner) | Self::List(inner) => inner.source_enum(),
+            Self::Optional(inner) | Self::List(inner) | Self::Map(inner) => inner.source_enum(),
             _ => false,
         }
     }
@@ -104,7 +107,7 @@ impl Ty {
         match self {
             // 值内部也可能含引用；索引过滤器不得绕过引用可见性限制。
             Self::Ref(_) | Self::Record(_) => true,
-            Self::Optional(inner) | Self::List(inner) => inner.contains_ref(),
+            Self::Optional(inner) | Self::List(inner) | Self::Map(inner) => inner.contains_ref(),
             _ => false,
         }
     }
@@ -180,6 +183,7 @@ pub(super) fn validate_field(field: &FieldSchema, enums: &EnumTable) -> Check<()
                 .get(&ty.name)
                 .is_some_and(|spec| spec.values.contains(v)),
             (Ty::List(inner), Value::List(items)) => items.iter().all(|v| members(inner, v, enums)),
+            (Ty::Map(inner), Value::Map(items)) => items.values().all(|v| members(inner, v, enums)),
             _ => true,
         }
     }
@@ -286,9 +290,10 @@ pub(super) fn layout(
 
 pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()> {
     let mut components = BTreeMap::new();
-    // 只对必填单值边拓扑排序：列表可以为空，可空字段可以为 null，
-    // 两者都为递归提供终点，不在编译时展开整个类型图。
+    // 必填单值边才需要证明可构造性。记录要求所有依赖可终止，联合只需一条分支可终止。
+    // 反向传播避免递归展开，也允许 Tree = Leaf | Branch、Branch.child: Tree。
     let mut required = BTreeMap::new();
+    let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (name, spec) in &plan.value_types {
         let (owner, path) = name.rsplit_once('.').unwrap();
         fields(
@@ -307,19 +312,48 @@ pub(super) fn validate(packs: &Packages, plan: &mut CompiledPackSet) -> Check<()
                 next.insert(target);
             }
         }
-        required.insert(name.as_str(), next);
+        required.insert(name.as_str(), next.len());
+        for target in next {
+            parents.entry(target).or_default().push(name);
+        }
     }
-    dag::topo(&required).map_err(|(from, to)| {
+    for (name, branches) in &plan.value_unions {
+        required.insert(name.as_str(), 1);
+        for target in branches.values() {
+            parents.entry(target).or_default().push(name);
+        }
+    }
+    let mut ready: Vec<_> = required
+        .iter()
+        .filter_map(|(&name, &n)| (n == 0).then_some(name))
+        .collect();
+    while let Some(name) = ready.pop() {
+        for &parent in parents.get(name).into_iter().flatten() {
+            let count = required.get_mut(parent).unwrap();
+            if *count != 0 {
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(parent);
+                }
+            }
+        }
+    }
+    if let Some((&from, _)) = required.iter().find(|(_, count)| **count != 0) {
         let (owner, path) = from.rsplit_once('.').unwrap();
-        at(
+        let section = if plan.value_unions.contains_key(from) {
+            "value_unions"
+        } else {
+            "value_types"
+        };
+        return Err(at(
             error(
                 ErrorCode::CycleDetected,
-                format!("required value cycle: {from} -> {to}"),
+                format!("required value cycle: {from} has no finite construction"),
             ),
             packs.docs[owner],
-            &format!("value_types.{path}"),
-        )
-    })?;
+            &format!("{section}.{path}"),
+        ));
+    }
     for &doc in &packs.order {
         for (path, names) in [
             ("components", doc.components.keys().collect::<Vec<_>>()),

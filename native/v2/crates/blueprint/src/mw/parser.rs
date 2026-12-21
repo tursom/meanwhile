@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod declarations;
 mod expr;
-mod generics;
+pub(super) mod generics;
 mod statements;
 #[cfg(test)]
 mod tests;
@@ -35,6 +35,7 @@ struct Unit {
     reactions: usize,
     qualifier_budget: usize,
     generic_budget: usize,
+    templates: generics::Templates,
 }
 
 impl Unit {
@@ -52,6 +53,7 @@ impl Unit {
             reactions: 0,
             qualifier_budget: 8 << 20,
             generic_budget: 200_000,
+            templates: generics::Templates::default(),
         }
     }
 
@@ -82,6 +84,7 @@ pub(super) fn standalone(tokens: &[Token<'_>], models: Option<&mut Vec<Model>>) 
     let mut parser = Parser::new(tokens, &mut unit, Mode::Standalone)?;
     parser.models = models;
     parser.document(None)?;
+    unit.instantiate(Mode::Standalone)?;
     Ok(unit.finish())
 }
 
@@ -110,6 +113,7 @@ pub(super) fn package(
         parser.models = models.as_deref_mut();
         parser.document(None)?;
     }
+    unit.instantiate(Mode::Member(files))?;
     Ok(unit.finish())
 }
 
@@ -179,7 +183,10 @@ struct Parser<'t, 'a> {
     models: Option<&'t mut Vec<Model>>,
     source_items: Option<&'t mut Vec<SourceItem>>,
     // 只在泛型声明的类型位置替换，绝不改写同名字段、变量或字符串。
-    type_args: Vec<(String, &'static str)>,
+    type_args: Vec<(String, String)>,
+    probing_template: bool,
+    used_parameters: BTreeSet<String>,
+    field_scope: Option<String>,
     // `param.field` 与枚举符号的词法形状相同；参数名在声明体内优先。
     parameters: BTreeSet<String>,
 }
@@ -204,6 +211,9 @@ impl<'t, 'a> Parser<'t, 'a> {
             models: None,
             source_items: None,
             type_args: Vec::new(),
+            probing_template: false,
+            used_parameters: BTreeSet::new(),
+            field_scope: None,
             parameters: BTreeSet::new(),
         })
     }
@@ -247,7 +257,7 @@ impl<'t, 'a> Parser<'t, 'a> {
         self.note(role);
         let name = self.name()?;
         if matches!(role, SourceRole::Component | SourceRole::Type) && self.text() == "<" {
-            self.specialization(&name)
+            self.specialization_at(&name, 0, role == SourceRole::Type)
         } else {
             Ok(name)
         }
@@ -427,6 +437,32 @@ impl<'t, 'a> Parser<'t, 'a> {
             .and_then(|s| s.strip_suffix(')'))
             .unwrap_or(ty);
         let span = self.here().span;
+        if self.eat("{") {
+            if depth >= MAX_DEPTH {
+                return Err(span.error("source nesting limit exceeded"));
+            }
+            let element = ty
+                .strip_prefix("map(str,")
+                .and_then(|s| s.strip_suffix(')'))
+                .ok_or_else(|| span.error("map default requires a Map type"))?;
+            let mut values = Map::new();
+            self.items("}", |p, token| {
+                let key = if token.text.starts_with(['\'', '"']) {
+                    p.string()?
+                } else {
+                    p.ident()?.to_owned()
+                };
+                p.expect(":")?;
+                if values
+                    .insert(key, p.default_value(element, depth + 1)?)
+                    .is_some()
+                {
+                    return Err(token.span.error("duplicate map key"));
+                }
+                Ok(())
+            })?;
+            return Ok(Value::Object(values));
+        }
         if self.eat("[") {
             if depth >= MAX_DEPTH {
                 return Err(span.error("source nesting limit exceeded"));
@@ -497,17 +533,48 @@ impl<'t, 'a> Parser<'t, 'a> {
     }
 
     fn type_name(&mut self) -> PResult<String> {
+        let ty = self.nested_type(0)?;
+        self.note(SourceRole::TypeEnd);
+        Ok(ty)
+    }
+
+    // 容器嵌套共享同一深度上限。只在完整字段类型末尾发 TypeEnd，避免编辑器把键类型
+    // 当作整个字段。Map 使用已有字符串键值编码，不把字典误当成一组固定的组件字段。
+    fn nested_type(&mut self, depth: usize) -> PResult<String> {
         let mut lists = 0;
         while self.text() == "[" {
-            if lists >= MAX_DEPTH {
+            if depth + lists >= MAX_DEPTH {
                 return Err(self.here().span.error("source nesting limit exceeded"));
             }
             self.pos += 1;
             lists += 1;
         }
-        let mut name = self.reference(SourceRole::Type)?;
-        if let Some(concrete) = self.type_arg(&name) {
-            name = concrete.to_owned();
+        self.note(SourceRole::Type);
+        let mut name = self.name()?;
+        if self.text() == "<" && name == "Map" {
+            if depth + lists >= 32 {
+                return Err(self.here().span.error("map nesting limit exceeded"));
+            }
+            self.expect("<")?;
+            let key = self.here();
+            let raw = self.ident()?;
+            if self.type_arg(raw).unwrap_or(raw) != "str" {
+                return Err(key.span.error("Map keys must have type str"));
+            }
+            self.expect(",")?;
+            let value = self.nested_type(depth + lists + 1)?;
+            self.expect(">")?;
+            name = format!("map(str,{value})");
+        } else if self.text() == "<" {
+            name = self.specialization_at(&name, depth + lists, true)?;
+        } else if let Some(concrete) = self.type_arg(&name) {
+            let arg = concrete.to_owned();
+            if self.probing_template {
+                self.used_parameters.insert(name);
+            } else {
+                self.guard_argument_scope(&arg)?;
+            }
+            name = arg;
         }
         if matches!(name.as_str(), "node" | "edge") {
             name = format!("ref({name})");
@@ -517,7 +584,6 @@ impl<'t, 'a> Parser<'t, 'a> {
                 name = format!("optional({name})");
             }
             if lists == 0 {
-                self.note(SourceRole::TypeEnd);
                 return Ok(name);
             }
             self.expect("]")?;

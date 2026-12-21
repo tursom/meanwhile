@@ -296,7 +296,7 @@ impl<'a> Lower<'a, '_> {
                         && comp
                             .fields
                             .get(key)
-                            .is_none_or(|f| f.ty.contains("record(")))
+                            .is_none_or(|f| f.ty.contains("record(") || f.ty.contains("map(")))
                 {
                     return Err(at(
                         invalid(format!("invalid order field {key}")),

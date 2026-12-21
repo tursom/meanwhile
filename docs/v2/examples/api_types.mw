@@ -1,0 +1,61 @@
+// mwc check docs/v2/examples/api_types.mw
+pack demo.catalog @1
+
+component Response<T> {
+    code: int = 0,
+    data: T,
+    check Success: code == 0
+}
+
+component Page<T> {
+    items: [T],
+    total: int,
+    check Total: total >= len(items)
+}
+
+component Price {
+    cents: int,
+    check NonNegative: cents >= 0
+}
+
+component GameCard {
+    id: int,
+    prices: Map<str, Price>,
+    ratings: Map<str, Map<str, str>> = {},
+}
+
+component Snapshot on node {
+    component Window { days: int }
+    window: Window,
+    result: Response<Page<GameCard>>,
+    quotes: Map<str, Price>,
+}
+
+guide {
+    components: {
+        GameCard: { fields: { prices: "按地区列出售价" } },
+        Page<GameCard>: { fields: { total: "游戏总数" } },
+        Snapshot.Window: { fields: { days: "统计天数" } },
+    }
+}
+
+node sample {
+    Snapshot {
+        window: { days: 7 },
+        result: { data: { total: 1, items: [{ id: 42, prices: {} }] } },
+        quotes: { "cn.web": { cents: 500 } },
+    }
+}
+
+action Replace(sample: node, result: Response<Page<GameCard>>) requires write {
+    set sample:Snapshot.result = result
+}
+
+view Detail(sample: node) {
+    project {
+        result: sample:Snapshot.result,
+        count: len(sample:Snapshot.result.data.items),
+        hasQuote: contains(sample:Snapshot.quotes, "cn.web"),
+        cents: sample:Snapshot.quotes["cn.web"].cents,
+    }
+}
