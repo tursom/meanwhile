@@ -64,7 +64,10 @@ impl Lower<'_> {
                 .span
                 .error("random requires a separate let binding in an action or reaction"));
         }
-        if name.rsplit('.').next().unwrap().starts_with("__mw_") || matches!(name, "has" | "get") {
+        let local = name.rsplit('.').next().unwrap();
+        if (local.starts_with("__mw_") && !local.starts_with(super::super::GENERIC_PREFIX))
+            || matches!(name, "has" | "get")
+        {
             return Err(e.span.error(format!("not a source function: {name}")));
         }
         if name == "choose" {
@@ -84,6 +87,9 @@ impl Lower<'_> {
                 // Existing local functions named str take priority over the cast.
                 if name == "str" {
                     return Ok(());
+                }
+                if let Some(message) = super::super::unknown_specialization(name) {
+                    return Err(e.span.error(message));
                 }
                 return Err(e.span.error(format!(
                     "unknown local function {name}; qualify dependency names with ::"

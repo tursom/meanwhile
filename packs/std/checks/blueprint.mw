@@ -1,0 +1,29 @@
+// 通用纯校验。调用方决定拒绝、过滤还是只投影结果；不会自动拦截组件写入。
+pack std.checks @1
+
+// 端点均包含；null 只表示该侧无界。每次调用都在同一数值域中比较，不转换精度。
+fn within<T: number>(value: T, lower: T?, upper: T?) -> bool {
+    return coalesce(lower, value) <= value and value <= coalesce(upper, value)
+}
+
+// 单独检查配置，区分“范围本身倒置”和“输入不在范围内”。
+fn ordered<T: number>(lower: T?, upper: T?) -> bool {
+    return lower == null or upper == null or min_non_null(lower, upper) == lower
+}
+
+// 复用同一组上下界时才需要目录节点。固定范围直接使用 within，不分配实体。
+component Range<T: number> on node {
+    lower: T? = null,
+    upper: T? = null,
+}
+
+// 成员调用目前只在定义包内解析；对外提供有存在性检查的普通函数。
+fn includes<T: number>(value: T) on Range<T> -> bool {
+    return within<T>(value, self:Range<T>.lower, self:Range<T>.upper)
+}
+
+fn accepts<T: number>(rule: node, value: T) -> bool {
+    return rule has Range<T> and rule:Range<T>.includes(value)
+}
+
+fn nonEmpty(value: str) -> bool { return len(value) > 0 }

@@ -15,6 +15,26 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 
+// 命名在定义和跨包调用两端都必须可独立计算，不能依赖包的装载顺序。
+const GENERIC_PREFIX: &str = "__mw_generic_";
+
+// 在调用点报告作者写的实例，避免让用户猜测内部符号的编码。外部文档也可能
+// 来自 SDK，不能假定长度或 UTF-8 边界有效。
+fn unknown_specialization(name: &str) -> Option<String> {
+    let (pack, local) = name.rsplit_once('.').unwrap_or(("", name));
+    let (len, rest) = local.strip_prefix(GENERIC_PREFIX)?.split_once('_')?;
+    let (base, types) = rest.split_at_checked(len.parse().ok()?)?;
+    let types = types.strip_prefix('_')?.replace('_', ", ");
+    let prefix = if pack.is_empty() {
+        String::new()
+    } else {
+        format!("{pack}::")
+    };
+    Some(format!(
+        "no specialization {prefix}{base}<{types}>; check type arguments and bounds"
+    ))
+}
+
 pub use lexer::{lex, number_len, Token, TokenKind};
 pub use source::{
     analyze_member, analyze_member_at, analyze_source, SourceAnalysis, SourceItem, SourceRole,
@@ -230,7 +250,10 @@ pub fn check_calls(docs: &[Document]) -> Result<(), (usize, Diagnostic)> {
                 continue;
             }
             let Some(pred) = dep.and_then(|d| d.doc["predicates"].get(local)) else {
-                return Err(fail(format!("unknown function {}", call.name)));
+                return Err(fail(
+                    unknown_specialization(&call.name)
+                        .unwrap_or_else(|| format!("unknown function {}", call.name)),
+                ));
             };
             let params = pred["params"].as_object();
             let arity = params.map_or(0, serde_json::Map::len);

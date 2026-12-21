@@ -15,6 +15,7 @@ mwc check tests/sdk/fixtures/battle.mw
 mwc export tests/sdk/fixtures/battle.mw > battle.json
 mwc check --packs packs --summary
 mwc check docs/v2/examples/survey/reading.mw --dep packs/std/math/blueprint.mw
+mwc check docs/v2/examples/generics.mw --dep packs/std/checks/blueprint.mw
 mwc check docs/v2/examples/withdrawal.mw
 mwc check docs/v2/examples/withdrawal_checks.mw --dep docs/v2/examples/withdrawal.mw
 mwc inspect docs/v2/examples/withdrawal.mw --field Withdrawal.status
@@ -256,7 +257,36 @@ view Measure(x: float, y: float, samples: int) {
 | `is_close(a,b,rel,abs)` | 两容差非负，判断 `\|a-b\| ≤ max(abs, rel * max(\|a\|, \|b\|))` |
 | `PI`、`E`、`TAU`、`SQRT_2`、`LN_2`、`LN_10` | 零参数 `float` 常量，限定名后可省略 `()` |
 
-`native fn` 没有函数体。只有注册包能声明匹配的函数，`number` 只在这些签名中代表同一个数值域。标准文档以 `natives` 存储位置类型数组和返回类型；编译器检查完整签名和依赖可见性，直接生成 VM 内建调用，不查找外部代码。使用新语法需同步升级 `mwc`、`meanwhile_v2` 和客户端。
+`native fn` 没有函数体。只有注册包能声明匹配的函数，`number` 在原生签名中代表同一个数值域。标准文档以 `natives` 存储位置类型数组和返回类型；编译器检查完整签名和依赖可见性，直接生成 VM 内建调用，不查找外部代码。使用新语法需同步升级 `mwc`、`meanwhile_v2` 和客户端。
+
+### 有限类型集合上的泛型
+
+组件、普通函数和组件的纯成员函数可以声明一至两个类型参数，调用时显式指定。用 [std.checks](../../packs/std/checks/blueprint.mw) 的 `within` 复用上下界规则：
+
+```mw
+pack demo.window @1
+use std.checks @1
+
+component Window<T: number> on node { first: T, last: T }
+
+fn covers<T: number>(x: T) on Window<T> -> bool {
+    return std.checks::within<T>(x, self:Window<T>.first, self:Window<T>.last)
+}
+
+node example { Window<int> { first: 1, last: 7300 } }
+
+view Test(item: node, days: int) {
+    project where item has Window<int> { ok: item:Window<int>.covers(days) }
+}
+```
+
+- `T: number` 限定为 `int`、`float`、`decimal`、`rational`；`T` 不写约束时还包括 `str`、`bool`、`node`、`edge`。`number` 本身不是字段类型。`Pair<A, B: number>` 中只有 B 限定为数值。实参按声明次序绑定，不隐式转换，也不从值参数猜测类型。
+- 可以在声明体中用 `T?`、`[T]`、`[T?]`，或将 `T` 传给另一项泛型。`Range<int>` 和 `Range<float>` 是两种组件，可挂在同一实体，不共享值。类型实参不接受列表、可空类型、枚举、另一个泛型实例或组件值；`node` 仍是引用。`action`、`event`、`view` 等未增加类型形参。
+- 接收组件决定成员实现。例中的 `.covers(days)` 已经选定 `Window<int>`，不用给成员再传类型实参。跨包仍以 `包::函数<类型>(...)` 或 `包::组件<类型>` 引用，不允许跨包调用成员。`std.checks::accepts<int>(rule, days)` 在节点没有 `Range<int>` 时返回假；`within<int>(days, 1, null)` 只有下界。普通函数不自动拦截写入，也不取代存储字段 `min/max`。
+- `mwc` 检查全部允许的具体实例，包括未调用的实例。每项声明最多 64 个实例，每个包按泛型体展开后的有效词元累计上限 200,000。类型参数只在类型位置替换。`__mw_generic_` 保留给内部符号；具体短名受 128 字节上限约束。
+- `mwc export` 仍输出普通 `meanwhile.blueprint/2`，实例名由声明名和有序类型实参确定，和调用顺序无关。工具读标准文档中的实际名称，不自行拼接内部名称。旧编译器不能解析新源码；处理源码、打包或生成协议时使用新 `mwc`。这不是运行时泛型或新的值编码。已有工作区锁不会自动升级。
+
+完整运行样例：[同一实体上的两个区间](examples/generics.mw)。
 
 ### 组件成员与静态解析
 
@@ -547,6 +577,9 @@ view Clock(clock: node) {
 file      = "pack" path "@" uint { "use" path "@" uint } { decl } EOF ;
 path      = id { "." id } ;
 name      = [ path "::" ] id ;
+typeVars  = "<" list(id [ ":" "number" ]) ">" ;
+typeArgs  = "<" list(id) ">" ;
+compName  = name [ typeArgs ] ;
 type      = ( name | "[" type "]" ) [ "?" ] ;
 params    = "(" [ list(id ":" type) ] ")" ;
 record    = "{" [ list(id [ ":" expr ]) ] "}" ;
@@ -561,8 +594,8 @@ property  = ("invariant" | "cover") id [ bindings ] ":" expr
 entity    = "node" id [ "id" expr ] "{" { name record } "}"
           | "edge" id "from" expr "to" expr [ "id" expr ] "{" name record { name record } "}" ;
 native    = "native" "fn" id params "->" type ;
-component = "component" id "on" ("node" | "edge" | "any") [ "indexed" ]
-            [ "requires" list(name) ] "{" [ list(field) ] "}" ;
+component = "component" id [ typeVars ] "on" ("node" | "edge" | "any") [ "indexed" ]
+            [ "requires" list(compName) ] "{" [ list(field) ] "}" ;
 facet     = "facet" id ("ordinary" | "privileged") "{" [ list(field) ] "}" ;
 field     = id ":" type [ "min" int ] [ "max" int ] [ "=" (literal | enumValue) ] ;
 enum      = ( [ "open" ] "enum" id | "extend" "enum" name ) "{" list(enumItem) "}" ;
@@ -571,14 +604,14 @@ enumValue = [ name ] "." id ;
 index     = "index" id "on" name [ "where" expr ] "order" "by" "(" list(id) ")" ;
 hook      = "hook" id params "->" type "reduce" id ;
 event     = "event" id params ;
-function  = "fn" id params [ "on" id ] result ;
+function  = "fn" id [ typeVars ] params [ "on" id [ typeArgs ] ] result ;
 result    = "->" type "{" "return" expr "}" ;
 action    = "action" id params [ "on" id ] "requires" perm "{" [ actionGuide ] { "guard" expr [ "else" string ] } { stmt } "}" ;
 reaction  = "on" name [ "when" expr ] block ;
 block     = "{" { stmt } "}" ;
 args      = "(" [ list(expr) ] ")" ;
-member    = ":" name "." id ;
-access    = ( id | name args | "event" "." id | enumValue | "(" expr ")" )
+member    = ":" compName "." id ;
+access    = ( id | name [ typeArgs ] args | "event" "." id | enumValue | "(" expr ")" )
             { member [ args ] | "." ("source" | "target") "(" ")" } ;
 exists    = "exists" expr "-[" [id] ":" name "]->" expr [ "where" expr ] ;
 collection = ("exists" | "count") candidates
@@ -700,7 +733,7 @@ for grant in operator -> ReviewGrant scan 101 limit 100 {
 
 - `exists` 不引入新节点，只在过滤条件中绑定候选边；无需引用边时写 `-[:ReviewGrant]->`。命中即可短路，只有在授权视图内完整排除候选后才能返回假。预算耗尽而结果未定时拒绝执行，不能让 `not exists` 因截断而放行。
 - 边遍历用索引组件选边，沿 `->` 取出边，沿 `<-` 取入边。相同端点间的不同边分别处理，需要对端时显式调用 `grant.target()` 或 `grant.source()`。保留 `scan`、`limit` 和不完整结果拒绝执行的规则。0.1 的 `for node in …` 是邻居遍历，不得悄悄改为按边执行；边绑定使用非保留的变量名。
-- 只支持单跳存在性判断，不支持嵌套 `exists`、在索引条件中读取关系、完整 Cypher、基础类型扩展、Trait 或泛型。按边执行使用独立循环指令，不从邻居去重后的结果还原边。
+- 只支持单跳存在性判断，不支持嵌套 `exists`、在索引条件中读取关系、完整 Cypher、基础类型扩展或 Trait。按边执行使用独立循环指令，不从邻居去重后的结果还原边。
 
 ### 8.2 条件分支统一用 `match`
 

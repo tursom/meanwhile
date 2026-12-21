@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod declarations;
 mod expr;
+mod generics;
 mod statements;
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,7 @@ struct Unit {
     initializers: Body,
     reactions: usize,
     qualifier_budget: usize,
+    generic_budget: usize,
 }
 
 impl Unit {
@@ -49,6 +51,7 @@ impl Unit {
             initializers: Vec::new(),
             reactions: 0,
             qualifier_budget: 8 << 20,
+            generic_budget: 200_000,
         }
     }
 
@@ -175,6 +178,8 @@ struct Parser<'t, 'a> {
     // Only verify::parse requests models and their synthetic declarations.
     models: Option<&'t mut Vec<Model>>,
     source_items: Option<&'t mut Vec<SourceItem>>,
+    // 只在泛型声明的类型位置替换，绝不改写同名字段、变量或字符串。
+    type_args: Vec<(String, &'static str)>,
 }
 
 impl<'t, 'a> Parser<'t, 'a> {
@@ -196,6 +201,7 @@ impl<'t, 'a> Parser<'t, 'a> {
             pending: BTreeMap::new(),
             models: None,
             source_items: None,
+            type_args: Vec::new(),
         })
     }
 
@@ -236,7 +242,12 @@ impl<'t, 'a> Parser<'t, 'a> {
 
     fn reference(&mut self, role: SourceRole) -> PResult<String> {
         self.note(role);
-        self.name()
+        let name = self.name()?;
+        if role == SourceRole::Component && self.text() == "<" {
+            self.specialization(&name)
+        } else {
+            Ok(name)
+        }
     }
 
     fn peek(&self, offset: usize) -> Token<'a> {
@@ -294,6 +305,9 @@ impl<'t, 'a> Parser<'t, 'a> {
         }
         if t.text.len() > 128 {
             return Err(t.span.error("identifier exceeds 128 UTF-8 bytes"));
+        }
+        if t.text.starts_with(super::GENERIC_PREFIX) {
+            return Err(t.span.error("reserved specialization identifier"));
         }
         self.pos += 1;
         Ok(t.text)
@@ -489,6 +503,9 @@ impl<'t, 'a> Parser<'t, 'a> {
             lists += 1;
         }
         let mut name = self.reference(SourceRole::Type)?;
+        if let Some(concrete) = self.type_arg(&name) {
+            name = concrete.to_owned();
+        }
         if matches!(name.as_str(), "node" | "edge") {
             name = format!("ref({name})");
         }

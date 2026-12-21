@@ -485,8 +485,29 @@ impl Parser<'_, '_> {
         } else {
             self.ident()?.to_owned()
         };
+        if matches!(kind, "component" | "fn") && self.text() == "<" {
+            return self.generic_declaration(kind, section, &name, span);
+        }
+        self.named_declaration(kind, section, &name, span, false)
+    }
+
+    pub(super) fn named_declaration(
+        &mut self,
+        kind: &str,
+        section: &str,
+        base: &str,
+        span: Span,
+        first_instance: bool,
+    ) -> PResult<()> {
+        let mut name = base.to_owned();
         let mut owner = None;
         let mut params = Vec::new();
+        if kind == "component" && !self.type_args.is_empty() {
+            if first_instance {
+                self.mark_declaration(section, base, span)?;
+            }
+            name = self.instance_name(base, span)?;
+        }
         // Reserve the declaration before any subordinate fields/guide marks,
         // so a repeated declaration points at both declarations, not a field.
         if !matches!(kind, "fn" | "action") {
@@ -543,20 +564,31 @@ impl Parser<'_, '_> {
                             .span
                             .error("expected a component, not a base type"));
                     }
-                    owner = Some(self.ident()?);
+                    let receiver = self.ident()?;
+                    owner = Some(if self.text() == "<" {
+                        self.specialization(receiver)?
+                    } else {
+                        receiver.to_owned()
+                    });
                 }
-                if let Some(component) = owner {
+                if let Some(component) = &owner {
                     self.mark(format!("members.{component}.{name}"), span)?;
                 } else {
+                    if !self.type_args.is_empty() {
+                        if first_instance {
+                            self.mark_declaration(section, base, span)?;
+                        }
+                        name = self.instance_name(base, span)?;
+                    }
                     self.mark_declaration(section, &name, span)?;
                 }
                 if kind == "action" {
                     self.action(&params, &format!("{section}.{name}"), owner.is_some())?
                 } else {
                     if owner.is_none()
-                        && (reserved(&name)
-                            || builtin(&name)
-                            || matches!(name.as_str(), "get" | "has" | "choose"))
+                        && (reserved(base)
+                            || builtin(base)
+                            || matches!(base, "get" | "has" | "choose"))
                     {
                         return Err(span.error(format!("reserved function name {name}")));
                     }
@@ -578,7 +610,7 @@ impl Parser<'_, '_> {
             self.unit.parsed.members.push(Member {
                 span,
                 kind: kind.into(),
-                component: owner.unwrap_or_default().into(),
+                component: owner.unwrap_or_default(),
                 name,
                 params,
                 spec,

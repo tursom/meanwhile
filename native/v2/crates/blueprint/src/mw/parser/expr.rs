@@ -46,7 +46,10 @@ impl<'a> Parser<'_, 'a> {
         self.expect("(")?;
         self.items(")", |p, t| {
             // A colon can still start a component selector: f(x:C.field).
-            if is_ident(t.text) && p.peek(1).text == ":" && !matches!(p.peek(3).text, "." | "::") {
+            if is_ident(t.text)
+                && p.peek(1).text == ":"
+                && !matches!(p.peek(3).text, "." | "::" | "<")
+            {
                 return Err(t
                     .span
                     .error("expected positional arguments in declaration order"));
@@ -98,7 +101,10 @@ impl<'a> Parser<'_, 'a> {
                 if let Some((ty, member)) = self.enum_symbol()? {
                     return Ok(Tree::symbol(t.span, &ty, member));
                 }
-                let name = self.name()?;
+                let mut name = self.name()?;
+                if self.generic_call() {
+                    name = self.specialization(&name)?;
+                }
                 if name == "event" && self.eat(".") {
                     Ok(Tree::new(t.span, "var", format!("event.{}", self.ident()?)))
                 } else if self.text() == "(" {
