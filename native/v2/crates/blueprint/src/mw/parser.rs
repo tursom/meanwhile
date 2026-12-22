@@ -187,7 +187,7 @@ struct Parser<'t, 'a> {
     probing_template: bool,
     used_parameters: BTreeSet<String>,
     field_scope: Option<String>,
-    // `param.field` 与枚举符号的词法形状相同；参数名在声明体内优先。
+    // `value.field` 与枚举符号的词法形状相同；参数和当前块内的绑定优先。
     parameters: BTreeSet<String>,
 }
 

@@ -234,33 +234,37 @@ on Operate {
     }
 }
 
-on Assessed when event.reason != '' {
-    deliver building.process {
-        actor: event.actor,
-        status: 'blocked',
-        reason: event.reason,
-        water_ml: 0,
-        portions: 0,
-    }
-}
-
-on Assessed when event.reason == '' {
-    set event.device:Reservoir.water_ml = event.device:Reservoir.water_ml - event.recipe:Recipe.water_ml
-    set event.ingredient:Material.portions = event.ingredient:Material.portions
-        - event.recipe:Recipe.portions
-    patch event.product:std.inventory::Item { name: event.recipe:Recipe.product }
-    patch event.product:std.inventory::Placement {
-        at: event.actor:std.inventory::Carrier.scene,
-        relation: 'at',
-        worn: false,
-    }
-    patch event.product:Material { kind: event.recipe:Recipe.product, portions: 1 }
-    deliver building.process {
-        actor: event.actor,
-        status: 'success',
-        product: event.product,
-        water_ml: event.recipe:Recipe.water_ml,
-        portions: event.recipe:Recipe.portions,
+on Assessed {
+    match event.reason {
+        '' => {
+            let water = event.recipe:Recipe.water_ml
+            let portions = event.recipe:Recipe.portions
+            set event.device:Reservoir.water_ml = event.device:Reservoir.water_ml - water
+            set event.ingredient:Material.portions = event.ingredient:Material.portions - portions
+            patch event.product:std.inventory::Item { name: event.recipe:Recipe.product }
+            patch event.product:std.inventory::Placement {
+                at: event.actor:std.inventory::Carrier.scene,
+                relation: 'at',
+                worn: false,
+            }
+            patch event.product:Material { kind: event.recipe:Recipe.product, portions: 1 }
+            deliver building.process {
+                actor: event.actor,
+                status: 'success',
+                product: event.product,
+                water_ml: water,
+                portions,
+            }
+        },
+        _ => {
+            deliver building.process {
+                actor: event.actor,
+                status: 'blocked',
+                reason: event.reason,
+                water_ml: 0,
+                portions: 0,
+            }
+        },
     }
 }
 

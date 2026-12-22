@@ -828,9 +828,13 @@ impl Parser<'_, '_> {
             let t = self.here();
             // In a source snapshot a dangling comma can make the parser
             // consume the next declaration keyword as a field or expression.
-            // Reconsider that one token only, not the entire damaged body.
+            // A local value declaration may also consume `component Name`
+            // before `on` reveals the start of a new entity component.
             let consumed_keyword = self.source_items.is_some()
-                && self.pos + 1 == failed_at
+                && (self.pos + 1 == failed_at
+                    || (self.pos + 2 == failed_at
+                        && t.text == "component"
+                        && self.peek(2).text == "on"))
                 && t.span.line > line
                 && is_ident(self.peek(1).text);
             if (self.pos >= failed_at || consumed_keyword)

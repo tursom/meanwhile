@@ -15,6 +15,10 @@ pub(super) fn check_depth(doc: &BlueprintDoc) -> Check<()> {
             | ActionStmt::ForEachEdge { body: inner, .. } = stmt
             {
                 body(inner, depth + 1)?;
+            } else if let ActionStmt::Match { arms, .. } = stmt {
+                for arm in arms {
+                    body(arm, depth + 1)?;
+                }
             }
         }
         Ok(())
@@ -153,9 +157,17 @@ impl Validator<'_> {
         let doc = self.doc;
         let hard = BudgetLimit::default();
         for (i, stmt) in body.iter().enumerate() {
-            let path = format!("{base}.body.{i}");
+            let path = format!("{base}.{i}");
             let locate = |err| at(err, doc, &path);
             match stmt {
+                Match { arms, .. } => {
+                    if arms.is_empty() {
+                        return Err(locate(invalid("match requires at least one arm")));
+                    }
+                    for (index, arm) in arms.iter().enumerate() {
+                        self.body(&format!("{path}.arms.{index}"), arm)?;
+                    }
+                }
                 StepLoop { max_steps, .. } => {
                     let steps = max_steps.ok_or_else(|| locate(invalid("missing max_steps")))?;
                     bound(steps, hard.max_steps)
@@ -190,10 +202,18 @@ impl Validator<'_> {
                 _ => {}
             }
             if let StepLoop { body, .. } | ForEach { body, .. } | ForEachEdge { body, .. } = stmt {
-                self.body(&path, body)?;
+                self.body(&format!("{path}.body"), body)?;
             }
         }
         Ok(())
+    }
+}
+
+fn read_only(stmt: &ActionStmt) -> bool {
+    match stmt {
+        ActionStmt::Guard { .. } | ActionStmt::Require { .. } | ActionStmt::Let { .. } => true,
+        ActionStmt::Match { arms, .. } => arms.iter().flatten().all(read_only),
+        _ => false,
     }
 }
 
@@ -207,17 +227,8 @@ pub(super) fn validate(packs: &Packages) -> Check<FilterUsage> {
         };
         for (name, spec) in &doc.actions {
             let path = format!("actions.{name}");
-            validator.body(&path, &spec.body)?;
-            if spec.required_perm == ActionPerm::Read
-                && spec.body.iter().any(|s| {
-                    !matches!(
-                        s,
-                        ActionStmt::Guard { .. }
-                            | ActionStmt::Require { .. }
-                            | ActionStmt::Let { .. }
-                    )
-                })
-            {
+            validator.body(&format!("{path}.body"), &spec.body)?;
+            if spec.required_perm == ActionPerm::Read && !spec.body.iter().all(read_only) {
                 return Err(at(
                     invalid("read permission cannot authorize effects"),
                     doc,
@@ -226,7 +237,7 @@ pub(super) fn validate(packs: &Packages) -> Check<FilterUsage> {
             }
         }
         for (i, spec) in doc.reactions.iter().enumerate() {
-            validator.body(&format!("reactions.{i}"), &spec.body)?;
+            validator.body(&format!("reactions.{i}.body"), &spec.body)?;
         }
         for (kind, specs) in [("queries", &doc.queries), ("views", &doc.views)] {
             for (name, spec) in specs {

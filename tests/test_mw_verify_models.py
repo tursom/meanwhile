@@ -102,6 +102,19 @@ verify Count {
 '''
 
 
+def test_action_match_verifies_reachable_branches_and_preflights_every_arm(mwc):
+    source = COUNTER.replace('set item:Counter.n = item:Counter.n + 1', '''match item:Counter.n {
+        0 | 1 => { set item:Counter.n = item:Counter.n + 1 },
+        2 => { set item:Counter.n = 3 },
+        _ => {},
+    }''')
+    report, = mwc('verify', source=source)['models']
+    assert report['states'] == 4 and report['reached'] == ['Done']
+    unsupported = source.replace('_ => {}', '_ => { let roll = random(1, 6) }')
+    report, = mwc('verify', source=unsupported, code=2)['models']
+    assert 'Random' in report['reason'] and report['states'] == 0
+
+
 def test_multiple_models_and_path_replay(mwc):
     source = COUNTER + '''verify TooStrict {
         domain I = nodes has Counter

@@ -139,18 +139,20 @@ action Give(actor: node, item: node, recipient: node) requires write {
 action Hold(actor: node, item: node, hand: str) requires write {
     guard owns(actor, item) and movable(item) and actor has Hands
     guard (hand == 'left' and actor:Hands.left == actor) or (hand == 'right' and actor:Hands.right == actor)
-    patch actor:Hands {
-        left: match { hand == 'left' => item, _ => actor:Hands.left },
-        right: match { hand == 'right' => item, _ => actor:Hands.right },
+    match hand {
+        'left' => { set actor:Hands.left = item },
+        'right' => { set actor:Hands.right = item },
+        _ => { check false },
     }
 }
 
 action Release(actor: node, item: node, hand: str) requires write {
     guard owns(actor, item) and actor has Hands
     guard (hand == 'left' and actor:Hands.left == item) or (hand == 'right' and actor:Hands.right == item)
-    patch actor:Hands {
-        left: match { hand == 'left' => actor, _ => actor:Hands.left },
-        right: match { hand == 'right' => actor, _ => actor:Hands.right },
+    match hand {
+        'left' => { set actor:Hands.left = actor },
+        'right' => { set actor:Hands.right = actor },
+        _ => { check false },
     }
 }
 

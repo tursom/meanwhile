@@ -141,14 +141,22 @@ impl Context<'_> {
                 && !self.has(open, Role::EntityBody)
                 && !self.has(open, Role::Body)
                 && !self.has(open, Role::LoopBody)
+                && !self.has(open, Role::Primary)
+                && self.before(open) != "=>"
                 && (at == open + 1 || prev == ",")
-                && self
-                    .item
-                    .roles
-                    .iter()
-                    .any(|&(i, r)| i < open && r == Role::Primary && self.text(i) == "match")
             {
-                out.add("_", 14, "默认分支", "_ => ${1:结果}", true);
+                if let Some((_, role)) = self.item.roles.iter().rev().find(|&&(i, role)| {
+                    i < open
+                        && matches!(role, Role::Primary | Role::Statement)
+                        && self.text(i) == "match"
+                }) {
+                    let insert = if *role == Role::Statement {
+                        "_ => { $0 }"
+                    } else {
+                        "_ => ${1:结果}"
+                    };
+                    out.add("_", 14, "默认分支", insert, true);
+                }
             }
         }
         if self.has(at, Role::OrderField)
@@ -249,8 +257,11 @@ impl Context<'_> {
                 self.guide_keywords(open, out);
                 return;
             }
+            // A record-valued expression after `=>` is a primary, not a block.
             if self.text(open) == "{"
-                && (self.has(open, Role::Body) || self.has(open, Role::LoopBody))
+                && (self.has(open, Role::Body)
+                    || self.has(open, Role::LoopBody)
+                    || (self.before(open) == "=>" && !self.has(open, Role::Primary)))
             {
                 let first = at == open + 1;
                 let after_guide = self.guide.as_ref().is_some_and(|g| g.end == at);
@@ -276,7 +287,7 @@ impl Context<'_> {
                         }
                         out.keywords(&[
                             "check", "set", "patch", "call", "emit", "deliver", "barrier", "yield",
-                            "for", "step", "claim", "transfer", "let", "node", "edge",
+                            "for", "step", "match", "claim", "transfer", "let", "node", "edge",
                         ]);
                     }
                     "query" | "view" => {

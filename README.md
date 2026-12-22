@@ -121,7 +121,7 @@ native/v2/target/debug/mwc verify docs/v2/examples/verification/duel.mw
 
 **MW 如何检查自己？** 在仓库根目录运行 `python3 tools/mw_self_check.py`。它核对 [MW 架构描述](docs/v2/examples/verification/self/architecture.mw) 与 Cargo 工作区依赖，检查编译器、VM 和搜索器，并在内存、SQLite、BlobDB 上对照 [事务规格](docs/v2/examples/verification/self/lifecycle.mw) 和[权限隔离规格](docs/v2/examples/verification/self/visibility.mw)与实际行为。见[自描述与自验证的范围及反例](docs/v2/examples/verification/self/README.md)。
 
-[MW 0.2](docs/v2/meanwhile_language.md) 支持位置参数 `fn`、`match` 表达式、`let`、节点及边创建、单跳关系判断、逐边遍历及[集合查询与聚合](docs/v2/meanwhile_language.md#集合查询与聚合)。旧 `.mw` 源码见[迁移说明](docs/v2/meanwhile_domain_language.md#从-01-迁移源码)。`inspect` 输出指定枚举字段的 JSON 分析结果，`diagram` 输出 Mermaid 候选图；它们不执行动作，也不推断未声明的交互和外部服务时序。用 `python3 tools/mw_verify.py` 运行[提现有限模型与变异测试](docs/v2/examples/verification/README.md)，需要 Rust 工具链和 PyYAML。
+[MW 0.2](docs/v2/meanwhile_language.md) 支持位置参数 `fn`、[`match` 表达式、动作块与具名联合解构](docs/v2/examples/media_match.mw)、`let`、节点及边创建、单跳关系判断、逐边遍历及[集合查询与聚合](docs/v2/meanwhile_language.md#集合查询与聚合)。旧 `.mw` 源码见[迁移说明](docs/v2/meanwhile_domain_language.md#从-01-迁移源码)。`inspect` 输出指定枚举字段的 JSON 分析结果，`diagram` 输出 Mermaid 候选图；它们不执行动作，也不推断未声明的交互和外部服务时序。用 `python3 tools/mw_verify.py` 运行[提现有限模型与变异测试](docs/v2/examples/verification/README.md)，需要 Rust 工具链和 PyYAML。
 
 `mwc` 是独立的 Rust 程序，不需要 Python、原生扩展或存档服务。`export` 输出可导入的 `meanwhile.blueprint/2` JSON；`check` 做语义检查，成功时默认静默，加 `--summary` 输出编译摘要。若 `item.mw` 声明了 `use demo.label @1`，可运行 `mwc check item.mw --dep label.mw`。用多个 `--dep` 显式提供全部直接和间接依赖，支持混用 `.mw`、YAML 和 JSON。`mwc syntax -` 可直接从标准输入检查未保存的文本。
 
@@ -131,7 +131,7 @@ Python SDK、宿主、离线 CLI 和 `tools/codegen.py` 使用同版本 `mwc`，
 
 服务端和离线 CLI 按路径排序读取 `packs/<group>/<package>/`。有 `pack.toml` 时只收集直属 `.mw`，包括名为 `blueprint.mw` 的普通成员；无清单时只识别原有 `blueprint.mw` 或 `blueprint.yaml` 入口。`blueprint.yaml` 不能与清单或旧 MW 入口共存。
 
-`std.*` 标准库的 12 个包以 `packs/std` 和 `packs/rpg` 中的 `blueprint.mw` 为唯一源码，`km.*` 可继续使用 YAML。可从[步进时钟](packs/std/time_stepped/blueprint.mw)、[背包](packs/rpg/inventory/blueprint.mw)和[声音传播](packs/rpg/speech/blueprint.mw)开始阅读。Rust 测试直接读取 `.mw`，不需要先生成 JSON；`vectors.yaml` 仍是行为测试数据。
+`std.*` 标准库的 14 个包以 `packs/std` 和 `packs/rpg` 中的 `blueprint.mw` 为唯一源码，`km.*` 可继续使用 YAML。可从[步进时钟](packs/std/time_stepped/blueprint.mw)、[背包](packs/rpg/inventory/blueprint.mw)和[声音传播](packs/rpg/speech/blueprint.mw)开始阅读。[活动调度](packs/std/activities/blueprint.mw)的 `Resolve` 展示了两种分支的区别：检查点计数是独立反应，重新调度和结束活动则由一次 `match` 二选一。Rust 测试直接读取 `.mw`，不需要先生成 JSON；`vectors.yaml` 仍是行为测试数据。
 
 ## 开发与验证
 

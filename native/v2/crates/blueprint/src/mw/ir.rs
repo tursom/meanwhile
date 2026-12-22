@@ -35,8 +35,11 @@ pub(super) enum Node {
     Components(Vec<(Span, String, Node)>),
     List(Vec<Node>),
     Body(Body),
+    Arms(Vec<(Expr, Body)>),
 }
 
+// Both match forms use `pattern` (empty for `_`) or `variant` (key, one
+// binder child) for value tests; condition tests are ordinary expressions.
 // A `collect` names the reduction and holds [source, filter, projection].
 // The source kind is nodes/out/in/both; it names the component and holds
 // the seed. Only the filter and projection can contain bound `item` leaves.
@@ -45,4 +48,10 @@ pub(super) struct Expr {
     pub kind: &'static str,
     pub name: String,
     pub args: Vec<Expr>,
+}
+
+impl Expr {
+    pub fn binder(&self) -> Option<&str> {
+        (self.kind == "variant").then(|| self.args[0].name.as_str())
+    }
 }

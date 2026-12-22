@@ -355,7 +355,7 @@ component Card on node { preview: Media }
 node sample { Card { preview: { video: { seconds: 30 } } } }
 ```
 
-`Media` 是值类型，不占实体组件槽。`value_unions.Media` 导出 `image → Image`、`video → Video`。分支须是至少两个不同的具名记录，键由短名的首个 ASCII 字母小写得到；重名会被拒绝。构造和宿主传参必须显式给出且只给出一个分支，按所选类型校验其字段与规则。不支持直接点选不确定的分支字段。递归联合必须有有限构造路径。
+`Media` 是值类型，不占实体组件槽。`value_unions.Media` 导出 `image → Image`、`video → Video`。分支须是至少两个不同的具名记录，键由短名的首个 ASCII 字母小写得到；重名会被拒绝。构造和宿主传参必须显式给出且只给出一个分支，按所选类型校验其字段与规则。不支持直接点选不确定的分支字段；用 [`match` 绑定已选分支](#82-条件分支统一用-match)，如 `.video(video) => video.seconds`。递归联合必须有有限构造路径。
 
 这里的单键对象是 **MW 已解码值**，不要求外部接口改变 JSON。由接入层根据原协议决定分支，不能按声明顺序试到第一个成功为止。JSON Schema `anyOf`、对象内互斥字段及允许全部缺省的 protobuf `oneof` 不能直接等同于此语法。
 
@@ -562,7 +562,7 @@ action Forecast(minMinutes: int, maxMinutes: int, rainPercent: int) requires wri
 }
 ```
 
-`random` 不是纯函数。不能放进查询、视图、守卫、普通 `fn`、迁移、`requires read` 动作，也不能嵌在算术或 `match` 分支里。例如求两次抽取之和，写 `let a = random(1, 6)`、`let b = random(1, 6)`、`let total = a + b`。已有本包自定义 `fn random` 的调用保留原语义，使用新语法前先改名。YAML / JSON 等价语句为 `{op: random, name: a, low: '1', high: '6'}`。使用新语句需同步更新 `mwc` 和运行时。
+`random` 不是纯函数。不能放进查询、视图、守卫、普通 `fn`、迁移、`requires read` 动作，也不能嵌在算术或 `match` 的结果表达式里。动作块的命中分支内可写独立的 `let n = random(1, 6)`。例如求两次抽取之和，写 `let a = random(1, 6)`、`let b = random(1, 6)`、`let total = a + b`。已有本包自定义 `fn random` 的调用保留原语义，使用新语法前先改名。YAML / JSON 等价语句为 `{op: random, name: a, low: '1', high: '6'}`。使用新语句需同步更新 `mwc` 和运行时。
 
 抽取顺序属于本事务，不是工作区共享的游标。锁、修订、分支、授权、请求 ID、命令与其他请求内容不变时，预演与提交沿用相同序列；屏障续算从原处继续，已提交请求重放原回执。另一个请求 ID 会产生另一个序列，**不保证数值不同**。请求方可以换稿预演，这不是防作弊服务，也不要用来生成密钥。结果只在本帧有效，需要留档时由蓝图显式写组件或投递，例如[两团的检定记录](../../packs/rules/investigation/blueprint.mw)。
 
@@ -727,7 +727,7 @@ candidates = id ("has" name | "in" expr ("->" | "<-" | "<->") name) [ "where" ex
 refExpr   = access ;
 slot      = refExpr member ;
 stmt      = "check" expr | "patch" refExpr ":" name record | "set" slot "=" expr
-          | "let" id "=" expr
+          | "let" id "=" expr | matchStmt
           | entity
           | "for" id "in" expr ("->" | "<-") name "scan" uint "limit" uint block
           | "call" refExpr member args
@@ -877,37 +877,50 @@ fn amountHint(availableCents: int) on Withdrawal -> str {
 
 `match` 从被匹配值确定枚举类型。上例的 `.paid` 也可以显式写成 `WithdrawalStatus.paid`，旧写法 `"paid"` 仍有效。三种写法表示同一成员，在同一次匹配中重复列出会报错。箭头右侧的 `"已打款"` 是返回给用户的字符串。
 
-首轮只需要表达式。动作块的 `matchStmt` 是后续候选，不作为本轮语法或验收前提。以下只列增量，`expr`、`block` 见第 6 节：
+`match` 在表达式位置选择一个值，在语句位置选择一个动作块。两处使用同一套模式。`expr`、`block` 见第 6 节：
 
 ```ebnf
 matchExpr = "match" ( expr "{" list(pattern "=>" expr) "}"
                     |      "{" list(condition "=>" expr) "}" ) ;
 matchStmt = "match" ( expr "{" list(pattern "=>" block) "}"
                     |      "{" list(condition "=>" block) "}" ) ;
-pattern   = "_" | caseValue { "|" caseValue } ;
+pattern   = "_" | caseValue { "|" caseValue } | "." id "(" id ")" ;
 caseValue = literal | enumValue ;
 condition = "_" | expr ;
 ```
 
-- **有被匹配值**时只接受同类型字面量、`|` 并列项或 `_`。值在进入时求值一次。布尔和封闭枚举可列全所有值；开放枚举、整数、字符串等不能靠有限列举保证穷尽，必须有 `_`。首版不做解构、绑定或隐式类型转换。
+- **有被匹配值**时，值在进入时求值一次。标量模式接受同类型字面量、`|` 并列项或 `_`，不做隐式类型转换。布尔和封闭枚举可列全所有值；开放枚举、整数、字符串等不能靠有限列举保证穷尽，必须有 `_`。
+- **具名联合**按分支键匹配。`.image(image)` 左侧的 `image` 是键，括号内的 `image` 是仅在该分支可用的 `Image` 值，可以换名。非空联合须列全分支或用末尾 `_` 兜底。不能用 `|` 合并绑定模式，不匹配可空联合，不猜测对象形状；嵌套联合可在分支里再写 `match`。
 - **无被匹配值**时，逐项求值布尔条件，最后必须有 `_`。本例同时超限且余额不足时提示超限。条件和结果都按源码顺序短路，只执行首个命中项，绝不落入下一项。
 - 两种形式都要求穷尽。`_` 只能在最后单独出现一次。拒绝重复模式、非法枚举值、非布尔条件和不可穷尽的匹配。不承诺判定任意两个布尔表达式是否逻辑重叠。展示封闭状态时应逐项列全，不用 `_` 吞掉新状态。
-- **表达式**每个结果都是同一类型的纯表达式，未命中项不读取组件。
+- **表达式**的各个结果须能统一为同一类型，未命中项不读取组件。
+- **动作块**用于动作或反应中的条件执行。各项都写 `{ ... }`，`{}` 显式表示无操作；不混用表达式和动作块。局部绑定仅在块内可见，块内检查用 `check` 而非入口 `guard`。成功后继续外层语句；挂起后从原分支续算；失败回滚整个事务，不尝试下一项。
 
-**暂缓：动作块。** 如确需分支内的不同写入，每项为动作块，只在原本允许写入的位置使用；空块 `{}` 表示显式无操作。命中后在当前事务继续，失败按原动作规则回滚，不再尝试下一项。不得混合返回值和动作块。
+[可运行示例](examples/media_match.mw)中，展示标签只需返回一个值；发布预览时，只有视频才累计播放时长。图片或视频校验失败，之前对 `preview` 的写入也会撤销。
 
-```text
-// Proposed syntax, not executable in MW 0.2.
-match hasTransferId {
-    true => { emit ConfirmedWithId { order, transferId } },
-    false => {
-        check confirmationVerified
-        emit ConfirmedWithoutId { order }
-    },
+```mw
+fn describe(media: Media) -> str {
+    return match media {
+        .image(image) => image.url,
+        .video(video) => str(video.seconds) + "s",
+    }
+}
+
+action Publish(card: node, media: Media) requires write {
+    set card:Card.preview = media
+    match card:Card.preview {
+        .image(image) => { check len(image.url) > 0 },
+        .video(video) => {
+            check video.seconds > 0
+            let total = card:Card.playSeconds + video.seconds
+            set card:Card.playSeconds = total
+        },
+    }
+    set card:Card.published = card:Card.published + 1
 }
 ```
 
-**实现顺序：先表达式，后动作块。** 纯表达式降级必须保持短路顺序和求值预算。值匹配不能为了展开而重复求值；动作块不能改写成多个会重新读状态的独立反应。现有 [ActionStmt](../../native/v2/crates/blueprint/src/ast.rs) 没有通用分支。不能保真时明确拒绝编译，需要绑定或分支指令时另提[契约变更](v2_frozen_contracts.md)，不把语法通过当作可执行。
+标准蓝图以 `op: match`、整数选择器 `selector` 和有序分支表 `arms` 表达动作块。联合分支的快照与绑定由编译器生成，参见[执行契约](mw_match_contract_proposal.md)。`mwc inspect` 会遍历所有分支，把动作分支内的状态写入标为 `match_write`，不当成无条件迁移。使用新语法时请同步更新 `mwc` 和运行时。
 
 ### 8.3 不写 `flow`，从 ECS 动作提取可能的迁移
 

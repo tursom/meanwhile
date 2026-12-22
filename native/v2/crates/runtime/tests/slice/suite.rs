@@ -242,6 +242,9 @@ mod km {
 mod lifecycle {
     include!("lifecycle.rs");
 }
+mod match_blocks {
+    include!("match_blocks.rs");
+}
 mod rpg {
     include!("rpg.rs");
 }

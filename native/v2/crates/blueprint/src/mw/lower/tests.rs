@@ -2,6 +2,212 @@ use crate::mw::{check_calls, parse, Document};
 use serde_json::json;
 
 #[test]
+fn expression_variants_bind_members_calls_and_records_only_inside_their_arm() {
+    let doc = parse(
+        r#"pack app @1 use catalog @1
+        fn describe(media: catalog::Media, fallback: str) -> str {
+            return match media {
+                .image(item) => catalog::url(item),
+                .video(item) => match item.cover {
+                    .image(pic) => pic.url + str(item.seconds), _ => fallback
+                }
+            }
+        }
+        view Details(m:catalog::Media) { project {
+            value: match m { .image(image) => {image, label: image.url}, _ => {} },
+            old: match { true => 1, _ => 0 }
+        } }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        doc.doc["predicates"]["describe"]["expr"],
+        concat!(
+            r#"__mw_resultdescribe(__mw_match(p00000, __mw_case(__mw_variant("image", "item")), catalog.url(item), "#,
+            r#"__mw_case(__mw_variant("video", "item")), __mw_match(__mw_member(item, "cover"), "#,
+            r#"__mw_case(__mw_variant("image", "pic")), __mw_member(pic, "url") + str(__mw_member(item, "seconds")), __mw_case(), p00001)))"#
+        )
+    );
+    assert_eq!(doc.external_calls.len(), 1);
+    assert_eq!(doc.external_calls[0].name, "catalog.url");
+    let fields = &doc.doc["views"]["Details"]["body"][0]["fields"];
+    assert_eq!(
+        fields["value"],
+        r#"__mw_match(m, __mw_case(__mw_variant("image", "image")), __mw_record("image", image, "label", __mw_member(image, "url")), __mw_case(), __mw_record())"#
+    );
+    assert_eq!(fields["old"], "choose(true, 1, 0)");
+    doc.blueprint().unwrap();
+}
+
+#[test]
+fn action_match_preserves_block_order_conditions_and_local_presence() {
+    let src = "pack p @1
+        component C on node {}
+        fn ready() on C -> bool { return true }
+        action Run(x:node, mode:Mode) requires write {
+            match mode {
+                .on | Mode.auto => {
+                    match { x has C => { check x:C.ready() }, _ => {} }
+                    let next = 1
+                },
+                _ => { let next = 2 },
+            }
+            let next = 3
+        }";
+    let doc = parse(src).unwrap();
+    assert_eq!(
+        doc.doc["actions"]["Run"]["body"],
+        json!([
+            {"op":"match", "selector":r#"__mw_match(mode, __mw_case(__mw_enum("", "on"), __mw_enum("Mode", "auto")), 0, __mw_case(), 1)"#,
+             "arms":[[
+                 {"op":"match", "selector":"__mw_when(has(x, C), 0, 1)",
+                  "arms":[[{"op":"guard", "expr":"__mw_1_C_ready(x)"}], []]},
+                 {"op":"let", "name":"next", "value":"1"}
+             ], [{"op":"let", "name":"next", "value":"2"}]]},
+            {"op":"let", "name":"next", "value":"3"}
+        ])
+    );
+    doc.blueprint().unwrap();
+    for broken in [
+        src.replace("_ => {}", "_ => { check x:C.ready() }"),
+        src.replace("let next = 1", "check x:C.ready()"),
+    ] {
+        let err = parse(&broken).unwrap_err();
+        assert!(err.message.contains("guard the receiver"), "{err}");
+    }
+}
+
+#[test]
+fn reaction_snapshots_once_and_binds_payloads_in_independent_loop_arms() {
+    let doc = parse(
+        "pack p @1 use catalog @1
+        event Start(root:node)
+        on Start {
+            for link in event.root -> Link scan 5 limit 3 {
+                match catalog::media(link) {
+                    .image(item) => { let copy = item emit Seen { url:copy.url } },
+                    .video(item) => { check item.seconds > 0 },
+                    _ => {},
+                }
+                check true
+            }
+        }",
+    )
+    .unwrap();
+    assert_eq!(doc.external_calls.len(), 1);
+    let body = &doc.doc["reactions"][0]["body"][0]["body"];
+    assert_eq!(
+        body,
+        &json!([
+            {"op":"let", "name":"__mw_local1", "value":"catalog.media(link)"},
+            {"op":"match", "selector":r#"__mw_match(__mw_local1, __mw_case(__mw_variant("image", "__mw_local2")), 0, __mw_case(__mw_variant("video", "__mw_local3")), 1, __mw_case(), 2)"#,
+             "arms":[[
+                 {"op":"let", "name":"__mw_local2", "value":r#"__mw_payload(__mw_local1, "image")"#},
+                 {"op":"let", "name":"copy", "value":"__mw_local2"},
+                 {"op":"emit", "occurrence":"Seen", "fields":{"url":r#"__mw_member(copy, "url")"#}}
+             ], [
+                 {"op":"let", "name":"__mw_local3", "value":r#"__mw_payload(__mw_local1, "video")"#},
+                 {"op":"guard", "expr":r#"__mw_member(__mw_local3, "seconds") > 0"#}
+             ], []]},
+            {"op":"guard", "expr":"true"}
+        ])
+    );
+    assert_eq!(
+        doc.locate("reactions[0].body[0].body[1].arms[1][1].expr")
+            .line,
+        7
+    );
+    doc.blueprint().unwrap();
+}
+
+#[test]
+fn member_expansion_keeps_payload_and_actual_slots_distinct_per_call() {
+    let doc = parse(
+        "pack p @1 component C on node {}
+        action Run(x:node, media:Media, item:str) requires write {
+            call x:C.Show(media, item) call x:C.Show(media, item)
+        }
+        action Show(m:Media, title:str) on C requires write {
+            match m {
+                .image(item) => { call self:C.Use(item, title) },
+                _ => { check match m { .image(item) => item.url == title, _ => true } }
+            }
+        }
+        action Use(pic:Image, title:str) on C requires write { check pic.url == title }
+        action Unused(m:Media) on C requires write { match m { .video(v) => {}, _ => {} } }",
+    )
+    .unwrap();
+    let body = &doc.doc["actions"]["Run"]["body"];
+    assert_ne!(body[1]["name"], body[4]["name"]);
+    assert_ne!(body[2]["arms"][0][0]["name"], body[5]["arms"][0][0]["name"]);
+    for i in [1, 4] {
+        assert_eq!(body[i]["value"], "media");
+        let arms = &body[i + 1]["arms"];
+        let slot = arms[0][0]["name"].as_str().unwrap();
+        assert_eq!(arms[0][1]["expr"], format!("__mw_1_C_Use(x, {slot}, item)"));
+        assert_eq!(
+            arms[0][2]["expr"],
+            format!(r#"__mw_member({slot}, "url") == item"#)
+        );
+        let expr = arms[1][0]["expr"].as_str().unwrap();
+        let binder = expr.split('"').nth(3).unwrap();
+        assert!(crate::is_identifier(binder) && !binder.starts_with("__mw_") && binder != "item");
+        assert!(expr.contains(&format!(r#"__mw_member({binder}, "url") == item"#)));
+    }
+    assert_eq!(
+        doc.validation_actions["__mw_1_C_Unused"]["body"][2]["arms"][0][0]["op"],
+        "let"
+    );
+    doc.validation_blueprint().unwrap();
+}
+
+#[test]
+fn expression_binding_does_not_capture_an_ordinal_or_an_outer_binding() {
+    let doc = parse(
+        "pack p @1 fn show(m:Media) -> str {
+        return match m { .image(mwBinder1) => match m {
+            .image(p00000) => p00000.url + mwBinder1.url, _ => ''
+        }, _ => '' }
+    }",
+    )
+    .unwrap();
+    let expr = doc.doc["predicates"]["show"]["expr"].as_str().unwrap();
+    assert!(expr.contains(r#"__mw_match(p00000, __mw_case(__mw_variant("image", "mwBinder2")), __mw_member(mwBinder2, "url") + __mw_member(mwBinder1, "url")"#), "{expr}");
+}
+
+#[test]
+fn payload_slots_cannot_be_named_forged_or_captured_by_another_arm() {
+    for tail in [
+        "check __mw_local1 == m",
+        "let x = __mw_payload(m, 'image')",
+        "check __mw_variant('image', 'x')",
+        "check dep::__mw_payload(m, 'image')",
+    ] {
+        let source = format!(
+            "pack p @1 action Run(m:Media) requires write {{
+            match m {{ .image(pic) => {{}}, _ => {{}} }} {tail} }}"
+        );
+        assert!(parse(&source).is_err(), "{tail}");
+    }
+    for body in [
+        "match m { .image(pic) => {}, _ => { let x = pic } }",
+        "match m { .image(pic) => { let x = pic }, _ => {} } let y = x",
+        "check match m { .image(pic) => true, _ => dep::ok(pic) }",
+        "check match m { .image(pic) => true, _ => true } let x = pic",
+    ] {
+        let source = format!(
+            "pack p @1 component C on node {{}}
+            action Run(x:node, m:Media, pic:Image) requires write {{ call x:C.Show(m) }}
+            action Show(m:Media) on C requires write {{ {body} }}"
+        );
+        let err = parse(&source).unwrap_err();
+        assert!(
+            err.message.contains("unbound member variable"),
+            "{body}: {err}"
+        );
+    }
+}
+
+#[test]
 fn enum_declarations_and_typed_defaults_keep_the_legacy_wire_shape() {
     let source = r#"pack demo.ui @1 use base.data @1
         enum State { idle, active, "old-value", }

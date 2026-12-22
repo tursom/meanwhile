@@ -115,13 +115,17 @@ on Perceived when event.recipient has PendingPage and event.recipient:PendingPag
     patch event.recipient:PendingPage { armed: false, summary: "" }
 }
 
-on Perceived when event.recipient has Mind and event.recipient:Mind.execution_mode == "reactive" {
-    set event.recipient:Mind.reactions = event.recipient:Mind.reactions + 1
-    deliver acknowledged { recipient: event.recipient }
-}
-
-on Perceived when event.recipient has Mind and event.recipient:Mind.execution_mode == "agentic" {
-    barrier must_complete respond_to_perception { recipient: event.recipient, text: event.text }
+on Perceived when event.recipient has Mind {
+    match event.recipient:Mind.execution_mode {
+        "reactive" => {
+            set event.recipient:Mind.reactions = event.recipient:Mind.reactions + 1
+            deliver acknowledged { recipient: event.recipient }
+        },
+        "agentic" => {
+            barrier must_complete respond_to_perception { recipient: event.recipient, text: event.text }
+        },
+        _ => {},
+    }
 }
 
 query Recall(actor: node, after: int) {

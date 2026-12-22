@@ -205,9 +205,10 @@ action Wear(actor: node, item: node) requires write {
 action Adjust(actor: node, item: node, side: str, rolled: bool) requires write {
     guard wearing(actor, item) and item:Garment.sleeves and (side == 'left' or side == 'right')
     guard item:Garment.slot != 'top' or can_roll(actor, side)
-    patch item:Garment {
-        left_rolled: match { side == 'left' => rolled, _ => item:Garment.left_rolled },
-        right_rolled: match { side == 'right' => rolled, _ => item:Garment.right_rolled },
+    match side {
+        'left' => { set item:Garment.left_rolled = rolled },
+        'right' => { set item:Garment.right_rolled = rolled },
+        _ => { check false },
     }
 }
 
@@ -256,15 +257,19 @@ on Equipped {
     check std.inventory::movable(event.item) and unlocked(event.item)
     emit std.inventory::FreeHands { actor: event.actor, item: event.item }
     patch event.item:std.inventory::Placement { at: event.actor, relation: 'carried', worn: true }
-    patch event.actor:Attire {
-        count: event.actor:Attire.count + 1,
-        inner: match { event.slot == 'inner' => event.item, _ => event.actor:Attire.inner },
-        top: match { event.slot == 'top' => event.item, _ => event.actor:Attire.top },
-        coat: match { event.slot == 'coat' => event.item, _ => event.actor:Attire.coat },
-        bottom: match { event.slot == 'bottom' => event.item, _ => event.actor:Attire.bottom },
-        socks: match { event.slot == 'socks' => event.item, _ => event.actor:Attire.socks },
-        left: match { event.side == 'left' => event.item, _ => event.actor:Attire.left },
-        right: match { event.side == 'right' => event.item, _ => event.actor:Attire.right },
+    set event.actor:Attire.count = event.actor:Attire.count + 1
+    match event.slot {
+        'inner' => { set event.actor:Attire.inner = event.item },
+        'top' => { set event.actor:Attire.top = event.item },
+        'coat' => { set event.actor:Attire.coat = event.item },
+        'bottom' => { set event.actor:Attire.bottom = event.item },
+        'socks' => { set event.actor:Attire.socks = event.item },
+        _ => {},
+    }
+    match event.side {
+        'left' => { set event.actor:Attire.left = event.item },
+        'right' => { set event.actor:Attire.right = event.item },
+        _ => {},
     }
 }
 

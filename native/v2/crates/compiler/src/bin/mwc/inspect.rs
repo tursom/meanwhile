@@ -50,7 +50,7 @@ impl<'a> Analysis<'a> {
     fn body(&self, entry: &mut Entry, base: &str, body: &[ActionStmt], nested: bool) {
         use ActionStmt::*;
         for (i, stmt) in body.iter().enumerate() {
-            let path = format!("{base}.body.{i}");
+            let path = format!("{base}.{i}");
             let field = self.field.name;
             let (create, value_path) = match stmt {
                 Guard { .. } | Require { .. } => {
@@ -68,8 +68,14 @@ impl<'a> Analysis<'a> {
                     entry.events.push(path);
                     continue;
                 }
+                Match { arms, .. } => {
+                    for (index, arm) in arms.iter().enumerate() {
+                        self.body(entry, &format!("{path}.arms.{index}"), arm, true);
+                    }
+                    continue;
+                }
                 ForEach { body, .. } | ForEachEdge { body, .. } | StepLoop { body, .. } => {
-                    self.body(entry, &path, body, true);
+                    self.body(entry, &format!("{path}.body"), body, true);
                     continue;
                 }
                 CreateNode { components, .. } | CreateEdge { components, .. } => {
@@ -110,7 +116,11 @@ impl<'a> Analysis<'a> {
             return Err("reaction_write");
         }
         if site.nested {
-            return Err("loop_write");
+            return Err(if site.path.contains(".arms.") {
+                "match_write"
+            } else {
+                "loop_write"
+            });
         }
         // Do not reuse a pre-write guard for a later write, or present
         // intermediate effects as if they were committed transitions.
@@ -228,7 +238,7 @@ pub(super) fn render(
                 .collect(),
             ..Entry::default()
         };
-        analysis.body(&mut entry, &path, &action.body, false);
+        analysis.body(&mut entry, &format!("{path}.body"), &action.body, false);
         entries.push(entry);
     }
     for (i, reaction) in blueprint.reactions.iter().enumerate() {
@@ -247,7 +257,7 @@ pub(super) fn render(
                 .collect(),
             ..Entry::default()
         };
-        analysis.body(&mut entry, &path, &reaction.body, false);
+        analysis.body(&mut entry, &format!("{path}.body"), &reaction.body, false);
         entries.push(entry);
     }
     entries.sort_by_key(|e| {

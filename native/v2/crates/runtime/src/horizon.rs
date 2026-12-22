@@ -6,12 +6,15 @@ use crate::view::{self, WorkingSetOverlay};
 use crate::{check_lock, eval, missing, RuntimeEngine};
 use meanwhile_blueprint::{
     ActionPlan, ActionStmt, CompiledGuide, CompiledPackSet, ExprOp, ExprPlanId, FieldSchema,
-    FocusVarSpec, PackGuide, Params, SlotRef,
+    FocusVarSpec, GraphSpecId, PackGuide, Params, SlotRef,
 };
 use meanwhile_model::*;
 use meanwhile_store::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+mod tests;
 
 type Result<T> = std::result::Result<T, KernelError>;
 type Bindings = BTreeMap<String, Value>;
@@ -678,7 +681,7 @@ impl RuntimeEngine {
                 params: vec![],
             });
         }
-        let bounds = parameter_bounds(packs, action);
+        let bounds = parameter_bounds(packs, &action.body);
         let params = action
             .params
             .iter()
@@ -720,9 +723,19 @@ impl RuntimeEngine {
 // Only a direct parameter assignment implies field bounds. Do not guess from
 // matching names or from a parameter used inside an arithmetic expression.
 type Bounds = (Option<i64>, Option<i64>);
-fn parameter_bounds(packs: &CompiledPackSet, action: &ActionPlan) -> BTreeMap<usize, Bounds> {
-    let mut result = BTreeMap::new();
-    let mut record = |component: &CompTypeId, field: &str, expr: ExprPlanId| {
+type ParamBounds = BTreeMap<usize, Bounds>;
+
+fn constrain(bounds: &mut Bounds, (min, max): Bounds) {
+    bounds.0 = bounds.0.max(min);
+    bounds.1 = bounds.1.into_iter().chain(max).min();
+}
+
+fn parameter_bounds(
+    packs: &CompiledPackSet,
+    body: &[ActionStmt<ExprPlanId, CompTypeId, GraphSpecId>],
+) -> ParamBounds {
+    let mut result = ParamBounds::new();
+    let record = |bounds: &mut ParamBounds, comp: &CompTypeId, field: &str, expr: ExprPlanId| {
         let [ExprOp::LoadSlot(reg, SlotRef::Param(i)), ExprOp::Return(out)] =
             packs.expr_plans[expr as usize].ops.as_slice()
         else {
@@ -732,10 +745,7 @@ fn parameter_bounds(packs: &CompiledPackSet, action: &ActionPlan) -> BTreeMap<us
             return;
         }
         let mut path = field.split('.');
-        let Some(mut schema) = packs.comp_schemas[component]
-            .fields
-            .get(path.next().unwrap())
-        else {
+        let Some(mut schema) = packs.comp_schemas[comp].fields.get(path.next().unwrap()) else {
             return;
         };
         for key in path {
@@ -751,31 +761,57 @@ fn parameter_bounds(packs: &CompiledPackSet, action: &ActionPlan) -> BTreeMap<us
             };
             schema = next;
         }
-        let bounds: &mut Bounds = result.entry(usize::from(*i)).or_default();
-        bounds.0 = bounds.0.max(schema.min);
-        bounds.1 = bounds.1.into_iter().chain(schema.max).min();
+        constrain(
+            bounds.entry(usize::from(*i)).or_default(),
+            (schema.min, schema.max),
+        );
     };
-    for stmt in &action.body {
+    for stmt in body {
         match stmt {
             ActionStmt::SetField {
                 component,
                 field,
                 value,
                 ..
-            } => record(component, field, *value),
+            } => record(&mut result, component, field, *value),
             ActionStmt::Patch {
                 component, fields, ..
             } => {
                 for (key, expr) in fields {
-                    record(component, key, *expr);
+                    record(&mut result, component, key, *expr);
                 }
             }
             ActionStmt::CreateNode { components, .. }
             | ActionStmt::CreateEdge { components, .. } => {
                 for (component, fields) in components {
                     for (key, expr) in fields {
-                        record(component, key, *expr);
+                        record(&mut result, component, key, *expr);
                     }
+                }
+            }
+            ActionStmt::Match { arms, .. } => {
+                // Do not run selectors in the guide. Only bounds shared by all
+                // alternatives apply, and mutually exclusive ranges widen.
+                let Some((first, rest)) = arms.split_first() else {
+                    continue;
+                };
+                let mut common = parameter_bounds(packs, first);
+                for arm in rest {
+                    if common.is_empty() {
+                        break;
+                    }
+                    let other = parameter_bounds(packs, arm);
+                    common.retain(|i, (min, max)| {
+                        let Some(&(lo, hi)) = other.get(i) else {
+                            return false;
+                        };
+                        *min = (*min).min(lo);
+                        *max = max.zip(hi).map(|(a, b)| a.max(b));
+                        true
+                    });
+                }
+                for (i, bounds) in common {
+                    constrain(result.entry(i).or_default(), bounds);
                 }
             }
             _ => {}

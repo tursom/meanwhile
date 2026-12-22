@@ -72,6 +72,7 @@ impl Verification<'_> {
                         }
                     }
                     ForEach { body, .. } | ForEachEdge { body, .. } => pending.push(body),
+                    Match { arms, .. } => pending.extend(arms),
                     Guard { .. }
                     | Require { .. }
                     | Let { .. }

@@ -2,6 +2,58 @@ use super::*;
 
 type Statement = ActionStmt<ExprPlanId, CompTypeId, GraphSpecId>;
 
+// A projection is safe only if the selector tested this very snapshot and
+// routes each variant to its own block. Reconstruct the expected selector
+// from the leading lets; never trust a source frontend or an arm index alone.
+fn payload_arms(selector: &str, arms: &[Vec<ActionStmt>]) -> Check<usize> {
+    use std::fmt::Write;
+    let mut expected = String::new();
+    let mut snapshot = None;
+    let mut count = 0;
+    for (i, arm) in arms.iter().enumerate() {
+        let Some(ActionStmt::Let { name, value }) = arm.first() else {
+            continue;
+        };
+        if !value.trim_start().starts_with("__mw_payload") {
+            continue;
+        }
+        let tokens = expr::expression_tokens(value).map_err(|e| *e)?;
+        let ["__mw_payload", "(", subject, ",", key, ")"] = tokens.as_slice() else {
+            continue;
+        };
+        if i != count || !ident(subject) || !ident(name) || !key.starts_with(['\'', '"']) {
+            return Err(invalid("invalid match payload binding"));
+        }
+        if let Some(prev) = snapshot {
+            if prev != *subject {
+                return Err(invalid("match payload must use the selected snapshot"));
+            }
+        } else {
+            snapshot = Some(*subject);
+            write!(expected, "__mw_match({subject}").unwrap();
+        }
+        write!(
+            expected,
+            ", __mw_case(__mw_variant({key}, \"{name}\")), {i}"
+        )
+        .unwrap();
+        count += 1;
+    }
+    if count != 0 {
+        if arms.len() == count + 1 {
+            write!(expected, ", __mw_case(), {count}").unwrap();
+        }
+        expected.push(')');
+        let mut actual = selector.to_owned();
+        expr::normalize(&mut expected)?;
+        expr::normalize(&mut actual)?;
+        if actual != expected || arms.len() > count + 1 {
+            return Err(invalid("match payload does not correspond to selector"));
+        }
+    }
+    Ok(count)
+}
+
 impl<'a> Lower<'a, '_> {
     fn occurrence(&self, name: &str) -> Check<(String, &'a Params)> {
         let full = self
@@ -69,13 +121,23 @@ impl<'a> Lower<'a, '_> {
         Ok(())
     }
 
-    fn body(&mut self, mut env: Env, base: &str, body: &[ActionStmt]) -> Check<Vec<Statement>> {
+    fn body(&mut self, env: Env, base: &str, body: &[ActionStmt]) -> Check<Vec<Statement>> {
+        self.block(env, &format!("{base}.body"), body, false)
+    }
+
+    fn block(
+        &mut self,
+        mut env: Env,
+        base: &str,
+        body: &[ActionStmt],
+        bind_payload: bool,
+    ) -> Check<Vec<Statement>> {
         let mut out = Vec::with_capacity(body.len());
         for (i, stmt) in body.iter().enumerate() {
-            let path = format!("{base}.body.{i}");
+            let path = format!("{base}.{i}");
             self.mark(&path);
             let lowered = self
-                .statement(&mut env, &path, stmt)
+                .statement(&mut env, &path, stmt, bind_payload && i == 0)
                 .map_err(|e| at(e, self.doc, &path))?;
             // Initializers see only earlier statements. Nested bodies own their
             // environment, so their appended slots cannot escape the loop.
@@ -148,7 +210,13 @@ impl<'a> Lower<'a, '_> {
             .collect()
     }
 
-    fn statement(&mut self, env: &mut Env, path: &str, stmt: &ActionStmt) -> Check<Statement> {
+    fn statement(
+        &mut self,
+        env: &mut Env,
+        path: &str,
+        stmt: &ActionStmt,
+        bind_payload: bool,
+    ) -> Check<Statement> {
         use ActionStmt::*;
         let p = |key: &str| format!("{path}.{key}");
         let node = Ty::Ref(TargetKind::Node);
@@ -161,13 +229,43 @@ impl<'a> Lower<'a, '_> {
                 reason: reason.clone(),
             },
             Let { name, value } => {
-                let (value, ty) = self.infer(env, &p("value"), value)?;
+                let (value, ty) = if bind_payload {
+                    let (plan, ty) = expr::compile_payload(
+                        expr::Scope::Rules(self.packs),
+                        self.plan,
+                        self.doc,
+                        env,
+                        value,
+                        None,
+                        self.meter,
+                    )?;
+                    self.record_expression(&p("value"), plan, ty)?
+                } else {
+                    self.infer(env, &p("value"), value)?
+                };
                 env.bind_local(name, ty)
                     .map_err(|e| at(e, self.doc, &p("name")))?;
                 Let {
                     name: name.clone(),
                     value,
                 }
+            }
+            Match { selector, arms } => {
+                let bindings = payload_arms(selector, arms)?;
+                let selector = self.typed(env, &p("selector"), selector, Ty::Int)?;
+                let arms = arms
+                    .iter()
+                    .enumerate()
+                    .map(|(index, arm)| {
+                        self.block(
+                            env.clone(),
+                            &format!("{path}.arms.{index}"),
+                            arm,
+                            index < bindings,
+                        )
+                    })
+                    .collect::<Check<_>>()?;
+                Match { selector, arms }
             }
             Random { name, low, high } => {
                 let low = self.typed(env, &p("low"), low, Ty::Int)?;

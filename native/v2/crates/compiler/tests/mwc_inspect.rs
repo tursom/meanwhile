@@ -175,6 +175,32 @@ fn explicit_set_patch_and_inlined_member_use_the_bound_receiver() {
 }
 
 #[test]
+fn match_arms_keep_their_own_source_paths_without_claiming_unconditional_writes() {
+    let source = format!(
+        "{HEADER}{}",
+        r#"
+        action Review(job: node) requires write {
+            match job:Job.state {
+                .a => { check job:Job.state == .a set job:Job.state = .b },
+                _ => {},
+            }
+        }
+    "#
+    );
+    let report = facts(&source, "Job.state");
+    let data = &report.doc["facts"];
+    assert!(data["transitions"].as_array().unwrap().is_empty());
+    assert_eq!(data["unresolved"][0]["reason"], "match_write");
+    assert_eq!(
+        data["unresolved"][0]["path"],
+        "actions.Review.body.0.arms.0.1"
+    );
+    assert!(data["reads"].as_array().unwrap().iter().any(|site| {
+        site["path"] == "actions.Review.body.0.arms.0.0.expr" && site["expr"].is_string()
+    }));
+}
+
+#[test]
 fn unknowns_never_become_edges() {
     let source = format!(
         "{HEADER}{}",

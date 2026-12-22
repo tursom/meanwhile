@@ -1,6 +1,16 @@
 use super::*;
 
-impl Parser<'_, '_> {
+struct Block {
+    outer: Body,
+    span: Span,
+    statement: Object,
+    mark: usize,
+    // Loops have a single body; matches resume pattern parsing after each arm.
+    patterns: Option<expr::Patterns>,
+    arms: Vec<(Expr, Body)>,
+}
+
+impl<'a> Parser<'_, 'a> {
     /// Preserve the original guards vector until the first reasoned guard.
     /// After it, even plain guards must stay in the body to retain source order.
     pub(super) fn action_body(&mut self, shadows_step: bool) -> PResult<(Vec<Node>, Body)> {
@@ -27,34 +37,93 @@ impl Parser<'_, '_> {
     }
 
     /// After the opening brace and any leading action guards. Park enclosing
-    /// loops on the heap so expression parsing has the same stack at any depth.
+    /// blocks on the heap so expression parsing has the same stack at any depth.
     pub(super) fn body(&mut self, shadows_step: bool) -> PResult<Body> {
-        let mut loops: Vec<(Body, Span, Object)> = Vec::new();
+        let mut blocks: Vec<Block> = Vec::new();
+        let mut locals = Vec::new();
         let mut body = Vec::new();
         loop {
             if self.eat("}") {
-                let Some((outer, span, mut statement)) = loops.pop() else {
+                let Some(mut block) = blocks.pop() else {
                     return Ok(body);
                 };
-                statement.insert("body".into(), Node::Body(body));
-                body = outer;
-                body.push((span, statement));
+                for name in locals.drain(block.mark..) {
+                    self.parameters.remove(&name);
+                }
+                if block.patterns.is_some() {
+                    block.arms.last_mut().unwrap().1 = std::mem::take(&mut body);
+                    if self.open_arm(&mut block, &mut locals)? {
+                        blocks.push(block);
+                        continue;
+                    }
+                    block
+                        .statement
+                        .insert("arms".into(), Node::Arms(block.arms));
+                } else {
+                    block.statement.insert("body".into(), Node::Body(body));
+                }
+                body = block.outer;
+                body.push((block.span, block.statement));
                 continue;
             }
             let t = self.here();
             self.note(SourceRole::Statement);
-            let statement = self.statement(shadows_step)?;
-            if matches!(t.text, "step" | "for") {
-                if loops.len() + 1 >= MAX_DEPTH {
-                    return Err(self.here().span.error("source nesting limit exceeded"));
+            let mark = locals.len();
+            let (statement, patterns) = if t.text == "match" {
+                let (subject, patterns) = self.match_head(0)?;
+                let mut stmt = object([("op", plain("match"))]);
+                if let Some(subject) = subject {
+                    stmt.insert("subject".into(), Node::Expr(subject.expr));
+                }
+                (stmt, Some(patterns))
+            } else {
+                let stmt = self.statement(shadows_step)?;
+                // Initializers and loop seeds cannot see the new slot.
+                if let Some(Node::Json(Value::String(name))) =
+                    stmt.get("bind").or_else(|| stmt.get("name"))
+                {
+                    if !self.parameters.insert(name.clone()) {
+                        return Err(t.span.error(format!("duplicate binding {name}")));
+                    }
+                    locals.push(name.clone());
+                }
+                if !matches!(t.text, "step" | "for") {
+                    body.push((t.span, stmt));
+                    continue;
                 }
                 self.note(SourceRole::LoopBody);
                 self.expect("{")?;
-                loops.push((std::mem::take(&mut body), t.span, statement));
-            } else {
-                body.push((t.span, statement));
+                (stmt, None)
+            };
+            if blocks.len() + 1 >= MAX_DEPTH {
+                return Err(t.span.error("source nesting limit exceeded"));
             }
+            let mut block = Block {
+                outer: std::mem::take(&mut body),
+                span: t.span,
+                statement,
+                mark,
+                patterns,
+                arms: Vec::new(),
+            };
+            if block.patterns.is_some() {
+                self.open_arm(&mut block, &mut locals)?;
+            }
+            blocks.push(block);
         }
+    }
+
+    fn open_arm(&mut self, block: &mut Block, locals: &mut Vec<String>) -> PResult<bool> {
+        let Some(test) = self.next_pattern(block.patterns.as_mut().unwrap(), 0)? else {
+            return Ok(false);
+        };
+        self.expect("{")?;
+        if let Some(name) = test.expr.binder() {
+            self.parameters.insert(name.into());
+            locals.push(name.into());
+        }
+        block.arms.push((test.expr, Vec::new()));
+        Ok(true)
     }
 
     fn statement(&mut self, shadows_step: bool) -> PResult<Object> {
@@ -127,32 +196,16 @@ impl Parser<'_, '_> {
     }
 
     fn binding_name(&mut self) -> PResult<Node> {
+        self.local_name().map(plain)
+    }
+
+    pub(super) fn local_name(&mut self) -> PResult<&'a str> {
         let span = self.here().span;
         let name = self.ident()?;
-        if name.starts_with("__mw_")
-            || matches!(
-                name,
-                "true"
-                    | "false"
-                    | "null"
-                    | "and"
-                    | "or"
-                    | "not"
-                    | "match"
-                    | "exists"
-                    | "node"
-                    | "edge"
-                    | "self"
-                    | "event"
-                    | "acc"
-                    | "start"
-                    | "end"
-                    | "checkpoint"
-            )
-        {
+        if declarations::reserved(name) || matches!(name, "start" | "end" | "checkpoint") {
             return Err(span.error(format!("reserved binding name {name}")));
         }
-        Ok(plain(name))
+        Ok(name)
     }
 
     pub(super) fn entity(&mut self, kind: &str) -> PResult<Object> {

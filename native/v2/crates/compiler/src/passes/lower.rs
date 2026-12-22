@@ -106,6 +106,11 @@ impl<'a> Lower<'a, '_> {
             self.meter,
         )
         .map_err(locate)?;
+        self.record_expression(path, expr, ty)
+    }
+
+    fn record_expression(&mut self, path: &str, expr: ExprPlan, ty: Ty) -> Check<(ExprPlanId, Ty)> {
+        let locate = |e| at(e, self.doc, path);
         let id = self.plan.expr_plans.len() as ExprPlanId;
         let offset = self.meter.vm_ops as u32;
         self.meter

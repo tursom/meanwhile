@@ -245,7 +245,7 @@ impl TransactionPipeline {
                 }
                 Work::Run(mut b, mut body) => {
                     // Locals live for this body only. Schedule its tail below any
-                    // reactions/loop iterations, including across suspension.
+                    // nested blocks and reactions, including across suspension.
                     let depth = self.stack.len();
                     let request = self.statement(&cx, &mut b, body.pop().ok_or_else(bad)?)?;
                     if !body.is_empty() {
@@ -373,6 +373,12 @@ impl TransactionPipeline {
             Stmt::Let { value, .. } => {
                 let captured = self.value(cx, b, value)?;
                 self.bind(b, captured)?;
+            }
+            Stmt::Match { selector, arms } => {
+                let selected = integer(self.value(cx, b, selector)?)?;
+                let index = usize::try_from(selected).map_err(|_| bad())?;
+                // Only the chosen block goes on the continuation stack, never the selector.
+                self.push(b, arms.get(index).ok_or_else(bad)?);
             }
             Stmt::Random { low, high, .. } => {
                 let low = integer(self.value(cx, b, low)?)?;

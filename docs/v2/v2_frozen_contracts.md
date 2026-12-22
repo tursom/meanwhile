@@ -5,6 +5,12 @@
 
 ---
 
+## MW 动作块与具名联合 match 增补（已确认）
+
+按[分支与绑定评审 A、B](mw_match_contract_proposal.md)增补 §3、§4.1、§6。`ActionStmt<E, C, G>` 末尾追加 `Match { selector: E, arms: Vec<Vec<Self>> }`（`op: match`）。选择器求值一次，非空分支表按从零开始的整数序号选择唯一子块，非法序号拒绝。分支有独立局部作用域；续算不重新选择，权限、预算和回滚沿用当前事务。完整选择器和所有分支按顺序参与摘要和静态校验。
+
+标准表达式保留 `__mw_case(__mw_variant("image", "binder"))` 和动作块绑定用的 `__mw_payload(value, "image")`。仅在命中的分支内绑定联合记录，不允许任意联合投影。复用现有指令和联合编码，不改变旧蓝图摘要、依赖、存储、错误码、HTTP 或六入口 ABI。
+
 ## MW 跨包值模板、具名联合和字典取值增补（已确认）
 
 按[接口类型评审 A、B、C](mw_api_types_contract_proposal.md)增补 §3、§4.1、§6。`BlueprintDoc` 增加 `value_templates: BTreeMap<String, ValueTemplate>`、`value_applications: BTreeMap<String, ValueApplication>`；`ValueTemplate` 记录有序形参、数值约束、值模式及局部类型，`ValueApplication` 记录模板名和有序实参。`BlueprintDoc` 与 `CompiledPackSet` 各增加 `value_unions: BTreeMap<String, BTreeMap<String, String>>`，每个值显式选择唯一分支。新增表默认空、空表省略，参与摘要。`ExprOp` 末尾追加 `MapGet(Reg, Reg, Reg)`，按结果、字典、键排列，不更改其他指令编号。沿用值标签、依赖、存储格式、错误码、HTTP 信封和六入口 ABI。

@@ -59,6 +59,8 @@ steps:
   - {action: std.clothing.Adjust, args: {actor: '@a', item: '@shirt', side: left, rolled: true}}
   - {action: std.clothing.Adjust, args: {actor: '@a', item: '@shirt', side: right, rolled: true}, error: GUARD_REJECTED}
   - {query: std.clothing.Outfit, args: {actor: '@a'}, expect: [{label: jacket, slot: coat, left_rolled: true, right_rolled: false}]}
+  - {action: std.clothing.Adjust, args: {actor: '@a', item: '@coat', side: right, rolled: true}}
+  - {query: std.clothing.Outfit, args: {actor: '@a'}, expect: [{label: jacket, slot: coat, left_rolled: true, right_rolled: true}]}
   - {action: std.clothing.TakeOff, args: {actor: '@a', item: '@shirt'}, error: GUARD_REJECTED}
   - {action: std.clothing.Damage, args: {actor: '@a', item: '@coat', amount: 7}, error: GUARD_REJECTED}
   - {action: std.clothing.Damage, args: {actor: '@a', item: '@coat', amount: 1}}

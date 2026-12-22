@@ -9,6 +9,7 @@ mod symbols;
 mod syntax;
 mod values;
 pub(super) use canonical::normalize;
+pub(super) use matching::compile_payload;
 pub(super) use syntax::tokens as expression_tokens;
 
 use super::{
@@ -88,7 +89,7 @@ impl Env {
         Ok(env)
     }
 
-    pub fn bind_local(&mut self, name: &str, ty: Ty) -> Check<()> {
+    fn check_binding(&self, name: &str) -> Check<()> {
         // Keep expression keywords, implicit slots and step locals unambiguous
         // even when a later nested body introduces its own current node.
         if !ident(name)
@@ -115,6 +116,11 @@ impl Env {
         if self.slots.contains_key(name) {
             return Err(invalid(format!("duplicate binding {name}")));
         }
+        Ok(())
+    }
+
+    pub fn bind_local(&mut self, name: &str, ty: Ty) -> Check<()> {
+        self.check_binding(name)?;
         let slot = u16::try_from(self.params).map_err(|_| exhausted())?;
         self.slots.insert(name.into(), (ty, SlotRef::Param(slot)));
         self.params += 1;
@@ -252,6 +258,7 @@ impl Emitter<'_> {
         let mut parser = Parser {
             doc,
             env,
+            arm_bindings: Vec::new(),
             input: &input,
             edge_filter: false,
             collection_body: false,
@@ -268,6 +275,8 @@ impl Emitter<'_> {
 struct Parser<'a, 'p> {
     doc: &'a BlueprintDoc,
     env: &'a Env,
+    // Parser-local: nested matches see enclosing arms, inlined callees do not.
+    arm_bindings: Vec<(String, Ty, Reg)>,
     input: &'a [&'a str],
     edge_filter: bool,
     collection_body: bool,
@@ -434,7 +443,51 @@ impl<'a> Parser<'a, '_> {
     }
 
     fn variable(&mut self, name: &str, dst: Reg) -> Parsed<Ty> {
+        // Preserve exact slot names (event.field, old.field, etc.). A dotted
+        // record path is shorthand for nested, statically checked __mw_member.
+        if let Some((root, path)) = name.split_once('.') {
+            if !self.env.slots.contains_key(name)
+                && (self.env.slots.contains_key(root) || self.binding(root).is_some())
+            {
+                let mut ty = self.load_variable(root, dst)?;
+                for key in path.split('.') {
+                    ty = self.member(dst, &ty, key.to_owned())?;
+                }
+                return Ok(ty);
+            }
+        }
+        self.load_variable(name, dst)
+    }
+
+    fn binding(&self, name: &str) -> Option<(&Ty, Reg)> {
+        self.arm_bindings
+            .iter()
+            .rev()
+            .find(|(key, ..)| key == name)
+            .map(|(_, ty, src)| (ty, *src))
+            .or_else(|| self.env.bindings.get(name).map(|(ty, src)| (ty, *src)))
+    }
+
+    fn load_variable(&mut self, name: &str, dst: Reg) -> Parsed<Ty> {
         use SlotRef::*;
+        // The filter binds its own candidate, even if a standard document
+        // declared an outer parameter named `edge`. Inlined callees get their
+        // own parser and retain normal parameter resolution.
+        if self.edge_filter && name == "edge" {
+            self.out.emit(LoadSlot(dst, CurrentEdge))?;
+            return Ok(Ty::Ref(TargetKind::Edge));
+        }
+        if self.collection_body && name == "__mw_item" {
+            self.out.emit(LoadSlot(dst, CollectionItem))?;
+            return Ok(Ty::Ref(TargetKind::Node));
+        }
+        if let Some((ty, src)) = self.binding(name) {
+            // Unary coalesce is identity even for null. No Move opcode exists.
+            let ty = ty.clone();
+            self.out
+                .emit(CallBuiltin(dst, PureBuiltin::Coalesce, vec![src]))?;
+            return Ok(ty);
+        }
         if !matches!(self.out.scope, Scope::Rules(_)) {
             let binding = self.env.slots.get(name).or_else(|| match self.out.scope {
                 Scope::Row(row, _) => row.slots.get(name),
@@ -452,23 +505,6 @@ impl<'a> Parser<'a, '_> {
                 return Ok(Ty::UnboundOld);
             }
             return Err(bad(format!("unknown evolution slot {name}")));
-        }
-        // The filter binds its own candidate, even if a standard document
-        // declared an outer parameter named `edge`. Inlined callees get their
-        // own parser and retain normal parameter resolution.
-        if self.edge_filter && name == "edge" {
-            self.out.emit(LoadSlot(dst, CurrentEdge))?;
-            return Ok(Ty::Ref(TargetKind::Edge));
-        }
-        if self.collection_body && name == "__mw_item" {
-            self.out.emit(LoadSlot(dst, CollectionItem))?;
-            return Ok(Ty::Ref(TargetKind::Node));
-        }
-        if let Some((ty, src)) = self.env.bindings.get(name) {
-            // Unary coalesce is identity even for null. No Move opcode exists.
-            self.out
-                .emit(CallBuiltin(dst, PureBuiltin::Coalesce, vec![*src]))?;
-            return Ok(ty.clone());
         }
         if let Some(id) = self.env.index {
             let comp = &self.out.plan.comp_schemas[&id];
@@ -536,6 +572,8 @@ impl<'a> Parser<'a, '_> {
                 return self.member(dst, &ty, key);
             }
             "__mw_record" | "__mw_list" => return Err(bad("value constructor needs a field type")),
+            "__mw_payload" => return Err(bad("__mw_payload requires a selected action arm")),
+            "__mw_variant" => return Err(bad("__mw_variant requires a match case")),
             "__mw_enum" => return self.enum_literal(dst),
             "__mw_collect" => return self.collection(dst, depth),
             "__mw_match" | "__mw_when" => return self.match_arms(name == "__mw_match", dst, depth),

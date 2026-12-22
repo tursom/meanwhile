@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write;
 
 // IR maps sort by key. Visit independent expressions in source order for
 // diagnostics and the external-call side table (including record fields).
@@ -8,7 +9,7 @@ fn position(node: &Node) -> usize {
         Node::Object(o) => o.values().map(position).min().unwrap_or(usize::MAX),
         Node::Components(items) => items.first().map_or(usize::MAX, |(span, _, _)| span.start),
         Node::List(items) => items.first().map_or(usize::MAX, position),
-        Node::Json(_) | Node::Body(_) => usize::MAX,
+        Node::Json(_) | Node::Body(_) | Node::Arms(_) => usize::MAX,
     }
 }
 
@@ -34,6 +35,10 @@ fn metadata_size(value: &Value) -> usize {
 impl Lower<'_> {
     pub(super) fn declaration(&mut self, d: &Declaration) -> Result<()> {
         let path = format!("{}.{}", d.section, d.name);
+        self.slots.clear();
+        if let Some(Node::Json(Value::Object(params))) = d.spec.get("params") {
+            self.slots.extend(params.keys().cloned());
+        }
         let mut scope = Scope {
             permission: d.spec.get("required_perm").map(text),
             ..Scope::default()
@@ -117,7 +122,9 @@ impl Lower<'_> {
                 }
                 Ok(Value::Array(result))
             }
-            Node::Body(_) => unreachable!("statement bodies require their own scope"),
+            Node::Body(_) | Node::Arms(_) => {
+                unreachable!("statement bodies require their own scope")
+            }
         }
     }
 
@@ -175,21 +182,13 @@ impl Lower<'_> {
         &mut self,
         body: &Body,
         path: &str,
-        outer: Scope<'_>,
+        mut scope: Scope<'_>,
         out: &mut Vec<Value>,
         depth: usize,
     ) -> Result<()> {
-        let mut bindings = outer.bindings.cloned();
-        let mut present = outer.present;
+        let mut public_locals = Vec::new();
         for (span, stmt) in body {
-            let mut scope = Scope {
-                bindings: bindings.as_ref(),
-                present: std::mem::take(&mut present),
-                permission: outer.permission,
-                node: outer.node,
-                step: outer.step,
-            };
-            // Inlining can concatenate individually legal loop nests.
+            // Inlining can concatenate individually legal block nests.
             if depth >= 96 {
                 return Err(span.error("source nesting limit exceeded"));
             }
@@ -199,19 +198,28 @@ impl Lower<'_> {
                 self.inline(expression(&stmt["call"]), &mut scope, path, out, depth)?;
                 continue;
             }
+            if op == "match" {
+                self.match_statement(*span, stmt, &mut scope, path, out, depth)?;
+                scope.present.clear();
+                continue;
+            }
             let p = format!("{path}.{}", out.len());
             self.location(&p, *span)?;
             self.writable(stmt, *span)?;
             // Inlined member locals cannot alias the caller's slots or another
             // expansion. Neither an initializer nor a loop seed sees its binding.
             let key = if op == "let" { "name" } else { "bind" };
-            let binding = if let (Some(names), Some(name)) = (&bindings, stmt.get(key)) {
+            let binding = if let Some(name) = stmt.get(key) {
                 let name = text(name);
-                if names.contains_key(name) {
-                    return Err(span.error(format!("duplicate binding {name}")));
+                if scope.closed {
+                    Some((name.to_owned(), self.local()))
+                } else {
+                    self.slots.insert(name.to_owned());
+                    if op != "for_each_edge" {
+                        public_locals.push(name);
+                    }
+                    None
                 }
-                self.next_local += 1;
-                Some((name.to_owned(), format!("__mw_local{}", self.next_local)))
             } else {
                 None
             };
@@ -237,20 +245,18 @@ impl Lower<'_> {
                         continue;
                     }
                     Node::Body(nested) => {
-                        let mut nested_names;
                         let mut inner = Scope {
-                            bindings: scope.bindings,
+                            bindings: scope.bindings.clone(),
+                            closed: scope.closed,
                             permission: scope.permission,
                             node: scope.node || op == "for_each",
                             step: scope.step || op == "step_loop",
-                            ..Scope::default()
+                            present: BTreeSet::new(),
                         };
                         if op == "for_each_edge" {
                             let mut slot = text(&stmt["bind"]);
                             if let Some((name, local)) = &binding {
-                                nested_names = bindings.clone().unwrap();
-                                nested_names.insert(name.clone(), local.clone());
-                                inner.bindings = Some(&nested_names);
+                                inner.bindings.insert(name.clone(), local.clone());
                                 slot = local;
                             }
                             inner
@@ -259,6 +265,9 @@ impl Lower<'_> {
                         }
                         let mut statements = Vec::new();
                         self.body(nested, &subpath, inner, &mut statements, depth + 1)?;
+                        if op == "for_each_edge" && !scope.closed {
+                            self.slots.remove(text(&stmt["bind"]));
+                        }
                         Value::Array(statements)
                     }
                     _ if key == "graph" => self.value(node, &subpath, &mut Scope::default())?,
@@ -281,21 +290,104 @@ impl Lower<'_> {
             } else if op != "let" {
                 scope.present.clear();
             }
-            present = scope.present;
             if let Some((name, local)) = binding {
                 result.insert(key.into(), Value::String(local.clone()));
                 if op != "for_each_edge" {
-                    bindings.as_mut().unwrap().insert(name, local);
+                    scope.bindings.insert(name, local);
                 }
             }
             if let Some(Value::Object(components)) = result.get("components") {
                 let slot = result["bind"].as_str().unwrap();
                 for component in components.keys() {
-                    present.insert((slot.to_owned(), component.clone()));
+                    scope.present.insert((slot.to_owned(), component.clone()));
                 }
             }
             out.push(Value::Object(result));
         }
+        for name in public_locals {
+            self.slots.remove(name);
+        }
+        Ok(())
+    }
+
+    fn match_statement(
+        &mut self,
+        span: Span,
+        stmt: &Object,
+        scope: &mut Scope<'_>,
+        path: &str,
+        out: &mut Vec<Value>,
+        depth: usize,
+    ) -> Result<()> {
+        let Node::Arms(arms) = &stmt["arms"] else {
+            unreachable!()
+        };
+        let subject = stmt.get("subject").map(expression);
+        // Only destructuring needs the value after selection. In particular,
+        // never re-read a component or re-expand a call in a selected arm.
+        let mut snapshot = None;
+        let mut selector = if let Some(expr) = subject {
+            let value = if arms.iter().any(|(test, _)| test.binder().is_some()) {
+                let p = format!("{path}.{}", out.len());
+                self.location(&p, expr.span)?;
+                let value = self.expression_value(expr, &format!("{p}.value"), scope)?;
+                let slot = self.local();
+                out.push(json!({"op":"let", "name":slot, "value":value}));
+                snapshot = Some(slot.clone());
+                slot
+            } else {
+                self.render(expr, scope)?
+            };
+            format!("__mw_match({value}")
+        } else {
+            "__mw_when(".to_owned()
+        };
+        let p = format!("{path}.{}", out.len());
+        self.location(&p, span)?;
+        self.location(&format!("{p}.selector"), span)?;
+        // Visit each test immediately before its block to retain source order
+        // in diagnostics and the external-call table.
+        let mut blocks = Vec::with_capacity(arms.len());
+        for (i, (test, body)) in arms.iter().enumerate() {
+            self.charge(test.span, 0)?;
+            if subject.is_some() || i > 0 {
+                selector.push_str(", ");
+            }
+            let binder = test.binder().map(|_| self.local());
+            self.render_test(
+                test,
+                subject.is_some(),
+                binder.as_deref(),
+                scope,
+                &mut selector,
+            )?;
+            write!(selector, "{i}").unwrap();
+            let arm_path = format!("{p}.arms.{i}");
+            self.location(&arm_path, test.span)?;
+            // The whole frame can be wide even when each arm has a single
+            // statement. Bound the cost of copying it during expansion.
+            self.charge_metadata(test.span, (scope.present.len() + scope.bindings.len()) * 64)?;
+            let mut inner = scope.clone();
+            let mut block = Vec::new();
+            if let Some(slot) = binder {
+                let saved = snapshot.as_deref().unwrap();
+                let value = format!("__mw_payload({saved}, \"{}\")", test.name);
+                self.charge(test.span, value.chars().count())?;
+                self.location(&format!("{arm_path}.0"), test.span)?;
+                self.location(&format!("{arm_path}.0.value"), test.span)?;
+                block.push(json!({"op":"let", "name":slot, "value":value}));
+                inner.bindings.insert(test.binder().unwrap().into(), slot);
+            } else if subject.is_none() {
+                self.assume(test, &mut inner)?;
+            }
+            self.body(body, &arm_path, inner, &mut block, depth + 1)?;
+            blocks.push(Value::Array(block));
+        }
+        selector.push(')');
+        self.charge(span, selector.chars().count())?;
+        let mut result = json!({"op":"match", "selector":selector});
+        result["arms"] = Value::Array(blocks);
+        out.push(result);
         Ok(())
     }
 
@@ -377,7 +469,8 @@ impl Lower<'_> {
             .zip(args)
             .collect();
         let mut inner = Scope {
-            bindings: Some(&bindings),
+            bindings,
+            closed: true,
             present,
             permission: scope.permission,
             ..Scope::default()
@@ -417,7 +510,9 @@ impl Lower<'_> {
             args: vec![],
         };
         let mut args = vec![var("__mw_receiver")];
+        self.slots.clear();
         for (key, ty) in &m.params {
+            self.slots.insert(key.clone());
             args.push(var(key));
             params[key] = Value::String(ty.clone());
         }

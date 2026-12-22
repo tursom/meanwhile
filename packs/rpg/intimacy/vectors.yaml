@@ -143,6 +143,9 @@ steps:
   - {action: std.intimacy.ApplyFlow, args: {account: '@src', flow: remove, amount: 5}, error: GUARD_REJECTED}
   - {action: std.intimacy.ApplyFlow, args: {account: '@src', flow: remove, amount: 1}}
   - {query: std.intimacy.Balance, args: {account: '@src'}, expect: [{current: 3, capacity: 10, produced: 8, received: 5, emitted: 2, leaked: 3, transferred_out: 4, removed: 1}]}
+  - {action: std.intimacy.ApplyFlow, args: {account: '@src', flow: leak, amount: 1}}
+  - {action: std.intimacy.ApplyFlow, args: {account: '@src', flow: transfer_out, amount: 2}}
+  - {query: std.intimacy.Balance, args: {account: '@src'}, expect: [{current: 0, capacity: 10, produced: 8, received: 5, emitted: 2, leaked: 4, transferred_out: 6, removed: 1}]}
   - {action: std.intimacy.SetConsentState, args: {actor: '@a', state: withdrawn}}
   - {action: std.intimacy.SetDeviceIntensity, args: {actor: '@a', device: '@device', intensity: 26}, error: GUARD_REJECTED}
   - {action: std.intimacy.ApplyCouplingPressure, args: {actor: '@a', device: '@device', pressure: 21}, error: GUARD_REJECTED}

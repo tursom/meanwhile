@@ -478,6 +478,96 @@ fn mw02_functions_match_and_chinese_ranges() {
     assert!(labels(&format!("{expr}match 账户:钱包.余额 {{ 0 => '空', |")).contains(&"_".into()));
 }
 
+#[test]
+fn variant_patterns_bind_only_in_the_selected_expression() {
+    let head = "pack p @1 fn image(x: str) -> str { return x }\n\
+        fn describe(media: Media) -> str { return image(match media { ";
+    let arm = format!("{head}.image(image) => ");
+    let body = format!("{arm}image(image.url), .video(video) => str(video.seconds) }}) }}");
+    assert!(mw::analyze_source(&body).diagnostics.is_empty());
+    for (needle, target) in [
+        ("image) =>", "image) =>"),
+        ("image.url", "image) =>"),
+        ("video.seconds", "video) =>"),
+        ("image(image.url)", "image(x:"),
+    ] {
+        let input = body.replace(needle, &format!("|{needle}"));
+        assert_eq!(
+            marked("definition", &input, &[]),
+            location(CURRENT, &body, target, 5)
+        );
+    }
+    assert!(marked(
+        "definition",
+        &format!("{head}.im|age(image) => image.url"),
+        &[]
+    )
+    .is_null());
+    assert!(marked("signatureHelp", &format!("{head}.image(|"), &[]).is_null());
+    assert!(
+        marked("hover", &body.replace("image.url", "im|age.url"), &[])["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("let image")
+    );
+    assert_eq!(
+        marked("signatureHelp", &format!("{arm}image(|"), &[])["activeParameter"],
+        0
+    );
+    let nested = format!("{arm}match media {{ .video(clip) => {{ a: 1, b: ");
+    let names = labels(&format!("{nested}|"));
+    assert!(names.contains(&"clip".into()) && names.contains(&"image".into()));
+    let sibling = format!("{nested}clip.seconds }}, _ => ");
+    assert!(marked("definition", &format!("{sibling}cl|ip"), &[]).is_null());
+    assert_eq!(
+        marked("definition", &format!("{sibling}im|age"), &[]),
+        location(CURRENT, &arm, "image) =>", 5)
+    );
+    assert!(marked("definition", &format!("{arm}image.url, _ => im|age"), &[]).is_null());
+}
+
+#[test]
+fn action_match_blocks_and_sibling_scopes() {
+    for declaration in [
+        "action A() requires write",
+        "action A() on C requires write",
+        "on E",
+    ] {
+        let head = format!("pack p @1 {declaration} {{ ");
+        assert_eq!(labels(&format!("{head}ma|")), ["match"]);
+        let arm = format!("{head}match {{ true => {{ ");
+        let names = labels(&format!("{arm}|"));
+        assert!(names.contains(&"match".into()) && names.contains(&"check".into()));
+        assert!(!names.iter().any(|s| matches!(s.as_str(), "guard" | "_")));
+        let next = format!("{arm}let hidden = true check hidden }}, ");
+        assert!(marked("definition", &format!("{next}hid|den => {{}}"), &[]).is_null());
+        assert_eq!(
+            marked("completion", &format!("{next}_|"), &[])[0]["textEdit"]["newText"],
+            "_ => { $0 }"
+        );
+    }
+    let head = "pack p @1 action A(media: Media) requires write { let outer = true match media { ";
+    let arm = format!("{head}.image(photo) => {{ let url = photo.url node local {{}} check ");
+    assert_eq!(
+        marked("definition", &arm.replace("photo.url", "ph|oto.url"), &[]),
+        location(CURRENT, &arm, "photo)", 5)
+    );
+    let inside = labels(&format!("{arm}|"));
+    let next = format!("{arm}outer }}, .video(clip) => {{ check ");
+    let sibling = labels(&format!("{next}|"));
+    let after = labels(&format!("{next}outer }} }} check |"));
+    for name in ["photo", "url", "local"] {
+        assert!(inside.iter().any(|s| s == name));
+        assert!(!sibling.iter().chain(&after).any(|s| s == name));
+    }
+    assert!(sibling.contains(&"clip".into()) && !after.contains(&"clip".into()));
+    assert!(after.contains(&"outer".into()));
+    let record = labels(&format!(
+        "{head}.image(photo) => {{ let v = match media {{ _ => {{ |"
+    ));
+    assert!(!record.iter().any(|s| matches!(s.as_str(), "check" | "_")));
+}
+
 const GRAPH: &str = "pack p @1\ncomponent 钱包 on node { 余额: int }\n\
     component 审核授权 on edge indexed { 启用: bool, 上限: int }\n\
     action 审核(申请人: node, 商家: node, 编号: str) requires write {\n";

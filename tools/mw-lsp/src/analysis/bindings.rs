@@ -240,32 +240,62 @@ impl<'a> Context<'a> {
         active.then_some(start + 1)
     }
 
-    fn statement_locals(&self, locals: &mut Vec<Binding<'a>>) {
-        // Stop at the current statement: never expose its binding to its own
-        // initializer. Ignore statements inside blocks already closed.
-        let Some(end) = self.last(self.at, Role::Statement) else {
-            return;
-        };
+    // The parser does not mark `.key(name)` as an argument list. Require an
+    // arm boundary so a real method or edge endpoint stays a call.
+    pub(super) fn variant_pattern(&self, open: usize) -> bool {
+        open >= self.item.tokens.start + 3
+            && self.text(open) == "("
+            && self.syntax.tokens[open - 1].kind == TokenKind::Identifier
+            && self.text(open - 2) == "."
+            && matches!(self.text(open - 3), "{" | ",")
+    }
+
+    fn variant_binding(&self, name: usize) -> bool {
+        name > 0
+            && self.variant_pattern(name - 1)
+            && self.syntax.tokens[name].kind == TokenKind::Identifier
+            && self.text(name + 1) == ")"
+            && self.text(name + 2) == "=>"
+    }
+
+    fn scoped_locals(&self, locals: &mut Vec<Binding<'a>>, start: usize) {
+        // Walk from the cursor, not the last statement: that statement may
+        // belong to a closed sibling arm. Skip the current initializer.
         let mut closed = 0usize;
-        let mut next = end;
-        for i in (self.item.tokens.start..end).rev() {
+        let mut next = self.has(self.at, Role::Statement).then_some(self.at);
+        let mut in_arm = true;
+        for i in (start..self.at).rev() {
             match self.text(i) {
-                "}" => closed += 1,
-                "{" => closed = closed.saturating_sub(1),
-                _ if closed == 0 && self.has(i, Role::Statement) => {
+                ")" | "}" | "]" | "]->" => closed += 1,
+                "(" | "{" | "[" | "-[" if closed > 0 => closed -= 1,
+                _ if closed > 0 => continue,
+                // Only a comma at the arrow's own depth ends its binding.
+                "(" | "{" | "[" | "-[" => in_arm = true,
+                "," => in_arm = false,
+                "=>" if in_arm && i >= 2 && self.variant_binding(i - 2) => {
+                    let name = i - 2;
+                    locals.push(Cow::Owned(Symbol::local(
+                        self.text(name),
+                        "",
+                        Some(self.syntax.tokens[name].span),
+                    )));
+                }
+                _ if self.has(i, Role::Statement) => {
+                    let Some(end) = next.replace(i) else {
+                        continue;
+                    };
                     let binding = match self.text(i) {
                         "let" => Some((i + 1, "")),
                         ty if self.has(i + 1, Role::Entity) => Some((i + 1, ty)),
                         _ => None,
                     };
-                    if let Some((name, ty)) = binding.filter(|(name, _)| *name < next) {
+                    if let Some((name, ty)) = binding.filter(|(name, _)| *name < end) {
                         locals.push(Cow::Owned(Symbol::local(
                             self.text(name),
                             ty,
                             Some(self.syntax.tokens[name].span),
                         )));
                     }
-                    next = i;
                 }
                 _ => {}
             }
@@ -285,12 +315,15 @@ impl<'a> Context<'a> {
             } else {
                 "node"
             };
+            let start = self.last(self.at, filter).unwrap();
             let pos = if filter == Role::EdgeFilter {
-                self.last(self.at, filter).unwrap() - 1
+                start - 1
             } else {
                 self.last(self.at, Role::Statement).unwrap() + 1
             };
-            return vec![implicit(name, name, pos)];
+            locals.push(implicit(name, name, pos));
+            self.scoped_locals(&mut locals, start);
+            return locals;
         }
         match self.decl.kind {
             _ if self.in_guide() => locals.extend(self.focus().into_iter().map(Cow::Borrowed)),
@@ -361,7 +394,7 @@ impl<'a> Context<'a> {
                 locals.push(implicit(name, ty, i));
             }
         }
-        self.statement_locals(&mut locals);
+        self.scoped_locals(&mut locals, self.item.tokens.start);
         if let Some(i) = self.collection_item() {
             locals.retain(|s| s.name != self.text(i));
             locals.push(implicit(self.text(i), "node", i));
@@ -511,6 +544,13 @@ impl<'a> Context<'a> {
         }
         if let Some(child) = self.decl.children.iter().find(|p| selected(p)) {
             return Some(Cow::Borrowed(child));
+        }
+        if self.variant_binding(at) {
+            return Some(Cow::Owned(Symbol::local(
+                name,
+                "",
+                Some(self.syntax.tokens[at].span),
+            )));
         }
         if self.has(at, Role::Entity) {
             return Some(Cow::Owned(Symbol::local(

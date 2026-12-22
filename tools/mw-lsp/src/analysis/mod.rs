@@ -258,6 +258,9 @@ impl<'a> Context<'a> {
     }
 
     fn signature(&self) -> Value {
+        if self.opens.last().is_some_and(|&i| self.variant_pattern(i)) {
+            return Value::Null;
+        }
         let Some(&open) = self.opens.iter().rev().find(|&&i| {
             self.has(i, Role::Arguments)
                 || (self.text(i) == "("

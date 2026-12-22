@@ -40,6 +40,10 @@ steps:
   - {action: std.inventory.Release, args: {actor: '@a', item: '@tea', hand: left}}
   - {action: std.inventory.Hold, args: {actor: '@a', item: '@tea', hand: left}}
   - {action: std.inventory.Hold, args: {actor: '@a', item: '@tea', hand: right}}
+  - {action: std.inventory.Release, args: {actor: '@a', item: '@tea', hand: other}, error: GUARD_REJECTED}
+  - {action: std.inventory.Release, args: {actor: '@a', item: '@tea', hand: right}}
+  - {query: std.inventory.Grip, args: {actor: '@a'}, expect: [{left: '@tea', right: '@a'}]}
+  - {action: std.inventory.Hold, args: {actor: '@a', item: '@tea', hand: right}}
   - {action: std.inventory.Give, args: {actor: '@a', item: '@tea', recipient: '@a'}, error: GUARD_REJECTED}
   - {action: std.inventory.Give, args: {actor: '@a', item: '@tea', recipient: '@away'}, error: GUARD_REJECTED}
   - {query: std.inventory.Grip, args: {actor: '@a'}, expect: [{left: '@tea', right: '@tea'}]}

@@ -3,9 +3,17 @@ use super::*;
 // The parser's call depth bounds nested operands, not left-associative chains.
 // Track height while building too, including the receiver of every selector,
 // so later walks (and dropping an incomplete tree) stay bounded.
-struct Tree {
-    expr: Expr,
+pub(super) struct Tree {
+    pub(super) expr: Expr,
     height: usize,
+}
+
+pub(super) struct Patterns {
+    span: Span,
+    subject: bool,
+    first: bool,
+    fallback: bool,
+    seen: BTreeSet<String>,
 }
 
 impl Tree {
@@ -230,54 +238,116 @@ impl<'a> Parser<'_, 'a> {
         Ok(lhs)
     }
 
-    // Keep the subject and each arm exactly once. A pattern without literals
-    // denotes `_`; a conditions arm carries a bool expression in its place.
-    fn match_expression(&mut self, depth: usize) -> PResult<Tree> {
+    pub(super) fn match_head(&mut self, depth: usize) -> PResult<(Option<Tree>, Patterns)> {
         let span = self.here().span;
         self.pos += 1;
-        let subject = self.text() != "{";
-        let mut tree = Tree::new(span, if subject { "match" } else { "conditions" }, "");
-        if subject {
-            tree.push(self.expression(1, depth + 1)?)?;
-        }
+        let subject = (self.text() != "{")
+            .then(|| self.expression(1, depth + 1))
+            .transpose()?;
         self.expect("{")?;
-        let mut fallback = false;
-        let mut seen = BTreeSet::new();
-        self.items("}", |p, token| {
-            if fallback {
-                return Err(token.span.error("match wildcard must be last"));
+        let patterns = Patterns {
+            span,
+            subject: subject.is_some(),
+            first: true,
+            fallback: false,
+            seen: BTreeSet::new(),
+        };
+        Ok((subject, patterns))
+    }
+
+    // Stop at the arrow: only the enclosing production knows whether `{`
+    // starts a statement block or constructs a record value.
+    pub(super) fn next_pattern(
+        &mut self,
+        patterns: &mut Patterns,
+        depth: usize,
+    ) -> PResult<Option<Tree>> {
+        if !patterns.first && self.text() != "}" {
+            self.expect(",")?;
+        }
+        if self.eat("}") {
+            if patterns.first || !patterns.subject && !patterns.fallback {
+                return Err(patterns
+                    .span
+                    .error("match requires arms and condition matches require a final _"));
             }
-            let mut test = Tree::new(token.span, "pattern", "");
-            if p.eat("_") {
-                fallback = true;
-            } else if subject {
-                loop {
-                    let start = p.here();
-                    if start.text == "[" {
-                        return Err(start.span.error("expected scalar match pattern"));
-                    }
-                    let literal = if let Some((ty, member)) = p.enum_symbol()? {
-                        Tree::symbol(start.span, &ty, member)
-                    } else {
-                        Tree::new(start.span, "literal", p.literal()?.to_string())
-                    };
-                    if !seen.insert(literal.expr.name.clone()) {
-                        return Err(start.span.error("duplicate match pattern"));
-                    }
-                    test.push(literal)?;
-                    if !p.eat("|") {
-                        break;
-                    }
+            return Ok(None);
+        }
+        patterns.first = false;
+        let span = self.here().span;
+        if patterns.fallback {
+            return Err(span.error("match wildcard must be last"));
+        }
+        let mut test = Tree::new(span, "pattern", "");
+        if self.eat("_") {
+            patterns.fallback = true;
+        } else if !patterns.subject {
+            test = self.expression(1, depth + 1)?;
+        } else {
+            loop {
+                let start = self.here();
+                if start.text == "[" {
+                    return Err(start.span.error("expected scalar match pattern"));
                 }
-            } else {
-                test = p.expression(1, depth + 1)?;
+                let literal = if let Some((ty, member)) = self.enum_symbol()? {
+                    Tree::symbol(start.span, &ty, member)
+                } else {
+                    Tree::new(start.span, "literal", self.literal()?.to_string())
+                };
+                if !patterns.seen.insert(literal.expr.name.clone()) {
+                    return Err(start.span.error("duplicate match pattern"));
+                }
+                if start.text == "." && self.eat("(") {
+                    let binder = self.here();
+                    let name = self.local_name()?;
+                    if name == "_"
+                        || self.parameters.contains(name)
+                        || matches!(self.expr_context, ExprContext::CollectionItem(n) | ExprContext::EdgeFilter(n) if n == name)
+                    {
+                        return Err(binder
+                            .span
+                            .error(format!("duplicate or invalid match binding {name}")));
+                    }
+                    self.expect(")")?;
+                    if !test.expr.args.is_empty() || self.text() == "|" {
+                        return Err(span.error("match binding cannot be combined with |"));
+                    }
+                    test = Tree::new(span, "variant", &literal.expr.name[1..]);
+                    test.push(Tree::new(binder.span, "var", name))?;
+                    break;
+                }
+                test.push(literal)?;
+                if !self.eat("|") {
+                    break;
+                }
+            }
+        }
+        self.expect("=>")?;
+        Ok(Some(test))
+    }
+
+    fn match_expression(&mut self, depth: usize) -> PResult<Tree> {
+        let (subject, mut patterns) = self.match_head(depth)?;
+        let kind = if subject.is_some() {
+            "match"
+        } else {
+            "conditions"
+        };
+        let mut tree = Tree::new(patterns.span, kind, "");
+        if let Some(subject) = subject {
+            tree.push(subject)?;
+        }
+        while let Some(test) = self.next_pattern(&mut patterns, depth)? {
+            let binder = test.expr.binder();
+            if let Some(name) = binder {
+                self.parameters.insert(name.into());
+            }
+            let value = self.expression(1, depth + 1)?;
+            if let Some(name) = binder {
+                self.parameters.remove(name);
             }
             tree.push(test)?;
-            p.expect("=>")?;
-            tree.push(p.expression(1, depth + 1)?)
-        })?;
-        if tree.expr.args.len() < 2 || !subject && !fallback {
-            return Err(span.error("match requires arms and condition matches require a final _"));
+            tree.push(value)?;
         }
         Ok(tree)
     }

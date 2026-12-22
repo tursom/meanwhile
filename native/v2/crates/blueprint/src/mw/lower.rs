@@ -11,10 +11,12 @@ mod tests;
 
 type Result<T, E = Diagnostic> = std::result::Result<T, E>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scope<'a> {
     // Only stable slots and literals may be substituted across statements.
-    bindings: Option<&'a BTreeMap<String, String>>,
+    bindings: BTreeMap<String, String>,
+    // Function and inlined action bodies must never capture caller variables.
+    closed: bool,
     present: BTreeSet<(String, String)>,
     permission: Option<&'a str>,
     node: bool,
@@ -35,6 +37,8 @@ struct Lower<'a> {
     calls: Vec<String>,
     // Fresh slots for each expansion of member action locals.
     next_local: usize,
+    // Wire slots visible to an expression, including the caller's own names.
+    slots: BTreeSet<String>,
     remaining: usize,
     output: usize,
     metadata: usize,
@@ -61,6 +65,7 @@ pub(super) fn lower(parsed: Parsed, files: &[(&str, &str)]) -> Result<Document, 
         checked: BTreeSet::new(),
         calls: Vec::new(),
         next_local: 0,
+        slots: BTreeSet::new(),
         remaining: 200_000,
         output: 8 << 20,
         metadata: 64 << 20,
@@ -182,11 +187,16 @@ impl<'a> Lower<'a> {
                     self.charge(e.span, expr.chars().count())?;
                     Value::String(expr)
                 }
-                Node::Body(_) | Node::Components(_) => unreachable!(),
+                Node::Body(_) | Node::Arms(_) | Node::Components(_) => unreachable!(),
             };
             result.insert(key.clone(), value);
         }
         Ok(Value::Object(result))
+    }
+
+    fn local(&mut self) -> String {
+        self.next_local += 1;
+        format!("__mw_local{}", self.next_local)
     }
 
     fn charge(&mut self, span: Span, chars: usize) -> Result<()> {
@@ -278,8 +288,10 @@ impl<'a> Lower<'a> {
             let expr = if m.kind == "action" {
                 format!("has(p00000, {})", m.component)
             } else {
+                self.slots = bindings.values().cloned().collect();
                 let mut scope = Scope {
-                    bindings: Some(&bindings),
+                    bindings,
+                    closed: true,
                     present,
                     ..Scope::default()
                 };
@@ -300,6 +312,7 @@ impl<'a> Lower<'a> {
             };
             self.helper(&symbol, m.span, params, expr);
         }
+        self.slots.clear();
         Ok(())
     }
 

@@ -180,33 +180,39 @@ on Resolve when event.activity:State.status == 'active' and event.at == event.ac
     }
 }
 
-on Resolve when event.status == 'active' or event.status == 'paused' {
-    patch event.activity:State {
-        status: event.status,
-        next_at: event.at + min_non_null(event.activity:State.interval,
-            event.activity:State.finish_at - event.at),
+// Checkpoint accounting above is independent of the scheduling decision.
+on Resolve {
+    match event.status {
+        'active' | 'paused' => {
+            patch event.activity:State {
+                status: event.status,
+                next_at: event.at + min_non_null(event.activity:State.interval,
+                    event.activity:State.finish_at - event.at),
+            }
+            set event.activity:std.time_stepped::DueAt.at = wake(event.activity)
+        },
+        'completed' | 'interrupted' => {
+            emit Finish { activity: event.activity, status: event.status }
+        },
+        _ => {},
     }
-    set event.activity:std.time_stepped::DueAt.at = wake(event.activity)
 }
 
-on Resolve when event.status == 'completed' or event.status == 'interrupted' {
-    emit Finish { activity: event.activity, status: event.status }
-}
-
-on Decision when event.choice == 'continue' {
-    // Waiting consumes budget but does not do work or replay the last stage.
-    patch event.activity:State {
-        status: 'active',
-        next_at: event.activity:State.next_at
-            + (now(event.activity) - event.activity:State.committed_until),
-        finish_at: event.activity:State.finish_at
-            + (now(event.activity) - event.activity:State.committed_until),
+on Decision {
+    match event.choice {
+        'continue' => {
+            // Waiting consumes budget but does not do work or replay the last stage.
+            let waited = now(event.activity) - event.activity:State.committed_until
+            patch event.activity:State {
+                status: 'active',
+                next_at: event.activity:State.next_at + waited,
+                finish_at: event.activity:State.finish_at + waited,
+            }
+            set event.activity:std.time_stepped::DueAt.at = wake(event.activity)
+        },
+        'stop' => { emit Finish { activity: event.activity, status: 'interrupted' } },
+        _ => {},
     }
-    set event.activity:std.time_stepped::DueAt.at = wake(event.activity)
-}
-
-on Decision when event.choice == 'stop' {
-    emit Finish { activity: event.activity, status: 'interrupted' }
 }
 
 on Finish {

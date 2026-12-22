@@ -28,6 +28,42 @@ def number(n):
     return dict(t='int', v=n)
 
 
+def test_match_publishes_only_the_selected_media_and_rolls_back_failed_checks():
+    source = (Path(__file__).resolve().parents[2] / 'docs/v2/examples/media_match.mw').read_text(encoding='utf8')
+    doc = parse_mw(source)
+    assert compile_mw(source) == compile_blueprint([doc])
+    engine = NativeEngine(meanwhile_v2, msgpack)
+    engine.open('test', 'memory:', StoreOptions(docs=[doc], roots=['demo.preview']))
+    service = WorkspaceService(engine)
+
+    def apply(rev, action, **args):
+        request = ApplyRequest(expected_rev=rev, token=token('user_write'), batch={
+            'request_id': f'{action}-{rev}',
+            'commands': [dict(scope='s', action='demo.preview.' + action, args=args)]})
+        assert service.apply('test', request)['revision'] == rev + 1
+
+    def detail(rev):
+        reply = service.query('test', QueryRequest(token=token('user_query'), query='demo.preview.Detail',
+                                                  params=dict(card=SAMPLE)))
+        assert reply['complete'] and reply['revision'] == rev
+        return unpack_value(reply['data'])[0]
+
+    try:
+        apply(0, 'Initialize')
+        assert detail(1) == dict(label='cover', published=0, seconds=0)
+        apply(1, 'Publish', card=SAMPLE, media=obj(video=obj(seconds=number(15))))
+        before = detail(2)
+        assert before == dict(label='15s', published=1, seconds=15)
+        with pytest.raises(MeanwhileError) as error:
+            apply(2, 'Publish', card=SAMPLE, media=obj(image=obj(url=dict(t='str', v=''))))
+        assert error.value.code == ErrorCode.GUARD_REJECTED
+        assert detail(2) == before
+        apply(2, 'Publish', card=SAMPLE, media=obj(image=obj(url=dict(t='str', v='still'))))
+        assert detail(3) == dict(label='still', published=2, seconds=15)
+    finally:
+        engine.close_all()
+
+
 def response(cents=50, total=1, code=0):
     # 以逆序发送，诊断位置应取稳定键序而非输入顺序，也不能泄露动态键。
     prices = obj(privateRegion=obj(cents=number(cents)), other=obj(cents=number(1)))

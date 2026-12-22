@@ -174,6 +174,67 @@ fn nested_blocks_do_not_compound_expression_stack_depth() {
 }
 
 #[test]
+fn match_blocks_share_loop_depth_and_recover_at_declarations() {
+    let nested = |n| {
+        format!(
+            "pack p @1 action A() requires write {{ step x:C.n to 1 using i limit 2 {{ {}check {}true{} }} }}",
+            "match { _ => {".repeat(n),
+            "not ".repeat(MAX_DEPTH),
+            "}}".repeat(n)
+        )
+    };
+    // Each match adds braces for both the arm table and its block.
+    crate::mw::parse(&nested(MAX_DEPTH / 2 - 1)).unwrap();
+    let err = crate::mw::parse(&nested(MAX_DEPTH / 2)).unwrap_err();
+    assert!(err.message.contains("nesting limit"));
+    let analysis = crate::mw::analyze_source(
+        "pack p @1
+        action Broken(m:Media) requires write { match m { .image(pic) => { guard true } } }
+        fn ok(m:Media) -> str { return match m { .image(pic) => pic.url, _ => '' } }",
+    );
+    assert_eq!(analysis.diagnostics.len(), 1);
+    assert!(analysis.items.last().unwrap().complete);
+}
+
+#[test]
+fn malformed_matches_and_binding_collisions_are_source_errors() {
+    for arms in [
+        "",
+        "_ => {}, true => {}",
+        "true => 1, false => {}",
+        "true => { a: 1 }",
+        "true => { guard true }",
+        "true => {} false => {}",
+        ".image(pic) => { let pic = 1 }",
+        ".image(pic) => { match m { .video(pic) => {} } }",
+        ".image(m) => {}",
+        ".image(pic) | .video(clip) => {}",
+        ".image | .video(clip) => {}",
+        ".image(pic) => {}, .image(other) => {}",
+        ".image() => {}",
+        ".image(a,b) => {}",
+        ".image(__mw_local1) => {}",
+        ".image(_) => {}",
+        ".image(node) => {}",
+    ] {
+        let src =
+            format!("pack p @1 action Run(m:Media) requires write {{ match m {{ {arms} }} }}");
+        assert!(parse(&significant(&src).unwrap()).is_err(), "{arms}");
+    }
+    for body in [
+        "match { true => {} }",
+        "let item = m match m { .image(item) => {} }",
+        "check match m { .image(m) => true, _ => false }",
+        "check match m { .image(pic) => { check true }, _ => false }",
+        "check match m { .image(pic) | .video(clip) => true, _ => false }",
+        "check exists x has C where match m { .image(x) => true, _ => false }",
+    ] {
+        let src = format!("pack p @1 action Run(m:Media) requires write {{ {body} }}");
+        assert!(parse(&significant(&src).unwrap()).is_err(), "{body}");
+    }
+}
+
+#[test]
 fn guide_is_contextual_and_references_have_source_roles() {
     let src = "pack p @1
         guide {

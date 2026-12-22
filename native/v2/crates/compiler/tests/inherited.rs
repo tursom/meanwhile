@@ -33,12 +33,12 @@ fn normalized_ast_digest_vectors() {
         "094cf1348bc31fc7cd11c42b7a681b34ab2a2710629bcc20def8136c08287e9a"
     );
     let docs = inventory_and_clothing();
-    // edge-first-128/v1 with expr-ast/v1. MW 0.2 emits positional fn slots and
-    // result type checks; those change the document, unlike mere reformatting.
+    // The fixtures include named component checks and action match blocks.
+    // Statement order and branch bodies contribute to their digests.
     for (n, expected) in [
         "2fd5a3c1563e5d7d98a9543db5289a7d1ae60ce62d579812e7c2f4520cdef8f6",
-        "892a2dbd3743ff3e1b569af3cebc8921fbfb39367a9192de63cb49663abdfedf",
-        "ef0ce3548ceba2dc2e4cddb69242fd5a1068dee91b98bcd878760d368722994c",
+        "bdf774d4cafd193c0bdc8614dd04b26aee37cbba5a332e392557ee2060b4aa3c",
+        "237fb92f2604b2825bc4ff92812bc980e0a59eb006357a9a53d62c80feb2fac7",
     ]
     .into_iter()
     .enumerate()

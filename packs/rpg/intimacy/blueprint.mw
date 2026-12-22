@@ -621,9 +621,10 @@ on Attach {
         uses_since_clean: event.device:DeviceHygiene.uses_since_clean
             + match { attached(event.device) => 0, _ => 1 },
     }
-    patch event.device:Coupling {
-        a: match { event.end == 'a' => event.target, _ => event.device:Coupling.a },
-        b: match { event.end == 'b' => event.target, _ => event.device:Coupling.b },
+    match event.end {
+        'a' => { set event.device:Coupling.a = event.target },
+        'b' => { set event.device:Coupling.b = event.target },
+        _ => { check false },
     }
     set event.device:Insertable.status = 'applied'
     patch event.target:ToyAttachment {
@@ -639,46 +640,57 @@ on Detach {
         and not event.device:Coupling.locked
     check event.target has ToyAttachment and event.target:ToyAttachment.device == event.device
     check event.target:ToyAttachment.end == event.end and event.target:ToyAttachment.mode == event.mode
-    patch event.device:Coupling {
-        a: match { event.end == 'a' => event.device, _ => event.device:Coupling.a },
-        b: match { event.end == 'b' => event.device, _ => event.device:Coupling.b },
-        pressure: 0,
+    match event.end {
+        'a' => { patch event.device:Coupling { a: event.device, pressure: 0 } },
+        'b' => { patch event.device:Coupling { b: event.device, pressure: 0 } },
+        _ => { set event.device:Coupling.pressure = 0 },
     }
     patch event.target:ToyAttachment { mode: 'removed', depth: 0 }
     set event.device:Insertable.status = match { attached(event.device) => 'applied', _ => 'removed' }
     set event.device:std.inventory::UseLock.active = attached(event.device)
 }
 
-on Credit when event.flow == 'produce' or event.flow == 'receive' {
-    patch event.account:Account {
-        current: event.account:Account.current + event.amount - event.excess,
-        produced: event.account:Account.produced + match {
-            event.flow == 'produce' => event.amount,
-            _ => 0,
+on Credit {
+    let account = event.account
+    match event.flow {
+        'produce' => {
+            patch account:Account {
+                current: account:Account.current + event.amount - event.excess,
+                produced: account:Account.produced + event.amount,
+                leaked: account:Account.leaked + event.excess,
+            }
         },
-        received: event.account:Account.received + match {
-            event.flow == 'receive' => event.amount,
-            _ => 0,
+        'receive' => {
+            patch account:Account {
+                current: account:Account.current + event.amount - event.excess,
+                received: account:Account.received + event.amount,
+                leaked: account:Account.leaked + event.excess,
+            }
         },
-        leaked: event.account:Account.leaked + event.excess,
+        _ => {
+            emit Debit { account, amount: event.amount, flow: event.flow }
+        },
     }
 }
 
-on Credit when event.flow != 'produce' and event.flow != 'receive' {
-    emit Debit { account: event.account, amount: event.amount, flow: event.flow }
-}
-
 on Debit {
-    check event.amount <= event.account:Account.current
-    patch event.account:Account {
-        current: event.account:Account.current - event.amount,
-        emitted: event.account:Account.emitted + match { event.flow == 'emit' => event.amount, _ => 0 },
-        leaked: event.account:Account.leaked + match { event.flow == 'leak' => event.amount, _ => 0 },
-        removed: event.account:Account.removed + match { event.flow == 'remove' => event.amount, _ => 0 },
-        transferred_out: event.account:Account.transferred_out + match {
-            event.flow == 'transfer_out' => event.amount,
-            _ => 0,
+    let account = event.account
+    check event.amount <= account:Account.current
+    let remaining = account:Account.current - event.amount
+    match event.flow {
+        'emit' => {
+            patch account:Account { current: remaining, emitted: account:Account.emitted + event.amount }
         },
+        'leak' => {
+            patch account:Account { current: remaining, leaked: account:Account.leaked + event.amount }
+        },
+        'remove' => {
+            patch account:Account { current: remaining, removed: account:Account.removed + event.amount }
+        },
+        'transfer_out' => {
+            patch account:Account { current: remaining, transferred_out: account:Account.transferred_out + event.amount }
+        },
+        _ => { set account:Account.current = remaining },
     }
 }
 

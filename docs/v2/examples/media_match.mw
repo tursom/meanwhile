@@ -1,0 +1,36 @@
+// mwc check docs/v2/examples/media_match.mw
+pack demo.preview @1
+
+component Image { url: str }
+component Video { seconds: int }
+component Media = Image | Video
+component Card on node { preview: Media, published: int = 0, playSeconds: int = 0 }
+node sample { Card { preview: { image: { url: "cover" } } } }
+
+fn describe(media: Media) -> str {
+    return match media {
+        .image(image) => image.url,
+        .video(video) => str(video.seconds) + "s",
+    }
+}
+
+action Publish(card: node, media: Media) requires write {
+    set card:Card.preview = media
+    match card:Card.preview {
+        .image(image) => { check len(image.url) > 0 },
+        .video(video) => {
+            check video.seconds > 0
+            let total = card:Card.playSeconds + video.seconds
+            set card:Card.playSeconds = total
+        },
+    }
+    set card:Card.published = card:Card.published + 1
+}
+
+view Detail(card: node) {
+    project {
+        label: describe(card:Card.preview),
+        published: card:Card.published,
+        seconds: card:Card.playSeconds,
+    }
+}

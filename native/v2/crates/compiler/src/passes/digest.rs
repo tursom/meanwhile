@@ -166,6 +166,12 @@ fn body(stmts: &mut [ActionStmt]) -> Check<()> {
         match stmt {
             Guard { expr } | Require { expr, .. } => normalize(expr)?,
             Let { value, .. } => normalize(value)?,
+            Match { selector, arms } => {
+                normalize(selector)?;
+                for arm in arms {
+                    body(arm)?;
+                }
+            }
             Random { low, high, .. } => {
                 normalize(low)?;
                 normalize(high)?;

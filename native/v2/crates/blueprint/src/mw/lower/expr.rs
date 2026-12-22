@@ -11,24 +11,21 @@ impl Lower<'_> {
         if e.name == ITEM_SLOT {
             return Err(e.span.error("reserved collection binding"));
         }
-        let Some(bindings) = scope.bindings else {
-            // An inlined action's generated slots are not caller variables.
-            if e.name.starts_with("__mw_local") {
-                return Err(e.span.error("reserved member-local binding"));
-            }
-            return Ok(&e.name);
-        };
+        // A generated snapshot or member local is never a source variable.
+        if e.name.starts_with("__mw_local") {
+            return Err(e.span.error("reserved member-local binding"));
+        }
         let local = match e.name.as_str() {
             "node" => scope.node,
             "start" | "end" | "checkpoint" => scope.step,
             _ => false,
         };
-        let value = if local {
-            &e.name
+        let value = if let Some(value) = scope.bindings.get(&e.name) {
+            value
+        } else if local || !scope.closed {
+            return Ok(&e.name);
         } else {
-            bindings
-                .get(&e.name)
-                .ok_or_else(|| e.span.error(format!("unbound member variable {}", e.name)))?
+            return Err(e.span.error(format!("unbound member variable {}", e.name)));
         };
         self.charge(e.span, value.chars().count())?;
         Ok(value)
@@ -312,6 +309,49 @@ impl Lower<'_> {
         Ok(())
     }
 
+    pub(super) fn render_test(
+        &mut self,
+        test: &Expr,
+        subject: bool,
+        binder: Option<&str>,
+        scope: &mut Scope<'_>,
+        out: &mut String,
+    ) -> Result<()> {
+        if subject {
+            out.push_str("__mw_case(");
+            if let Some(name) = binder {
+                write!(out, "__mw_variant(\"{}\", \"{name}\")", test.name).unwrap();
+            } else {
+                for (j, literal) in test.args.iter().enumerate() {
+                    if j > 0 {
+                        out.push_str(", ");
+                    }
+                    self.render_into(literal, scope, 0, out)?;
+                }
+            }
+            out.push_str("), ");
+        } else if test.kind != "pattern" {
+            self.render_into(test, scope, 0, out)?;
+            out.push_str(", ");
+        }
+        Ok(())
+    }
+
+    // Keep ordinary source spellings unless positional lowering or textual
+    // substitution would capture an existing wire slot (e.g. `p00000`).
+    fn expression_binder(&mut self, name: &str) -> String {
+        if self.slots.insert(name.into()) {
+            return name.into();
+        }
+        loop {
+            self.next_local += 1;
+            let fresh = format!("mwBinder{}", self.next_local);
+            if self.slots.insert(fresh.clone()) {
+                return fresh;
+            }
+        }
+    }
+
     fn render_match(&mut self, e: &Expr, scope: &mut Scope<'_>, out: &mut String) -> Result<()> {
         let subject = e.kind == "match";
         // The value form keeps one subject even for a long list of alternatives.
@@ -334,22 +374,29 @@ impl Lower<'_> {
             if subject || i > 0 {
                 out.push_str(", ");
             }
-            let mut added = vec![];
-            if subject {
-                out.push_str("__mw_case(");
-                for (j, literal) in test.args.iter().enumerate() {
-                    if j > 0 {
-                        out.push_str(", ");
-                    }
-                    self.render_into(literal, scope, 0, out)?;
+            let binder = test.binder().map(|name| {
+                if scope.closed {
+                    self.expression_binder(name)
+                } else {
+                    name.into()
                 }
-                out.push_str("), ");
-            } else if test.kind != "pattern" {
-                self.render_into(test, scope, 0, out)?;
-                out.push_str(", ");
-                added = self.assume(test, scope)?;
+            });
+            self.render_test(test, subject, binder.as_deref(), scope, out)?;
+            let added = if !subject {
+                self.assume(test, scope)?
+            } else {
+                Vec::new()
+            };
+            if let Some(slot) = binder {
+                scope.bindings.insert(test.binder().unwrap().into(), slot);
             }
             self.render_into(result, scope, 0, out)?;
+            if let Some(name) = test.binder() {
+                let slot = scope.bindings.remove(name).unwrap();
+                if scope.closed {
+                    self.slots.remove(&slot);
+                }
+            }
             for fact in added {
                 scope.present.remove(&fact);
             }

@@ -637,6 +637,11 @@ pub enum ActionStmt<E = ExprAst, C = CompRef, G = GraphAst> {
         low: E,
         high: E,
     },
+    /// Evaluate one zero-based arm index, then run that block in a child scope.
+    Match {
+        selector: E,
+        arms: Vec<Vec<Self>>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
